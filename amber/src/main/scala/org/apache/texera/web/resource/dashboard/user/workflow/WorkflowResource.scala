@@ -173,8 +173,11 @@ object WorkflowResource {
     * because the workflow is public, and gets the public copy. Taken as a group so a copy cannot end
     * up carrying the published graph under a title the author never published.
     */
-  private def copyVisibleTo(workflow: Workflow, uid: Integer): WorkflowPublishService.PublicCopy =
-    if (uid != null && WorkflowAccess.hasGrantedAccess(workflow.getWid, uid)) {
+  private def copyVisibleTo(
+      workflow: Workflow,
+      granted: Boolean
+  ): WorkflowPublishService.PublicCopy =
+    if (granted) {
       WorkflowPublishService.PublicCopy(
         workflow.getName,
         workflow.getDescription,
@@ -412,15 +415,18 @@ class WorkflowResource extends LazyLogging {
       val workflow = workflowDao.fetchOneByWid(wid)
       // A user who only reaches this workflow because it is public is served the pinned copy, not
       // the author's in-progress edits -- all of it, so the graph cannot arrive under a title the
-      // author has not published, or in a view the frozen graph does not support.
-      val visible = copyVisibleTo(workflow, user.getUid)
+      // author has not published, or in a view the frozen graph does not support -- and is dated
+      // like every public surface, by the version on show.
+      val granted = WorkflowAccess.hasGrantedAccess(wid, user.getUid)
+      val visible = copyVisibleTo(workflow, granted)
       WorkflowWithPrivilege(
         visible.name,
         visible.description,
         workflow.getWid,
         visible.content,
         workflow.getCreationTime,
-        workflow.getLastModifiedTime,
+        if (granted) workflow.getLastModifiedTime
+        else WorkflowPublishService.publicModifiedTime(workflow),
         workflow.getIsPublic,
         !WorkflowAccess.hasWriteAccess(wid, user.getUid),
         visible.defaultView
@@ -447,8 +453,7 @@ class WorkflowResource extends LazyLogging {
     val user = sessionUser.getUser
 
     if (WorkflowAccess.isOwner(workflow.getWid, user.getUid)) {
-      WorkflowVersionResource.insertVersion(workflow, insertingNewWorkflow = false)
-      saveWorkflowFields(workflow)
+      saveUnderLock(workflow)
     } else {
       if (!WorkflowAccess.hasReadAccess(workflow.getWid, user.getUid)) {
         // Check if this workflow exists in the database
@@ -461,11 +466,10 @@ class WorkflowResource extends LazyLogging {
         // This is a new workflow being created (wid is null or doesn't exist in DB)
         workflow.setWid(null)
         insertWorkflow(workflow, user)
-        WorkflowVersionResource.insertVersion(workflow, insertingNewWorkflow = true)
+        WorkflowVersionResource.insertFirstVersion(workflow)
       } else if (WorkflowAccess.hasWriteAccess(workflow.getWid, user.getUid)) {
-        WorkflowVersionResource.insertVersion(workflow, insertingNewWorkflow = false)
         // not owner but has write access
-        saveWorkflowFields(workflow)
+        saveUnderLock(workflow)
       } else {
         // not owner and no write access -> rejected
         throw new ForbiddenException("No sufficient access privilege.")
@@ -477,23 +481,38 @@ class WorkflowResource extends LazyLogging {
   }
 
   /**
-    * Persists a plain save by updating only what a save is: name, description and content.
-    * `is_public` is not written here. Publishing has its own endpoints (/public, /private), and
-    * a save payload does not reliably carry the flag: the frontend feeds the saved row straight
-    * back as its metadata, where the flag has another name, so the very next autosave arrives
-    * without it. Writing that null violated the column's NOT NULL constraint and every second
-    * save failed with 500. `default_view` is likewise owned by /set-default-view alone, and the
-    * timestamps are not rewritten here, so a save can never clobber a concurrent change to either.
+    * Persists a plain save -- name, description and content -- together with its version row, under
+    * the row's lock. It is the lock a pin takes too (WorkflowPublishService.pinLatest), so the two
+    * cannot interleave: a pin landing between a save's version row and its content write would freeze
+    * the old content yet mark an anchor that replays to the new one.
+    *
+    * `is_public` is not written here. Publishing has its own endpoints (/public, /private), and a
+    * save payload does not reliably carry the flag: the frontend feeds the saved row straight back as
+    * its metadata, where the flag has another name, so the very next autosave arrives without it.
+    * Writing that null violated the column's NOT NULL constraint and every second save failed with
+    * 500. `default_view` is likewise owned by /set-default-view alone, and the timestamps are not
+    * rewritten here, so a save can never clobber a concurrent change to either.
     */
-  private def saveWorkflowFields(workflow: Workflow): Unit = {
-    context
-      .update(WORKFLOW)
-      .set(WORKFLOW.NAME, workflow.getName)
-      .set(WORKFLOW.DESCRIPTION, workflow.getDescription)
-      .set(WORKFLOW.CONTENT, workflow.getContent)
-      .where(WORKFLOW.WID.eq(workflow.getWid))
-      .execute()
-  }
+  private def saveUnderLock(workflow: Workflow): Unit =
+    context.transaction { txConfig =>
+      val ctx = DSL.using(txConfig)
+      val stored = ctx
+        .selectFrom(WORKFLOW)
+        .where(WORKFLOW.WID.eq(workflow.getWid))
+        .forNoKeyUpdate()
+        .fetchOneInto(classOf[Workflow])
+      if (stored == null) {
+        throw new NotFoundException(s"Workflow with id ${workflow.getWid} not found")
+      }
+      WorkflowVersionResource.insertVersion(stored, workflow, ctx)
+      ctx
+        .update(WORKFLOW)
+        .set(WORKFLOW.NAME, workflow.getName)
+        .set(WORKFLOW.DESCRIPTION, workflow.getDescription)
+        .set(WORKFLOW.CONTENT, workflow.getContent)
+        .where(WORKFLOW.WID.eq(workflow.getWid))
+        .execute()
+    }
 
   /**
     * This method duplicates the target workflow, the new workflow name is appended with `_copy`
@@ -526,7 +545,8 @@ class WorkflowResource extends LazyLogging {
           val oldWorkflow: Workflow = workflowDao.fetchOneByWid(wid)
           // Reached only because it is public? Then the copy is of the published version, title and
           // description included.
-          val source = copyVisibleTo(oldWorkflow, user.getUid)
+          val source =
+            copyVisibleTo(oldWorkflow, WorkflowAccess.hasGrantedAccess(wid, user.getUid))
           val newWorkflow = createWorkflow(
             newUnpublishedWorkflow(
               source.name + "_copy",
@@ -598,7 +618,7 @@ class WorkflowResource extends LazyLogging {
       throw new BadRequestException("Cannot create a new workflow with a provided id.")
     } else {
       insertWorkflow(workflow, user)
-      WorkflowVersionResource.insertVersion(workflow, insertingNewWorkflow = true)
+      WorkflowVersionResource.insertFirstVersion(workflow)
       DashboardWorkflow(
         isOwner = true,
         PrivilegeEnum.WRITE.toString,
@@ -947,14 +967,16 @@ class WorkflowResource extends LazyLogging {
     }
     // Name and description come from the public copy for the same reason as the content: a pin has
     // to hold everything on show.
-    val publicCopy = WorkflowPublishService.publicCopyOf(workflow.into(classOf[Workflow]))
+    val stored = workflow.into(classOf[Workflow])
+    val publicCopy = WorkflowPublishService.publicCopyOf(stored)
     WorkflowWithPrivilege(
       publicCopy.name,
       publicCopy.description,
       workflow.getWid,
       publicCopy.content,
       workflow.getCreationTime,
-      workflow.getLastModifiedTime,
+      // Dated like every public surface: by the version on show while a pin is in place.
+      WorkflowPublishService.publicModifiedTime(stored),
       workflow.getIsPublic,
       readonly = true,
       // The view freezes with the copy: the form's definition lives inside the content.
