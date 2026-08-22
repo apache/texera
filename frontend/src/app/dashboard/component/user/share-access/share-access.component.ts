@@ -17,8 +17,16 @@
  * under the License.
  */
 
-import { Component, EventEmitter, inject, OnDestroy, OnInit, Output } from "@angular/core";
-import { FormBuilder, FormControl, FormGroup, Validators, FormsModule, ReactiveFormsModule } from "@angular/forms";
+import { Component, EventEmitter, inject, OnDestroy, OnInit, Output, ViewChild } from "@angular/core";
+import {
+  FormBuilder,
+  FormControl,
+  FormGroup,
+  FormsModule,
+  NgModel,
+  ReactiveFormsModule,
+  Validators,
+} from "@angular/forms";
 import { ShareAccessService } from "../../../service/user/share-access/share-access.service";
 import { Privilege, ShareAccess } from "../../../type/share-access.interface";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
@@ -30,10 +38,15 @@ import { HttpErrorResponse } from "@angular/common/http";
 import { catchError, of, switchMap } from "rxjs";
 import { NzMessageService } from "ng-zorro-antd/message";
 import { WorkflowActionService } from "src/app/workspace/service/workflow-graph/model/workflow-action.service";
+import {
+  WorkflowPersistService,
+  WorkflowPublishStatus,
+} from "src/app/common/service/workflow-persist/workflow-persist.service";
+import { GuiConfigService } from "../../../../common/service/gui-config.service";
 import { ResourceRegistryService } from "../../../service/user/resource-registry/resource-registry.service";
 import { ResourceDescriptor } from "../../../type/resource-descriptor";
 import { EntityType } from "../../../../hub/service/hub.service";
-import { NgIf, NgFor } from "@angular/common";
+import { NgIf, NgFor, NgSwitch, NgSwitchCase, NgSwitchDefault, DatePipe } from "@angular/common";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
@@ -46,6 +59,9 @@ import { NzInputDirective } from "ng-zorro-antd/input";
 import { NzAutocompleteTriggerDirective, NzAutocompleteComponent } from "ng-zorro-antd/auto-complete";
 import { NzTagComponent } from "ng-zorro-antd/tag";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
+import { NzSegmentedComponent } from "ng-zorro-antd/segmented";
+import { NzBadgeComponent } from "ng-zorro-antd/badge";
+import { NzAlertComponent } from "ng-zorro-antd/alert";
 
 @UntilDestroy()
 @Component({
@@ -73,6 +89,13 @@ import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
     NgFor,
     NzTagComponent,
     NzTooltipDirective,
+    NzSegmentedComponent,
+    NzBadgeComponent,
+    NzAlertComponent,
+    NgSwitch,
+    NgSwitchCase,
+    NgSwitchDefault,
+    DatePipe,
   ],
 })
 export class ShareAccessComponent implements OnInit, OnDestroy {
@@ -91,6 +114,24 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
   isPublic: boolean | null = null;
   /** Undefined for kinds the registry does not carry, i.e. computing units. */
   private readonly descriptor: ResourceDescriptor | undefined;
+  /** Undefined until fetched, and for anyone who cannot publish (the endpoint needs write access). */
+  publishStatus?: WorkflowPublishStatus;
+  isPinning = false;
+  /** The two sides of the switch; the control only takes strings or numbers, so 1 means pinned. */
+  readonly publicCopyOptions = [
+    { label: "Follow latest", value: 0 },
+    { label: "Pinned", value: 1 },
+  ];
+  /** As the revision panel prints it, so the same version reads the same in both places. */
+  readonly publicationTimeFormat = "MM/dd/yy HH:mm:ss";
+  /**
+   * The switch's model, named in the template because the invite form has an `ngModel` of its own.
+   * The control moves on a click by itself and `[ngModel]` only writes back on a change, so after
+   * a failed or declined change the side in force has to be put back by hand. The switch is
+   * listened to through `ngModelChange` rather than the control's own event, which fires before
+   * the model is updated: a reset made from there would be overwritten by the update that follows.
+   */
+  @ViewChild("publicCopyModel") private publicCopyModel?: NgModel;
   private shouldRefresh = false;
   @Output() refresh = new EventEmitter<void>();
 
@@ -103,7 +144,9 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
     private message: NzMessageService,
     private modalService: NzModalService,
     private workflowActionService: WorkflowActionService,
+    private workflowPersistService: WorkflowPersistService,
     private resourceRegistry: ResourceRegistryService,
+    protected config: GuiConfigService,
     private modalRef: NzModalRef
   ) {
     this.validateForm = this.formBuilder.group({
@@ -112,6 +155,119 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
     });
     this.currentEmail = this.userService.getCurrentUser()?.email;
     this.descriptor = this.resourceRegistry.find(this.type as EntityType);
+    // The panel describes the saved copy and the editor saves on a debounce, so it re-reads when a
+    // save lands -- until then the server still answers with the copy before it. Subscribed once,
+    // here: `ngOnInit` is re-entered after every access change, and `refreshPublishStatus` knows by
+    // itself when there is nothing to read.
+    this.workflowPersistService
+      .getWorkflowPersistedStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(() => this.refreshPublishStatus());
+  }
+
+  /** Only for a published workflow the user can publish -- the endpoint requires write access. */
+  private refreshPublishStatus(): void {
+    if (!this.config.env.versionPinningEnabled) {
+      return;
+    }
+    if (this.type !== "workflow" || !this.isPublic || !this.hasWriteAccess) {
+      this.publishStatus = undefined;
+      return;
+    }
+    this.workflowPersistService
+      .getPublishStatus(this.id)
+      .pipe(untilDestroyed(this))
+      .subscribe({
+        next: status => (this.publishStatus = status),
+        error: () => (this.publishStatus = undefined),
+      });
+  }
+
+  /** Named as a state, so the switch, the sentence and the dot cannot disagree about which is in force. */
+  get publishState(): "follow" | "pinned" | "behind" {
+    if (!this.publishStatus?.isPinned) {
+      return "follow";
+    }
+    return this.publishStatus.hasUnpublishedChanges ? "behind" : "pinned";
+  }
+
+  /**
+   * Changes what the public sees, leaving the author's working copy alone. Picking the side already
+   * in force does nothing. Going back to following while a pin is holding edits back publishes
+   * those edits, so that one is asked about first; `republish` is how the card asks for the same
+   * thing in so many words.
+   */
+  public choosePublicCopy(pinned: boolean, republish = false): void {
+    if (!this.publishStatus || (pinned === this.publishStatus.isPinned && !republish)) {
+      return;
+    }
+    if (!pinned && this.publishState === "behind") {
+      this.confirmFollowingLatest();
+      return;
+    }
+    this.applyPublicCopy(pinned);
+  }
+
+  /**
+   * The switch moved on the click; put it back on the side actually in force. Written back as a
+   * view change, so `ngModel` remembers this side and a later status read can move the switch
+   * again (a pin whose answer was lost, say); the handler it re-enters returns at once for the side
+   * already in force.
+   */
+  private resetPublicCopySwitch(): void {
+    this.publicCopyModel?.control.setValue(this.publishStatus?.isPinned ? 1 : 0);
+  }
+
+  private confirmFollowingLatest(): void {
+    let confirmed = false;
+    const modal: NzModalRef = this.modalService.create({
+      nzTitle: "Follow your latest save?",
+      nzContent:
+        "The public is on an older version. Following your latest save publishes the edits you have made since you pinned, and every later save too.",
+      nzFooter: [
+        {
+          label: "Cancel",
+          onClick: () => modal.close(),
+        },
+        {
+          label: "Follow latest",
+          type: "primary",
+          onClick: () => {
+            confirmed = true;
+            modal.close();
+            this.applyPublicCopy(false);
+          },
+        },
+      ],
+    });
+    // Closed any other way -- Cancel, Esc, a click outside -- the switch goes back to "Pinned".
+    modal.afterClose.pipe(untilDestroyed(this)).subscribe(() => {
+      if (!confirmed) {
+        this.resetPublicCopySwitch();
+      }
+    });
+  }
+
+  private applyPublicCopy(pinned: boolean): void {
+    this.isPinning = true;
+    const change = pinned
+      ? { request: this.workflowPersistService.pinLatestVersion(this.id), done: "The public now sees your latest save" }
+      : { request: this.workflowPersistService.unpinVersion(this.id), done: "The public now follows your latest" };
+    change.request
+      .pipe(untilDestroyed(this))
+      .subscribe({
+        next: status => {
+          this.publishStatus = status;
+          this.notificationService.success(change.done);
+        },
+        error: (error: unknown) => {
+          this.resetPublicCopySwitch();
+          if (error instanceof HttpErrorResponse) {
+            this.notificationService.error(error.error.message);
+          }
+        },
+      })
+      .add(() => (this.isPinning = false));
   }
 
   get hasWriteAccess(): boolean {
@@ -126,15 +282,23 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
+    // Three reads, each on its own as before: the publish panel needs all of them, so it is asked
+    // to re-read after each one lands and does nothing until it has what it needs. Joining them
+    // would make the whole dialog -- owner, collaborators, Share -- wait for the slowest, and
+    // disappear with the first failure.
     this.accessService
       .getAccessList(this.type, this.id)
       .pipe(untilDestroyed(this))
-      .subscribe(access => (this.accessList = access));
+      .subscribe(access => {
+        this.accessList = access;
+        this.refreshPublishStatus();
+      });
     this.accessService
       .getOwner(this.type, this.id)
       .pipe(untilDestroyed(this))
       .subscribe(name => {
         this.owner = name;
+        this.refreshPublishStatus();
       });
     // Stays null for kinds that cannot be published, which is what hides the publish buttons.
     // A failed request leaves it null too, and the buttons are equally gone, so say so: without
@@ -144,12 +308,20 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
       ?.isPublic?.(this.id)
       .pipe(untilDestroyed(this))
       .subscribe({
-        next: isPublic => (this.isPublic = isPublic),
+        next: isPublic => {
+          this.isPublic = isPublic;
+          // Answered from the saved copy, which the editor writes a few seconds after the last edit.
+          // Deliberately not forced to save first: the canvas is not always the workflow -- it is
+          // empty while one loads, and stays empty if the collaborative model never arrives -- so a
+          // save nobody asked for could write that emptiness over every operator the workflow had.
+          this.refreshPublishStatus();
+        },
         error: () => {
           // `ngOnInit` is re-entered as a refresh after an access change, so a value from the
           // previous read may still be here. Drop it: keeping it would leave the buttons on
           // screen, showing a state nothing has confirmed, while the toast says they are gone.
           this.isPublic = null;
+          this.publishStatus = undefined;
           this.notificationService.error(
             `Could not read whether this ${this.type} is public, so that choice is not shown.`
           );
@@ -350,7 +522,12 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
       const cloneWarning = this.descriptor?.affordances?.clonable ? ", along with the right to clone your work" : "";
       const modal: NzModalRef = this.modalService.create({
         nzTitle: "Notice",
-        nzContent: `Publishing your ${this.type} would grant all Texera users read access to your ${this.type}${cloneWarning}.`,
+        nzContent:
+          `Publishing your ${this.type} would grant all Texera users read access to your ${this.type}${cloneWarning}.` +
+          // Only once pinning exists: with the flag off there is nothing in the dialog to pin with.
+          (this.type === "workflow" && this.config.env.versionPinningEnabled
+            ? " The public will follow your latest version as you save it, unless you pin one."
+            : ""),
         nzFooter: [
           {
             label: "Cancel",
@@ -414,6 +591,7 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
           if (this.inWorkspace) {
             this.workflowActionService.setWorkflowIsPublished(published ? 1 : 0);
           }
+          this.refreshPublishStatus();
           this.notificationService.success(`${label} ${published ? "published" : "unpublished"} successfully`);
         },
         error: (error: unknown) => {
