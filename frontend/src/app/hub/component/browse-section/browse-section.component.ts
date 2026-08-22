@@ -58,8 +58,9 @@ export class BrowseSectionComponent implements OnChanges {
   }
 
   /**
-   * A card links to your own copy of the resource when you can reach it, and to the hub otherwise.
-   * Cached so the `routerLink` binding keeps one array identity across change-detection runs.
+   * A card links to your own copy of the resource when you can reach it, and to the hub otherwise --
+   * except a workflow card showing a pinned copy, which links to that copy for everyone, its author
+   * included. Cached so the `routerLink` binding keeps one array identity across change-detection runs.
    */
   routeFor(entity: DashboardEntry): string[] {
     const key = this.cacheKey(entity);

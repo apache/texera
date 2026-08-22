@@ -23,6 +23,8 @@ export interface WorkflowVersionEntry
     creationTime: number;
     content: string;
     importance: boolean;
+    /** True for the pinned version, while a version is pinned. */
+    isCurrentlyPublic?: boolean;
   }> {}
 
 export interface WorkflowVersionCollapsableEntry extends WorkflowVersionEntry {

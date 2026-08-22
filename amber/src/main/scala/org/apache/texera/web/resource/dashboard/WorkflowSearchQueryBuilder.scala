@@ -24,7 +24,6 @@ import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.tables.pojos.Workflow
 import org.apache.texera.web.resource.dashboard.DashboardResource.DashboardClickableFileEntry
 import org.apache.texera.web.resource.dashboard.FulltextSearchQueryUtils._
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowPublishService
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource.DashboardWorkflow
 import org.jooq.impl.DSL
 
@@ -94,15 +93,9 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       userName = USER.NAME,
       workflowCoverImage = DSL.max(WORKFLOW_COVER_IMAGE.IMAGE).as("workflow_cover_image"),
       workflowDefaultView = WORKFLOW.DEFAULT_VIEW.as("workflow_default_view"),
-      // The isNotNull guard because isDistinctFrom would read a NULL pin as different content, and
-      // every unpinned public workflow would report drift. Aggregated to stay out of the GROUP BY,
-      // which would otherwise group the search by two TEXT columns.
-      workflowHasUnpublishedChanges = DSL
-        .boolOr(
-          WORKFLOW.PUBLISHED_CONTENT.isNotNull
-            .and(WorkflowPublishService.pinDiffersFromWorkingCopy)
-        )
-        .as("workflow_has_unpublished_changes"),
+      // Whether a version is pinned. Aggregated to stay out of the GROUP BY; the reader pairs it
+      // with the access answer, since only a viewer without granted access is shown the pinned copy.
+      workflowPinned = DSL.boolOr(WORKFLOW.PUBLISHED_VERSION_ID.isNotNull).as("workflow_pinned"),
       // What a viewer without granted access is shown instead of the author's live metadata. NULL
       // while following, which the reader treats as "show the live values".
       workflowPublishedName = DSL.max(WORKFLOW.PUBLISHED_NAME).as("workflow_published_name"),
@@ -292,8 +285,10 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       workflow,
       record.into(USER).getUid,
       Option(record.get("workflow_cover_image", classOf[String])),
-      // Null for the resource types that do not define the column at all.
-      Option(record.get("workflow_has_unpublished_changes", classOf[java.lang.Boolean]))
+      // The row shows the pinned copy when there is one and the viewer is not granted the working
+      // copy -- the test that chose the name and description above. Null for the resource types
+      // that do not define the column at all.
+      !granted && Option(record.get("workflow_pinned", classOf[java.lang.Boolean]))
         .exists(_.booleanValue())
     )
     DashboardClickableFileEntry(SearchQueryBuilder.WORKFLOW_RESOURCE_TYPE, workflow = Some(dw))

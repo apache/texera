@@ -98,6 +98,10 @@ export class ResourceRegistryService {
   /**
    * Where an entry's card links to: the owner-facing page when the viewer can reach it, the hub page
    * otherwise. An entry with no route, or one not yet persisted, links nowhere.
+   *
+   * Access alone is not enough: a row that shows the pinned copy -- every hub card of a pinned
+   * workflow, the author's included -- links to that copy, where the viewer can clone it, rather
+   * than into an editor showing something else. The server says which copy a row shows.
    */
   public entryLink(entry: DashboardEntry, currentUid: number | undefined): string[] {
     const descriptor = this.get(entry.type);
@@ -109,6 +113,7 @@ export class ResourceRegistryService {
     }
     const reachableByViewer =
       currentUid !== undefined && (entry.ownerId === currentUid || entry.accessibleUserIds.includes(currentUid));
-    return [reachableByViewer ? descriptor.privateRoute : descriptor.hubRoute, String(entry.id)];
+    const showsPinnedCopy = entry.type === "workflow" && entry.workflow?.showsPinnedCopy === true;
+    return [reachableByViewer && !showsPinnedCopy ? descriptor.privateRoute : descriptor.hubRoute, String(entry.id)];
   }
 }

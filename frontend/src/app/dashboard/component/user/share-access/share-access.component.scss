@@ -142,6 +142,12 @@
     font-size: 12.5px;
     line-height: 1.5;
     color: #9299a2;
+
+    // The panel's label for the row, so the hint reads as pointing at it.
+    b {
+      font-weight: 540;
+      color: #5f666f;
+    }
   }
 }
 

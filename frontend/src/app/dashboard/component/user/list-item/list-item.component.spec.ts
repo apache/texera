@@ -312,6 +312,35 @@ describe("ListItemComponent", () => {
       expect(component.entryLink).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "101"]);
     });
 
+    it("routes an owned workflow whose row shows the pinned copy to the hub detail page", () => {
+      // Every hub card of a pinned workflow shows the pinned copy, so it opens the preview of that
+      // copy -- where the author can clone it -- rather than the editor holding something else.
+      component.currentUid = 1;
+      component.entry = {
+        id: 102,
+        type: "workflow",
+        workflow: { isOwner: true, showsPinnedCopy: true },
+        accessibleUserIds: [1],
+        ...baseStats,
+      } as unknown as DashboardEntry;
+      component.initializeEntry();
+      expect(component.entryLink).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "102"]);
+    });
+
+    it("keeps a row that shows the working copy pointing at the editor", () => {
+      // The author's own listings: the server never marks those rows, edits held back or not.
+      component.currentUid = 1;
+      component.entry = {
+        id: 103,
+        type: "workflow",
+        workflow: { isOwner: true, showsPinnedCopy: false },
+        accessibleUserIds: [1],
+        ...baseStats,
+      } as unknown as DashboardEntry;
+      component.initializeEntry();
+      expect(component.entryLink).toEqual([USER_WORKSPACE, "103"]);
+    });
+
     it("routes owned datasets to the user dataset page", () => {
       component.currentUid = 1;
       component.entry = {

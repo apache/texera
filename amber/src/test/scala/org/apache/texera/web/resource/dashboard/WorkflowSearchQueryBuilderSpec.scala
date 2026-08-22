@@ -64,8 +64,7 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
   // The select lists default_view under its own alias (not carried by the WORKFLOW POJO),
   // and toEntryImpl reads it back by that alias — the record has to carry the column.
   private val defaultViewField = WORKFLOW.DEFAULT_VIEW.as("workflow_default_view")
-  private val driftField =
-    JDSL.field(JDSL.name("workflow_has_unpublished_changes"), classOf[java.lang.Boolean])
+  private val pinnedField = JDSL.field(JDSL.name("workflow_pinned"), classOf[java.lang.Boolean])
   private val publishedNameField = JDSL.field(JDSL.name("workflow_published_name"), classOf[String])
   private val publishedDefaultViewField =
     WORKFLOW.PUBLISHED_DEFAULT_VIEW.as("workflow_published_default_view")
@@ -94,7 +93,7 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
       privilege: PrivilegeEnum = PrivilegeEnum.WRITE,
       cover: String = "cover-b64",
       defaultView: DefaultViewEnum = DefaultViewEnum.CANVAS,
-      hasUnpublishedChanges: java.lang.Boolean = null,
+      pinned: java.lang.Boolean = null,
       // The rows these tests describe belong to a viewer who was granted access, which is what
       // leaves the author's own name and description in place.
       grantedAccess: java.lang.Boolean = java.lang.Boolean.TRUE,
@@ -112,7 +111,7 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
       USER.NAME,
       coverField,
       defaultViewField,
-      driftField,
+      pinnedField,
       publishedNameField,
       publishedDescriptionField,
       publishedDefaultViewField,
@@ -127,7 +126,7 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     record.set(USER.NAME, "owner-name")
     record.set(coverField, cover)
     record.set(defaultViewField, defaultView)
-    record.set(driftField, hasUnpublishedChanges)
+    record.set(pinnedField, pinned)
     record.set(publishedNameField, publishedName)
     record.set(publishedDescriptionField, publishedDescription)
     record.set(publishedDefaultViewField, publishedDefaultView)
@@ -157,6 +156,30 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
 
     workflow.getName shouldBe "as-published"
     workflow.getDescription shouldBe "described-as-published"
+  }
+
+  it should "say the row shows the pinned copy only to a viewer without granted access" in {
+    // The link opens what the row shows: the pinned copy for such a viewer, the working copy for
+    // the owner and for a collaborator. NULL is what the other resource types project.
+    val yes = java.lang.Boolean.TRUE
+    val no = java.lang.Boolean.FALSE
+    workflowOf(
+      translatedRecord(grantedAccess = no, pinned = yes),
+      viewerUid
+    ).showsPinnedCopy shouldBe true
+    workflowOf(
+      translatedRecord(grantedAccess = yes, pinned = yes),
+      viewerUid
+    ).showsPinnedCopy shouldBe false
+    workflowOf(
+      translatedRecord(grantedAccess = no, pinned = yes),
+      ownerUid
+    ).showsPinnedCopy shouldBe false
+    workflowOf(
+      translatedRecord(grantedAccess = no, pinned = no),
+      viewerUid
+    ).showsPinnedCopy shouldBe false
+    workflowOf(translatedRecord(grantedAccess = no), viewerUid).showsPinnedCopy shouldBe false
   }
 
   it should "serve the pinned view to a viewer without granted access" in {

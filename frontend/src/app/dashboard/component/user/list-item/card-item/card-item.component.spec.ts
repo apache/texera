@@ -230,6 +230,21 @@ describe("CardItemComponent", () => {
     expect(component.entryLink).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "7"]);
   });
 
+  it("should route an owner to the hub detail view when the card shows the pinned copy", () => {
+    // Every hub card of a pinned workflow shows the pinned copy, so it opens the preview of that
+    // copy -- where the author can clone it -- rather than the editor holding something else.
+    component.currentUid = 42;
+    component.entry = makeWorkflowEntry({ id: 7, accessibleUserIds: [42] });
+    (component.entry.workflow as any).showsPinnedCopy = true;
+    component.ngOnChanges({ entry: { currentValue: component.entry } as any });
+    expect(component.entryLink).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "7"]);
+
+    // A row showing the working copy -- the author's own listings -- still opens the editor.
+    (component.entry.workflow as any).showsPinnedCopy = false;
+    component.ngOnChanges({ entry: { currentValue: component.entry } as any });
+    expect(component.entryLink).toEqual([USER_WORKSPACE, "7"]);
+  });
+
   it("should format counts as kilo for values >= 1000", () => {
     expect(component.formatCount(999)).toBe("999");
     expect(component.formatCount(1500)).toBe("1.5k");

@@ -36,6 +36,7 @@ import { NotificationService } from "../../../../common/service/notification/not
 import { DatasetService } from "../../../service/user/dataset/dataset.service";
 import { WorkflowPersistService } from "src/app/common/service/workflow-persist/workflow-persist.service";
 import { WorkflowActionService } from "src/app/workspace/service/workflow-graph/model/workflow-action.service";
+import { WorkflowVersionService } from "../../../service/user/workflow-version/workflow-version.service";
 import { GuiConfigService } from "src/app/common/service/gui-config.service";
 import { Privilege } from "../../../type/share-access.interface";
 import { ResourceRegistryService } from "../../../service/user/resource-registry/resource-registry.service";
@@ -83,6 +84,7 @@ describe("ShareAccessComponent", () => {
     updateDatasetPublicity: ReturnType<typeof vi.fn>;
   };
   let workflowActionSpy: { setWorkflowIsPublished: ReturnType<typeof vi.fn> };
+  let workflowVersionSpy: { notifyPublicVersionChanged: ReturnType<typeof vi.fn> };
   let userServiceCurrentEmail: string | undefined;
   // The component reads publicity back after writing it, so the doubles have to hold state:
   // the workflow endpoint sets it absolutely, the dataset one toggles.
@@ -131,6 +133,7 @@ describe("ShareAccessComponent", () => {
         { provide: WorkflowPersistService, useValue: workflowPersistSpy },
         { provide: DatasetService, useValue: datasetServiceSpy },
         { provide: WorkflowActionService, useValue: workflowActionSpy },
+        { provide: WorkflowVersionService, useValue: workflowVersionSpy },
         { provide: GuiConfigService, useValue: { env: { versionPinningEnabled } } },
       ],
     });
@@ -218,6 +221,7 @@ describe("ShareAccessComponent", () => {
       }),
     };
     workflowActionSpy = { setWorkflowIsPublished: vi.fn() };
+    workflowVersionSpy = { notifyPublicVersionChanged: vi.fn() };
   });
 
   function getFooterButton(config: any, label: string): { onClick: () => void } {
@@ -952,8 +956,8 @@ describe("ShareAccessComponent", () => {
 
     it("leaves the publish confirmation as it was while pinning is off", () => {
       // With the flag off there is nothing in the dialog to pin with, so a sentence about pinning
-      // would describe a control that is not there -- and the series promises the dialog is
-      // unchanged until the flag goes on.
+      // would describe a control that is not there -- with the flag off the dialog is exactly what
+      // it is on main.
       asOwner();
       workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
       setupComponent({ type: "workflow", versionPinningEnabled: false });
@@ -1382,12 +1386,12 @@ describe("ShareAccessComponent", () => {
       );
       setupComponent({ type: "workflow", id: 3, ...asOwner });
 
-      expect(publishLineText()).toContain("Restore it any time from the version panel");
+      expect(publishLineText()).toContain("Currently public");
     });
 
     it("shows nothing and asks nothing while the feature is off", () => {
-      // The series ships dark: until the last PR turns the flag on, the dialog is exactly what it
-      // is today, and it does not even ask the server about a state it cannot show.
+      // With the flag off the dialog is exactly what it is on main, and it does not even ask the
+      // server about a state it cannot show.
       workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
       workflowPersistSpy.getPublishStatus.mockReturnValue(
         of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
@@ -1461,6 +1465,26 @@ describe("ShareAccessComponent", () => {
 
       expect(workflowPersistSpy.pinLatestVersion).toHaveBeenCalledWith(3);
       expect(c.publishState).toBe("pinned");
+    });
+
+    it("tells the versions panel that the public version changed once a pin lands", () => {
+      // The panel marks the pinned version and is not always covered by this dialog, so it is told
+      // as soon as the pin lands rather than when the dialog closes.
+      workflowPublished = true;
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      c.choosePublicCopy(true);
+
+      expect(workflowVersionSpy.notifyPublicVersionChanged).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells the versions panel when the workflow is unpublished, which drops the pin", () => {
+      workflowPublished = true;
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      c.setPublished(false);
+
+      expect(workflowVersionSpy.notifyPublicVersionChanged).toHaveBeenCalledTimes(1);
     });
 
     it("puts the switch back when a pin fails", async () => {

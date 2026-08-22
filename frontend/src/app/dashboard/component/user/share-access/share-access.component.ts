@@ -38,6 +38,7 @@ import { HttpErrorResponse } from "@angular/common/http";
 import { catchError, of, switchMap } from "rxjs";
 import { NzMessageService } from "ng-zorro-antd/message";
 import { WorkflowActionService } from "src/app/workspace/service/workflow-graph/model/workflow-action.service";
+import { WorkflowVersionService } from "../../../service/user/workflow-version/workflow-version.service";
 import {
   WorkflowPersistService,
   WorkflowPublishStatus,
@@ -145,6 +146,7 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
     private modalService: NzModalService,
     private workflowActionService: WorkflowActionService,
     private workflowPersistService: WorkflowPersistService,
+    private workflowVersionService: WorkflowVersionService,
     private resourceRegistry: ResourceRegistryService,
     protected config: GuiConfigService,
     private modalRef: NzModalRef
@@ -258,6 +260,9 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
       .subscribe({
         next: status => {
           this.publishStatus = status;
+          // The versions panel marks the pinned version and is not always covered by this dialog,
+          // so it is told now rather than when the dialog closes.
+          this.workflowVersionService.notifyPublicVersionChanged();
           this.notificationService.success(change.done);
         },
         error: (error: unknown) => {
@@ -592,6 +597,8 @@ export class ShareAccessComponent implements OnInit, OnDestroy {
             this.workflowActionService.setWorkflowIsPublished(published ? 1 : 0);
           }
           this.refreshPublishStatus();
+          // Unpublishing drops the pin, so the versions panel's mark has to go.
+          this.workflowVersionService.notifyPublicVersionChanged();
           this.notificationService.success(`${label} ${published ? "published" : "unpublished"} successfully`);
         },
         error: (error: unknown) => {

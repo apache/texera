@@ -64,7 +64,6 @@ import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patc
 export class VersionsListComponent implements OnInit {
   public versionsList: WorkflowVersionCollapsableEntry[] | undefined;
   public versionTableHeaders: string[] = ["Version#", "Timestamp"];
-  public selectedRowIndex: number | null = null;
 
   constructor(
     private workflowActionService: WorkflowActionService,
@@ -95,6 +94,16 @@ export class VersionsListComponent implements OnInit {
     if (wid === undefined) {
       return;
     }
+    this.loadVersions(wid);
+    // Which version the Hub serves is chosen in the share dialog, on top of this panel: without
+    // re-reading, the mark would still be on whichever version was public when the panel was opened.
+    this.workflowVersionService
+      .getPublicVersionChangedStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(() => this.loadVersions(wid));
+  }
+
+  private loadVersions(wid: number): void {
     this.workflowVersionService
       .retrieveVersionsOfWorkflow(wid)
       .pipe(untilDestroyed(this))
@@ -104,14 +113,18 @@ export class VersionsListComponent implements OnInit {
           creationTime: version.creationTime,
           content: version.content,
           importance: version.importance,
+          isCurrentlyPublic: version.isCurrentlyPublic,
           expand: false,
         }));
       });
   }
 
-  getVersion(vid: number, displayedVersionId: number, index: number) {
-    this.selectedRowIndex = index;
-
+  /**
+   * Opens a version. The highlighted row follows the service's selected version id rather than a
+   * row number, so it stays on the same version when the list re-reads with a new row on top (a pin
+   * adds one) and goes away when the version is closed or restored.
+   */
+  getVersion(vid: number, displayedVersionId: number) {
     this.workflowVersionService
       .retrieveWorkflowByVersion(<number>this.workflowActionService.getWorkflowMetadata()?.wid, vid)
       .pipe(untilDestroyed(this))
