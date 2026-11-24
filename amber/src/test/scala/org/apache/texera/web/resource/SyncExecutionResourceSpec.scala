@@ -102,7 +102,7 @@ import org.apache.texera.observability.SpanAttrs
   * agent-service.
   *
   * Two of the resource's methods are public (`executeWorkflowSync`, `healthCheck`); the other
-  * sixteen are `private def`. `executeWorkflowSync` is driven for real here — two end-to-end cases
+  * sixteen are `private def`. `executeWorkflowSync` is driven for real here — three end-to-end cases
   * that get as far as a running engine can be taken without one — but the result-shaping helpers
   * it calls cannot be reached that way: every one of them only produces an observable difference
   * once the engine has populated the stats/console stores or written Iceberg results. They are
