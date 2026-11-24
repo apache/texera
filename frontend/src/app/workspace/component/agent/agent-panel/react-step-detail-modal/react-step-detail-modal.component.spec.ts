@@ -23,7 +23,7 @@ import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { ReActStepDetailModalComponent } from "./react-step-detail-modal.component";
-import { ReActStep } from "../../../../service/agent/agent-types";
+import { ReActStep, ModelMessage } from "../../../../service/agent/agent-types";
 import { commonTestProviders } from "../../../../../common/testing/test-utils";
 
 describe("ReActStepDetailModalComponent", () => {
@@ -58,7 +58,7 @@ describe("ReActStepDetailModalComponent", () => {
             { type: "tool-result", toolCallId: "tc1", toolName: "addOperator", output: { type: "text", value: "ok" } },
           ],
         },
-      ] as any,
+      ],
       operatorAccess: new Map([
         [0, { viewedOperatorIds: ["op-viewed"], addedOperatorIds: ["op-added"], modifiedOperatorIds: ["op-modified"] }],
       ]),
@@ -230,7 +230,7 @@ describe("ReActStepDetailModalComponent", () => {
   });
 
   describe("getToolResultFullItems / getToolResultItems", () => {
-    function toolMessage(): any {
+    function toolMessage(): ModelMessage {
       return {
         role: "tool",
         content: [
@@ -264,7 +264,7 @@ describe("ReActStepDetailModalComponent", () => {
     it("resolves tool names, content, token count and the trimmed flag", () => {
       const items = component.getToolResultFullItems(toolMessage());
 
-      // tc1: name from the part, raw string output, ~len/4 tokens, not trimmed
+      // tc1: name from the part, text output shown as-is, ~len/4 tokens, not trimmed
       expect(items[0]).toEqual({
         toolName: "addOperator",
         resultContent: "short result",
