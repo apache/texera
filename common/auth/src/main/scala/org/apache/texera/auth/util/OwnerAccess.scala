@@ -21,6 +21,7 @@ import jakarta.ws.rs.ForbiddenException
 import org.apache.texera.dao.jooq.generated.Tables.USER
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.jooq.DSLContext
+import org.jooq.impl.DSL
 
 /** The rules every shared resource applies to its owner and to the users it is shared with. */
 object OwnerAccess {
@@ -39,13 +40,18 @@ object OwnerAccess {
 
   /** The uid of the registered account with this email, or None when the email is unknown or
     * belongs to a placeholder; neither can be granted access.
+    *
+    * Matched ignoring case, like sign-up, since stored emails keep the casing the user typed. If
+    * two accounts differ only in case, the exact match wins.
     */
   def registeredUid(ctx: DSLContext, email: String): Option[Integer] =
     Option(
       ctx
         .select(USER.UID)
         .from(USER)
-        .where(USER.EMAIL.eq(email).and(USER.IS_PLACEHOLDER.isFalse))
+        .where(DSL.lower(USER.EMAIL).eq(email.trim.toLowerCase).and(USER.IS_PLACEHOLDER.isFalse))
+        .orderBy(DSL.when(USER.EMAIL.eq(email), 0).otherwise(1))
+        .limit(1)
         .fetchOne(USER.UID)
     )
 }

@@ -121,7 +121,7 @@ class WorkflowAccessResource() {
       @PathParam("privilege") privilege: String,
       @Auth user: SessionUser
   ): Unit = {
-    val isModifyingOwnAccess = email.equals(user.getEmail)
+    val isModifyingOwnAccess = email.equalsIgnoreCase(user.getEmail)
     val currentPrivilege = getPrivilege(wid, user.getUid)
     val hasExistingAccess = !currentPrivilege.eq(PrivilegeEnum.NONE)
 

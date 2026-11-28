@@ -234,6 +234,16 @@ class WorkflowAccessResourceSpec extends WorkflowAccessDatabaseSpec(withTargetUs
     )
   }
 
+  it should "grant access when the email's casing differs from the account's (issue #9738)" in {
+    seedUserWithoutAccess("new_grantee", "newgrantee@test.com")
+
+    grant("NewGrantee@Test.com", "READ", new SessionUser(userWithWrite))
+
+    assert(
+      WorkflowAccess.getPrivilege(testWorkflowWid, newGranteeUid) == PrivilegeEnum.READ
+    )
+  }
+
   it should "change an existing grantee's privilege on re-grant (READ -> WRITE)" in {
     grant("read@test.com", "WRITE", new SessionUser(userWithWrite))
 
