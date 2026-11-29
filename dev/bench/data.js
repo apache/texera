@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795869843436,
+  "lastUpdate": 1795955796166,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -24599,6 +24599,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 730.8493941764573,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "yangzhang75",
+            "username": "yangzhang75",
+            "email": "yangz75@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "90a5111e0cbc3d30ecb5ea6e2c5466217ed9e03a",
+          "message": "fix(frontend): let a dropdown opened in a workspace panel, or on the Form View, follow the scroll, and close once its control has scrolled out of view (#9527)\n\n### What changes were proposed in this PR?\n\nCloses #9502.\n\nOpen a dropdown in the operator property panel on an operator whose form\nis taller than the panel, then scroll the panel: the open list stayed at\nits old screen position while its select scrolled away beneath it. The\nsame on the Form View page, whose page scrolls, for any dropdown in a\ncard. Two causes, both needed; and once the list follows, a third thing\nshows: keep scrolling until the select is out of the panel's visible\narea, and the list keeps floating past the panel's edge, attached to a\ncontrol that is no longer in sight.\n\n1. The scrolling element was not registered with the CDK. The list is a\nCDK overlay whose reposition-on-scroll strategy hears about scrolling\nonly from containers registered as `CdkScrollable`; the panel's scroller\n(`#content`, the `overflow-y: auto` element) and the form's host\n(`:host` is the page's scroller) were not. The window's own scroll was\nhandled, inner scrollers were not.\n2. The bundle carried two `@angular/cdk` copies. `ng-zorro-antd`\ndeclares `@angular/cdk` as a regular dependency (not a peer) with the\nrange `^21.0.0`, which Yarn had resolved to a nested 21.2.8 under\n`node_modules/ng-zorro-antd/node_modules` beside the app's 21.2.14 --\neach with its own `ScrollDispatcher`, so a dropdown `nz-select` builds\nlistened to one while a `cdkScrollable` registered by the app landed in\nthe other, and registering the scroller alone changed nothing for it.\n\n- `yarn.lock`: `yarn dedupe @angular/cdk` folds ng-zorro's `^21.0.0`\ndescriptor onto the app's 21.2.14 (one lock entry now serves both), so\none copy is installed; nothing is pinned in `package.json`. A later bump\nof either side can split them again, so CI now runs `yarn dedupe --check\n@angular/cdk` right after the install (`build.yml`) and fails as soon as\na second copy comes back -- it fails on `main`'s lock today.\n- `property-editor.component.html` / `.ts`: `cdkScrollable` on\n`#content`, `CdkScrollable` imported by the component. The directive has\nno bindings; the registration is the whole point.\n- `workflow-form.component.ts`: `hostDirectives: [CdkScrollable]`, since\nthe host itself is the scroller there. A consequence worth knowing: the\nform's card list is a CDK drop list, which auto-scrolls its registered\nscrolling ancestors while a card is dragged near an edge, so a\ndrag-reorder on a long form now scrolls the page at the edges, as the\nCDK intends.\n- `common/overlay/follow-or-close-scroll-strategy.ts`, provided app-wide\nin `app.module.ts` through the CDK's\n`CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG`: the scroll strategy of every\n`cdkConnectedOverlay` (ng-zorro's select, cascader and pickers open\ntheir lists through it). It is the CDK's reposition behaviour -- the\nlist follows its control while a registered container scrolls -- plus\none rule: once the control has scrolled fully out of its container's\nview, the overlay is detached, and the component closes (ng-zorro's\ncomponents react to `detach`). \"Fully out\", not merely clipped, so a\ncontrol half under the panel's edge keeps its list. The CDK computes\n\"origin out of view\" only against the containers the position strategy\nis given, and in this CDK version the directive gives it none, so the\nstrategy supplies them: the `cdkScrollable` ancestors of the element the\noverlay's template lives in. The CDK's own `autoClose` option watches\nthe viewport only. The config's `scrollStrategy` is a getter: the\ndirective reads it once in its constructor, so each overlay gets a\nstrategy of its own (the CDK's per-overlay factory token is not public\nin this version), read in the directive's injection context so the\nstrategy knows its element. The same config sets `lockPosition`: the\nside a list opens on (below its control, or above when the viewport\nleaves no room below) is chosen when it opens and kept while it follows\nthe scroll, instead of flipping from below to above and back as the\ncontrol nears the viewport's bottom; a reopened list chooses afresh.\n- The left panel, the result panel and the agent panel have the same\nshape -- an `#content` scroller with overlays inside -- and get the same\n`cdkScrollable`, so the fix is not re-reported per panel. What the\nregistration buys depends on the overlay: a select's list (the\nconsole's, the agent chat's) follows and closes; the operator menu's\nautocomplete and the console's dropdowns only follow, since\n`nzAutocomplete` and `nz-dropdown` open their overlays with the CDK's\nreposition strategy directly and never read the default config the\nfollow-or-close strategy is provided through.\n\n#### Video\n\n**Before**\n\n\nhttps://github.com/user-attachments/assets/49afda61-fc13-46fe-9f48-175f4d2efa97\n\n**After**\n\n\nhttps://github.com/user-attachments/assets/524d10e8-7ca1-4f55-9f5c-85523bfe7e9e\n\n### Any related issues, documentation, discussions?\n\nCloses #9502. Found while building the UDF parameter pickers (#9338);\nindependent of them.\n\n### How was this PR tested?\n\n- Each registered scroller has a spec that pins the registration rather\nthan the directive's presence: the `CdkScrollable` resolved from\n`#content` (or from the form's host, after `ngOnInit`, where a host\ndirective registers) is in the root `ScrollDispatcher`'s\n`scrollContainers` -- `property-editor.component.spec.ts`,\n`workflow-form.rendered.spec.ts`, `left-panel.component.spec.ts`,\n`result-panel.component.spec.ts`, `agent-panel.component.spec.ts`.\nDeletion-checked: removing a registration fails its test.\n- One cdk in the bundle:\n`node_modules/ng-zorro-antd/node_modules/@angular/cdk` no longer exists;\nthe scrolling module's `VIRTUAL_SCROLL_STRATEGY` token and the bidi\nmodule's `cdk-dir-doc` token each appear once in the production `dist`,\nagainst twice in a build from `main`'s lock file. `yarn dedupe --check\n@angular/cdk` exits 0 here and 1 on `main`.\n- `follow-or-close-scroll-strategy.spec.ts`: the strategy repositions on\nevery scroll while enabled and stops once disabled; hands the position\nstrategy the scroll containers around the overlay's owner; detaches the\noverlay once the CDK reports the origin fully out of view (deferred past\nthe position being applied) and only then, not while merely clipped, and\nnot when the overlay was closed in the meantime; falls back to following\nalone for a non-connected position strategy or an overlay with no\nanchor; enables once per attachment and forgets the overlay on detach;\nthe provider hands out a fresh strategy per read, inside and outside an\ninjection context, and locks the position. Deletion-checked: each rule\nhas a case that fails without it.\n- The full frontend suite, eslint, prettier and the production (AOT)\nbuild pass.\n- By hand on a local deployment: before, scrolling the Form View page\nmoved a select 92 px and left its open list where it opened, and the\nproperty panel did the same; after, the list follows the select on both\npages, and once the select has scrolled out of the panel's visible area\nthe list is gone and the select reads as closed.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nYes. Generated-by: Claude Code (Claude Fable 5.1, Anthropic).\nCo-authored with Claude, reviewed line by line by the author before\nsubmission.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Fable 5.1 <noreply@anthropic.com>",
+          "timestamp": "2026-11-29T07:03:40Z",
+          "url": "https://github.com/apache/texera/commit/90a5111e0cbc3d30ecb5ea6e2c5466217ed9e03a"
+        },
+        "date": 1795955795195,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 862.5542206758442,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 2079.2416506515738,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 2408.7407341256962,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1238.8802859734124,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 2321.8047720046516,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 2477.3233517118288,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1357.167848128553,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 2259.2789040114862,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 2505.863461456172,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 1283.9915966524934,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1860.1217485324348,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1917.662514541882,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 1198.7379574103015,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1878.1684883759547,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1915.1774947310882,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 1353.4134413335605,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1844.9925484634678,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1928.2598910209842,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 805.3136430282108,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 996.3189155967762,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 1056.0649860790231,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 891.0248897917043,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 1049.5629503714274,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 1013.1927911606167,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 778.3457481724397,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 895.9265723753234,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 950.4719205894863,
             "unit": "tuples/sec"
           }
         ]
