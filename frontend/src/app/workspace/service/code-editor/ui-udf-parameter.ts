@@ -20,7 +20,13 @@
 import contract from "../../../../../../common/workflow-operator/src/main/resources/udf/ui-parameter-types.json";
 import type { AttributeType, SchemaAttribute } from "../../types/workflow-compiling.interface";
 
-export type UiUdfParameter = Readonly<{ attribute: SchemaAttribute; value: string; inputType?: string }>;
+export type UiUdfParameter = Readonly<{
+  attribute: SchemaAttribute;
+  value: string;
+  inputType?: string;
+  /** The values this parameter offers, when it declared a readable set. Absent, not [], otherwise. */
+  choices?: ReadonlyArray<string>;
+}>;
 export type UiUdfLanguage = "python" | "r" | "java";
 export class UiUdfParametersParseError extends Error {}
 export class UiUdfParametersEditError extends Error {}
@@ -36,20 +42,41 @@ export const UI_PARAMETER_TOKENS: Readonly<Partial<Record<AttributeType, string>
 export const INPUT_TYPES_BY_RESOURCE_TOKEN: Readonly<Record<string, string>> = contract.resources;
 export const MODEL_INPUT_TYPE = contract.resources.MODEL;
 export const DATASET_INPUT_TYPE = contract.resources.DATASET;
+// A dataset version and one file inside it are different answers, so they are different
+// resources: DATASET names a version, DATASET_FILE a file in one.
+export const DATASET_FILE_INPUT_TYPE = contract.resources.DATASET_FILE;
+
+// A file in a dataset can only be named from Python: pytexera reads the picked path through the
+// dataset API, while an R or Java UDF receives the directory its version is mounted at, which no
+// file path names. The other languages' parsers treat the kind like a resource they do not know,
+// and the Scala side refuses it for them too.
+const PYTHON_ONLY_INPUT_TYPES: ReadonlySet<string> = new Set([DATASET_FILE_INPUT_TYPE]);
+
+function isResourceDeclarableIn(language: UiUdfLanguage, inputType: string): boolean {
+  return (
+    Object.values(INPUT_TYPES_BY_RESOURCE_TOKEN).includes(inputType) &&
+    (language === "python" || !PYTHON_ONLY_INPUT_TYPES.has(inputType))
+  );
+}
 
 export function createUiParameter(
+  language: UiUdfLanguage,
   attributeName: string | undefined,
   attributeType: AttributeType | undefined,
-  inputType?: string
+  inputType?: string,
+  choices?: ReadonlyArray<string>
 ): UiUdfParameter | undefined {
-  if (
-    !attributeName ||
-    !attributeType ||
-    !UI_PARAMETER_TYPES.includes(attributeType) ||
-    (inputType && (!Object.values(INPUT_TYPES_BY_RESOURCE_TOKEN).includes(inputType) || attributeType !== "string"))
-  )
-    return undefined;
-  return { attribute: { attributeName, attributeType }, value: "", ...(inputType ? { inputType } : {}) };
+  if (!attributeName || !attributeType || !UI_PARAMETER_TYPES.includes(attributeType)) return undefined;
+  // What a resource parameter receives is a path the user picked, so it has to be a string.
+  if (inputType && (!isResourceDeclarableIn(language, inputType) || attributeType !== "string")) return undefined;
+  return {
+    attribute: { attributeName, attributeType },
+    value: "",
+    ...(inputType ? { inputType } : {}),
+    // A resource's value is a path picked in its browser, which no fixed set could contain, so
+    // the two never combine; pytexera raises on the same pair.
+    ...(choices && !inputType ? { choices } : {}),
+  };
 }
 
 export function assertUniqueParameterNames(parameters: UiUdfParameter[]): UiUdfParameter[] {

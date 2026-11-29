@@ -27,6 +27,7 @@ import { NzIconDirective } from "ng-zorro-antd/icon";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
 import {
+  DATASET_FILE_INPUT_TYPE,
   DATASET_INPUT_TYPE,
   MODEL_INPUT_TYPE,
   UiUdfParametersEditError,
@@ -34,7 +35,7 @@ import {
 } from "../../service/code-editor/ui-udf-parameters-parser.service";
 import { UiUdfParametersSyncService } from "../../service/code-editor/ui-udf-parameters-sync.service";
 import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
-import { UI_PARAMETER_TYPES } from "../../service/code-editor/ui-udf-parameter";
+import { UI_PARAMETER_TYPES, type UiUdfParameter } from "../../service/code-editor/ui-udf-parameter";
 import type { AttributeType } from "../../types/workflow-compiling.interface";
 import { fieldOperatorID, renderedInFormView, renderedReadOnly } from "../../util/custom-formly-type";
 import { subFieldLabel, subFieldsInView } from "../../../common/formly/sub-field-view";
@@ -55,10 +56,25 @@ type UiUdfParameterColumn = Readonly<{
 
 const VALUE_COLUMN: UiUdfParameterColumn = { label: "Value", key: "value", path: "value", disabled: false };
 const RESOURCE_VALUE_EDITOR = "resourcevalue";
-const RESOURCE_INPUT_TYPES: ReadonlySet<string> = new Set([MODEL_INPUT_TYPE, DATASET_INPUT_TYPE]);
+const CHOICES_VALUE_EDITOR = "constrainedvalue";
+/** Stamped on a value cell's props with the editor identity it was last configured as. */
+const EDITOR_IDENTITY_PROP = "uiUdfEditor";
+const RESOURCE_INPUT_TYPES: ReadonlySet<string> = new Set([
+  MODEL_INPUT_TYPE,
+  DATASET_INPUT_TYPE,
+  DATASET_FILE_INPUT_TYPE,
+]);
 
 /** The resource a row's value names, or "" for free text. */
 const resourceOf = (inputType?: string): string => (inputType && RESOURCE_INPUT_TYPES.has(inputType) ? inputType : "");
+
+/**
+ * Which editor a row's value cell needs, as one comparable string. Formly re-renders a cell
+ * only when handed a new config, so a row is rebuilt when this changes -- which covers a row
+ * gaining, losing or reordering its choices, not just one that changed resource.
+ */
+const editorIdentityOf = (row?: Partial<UiUdfParameter>): string =>
+  `${resourceOf(row?.inputType)}|${(row?.choices ?? []).join("\0")}`;
 
 /** Renders inferred UDF UI parameters with editable values and locked name/type columns. */
 @Component({
@@ -77,8 +93,6 @@ const resourceOf = (inputType?: string): string => (inputType && RESOURCE_INPUT_
 })
 export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> {
   private readonly disabledStateConfigured = new WeakMap<FormlyFieldConfig, boolean>();
-  // The resource each row's value editor was configured for.
-  private readonly rowResources = new WeakMap<FormlyFieldConfig, string>();
   // The controls of the cells currently locked, and the controls that carry the hold hook (see keepLocked).
   private readonly lockedControls = new WeakSet<AbstractControl>();
   private readonly hookedControls = new WeakSet<AbstractControl>();
@@ -172,13 +186,13 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
 
   override onPopulate(field: FormlyFieldConfig): void {
     this.configureRowTemplate(this.getFieldArrayTemplate(field));
-    this.dropRowsWhoseResourceChanged(field, this.parameterRows(field));
+    this.dropRowsWhoseEditorChanged(field, this.parameterRows(field));
     super.onPopulate(field);
     const rows = this.parameterRows(field);
     // A reader's card arrives with props.disabled on the field (the Form View's lock); the value
     // column's "editable" below must not undo it.
     const locked = field.props?.disabled === true;
-    field.fieldGroup?.forEach((rowField, index) => this.configureRowFields(rowField, rows[index]?.inputType, locked));
+    field.fieldGroup?.forEach((rowField, index) => this.configureRowFields(rowField, rows[index], locked));
     this.hostColumnLabels(field);
   }
 
@@ -254,7 +268,7 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
    * The parameter rows. Before Formly narrows `model` to this field's own array it still holds
    * the whole operator's properties, so the array is taken from this field's key in that case.
    */
-  private parameterRows(field: FormlyFieldConfig): ReadonlyArray<{ inputType?: string } | undefined> {
+  private parameterRows(field: FormlyFieldConfig): ReadonlyArray<Partial<UiUdfParameter> | undefined> {
     const model: unknown = Array.isArray(field.model)
       ? field.model
       : (field.model as Record<string, unknown> | undefined)?.[String(field.key)];
@@ -274,37 +288,64 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
     this.configureRowColumns(rowField, this.setDisabledMetadata.bind(this));
   }
 
-  private configureRowFields(rowField: FormlyFieldConfig | undefined, inputType?: string, locked = false): void {
+  private configureRowFields(
+    rowField: FormlyFieldConfig | undefined,
+    row?: Partial<UiUdfParameter>,
+    locked = false
+  ): void {
     this.configureRowColumns(rowField, (field, disabled) => this.configureDisabledState(field, disabled || locked));
-    this.configureValueEditor(rowField, inputType);
+    this.configureValueEditor(rowField, row);
   }
 
-  /** A row whose value names a resource is edited with that resource's browser, not a text box. */
-  private configureValueEditor(rowField: FormlyFieldConfig | undefined, inputType?: string): void {
-    if (!rowField) return;
-    const resource = resourceOf(inputType);
-    this.rowResources.set(rowField, resource);
-    const valueField = this.getColumnField(rowField, VALUE_COLUMN);
-    if (!valueField || !resource) return;
-    valueField.type = RESOURCE_VALUE_EDITOR;
-    valueField.props = { ...(valueField.props ?? {}), resource };
+  /**
+   * A row whose value names a resource is edited with that resource's browser, and a row that
+   * offers a fixed set of values with a dropdown of them; anything else keeps the text box. The
+   * editor the cell was configured as is stamped on the cell itself, where whichever component
+   * instance Formly populates with next can read it back (see dropRowsWhoseEditorChanged).
+   */
+  private configureValueEditor(rowField: FormlyFieldConfig | undefined, row?: Partial<UiUdfParameter>): void {
+    const valueField = rowField && this.getColumnField(rowField, VALUE_COLUMN);
+    if (!valueField) return;
+    valueField.props = { ...valueField.props, [EDITOR_IDENTITY_PROP]: editorIdentityOf(row) };
+    const resource = resourceOf(row?.inputType);
+    if (resource) {
+      valueField.type = RESOURCE_VALUE_EDITOR;
+      valueField.props = { ...valueField.props, resource };
+      return;
+    }
+    if (row?.choices?.length) {
+      valueField.type = CHOICES_VALUE_EDITOR;
+      valueField.props = { ...valueField.props, acceptedValues: [...row.choices] };
+    }
   }
 
   /**
    * Formly keeps a row's config when the parameters are rebuilt from the code, and re-renders a
-   * cell only when handed a new config. A row whose resource changed is therefore dropped, with
+   * cell only when handed a new config. A row whose editor changed is therefore dropped, with
    * every row after it, so Formly rebuilds them from the template with the editor they now need.
+   *
+   * What a cell was configured as is read off the cell, not kept on this instance: Formly
+   * populates a field through a detached instance of this type until the field renders, and
+   * through the rendered one afterwards, so a record kept here would be read by another instance.
    */
-  private dropRowsWhoseResourceChanged(
+  private dropRowsWhoseEditorChanged(
     field: FormlyFieldConfig,
-    rows: ReadonlyArray<{ inputType?: string } | undefined>
+    rows: ReadonlyArray<Partial<UiUdfParameter> | undefined>
   ): void {
     const rowFields = field.fieldGroup ?? [];
-    const firstChanged = rowFields.findIndex(
-      (rowField, index) =>
-        this.rowResources.has(rowField) && this.rowResources.get(rowField) !== resourceOf(rows[index]?.inputType)
-    );
+    const firstChanged = rowFields.findIndex((rowField, index) => {
+      const configuredAs = this.editorIdentityOfField(rowField);
+      // A cell never configured is about to be, in place; only a cell already set up as
+      // something else needs Formly to hand the renderer a new config.
+      return configuredAs !== undefined && configuredAs !== editorIdentityOf(rows[index]);
+    });
     if (firstChanged >= 0) rowFields.splice(firstChanged);
+  }
+
+  /** The editor a row's value cell was last configured as; undefined for a cell not configured yet. */
+  private editorIdentityOfField(rowField: FormlyFieldConfig): string | undefined {
+    const stamped = this.getColumnField(rowField, VALUE_COLUMN)?.props?.[EDITOR_IDENTITY_PROP];
+    return typeof stamped === "string" ? stamped : undefined;
   }
 
   private configureRowColumns(

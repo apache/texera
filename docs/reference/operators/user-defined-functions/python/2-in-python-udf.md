@@ -56,7 +56,8 @@ tags: [user-defined-functions, python]
 # 
 # Define UiParameter inside open() of ProcessTupleOperator, ProcessBatchOperator, or ProcessTableOperator.
 # Example: self.count = self.UiParameter("count", AttributeType.INT).value
-# Add value=Resource.MODEL or Resource.DATASET to pick a version; the value is its mount directory.
+# Add value=Resource.MODEL to pick a model version (the value is its mount directory), value=Resource.DATASET or
+# Resource.DATASET_FILE to pick a dataset version or a file in one (the value is its path), or choices=[...] for a dropdown.
 # See the Python UDF operator documentation for supported types and behavior.
 
 from pytexera import *

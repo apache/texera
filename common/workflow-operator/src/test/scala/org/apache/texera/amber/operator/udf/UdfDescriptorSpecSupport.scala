@@ -112,6 +112,12 @@ private[udf] trait UdfDescriptorSpecSupport extends Matchers {
   protected final def datasetParameter(name: String, value: String): UiUDFParameter =
     parameter(name, value, AttributeType.STRING, "dataset")
 
+  protected final def datasetFileParameter(name: String, value: String): UiUDFParameter =
+    parameter(name, value, AttributeType.STRING, "dataset_file")
+
+  protected final def modelParameter(name: String, value: String): UiUDFParameter =
+    parameter(name, value, AttributeType.STRING, "model")
+
   private def parameter(
       name: String,
       value: String,

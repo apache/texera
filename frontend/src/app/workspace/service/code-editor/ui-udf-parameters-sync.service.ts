@@ -106,7 +106,7 @@ export class UiUdfParametersSyncService {
 
     this.clearParseError(operatorId);
 
-    if (isEqual(existingParameters, mergedParameters)) return;
+    if (isEqual(normaliseForComparison(existingParameters), normaliseForComparison(mergedParameters))) return;
 
     this.uiParametersChangedSubject.next({ operatorId, parameters: mergedParameters });
   }
@@ -118,14 +118,22 @@ export class UiUdfParametersSyncService {
   ): UiUdfParameter[] {
     const parsedParameters = this.uiUdfParametersParserService.parse(code, language);
     // A value carries over only while the row names the same kind of resource: a model path
-    // left in a row that now names a dataset would resolve to the wrong thing.
+    // left in a row that now names a dataset would resolve to the wrong thing, a version left
+    // in a row that now names a file inside one would answer it with a directory, and a
+    // literal value left in a row that now names a dataset would sit in its browser as a path
+    // that is not one. Choices are deliberately NOT part of this key: adding an option to an
+    // existing list would then clear the value every saved workflow had already chosen.
     const rowKey = (parameter: UiUdfParameter) => `${parameter.attribute.attributeName}:${parameter.inputType ?? ""}`;
     const existingValues = new Map(existingParameters.map(parameter => [rowKey(parameter), parameter.value] as const));
 
-    return parsedParameters.map(parameter => ({
-      ...parameter,
-      value: existingValues.get(rowKey(parameter)) ?? "",
-    }));
+    return parsedParameters.map(parameter => {
+      const carried = existingValues.get(rowKey(parameter)) ?? "";
+      // A carried value the row no longer offers would sit in the dropdown as a value the
+      // user cannot pick again, so it is dropped -- but only when the row actually declares
+      // a set, so a row whose choices became unreadable mid-edit keeps what was filled in.
+      const keepsCarried = !parameter.choices || parameter.choices.includes(carried);
+      return { ...parameter, value: keepsCarried ? carried : "" };
+    });
   }
 
   /**
@@ -169,4 +177,18 @@ export class UiUdfParametersSyncService {
   private clearParseError(operatorId: string): void {
     this.uiParametersParseErrorSubject.next({ operatorId });
   }
+}
+
+/**
+ * The shape to compare a stored row against a freshly parsed one. The backend writes an absent
+ * choices list as `[]` and an empty inputType as `""`, while the parser omits both keys; without
+ * this the shapes never match and every open of the code editor would write the workflow again.
+ */
+function normaliseForComparison(parameters: UiUdfParameter[]): unknown[] {
+  return parameters.map(parameter => ({
+    attribute: parameter.attribute,
+    value: parameter.value,
+    inputType: parameter.inputType ?? "",
+    choices: parameter.choices ?? [],
+  }));
 }

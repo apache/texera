@@ -32,7 +32,7 @@ UI parameters use one metadata contract with language-specific syntax and runtim
 | Declaration parsers | `python-ui-udf-parameters-parser.ts`, `r-ui-udf-parameters-parser.ts`, `java-ui-udf-parameters-parser.ts` | Read and edit each language's syntax; delegate metadata policy |
 | Editor synchronization | `UiUdfParametersSyncService` | Observe Yjs and preserve user values by name and resource kind |
 | Compilation | Python/R/Java injector adapters | Validate the shared model and encode values using the appropriate runtime API |
-| Resource binding | `UdfUiParameterSupport` | Resolve selected versions into mount directories at execution time |
+| Resource binding | `UdfUiParameterSupport` | Resolve selected versions into mount directories at execution time for the kinds a language mounts (R and Java: every resource; Python: models only — a Python dataset or dataset_file parameter is handed its path and read through the dataset API) |
 | Runtime | PyTexera SDK / `texera-rudf` SDK / JVM | Construct native values and maintain per-operator state |
 
 ```text
@@ -51,7 +51,7 @@ Native conversions remain language-specific. For example, R uses `bit64::integer
 
 ## Contract tests
 
-`common/workflow-operator/src/test/resources/udf/ui-parameter-contract.json` supplies declaration, metadata, and runtime value cases. Frontend tests run the declaration cases against all three parsers. Scala runs the metadata cases against all three injectors. Python tests check the same values against the Python SDK and the compiled Python/R code.
+`common/workflow-operator/src/test/resources/udf/ui-parameter-contract.json` supplies declaration, metadata, and runtime value cases. Frontend tests run the declaration cases against all three parsers. Scala runs the metadata cases against all three injectors. Python tests check the same values against the Python SDK and the compiled Python/R code. A declaration or metadata case may carry `languages` (a subset of python/r/java); the frontend expects no parameter and the Scala injectors an error from a language not listed (today `dataset_file` is Python-only).
 
 `UiParameterIntegrationFixtures` generates code through the actual Scala injectors. The integration suite passes that code to Amber's `ExecutorManager` and the actual `texera-rudf` table/tuple source/processing executors. It checks Arrow round-trips, exact long values, Unicode and escaped strings, booleans, timestamps, resource directories, invalid values, and Windows line endings. SDK tests in the plugin cover operator isolation and legacy script compatibility.
 

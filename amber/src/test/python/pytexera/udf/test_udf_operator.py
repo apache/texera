@@ -316,6 +316,107 @@ class TestUiParameterSupport:
         assert operator.model_parameter.value == "/mnt/texera-mounts/model-1/abc123"
         assert operator.model_parameter.resource is Resource.MODEL
 
+    def test_dataset_parameter_receives_the_path_it_names(self):
+        operator = _make_param_op(
+            {
+                "reads": "/dataset/me@x.com/reads/v2/query.h5ad",
+                "whole_version": "/dataset/me@x.com/reads/v2",
+            },
+            (
+                "file_parameter",
+                ("reads", AttributeType.STRING),
+                {"value": Resource.DATASET_FILE},
+            ),
+            (
+                "version_parameter",
+                ("whole_version", AttributeType.STRING),
+                {"value": Resource.DATASET},
+            ),
+        )()
+
+        operator.open()
+
+        # Either dataset path reaches the UDF as picked -- a file for DATASET_FILE,
+        # the version holding the files for DATASET -- and neither is swapped for a
+        # mount directory, so both are readable on any deployment.
+        assert operator.file_parameter.value == "/dataset/me@x.com/reads/v2/query.h5ad"
+        assert operator.version_parameter.value == "/dataset/me@x.com/reads/v2"
+        assert operator.file_parameter.resource is Resource.DATASET_FILE
+        assert operator.version_parameter.resource is Resource.DATASET
+
+    def test_choices_are_offered_and_do_not_constrain_the_injected_value(self):
+        operator = _make_param_op(
+            {"method": "cellbender", "tupled": "a", "count": "2"},
+            (
+                "method_parameter",
+                ("method", AttributeType.STRING),
+                {"choices": ["soupx", "decontx"]},
+            ),
+            (
+                "tupled_parameter",
+                ("tupled", AttributeType.STRING),
+                {"choices": ("a", "b")},
+            ),
+            (
+                "count_parameter",
+                ("count", AttributeType.INT),
+                {"choices": ["1", "2"]},
+            ),
+        )()
+
+        operator.open()
+
+        # The list drives the dropdown only: a value outside it (an older workflow,
+        # or one built by a script) still reaches the UDF as stored.
+        assert operator.method_parameter.value == "cellbender"
+        assert operator.method_parameter.choices == ("soupx", "decontx")
+        # A tuple in the source is accepted, because the frontend reads the same
+        # declaration and rejecting one of the two forms in only one place would let a
+        # parameter raise here while rendering as a plain text box there.
+        assert operator.tupled_parameter.choices == ("a", "b")
+        # The stored value is text whatever the parameter's type.
+        assert operator.count_parameter.value == 2
+        assert operator.count_parameter.choices == ("1", "2")
+
+    def test_choices_reject_what_cannot_become_a_dropdown(self):
+        operator = _PassthroughUdfOperator()
+
+        with pytest.raises(TypeError, match="must be a list or tuple"):
+            operator.UiParameter("m", AttributeType.STRING, choices="soupx")
+        with pytest.raises(TypeError, match="must all be strings"):
+            operator.UiParameter("m", AttributeType.STRING, choices=["soupx", 3])
+        with pytest.raises(ValueError, match="cannot be empty"):
+            operator.UiParameter("m", AttributeType.STRING, choices=[])
+        with pytest.raises(ValueError, match="duplicate"):
+            operator.UiParameter("m", AttributeType.STRING, choices=["a", "a"])
+        with pytest.raises(ValueError, match="cannot be blank"):
+            operator.UiParameter("m", AttributeType.STRING, choices=["a", " "])
+
+    def test_choices_cannot_be_a_resource(self):
+        operator = _PassthroughUdfOperator()
+
+        # choices= once named a resource too; a resource is named with value= only.
+        with pytest.raises(TypeError, match="value=Resource.DATASET"):
+            operator.UiParameter("d", AttributeType.STRING, choices=Resource.DATASET)
+        with pytest.raises(TypeError, match="value=Resource.MODEL"):
+            operator.UiParameter("m", AttributeType.STRING, choices=Resource.MODEL)
+        with pytest.raises(TypeError, match="value=Resource.DATASET_FILE"):
+            operator.UiParameter(
+                "f", AttributeType.STRING, choices=Resource.DATASET_FILE
+            )
+
+    def test_choices_cannot_combine_with_a_resource(self):
+        operator = _PassthroughUdfOperator()
+
+        with pytest.raises(TypeError, match="cannot combine choices"):
+            operator.UiParameter(
+                "m", AttributeType.STRING, value=Resource.DATASET, choices=["a"]
+            )
+        with pytest.raises(TypeError, match="cannot combine choices"):
+            operator.UiParameter(
+                "f", AttributeType.STRING, value=Resource.DATASET_FILE, choices=["a"]
+            )
+
     def test_resource_parameter_rejects_anything_but_a_resource(self):
         operator = _PassthroughUdfOperator()
 
@@ -325,12 +426,20 @@ class TestUiParameterSupport:
     def test_resource_parameter_must_be_a_string(self):
         operator = _PassthroughUdfOperator()
 
-        # What the UDF receives is a directory path.
+        # What the UDF receives is a path.
         with pytest.raises(TypeError, match="must be AttributeType.STRING"):
             operator.UiParameter("MODEL", AttributeType.INT, value=Resource.DATASET)
+        with pytest.raises(TypeError, match="must be AttributeType.STRING"):
+            operator.UiParameter(
+                "READS", AttributeType.INT, value=Resource.DATASET_FILE
+            )
 
     def test_resource_kinds_match_the_frontend_and_backend(self):
-        assert {resource.value for resource in Resource} == {"model", "dataset"}
+        assert {resource.value for resource in Resource} == {
+            "model",
+            "dataset",
+            "dataset_file",
+        }
 
     def test_super_open_applies_injected_values_once(self):
         operator = SuperOpenParameterOperator()

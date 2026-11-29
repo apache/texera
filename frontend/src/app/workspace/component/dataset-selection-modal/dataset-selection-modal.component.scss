@@ -30,3 +30,10 @@
 .access-level {
   color: grey;
 }
+
+/* The line saying what Select will hand back: secondary text, sitting under the tree
+   where the eye lands after picking a row, not a heading or a panel of its own. */
+.selection-summary {
+  margin: 0 0 8px;
+  color: rgba(0, 0, 0, 0.45);
+}

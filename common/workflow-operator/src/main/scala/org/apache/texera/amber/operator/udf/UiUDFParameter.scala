@@ -45,11 +45,27 @@ class UiUDFParameter {
   var value: String = ""
 
   /**
-    * The Texera resource the value names — "model" or "dataset" — or empty for free text.
-    * Inferred from the UDF's source (`value=Resource.MODEL`), like `attribute`. A resource value
-    * is a version path, turned into the directory that version is mounted at when the run starts.
+    * The Texera resource the value names — "model", "dataset" or "dataset_file" — or empty for free
+    * text. Inferred from the UDF's source (`value=Resource.MODEL`), like `attribute`, and picked in
+    * that resource's browser. A model's value is a version path, turned into the directory that
+    * version is mounted at when the run starts; a dataset's is a version path and a dataset_file's
+    * one file inside a version. A Python UDF receives either as it stands (pytexera reads it
+    * through the dataset API); R and Java mount a dataset version.
     */
   @JsonProperty()
   @JsonSchemaTitle("Input type")
   var inputType: String = ""
+
+  /**
+    * The values this parameter offers, or empty for free text. Inferred from the UDF's source
+    * (`choices=["a", "b"]`), like `attribute`, and rendered as a dropdown.
+    *
+    * Not enforced here on purpose: the stored list is a cache of a declaration that can be older
+    * than the code, so rejecting a value outside it would tell an author their own code is wrong,
+    * and dropping an option would make every saved workflow that chose it fail to compile. A JSON
+    * `null` is tolerated and never dereferenced.
+    */
+  @JsonProperty()
+  @JsonSchemaTitle("Choices")
+  var choices: List[String] = List()
 }

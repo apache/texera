@@ -223,24 +223,141 @@ describe("UiUdfParametersComponent", () => {
         { key: "attributeName", formControl: new FormControl("SOURCE") },
         { key: "attributeType", formControl: new FormControl("string") },
       ]);
-    const resourceRow = columns();
+    const modelRow = columns();
+    const datasetRow = columns();
+    const datasetFileRow = columns();
     const plainRow = columns();
     const unknownRow = columns();
 
     component.onPopulate({
-      model: [{ inputType: "model" }, {}, { inputType: "workflow" }],
-      fieldGroup: [resourceRow, plainRow, unknownRow],
+      model: [
+        { inputType: "model" },
+        { inputType: "dataset" },
+        { inputType: "dataset_file" },
+        {},
+        { inputType: "workflow" },
+      ],
+      fieldGroup: [modelRow, datasetRow, datasetFileRow, plainRow, unknownRow],
     } as FormlyFieldConfig);
 
     const valueOf = (row: FormlyFieldConfig) => component.getColumnField(row, component.fieldColumns[0]);
-    expect(valueOf(resourceRow)?.type).toBe("resourcevalue");
-    expect(valueOf(resourceRow)?.props?.resource).toBe("model");
+    expect(valueOf(modelRow)?.type).toBe("resourcevalue");
+    expect(valueOf(modelRow)?.props?.resource).toBe("model");
+    expect(valueOf(datasetRow)?.type).toBe("resourcevalue");
+    expect(valueOf(datasetRow)?.props?.resource).toBe("dataset");
+    // A version and a file in one are different resources, each with its own browser.
+    expect(valueOf(datasetFileRow)?.type).toBe("resourcevalue");
+    expect(valueOf(datasetFileRow)?.props?.resource).toBe("dataset_file");
     expect(valueOf(plainRow)?.type).toBeUndefined();
+    expect(valueOf(plainRow)?.props?.["resource"]).toBeUndefined();
     expect(valueOf(unknownRow)?.type).toBeUndefined();
+    expect(valueOf(unknownRow)?.props?.["resource"]).toBeUndefined();
+  });
+
+  it("should edit a row that offers a fixed set of values with a dropdown", () => {
+    const columns = () =>
+      rowConfig([
+        { key: "value", formControl: new FormControl("") },
+        { key: "attributeName", formControl: new FormControl("METHOD") },
+        { key: "attributeType", formControl: new FormControl("string") },
+      ]);
+    const choicesRow = columns();
+    const plainRow = columns();
+    const emptyChoicesRow = columns();
+
+    component.onPopulate({
+      model: [{ choices: ["soupx", "decontx"] }, {}, { choices: [] }],
+      fieldGroup: [choicesRow, plainRow, emptyChoicesRow],
+    } as FormlyFieldConfig);
+
+    const valueOf = (row: FormlyFieldConfig) => component.getColumnField(row, component.fieldColumns[0]);
+    expect(valueOf(choicesRow)?.type).toBe("constrainedvalue");
+    expect(valueOf(choicesRow)?.props?.acceptedValues).toEqual(["soupx", "decontx"]);
+    expect(valueOf(plainRow)?.type).toBeUndefined();
+    expect(valueOf(emptyChoicesRow)?.type).toBeUndefined();
+  });
+
+  // The two are mutually exclusive in the declaration, so a row carrying both is a row the parser
+  // should never hand over; a resource's value is a path from its browser, which no fixed set offers.
+  it("should prefer the resource browser when a row somehow carries both", () => {
+    const row = rowConfig([
+      { key: "value", formControl: new FormControl("") },
+      { key: "attributeName", formControl: new FormControl("SOURCE") },
+      { key: "attributeType", formControl: new FormControl("string") },
+    ]);
+
+    component.onPopulate({
+      model: [{ inputType: "dataset", choices: ["a", "b"] }],
+      fieldGroup: [row],
+    } as FormlyFieldConfig);
+
+    const valueField = component.getColumnField(row, component.fieldColumns[0]);
+    expect(valueField?.type).toBe("resourcevalue");
+    expect(valueField?.props?.acceptedValues).toBeUndefined();
+  });
+
+  // Formly re-renders a cell only when handed a new config, so a changed list must drop the row.
+  it("should rebuild a row whose set of values changed", () => {
+    const columns = () =>
+      rowConfig([
+        { key: "value", formControl: new FormControl("") },
+        { key: "attributeName", formControl: new FormControl("METHOD") },
+        { key: "attributeType", formControl: new FormControl("string") },
+      ]);
+    const field = {
+      model: [{ choices: ["a", "b"] }],
+      fieldGroup: [columns()],
+      fieldArray: rowConfig([{ key: "value" }, { key: "attributeName" }, { key: "attributeType" }]),
+    } as FormlyFieldConfig;
+    component.onPopulate(field);
+    const firstRow = field.fieldGroup?.[0];
+
+    component.onPopulate({ ...field, model: [{ choices: ["a", "c"] }] } as FormlyFieldConfig);
+
+    const rebuilt = field.fieldGroup?.[0];
+    expect(rebuilt).toBeDefined();
+    expect(rebuilt).not.toBe(firstRow);
+    expect(component.getColumnField(rebuilt!, component.fieldColumns[0])?.props?.acceptedValues).toEqual(["a", "c"]);
+  });
+
+  it("should keep a row whose set of values is unchanged", () => {
+    const columns = () =>
+      rowConfig([
+        { key: "value", formControl: new FormControl("") },
+        { key: "attributeName", formControl: new FormControl("METHOD") },
+        { key: "attributeType", formControl: new FormControl("string") },
+      ]);
+    const field = { model: [{ choices: ["a", "b"] }], fieldGroup: [columns()] } as FormlyFieldConfig;
+    component.onPopulate(field);
+    const firstRow = field.fieldGroup?.[0];
+
+    component.onPopulate({ ...field, model: [{ choices: ["a", "b"] }] } as FormlyFieldConfig);
+
+    expect(field.fieldGroup?.[0]).toBe(firstRow);
+  });
+
+  // Formly populates a field through a detached instance of the widget's type until the field
+  // renders, and through the rendered one afterwards, so the record of what a cell was configured
+  // as cannot live on the instance that configured it.
+  it("drops a row whose editor changed whichever instance populates the field next", () => {
+    const columnKeys = [{ key: "value" }, { key: "attributeName" }, { key: "attributeType" }];
+    const rows: object[] = [{ attribute: { attributeName: "DATA" } }];
+    const field: FormlyFieldConfig = { model: rows, fieldArray: rowConfig(columnKeys), fieldGroup: [] };
+    component.onPopulate(field);
+    const plainRow = field.fieldGroup![0];
+
+    const other = TestBed.createComponent(UiUdfParametersComponent).componentInstance;
+    rows[0] = { inputType: "dataset_file", attribute: { attributeName: "DATA" } };
+    other.onPopulate(field);
+
+    expect(field.fieldGroup![0]).not.toBe(plainRow);
+    const valueField = other.getColumnField(field.fieldGroup![0], other.fieldColumns[0]);
+    expect(valueField?.type).toBe("resourcevalue");
+    expect(valueField?.props?.resource).toBe("dataset_file");
   });
 
   it("configures no value editor for a row formly has not built", () => {
-    expect(() => (component as any).configureValueEditor(undefined, "model")).not.toThrow();
+    expect(() => (component as any).configureValueEditor(undefined, { inputType: "model" })).not.toThrow();
   });
 
   it("should find the rows before Formly narrows the field's model to them", () => {
@@ -296,10 +413,18 @@ describe("UiUdfParametersComponent", () => {
     component.onPopulate(field);
     expect(field.fieldGroup![0]).toBe(resourceRow);
 
-    // And back to free text: the browser must not linger on the row.
-    rows[0] = { attribute: { attributeName: "DATA" } };
+    // Switching between the two dataset kinds is a changed resource like any other: the
+    // cell has to be rebuilt, or it keeps browsing versions where a file is now wanted.
+    rows[0] = { inputType: "dataset_file", attribute: { attributeName: "DATA" } };
     component.onPopulate(field);
     expect(field.fieldGroup![0]).not.toBe(resourceRow);
+    expect(valueOf(0)?.props?.resource).toBe("dataset_file");
+
+    // And back to free text: the browser must not linger on the row.
+    const fileRow = field.fieldGroup![0];
+    rows[0] = { attribute: { attributeName: "DATA" } };
+    component.onPopulate(field);
+    expect(field.fieldGroup![0]).not.toBe(fileRow);
     expect(valueOf(0)?.type).toBeUndefined();
     expect(valueOf(0)?.props?.["resource"]).toBeUndefined();
     expect(field.fieldGroup).toHaveLength(2);

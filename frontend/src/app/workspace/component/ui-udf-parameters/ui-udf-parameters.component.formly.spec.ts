@@ -20,12 +20,17 @@
 import { Component } from "@angular/core";
 import { TestBed } from "@angular/core/testing";
 import { ReactiveFormsModule, UntypedFormGroup } from "@angular/forms";
+import { By } from "@angular/platform-browser";
 import { FieldType, FieldTypeConfig, FormlyFieldConfig, FormlyForm, FormlyModule } from "@ngx-formly/core";
 import { NzInputModule } from "ng-zorro-antd/input";
+import { NzModalService } from "ng-zorro-antd/modal";
+import { NzSelectComponent } from "ng-zorro-antd/select";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { UiUdfParametersSyncService } from "../../service/code-editor/ui-udf-parameters-sync.service";
 import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
+import { ConstrainedValueComponent } from "../constrained-value/constrained-value.component";
+import { ResourceValueSelectorComponent } from "../resource-value-selector/resource-value-selector.component";
 import { UiUdfParametersComponent } from "./ui-udf-parameters.component";
 
 /**
@@ -98,10 +103,15 @@ describe("UiUdfParametersComponent under real formly", () => {
           types: [
             { name: "ui-udf-parameters", component: UiUdfParametersComponent },
             { name: "plain", component: InputCellType },
+            // The two editors the widget swaps into a value cell, under the names the app
+            // registers them by (formly-config.ts).
+            { name: "constrainedvalue", component: ConstrainedValueComponent },
+            { name: "resourcevalue", component: ResourceValueSelectorComponent },
           ],
         }),
       ],
       providers: [
+        { provide: NzModalService, useValue: { create: vi.fn() } },
         {
           provide: WorkflowActionService,
           useValue: {
@@ -217,5 +227,37 @@ describe("UiUdfParametersComponent under real formly", () => {
     await settled(fixture);
     expect(locks()).toEqual([false, true, true, true]);
     expect(inputsDisabled(fixture)).toEqual([false, true, true]);
+  });
+
+  // The widget sets a value cell's type after super.onPopulate has cloned the row from the
+  // template; its own spec pins what it sets, this pins that formly builds the cell from it.
+  it("edits a row that offers a fixed set of values with a dropdown of them, keeping its value", async () => {
+    const { fixture, form } = render(undefined, [
+      {
+        value: "decontx",
+        choices: ["soupx", "decontx"],
+        attribute: { attributeName: "method", attributeType: "string" },
+      },
+    ]);
+    // ngModel hands the dropdown its value in a microtask.
+    await settled(fixture);
+
+    const select = fixture.debugElement.query(By.css(".ui-udf-parameter-row:not(.header) nz-select"));
+    expect(select).not.toBeNull();
+    const dropdown = select.componentInstance as NzSelectComponent;
+    expect(dropdown.listOfNzOptionComponent.map(option => option.nzValue)).toEqual(["soupx", "decontx"]);
+    expect(dropdown.listOfValue).toEqual(["decontx"]);
+    expect(form.get("uiParameters.0.value")!.value).toBe("decontx");
+  });
+
+  it("edits a row that names a file in a dataset with that resource's browser", () => {
+    const { fixture } = render(undefined, [
+      { value: "", inputType: "dataset_file", attribute: { attributeName: "reads", attributeType: "string" } },
+    ]);
+
+    const button = fixture.nativeElement.querySelector(
+      ".ui-udf-parameter-row:not(.header) button.resource-value-select"
+    ) as HTMLButtonElement | null;
+    expect(button?.textContent?.trim()).toBe("Select dataset file");
   });
 });

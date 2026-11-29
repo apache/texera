@@ -28,6 +28,7 @@
     {"name": "example", "token": "TIMESTAMP", "attributeType": "timestamp"},
     {"name": "café", "token": "STRING", "resource": "DATASET", "attributeType": "string", "inputType": "dataset"},
     {"name": "model", "token": "STRING", "resource": "MODEL", "attributeType": "string", "inputType": "model"},
+    {"name": "reads", "token": "STRING", "resource": "DATASET_FILE", "attributeType": "string", "inputType": "dataset_file", "languages": ["python"]},
     {"name": "bad", "token": "BINARY"},
     {"name": "bad", "token": "STRING", "resource": "UNKNOWN"},
     {"name": "bad", "token": "INT", "resource": "MODEL"}
@@ -109,6 +110,11 @@
     {"id": "missing-string-value", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "string"}}]},
     {"id": "null-resource-kind", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "string"}, "value": "", "inputType": null}]},
     {"id": "unsupported-large_binary", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "large_binary"}, "value": "v"}], "error": "not supported"},
-    {"id": "unsupported-any", "parameters": [{"attribute": {"attributeName": "x", "attributeType": ""}, "value": "v"}], "error": "not supported"}
+    {"id": "unsupported-any", "parameters": [{"attribute": {"attributeName": "x", "attributeType": ""}, "value": "v"}], "error": "not supported"},
+    {"id": "choices", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "string"}, "value": "b", "inputType": "", "choices": ["a", "b"]}]},
+    {"id": "choices-unlisted-value", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "string"}, "value": "z", "inputType": "", "choices": ["a", "b"]}]},
+    {"id": "choices-on-resource", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "string"}, "value": "/model/owner@x.com/m/v1", "inputType": "model", "choices": ["a"]}]},
+    {"id": "null-choices", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "string"}, "value": "", "inputType": "", "choices": null}]},
+    {"id": "dataset-file", "languages": ["python"], "error": "only a Python UDF", "parameters": [{"attribute": {"attributeName": "x", "attributeType": "string"}, "value": "/dataset/owner@x.com/sales/v1/reads.csv", "inputType": "dataset_file"}]}
   ]
 }

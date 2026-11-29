@@ -27,16 +27,55 @@ from loguru import logger
 
 
 class Resource(Enum):
-    """A Texera resource whose version a UiParameter names, instead of free text.
+    """A Texera resource a UiParameter names, instead of free text.
 
         model_dir = self.UiParameter("MODEL", AttributeType.STRING, value=Resource.MODEL).value
 
-    The property panel offers that resource's browser, and the value the UDF receives
-    is the local directory the chosen version is mounted at.
+    The property panel offers that resource's browser, and the member named decides
+    what the browser asks for. These are three kinds, not one with options: MODEL is
+    a model version, and the value the UDF receives is the local directory it is
+    mounted at; DATASET is a dataset version, and DATASET_FILE is one file inside a
+    dataset version. Either dataset kind receives the path it names: a
+    dataset_file's path is a file, so DatasetFileDocument reads it as it stands,
+    while a dataset's is the version holding the files, so join a file's relative
+    path onto it first. Neither is a mount, so both read on any deployment.
     """
 
     MODEL = "model"
     DATASET = "dataset"
+    DATASET_FILE = "dataset_file"
+
+
+def _normalise_ui_parameter_choices(name: str, choices: Any) -> Optional[tuple]:
+    """
+    Validate a UiParameter's choices and return them as a tuple, or None when absent.
+
+    A list and a tuple are both accepted: the frontend reads this same declaration out
+    of the UDF source, and rejecting one of the two there but not here would let a
+    parameter raise in Python while silently rendering as a plain text box.
+    """
+    if choices is None:
+        return None
+    if isinstance(choices, (str, bytes)) or not isinstance(choices, (list, tuple)):
+        raise TypeError(
+            f"UiParameter '{name}' choices must be a list or tuple of strings, "
+            f"got {choices!r}."
+        )
+    if not choices:
+        raise ValueError(f"UiParameter '{name}' choices cannot be empty.")
+    for choice in choices:
+        if not isinstance(choice, str):
+            raise TypeError(
+                f"UiParameter '{name}' choices must all be strings, got {choice!r}. "
+                f"The stored value is a string whatever the parameter's type."
+            )
+        # The frontend drops a declaration with a blank option instead of offering
+        # an empty dropdown entry, so the same declaration must not pass here.
+        if not choice.strip():
+            raise ValueError(f"UiParameter '{name}' choices cannot be blank.")
+    if len(set(choices)) != len(choices):
+        raise ValueError(f"UiParameter '{name}' choices contain a duplicate.")
+    return tuple(choices)
 
 
 @dataclass(frozen=True)
@@ -45,6 +84,7 @@ class _UiParameterValue:
     type: AttributeType
     value: Any
     resource: Optional[Resource] = None
+    choices: Optional[tuple] = None
 
 
 class _UiParameterSupport:
@@ -119,8 +159,28 @@ class _UiParameterSupport:
         """
         Return the current UI parameter value parsed as attr_type.
 
-        Pass value=Resource.MODEL or value=Resource.DATASET to have it name a version
-        of that resource; the parameter must then be a string.
+        Pass value=Resource.MODEL, value=Resource.DATASET or
+        value=Resource.DATASET_FILE to have the parameter name a resource instead
+        of holding free text; it must then be a string, and the property panel
+        opens that resource's browser.
+
+        A dataset parameter names a version ("/dataset/<owner>/<dataset>/<version>")
+        and a dataset_file parameter one file inside a version (that path plus the
+        file's relative path); each browser answers only its own kind, so a version
+        picker never returns a file. Either value reaches the UDF as it stands: hand
+        a dataset_file's path to DatasetFileDocument, and join a file's relative path
+        onto a dataset's version path before doing the same, since the version names
+        the files rather than being one. Neither is swapped for a mount, so both read
+        on any deployment. A model parameter names a version and receives the local
+        directory it is mounted at, and a mount exists only on a Kubernetes computing
+        unit.
+
+        Pass choices=["a", "b"] to offer a fixed set of values: the property panel
+        shows a dropdown instead of a text box. The options are written as strings
+        whatever the parameter's type, because the stored value is a string and is
+        parsed into attr_type here. A list or a tuple is accepted. choices and
+        value=Resource.* are mutually exclusive: a resource's value is picked in
+        its browser, so a fixed set of values could never match it.
 
         Re-reading the same name with the same type is idempotent. Reusing a
         name with a different type is rejected because the parsed value would be
@@ -132,6 +192,16 @@ class _UiParameterSupport:
             attr_type = kwargs.pop("type")
 
         resource = kwargs.pop("value", None)
+        raw_choices = kwargs.pop("choices", None)
+        # A resource is named with value=, which opens its browser; choices= is only
+        # ever a fixed list, so catch the mix-up with a message that says where to go.
+        if isinstance(raw_choices, Resource):
+            raise TypeError(
+                f"UiParameter '{name}' cannot take choices={raw_choices!r}: a "
+                f"resource is named with value=Resource.{raw_choices.name}, which "
+                f"opens its browser; choices only takes a fixed list of strings."
+            )
+        choices = _normalise_ui_parameter_choices(name, raw_choices)
 
         if kwargs:
             unexpected_arguments = ", ".join(sorted(kwargs))
@@ -153,11 +223,17 @@ class _UiParameterSupport:
                 raise TypeError(
                     f"UiParameter.value must be a Resource, got {resource!r}."
                 )
-            # What the UDF receives is a directory path.
+            # What the UDF receives is a path.
             if attr_type is not AttributeType.STRING:
                 raise TypeError(
                     f"UiParameter '{name}' names a {resource.name.lower()}, so its type "
                     f"must be AttributeType.STRING, not {attr_type.name}."
+                )
+            if choices is not None:
+                raise TypeError(
+                    f"UiParameter '{name}' cannot combine choices with "
+                    f"value={resource!r}: the value is picked in that resource's "
+                    f"browser, which no fixed set of choices can contain."
                 )
 
         self._ensure_ui_parameter_state()
@@ -184,6 +260,7 @@ class _UiParameterSupport:
             type=attr_type,
             value=self._parse(raw_value, attr_type),
             resource=resource,
+            choices=choices,
         )
 
     @staticmethod

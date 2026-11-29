@@ -77,12 +77,26 @@ class PythonUDFOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     buildPhysicalOp(d).executionTimeBinding shouldBe None
   }
 
-  it should "leave a resource parameter to the execution, compiling without resolving it" in {
+  it should "leave a model parameter to the execution, compiling without resolving it" in {
+    val d = new PythonUDFOpDescV2
+    d.code = tupleUdfCode
+    d.uiParameters = List(modelParameter("M", "/model/owner@x.com/m/v1"))
+    // Resolving needs a database, which this suite has none of, so compiling must not try.
+    buildPhysicalOp(d).executionTimeBinding should not be empty
+  }
+
+  it should "defer nothing for a dataset parameter: the path it holds is the value to run with" in {
     val d = new PythonUDFOpDescV2
     d.code = tupleUdfCode
     d.uiParameters = List(datasetParameter("DS", "/dataset/owner@x.com/ds/v1"))
-    // Resolving needs a database, which this suite has none of, so compiling must not try.
-    buildPhysicalOp(d).executionTimeBinding should not be empty
+    buildPhysicalOp(d).executionTimeBinding shouldBe None
+  }
+
+  it should "defer nothing for a dataset_file parameter either: the file is read by its path" in {
+    val d = new PythonUDFOpDescV2
+    d.code = tupleUdfCode
+    d.uiParameters = List(datasetFileParameter("READS", "/dataset/owner@x.com/ds/v1/reads.csv"))
+    buildPhysicalOp(d).executionTimeBinding shouldBe None
   }
 
   it should "refuse a resource parameter whose version was never chosen" in {
@@ -91,6 +105,14 @@ class PythonUDFOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     d.uiParameters = List(datasetParameter("DS", "  "))
     val failure = the[RuntimeException] thrownBy buildPhysicalOp(d)
     failure.getMessage should include("No dataset selected for the parameter 'DS'")
+  }
+
+  it should "refuse a dataset_file parameter whose file was never chosen" in {
+    val d = new PythonUDFOpDescV2
+    d.code = tupleUdfCode
+    d.uiParameters = List(datasetFileParameter("READS", ""))
+    val failure = the[RuntimeException] thrownBy buildPhysicalOp(d)
+    failure.getMessage should include("No dataset_file selected for the parameter 'READS'")
   }
 
   it should "reject a blank virtual-environment name when the default env is disabled" in {
