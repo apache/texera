@@ -650,7 +650,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@angular/cdk@npm:21.2.14":
+"@angular/cdk@npm:21.2.14, @angular/cdk@npm:^21.0.0":
   version: 21.2.14
   resolution: "@angular/cdk@npm:21.2.14"
   dependencies:
@@ -662,21 +662,6 @@ __metadata:
     "@angular/platform-browser": ^21.0.0 || ^22.0.0
     rxjs: ^6.5.3 || ^7.4.0
   checksum: 10c0/9c52a7942d8758ae0659583762ab6a56cde4fb97e3f6b47fca80e2bb0d99c4e9925a45136eefbb1442b98fd781f211fbe788adc0da2c091a5e58687d3818042f
-  languageName: node
-  linkType: hard
-
-"@angular/cdk@npm:^21.0.0":
-  version: 21.2.8
-  resolution: "@angular/cdk@npm:21.2.8"
-  dependencies:
-    parse5: "npm:^8.0.0"
-    tslib: "npm:^2.3.0"
-  peerDependencies:
-    "@angular/common": ^21.0.0 || ^22.0.0
-    "@angular/core": ^21.0.0 || ^22.0.0
-    "@angular/platform-browser": ^21.0.0 || ^22.0.0
-    rxjs: ^6.5.3 || ^7.4.0
-  checksum: 10c0/60322d314bffb232c9b20e3993d7fff0e96193085a0d86876424c1b985658ac72d133227ef73a96ea8c6bf328049f0ad166d428714802238dfc06e338bb7fa74
   languageName: node
   linkType: hard
 
@@ -6958,6 +6943,13 @@ __metadata:
   version: 4.1.12
   resolution: "@vitest/spy@npm:4.1.12"
   checksum: 10c0/4732cafd7015b4ae39616f09405e9d1e5907b6edfdcc6eeee3a70518d966453ac75b979585fa2453a70dcacee22ecfc92e4708ff4c1dcdca1cb927d3f25306ed
+  languageName: node
+  linkType: hard
+
+"@vitest/spy@patch:@vitest/spy@npm%3A4.1.12#~/.yarn/patches/@vitest-spy-npm-4.1.12-801f4da1aa.patch":
+  version: 4.1.12
+  resolution: "@vitest/spy@patch:@vitest/spy@npm%3A4.1.12#~/.yarn/patches/@vitest-spy-npm-4.1.12-801f4da1aa.patch::version=4.1.12&hash=f495f3"
+  checksum: 10c0/306b5f91656e929a2e2dd84cabfef2c8401ef1771347b5f2f9c50b78d8cabd54acd40c7952dfee7b27ac14ad67b53fca0333fc002e468e35ac788b66f496179c
   languageName: node
   linkType: hard
 

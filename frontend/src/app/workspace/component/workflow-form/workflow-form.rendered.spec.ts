@@ -20,6 +20,7 @@
 import { DatePipe } from "@angular/common";
 import { CdkDropList } from "@angular/cdk/drag-drop";
 import { FormGroup } from "@angular/forms";
+import { CdkScrollable, ScrollDispatcher } from "@angular/cdk/scrolling";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { ActivatedRoute, Router } from "@angular/router";
@@ -306,6 +307,18 @@ describe("WorkflowFormComponent (rendered template)", () => {
 
   beforeEach(configure);
   afterEach(() => vi.restoreAllMocks());
+
+  // An overlay opened inside follows the page's scrolling only once the scroller is registered
+  // with the CDK's ScrollDispatcher -- the registration, not the directive's presence, is what a
+  // reposition strategy consults. A list a select opens also closes once its control is out of
+  // view; one nz-dropdown or nzAutocomplete opens only follows, since those bypass the app's
+  // connected-overlay strategy.
+  it("registers its scrolling container with the CDK", () => {
+    fixture.detectChanges(); // ngOnInit: the host directive registers there
+    const scroller = fixture.debugElement.injector.get(CdkScrollable);
+
+    expect(TestBed.inject(ScrollDispatcher).scrollContainers.has(scroller)).toBe(true);
+  });
 
   it("renders the workflow's avatar and name in the title row", async () => {
     fixture.detectChanges(); // ngOnInit -> load()
@@ -890,6 +903,40 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(pills().map(e => e.classList.contains("lead-result"))).toEqual([false, true]);
     // The ring has a programmatic twin, for a reader who cannot see it.
     expect(names().map(e => e.getAttribute("aria-current"))).toEqual(["false", "true"]);
+  });
+
+  // What the result-update subscription claims: an update for a chart already on the page reaches
+  // the frame that is there, it does not get the frame rebuilt. A per-result key meant to do that
+  // used to sit on the frame; this is the assertion that would fail if one came back.
+  it("keeps the same chart frame across that step's result updates", () => {
+    const updates = new Subject<Record<string, unknown>>();
+    const wrs: any = TestBed.inject(WorkflowResultService);
+    wrs.getResultUpdateStream = () => updates.asObservable();
+    wrs.hasNonEmptyResult = () => true;
+    // A snapshot with a picture takes the visualisation branch. The frame's template is blanked
+    // above, so what is instantiated is the component instance alone, with no iframe to run.
+    wrs.getResultService = () => ({ getCurrentResultSnapshot: () => [{ "html-content": "<div>chart</div>" }] });
+    // An update re-reads the shown set from the graph (refreshShownResults), so op-1 has to be a
+    // step that is on it: with no downstream link it is a final step, shown by default.
+    const actions: any = TestBed.inject(WorkflowActionService);
+    const graph = actions.getTexeraGraph();
+    graph.getAllOperators = () => [{ operatorID: "op-1" }];
+    actions.getTexeraGraph = () => graph;
+    fixture.detectChanges();
+    finishLoad();
+    vi.spyOn(fixture.componentInstance as any, "fitVisualisations").mockImplementation(() => {});
+
+    const frame = () => fixture.debugElement.query(By.directive(VisualizationFrameContentComponent));
+    const first = frame();
+    expect(first).not.toBeNull();
+
+    updates.next({ "op-1": {} });
+    fixture.detectChanges();
+    updates.next({ "op-1": {} });
+    fixture.detectChanges();
+
+    expect(frame().componentInstance).toBe(first.componentInstance);
+    expect(frame().nativeElement).toBe(first.nativeElement);
   });
 
   it("mounts the step panel from the start, hidden until a step is selected", () => {
