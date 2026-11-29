@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795955796166,
+  "lastUpdate": 1795955798721,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -90518,6 +90518,433 @@ window.BENCHMARK_DATA = {
           {
             "name": "latency p99 / bs=1000 sw=50 sl=512",
             "value": 1443289.002,
+            "unit": "us"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "yangzhang75",
+            "username": "yangzhang75",
+            "email": "yangz75@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "90a5111e0cbc3d30ecb5ea6e2c5466217ed9e03a",
+          "message": "fix(frontend): let a dropdown opened in a workspace panel, or on the Form View, follow the scroll, and close once its control has scrolled out of view (#9527)\n\n### What changes were proposed in this PR?\n\nCloses #9502.\n\nOpen a dropdown in the operator property panel on an operator whose form\nis taller than the panel, then scroll the panel: the open list stayed at\nits old screen position while its select scrolled away beneath it. The\nsame on the Form View page, whose page scrolls, for any dropdown in a\ncard. Two causes, both needed; and once the list follows, a third thing\nshows: keep scrolling until the select is out of the panel's visible\narea, and the list keeps floating past the panel's edge, attached to a\ncontrol that is no longer in sight.\n\n1. The scrolling element was not registered with the CDK. The list is a\nCDK overlay whose reposition-on-scroll strategy hears about scrolling\nonly from containers registered as `CdkScrollable`; the panel's scroller\n(`#content`, the `overflow-y: auto` element) and the form's host\n(`:host` is the page's scroller) were not. The window's own scroll was\nhandled, inner scrollers were not.\n2. The bundle carried two `@angular/cdk` copies. `ng-zorro-antd`\ndeclares `@angular/cdk` as a regular dependency (not a peer) with the\nrange `^21.0.0`, which Yarn had resolved to a nested 21.2.8 under\n`node_modules/ng-zorro-antd/node_modules` beside the app's 21.2.14 --\neach with its own `ScrollDispatcher`, so a dropdown `nz-select` builds\nlistened to one while a `cdkScrollable` registered by the app landed in\nthe other, and registering the scroller alone changed nothing for it.\n\n- `yarn.lock`: `yarn dedupe @angular/cdk` folds ng-zorro's `^21.0.0`\ndescriptor onto the app's 21.2.14 (one lock entry now serves both), so\none copy is installed; nothing is pinned in `package.json`. A later bump\nof either side can split them again, so CI now runs `yarn dedupe --check\n@angular/cdk` right after the install (`build.yml`) and fails as soon as\na second copy comes back -- it fails on `main`'s lock today.\n- `property-editor.component.html` / `.ts`: `cdkScrollable` on\n`#content`, `CdkScrollable` imported by the component. The directive has\nno bindings; the registration is the whole point.\n- `workflow-form.component.ts`: `hostDirectives: [CdkScrollable]`, since\nthe host itself is the scroller there. A consequence worth knowing: the\nform's card list is a CDK drop list, which auto-scrolls its registered\nscrolling ancestors while a card is dragged near an edge, so a\ndrag-reorder on a long form now scrolls the page at the edges, as the\nCDK intends.\n- `common/overlay/follow-or-close-scroll-strategy.ts`, provided app-wide\nin `app.module.ts` through the CDK's\n`CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG`: the scroll strategy of every\n`cdkConnectedOverlay` (ng-zorro's select, cascader and pickers open\ntheir lists through it). It is the CDK's reposition behaviour -- the\nlist follows its control while a registered container scrolls -- plus\none rule: once the control has scrolled fully out of its container's\nview, the overlay is detached, and the component closes (ng-zorro's\ncomponents react to `detach`). \"Fully out\", not merely clipped, so a\ncontrol half under the panel's edge keeps its list. The CDK computes\n\"origin out of view\" only against the containers the position strategy\nis given, and in this CDK version the directive gives it none, so the\nstrategy supplies them: the `cdkScrollable` ancestors of the element the\noverlay's template lives in. The CDK's own `autoClose` option watches\nthe viewport only. The config's `scrollStrategy` is a getter: the\ndirective reads it once in its constructor, so each overlay gets a\nstrategy of its own (the CDK's per-overlay factory token is not public\nin this version), read in the directive's injection context so the\nstrategy knows its element. The same config sets `lockPosition`: the\nside a list opens on (below its control, or above when the viewport\nleaves no room below) is chosen when it opens and kept while it follows\nthe scroll, instead of flipping from below to above and back as the\ncontrol nears the viewport's bottom; a reopened list chooses afresh.\n- The left panel, the result panel and the agent panel have the same\nshape -- an `#content` scroller with overlays inside -- and get the same\n`cdkScrollable`, so the fix is not re-reported per panel. What the\nregistration buys depends on the overlay: a select's list (the\nconsole's, the agent chat's) follows and closes; the operator menu's\nautocomplete and the console's dropdowns only follow, since\n`nzAutocomplete` and `nz-dropdown` open their overlays with the CDK's\nreposition strategy directly and never read the default config the\nfollow-or-close strategy is provided through.\n\n#### Video\n\n**Before**\n\n\nhttps://github.com/user-attachments/assets/49afda61-fc13-46fe-9f48-175f4d2efa97\n\n**After**\n\n\nhttps://github.com/user-attachments/assets/524d10e8-7ca1-4f55-9f5c-85523bfe7e9e\n\n### Any related issues, documentation, discussions?\n\nCloses #9502. Found while building the UDF parameter pickers (#9338);\nindependent of them.\n\n### How was this PR tested?\n\n- Each registered scroller has a spec that pins the registration rather\nthan the directive's presence: the `CdkScrollable` resolved from\n`#content` (or from the form's host, after `ngOnInit`, where a host\ndirective registers) is in the root `ScrollDispatcher`'s\n`scrollContainers` -- `property-editor.component.spec.ts`,\n`workflow-form.rendered.spec.ts`, `left-panel.component.spec.ts`,\n`result-panel.component.spec.ts`, `agent-panel.component.spec.ts`.\nDeletion-checked: removing a registration fails its test.\n- One cdk in the bundle:\n`node_modules/ng-zorro-antd/node_modules/@angular/cdk` no longer exists;\nthe scrolling module's `VIRTUAL_SCROLL_STRATEGY` token and the bidi\nmodule's `cdk-dir-doc` token each appear once in the production `dist`,\nagainst twice in a build from `main`'s lock file. `yarn dedupe --check\n@angular/cdk` exits 0 here and 1 on `main`.\n- `follow-or-close-scroll-strategy.spec.ts`: the strategy repositions on\nevery scroll while enabled and stops once disabled; hands the position\nstrategy the scroll containers around the overlay's owner; detaches the\noverlay once the CDK reports the origin fully out of view (deferred past\nthe position being applied) and only then, not while merely clipped, and\nnot when the overlay was closed in the meantime; falls back to following\nalone for a non-connected position strategy or an overlay with no\nanchor; enables once per attachment and forgets the overlay on detach;\nthe provider hands out a fresh strategy per read, inside and outside an\ninjection context, and locks the position. Deletion-checked: each rule\nhas a case that fails without it.\n- The full frontend suite, eslint, prettier and the production (AOT)\nbuild pass.\n- By hand on a local deployment: before, scrolling the Form View page\nmoved a select 92 px and left its open list where it opened, and the\nproperty panel did the same; after, the list follows the select on both\npages, and once the select has scrolled out of the panel's visible area\nthe list is gone and the select reads as closed.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nYes. Generated-by: Claude Code (Claude Fable 5.1, Anthropic).\nCo-authored with Claude, reviewed line by line by the author before\nsubmission.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Fable 5.1 <noreply@anthropic.com>",
+          "timestamp": "2026-11-29T07:03:40Z",
+          "url": "https://github.com/apache/texera/commit/90a5111e0cbc3d30ecb5ea6e2c5466217ed9e03a"
+        },
+        "date": 1795955798262,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=8",
+            "value": 11015.849,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=8",
+            "value": 15311.008,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=8",
+            "value": 20061.808,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=8",
+            "value": 47201.306,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=8",
+            "value": 55057.061,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=8",
+            "value": 64524.91,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=8",
+            "value": 409557.824,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=8",
+            "value": 457508.759,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=8",
+            "value": 568022.346,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=64",
+            "value": 7773.268,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=64",
+            "value": 10333.074,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=64",
+            "value": 11604.533,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=64",
+            "value": 42818.352,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=64",
+            "value": 45996.581,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=64",
+            "value": 58381.561,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=64",
+            "value": 401346.356,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=64",
+            "value": 420731.153,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=64",
+            "value": 491398.619,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=512",
+            "value": 7116.822,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=512",
+            "value": 9623.568,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=512",
+            "value": 10147.48,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=512",
+            "value": 43774.908,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=512",
+            "value": 49508.863,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=512",
+            "value": 52248.762,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=512",
+            "value": 397541.092,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=512",
+            "value": 420037.725,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=512",
+            "value": 472581.3,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=8",
+            "value": 7503.441,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=8",
+            "value": 10654.569,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=8",
+            "value": 11874.872,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=8",
+            "value": 52649.231,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=8",
+            "value": 59611.863,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=8",
+            "value": 78763.38,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=8",
+            "value": 520126.486,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=8",
+            "value": 553399.768,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=8",
+            "value": 597297.229,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=64",
+            "value": 7588.063,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=64",
+            "value": 12162.849,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=64",
+            "value": 20633.298,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=64",
+            "value": 52755.977,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=64",
+            "value": 56810.671,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=64",
+            "value": 67439.693,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=64",
+            "value": 518615.584,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=64",
+            "value": 553976.466,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=64",
+            "value": 616862.466,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=512",
+            "value": 7090.049,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=512",
+            "value": 9982.498,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=512",
+            "value": 10384.405,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=512",
+            "value": 53981.405,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=512",
+            "value": 57980.2,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=512",
+            "value": 69947.965,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=512",
+            "value": 515456.507,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=512",
+            "value": 554188.761,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=512",
+            "value": 592981.192,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=8",
+            "value": 12293.267,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=8",
+            "value": 13805.198,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=8",
+            "value": 15423.832,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=8",
+            "value": 99084.015,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=8",
+            "value": 109695.618,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=8",
+            "value": 128225.259,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=8",
+            "value": 944461.494,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=8",
+            "value": 988379.508,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=8",
+            "value": 1027906.106,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=64",
+            "value": 10945.804,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=64",
+            "value": 13296.982,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=64",
+            "value": 15970.736,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=64",
+            "value": 94440.155,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=64",
+            "value": 103187.621,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=64",
+            "value": 111412.257,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=64",
+            "value": 982578.377,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=64",
+            "value": 1032645.504,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=64",
+            "value": 1073508.272,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=512",
+            "value": 12269.705,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=512",
+            "value": 16446.97,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=512",
+            "value": 20066.917,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=512",
+            "value": 107674.815,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=512",
+            "value": 142763.495,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=512",
+            "value": 158873.476,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=512",
+            "value": 1050752.329,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=512",
+            "value": 1107208.091,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=512",
+            "value": 1149830.041,
             "unit": "us"
           }
         ]
