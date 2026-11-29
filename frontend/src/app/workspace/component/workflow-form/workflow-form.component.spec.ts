@@ -1610,6 +1610,113 @@ describe("WorkflowFormComponent", () => {
       expect(second.props.authorName).toBe("New alias");
     });
 
+    // A section whose widget tells its rows apart (the UDF parameters table, by parameter name) may
+    // give each row its own name and eye; the form stores those under `<section path>[<row id>]`
+    // and leaves a reader for them on the section, since the rows exist only once formly built them.
+    it("leaves a per-row override reader on a repeated section: authoring writes the row's own path", () => {
+      build(formViewWorkflow).ngOnInit();
+      component.authoring = true;
+      h.formlyJsonschema.toFieldConfig = () => ({
+        fieldGroup: [
+          {
+            key: "parameters",
+            type: "array",
+            props: { label: "Parameters" },
+            fieldArray: () => ({ fieldGroup: [{ key: "value", props: { label: "Value" } }] }),
+          },
+        ],
+      });
+
+      const field = expose({
+        id: "p",
+        operatorID: "op-1",
+        propertyKey: "parameters",
+        displayName: "Parameters",
+        overrides: { "[n_hvg]": { displayName: "Genes", hidden: true } },
+      });
+
+      const rowOf = field.props.rowOverrideOf;
+      expect(rowOf("input_file")).toEqual(expect.objectContaining({ authoring: true, name: "", hidden: false }));
+      expect(rowOf("n_hvg")).toEqual(expect.objectContaining({ authoring: true, name: "Genes", hidden: true }));
+
+      // The root section's path is "", so a row's path is just its bracketed id -- and a row's
+      // name and eye write it, not the column path the per-column controls use.
+      rowOf("input_file").rename("Input file");
+      expect(h.formBindingService.setFieldOverride).toHaveBeenCalledWith("p", "[input_file]", {
+        displayName: "Input file",
+      });
+      rowOf("input_file").setHidden(true);
+      expect(h.formBindingService.setFieldOverride).toHaveBeenCalledWith("p", "[input_file]", { hidden: true });
+    });
+
+    it("keys a nested section's rows under the section's own path, for a static row template too", () => {
+      build(formViewWorkflow).ngOnInit();
+      component.authoring = true;
+      h.formlyJsonschema.toFieldConfig = () => ({
+        fieldGroup: [
+          {
+            key: "nested",
+            fieldGroup: [
+              {
+                key: "rows",
+                type: "array",
+                props: { label: "Rows" },
+                // A template object rather than a builder: the reader is for the section, whichever
+                // way its rows are made.
+                fieldArray: { fieldGroup: [{ key: "value", props: { label: "Value" } }] },
+              },
+            ],
+          },
+        ],
+      });
+
+      const field = expose({
+        id: "p",
+        operatorID: "op-1",
+        propertyKey: "nested",
+        displayName: "Nested",
+        overrides: { "rows[x]": { hidden: true } },
+      });
+
+      const rowOf = field.fieldGroup[0].props.rowOverrideOf;
+      expect(rowOf("x")).toEqual(expect.objectContaining({ hidden: true }));
+      rowOf("y").rename("Y");
+      expect(h.formBindingService.setFieldOverride).toHaveBeenCalledWith("p", "rows[y]", { displayName: "Y" });
+      // Only a section gets one: a scalar sub-field has no rows to tell apart.
+      expect(field.props.rowOverrideOf).toBeUndefined();
+    });
+
+    it("hands a reader a row's stored name and hidden state, with nothing to call", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.formlyJsonschema.toFieldConfig = () => ({
+        fieldGroup: [
+          {
+            key: "parameters",
+            type: "array",
+            props: { label: "Parameters" },
+            fieldArray: () => ({ fieldGroup: [{ key: "value", props: { label: "Value" } }] }),
+          },
+        ],
+      });
+
+      const field = expose({
+        id: "p",
+        operatorID: "op-1",
+        propertyKey: "parameters",
+        displayName: "Parameters",
+        overrides: { "[n_hvg]": { displayName: "Genes", hidden: true } },
+      });
+
+      expect(field.props.rowOverrideOf("n_hvg")).toEqual({
+        authoring: false,
+        name: "Genes",
+        hidden: true,
+        rename: undefined,
+        setHidden: undefined,
+      });
+      expect(field.props.rowOverrideOf("other")).toEqual(expect.objectContaining({ name: "", hidden: false }));
+    });
+
     it("keeps the schema's own label as the name box's fallback when the sub-field is already renamed", () => {
       // The placeholder and the "Empty keeps ..." tooltip promise what clearing the box yields; an
       // empty name deletes the override, so that is the schema label, not the old override.
