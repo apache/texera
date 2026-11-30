@@ -21,7 +21,7 @@ package org.apache.texera.amber.util
 
 import org.apache.texera.amber.operator.tags.IntegrationTest
 import org.apache.texera.common.config.UdfConfig
-import org.scalatest.Assertions.fail
+import org.scalatest.Assertions.{assertResult, cancel, fail, withClue}
 import org.scalatest.Tag
 
 import java.io.InputStream
@@ -50,6 +50,14 @@ private[amber] object PythonTestSupport {
 
   def canImportWithin(python: String, timeoutSeconds: Int, modules: String*): Boolean =
     succeeds(Seq(python, "-c", "import " + modules.mkString(", ")), timeoutSeconds)
+
+  /** The configured interpreter, or a cancelled test if none runs or it lacks `modules`. */
+  def requirePython(modules: String*): String = {
+    val python = configuredPython().getOrElse(cancel("No runnable python executable"))
+    if (!canImport(python, modules: _*))
+      cancel(s"'$python' cannot import ${modules.mkString(", ")}")
+    python
+  }
 
   private def runnable(executable: String): Boolean =
     succeeds(Seq(executable, "--version"), 5)
@@ -81,6 +89,23 @@ private[amber] object PythonTestSupport {
     script.toFile.deleteOnExit()
     Files.write(script, code.getBytes(UTF_8))
     runScript(python, script, timeoutSeconds, environment = environment)
+  }
+
+  /** Runs `code` like runSource and checks it exited cleanly. A failure, of the run or of `check`,
+    * quotes the output and the script.
+    */
+  def runPassing[A](
+      python: String,
+      prefix: String,
+      code: String,
+      timeoutSeconds: Int = 120,
+      environment: Map[String, String] = Map.empty
+  )(check: String => A): A = {
+    val (exitCode, out) = runSource(python, prefix, code, timeoutSeconds, environment)
+    withClue(s"python said:\n$out\nscript:\n$code") {
+      assertResult(0)(exitCode)
+      check(out)
+    }
   }
 
   def runScript(

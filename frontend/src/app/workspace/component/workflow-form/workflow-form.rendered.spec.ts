@@ -20,6 +20,7 @@
 import { DatePipe } from "@angular/common";
 import { CdkDropList } from "@angular/cdk/drag-drop";
 import { FormGroup } from "@angular/forms";
+import { CdkScrollable, ScrollDispatcher } from "@angular/cdk/scrolling";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { ActivatedRoute, Router } from "@angular/router";
@@ -39,6 +40,8 @@ import {
   MinusOutline,
   PlusOutline,
   UpOutline,
+  FullscreenOutline,
+  FullscreenExitOutline,
 } from "@ant-design/icons-angular/icons";
 import { EMPTY, of, Subject } from "rxjs";
 
@@ -289,6 +292,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             MinusOutline,
             PlusOutline,
             UpOutline,
+            FullscreenOutline,
+            FullscreenExitOutline,
           ],
         },
         DatePipe,
@@ -306,6 +311,18 @@ describe("WorkflowFormComponent (rendered template)", () => {
 
   beforeEach(configure);
   afterEach(() => vi.restoreAllMocks());
+
+  // An overlay opened inside follows the page's scrolling only once the scroller is registered
+  // with the CDK's ScrollDispatcher -- the registration, not the directive's presence, is what a
+  // reposition strategy consults. A list a select opens also closes once its control is out of
+  // view; one nz-dropdown or nzAutocomplete opens only follows, since those bypass the app's
+  // connected-overlay strategy.
+  it("registers its scrolling container with the CDK", () => {
+    fixture.detectChanges(); // ngOnInit: the host directive registers there
+    const scroller = fixture.debugElement.injector.get(CdkScrollable);
+
+    expect(TestBed.inject(ScrollDispatcher).scrollContainers.has(scroller)).toBe(true);
+  });
 
   it("renders the workflow's avatar and name in the title row", async () => {
     fixture.detectChanges(); // ngOnInit -> load()
@@ -841,6 +858,47 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".result .result-body")).not.toBeNull();
   });
 
+  it("offers a drawn result full screen, on its own card, only where the browser can", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+    const wrs: any = TestBed.inject(WorkflowResultService);
+    wrs.hasNonEmptyResult = () => true;
+    wrs.getResultService = () => ({ getCurrentResultSnapshot: () => [{ "html-content": "<div></div>" }] });
+    const toggle = vi.spyOn(c, "toggleFullScreen").mockImplementation(() => {});
+    const fullScreenButton = () => el('.result-zoom button[aria-label="Full screen"]');
+    c.shownResultIds = ["op-1"];
+    try {
+      // No full screen to give (as on an iPhone): the zoom controls show, a dead button does not.
+      // Set explicitly rather than left to jsdom, so this checks the page and not the environment.
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false });
+      fixture.detectChanges();
+      expect(el(".result-zoom")).not.toBeNull();
+      expect(fullScreenButton()).toBeNull();
+
+      // With one, the button sends its own card, the element that carries the step's id.
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+      fixture.detectChanges();
+      const card = el(".result")!;
+      expect(card.dataset.resultId).toBe("op-1");
+      fullScreenButton()!.click();
+      expect(toggle).toHaveBeenCalledWith(card);
+
+      // Once that card is full screen, the same button offers the way back.
+      vi.spyOn(c as any, "fitVisualisations").mockImplementation(() => {});
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, value: card });
+      c.onFullScreenChange();
+      fixture.detectChanges();
+      expect(fullScreenButton()).toBeNull();
+      const exitButton = el('.result-zoom button[aria-label="Exit full screen"]');
+      expect(exitButton).not.toBeNull();
+      expect(exitButton!.querySelector("i")!.classList).toContain("anticon-fullscreen-exit");
+    } finally {
+      delete (document as any).fullscreenEnabled;
+      delete (document as any).fullscreenElement;
+    }
+  });
+
   it("keeps the picker between the preview and the results", () => {
     fixture.detectChanges();
     finishLoad();
@@ -890,6 +948,40 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(pills().map(e => e.classList.contains("lead-result"))).toEqual([false, true]);
     // The ring has a programmatic twin, for a reader who cannot see it.
     expect(names().map(e => e.getAttribute("aria-current"))).toEqual(["false", "true"]);
+  });
+
+  // What the result-update subscription claims: an update for a chart already on the page reaches
+  // the frame that is there, it does not get the frame rebuilt. A per-result key meant to do that
+  // used to sit on the frame; this is the assertion that would fail if one came back.
+  it("keeps the same chart frame across that step's result updates", () => {
+    const updates = new Subject<Record<string, unknown>>();
+    const wrs: any = TestBed.inject(WorkflowResultService);
+    wrs.getResultUpdateStream = () => updates.asObservable();
+    wrs.hasNonEmptyResult = () => true;
+    // A snapshot with a picture takes the visualisation branch. The frame's template is blanked
+    // above, so what is instantiated is the component instance alone, with no iframe to run.
+    wrs.getResultService = () => ({ getCurrentResultSnapshot: () => [{ "html-content": "<div>chart</div>" }] });
+    // An update re-reads the shown set from the graph (refreshShownResults), so op-1 has to be a
+    // step that is on it: with no downstream link it is a final step, shown by default.
+    const actions: any = TestBed.inject(WorkflowActionService);
+    const graph = actions.getTexeraGraph();
+    graph.getAllOperators = () => [{ operatorID: "op-1" }];
+    actions.getTexeraGraph = () => graph;
+    fixture.detectChanges();
+    finishLoad();
+    vi.spyOn(fixture.componentInstance as any, "fitVisualisations").mockImplementation(() => {});
+
+    const frame = () => fixture.debugElement.query(By.directive(VisualizationFrameContentComponent));
+    const first = frame();
+    expect(first).not.toBeNull();
+
+    updates.next({ "op-1": {} });
+    fixture.detectChanges();
+    updates.next({ "op-1": {} });
+    fixture.detectChanges();
+
+    expect(frame().componentInstance).toBe(first.componentInstance);
+    expect(frame().nativeElement).toBe(first.nativeElement);
   });
 
   it("mounts the step panel from the start, hidden until a step is selected", () => {

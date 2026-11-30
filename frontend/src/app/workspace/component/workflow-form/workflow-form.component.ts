@@ -17,6 +17,7 @@
  * under the License.
  */
 
+import { CdkScrollable } from "@angular/cdk/scrolling";
 import { ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, OnInit } from "@angular/core";
 import { CommonModule, DatePipe } from "@angular/common";
 import { AbstractControl, FormArray, FormGroup, FormsModule, ReactiveFormsModule } from "@angular/forms";
@@ -173,6 +174,13 @@ interface ResultChoice {
     CoeditorUserIconComponent,
     ReadOnlyCardDirective,
   ],
+  // The page itself is the scroller (:host is `overflow-y: auto`), so the host is the element that
+  // has to tell the CDK it scrolls: a dropdown opened in an input is a CDK overlay whose reposition
+  // strategy hears about an inner element's scrolling only from a registered CdkScrollable.
+  // Measured unregistered: scrolling the page moved a select 92px and left its open list where it
+  // was. The directive has no bindings, the registration is the whole point. (As on the operator
+  // panel, a dropdown nz-select builds follows this only with one @angular/cdk in the bundle.)
+  hostDirectives: [CdkScrollable],
 })
 export class WorkflowFormComponent implements OnInit, OnDestroy {
   public wid?: number;
@@ -243,10 +251,8 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   /** Chart height per result (0 compact / 1 default / 2 tall). Per operator so one does not resize
    *  the others, and in memory only -- a viewing preference, not part of the workflow. */
   private zoomByResult = new Map<string, number>();
-  /** Bumped when a result changes, used as the chart's *ngFor identity so the frame is rebuilt, not
-   *  reused: the chart reads its content once at creation, so a stale frame showed "undefined". */
-  private resultVersion = new Map<string, number>();
-
+  /** The result whose card is full screen, if any. */
+  private fullScreenResult?: string;
   /** The collapsible workflow preview: closed until the reader opens it. */
   public workflowOpen = false;
   /** The embedded canvas is built the first time the strip opens, never while collapsed. */
@@ -375,15 +381,15 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // views switch, so a step chosen there is already selected here and no event will say so.
     this.syncSelectionFromHighlight();
 
-    // A result changing bumps that operator's version (so its chart frame is rebuilt, not reused),
-    // re-limits what the form shows to the currently-viewed set, and re-fits the visualisations.
+    // A result update re-limits what the form shows and re-fits the visualisations. The chart
+    // frame is left alone: it redraws in place on its own operator's updates. A per-operator
+    // version used to be bumped here to key the frame, rebuilding it on every update: a visualiser
+    // that outputs a row per input row (HTML Visualizer, URL Visualizer) sends several updates with
+    // a picture over a slow source, and each rebuild was the flicker of #8759.
     this.workflowResultService
       .getResultUpdateStream()
       .pipe(untilDestroyed(this))
-      .subscribe(update => {
-        for (const operatorID of Object.keys(update ?? {})) {
-          this.resultVersion.set(operatorID, (this.resultVersion.get(operatorID) ?? 0) + 1);
-        }
+      .subscribe(() => {
         this.refreshShownResults();
         // markForCheck, not detectChanges: this fires often during a run, and a synchronous pass
         // can be thrown out of by an unrelated component's NG0100, killing the subscription.
@@ -1505,21 +1511,6 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     return operator ? this.formBindingService.operatorLabel(operator) : operatorID;
   }
 
-  public trackByKey(_: number, key: string): string {
-    return key;
-  }
-
-  /**
-   * A per-result identity that changes on each result-update for that operator, used as the chart's
-   * *ngFor key so the frame is rebuilt (not reused) when the result changes: the chart reads its
-   * content once at creation, so a reused frame kept showing the old (or "undefined") picture. A
-   * visualisation's result arrives as a single snapshot, so in practice this bumps about once per
-   * result rather than per tuple.
-   */
-  public resultKey(operatorID: string): string {
-    return operatorID + "#" + (this.resultVersion.get(operatorID) ?? 0);
-  }
-
   public resultZoom(operatorID: string): number {
     return this.zoomByResult.get(operatorID) ?? 1;
   }
@@ -1530,6 +1521,39 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // Let the new card height land, then have the chart redraw into it -- growing the frame alone
     // leaves the picture at its old size until something asks it to re-measure.
     this.cdr.detectChanges();
+    this.later(() => this.fitVisualisations(), 60);
+  }
+
+  public isFullScreen(operatorID: string): boolean {
+    return this.fullScreenResult === operatorID;
+  }
+
+  /** False on iPhone Safari (no Fullscreen API outside video) or in a frame without
+   *  allow="fullscreen"; the button is then left out rather than offered dead. */
+  public get canFullScreen(): boolean {
+    return !!document.fullscreenEnabled;
+  }
+
+  /** The card goes full screen, not its iframe, so it keeps its head (zoom, and the way back). */
+  public toggleFullScreen(card: HTMLElement): void {
+    // Either request can be refused; the state follows the fullscreenchange event regardless.
+    if (document.fullscreenElement === card) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      card.requestFullscreen().catch(() => {});
+    }
+  }
+
+  /** Esc and the browser's own controls leave full screen too, so the state follows the document's
+   *  event. markForCheck, not detectChanges, so an unrelated NG0100 cannot skip the re-fit below. */
+  @HostListener("document:fullscreenchange")
+  public onFullScreenChange(): void {
+    const element = document.fullscreenElement;
+    this.fullScreenResult =
+      element instanceof HTMLElement && this.host.nativeElement.contains(element)
+        ? element.dataset.resultId
+        : undefined;
+    this.cdr.markForCheck();
     this.later(() => this.fitVisualisations(), 60);
   }
 
