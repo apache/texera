@@ -20,6 +20,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
 import { buildApp } from "./server";
 import { env } from "./config/env";
+import { mintTestToken, signTestToken } from "./api/test-token";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
 import { OPERATOR_CATALOG_FIXTURE } from "./operator-recommendation/operator-catalog.fixture";
 import type { OperatorRecommendationResponse } from "./operator-recommendation/operator-recommendation-types";
@@ -28,20 +29,11 @@ const API = env.API_PREFIX;
 const ROUTE = `http://localhost${API}/operator-recommendations`;
 const app = buildApp();
 
-function mintTestToken(expiresInSeconds = 3600): string {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: "tester",
-      userId: 1,
-      role: "REGULAR",
-      exp: Math.floor(Date.now() / 1000) + expiresInSeconds,
-    })
-  ).toString("base64url");
-  return `${header}.${payload}.test-signature`;
-}
-
 const TOKEN = mintTestToken();
+// Signed by the dashboard service, but a minute past expiry.
+const EXPIRED_TOKEN = signTestToken({ sub: "tester", userId: 1, exp: Math.floor(Date.now() / 1000) - 60 });
+// TOKEN's claims under a signature the dashboard service did not make.
+const FORGED_TOKEN = mintTestToken(1, "not-the-secret");
 
 async function postRecommend(body: unknown, token: string | null = TOKEN): Promise<Response> {
   return app.handle(
@@ -171,8 +163,8 @@ describe("POST /operator-recommendations", () => {
     );
   });
 
-  test("rejects an expired or malformed token as 401", async () => {
-    for (const token of [mintTestToken(-60), "obviously-not-a-jwt"]) {
+  test("rejects an expired, forged, or malformed token as 401", async () => {
+    for (const token of [EXPIRED_TOKEN, FORGED_TOKEN, "obviously-not-a-jwt"]) {
       const res = await postRecommend({ operatorType: "Filter" }, token);
       expect(res.status).toBe(401);
       expect(((await res.json()) as { error: string }).error).toBe("Invalid or expired token");

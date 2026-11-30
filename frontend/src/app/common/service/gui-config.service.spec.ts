@@ -17,10 +17,10 @@
  * under the License.
  */
 
-import { TestBed } from "@angular/core/testing";
-import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
+import { HttpTestingController } from "@angular/common/http/testing";
 import { firstValueFrom } from "rxjs";
 
+import { flushHttpRequest, setupHttpServiceTest } from "../testing/http-service-test-utils";
 import { GuiConfigService } from "./gui-config.service";
 import { AppSettings } from "../app-setting";
 
@@ -32,6 +32,7 @@ const PRE_LOGIN_PAYLOAD = {
   googleLogin: false,
   defaultLocalUser: { username: "demo", password: "demo-pw" },
   attributionEnabled: true,
+  inviteOnly: true,
 };
 
 const GUI_PAYLOAD = {
@@ -44,22 +45,13 @@ const AMBER_PAYLOAD = {
   defaultDataTransferBatchSize: 400,
 };
 
-const USER_SYSTEM_PAYLOAD = {
-  inviteOnly: true,
-};
-
 describe("GuiConfigService", () => {
   let service: GuiConfigService;
   let http: HttpTestingController;
 
   beforeEach(() => {
     localStorage.removeItem(TOKEN_KEY);
-    TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
-      providers: [GuiConfigService],
-    });
-    service = TestBed.inject(GuiConfigService);
-    http = TestBed.inject(HttpTestingController);
+    ({ service, httpMock: http } = setupHttpServiceTest(GuiConfigService));
     vi.spyOn(AppSettings, "getApiEndpoint").mockReturnValue(API);
   });
 
@@ -68,20 +60,31 @@ describe("GuiConfigService", () => {
     http.verify();
   });
 
+  async function loadPreLogin(payload: Record<string, unknown> = PRE_LOGIN_PAYLOAD): Promise<void> {
+    const pending = firstValueFrom(service.loadPreLogin());
+    flushHttpRequest(http, `${API}/config/pre-login`, "GET", payload);
+    await pending;
+  }
+
+  async function loadPostLogin(
+    gui: Record<string, unknown> = GUI_PAYLOAD,
+    amber: Record<string, unknown> = AMBER_PAYLOAD
+  ): Promise<void> {
+    const pending = firstValueFrom(service.loadPostLogin());
+    flushHttpRequest(http, `${API}/config/gui`, "GET", gui);
+    flushHttpRequest(http, `${API}/config/amber`, "GET", amber);
+    await pending;
+  }
+
   // ─── loadPreLogin ─────────────────────────────────────────────────────────
 
   it("loadPreLogin fetches /config/pre-login and merges the response into env", async () => {
-    const pending = firstValueFrom(service.loadPreLogin());
-
-    const req = http.expectOne(`${API}/config/pre-login`);
-    expect(req.request.method).toBe("GET");
-    req.flush(PRE_LOGIN_PAYLOAD);
-
-    await pending;
+    await loadPreLogin();
     expect(service.env.localLogin).toBe(true);
     expect(service.env.googleLogin).toBe(false);
     expect(service.env.defaultLocalUser).toEqual({ username: "demo", password: "demo-pw" });
     expect(service.env.attributionEnabled).toBe(true);
+    expect(service.env.inviteOnly).toBe(true);
   });
 
   it("loadPreLogin propagates errors so APP_INITIALIZER can surface them", async () => {
@@ -95,40 +98,32 @@ describe("GuiConfigService", () => {
 
   // ─── loadPostLogin ────────────────────────────────────────────────────────
 
-  it("loadPostLogin fetches /config/gui, /config/amber and /config/user-system in parallel and merges", async () => {
+  it("loadPostLogin fetches /config/gui and /config/amber in parallel and merges", async () => {
     const pending = firstValueFrom(service.loadPostLogin());
 
     const gui = http.expectOne(`${API}/config/gui`);
     const amber = http.expectOne(`${API}/config/amber`);
-    const userSystem = http.expectOne(`${API}/config/user-system`);
     expect(gui.request.method).toBe("GET");
     expect(amber.request.method).toBe("GET");
-    expect(userSystem.request.method).toBe("GET");
+    // Sign-in decides the pending screen from the role alone, and the sign-up form already has
+    // inviteOnly from /config/pre-login, so nothing after sign-in asks for it.
+    http.expectNone(`${API}/config/user-system`);
 
     gui.flush(GUI_PAYLOAD);
     amber.flush(AMBER_PAYLOAD);
-    userSystem.flush(USER_SYSTEM_PAYLOAD);
 
     await pending;
     expect(service.env.copilotEnabled).toBe(true);
     expect(service.env.limitColumns).toBe(42);
     expect(service.env.defaultDataTransferBatchSize).toBe(400);
-    expect(service.env.inviteOnly).toBe(true);
   });
 
   it("loadPostLogin preserves pre-login fields when both phases run", async () => {
-    // Guards a refactor that overwrites the merged map with the gui/user-system
+    // Guards a refactor that overwrites the merged map with the gui/amber
     // response shape. Without this assertion, pre-login fields could silently
     // disappear from env after post-login completes.
-    const preLoginPending = firstValueFrom(service.loadPreLogin());
-    http.expectOne(`${API}/config/pre-login`).flush(PRE_LOGIN_PAYLOAD);
-    await preLoginPending;
-
-    const postLoginPending = firstValueFrom(service.loadPostLogin());
-    http.expectOne(`${API}/config/gui`).flush(GUI_PAYLOAD);
-    http.expectOne(`${API}/config/amber`).flush(AMBER_PAYLOAD);
-    http.expectOne(`${API}/config/user-system`).flush(USER_SYSTEM_PAYLOAD);
-    await postLoginPending;
+    await loadPreLogin();
+    await loadPostLogin();
 
     expect(service.env.localLogin).toBe(true);
     expect(service.env.defaultLocalUser).toEqual({ username: "demo", password: "demo-pw" });
@@ -145,12 +140,11 @@ describe("GuiConfigService", () => {
     // the no-Authorization-header request would 403 and pollute network logs.
     http.expectNone(`${API}/config/gui`);
     http.expectNone(`${API}/config/amber`);
-    http.expectNone(`${API}/config/user-system`);
     await pending;
     expect(service.env.localLogin).toBe(true);
   });
 
-  it("load() chains /config/gui + /config/amber + /config/user-system when a token is stored", async () => {
+  it("load() chains /config/gui + /config/amber when a token is stored", async () => {
     localStorage.setItem(TOKEN_KEY, "stored-token");
     const pending = firstValueFrom(service.load());
 
@@ -158,7 +152,6 @@ describe("GuiConfigService", () => {
     // forkJoin fires all requests in parallel after pre-login resolves.
     http.expectOne(`${API}/config/gui`).flush(GUI_PAYLOAD);
     http.expectOne(`${API}/config/amber`).flush(AMBER_PAYLOAD);
-    http.expectOne(`${API}/config/user-system`).flush(USER_SYSTEM_PAYLOAD);
 
     await pending;
     expect(service.env.localLogin).toBe(true);
@@ -176,16 +169,12 @@ describe("GuiConfigService", () => {
     http.expectOne(`${API}/config/pre-login`).flush(PRE_LOGIN_PAYLOAD);
     const guiReq = http.expectOne(`${API}/config/gui`);
     const amberReq = http.expectOne(`${API}/config/amber`);
-    const userSystemReq = http.expectOne(`${API}/config/user-system`);
     guiReq.flush({}, { status: 403, statusText: "Forbidden" });
     // forkJoin tears down the sibling observables on first error, so the
-    // amber and user-system requests are already cancelled by the time we get
-    // here. Flushing a cancelled TestRequest throws.
+    // amber request is already cancelled by the time we get here. Flushing a
+    // cancelled TestRequest throws.
     if (!amberReq.cancelled) {
       amberReq.flush({}, { status: 403, statusText: "Forbidden" });
-    }
-    if (!userSystemReq.cancelled) {
-      userSystemReq.flush({}, { status: 403, statusText: "Forbidden" });
     }
 
     await pending;
@@ -193,7 +182,7 @@ describe("GuiConfigService", () => {
     // rather than failing to start.
     expect(service.env.localLogin).toBe(true);
     expect(service.env.copilotEnabled).toBeUndefined();
-    expect(service.env.inviteOnly).toBeUndefined();
+    expect(service.env.defaultDataTransferBatchSize).toBeUndefined();
   });
 
   it("load() rejects when /config/pre-login itself fails so the bootstrap error is surfaced", async () => {
@@ -204,16 +193,13 @@ describe("GuiConfigService", () => {
     // catchError on the inner pipe must not catch the outer pre-login rejection.
     http.expectNone(`${API}/config/gui`);
     http.expectNone(`${API}/config/amber`);
-    http.expectNone(`${API}/config/user-system`);
     await expect(pending).rejects.toThrow(/pre-login configuration/);
   });
 
   // ─── env reference stability ───────────────────────────────────────────────
 
   it("env returns a stable reference between loads so two-way bindings persist", async () => {
-    const pending = firstValueFrom(service.loadPreLogin());
-    http.expectOne(`${API}/config/pre-login`).flush(PRE_LOGIN_PAYLOAD);
-    await pending;
+    await loadPreLogin();
 
     // Repeated reads must return the same object (relied on by change detection
     // and by the [(ngModel)] write-through at menu.component.html).
@@ -225,16 +211,10 @@ describe("GuiConfigService", () => {
   });
 
   it("env reference is rebuilt after a new source loads", async () => {
-    const preLoginPending = firstValueFrom(service.loadPreLogin());
-    http.expectOne(`${API}/config/pre-login`).flush(PRE_LOGIN_PAYLOAD);
-    await preLoginPending;
+    await loadPreLogin();
     const before = service.env;
 
-    const postLoginPending = firstValueFrom(service.loadPostLogin());
-    http.expectOne(`${API}/config/gui`).flush(GUI_PAYLOAD);
-    http.expectOne(`${API}/config/amber`).flush(AMBER_PAYLOAD);
-    http.expectOne(`${API}/config/user-system`).flush(USER_SYSTEM_PAYLOAD);
-    await postLoginPending;
+    await loadPostLogin();
 
     expect(service.env).not.toBe(before);
     expect(service.env.defaultDataTransferBatchSize).toBe(400);
@@ -247,18 +227,12 @@ describe("GuiConfigService", () => {
     // survive a re-fetch (e.g. a fresh login re-running loadPostLogin). This is
     // intentional (config reloads are authoritative) and is locked in here so a
     // future "persist edits across reloads" change is a deliberate decision.
-    const preLoginPending = firstValueFrom(service.loadPreLogin());
-    http.expectOne(`${API}/config/pre-login`).flush(PRE_LOGIN_PAYLOAD);
-    await preLoginPending;
+    await loadPreLogin();
 
     (service.env as any).workflowEmailNotificationEnabled = true;
     expect(service.env.workflowEmailNotificationEnabled).toBe(true);
 
-    const postLoginPending = firstValueFrom(service.loadPostLogin());
-    http.expectOne(`${API}/config/gui`).flush(GUI_PAYLOAD);
-    http.expectOne(`${API}/config/amber`).flush(AMBER_PAYLOAD);
-    http.expectOne(`${API}/config/user-system`).flush(USER_SYSTEM_PAYLOAD);
-    await postLoginPending;
+    await loadPostLogin();
 
     expect(service.env.workflowEmailNotificationEnabled).toBeUndefined();
   });
@@ -268,20 +242,15 @@ describe("GuiConfigService", () => {
   it("env merges sources in MERGE_ORDER so a later source wins on a shared key", async () => {
     // The typed source payloads are disjoint, so precedence never fires through
     // the public API, but the merge reduce implements "later source wins" and
-    // nothing else covers it. Inject an overlapping key via the raw payloads to
-    // lock the documented order (preLogin, gui, amber, userSystem).
-    const preLoginPending = firstValueFrom(service.loadPreLogin());
-    http.expectOne(`${API}/config/pre-login`).flush({ ...PRE_LOGIN_PAYLOAD, inviteOnly: false });
-    await preLoginPending;
-    // userSystem comes after preLogin in MERGE_ORDER, so its value must win.
-    expect(service.env.inviteOnly).toBe(false);
+    // nothing else covers it. Inject overlapping keys via the raw payloads to
+    // lock the documented order (preLogin, gui, amber).
+    await loadPreLogin({ ...PRE_LOGIN_PAYLOAD, copilotEnabled: false });
+    expect(service.env.copilotEnabled).toBe(false);
 
-    const postLoginPending = firstValueFrom(service.loadPostLogin());
-    http.expectOne(`${API}/config/gui`).flush(GUI_PAYLOAD);
-    http.expectOne(`${API}/config/amber`).flush(AMBER_PAYLOAD);
-    http.expectOne(`${API}/config/user-system`).flush({ inviteOnly: true });
-    await postLoginPending;
+    await loadPostLogin({ ...GUI_PAYLOAD, defaultDataTransferBatchSize: 1 }, AMBER_PAYLOAD);
 
-    expect(service.env.inviteOnly).toBe(true);
+    // gui comes after preLogin, and amber after gui, so the later value wins each time.
+    expect(service.env.copilotEnabled).toBe(true);
+    expect(service.env.defaultDataTransferBatchSize).toBe(400);
   });
 });

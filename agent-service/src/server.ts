@@ -22,7 +22,7 @@ import { cors } from "@elysiajs/cors";
 import { createOpenAI } from "@ai-sdk/openai";
 import { TexeraAgent } from "./agent/texera-agent";
 import { getBackendConfig } from "./api/backend-api";
-import { extractBearerToken, extractUserFromToken, validateToken } from "./api/auth-api";
+import { extractBearerToken, verifyToken } from "./api/auth-api";
 import { retrieveWorkflow } from "./api/workflow-api";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
 import { recommendOperators } from "./operator-recommendation/operator-recommender";
@@ -44,8 +44,9 @@ import type {
   UpdateAgentSettingsRequest,
   AgentSettingsApi,
   ReActStep,
+  UserInfo,
 } from "./types/agent";
-import { AgentState, OperatorResultSerializationMode } from "./types/agent";
+import { AgentState, MAX_STEPS_LIMIT, OperatorResultSerializationMode } from "./types/agent";
 import type { WsClientCommand, WsServerEvent } from "./types/ws";
 import { WsServerSnapshotEvent, WsServerStepEvent, WsServerStatusEvent, WsServerErrorEvent } from "./types/ws";
 import type { OperatorExecutionSummary } from "./types/execution";
@@ -55,6 +56,7 @@ let agentCounter = 0;
 
 async function createAgentInstance(
   modelType: string,
+  owner: UserInfo,
   delegateConfig: AgentDelegateConfig,
   customName?: string
 ): Promise<{ agentId: string; agent: TexeraAgent }> {
@@ -77,6 +79,7 @@ async function createAgentInstance(
     agentId,
     agentName: customName || "Bob",
     userToken: delegateConfig.userToken,
+    ownerUid: owner.uid,
   });
 
   await agent.initialize();
@@ -104,7 +107,7 @@ async function createAgentInstance(
   }
 
   agentStore.set(agentId, agent);
-  log.info({ agentId, userId: delegateConfig.userInfo?.uid }, "created agent");
+  log.info({ agentId, userId: owner.uid }, "created agent");
 
   return { agentId, agent };
 }
@@ -144,8 +147,17 @@ function getAgentInfo(agentId: string, agent: TexeraAgent): AgentInfo {
   };
 }
 
-function getAgent(agentId: string): TexeraAgent {
-  const agent = agentStore.get(agentId);
+// An agent answers only to the user who created it. To anyone else it does not
+// exist, so a caller cannot tell another user's agent from an id never issued.
+function ownedAgent(agentId: string | undefined, user: UserInfo | undefined): TexeraAgent | undefined {
+  const agent = agentId === undefined ? undefined : agentStore.get(agentId);
+  return agent && user && agent.ownerUid === user.uid ? agent : undefined;
+}
+
+// The agent a route names, for its owner only. Routes reach agents only through here,
+// so none can serve one without checking who is asking.
+function getAgent(agentId: string, user: UserInfo): TexeraAgent {
+  const agent = ownedAgent(agentId, user);
   if (!agent) {
     throw new Error("Agent not found");
   }
@@ -160,17 +172,19 @@ const ERROR_STATUS: Record<string, number> = {
   "modelType is required": 400,
 };
 
-// The signed-in user's token from the Authorization header. Throws the errors
-// mapped to 401 above when it is missing, malformed, or expired.
-function requireUserToken(authorization: string | undefined): string {
+// The signed-in user named by the Authorization header's bearer token, and that
+// token. Throws the errors mapped to 401 above when the token is missing, or is
+// not one the dashboard service signed and has not expired.
+function authenticate(authorization: string | undefined): { userToken: string; user: UserInfo } {
   const userToken = extractBearerToken(authorization);
   if (!userToken) {
     throw new Error("Authorization header with a Bearer token is required");
   }
-  if (!validateToken(userToken)) {
+  const user = verifyToken(userToken);
+  if (!user) {
     throw new Error("Invalid or expired token");
   }
-  return userToken;
+  return { userToken, user };
 }
 
 const agentsRouter = new Elysia({ prefix: "/agents" })
@@ -188,34 +202,36 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
     set.status = ERROR_STATUS[errorMessage] ?? 500;
     return { error: errorMessage || "Internal server error" };
   })
-  .get("/", () => {
-    const agentList = Array.from(agentStore.entries()).map(([id, agent]) => getAgentInfo(id, agent));
+  // Every agent route acts as the user in the request's bearer token, which
+  // travels in the Authorization header, never in the payload. A route that
+  // names an agent gets it from getAgent, which serves only its owner.
+  .derive(({ headers }) => authenticate(headers.authorization))
+  .get("/", ({ user }) => {
+    const agentList = Array.from(agentStore.entries())
+      .filter(([, agent]) => agent.ownerUid === user.uid)
+      .map(([id, agent]) => getAgentInfo(id, agent));
     return { agents: agentList };
   })
 
   .post(
     "/",
-    async ({ body, headers }) => {
+    async ({ body, userToken, user }) => {
       const { modelType, name, workflowId, computingUnitId, settings } = body as CreateAgentRequest;
 
       if (!modelType) {
         throw new Error("modelType is required");
       }
 
-      // The agent always calls the LLM gateway as the delegating user, so an
-      // agent without a user token would be unable to generate anything. The
-      // token travels in the Authorization header, never in the payload.
-      const userToken = requireUserToken(headers.authorization);
-
-      const userInfo = extractUserFromToken(userToken);
+      // The agent always calls the LLM gateway as the delegating user, so it
+      // keeps that user's token.
       const delegateConfig: AgentDelegateConfig = {
         userToken,
-        userInfo,
+        userInfo: user,
         workflowId,
         computingUnitId,
       };
 
-      const { agentId, agent } = await createAgentInstance(modelType, delegateConfig, name);
+      const { agentId, agent } = await createAgentInstance(modelType, user, delegateConfig, name);
 
       if (settings) {
         log.info(
@@ -256,7 +272,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
             toolTimeoutSeconds: t.Optional(t.Number()),
             executionTimeoutMinutes: t.Optional(t.Number()),
             disabledTools: t.Optional(t.Array(t.String())),
-            maxSteps: t.Optional(t.Integer({ minimum: 1 })),
+            maxSteps: t.Optional(t.Integer({ minimum: 1, maximum: MAX_STEPS_LIMIT })),
             allowedOperatorTypes: t.Optional(t.Array(t.String())),
           })
         ),
@@ -264,8 +280,8 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
     }
   )
 
-  .get("/:id", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .get("/:id", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     return {
       ...getAgentInfo(id, agent),
       workflow: agent.getWorkflowState().getWorkflowContent(),
@@ -273,32 +289,27 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
     };
   })
 
-  .delete("/:id", ({ params: { id }, set }) => {
-    const agent = agentStore.get(id);
-    if (!agent) {
-      set.status = 404;
-      return { error: "Agent not found" };
-    }
-
+  .delete("/:id", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     agent.destroy();
     agentStore.delete(id);
     return { deleted: true };
   })
 
-  .get("/:id/react-steps", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .get("/:id/react-steps", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     return { steps: agent.getReActSteps(), state: agent.getState() };
   })
 
-  .get("/:id/operator-results", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .get("/:id/operator-results", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     return { results: getOperatorResultSummaries(agent) };
   })
 
   .post(
     "/:id/steps-by-operators",
-    ({ params: { id }, body }) => {
-      const agent = getAgent(id);
+    ({ params: { id }, body, user }) => {
+      const agent = getAgent(id, user);
       const { operatorIds } = body;
       return { steps: agent.getReActStepsByOperatorIds(operatorIds || []) };
     },
@@ -309,32 +320,33 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
     }
   )
 
-  .get("/:id/system-info", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .get("/:id/system-info", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     return agent.getSystemInfo();
   })
 
-  .post("/:id/stop", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .post("/:id/stop", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     agent.stop();
-    return { status: "stopping" };
+    // Report the resulting state: STOPPING mid-run, unchanged when idle.
+    return { status: agent.getState() };
   })
 
-  .post("/:id/clear", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .post("/:id/clear", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     agent.clearHistory();
     return { status: "cleared" };
   })
 
-  .get("/:id/operator-types", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .get("/:id/operator-types", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     const metadataStore = agent.getMetadataStore();
     const allTypes = metadataStore.getAllOperatorTypes();
     return Object.entries(allTypes).map(([type, description]) => ({ type, description }));
   })
 
-  .get("/:id/settings", ({ params: { id } }) => {
-    const agent = getAgent(id);
+  .get("/:id/settings", ({ params: { id }, user }) => {
+    const agent = getAgent(id, user);
     const agentSettings = agent.getSettings();
     return {
       maxOperatorResultCharLimit: agentSettings.maxOperatorResultCharLimit,
@@ -350,8 +362,8 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
 
   .patch(
     "/:id/settings",
-    ({ params: { id }, body }) => {
-      const agent = getAgent(id);
+    ({ params: { id }, body, user }) => {
+      const agent = getAgent(id, user);
       const settings = body as UpdateAgentSettingsRequest;
 
       log.info(
@@ -396,7 +408,7 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
         operatorResultSerializationMode: t.Optional(t.Literal("tsv")),
         toolTimeoutSeconds: t.Optional(t.Number()),
         executionTimeoutMinutes: t.Optional(t.Number()),
-        maxSteps: t.Optional(t.Integer({ minimum: 1 })),
+        maxSteps: t.Optional(t.Integer({ minimum: 1, maximum: MAX_STEPS_LIMIT })),
         disabledTools: t.Optional(t.Array(t.String())),
         allowedOperatorTypes: t.Optional(t.Array(t.String())),
       }),
@@ -441,10 +453,10 @@ const operatorRecommendationsRouter = new Elysia({ prefix: "/operator-recommenda
     set.status = ERROR_STATUS[errorMessage] ?? 500;
     return { error: errorMessage || "Internal server error" };
   })
+  .derive(({ headers }) => authenticate(headers.authorization))
   .post(
     "/",
-    async ({ body, headers, set }) => {
-      requireUserToken(headers.authorization);
+    async ({ body, set }) => {
       const req = body as OperatorRecommendationRequest;
       const operatorType = req.operatorType.trim();
       if (!operatorType) {
@@ -482,6 +494,14 @@ function sendEventToClient(ws: { send(data: string): void }, event: WsServerEven
   ws.send(JSON.stringify(event));
 }
 
+// The agent a socket may use: the one in its path, when the token in its query
+// is the owner's. A browser cannot set headers on a WebSocket, so the token
+// arrives as `access-token`, as it does on the workflow websocket.
+function socketAgent(ws: { data: unknown }): TexeraAgent | undefined {
+  const { params, query } = ws.data as { params?: { id?: string }; query?: Record<string, string | undefined> };
+  return ownedAgent(params?.id, verifyToken(query?.["access-token"]));
+}
+
 // Broadcast a server event to every client attached to the agent.
 function broadcastToAgentClients(agentId: string, event: WsServerEvent): void {
   const agent = agentStore.get(agentId);
@@ -515,7 +535,7 @@ export function buildApp() {
         const agentId = (ws.data as any).params?.id;
         wsLog.info({ agentId }, "client connected");
 
-        const agent = agentStore.get(agentId);
+        const agent = socketAgent(ws);
         if (!agent) {
           sendEventToClient(ws, new WsServerErrorEvent("Agent not found"));
           ws.close();
@@ -529,7 +549,7 @@ export function buildApp() {
 
       async message(ws, messageData) {
         const agentId = (ws.data as any).params?.id;
-        const agent = agentStore.get(agentId);
+        const agent = socketAgent(ws);
 
         if (!agent) {
           sendEventToClient(ws, new WsServerErrorEvent("Agent not found"));
@@ -547,7 +567,8 @@ export function buildApp() {
         switch (msg.type) {
           case "WsClientStopCommand":
             agent.stop();
-            broadcastToAgentClients(agentId, new WsServerStatusEvent(AgentState.STOPPING));
+            // Broadcast the resulting state: STOPPING mid-run, unchanged when idle.
+            broadcastToAgentClients(agentId, new WsServerStatusEvent(agent.getState()));
             return;
 
           case "WsClientPromptCommand": {
@@ -557,6 +578,15 @@ export function buildApp() {
             }
 
             wsLog.info({ agentId, preview: msg.content.substring(0, 50) }, "received command");
+
+            // Reject a prompt that arrives while a run is already in flight
+            // instead of re-pointing that run's warehouse mid-execution (#8711).
+            // Checked before setDelegateWarehouse so a busy agent's delegate
+            // config is left untouched.
+            if (agent.getState() !== AgentState.AVAILABLE) {
+              sendEventToClient(ws, new WsServerErrorEvent("Agent is busy processing another message"));
+              return;
+            }
 
             // The prompt carries the workspace's current warehouse pick, so a run
             // uses what the user has selected now rather than whatever was
