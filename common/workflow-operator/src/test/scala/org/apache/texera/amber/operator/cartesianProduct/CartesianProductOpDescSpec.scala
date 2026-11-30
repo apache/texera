@@ -19,20 +19,13 @@
 
 package org.apache.texera.amber.operator.cartesianProduct
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class CartesianProductOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class CartesianProductOpDescSpec extends OperatorDescSpec {
 
   "CartesianProductOpDesc.operatorInfo" should
     "advertise the Cartesian Product in the Join group with a left/right 2-in 1-out shape" in {
@@ -74,13 +67,11 @@ class CartesianProductOpDescSpec extends AnyFlatSpec with Matchers {
     "wire the Cartesian Product exec with two input ports and one output port" in {
     val d = new CartesianProductOpDesc
     val physical = d.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.cartesianProduct.CartesianProductOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe d.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.cartesianProduct.CartesianProductOpExec"
+    )
+    assertDeclaredPorts(d, physical)
   }
 
   "CartesianProductOpDesc" should "round-trip through the polymorphic base" in {

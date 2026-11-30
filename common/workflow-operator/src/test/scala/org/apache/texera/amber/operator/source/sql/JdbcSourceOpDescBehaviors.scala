@@ -19,20 +19,17 @@
 
 package org.apache.texera.amber.operator.source.sql
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.workflow.WorkflowContext.{
   DEFAULT_EXECUTION_ID,
   DEFAULT_WORKFLOW_ID
 }
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import scala.reflect.ClassTag
 
-trait JdbcSourceOpDescBehaviors extends AnyFlatSpec with Matchers {
+trait JdbcSourceOpDescBehaviors extends OperatorDescSpec {
   protected final def jdbcSourceContract[D <: SQLSourceOpDesc: ClassTag](
       databaseName: String,
       operatorType: String,
@@ -73,11 +70,7 @@ trait JdbcSourceOpDescBehaviors extends AnyFlatSpec with Matchers {
       s"wire the $databaseName exec as a source op with no input port and one output port" in {
       val d = newDescriptor
       val physical = d.getPhysicalOp(DEFAULT_WORKFLOW_ID, DEFAULT_EXECUTION_ID)
-      physical.opExecInitInfo match {
-        case OpExecWithClassName(className, _) =>
-          className shouldBe executorClassName
-        case other => fail(s"expected OpExecWithClassName, got $other")
-      }
+      expectJvmExecutor(physical, executorClassName)
       physical.inputPorts.keySet shouldBe empty
       physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
     }
@@ -96,9 +89,7 @@ trait JdbcSourceOpDescBehaviors extends AnyFlatSpec with Matchers {
       // base persists username/password in plaintext; pin that behavior so any future change is visible.
       json should include("secret-user")
       json should include("secret-pass")
-      val restored = objectMapper.readValue(json, classOf[LogicalOp])
-      restored shouldBe a[D]
-      val r = restored.asInstanceOf[D]
+      val r = restore[D](json)
       r.host shouldBe "localhost"
       r.database shouldBe "db"
       r.table shouldBe "t"

@@ -19,20 +19,13 @@
 
 package org.apache.texera.amber.operator.limit
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import scala.util.Success
 
-class LimitOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class LimitOpDescSpec extends OperatorDescSpec {
 
   // LogicalOp carries @JsonTypeInfo(property = "operatorType"); deserialize via the
   // base type with the registered discriminator name "Limit".
@@ -59,20 +52,16 @@ class LimitOpDescSpec extends AnyFlatSpec with Matchers {
   "LimitOpDesc.getPhysicalOp" should "be non-parallelizable and wire LimitOpExec" in {
     val physical = limitDesc(10).getPhysicalOp(workflowId, executionId)
     physical.parallelizable shouldBe false
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.limit.LimitOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.limit.LimitOpExec"
+    ) should not be empty
   }
 
   it should "carry forward the operatorInfo input/output port identities" in {
     val op = limitDesc(10)
     val physical = op.getPhysicalOp(workflowId, executionId)
-    // Pin the actual port identities (not just counts).
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    assertDeclaredPorts(op, physical)
   }
 
   "LimitOpDesc.runtimeReconfiguration" should

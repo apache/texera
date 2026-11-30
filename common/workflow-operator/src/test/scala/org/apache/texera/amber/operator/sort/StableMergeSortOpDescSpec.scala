@@ -23,23 +23,16 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
   configuredPython,
-  runSource
+  runPassing
 }
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import scala.collection.mutable.ListBuffer
 
-class StableMergeSortOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class StableMergeSortOpDescSpec extends OperatorDescSpec {
 
   private def newDesc(attribute: String, preference: SortPreference): StableMergeSortOpDesc = {
     val unit = new SortCriteriaUnit
@@ -66,14 +59,11 @@ class StableMergeSortOpDescSpec extends AnyFlatSpec with Matchers {
     val op = new StableMergeSortOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
     physical.parallelizable shouldBe false
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.sort.StableMergeSortOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.sort.StableMergeSortOpExec"
+    ) should not be empty
+    assertDeclaredPorts(op, physical)
   }
 
   "StableMergeSortOpDesc" should
@@ -122,10 +112,7 @@ class StableMergeSortOpDescSpec extends AnyFlatSpec with Matchers {
          |    print("desc", show(out1df))
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "sort-nan-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "sort-nan-", driver) { out =>
       val lines = out.trim.linesIterator.toSeq
       lines.head shouldBe "asc ['1.0', '3.0', 'inf', 'nan', 'NULL']"
       lines(1) shouldBe "desc ['nan', 'inf', '3.0', '1.0', 'NULL']"
@@ -173,10 +160,7 @@ class StableMergeSortOpDescSpec extends AnyFlatSpec with Matchers {
          |$calls
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "stable-merge-sort-zero-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "stable-merge-sort-zero-", driver) { out =>
       out.trim.linesIterator.toList shouldBe engine
     }
   }
@@ -202,10 +186,7 @@ class StableMergeSortOpDescSpec extends AnyFlatSpec with Matchers {
          |print(list(out1df["_texera_null_x"]), list(out1df["_texera_nan_x"]))
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "sort-helper-name-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "sort-helper-name-", driver) { out =>
       val lines = out.trim.linesIterator.toSeq
       lines.head shouldBe "['x', '_texera_null_x', '_texera_nan_x']"
       lines(1) shouldBe "['b', 'a'] ['d', 'c']"
@@ -262,10 +243,7 @@ class StableMergeSortOpDescSpec extends AnyFlatSpec with Matchers {
          |    print(show(out1df))
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "sort-utf16-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "sort-utf16-", driver) { out =>
       val lines = out.trim.linesIterator.toSeq
       engine(SortPreference.ASC) shouldBe "61 1F600 FF01 FFFF NULL"
       lines.head shouldBe engine(SortPreference.ASC)

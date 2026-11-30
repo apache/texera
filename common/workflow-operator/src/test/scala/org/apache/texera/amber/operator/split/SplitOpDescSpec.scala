@@ -21,16 +21,11 @@ package org.apache.texera.amber.operator.split
 
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SplitOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class SplitOpDescSpec extends OperatorDescSpec {
 
   private val schema: Schema =
     Schema().add(new Attribute("v", AttributeType.INTEGER))
@@ -72,11 +67,7 @@ class SplitOpDescSpec extends AnyFlatSpec with Matchers {
   "SplitOpDesc.getPhysicalOp" should
     "wire the SplitOpExec class name into the OpExecInitInfo" in {
     val physical = (new SplitOpDesc).getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.split.SplitOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.split.SplitOpExec")
   }
 
   it should "carry a serialized descriptor JSON in the OpExecInitInfo payload" in {

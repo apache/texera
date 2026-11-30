@@ -22,7 +22,7 @@ package org.apache.texera.amber.testsupport.setop
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple, TupleLike}
 import org.apache.texera.amber.operator.StandaloneCodeGenerator
 import org.apache.texera.amber.operator.set.BinarySetOpExec
-import org.apache.texera.amber.util.PythonTestSupport.{requirePython, runSource}
+import org.apache.texera.amber.util.PythonTestSupport.{requirePython, runPassing, runSource}
 import org.scalatest.Assertions.withClue
 import org.scalatest.matchers.should.Matchers.convertToAnyShouldWrapper
 
@@ -93,9 +93,7 @@ object SetRows {
          |$code
          |print(len(out1df), [("NULL" if x is pd.NA else repr(float(x))) for x in out1df["v"]])
          |""".stripMargin
-    val (exitCode, out) = runSource(python, prefix, driver)
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, prefix, driver) { out =>
       out.trim shouldBe expected
     }
   }

@@ -21,21 +21,13 @@ package org.apache.texera.amber.operator.set.symmetricDifference
 
 import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{HashPartition, PortIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.testsupport.setop.SetRows
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class SymmetricDifferenceOpDescSpec extends OperatorDescSpec {
 
   private val schemaA = Schema().add(new Attribute("a", AttributeType.STRING))
   private val schemaDifferent = Schema().add(new Attribute("b", AttributeType.INTEGER))
@@ -54,13 +46,11 @@ class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
     "wire SymmetricDifferenceOpExec, carry port identities, and require HashPartition on both inputs" in {
     val op = new SymmetricDifferenceOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.set.symmetricDifference.SymmetricDifferenceOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.set.symmetricDifference.SymmetricDifferenceOpExec"
+    )
+    assertDeclaredPorts(op, physical)
     physical.partitionRequirement shouldBe List(Option(HashPartition()), Option(HashPartition()))
   }
 
@@ -86,8 +76,7 @@ class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
     "round-trip through the polymorphic base (pins the SymmetricDifference discriminator)" in {
     // The operator has no config fields, so this pins the @JsonSubTypes
     // discriminator + type resolution, on par with the other specs in this PR.
-    val json = objectMapper.writeValueAsString(new SymmetricDifferenceOpDesc)
-    objectMapper.readValue(json, classOf[LogicalOp]) shouldBe a[SymmetricDifferenceOpDesc]
+    roundTrip(new SymmetricDifferenceOpDesc)
   }
 
   // A missing value and a stored NaN are two values to the engine's HashSet, so

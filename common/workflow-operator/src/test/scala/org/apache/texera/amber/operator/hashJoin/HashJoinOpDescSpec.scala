@@ -23,7 +23,7 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
   configuredPython,
-  runSource
+  runPassing
 }
 
 import org.apache.texera.amber.core.tuple.{
@@ -34,13 +34,11 @@ import org.apache.texera.amber.core.tuple.{
   Tuple
 }
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
+class HashJoinOpDescSpec extends OperatorDescSpec {
 
   private def leftRight(): (Schema, Schema) =
     (
@@ -113,9 +111,7 @@ class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
          |print(len(out1df), int(out1df["rv"].notna().sum()))
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "hashjoin-null-nan-", driver)
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "hashjoin-null-nan-", driver) { out =>
       // Both left rows come back, and exactly one of them found a partner.
       out.trim shouldBe "2 1"
     }
@@ -202,9 +198,7 @@ class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
            |print("\\n".join(sorted(rows)))
            |""".stripMargin
 
-      val (exitCode, out) = runSource(python, "hashjoin-nan-zero-", driver)
-      withClue(s"python said:\n$out\nscript:\n$driver") {
-        exitCode shouldBe 0
+      runPassing(python, "hashjoin-nan-zero-", driver) { out =>
         out.trim.linesIterator.toList shouldBe engine
       }
     }
@@ -225,9 +219,7 @@ class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
     d.joinType = JoinType.LEFT_OUTER
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"HashJoin\"")
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[HashJoinOpDesc[_]]
-    val r = restored.asInstanceOf[HashJoinOpDesc[String]]
+    val r = restore[HashJoinOpDesc[String]](json)
     r.buildAttributeName shouldBe "lk"
     r.probeAttributeName shouldBe "rk"
     r.joinType shouldBe JoinType.LEFT_OUTER
