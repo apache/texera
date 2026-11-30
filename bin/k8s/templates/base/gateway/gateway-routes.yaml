@@ -101,6 +101,13 @@ spec:
       backendRefs:
         - name: config-service-svc
           port: 9094
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/results
+      backendRefs:
+        - name: {{ .Values.resultService.name }}-svc
+          port: {{ .Values.resultService.service.port }}
     {{- if .Values.notebookMigrationService.enabled }}
     - matches:
         - path:
