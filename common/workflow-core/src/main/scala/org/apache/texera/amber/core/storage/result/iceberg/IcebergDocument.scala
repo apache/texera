@@ -163,6 +163,12 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
   ): CloseableIterator[Record] =
     IcebergUtil.readDataFileAsIterator(task.file(), schema, table)
 
+  /** The table's schema, narrowed to the attributes `columns` names if any. */
+  private def projection(columns: Option[Seq[String]]): org.apache.iceberg.Schema =
+    columns.fold(tableSchema)(cols =>
+      tableSchema.select(cols.map(IcebergUtil.toIcebergFieldName(tableSchema, _)).asJava)
+    )
+
   /**
     * Util iterator to get T in certain range
     *
@@ -229,10 +235,7 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             throw new IllegalStateException("no pending file to open")
           )
           pendingFile = None
-          val schemaToUse = columns match {
-            case Some(cols) => tableSchema.select(cols.asJava)
-            case None       => tableSchema
-          }
+          val schemaToUse = projection(columns)
           // Release the prior file's reader before opening the next.
           closeCurrentReader()
           val nextIter = openDataFile(task, schemaToUse, table.get)
@@ -400,10 +403,7 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             // (e.g. getRange) rarely make.
             closeCurrentReader()
           }
-          val schemaToUse = columns match {
-            case Some(cols) => tableSchema.select(cols.asJava)
-            case None       => tableSchema
-          }
+          val schemaToUse = projection(columns)
           deserde(schemaToUse, record)
         }
       }
@@ -437,7 +437,9 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
         val timestamp =
           fieldType == Types.TimestampType.withoutZone() || fieldType == Types.TimestampType
             .withZone()
-        column.name() -> (column.fieldId(), fieldType, numeric, timestamp)
+        // Keyed by attribute name: a LARGE_BINARY attribute is stored under a suffixed name.
+        val attributeName = IcebergUtil.toAttributeName(column.name())
+        attributeName -> (column.fieldId(), fieldType, numeric, timestamp)
       }
       .toMap
     val fieldStats = mutable.Map[String, mutable.Map[String, Any]]()
