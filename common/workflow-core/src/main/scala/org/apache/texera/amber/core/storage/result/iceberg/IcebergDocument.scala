@@ -184,6 +184,8 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     withReadLock(lock) {
       new Iterator[T] {
         private val iteLock = new ReentrantLock()
+        // Computed once: it is the same for every file and record.
+        private val schemaToUse = projection(columns)
         // No eager load: the constructor-time seekToUsableFile() below resolves the
         // table, so loading here would be an immediately-overwritten REST round trip.
         private var table: Option[Table] = None
@@ -235,7 +237,6 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             throw new IllegalStateException("no pending file to open")
           )
           pendingFile = None
-          val schemaToUse = projection(columns)
           // Release the prior file's reader before opening the next.
           closeCurrentReader()
           val nextIter = openDataFile(task, schemaToUse, table.get)
@@ -403,7 +404,6 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             // (e.g. getRange) rarely make.
             closeCurrentReader()
           }
-          val schemaToUse = projection(columns)
           deserde(schemaToUse, record)
         }
       }

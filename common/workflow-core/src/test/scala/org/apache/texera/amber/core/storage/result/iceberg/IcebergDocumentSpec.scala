@@ -72,23 +72,29 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
   private def freshTableName(): String =
     s"tbl_${UUID.randomUUID().toString.replace("-", "")}"
 
-  private def createBackingTable(tableName: String): Unit =
+  private def createBackingTable(tableName: String, schema: IcebergSchema = icebergSchema): Unit =
     IcebergUtil.createTable(
       IcebergCatalogInstance.getInstance(),
       tableNamespace,
       tableName,
-      icebergSchema,
+      schema,
       overrideIfExists = true
     )
 
   /** A document for `tableName`, without creating its table. */
-  private def newDocumentHandle(tableName: String = freshTableName()): IcebergDocument[Tuple] =
-    new IcebergDocument[Tuple](tableNamespace, tableName, icebergSchema, serde, deserde)
+  private def newDocumentHandle(
+      tableName: String = freshTableName(),
+      schema: IcebergSchema = icebergSchema
+  ): IcebergDocument[Tuple] =
+    new IcebergDocument[Tuple](tableNamespace, tableName, schema, serde, deserde)
 
   /** Create the backing table and return a document handle for it. */
-  private def newDocument(tableName: String = freshTableName()): IcebergDocument[Tuple] = {
-    createBackingTable(tableName)
-    newDocumentHandle(tableName)
+  private def newDocument(
+      tableName: String = freshTableName(),
+      schema: IcebergSchema = icebergSchema
+  ): IcebergDocument[Tuple] = {
+    createBackingTable(tableName, schema)
+    newDocumentHandle(tableName, schema)
   }
 
   /**
@@ -232,16 +238,7 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
   /** A document over a new table of an `id` and a LARGE_BINARY `image`, holding `ids`. */
   private def documentWithImages(ids: Seq[Int]): IcebergDocument[Tuple] = {
     val schema = Schema().add("id", AttributeType.INTEGER).add("image", AttributeType.LARGE_BINARY)
-    val tableName = freshTableName()
-    val withImages = IcebergUtil.toIcebergSchema(schema)
-    IcebergUtil.createTable(
-      IcebergCatalogInstance.getInstance(),
-      tableNamespace,
-      tableName,
-      withImages,
-      overrideIfExists = true
-    )
-    val doc = new IcebergDocument[Tuple](tableNamespace, tableName, withImages, serde, deserde)
+    val doc = newDocument(schema = IcebergUtil.toIcebergSchema(schema))
     write(
       doc,
       ids.map(id =>
