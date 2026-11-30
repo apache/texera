@@ -205,7 +205,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             }),
             resolveFields: () => [],
             readValue: () => undefined,
-            writeValue: vi.fn(),
+            // What a card's write-back calls; a rendered test that edits a card lands here.
+            writeProperties: vi.fn(),
             // Author-mode writes the rendered controls reach.
             updateConfig: vi.fn(),
             toggleShownResult: vi.fn(),

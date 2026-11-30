@@ -204,19 +204,12 @@ export class FormBindingService {
   }
 
   /**
-   * Write a filled-in value back to its operator. This is the same edit as changing
-   * the property on the regular canvas, which is why both views agree immediately and
-   * why a run started from either one behaves identically.
-   */
-  public writeValue(binding: FormFieldBinding, value: unknown): void {
-    this.writeProperties(binding.operatorID, { [binding.propertyKey]: value });
-  }
-
-  /**
-   * Write several properties of one operator at once, over its current ones: what a card's widget
-   * changed, which is the bound property and whatever siblings it touches the way it does on the
-   * operator property panel (the HuggingFace picker resets the task-scoped fields on a task
-   * change). One edit, as the panel makes one.
+   * Write what a card changed back to its operator, over the operator's current properties: the
+   * bound property and whatever siblings its widget touched the way it does on the operator
+   * property panel (the HuggingFace picker resets the task-scoped fields on a task change). One
+   * edit, as the panel makes one, and the same edit as changing the property on the regular
+   * canvas -- which is why both views agree immediately and why a run started from either one
+   * behaves identically.
    */
   public writeProperties(operatorID: string, patch: Record<string, unknown>): void {
     const operator = this.getOperator(operatorID);
