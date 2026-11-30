@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling.config
 
-import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
+import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.core.workflow.{
   BroadcastPartition,
   HashPartition,
@@ -33,84 +33,64 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class ChannelConfigSpec extends AnyFlatSpec with Matchers {
+  import ChannelConfigSpec._
 
-  private val port: PortIdentity = PortIdentity(id = 0, internal = false)
-
-  private def actor(name: String): ActorVirtualIdentity = ActorVirtualIdentity(name)
-
-  private val w1 = actor("w1")
-  private val w2 = actor("w2")
-  private val w3 = actor("w3")
-  private val u1 = actor("u1")
-  private val u2 = actor("u2")
-  private val u3 = actor("u3")
-
-  // Helper: extract the (sender, receiver) endpoint pairs from a list of
-  // ChannelConfigs to make the assertions readable.
-  private def endpoints(cs: List[ChannelConfig]): List[(String, String)] =
-    cs.map(c => (c.channelId.fromWorkerId.name, c.channelId.toWorkerId.name))
+  private val port = PortIdentity(id = 0, internal = false)
 
   // ----- cross-product partition arms -----
 
   "generateChannelConfigs" should "produce the full from*to cross product for HashPartition" in {
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1, w2),
-      List(u1, u2, u3),
+      twoSenders,
+      receivers,
       port,
       HashPartition()
     )
-    endpoints(out) shouldBe List(
-      ("w1", "u1"),
-      ("w1", "u2"),
-      ("w1", "u3"),
-      ("w2", "u1"),
-      ("w2", "u2"),
-      ("w2", "u3")
-    )
+    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(twoSenders, receivers)
     out.foreach(_.channelId.isControl shouldBe false)
     out.foreach(_.toPortId shouldBe port)
   }
 
   it should "produce the full from*to cross product for BroadcastPartition" in {
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1, w2),
-      List(u1, u2),
+      twoSenders,
+      twoReceivers,
       port,
       BroadcastPartition()
     )
-    endpoints(out) shouldBe List(("w1", "u1"), ("w1", "u2"), ("w2", "u1"), ("w2", "u2"))
+    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(twoSenders, twoReceivers)
   }
 
   it should "produce the full from*to cross product for RangePartition" in {
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1),
-      List(u1, u2),
+      oneSender,
+      twoReceivers,
       port,
       RangePartition(List("k"), 0L, 100L)
     )
-    endpoints(out) shouldBe List(("w1", "u1"), ("w1", "u2"))
+    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(oneSender, twoReceivers)
   }
 
   it should "produce the full from*to cross product for UnknownPartition" in {
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1, w2),
-      List(u1),
+      twoSenders,
+      oneReceiver,
       port,
       UnknownPartition()
     )
-    endpoints(out) shouldBe List(("w1", "u1"), ("w2", "u1"))
+    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(twoSenders, oneReceiver)
   }
 
   // ----- SinglePartition arm -----
 
   "SinglePartition" should "produce one channel per from-worker to the single to-worker" in {
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1, w2, w3),
-      List(u1),
+      senders,
+      oneReceiver,
       port,
       SinglePartition()
     )
-    endpoints(out) shouldBe List(("w1", "u1"), ("w2", "u1"), ("w3", "u1"))
+    endpoints(out.map(_.channelId)) shouldBe List(("w1", "u1"), ("w2", "u1"), ("w3", "u1"))
   }
 
   it should "raise an AssertionError when more than one to-worker is supplied" in {
@@ -118,8 +98,8 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     // downstream worker; passing more violates the assertion in the source.
     assertThrows[AssertionError] {
       ChannelConfig.generateChannelConfigs(
-        List(w1, w2),
-        List(u1, u2),
+        twoSenders,
+        twoReceivers,
         port,
         SinglePartition()
       )
@@ -130,12 +110,12 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
 
   "OneToOnePartition" should "zip equal-length from and to lists pairwise" in {
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1, w2, w3),
-      List(u1, u2, u3),
+      senders,
+      receivers,
       port,
       OneToOnePartition()
     )
-    endpoints(out) shouldBe List(("w1", "u1"), ("w2", "u2"), ("w3", "u3"))
+    endpoints(out.map(_.channelId)) shouldBe List(("w1", "u1"), ("w2", "u2"), ("w3", "u3"))
   }
 
   it should "raise an AssertionError when from and to lengths differ" in {
@@ -144,16 +124,16 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     // truncating to the shorter side (which is what `List.zip` would do).
     assertThrows[AssertionError] {
       ChannelConfig.generateChannelConfigs(
-        List(w1, w2, w3),
-        List(u1, u2),
+        senders,
+        twoReceivers,
         port,
         OneToOnePartition()
       )
     }
     assertThrows[AssertionError] {
       ChannelConfig.generateChannelConfigs(
-        List(w1),
-        List(u1, u2, u3),
+        oneSender,
+        receivers,
         port,
         OneToOnePartition()
       )
@@ -169,7 +149,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
   "generateChannelConfigs" should "return an empty list when fromWorkerIds is empty (cross-product arm)" in {
     val out = ChannelConfig.generateChannelConfigs(
       Nil,
-      List(u1, u2),
+      twoReceivers,
       port,
       HashPartition()
     )
@@ -178,7 +158,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
 
   it should "return an empty list when toWorkerIds is empty (cross-product arm)" in {
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1, w2),
+      twoSenders,
       Nil,
       port,
       HashPartition()
@@ -201,11 +181,32 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
   it should "propagate the same toPortId onto every produced ChannelConfig" in {
     val customPort = PortIdentity(id = 7, internal = true)
     val out = ChannelConfig.generateChannelConfigs(
-      List(w1, w2),
-      List(u1, u2),
+      twoSenders,
+      twoReceivers,
       customPort,
       BroadcastPartition()
     )
     out.foreach(_.toPortId shouldBe customPort)
   }
+}
+
+/** Workers and expected endpoints shared with LinkConfigSpec. */
+object ChannelConfigSpec {
+  val senders: List[ActorVirtualIdentity] = List("w1", "w2", "w3").map(ActorVirtualIdentity(_))
+  val receivers: List[ActorVirtualIdentity] = List("u1", "u2", "u3").map(ActorVirtualIdentity(_))
+  val oneSender: List[ActorVirtualIdentity] = senders.take(1)
+  val oneReceiver: List[ActorVirtualIdentity] = receivers.take(1)
+  val twoSenders: List[ActorVirtualIdentity] = senders.take(2)
+  val twoReceivers: List[ActorVirtualIdentity] = receivers.take(2)
+
+  /** The (sender, receiver) names of `channels`, in order. */
+  def endpoints(channels: Seq[ChannelIdentity]): List[(String, String)] =
+    channels.iterator.map(c => (c.fromWorkerId.name, c.toWorkerId.name)).toList
+
+  /** Every sender paired with every receiver, sender-major. */
+  def expectedCrossProduct(
+      senders: List[ActorVirtualIdentity],
+      receivers: List[ActorVirtualIdentity]
+  ): List[(String, String)] =
+    for (from <- senders; to <- receivers) yield (from.name, to.name)
 }
