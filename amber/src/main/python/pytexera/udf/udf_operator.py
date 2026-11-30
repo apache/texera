@@ -33,11 +33,12 @@ class Resource(Enum):
 
     The property panel offers that resource's browser, and the member named decides
     what the browser asks for. These are three kinds, not one with options: MODEL is
-    a model version and DATASET a dataset version, and the value the UDF receives for
-    either is the local directory the chosen version is mounted at; DATASET_FILE is
-    one file inside a dataset version, and the value the UDF receives is that file's
-    path, which DatasetFileDocument reads as it stands. A dataset_file is not a
-    mount, so it reads on any deployment.
+    a model version, and the value the UDF receives is the local directory it is
+    mounted at; DATASET is a dataset version, and DATASET_FILE is one file inside a
+    dataset version. Either dataset kind receives the path it names: a
+    dataset_file's path is a file, so DatasetFileDocument reads it as it stands,
+    while a dataset's is the version holding the files, so join a file's relative
+    path onto it first. Neither is a mount, so both read on any deployment.
     """
 
     MODEL = "model"
@@ -130,13 +131,16 @@ class _UiParameterSupport:
         of holding free text; it must then be a string, and the property panel
         opens that resource's browser.
 
-        A model or dataset parameter names a version and receives the local
-        directory it is mounted at, and a mount exists only on a Kubernetes
-        computing unit. A dataset_file parameter names one file inside a dataset
-        version ("/dataset/<owner>/<dataset>/<version>/<file>"), and each browser
-        answers only its own kind, so a version picker never returns a file. The
-        file's path reaches the UDF as it stands: hand it to DatasetFileDocument.
-        It is never swapped for a mount, so it reads on any deployment.
+        A dataset parameter names a version ("/dataset/<owner>/<dataset>/<version>")
+        and a dataset_file parameter one file inside a version (that path plus the
+        file's relative path); each browser answers only its own kind, so a version
+        picker never returns a file. Either value reaches the UDF as it stands: hand
+        a dataset_file's path to DatasetFileDocument, and join a file's relative path
+        onto a dataset's version path before doing the same, since the version names
+        the files rather than being one. Neither is swapped for a mount, so both read
+        on any deployment. A model parameter names a version and receives the local
+        directory it is mounted at, and a mount exists only on a Kubernetes computing
+        unit.
 
         Re-reading the same name with the same type is idempotent. Reusing a
         name with a different type is rejected because the parsed value would be

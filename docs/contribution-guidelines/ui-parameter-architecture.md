@@ -32,7 +32,7 @@ UI parameters use one metadata contract with language-specific syntax and runtim
 | Declaration parsers | `python-ui-udf-parameters-parser.ts`, `r-ui-udf-parameters-parser.ts`, `java-ui-udf-parameters-parser.ts` | Read and edit each language's syntax; delegate metadata policy |
 | Editor synchronization | `UiUdfParametersSyncService` | Observe Yjs and preserve user values by name and resource kind |
 | Compilation | Python/R/Java injector adapters | Validate the shared model and encode values using the appropriate runtime API |
-| Resource binding | `UdfUiParameterSupport` | Resolve selected versions into mount directories at execution time for the kinds a language mounts (R and Java: every resource; Python: models and datasets — a Python `dataset_file` parameter is handed the file's path and read through `DatasetFileDocument`) |
+| Resource binding | `UdfUiParameterSupport` | Resolve selected versions into mount directories at execution time for the kinds a language mounts (R and Java: every resource; Python: models only — a Python dataset or dataset_file parameter is handed its path and read through the dataset API) |
 | Runtime | PyTexera SDK / `texera-rudf` SDK / JVM | Construct native values and maintain per-operator state |
 
 ```text

@@ -316,22 +316,33 @@ class TestUiParameterSupport:
         assert operator.model_parameter.value == "/mnt/texera-mounts/model-1/abc123"
         assert operator.model_parameter.resource is Resource.MODEL
 
-    def test_dataset_file_parameter_receives_the_path_it_names(self):
+    def test_dataset_parameter_receives_the_path_it_names(self):
         operator = _make_param_op(
-            {"reads": "/dataset/me@x.com/reads/v2/query.h5ad"},
+            {
+                "reads": "/dataset/me@x.com/reads/v2/query.h5ad",
+                "whole_version": "/dataset/me@x.com/reads/v2",
+            },
             (
                 "file_parameter",
                 ("reads", AttributeType.STRING),
                 {"value": Resource.DATASET_FILE},
             ),
+            (
+                "version_parameter",
+                ("whole_version", AttributeType.STRING),
+                {"value": Resource.DATASET},
+            ),
         )()
 
         operator.open()
 
-        # The file's path reaches the UDF as picked and is never swapped for a mount
-        # directory, so it is readable on any deployment.
+        # Either dataset path reaches the UDF as picked -- a file for DATASET_FILE,
+        # the version holding the files for DATASET -- and neither is swapped for a
+        # mount directory, so both are readable on any deployment.
         assert operator.file_parameter.value == "/dataset/me@x.com/reads/v2/query.h5ad"
+        assert operator.version_parameter.value == "/dataset/me@x.com/reads/v2"
         assert operator.file_parameter.resource is Resource.DATASET_FILE
+        assert operator.version_parameter.resource is Resource.DATASET
 
     def test_resource_parameter_rejects_anything_but_a_resource(self):
         operator = _PassthroughUdfOperator()

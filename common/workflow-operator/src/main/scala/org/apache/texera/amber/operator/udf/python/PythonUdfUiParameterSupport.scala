@@ -36,14 +36,12 @@ trait PythonUdfUiParameterSupport extends UdfUiParameterSupport {
   override protected def uiParameterLanguage: String = "python"
 
   /**
-    * Every kind but a dataset file. A model or dataset parameter names a version, which is mounted
-    * as before; a dataset_file parameter names one file inside a version, and the UDF reads the
-    * path it was given through `DatasetFileDocument`, which every deployment has. A mount would
-    * swap that file for a directory, dropping what the user picked, and
-    * `FileResolver.resolveRepositoryVersion` refuses a file path outright.
+    * A model only. A dataset parameter names a version and a dataset_file one file inside it, and
+    * the UDF reads what it was given through `DatasetFileDocument`, which works on every
+    * deployment; a mount directory exists only on a Kubernetes computing unit, so putting one in
+    * its place would drop what the user picked, and `FileResolver.resolveRepositoryVersion`
+    * refuses a file path outright.
     */
   override protected def mountedInputTypes: Set[String] =
-    UiUdfParameterContract.resourceInputTypeNames - UiUdfParameterContract.resourceInputTypes(
-      "DATASET_FILE"
-    )
+    Set(UiUdfParameterContract.resourceInputTypes("MODEL"))
 }

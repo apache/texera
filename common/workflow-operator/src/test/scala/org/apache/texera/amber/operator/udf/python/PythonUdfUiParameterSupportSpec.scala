@@ -168,7 +168,7 @@ class PythonUdfUiParameterSupportSpec
   private val datasetFile = s"$datasetVersionPath/reads.csv"
 
   "A Python UDF's execution-time binding" should
-    "hand workers the mount directory of every version it names, and a dataset file's path as chosen" in {
+    "hand workers the mount directory of every model it names, and each dataset path as chosen" in {
     val count = parameter("count", AttributeType.INTEGER, "", "7")
     val op = udfWith(
       parameter("DATA", AttributeType.STRING, "dataset", datasetVersionPath),
@@ -177,18 +177,12 @@ class PythonUdfUiParameterSupportSpec
       count
     ).getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
 
-    // The dataset version and the model are mounted; the file is not, though it sits in the
-    // same version the DATA parameter mounts.
-    op.mountLocators shouldBe Set("dataset-1:d4t4", "model-1:m0d3l")
+    // Only the model is mounted, though the dataset these paths name exists and could be.
+    op.mountLocators shouldBe Set("model-1:m0d3l")
     val bound = PythonUdfUiParameterInjector.inject(
       code,
       List(
-        parameter(
-          "DATA",
-          AttributeType.STRING,
-          "dataset",
-          Paths.get("/mnt/texera-mounts/dataset-1/d4t4").toString
-        ),
+        parameter("DATA", AttributeType.STRING, "dataset", datasetVersionPath),
         parameter("READS", AttributeType.STRING, "dataset_file", datasetFile),
         parameter(
           "MODEL",
@@ -200,13 +194,14 @@ class PythonUdfUiParameterSupportSpec
       )
     )
     op.executableOpExecInitInfo shouldBe OpExecWithCode(bound, "python")
-    // The compile-time view still names the versions; only the run sees the mounts.
+    // The compile-time view still names the version; only the run sees the mount.
     op.opExecInitInfo should not be op.executableOpExecInitInfo
   }
 
-  it should "leave a UDF that names only dataset files with nothing to bind" in {
-    // The kind never mounts, so a workflow built from it runs on a local deployment too.
+  it should "leave a UDF that names only datasets with nothing to bind" in {
+    // Neither kind mounts, so a workflow built from them runs on a local deployment too.
     val op = udfWith(
+      parameter("DATA", AttributeType.STRING, "dataset", datasetVersionPath),
       parameter("READS", AttributeType.STRING, "dataset_file", datasetFile)
     ).getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
 
@@ -217,12 +212,14 @@ class PythonUdfUiParameterSupportSpec
 
   it should "report a version that no longer exists when the run starts, not while editing" in {
     val op = udfWith(
-      parameter("DATA", AttributeType.STRING, "dataset", "/dataset/owner@test.com/sales/v9")
+      parameter("MODEL", AttributeType.STRING, "model", "/model/owner@test.com/iris/v9")
     ).getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
 
     val failure = the[FileNotFoundException] thrownBy op.mountLocators
-    failure.getMessage should include("/dataset/owner@test.com/sales/v9")
+    failure.getMessage should include("/model/owner@test.com/iris/v9")
   }
+
+  // R and Java mount every resource kind, datasets included: the two sections below pin that.
 
   "An R UDF's execution-time binding" should "resolve resource selections for both operators and APIs" in {
     for (source <- Seq(false, true); tuple <- Seq(false, true)) {

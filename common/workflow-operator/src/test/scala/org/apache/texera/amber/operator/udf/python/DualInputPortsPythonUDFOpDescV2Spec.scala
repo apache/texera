@@ -81,18 +81,18 @@ class DualInputPortsPythonUDFOpDescV2Spec extends AnyFlatSpec with UdfDescriptor
     expectInjectedPython(d)
   }
 
-  it should "leave a resource parameter to the execution" in {
+  it should "leave a model parameter to the execution" in {
     val d = new DualInputPortsPythonUDFOpDescV2
     d.code = tupleUdfCode
-    d.uiParameters = List(datasetParameter("DS", "/dataset/owner@x.com/ds/v1"))
+    d.uiParameters = List(modelParameter("M", "/model/owner@x.com/m/v1"))
 
     buildPhysicalOp(d).executionTimeBinding should not be empty
   }
 
-  it should "defer nothing for a dataset_file parameter" in {
+  it should "defer nothing for a dataset parameter" in {
     val d = new DualInputPortsPythonUDFOpDescV2
     d.code = tupleUdfCode
-    d.uiParameters = List(datasetFileParameter("READS", "/dataset/owner@x.com/ds/v1/reads.csv"))
+    d.uiParameters = List(datasetParameter("DS", "/dataset/owner@x.com/ds/v1"))
 
     buildPhysicalOp(d).executionTimeBinding shouldBe None
   }
