@@ -468,10 +468,9 @@
              inert mount and turns live when the run ends. The panel's own tab stop goes away with
              inert, so it does not sit in front of the form it now contains. persistPlacement stays
              off either way (this is not the docked canvas panel).
-             [hidden], not *ngIf: the property editor shows its operator by REACTING to the highlight
-             stream (no initial pull), so it must already be mounted and subscribed when the click
-             highlights a step. Mounting it on selection (*ngIf) subscribes too late, misses that
-             emission, and the panel opens empty. So keep it mounted and just hide it. -->
+             [hidden], not *ngIf: one mounted panel keeps its subscriptions, its frame and its size
+             across selections, where mounting it per step (*ngIf) would rebuild all of that on
+             every click. So keep it mounted and just hide it. -->
         <div
           class="panel"
           role="group"
@@ -567,6 +566,8 @@
              ring, so the move reads as "this is that step's result" rather than a reshuffle. -->
         <div
           class="card result"
+          #resultCard
+          [attr.data-result-id]="id"
           [style.order]="resultOrder(id)"
           [class.lead-result]="leadsResults(id)">
           <div class="result-head">
@@ -595,6 +596,19 @@
                   nzType="plus"
                   aria-hidden="true"></i>
               </button>
+              <!-- The card is one fixed height, too small for a picture the reader explores, such as
+                   a 3D structure. Full screen gives that picture the whole display, where the browser
+                   allows it. -->
+              <button
+                *ngIf="canFullScreen"
+                (click)="toggleFullScreen(resultCard)"
+                [nz-tooltip]="isFullScreen(id) ? 'Exit full screen' : 'Full screen'"
+                [attr.aria-label]="isFullScreen(id) ? 'Exit full screen' : 'Full screen'">
+                <i
+                  nz-icon
+                  [nzType]="isFullScreen(id) ? 'fullscreen-exit' : 'fullscreen'"
+                  aria-hidden="true"></i>
+              </button>
             </span>
           </div>
           <!-- Three cases, in order: a table (it shows its own "Empty result set" when it has no
@@ -608,11 +622,14 @@
               *ngSwitchCase="isTabularResult(id)"
               [operatorId]="id"></texera-result-table-frame>
             <ng-container *ngSwitchCase="vizHasContent(id)">
-              <!-- Keyed on the result's version so a new result builds a new frame: the component
-                   reads its content once, at creation. -->
-              <texera-visualization-panel-content
-                *ngFor="let key of [resultKey(id)]; trackBy: trackByKey"
-                [operatorId]="id"></texera-visualization-panel-content>
+              <!-- The frame draws its content at creation and redraws in place on its operator's
+                   updates. A new run replaces the snapshot inside the operator's result service,
+                   which lives until the page is left, so there is never a new frame to key on.
+                   This was keyed on a per-result version that rebuilt the frame on every update:
+                   a visualiser that outputs a row per input row sends several updates with a
+                   picture over a slow source, and each rebuild was the flicker of #8759 (see the
+                   result-update subscription). -->
+              <texera-visualization-panel-content [operatorId]="id"></texera-visualization-panel-content>
             </ng-container>
             <p
               *ngSwitchDefault

@@ -21,13 +21,11 @@ package org.apache.texera.amber.operator.sklearn.testing
 
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SklearnTestingOpDescSpec extends AnyFlatSpec with Matchers {
+class SklearnTestingOpDescSpec extends OperatorDescSpec {
 
   "SklearnTestingOpDesc.operatorInfo" should
     "advertise the name, Sklearn group, and a model/data 2-in 1-out shape" in {
@@ -123,9 +121,7 @@ class SklearnTestingOpDescSpec extends AnyFlatSpec with Matchers {
     d.target = "t"
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"SklearnTesting\"")
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[SklearnTestingOpDesc]
-    val r = restored.asInstanceOf[SklearnTestingOpDesc]
+    val r = restore[SklearnTestingOpDesc](json)
     r.isRegression shouldBe true
     r.model shouldBe "m"
     r.target shouldBe "t"

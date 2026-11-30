@@ -19,29 +19,18 @@
 
 package org.apache.texera.amber.operator.distinct
 
-import com.typesafe.config.ConfigFactory
-import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.util.PythonTestSupport.{
+  NeedsPythonPackages,
+  canImport,
+  configuredPython,
+  runPassing
+}
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{HashPartition, SinglePartition, UnknownPartition}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.operator.tags.IntegrationTest
-import org.scalatest.Tag
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.io.Source
-import scala.util.Try
-
-class DistinctOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val NeedsPythonPackages = Tag(classOf[IntegrationTest].getName)
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class DistinctOpDescSpec extends OperatorDescSpec {
 
   // ---------------------------------------------------------------------------
   // operatorInfo — descriptor metadata
@@ -70,12 +59,7 @@ class DistinctOpDescSpec extends AnyFlatSpec with Matchers {
     "wire the DistinctOpExec class name into the OpExecInitInfo" in {
     val op = new DistinctOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.distinct.DistinctOpExec"
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.distinct.DistinctOpExec")
   }
 
   it should "require HashPartition on the single input port" in {
@@ -125,8 +109,8 @@ class DistinctOpDescSpec extends AnyFlatSpec with Matchers {
   // rows are compared in order, since the first of each is the one kept.
   "DistinctOpDesc.generateStandaloneCode" should
     "keep the rows the engine keeps for NaN and signed zero" taggedAs NeedsPythonPackages in {
-    val python = resolvePython().getOrElse(cancel("No runnable python executable"))
-    if (!canImportPandas(python)) cancel(s"'$python' cannot import pandas")
+    val python = configuredPython().getOrElse(cancel("No runnable python executable"))
+    if (!canImport(python, "pandas", "numpy")) cancel(s"'$python' cannot import pandas")
 
     val values: Seq[java.lang.Double] =
       Seq(1.0, Double.NaN, 0.0, -0.0, null, 1.0, Double.NaN, null, -0.0)
@@ -158,42 +142,8 @@ class DistinctOpDescSpec extends AnyFlatSpec with Matchers {
          |for v in out1df["v"]:
          |    print("None" if v is pd.NA else repr(float(v)))
          |""".stripMargin
-    val script = Files.createTempFile("distinct-nan-zero-", ".py")
-    script.toFile.deleteOnExit()
-    Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-    val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-    val out = Source.fromInputStream(process.getInputStream, "UTF-8").mkString
-    process.waitFor(120, TimeUnit.SECONDS)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      process.exitValue() shouldBe 0
+    runPassing(python, "distinct-nan-zero-", driver) { out =>
       out.linesIterator.toList shouldBe engine
     }
   }
-
-  private def resolvePython(): Option[String] = {
-    def fromConfig: Option[String] =
-      Try(ConfigFactory.parseResources("udf.conf").resolve()).toOption
-        .orElse(Try(ConfigFactory.load()).toOption)
-        .flatMap(c => Try(c.getConfig("python").getString("path")).toOption)
-        .map(_.trim)
-        .filter(_.nonEmpty)
-
-    def runnable(exe: String): Boolean =
-      Try(new ProcessBuilder(exe, "--version").redirectErrorStream(true).start()).toOption
-        .exists { p =>
-          if (!p.waitFor(5, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-          else p.exitValue() == 0
-        }
-
-    (fromConfig.toList ++ List("python3", "python", "py")).distinct.find(runnable)
-  }
-
-  private def canImportPandas(python: String): Boolean =
-    Try(
-      new ProcessBuilder(python, "-c", "import pandas, numpy").redirectErrorStream(true).start()
-    ).toOption.exists { p =>
-      if (!p.waitFor(60, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-      else p.exitValue() == 0
-    }
 }

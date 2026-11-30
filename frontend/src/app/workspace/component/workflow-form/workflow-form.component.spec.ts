@@ -72,7 +72,8 @@ describe("WorkflowFormComponent", () => {
       h.panelResizeService as any,
       h.validationWorkflowService as any,
       h.config as any,
-      h.warehouseService as any
+      h.warehouseService as any,
+      h.uiUdfParametersSyncService as any
     );
     return component;
   };
@@ -896,13 +897,209 @@ describe("WorkflowFormComponent", () => {
       (component as any).readConfig();
     };
 
-    it("renders a healthy input as a real formly field keyed by its binding id", () => {
+    it("renders a healthy input as a real formly field keyed by its property, as the panel does", () => {
       build(formViewWorkflow).ngOnInit();
 
       renderOne("n_hvg");
 
       expect(component.rendered).toHaveLength(1);
-      expect(component.rendered[0].fields[0].key).toBe(component.rendered[0].resolved.binding.id);
+      // The property's own key, not the binding's: a widget that reaches itself or a sibling by key
+      // (the HuggingFace picker resetting `modelId` on a task change) finds the same keys here.
+      expect(component.rendered[0].fields[0].key).toBe("n_hvg");
+    });
+
+    // The operator an input belongs to rides on its field: a shared widget that needs it (the
+    // ui-udf-parameters renderer, adding a declared parameter to the operator's code) reads it
+    // there, since nothing is highlighted on the form; the same mark tells it which host it is on.
+    it("marks every field with the operator it belongs to", () => {
+      build(formViewWorkflow).ngOnInit();
+
+      renderOne("n_hvg");
+
+      const card = component.rendered[0];
+      expect((card.fields[0].props as any).operatorID).toBe(card.resolved.binding.operatorID);
+    });
+
+    // A Python UDF's code declares its UI parameters; the parser announces them and the step
+    // panel's frame writes them for the operator it shows live. A parameter added from a card
+    // changes the code with the panel closed or on another step, so the form is the writer then.
+    describe("UI parameters a Python UDF's code declares", () => {
+      const declared = [{ attribute: { attributeName: "n", attributeType: "integer" }, value: "3" }];
+      const announce = () => h.uiParametersChanged.next({ operatorId: "op-1", parameters: declared });
+
+      /** Render one card for an operator's `uiParameters`, the card the declaration shows up on. */
+      const renderParameterCard = (operatorID = "op-1", value: unknown = "seed") => {
+        h.formlyJsonschema.toFieldConfig = () => ({
+          fieldGroup: [{ key: "uiParameters", props: { label: "Parameters" } }],
+        });
+        h.hasOperatorIds.add(operatorID);
+        formBindingService.resolveFields.mockReturnValue([
+          resolved("uiParameters", "Parameters", {
+            binding: { id: "uiParameters", operatorID, propertyKey: "uiParameters", displayName: "Parameters" },
+            value,
+          }),
+        ]);
+        (component as any).readConfig();
+      };
+
+      beforeEach(() => {
+        h.hasOperatorIds.add("op-1");
+        h.graphOperators.push({
+          operatorID: "op-1",
+          operatorType: "PythonUDFV2",
+          operatorProperties: { code: "x", uiParameters: [] },
+        });
+        h.graphOperators.push({
+          operatorID: "op-2",
+          operatorType: "PythonUDFV2",
+          operatorProperties: { code: "y", uiParameters: [] },
+        });
+      });
+
+      it("writes them onto the operator for a writer, when the step panel is not editing that step", () => {
+        build(formViewWorkflow).ngOnInit();
+
+        announce();
+
+        expect(h.workflowActionService.setOperatorProperty).toHaveBeenCalledWith("op-1", {
+          code: "x",
+          uiParameters: declared,
+        });
+      });
+
+      it("writes them when the panel shows that step read-only, since the frame does not then", () => {
+        build(formViewWorkflow).ngOnInit();
+        component.selectedOperatorId = "op-1";
+        vi.spyOn(component, "panelLive", "get").mockReturnValue(false);
+
+        announce();
+
+        expect(h.workflowActionService.setOperatorProperty).toHaveBeenCalledTimes(1);
+      });
+
+      it("writes nothing for a reader", () => {
+        build({ ...formViewWorkflow, readonly: true }).ngOnInit();
+
+        announce();
+
+        expect(h.workflowActionService.setOperatorProperty).not.toHaveBeenCalled();
+      });
+
+      it("writes nothing for an operator that is gone", () => {
+        build(formViewWorkflow).ngOnInit();
+        h.hasOperatorIds.delete("op-1");
+
+        announce();
+
+        expect(h.workflowActionService.setOperatorProperty).not.toHaveBeenCalled();
+      });
+
+      // The card showing the parameters would otherwise keep its old rows until the compilation
+      // result rebuilds it, and a value typed into it meanwhile would go back with the old rows,
+      // dropping the one just declared. The rebuild waits for the tick to end: the step panel's
+      // frame, subscribed after this page, writes after this page's handler has run.
+      it("rebuilds the cards after the current tick once the parameters are written, when a card shows that step's parameters", () => {
+        vi.useFakeTimers();
+        build(formViewWorkflow).ngOnInit();
+        renderParameterCard();
+        expect(component.rendered).toHaveLength(1);
+        const order: string[] = [];
+        h.uiParametersChanged.subscribe(() => order.push("frame wrote"));
+        const readConfig = vi.spyOn(component as any, "readConfig").mockImplementation(() => order.push("rebuilt"));
+
+        announce();
+        expect(order).toEqual(["frame wrote"]);
+        vi.runAllTimers();
+
+        expect(order).toEqual(["frame wrote", "rebuilt"]);
+        expect(readConfig).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+      });
+
+      // What the rebuild is for: it goes through buildForm, which announces on formsRebuilt -- that
+      // cuts off the cards built with the old rows, whose write-back would otherwise put them back
+      // -- and the card ends up holding the declared rows, so a value typed into it next writes
+      // them back rather than the list it was built with.
+      it("rebuilds through buildForm, so the old cards are cut off and the card holds the newly declared rows", () => {
+        vi.useFakeTimers();
+        build(formViewWorkflow).ngOnInit();
+        renderParameterCard();
+        expect(component.rendered[0].model["uiParameters"]).toBe("seed");
+        const cutOff = vi.fn();
+        (component as any).formsRebuilt.subscribe(cutOff);
+        // The operator now has the declared rows, so this is what the next resolve reads back.
+        formBindingService.resolveFields.mockReturnValue([
+          resolved("uiParameters", "Parameters", {
+            binding: { id: "uiParameters", operatorID: "op-1", propertyKey: "uiParameters", displayName: "Parameters" },
+            value: declared,
+          }),
+        ]);
+
+        announce();
+        vi.runAllTimers();
+
+        expect(cutOff).toHaveBeenCalled();
+        expect(component.rendered[0].model["uiParameters"]).toEqual(declared);
+        vi.useRealTimers();
+      });
+
+      // The frame is the writer for the step it shows live (the same write twice is churn), and the
+      // card still has to follow the rows the frame wrote.
+      it("leaves the write to the step panel's frame while it shows that step live, and still rebuilds the card", () => {
+        vi.useFakeTimers();
+        build(formViewWorkflow).ngOnInit();
+        renderParameterCard();
+        component.selectedOperatorId = "op-1";
+        vi.spyOn(component, "panelLive", "get").mockReturnValue(true);
+        const readConfig = vi.spyOn(component as any, "readConfig");
+
+        announce();
+        vi.runAllTimers();
+
+        expect(h.workflowActionService.setOperatorProperty).not.toHaveBeenCalled();
+        expect(readConfig).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+      });
+
+      // Held while the reader is typing, like every other rebuild here: a half-entered value under
+      // the cursor is not thrown away, and the hold is given back when the focus leaves.
+      it("holds the rebuild while the reader is typing, and runs it once the focus leaves", () => {
+        vi.useFakeTimers();
+        build(formViewWorkflow).ngOnInit();
+        renderParameterCard();
+        const typing = vi.spyOn(component as any, "isTypingInTheForm").mockReturnValue(true);
+        const readConfig = vi.spyOn(component as any, "readConfig");
+
+        announce();
+        vi.runAllTimers();
+        expect(readConfig).not.toHaveBeenCalled();
+
+        typing.mockReturnValue(false);
+        component.onFocusOut();
+        vi.runAllTimers();
+
+        expect(readConfig).toHaveBeenCalledTimes(1);
+        vi.useRealTimers();
+      });
+
+      it("leaves the cards alone when none shows that step's parameters: another input, or another step's", () => {
+        vi.useFakeTimers();
+        build(formViewWorkflow).ngOnInit();
+        renderOne("n_hvg");
+        const readConfig = vi.spyOn(component as any, "readConfig");
+
+        announce();
+        vi.runAllTimers();
+        expect(readConfig).not.toHaveBeenCalled();
+
+        renderParameterCard("op-2");
+        expect(component.rendered).toHaveLength(1);
+        readConfig.mockClear();
+        announce();
+        vi.runAllTimers();
+        expect(readConfig).not.toHaveBeenCalled();
+        vi.useRealTimers();
+      });
     });
 
     it("renders nothing for an input whose operator is no longer on the graph", () => {
@@ -978,7 +1175,7 @@ describe("WorkflowFormComponent", () => {
       expect(component.rendered[0].fields[0].type).toBe("inputautocomplete");
     });
 
-    it("seeds the field model with the operator's other properties as read-only context", () => {
+    it("seeds the field model with the operator's other properties, as controls too, like the panel", () => {
       build(formViewWorkflow).ngOnInit();
       h.hasOperatorIds.add("op-1");
       // A HuggingFace operator whose model picker (modelId) needs the sibling `task` to work.
@@ -994,8 +1191,145 @@ describe("WorkflowFormComponent", () => {
       const card = component.rendered[0];
       // The sibling context is present (so the widget reads the right task) ...
       expect(card.model.task).toBe("image-classification");
-      // ... alongside this input's own value, keyed by the binding id, which is what writes back.
-      expect(card.model[card.resolved.binding.id]).toBe("seed");
+      // ... alongside this input's own value, under the property's own key, as on the panel.
+      expect(card.model["modelId"]).toBe("seed");
+      // The siblings ride along as controls too, so the widget finds `task` on the card's form the
+      // way it finds it on the panel's.
+      expect(card.form.get("task")?.value).toBe("image-classification");
+    });
+
+    // A widget may change a sibling the way it does on the panel (the HuggingFace picker writes
+    // `task` and resets the task-scoped fields on a task change); the card writes it back with the
+    // bound value, as one edit, the way the panel does.
+    it("writes back a sibling a widget changed, along with the bound value", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { task: "image-classification", modelId: "seed" },
+      });
+      renderOne("modelId");
+      const card = component.rendered[0];
+      vi.useFakeTimers();
+
+      // The widget's task change, as it makes it: the sibling through its control, its own value
+      // reset in the model (a dirtied control, so the blank is an edit, not formly's build default).
+      card.form.get("task")!.setValue("text-generation");
+      card.model["modelId"] = "";
+      card.form.markAsDirty();
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      vi.useRealTimers();
+
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", { task: "text-generation", modelId: "" });
+    });
+
+    // The patch is what this card changed since it was built, not every difference from the
+    // operator as it is now: a sibling someone else changed in the meantime is not this card's to
+    // send back, or the older value would land on top of the newer one (Copilot on #8839).
+    it("writes only what this card changed, leaving a sibling someone else changed alone", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { task: "image-classification", modelId: "seed" },
+      });
+      renderOne("modelId");
+      const card = component.rendered[0];
+      vi.useFakeTimers();
+
+      // The canvas, a co-editor or another card changes the sibling after this card was built.
+      h.graphOperators[0].operatorProperties = { task: "text-generation", modelId: "seed" };
+      // This card changes only its own value.
+      card.model["modelId"] = "gpt2";
+      card.form.markAsDirty();
+      card.form.get("task")!.updateValueAndValidity();
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      vi.useRealTimers();
+
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", { modelId: "gpt2" });
+    });
+
+    it("advances its baseline after a write, so a second edit sends only the second change", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { task: "image-classification", modelId: "seed" },
+      });
+      renderOne("modelId");
+      const card = component.rendered[0];
+      vi.useFakeTimers();
+
+      card.form.get("task")!.setValue("text-generation");
+      card.form.markAsDirty();
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      expect(formBindingService.writeProperties).toHaveBeenLastCalledWith("op-1", { task: "text-generation" });
+
+      card.model["modelId"] = "gpt2";
+      card.form.get("task")!.updateValueAndValidity();
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      vi.useRealTimers();
+
+      // The task it already wrote is not sent again.
+      expect(formBindingService.writeProperties).toHaveBeenLastCalledWith("op-1", { modelId: "gpt2" });
+      expect(formBindingService.writeProperties).toHaveBeenCalledTimes(2);
+    });
+
+    // The schema may declare a property the operator has no value for yet; the widget still finds a
+    // control for it, empty, and nothing is written for it unless something changes it.
+    it("gives a schema property without a value an empty control, and leaves it out of a write-back", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { task: "image-classification", modelId: "seed" },
+      });
+      (component as any).dynamicSchemaService = {
+        getDynamicSchema: () => ({ jsonSchema: { properties: { modelId: {}, task: {}, hfApiToken: {} } } }),
+      };
+      renderOne("modelId");
+      const card = component.rendered[0];
+      expect(card.form.get("hfApiToken")?.value).toBeNull();
+      vi.useFakeTimers();
+
+      card.form.get("task")!.setValue("text-generation");
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      vi.useRealTimers();
+
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", { task: "text-generation" });
+    });
+
+    it("lands a sibling control's change in the model, which is what is written back", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { task: "image-classification", modelId: "seed" },
+      });
+      renderOne("modelId");
+      const card = component.rendered[0];
+
+      card.form.get("task")!.setValue("text-generation");
+
+      expect(card.model.task).toBe("text-generation");
+    });
+
+    it("writes nothing when a sibling control re-emits an unchanged value", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { task: "image-classification", modelId: "seed" },
+      });
+      renderOne("modelId");
+      const card = component.rendered[0];
+      vi.useFakeTimers();
+
+      card.form.get("task")!.setValue("image-classification");
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      vi.useRealTimers();
+
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
 
     it("prefers the per-instance schema, falling back to the static one when it is unavailable", () => {
@@ -1058,7 +1392,7 @@ describe("WorkflowFormComponent", () => {
       build(formViewWorkflow).ngOnInit();
       renderOne("n_hvg");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       vi.useFakeTimers();
 
       card.model[key] = "typed";
@@ -1067,7 +1401,7 @@ describe("WorkflowFormComponent", () => {
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
 
-      expect(formBindingService.writeValue).toHaveBeenCalled();
+      expect(formBindingService.writeProperties).toHaveBeenCalled();
     });
 
     it("keeps a still-set value when a control emits an absent value before an edit", () => {
@@ -1075,7 +1409,7 @@ describe("WorkflowFormComponent", () => {
       formBindingService.readValue.mockReturnValue("seed");
       renderOne("n_hvg");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       vi.useFakeTimers();
 
       card.model[key] = undefined;
@@ -1083,15 +1417,15 @@ describe("WorkflowFormComponent", () => {
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
 
-      expect(formBindingService.writeValue).not.toHaveBeenCalled();
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
 
     it("ignores an unchanged form emission", () => {
       build(formViewWorkflow).ngOnInit();
-      formBindingService.readValue.mockReturnValue("seed");
+      h.graphOperators.push({ operatorID: "op-1", operatorProperties: { n_hvg: "seed" } });
       renderOne("n_hvg");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       vi.useFakeTimers();
 
       card.model[key] = "seed";
@@ -1099,15 +1433,15 @@ describe("WorkflowFormComponent", () => {
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
 
-      expect(formBindingService.writeValue).not.toHaveBeenCalled();
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
 
     it("keeps a still-set value when formly emits a blank before an edit", () => {
       build(formViewWorkflow).ngOnInit();
-      formBindingService.readValue.mockReturnValue("seed");
+      h.graphOperators.push({ operatorID: "op-1", operatorProperties: { n_hvg: "seed" } });
       renderOne("n_hvg");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       vi.useFakeTimers();
 
       card.model[key] = "";
@@ -1115,14 +1449,52 @@ describe("WorkflowFormComponent", () => {
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
 
-      expect(formBindingService.writeValue).not.toHaveBeenCalled();
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
+    });
+
+    // formly fills a blank for a string the operator never had; writing that back on every build
+    // put an empty property on the operator that the canvas's own form had left out.
+    it("writes nothing when formly's blank meets a property the operator never had", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({ operatorID: "op-1", operatorProperties: { other: 1 } });
+      renderOne("n_hvg");
+      const card = component.rendered[0];
+      vi.useFakeTimers();
+
+      card.model["n_hvg"] = "";
+      card.form.addControl("n_hvg", new FormControl(""));
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      vi.useRealTimers();
+
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
+    });
+
+    // A widget clearing a task-scoped sibling the operator never had writes a blank where there was
+    // nothing: to an operator those are the same, so nothing is sent.
+    it("takes a blank for a property the operator never had as no change", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { modelId: "seed", task: "image-classification" },
+      });
+      renderOne("modelId");
+      const card = component.rendered[0];
+      vi.useFakeTimers();
+
+      card.model["promptColumn"] = "";
+      card.form.get("task")!.updateValueAndValidity();
+      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
+      vi.useRealTimers();
+
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
 
     it("refreshes the card's snapshot after a write-back", () => {
       build(formViewWorkflow).ngOnInit();
       renderOne("n_hvg");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       // The re-read after a write returns the new value on the same binding.
       formBindingService.resolveFields.mockReturnValue([resolved("n_hvg", "n_hvg", { value: "typed" })]);
       vi.useFakeTimers();
@@ -1141,7 +1513,7 @@ describe("WorkflowFormComponent", () => {
       renderOne("n_hvg");
       const card = component.rendered[0];
       const before = card.resolved;
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       // The write succeeds, but the following resolve returns nothing for this binding.
       formBindingService.resolveFields.mockReturnValue([]);
       vi.useFakeTimers();
@@ -1152,7 +1524,7 @@ describe("WorkflowFormComponent", () => {
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
 
-      expect(formBindingService.writeValue).toHaveBeenCalled();
+      expect(formBindingService.writeProperties).toHaveBeenCalled();
       expect(component.rendered[0].resolved).toBe(before);
     });
 
@@ -1233,11 +1605,109 @@ describe("WorkflowFormComponent", () => {
       const sub = field.fieldGroup[0];
       expect(sub.key).toBe("sub");
       expect(sub.props.label).toBe("Renamed sub");
+      // Published on the input's own field as well, for a widget that draws its own headers rather
+      // than going through formly's wrapper (ui-udf-parameters); see sub-field-view.
+      expect(field.props.subFieldView.sub).toEqual({ label: "Renamed sub", shown: false });
       expect(sub.hide).toBe(true);
       // Hidden must not strip the value: formly's resetFieldOnHide default would otherwise clear it
       // from the model on render, and the card writes the whole nested object back -- deleting the
       // author's pinned value. resetOnHide=false keeps it.
       expect(sub.resetOnHide).toBe(false);
+    });
+
+    it("renames a sub-field that formly built without any props", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.formlyJsonschema.toFieldConfig = () => ({
+        fieldGroup: [{ key: "nested", fieldGroup: [{ key: "sub" }] }],
+      });
+
+      const field = expose({
+        id: "n",
+        operatorID: "op-1",
+        propertyKey: "nested",
+        displayName: "Nested",
+        overrides: { sub: { displayName: "Renamed sub" } },
+      });
+
+      const sub = field.fieldGroup[0];
+      expect(sub.props.label).toBe("Renamed sub");
+      expect(field.props.subFieldView.sub).toEqual({ label: "Renamed sub", shown: true });
+    });
+
+    // The name box writes into the published view so a widget drawing its own headers follows the
+    // typing. A wrapper left over from before a rebuild names a path the current view has never
+    // heard of; it must not plant an entry no walk produced.
+    it("ignores a rename for a sub-field path the published view does not carry", () => {
+      build(formViewWorkflow).ngOnInit();
+      const field = expose({
+        id: "n",
+        operatorID: "op-1",
+        propertyKey: "nested",
+        displayName: "Nested",
+        overrides: { sub: { displayName: "Renamed sub" } },
+      });
+
+      expect(() => (component as any).onSubFieldNamed("n", "gone", "Whatever")).not.toThrow();
+
+      expect(field.props.subFieldView.gone).toBeUndefined();
+      expect(field.props.subFieldView.sub).toEqual({ label: "Renamed sub", shown: true });
+    });
+
+    // The name box writes on every keystroke, into the object the field already carries, so a widget
+    // drawing its own headers follows the typing without the rebuild a rename deliberately avoids.
+    it("writes a name being typed into the published view, on the field itself", () => {
+      build(formViewWorkflow).ngOnInit();
+      const field = expose({
+        id: "n",
+        operatorID: "op-1",
+        propertyKey: "nested",
+        displayName: "Nested",
+        overrides: { sub: { displayName: "Renamed sub" } },
+      });
+      const published = field.props.subFieldView;
+
+      (component as any).onSubFieldNamed("n", "sub", "Threshold");
+
+      expect(published.sub).toEqual({ label: "Threshold", shown: true });
+      expect(field.props.subFieldView).toBe(published);
+
+      // Emptied, the override goes; the widget falls back to the name it would have drawn itself.
+      (component as any).onSubFieldNamed("n", "sub", "");
+      expect(published.sub.label).toBe("");
+    });
+
+    // An author keeps a hidden sub-field on screen, to bring it back; only a reader loses sight of
+    // it. A widget drawing its own headers has to be told the same thing.
+    it("tells an author a hidden sub-field is still in view, and a reader that it is not", () => {
+      build(formViewWorkflow).ngOnInit();
+      const binding = {
+        id: "n",
+        operatorID: "op-1",
+        propertyKey: "nested",
+        displayName: "Nested",
+        overrides: { sub: { hidden: true } },
+      };
+
+      expect(expose(binding).props.subFieldView.sub.shown).toBe(false);
+
+      component.authoring = true;
+      expect(expose(binding).props.subFieldView.sub.shown).toBe(true);
+    });
+
+    // Only the author's name is published. A widget drawing its own chrome has a heading of its own
+    // for the part (the parameter table's "Type"), which it keeps rather than printing the schema's.
+    it("publishes no name for a sub-field the author did not rename", () => {
+      build(formViewWorkflow).ngOnInit();
+
+      const field = expose({
+        id: "n",
+        operatorID: "op-1",
+        propertyKey: "nested",
+        displayName: "Nested",
+        overrides: { sub: { hidden: true } },
+      });
+
+      expect(field.props.subFieldView.sub).toEqual({ label: "", shown: false });
     });
 
     it("renames and hides an overridden sub-field of a repeated section, per row", () => {
@@ -1538,6 +2008,111 @@ describe("WorkflowFormComponent", () => {
       expect(rebuild).toHaveBeenCalledTimes(1);
     });
 
+    // The sibling a card itself wrote is not a change to its context: the HuggingFace picker writes
+    // `task`, and the compilation that write triggers rebuilt the card -- recreating the picker,
+    // which keeps its per-task state on the instance, so switching the task back blanked the model
+    // as a first visit does, where the panel's picker (which survives) restored it (kunwp1). The
+    // context key advances with the baseline, so only someone else's change counts.
+    it("keeps the card when the sibling that changed is the one it just wrote", async () => {
+      build(formViewWorkflow).ngOnInit();
+      h.graphOperators.push({
+        operatorID: "op-1",
+        operatorType: "HuggingFace",
+        operatorProperties: { modelId: "seed", task: "image-classification" },
+      });
+      // The write lands on the operator, as the real one does.
+      formBindingService.writeProperties.mockImplementation((_id: string, patch: Record<string, unknown>) => {
+        h.graphOperators[0].operatorProperties = { ...h.graphOperators[0].operatorProperties, ...patch };
+      });
+      renderCard("modelId", "seed");
+      const card = component.rendered[0];
+      const rebuild = vi.spyOn(component as any, "readConfig");
+
+      card.form.get("task")!.setValue("text-generation");
+      card.form.markAsDirty();
+      // The debounced write runs ...
+      await new Promise(r => setTimeout(r, FORM_DEBOUNCE_TIME_MS + 50));
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", { task: "text-generation" });
+      // ... and the compilation it triggers comes back.
+      await compiled();
+
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(component.rendered[0]).toBe(card);
+
+      // A sibling someone else changes afterwards still counts.
+      h.graphOperators[0].operatorProperties = { ...h.graphOperators[0].operatorProperties, task: "summarization" };
+      await compiled();
+
+      expect(rebuild).toHaveBeenCalledTimes(1);
+    });
+
+    // The operator's other cards take the write too (kunwp1): a picker's task change resets a
+    // sibling another card is bound to, and a card left holding the old value -- in its context key
+    // and in its model -- read as stale to the compilation the write triggers, which rebuilt every
+    // card, the picker's included. Nothing crosses to another operator's card.
+    it("hands a card's write to the operator's other cards, and keeps all of them", async () => {
+      build(formViewWorkflow).ngOnInit();
+      h.hasOperatorIds.add("op-1");
+      h.hasOperatorIds.add("op-2");
+      h.graphOperators.push(
+        {
+          operatorID: "op-1",
+          operatorType: "HuggingFace",
+          operatorProperties: { modelId: "seed", task: "image-classification", promptColumn: "p" },
+        },
+        { operatorID: "op-2", operatorType: "Filter", operatorProperties: { task: "other" } }
+      );
+      const operator = (id: string) => h.graphOperators.find(o => o.operatorID === id);
+      formBindingService.writeProperties.mockImplementation((id: string, patch: Record<string, unknown>) => {
+        operator(id).operatorProperties = { ...operator(id).operatorProperties, ...patch };
+      });
+      h.formlyJsonschema.toFieldConfig = () => ({
+        fieldGroup: [
+          { key: "modelId", props: { label: "Model" } },
+          { key: "promptColumn", props: { label: "Prompt" } },
+          { key: "task", props: { label: "Task" } },
+        ],
+      });
+      formBindingService.resolveFields.mockReturnValue([
+        resolved("modelId", "modelId", { value: "seed" }),
+        resolved("promptColumn", "promptColumn", { value: "p" }),
+        resolved("task", "task", {
+          value: "other",
+          binding: { id: "task", operatorID: "op-2", propertyKey: "task", displayName: "task" } as any,
+        }),
+      ]);
+      formBindingService.readValue.mockImplementation(
+        (id: string, key: string) => operator(id).operatorProperties[key]
+      );
+      (component as any).readConfig();
+      expect(component.rendered).toHaveLength(3);
+      const [model, prompt, elsewhere] = component.rendered;
+      const rebuild = vi.spyOn(component as any, "readConfig");
+
+      // The picker's task change, as it makes it: the task, and the task-scoped sibling reset.
+      model.form.get("task")!.setValue("text-generation");
+      model.form.get("promptColumn")!.setValue("");
+      model.form.markAsDirty();
+      await new Promise(r => setTimeout(r, FORM_DEBOUNCE_TIME_MS + 50));
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", {
+        task: "text-generation",
+        promptColumn: "",
+      });
+
+      // The prompt card holds the written values: its own, and the sibling its controls carry.
+      expect(prompt.model.promptColumn).toBe("");
+      expect(prompt.model.task).toBe("text-generation");
+      expect(prompt.form.get("task")!.value).toBe("text-generation");
+      expect(prompt.pendingWrite).toBe(false);
+      // The other operator's card is untouched.
+      expect(elsewhere.model.task).toBe("other");
+
+      await compiled();
+
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(component.rendered).toEqual([model, prompt, elsewhere]);
+    });
+
     // Two inputs from one step: each card's own property is the other card's sibling, so counting
     // bound properties as context would make one card's edit rebuild the other -- and with it the
     // card being edited, which is the churn this PR exists to stop (Copilot).
@@ -1632,10 +2207,10 @@ describe("WorkflowFormComponent", () => {
       renderCard("n_hvg", undefined);
       const card = component.rendered[0];
 
-      card.model[card.resolved.binding.id] = "";
+      card.model[card.resolved.binding.propertyKey] = "";
       expect((component as any).cardsNeedRebuild()).toBe(false);
 
-      card.model[card.resolved.binding.id] = undefined;
+      card.model[card.resolved.binding.propertyKey] = undefined;
       formBindingService.readValue.mockReturnValue("");
       expect((component as any).cardsNeedRebuild()).toBe(false);
     });
@@ -1684,11 +2259,30 @@ describe("WorkflowFormComponent", () => {
       expect(rebuild).not.toHaveBeenCalled();
     });
 
+    // A binding's id is its own, not the property it writes to, and a card's model is the operator's
+    // properties keyed by property (so a widget reaching a sibling finds the panel's keys). Reading
+    // the card's value under the id found nothing and read every card as out of step.
+    it("compares a card's value under the property it is bound to, not under the binding's id", async () => {
+      build(formViewWorkflow).ngOnInit();
+      h.hasOperatorIds.add("op-1");
+      formBindingService.resolveFields.mockReturnValue([
+        resolved("field-7", "HVG count", {
+          binding: { id: "field-7", operatorID: "op-1", propertyKey: "n_hvg", displayName: "HVG count" },
+          value: "2000",
+        }),
+      ]);
+      formBindingService.readValue.mockReturnValue("2000");
+      (component as any).readConfig();
+
+      expect(component.rendered[0].model["n_hvg"]).toBe("2000");
+      expect((component as any).cardsNeedRebuild()).toBe(false);
+    });
+
     it("does not rebuild for the card's own edit still on its way to the operator, nor once it is written", () => {
       build(formViewWorkflow).ngOnInit();
       renderCard("n_hvg", "2000");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       vi.useFakeTimers();
 
       // The first change marks the edit pending; the operator still holds the old value.
@@ -1701,7 +2295,9 @@ describe("WorkflowFormComponent", () => {
       // Written after the debounce: the operator now holds it, so the two agree.
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
-      expect(formBindingService.writeValue).toHaveBeenCalledWith(card.resolved.binding, "2500");
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith(card.resolved.binding.operatorID, {
+        [key]: "2500",
+      });
       expect(card.pendingWrite).toBe(false);
       formBindingService.readValue.mockReturnValue("2500");
       expect((component as any).cardsNeedRebuild()).toBe(false);
@@ -1711,20 +2307,22 @@ describe("WorkflowFormComponent", () => {
       build(formViewWorkflow).ngOnInit();
       renderCard("n_hvg", "2000");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       vi.useFakeTimers();
       card.model[key] = "2500";
       card.form.addControl(key, new FormControl("2500"));
       card.form.markAsDirty();
-      expect(formBindingService.writeValue).not.toHaveBeenCalled();
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
 
       // A rebuild from any source (a step renamed, the definition edited) before the debounce fires.
       (component as any).readConfig();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
 
-      expect(formBindingService.writeValue).toHaveBeenCalledTimes(1);
-      expect(formBindingService.writeValue).toHaveBeenCalledWith(card.resolved.binding, "2500");
+      expect(formBindingService.writeProperties).toHaveBeenCalledTimes(1);
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith(card.resolved.binding.operatorID, {
+        [key]: "2500",
+      });
       expect(card.pendingWrite).toBe(false);
     });
 
@@ -1736,7 +2334,7 @@ describe("WorkflowFormComponent", () => {
 
       expect(card.flushWrite).toBeUndefined();
       expect(() => (component as any).readConfig()).not.toThrow();
-      expect(formBindingService.writeValue).not.toHaveBeenCalled();
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
 
     it("rebuilds the inputs when a step is renamed, so each card's attribution follows", () => {
@@ -1748,6 +2346,110 @@ describe("WorkflowFormComponent", () => {
       h.displayNameChanged.next({});
 
       expect(rebuild).toHaveBeenCalledTimes(1);
+    });
+
+    // Closing an nz-select leaves the focus in its search box, so no focusout fires: a rebuild held
+    // while the list was open would have waited for an unrelated event (Copilot on #8839).
+    it("runs a held rebuild on a click, which is what closing a dropdown gives it", async () => {
+      build(formViewWorkflow).ngOnInit();
+      // A compilation that changed a card's schema, so there is a rebuild to hold in the first place.
+      renderCard("n_hvg", "2000");
+      changeSchema();
+      const typing = vi.spyOn(component as any, "isTypingInTheForm").mockReturnValue(true);
+      const rebuild = vi.spyOn(component as any, "readConfig");
+
+      h.compilationChanged.next("Succeeded");
+      await new Promise(r => setTimeout(r, FORM_DEBOUNCE_TIME_MS + 50));
+      expect(rebuild).not.toHaveBeenCalled();
+
+      // The click that closed the list; by the time the re-check runs, it is no longer open.
+      typing.mockReturnValue(false);
+      component.onInteraction();
+      await new Promise(r => setTimeout(r, 10));
+
+      expect(rebuild).toHaveBeenCalledTimes(1);
+    });
+
+    // Accepting an option with Enter both changes the form and closes the list, so the keyup runs
+    // the held rebuild straight away -- before the card's debounced write-back has fired. The
+    // rebuild writes that pending edit first (see buildForm), so the selection reaches the operator
+    // instead of being cancelled with the card's subscription (Copilot).
+    it("writes a selection made while a rebuild was held, rather than losing it to the rebuild", async () => {
+      build(formViewWorkflow).ngOnInit();
+      renderCard("n_hvg", "2000");
+      changeSchema();
+      const typing = vi.spyOn(component as any, "isTypingInTheForm").mockReturnValue(true);
+
+      h.compilationChanged.next("Succeeded");
+      await new Promise(r => setTimeout(r, FORM_DEBOUNCE_TIME_MS + 50));
+
+      // The option accepted with Enter, its write-back not yet due.
+      const card = component.rendered[0];
+      const key = card.resolved.binding.propertyKey;
+      card.model[key] = "2500";
+      card.form.addControl(key, new FormControl("2500"));
+      card.form.markAsDirty();
+      expect(card.pendingWrite).toBe(true);
+
+      // The same keypress closed the list, so the held rebuild runs now.
+      typing.mockReturnValue(false);
+      component.onInteraction();
+      await new Promise(r => setTimeout(r, 10));
+
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith(card.resolved.binding.operatorID, {
+        [key]: "2500",
+      });
+    });
+
+    it("leaves a click alone while the list is still open, so a filter being typed is not thrown away", async () => {
+      build(formViewWorkflow).ngOnInit();
+      renderCard("n_hvg", "2000");
+      changeSchema();
+      vi.spyOn(component as any, "isTypingInTheForm").mockReturnValue(true);
+      const rebuild = vi.spyOn(component as any, "readConfig");
+
+      h.compilationChanged.next("Succeeded");
+      await new Promise(r => setTimeout(r, FORM_DEBOUNCE_TIME_MS + 50));
+      component.onInteraction();
+      await new Promise(r => setTimeout(r, 10));
+
+      expect(rebuild).not.toHaveBeenCalled();
+    });
+
+    // Typing into a card while a rebuild is held is a keyup per character, each of which asks for
+    // the same re-check (Copilot on #8839): one is queued for the burst, and it runs once.
+    it("queues one re-check for a burst of keys while a rebuild is held, not one per key", async () => {
+      build(formViewWorkflow).ngOnInit();
+      renderCard("n_hvg", "2000");
+      changeSchema();
+      const typing = vi.spyOn(component as any, "isTypingInTheForm").mockReturnValue(true);
+      const rebuild = vi.spyOn(component as any, "readConfig");
+      const queued = vi.spyOn(component as any, "later");
+      const burst = (keys: number) => {
+        const before = queued.mock.calls.length;
+        for (let i = 0; i < keys; i++) {
+          component.onInteraction();
+        }
+        return queued.mock.calls.length - before;
+      };
+
+      h.compilationChanged.next("Succeeded");
+      await new Promise(r => setTimeout(r, FORM_DEBOUNCE_TIME_MS + 50));
+      expect(burst(5)).toBe(1);
+
+      // The last key closed the list: the one re-check runs the held rebuild, once.
+      typing.mockReturnValue(false);
+      await new Promise(r => setTimeout(r, 10));
+      expect(rebuild).toHaveBeenCalledTimes(1);
+
+      // With nothing held a key queues nothing, and the next hold gets a re-check of its own.
+      expect(burst(1)).toBe(0);
+      typing.mockReturnValue(true);
+      h.formBindingChanged.next(undefined);
+      expect(burst(3)).toBe(1);
+      typing.mockReturnValue(false);
+      await new Promise(r => setTimeout(r, 10));
+      expect(rebuild).toHaveBeenCalledTimes(2);
     });
 
     it("holds a rebuild while someone is typing and runs it once the focus leaves", async () => {
@@ -1862,6 +2564,28 @@ describe("WorkflowFormComponent", () => {
       expect((component as any).isTypingInTheForm()).toBe(true);
 
       document.body.removeChild(input);
+    });
+
+    // A dropdown (nz-select) leaves the focus on its search box after a pick. Counted as typing,
+    // every rebuild was held while the box kept the focus, so a change made on the canvas never
+    // reached the form until the reader clicked elsewhere. Typing it is only while the list is open.
+    it("does not count a closed dropdown's focused search box as typing, but an open one's", () => {
+      build(formViewWorkflow).ngOnInit();
+      const dropdown = document.createElement("div");
+      dropdown.className = "ant-select ant-select-single";
+      const search = document.createElement("input");
+      search.className = "ant-select-selection-search-input";
+      dropdown.appendChild(search);
+      document.body.appendChild(dropdown);
+      (component as any).host = { nativeElement: { contains: () => true, querySelector: () => null } };
+      search.focus();
+
+      expect((component as any).isTypingInTheForm()).toBe(false);
+
+      dropdown.classList.add("ant-select-open");
+      expect((component as any).isTypingInTheForm()).toBe(true);
+
+      document.body.removeChild(dropdown);
     });
 
     it("reports no typing when the focus is outside the page", () => {
@@ -2495,17 +3219,6 @@ describe("WorkflowFormComponent", () => {
       expect(component.resultLabel("gone")).toBe("gone");
     });
 
-    it("keeps a result's frame identity stable until its version moves", () => {
-      build(formViewWorkflow).ngOnInit();
-      const before = component.resultKey("op-1");
-      expect(component.resultKey("op-1")).toBe(before);
-
-      (component as any).resultVersion.set("op-1", 1);
-
-      expect(component.resultKey("op-1")).not.toBe(before);
-      expect(component.trackByKey(0, "k")).toBe("k");
-    });
-
     it("resizes a result within bounds, per result, and re-fits after", () => {
       vi.useFakeTimers();
       build(formViewWorkflow).ngOnInit();
@@ -2528,13 +3241,119 @@ describe("WorkflowFormComponent", () => {
       vi.useRealTimers();
     });
 
-    it("bumps the result version and re-fits on a result update", () => {
+    describe("full screen", () => {
+      let fullScreenElement: Element | null;
+      let card: HTMLElement;
+
+      // jsdom has no Fullscreen API, so these tests supply the part the page uses.
+      beforeEach(() => {
+        fullScreenElement = null;
+        Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullScreenElement });
+        Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+        card = document.createElement("div");
+        card.dataset.resultId = "op-1";
+      });
+
+      afterEach(() => {
+        delete (document as any).fullscreenElement;
+        delete (document as any).fullscreenEnabled;
+        delete (document as any).exitFullscreen;
+        vi.useRealTimers();
+      });
+
+      it("puts a result card in full screen, and takes it out again", () => {
+        build(formViewWorkflow).ngOnInit();
+        card.requestFullscreen = vi.fn(() => Promise.resolve());
+        const exit = vi.fn(() => Promise.resolve());
+        document.exitFullscreen = exit;
+
+        expect(component.canFullScreen).toBe(true);
+        component.toggleFullScreen(card);
+        expect(card.requestFullscreen).toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+
+        fullScreenElement = card;
+        component.toggleFullScreen(card);
+        expect(exit).toHaveBeenCalled();
+      });
+
+      // Spied: this runner does not fail on an unhandled rejection, so the catch is checked directly,
+      // and what it returns has to settle cleanly (a rethrowing or empty catch would not).
+      it("ignores a browser that refuses full screen, either way", async () => {
+        build(formViewWorkflow).ngOnInit();
+        const refused = Promise.reject(new TypeError("not allowed"));
+        const handled = vi.spyOn(refused, "catch");
+        card.requestFullscreen = vi.fn(() => refused);
+        component.toggleFullScreen(card);
+        expect(handled).toHaveBeenCalled();
+        await expect(handled.mock.results[0].value).resolves.toBeUndefined();
+
+        const exitRefused = Promise.reject(new TypeError("document not active"));
+        const exitHandled = vi.spyOn(exitRefused, "catch");
+        document.exitFullscreen = vi.fn(() => exitRefused);
+        fullScreenElement = card;
+        component.toggleFullScreen(card);
+        expect(exitHandled).toHaveBeenCalled();
+        await expect(exitHandled.mock.results[0].value).resolves.toBeUndefined();
+      });
+
+      it("offers no full screen where the browser cannot give one", () => {
+        build(formViewWorkflow).ngOnInit();
+        Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false });
+        expect(component.canFullScreen).toBe(false);
+
+        delete (document as any).fullscreenEnabled; // no API at all
+        expect(component.canFullScreen).toBe(false);
+      });
+
+      it("tracks which card is full screen and re-fits it as the screen changes", () => {
+        vi.useFakeTimers();
+        build(formViewWorkflow).ngOnInit();
+        const fit = vi.spyOn(component as any, "fitVisualisations").mockImplementation(() => {});
+        (component as any).host = {
+          nativeElement: { contains: (el: Element) => el === card, querySelector: () => null },
+        };
+
+        fullScreenElement = card;
+        component.onFullScreenChange();
+        expect(component.isFullScreen("op-1")).toBe(true);
+        expect(component.isFullScreen("op-2")).toBe(false);
+        vi.advanceTimersByTime(60);
+        expect(fit).toHaveBeenCalledTimes(1);
+
+        // Esc, or the browser's own control, leaves full screen without our button.
+        fullScreenElement = null;
+        component.onFullScreenChange();
+        expect(component.isFullScreen("op-1")).toBe(false);
+        vi.advanceTimersByTime(60);
+        expect(fit).toHaveBeenCalledTimes(2);
+      });
+
+      it("does not claim another page element that went full screen", () => {
+        build(formViewWorkflow).ngOnInit();
+        vi.spyOn(component as any, "fitVisualisations").mockImplementation(() => {});
+        fullScreenElement = card; // the harness host contains nothing, so this is not our card
+
+        component.onFullScreenChange();
+
+        expect(component.isFullScreen("op-1")).toBe(false);
+      });
+    });
+
+    // An update to a result the form already shows reaches the frame in place (the frame redraws on
+    // its operator's updates); the form only re-limits the shown set and re-fits. That the frame is
+    // still the same one afterwards is asserted on the rendered page (workflow-form.rendered.spec).
+    it("re-limits the shown results and re-fits on a result update", () => {
       vi.useFakeTimers();
       build(formViewWorkflow).ngOnInit();
+      const refresh = vi.spyOn(component as any, "refreshShownResults");
       const fit = vi.spyOn(component as any, "fitVisualisations").mockImplementation(() => {});
 
       h.resultUpdateStream.next({ "op-1": {} });
-      expect(component.resultKey("op-1")).toBe("op-1#1");
+      h.resultUpdateStream.next({ "op-1": {} });
+
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(fit).not.toHaveBeenCalled();
       vi.advanceTimersByTime(300);
       expect(fit).toHaveBeenCalled();
       vi.useRealTimers();
@@ -2655,6 +3474,36 @@ describe("WorkflowFormComponent", () => {
     it("turns highlighting on so a click selects a step", () => {
       build(formViewWorkflow).ngOnInit();
       expect(workflowActionService.setHighlightingEnabled).toHaveBeenCalledWith(true);
+    });
+
+    // The selection is the canvas's too: the wrapper holding it is handed over, not rebuilt, when
+    // the views switch. A step chosen on the canvas is therefore already selected on arrival here,
+    // and no stream will say so -- the panel stayed shut until the reader clicked a DIFFERENT step
+    // (clicking the selected one emits nothing).
+    it("opens the panel for the step the canvas had selected, with no click of its own", () => {
+      withOp();
+      h.highlightedIds.push("op-1");
+
+      build(formViewWorkflow).ngOnInit();
+
+      expect(component.selectedOperatorId).toBe("op-1");
+    });
+
+    it("arrives with no panel when the canvas had nothing, or more than one step, selected", () => {
+      withOp();
+      h.hasOperatorIds.add("op-2");
+      h.graphOperators.push({ operatorID: "op-2", operatorType: "Filter" });
+      // Seeded with a stale id, so a read that never happened would not pass as "undefined".
+      let c = build(formViewWorkflow);
+      c.selectedOperatorId = "op-1";
+      c.ngOnInit();
+      expect(c.selectedOperatorId).toBeUndefined();
+
+      h.highlightedIds.push("op-1", "op-2");
+      c = build(formViewWorkflow);
+      c.selectedOperatorId = "op-1";
+      c.ngOnInit();
+      expect(c.selectedOperatorId).toBeUndefined();
     });
 
     it("opens the read-only panel for the clicked step", () => {

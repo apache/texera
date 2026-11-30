@@ -19,7 +19,12 @@
 
 package org.apache.texera.amber.operator.source.scan.text
 
-import com.typesafe.config.ConfigFactory
+import org.apache.texera.amber.util.PythonTestSupport.{
+  NeedsPythonPackages,
+  canImport,
+  configuredPython,
+  runScript
+}
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{
   AttributeType,
@@ -31,21 +36,16 @@ import org.apache.texera.amber.core.tuple.{
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.operator.TestOperators
 import org.apache.texera.amber.operator.source.scan.FileAttributeType
-import org.apache.texera.amber.operator.tags.IntegrationTest
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.BeforeAndAfter
-import org.scalatest.Tag
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
-import java.util.concurrent.TimeUnit
-import scala.io.Source
 import scala.util.Try
 
 class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
 
-  private val NeedsPythonPackages = Tag(classOf[IntegrationTest].getName)
   var textInputSourceOpDesc: TextInputSourceOpDesc = _
 
   before {
@@ -86,103 +86,29 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "read first 5 lines of the input text into corresponding output tuples" in {
-    val inputString: String = readFileIntoString(TestOperators.TestTextFilePath)
-    textInputSourceOpDesc.attributeType = FileAttributeType.STRING
-    textInputSourceOpDesc.textInput = inputString
-    textInputSourceOpDesc.fileScanLimit = Option(5)
-    val textScanSourceOpExec =
-      new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-    textScanSourceOpExec.open()
-    val processedTuple: Iterator[Tuple] = textScanSourceOpExec
-      .produceTuple()
-      .map(tupleLike =>
-        tupleLike
-          .asInstanceOf[SchemaEnforceable]
-          .enforceSchema(textInputSourceOpDesc.sourceSchema())
-      )
-
-    assert(processedTuple.next().getField("line").equals("line1"))
-    assert(processedTuple.next().getField("line").equals("line2"))
-    assert(processedTuple.next().getField("line").equals("line3"))
-    assert(processedTuple.next().getField("line").equals("line4"))
-    assert(processedTuple.next().getField("line").equals("line5"))
-    assertThrows[java.util.NoSuchElementException](processedTuple.next().getField("line"))
-    textScanSourceOpExec.close()
+    assert(linesFrom(limit = Some(5)) == Seq("line1", "line2", "line3", "line4", "line5"))
   }
 
   it should "read first 5 lines of the input text with CRLF separators into corresponding output tuples" in {
-    val inputString: String = readFileIntoString(TestOperators.TestCRLFTextFilePath)
-    textInputSourceOpDesc.attributeType = FileAttributeType.STRING
-    textInputSourceOpDesc.textInput = inputString
-    textInputSourceOpDesc.fileScanLimit = Option(5)
-    val textScanSourceOpExec =
-      new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-    textScanSourceOpExec.open()
-    val processedTuple: Iterator[Tuple] = textScanSourceOpExec
-      .produceTuple()
-      .map(tupleLike =>
-        tupleLike
-          .asInstanceOf[SchemaEnforceable]
-          .enforceSchema(textInputSourceOpDesc.sourceSchema())
-      )
-
-    assert(processedTuple.next().getField("line").equals("line1"))
-    assert(processedTuple.next().getField("line").equals("line2"))
-    assert(processedTuple.next().getField("line").equals("line3"))
-    assert(processedTuple.next().getField("line").equals("line4"))
-    assert(processedTuple.next().getField("line").equals("line5"))
-    assertThrows[java.util.NoSuchElementException](processedTuple.next().getField("line"))
-    textScanSourceOpExec.close()
+    assert(
+      linesFrom(limit = Some(5), path = TestOperators.TestCRLFTextFilePath) ==
+        Seq("line1", "line2", "line3", "line4", "line5")
+    )
   }
 
-  it should "read first 5 lines of the input text into a single output tuple" in {
-    val inputString: String = readFileIntoString(TestOperators.TestTextFilePath)
-    textInputSourceOpDesc.attributeType = FileAttributeType.SINGLE_STRING
-    textInputSourceOpDesc.textInput = inputString
-    val textScanSourceOpExec =
-      new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-    textScanSourceOpExec.open()
-    val processedTuple: Iterator[Tuple] = textScanSourceOpExec
-      .produceTuple()
-      .map(tupleLike =>
-        tupleLike
-          .asInstanceOf[SchemaEnforceable]
-          .enforceSchema(textInputSourceOpDesc.sourceSchema())
-      )
-
+  it should "read the whole input text into a single output tuple" in {
     assert(
-      processedTuple
-        .next()
-        .getField[String]("line")
-        .equals("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10")
+      linesFrom(attributeType = FileAttributeType.SINGLE_STRING) ==
+        Seq("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10")
     )
-    assertThrows[java.util.NoSuchElementException](processedTuple.next().getField("line"))
-    textScanSourceOpExec.close()
   }
 
   it should "read first 5 lines of the input text into corresponding output INTEGER tuples" in {
-    val inputString: String = readFileIntoString(TestOperators.TestNumbersFilePath)
     textInputSourceOpDesc.attributeType = FileAttributeType.INTEGER
-    textInputSourceOpDesc.textInput = inputString
+    textInputSourceOpDesc.textInput = readFileIntoString(TestOperators.TestNumbersFilePath)
     textInputSourceOpDesc.fileScanLimit = Option(5)
-    val textScanSourceOpExec =
-      new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-    textScanSourceOpExec.open()
-    val processedTuple: Iterator[Tuple] = textScanSourceOpExec
-      .produceTuple()
-      .map(tupleLike =>
-        tupleLike
-          .asInstanceOf[SchemaEnforceable]
-          .enforceSchema(textInputSourceOpDesc.sourceSchema())
-      )
 
-    assert(processedTuple.next().getField[Int]("line") == 1)
-    assert(processedTuple.next().getField[Int]("line") == 2)
-    assert(processedTuple.next().getField[Int]("line") == 3)
-    assert(processedTuple.next().getField[Int]("line") == 4)
-    assert(processedTuple.next().getField[Int]("line") == 5)
-    assertThrows[java.util.NoSuchElementException](processedTuple.next().getField("line"))
-    textScanSourceOpExec.close()
+    assert(tuplesFromEngine().map(_.getField[Int]("line")) == List(1, 2, 3, 4, 5))
   }
 
   it should "read all lines after the offset when no limit is specified" in {
@@ -230,52 +156,27 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "ignore the offset when reading the input text into a single output tuple" in {
-    val inputString: String = readFileIntoString(TestOperators.TestTextFilePath)
-    textInputSourceOpDesc.attributeType = FileAttributeType.SINGLE_STRING
-    textInputSourceOpDesc.textInput = inputString
-    textInputSourceOpDesc.fileScanOffset = Option(5)
-    val textScanSourceOpExec =
-      new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-    textScanSourceOpExec.open()
-    val processedTuple: Iterator[Tuple] = textScanSourceOpExec
-      .produceTuple()
-      .map(tupleLike =>
-        tupleLike
-          .asInstanceOf[SchemaEnforceable]
-          .enforceSchema(textInputSourceOpDesc.sourceSchema())
-      )
-
     assert(
-      processedTuple
-        .next()
-        .getField[String]("line")
-        .equals("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10")
+      linesFrom(offset = Some(5), attributeType = FileAttributeType.SINGLE_STRING) ==
+        Seq("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10")
     )
-    assertThrows[java.util.NoSuchElementException](processedTuple.next().getField("line"))
-    textScanSourceOpExec.close()
   }
 
   /**
     * Helper function collecting the "line" field of every tuple produced for
-    * the STRING attribute type with the given offset and limit.
+    * the text in `path`, read as `attributeType` with the given offset and limit.
     */
-  private def linesFrom(offset: Option[Int] = None, limit: Option[Int] = None): Seq[String] = {
-    textInputSourceOpDesc.attributeType = FileAttributeType.STRING
-    textInputSourceOpDesc.textInput = readFileIntoString(TestOperators.TestTextFilePath)
+  private def linesFrom(
+      offset: Option[Int] = None,
+      limit: Option[Int] = None,
+      path: String = TestOperators.TestTextFilePath,
+      attributeType: FileAttributeType = FileAttributeType.STRING
+  ): Seq[String] = {
+    textInputSourceOpDesc.attributeType = attributeType
+    textInputSourceOpDesc.textInput = readFileIntoString(path)
     textInputSourceOpDesc.fileScanOffset = offset
     textInputSourceOpDesc.fileScanLimit = limit
-    val exec = new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-    exec.open()
-    try {
-      exec
-        .produceTuple()
-        .map(
-          _.asInstanceOf[SchemaEnforceable]
-            .enforceSchema(textInputSourceOpDesc.sourceSchema())
-            .getField[String]("line")
-        )
-        .toSeq
-    } finally exec.close()
+    linesFromEngine()
   }
 
   /**
@@ -294,15 +195,17 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   // integer that is true only at 1, and refuses anything else, which the export
   // has to refuse too rather than pass off as a row of false.
   "TextInputSourceOpDesc.generateStandaloneCode" should "refuse a boolean line the engine refuses" taggedAs NeedsPythonPackages in {
-    val python = resolvePython().getOrElse(
+    val python = configuredPython().getOrElse(
       cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
     )
-    if (!canImportPandas(python)) cancel(s"'$python' cannot import pandas")
+    if (!canImport(python, "pandas")) cancel(s"'$python' cannot import pandas")
 
     textInputSourceOpDesc.attributeType = FileAttributeType.BOOLEAN
     textInputSourceOpDesc.textInput = "true\nyes"
 
-    assertThrows[AttributeTypeUtils.AttributeTypeException](booleansFromEngine())
+    assertThrows[AttributeTypeUtils.AttributeTypeException](
+      tuplesFromEngine().map(_.getField[Boolean]("line"))
+    )
     val (exitCode, out) = runStandalone(python)
     withClue(s"python said:\n$out\n") {
       assert(exitCode != 0)
@@ -314,10 +217,10 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   // ended one at eight other characters, so text holding U+2028 was one row in
   // the engine and two in the export.
   it should "split the text into the lines the engine splits it into" taggedAs NeedsPythonPackages in {
-    val python = resolvePython().getOrElse(
+    val python = configuredPython().getOrElse(
       cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
     )
-    if (!canImportPandas(python)) cancel(s"'$python' cannot import pandas")
+    if (!canImport(python, "pandas")) cancel(s"'$python' cannot import pandas")
 
     val separators =
       Seq(
@@ -355,10 +258,10 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   // alone through the executor and through the export, and either both read
   // the same value or both refuse it.
   it should "read a number line the way the engine's parseField does" taggedAs NeedsPythonPackages in {
-    val python = resolvePython().getOrElse(
+    val python = configuredPython().getOrElse(
       cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
     )
-    if (!canImportPandas(python)) cancel(s"'$python' cannot import pandas")
+    if (!canImport(python, "pandas")) cancel(s"'$python' cannot import pandas")
 
     val linesByType = Seq(
       FileAttributeType.INTEGER -> Seq(
@@ -411,21 +314,8 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     } yield {
       textInputSourceOpDesc.attributeType = attrType
       textInputSourceOpDesc.textInput = line
-      val engine = Try {
-        val exec =
-          new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-        exec.open()
-        try {
-          exec
-            .produceTuple()
-            .map(
-              _.asInstanceOf[SchemaEnforceable]
-                .enforceSchema(textInputSourceOpDesc.sourceSchema())
-                .getField[Any]("line")
-            )
-            .toList
-        } finally exec.close()
-      }.toOption.flatMap(_.headOption)
+      val engine =
+        Try(tuplesFromEngine().map(_.getField[Any]("line"))).toOption.flatMap(_.headOption)
       val code = (textInputSourceOpDesc.standaloneHelpers() :+
         textInputSourceOpDesc.generateStandaloneCode()).mkString("\n\n")
       (s"$attrType ${line.map(c => f"\\u${c.toInt}%04x").mkString}", engine, code)
@@ -450,12 +340,10 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     dir.toFile.deleteOnExit()
     val script = dir.resolve("run.py")
     Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-    val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(120, TimeUnit.SECONDS)
+    val (exitCode, out) = runScript(python, script)
 
     withClue(s"python said:\n$out\n") {
-      assert(process.exitValue() == 0)
+      assert(exitCode == 0)
       val printed = out.linesIterator.toList
       assert(printed.size == runs.size)
       runs.zip(printed).foreach {
@@ -472,37 +360,20 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     }
   }
 
-  /** The configured text read as STRING lines by the executor the engine runs. */
-  private def linesFromEngine(): Seq[String] = {
+  /** Every tuple produced for the configured text by the executor the engine runs. */
+  private def tuplesFromEngine(): List[Tuple] = {
     val exec = new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
     exec.open()
     try {
       exec
         .produceTuple()
-        .map(
-          _.asInstanceOf[SchemaEnforceable]
-            .enforceSchema(textInputSourceOpDesc.sourceSchema())
-            .getField[String]("line")
-        )
-        .toSeq
+        .map(_.asInstanceOf[SchemaEnforceable].enforceSchema(textInputSourceOpDesc.sourceSchema()))
+        .toList
     } finally exec.close()
   }
 
-  /** The configured text read as booleans by the executor the engine runs. */
-  private def booleansFromEngine(): Seq[Boolean] = {
-    val exec = new TextInputSourceOpExec(objectMapper.writeValueAsString(textInputSourceOpDesc))
-    exec.open()
-    try {
-      exec
-        .produceTuple()
-        .map(
-          _.asInstanceOf[SchemaEnforceable]
-            .enforceSchema(textInputSourceOpDesc.sourceSchema())
-            .getField[Boolean]("line")
-        )
-        .toSeq
-    } finally exec.close()
-  }
+  /** The configured text read by the executor the engine runs, one String per tuple. */
+  private def linesFromEngine(): Seq[String] = tuplesFromEngine().map(_.getField[String]("line"))
 
   /**
     * The configured operator's exported script, run, printing its one column.
@@ -526,43 +397,8 @@ class TextInputSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
          |""".stripMargin.getBytes(StandardCharsets.UTF_8)
     )
 
-    val process = new ProcessBuilder(python, script.toString)
-      .directory(dir.toFile)
-      .redirectErrorStream(true)
-      .start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(120, TimeUnit.SECONDS)
-    (process.exitValue(), out)
+    runScript(python, script, directory = Some(dir))
   }
-
-  // Python resolution follows FilledAreaPlotOpDescSpec: udf.conf python.path
-  // (UDF_PYTHON_PATH), then python3 / python / py.
-  private def resolvePython(): Option[String] = {
-    def fromConfig: Option[String] =
-      Try(ConfigFactory.parseResources("udf.conf").resolve()).toOption
-        .orElse(Try(ConfigFactory.load()).toOption)
-        .flatMap(c => Try(c.getConfig("python").getString("path")).toOption)
-        .map(_.trim)
-        .filter(_.nonEmpty)
-
-    def runnable(exe: String): Boolean =
-      Try(new ProcessBuilder(exe, "--version").redirectErrorStream(true).start()).toOption
-        .exists { p =>
-          if (!p.waitFor(5, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-          else p.exitValue() == 0
-        }
-
-    (fromConfig.toList ++ List("python3", "python", "py")).distinct.find(runnable)
-  }
-
-  private def canImportPandas(python: String): Boolean =
-    Try(
-      new ProcessBuilder(python, "-c", "import pandas").redirectErrorStream(true).start()
-    ).toOption
-      .exists { p =>
-        if (!p.waitFor(60, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-        else p.exitValue() == 0
-      }
 
   "TextInputSourceOpDesc.getPhysicalOp" should
     "wire the TextInputSourceOpExec class as a source op with one output port" in {
