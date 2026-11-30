@@ -661,4 +661,101 @@ describe("UiUdfParametersParserService resource parameters", () => {
       service.parse(inOpen('self.UiParameter("MODEL", AttributeType.INT, value=Resource.MODEL)'), "python")
     ).toEqual([]);
   });
+
+  // `choices=Resource.X` was a second way to say this and is gone; `value=` is the only one.
+  it("ignores a resource named through choices, which is no longer a declaration", () => {
+    const parsed = service.parse(
+      inOpen('self.UiParameter("d", AttributeType.STRING, choices=Resource.DATASET)'),
+      "python"
+    );
+    expect(parsed).toEqual([{ attribute: { attributeName: "d", attributeType: "string" }, value: "" }]);
+  });
+});
+
+describe("UiUdfParametersParserService choices", () => {
+  const service = new UiUdfParametersParserService();
+  const inOpen = (...lines: string[]): string =>
+    `class ProcessTupleOperator(UDFOperatorV2):\n    def open(self):\n${lines.map(line => `        ${line}\n`).join("")}`;
+  const choicesOf = (code: string) => service.parse(code, "python")[0]?.choices;
+
+  it("reads a list of string literals, in either quote style", () => {
+    expect(choicesOf(inOpen('self.UiParameter("m", AttributeType.STRING, choices=["soupx", \'decontx\'])'))).toEqual([
+      "soupx",
+      "decontx",
+    ]);
+  });
+
+  it("reads a tuple too, because pytexera accepts one", () => {
+    expect(choicesOf(inOpen('self.UiParameter("m", AttributeType.STRING, choices=("a", "b"))'))).toEqual(["a", "b"]);
+    expect(choicesOf(inOpen('self.UiParameter("m", AttributeType.STRING, choices=("a",))'))).toEqual(["a"]);
+  });
+
+  it("reads a list written over several lines with comments and a trailing comma", () => {
+    expect(
+      choicesOf(
+        'class ProcessTupleOperator(UDFOperatorV2):\n    def open(self):\n        self.UiParameter(\n            "m",\n            AttributeType.STRING,\n            choices=[\n                "a",  # the default\n                "b",\n            ],\n        )\n'
+      )
+    ).toEqual(["a", "b"]);
+  });
+
+  it("keeps the parameter but offers no choices when the set is not literal strings", () => {
+    for (const declaration of [
+      'self.UiParameter("m", AttributeType.STRING, choices=METHODS)',
+      'self.UiParameter("m", AttributeType.STRING, choices=Resource.DATASET)',
+      'self.UiParameter("m", AttributeType.STRING, choices=[METHODS])',
+      'self.UiParameter("m", AttributeType.STRING, choices=[x for x in METHODS])',
+      // Parentheses around one string are not a tuple, so pytexera rejects this one too.
+      'self.UiParameter("m", AttributeType.STRING, choices=("a"))',
+      'self.UiParameter("m", AttributeType.STRING, choices=[])',
+      'self.UiParameter("m", AttributeType.STRING, choices=["a", "a"])',
+      'self.UiParameter("m", AttributeType.STRING, choices=["a", ""])',
+      'self.UiParameter("m", AttributeType.STRING, choices=[f"a"])',
+    ]) {
+      const parsed = service.parse(inOpen(declaration), "python");
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0].choices).toBeUndefined();
+    }
+  });
+
+  // The row is rebuilt from this parse, so losing it here discards the value the user filled in.
+  // Only an unclosed bracket or quote is covered, through the error node it leaves at the end of
+  // the argument list; a keyword still being typed is a positional argument and drops the row.
+  it("keeps the parameter while a bracket or quote in the list is still unclosed", () => {
+    for (const declaration of [
+      'self.UiParameter("m", AttributeType.STRING, choices=["so',
+      'self.UiParameter("m", AttributeType.STRING, choices=["so"',
+      // The unclosed quote swallows the brackets, so the list holds a string this reader cannot end.
+      'self.UiParameter("m", AttributeType.STRING, choices=["a", "b])',
+    ]) {
+      const parsed = service.parse(inOpen(declaration), "python");
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0].attribute.attributeName).toEqual("m");
+      expect(parsed[0].choices).toBeUndefined();
+    }
+  });
+
+  it("omits the key entirely when no choices are declared", () => {
+    expect(service.parse(inOpen('self.UiParameter("m", AttributeType.STRING)'), "python")[0]).not.toHaveProperty(
+      "choices"
+    );
+  });
+
+  it("ignores choices on a parameter that names a resource, which pytexera rejects outright", () => {
+    const parsed = service.parse(
+      inOpen('self.UiParameter("m", AttributeType.STRING, value=Resource.DATASET, choices=["a"])'),
+      "python"
+    );
+    expect(parsed[0].inputType).toEqual(DATASET_INPUT_TYPE);
+    expect(parsed[0].choices).toBeUndefined();
+  });
+
+  it("ignores a declaration that gives choices twice, which is not valid Python", () => {
+    expect(
+      service.parse(inOpen('self.UiParameter("m", AttributeType.STRING, choices=["a"], choices=["b"])'), "python")
+    ).toEqual([]);
+  });
+
+  it("offers choices on a non-string parameter, since the stored value is text either way", () => {
+    expect(choicesOf(inOpen('self.UiParameter("n", AttributeType.INT, choices=["1", "2"])'))).toEqual(["1", "2"]);
+  });
 });

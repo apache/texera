@@ -67,6 +67,42 @@ describe("ConstrainedValueComponent", () => {
     component = fixture.componentInstance;
   });
 
+  /** Puts the component in a row that was handed its options directly, with no sibling rule. */
+  const showForDirectOptions = (acceptedValues?: ReadonlyArray<string>, value: string = ""): FormControl => {
+    const formControl = new FormControl(value);
+    (component as any).field = {
+      key: "value",
+      formControl,
+      props: acceptedValues ? { acceptedValues } : {},
+      parent: { model: {} },
+    } as FormlyFieldConfig;
+    fixture.detectChanges();
+    return formControl;
+  };
+
+  // A Python UDF's `choices=[...]` row has no scalar sibling for a rule to key on, so the
+  // options arrive on the field itself.
+  it("offers options handed to it directly, with no sibling rule", () => {
+    showForDirectOptions(["soupx", "decontx"]);
+    expect(component.acceptedValues).toEqual(["soupx", "decontx"]);
+    expect(fixture.debugElement.query(By.css("nz-select"))).not.toBeNull();
+    expect(fixture.debugElement.query(By.css("input[nz-input]"))).toBeNull();
+  });
+
+  it("falls back to a text box when it was handed no options", () => {
+    showForDirectOptions(undefined);
+    expect(component.acceptedValues).toEqual([]);
+    expect(fixture.debugElement.query(By.css("input[nz-input]"))).not.toBeNull();
+  });
+
+  it("writes a directly offered option back as text", () => {
+    const formControl = showForDirectOptions(["soupx", "decontx"]);
+    component.write("decontx");
+    expect(formControl.value).toEqual("decontx");
+    component.write(null);
+    expect(formControl.value).toEqual("");
+  });
+
   it("offers the accepted values as a dropdown when the parameter is chosen from a set", () => {
     showFor("kernel");
     expect(component.acceptedValues).toEqual(["rbf", "linear", "poly", "sigmoid", "precomputed"]);

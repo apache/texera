@@ -52,4 +52,17 @@ class UiUDFParameter {
   @JsonProperty()
   @JsonSchemaTitle("Input type")
   var inputType: String = ""
+
+  /**
+    * The values this parameter offers, or empty for free text. Inferred from the UDF's source
+    * (`choices=["a", "b"]`), like `attribute`, and rendered as a dropdown.
+    *
+    * Not enforced here on purpose: the stored list is a cache of a declaration that can be older
+    * than the code, so rejecting a value outside it would tell an author their own code is wrong,
+    * and dropping an option would make every saved workflow that chose it fail to compile. A JSON
+    * `null` is tolerated and never dereferenced.
+    */
+  @JsonProperty()
+  @JsonSchemaTitle("Choices")
+  var choices: List[String] = List()
 }
