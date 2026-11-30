@@ -111,6 +111,10 @@ interface RenderedField {
   /** Write the card's value to the operator now, if it differs (what the debounced write-back does);
    *  absent on a read-only card. */
   flushWrite?: () => void;
+  /** Take a write another card of the same operator just made, so this card does not read as stale
+   *  against it: its model and controls carry the written values, and its baseline and context key
+   *  advance with them. Absent on a read-only card. */
+  absorbWrite?: (patch: Record<string, unknown>) => void;
 }
 
 /** Whether two property values are the same, taking an empty string and an absent value as one (formly's
@@ -1113,6 +1117,22 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       pendingWrite: false,
     };
     if (this.canEdit) {
+      // The card has caught up with a write -- its own, or another card's on the same operator:
+      // the baseline, the snapshot the template reads and the context key advance together.
+      // Anything else on the operator stays someone else's, and only a rebuild re-seeds the card
+      // with it. The context key has to advance too: left at what the card was built from, a
+      // sibling the card itself wrote (the HuggingFace picker's `task`) read as a change to its
+      // context, and the compilation the write triggers rebuilt the card, recreating the picker
+      // and losing the state it keeps per task, so switching back blanked the model as a first
+      // visit does, where the panel's picker, which survives, restored it (kunwp1).
+      const caughtUp = (patch: Record<string, unknown>) => {
+        baseline = { ...baseline, ...cloneDeep(patch) };
+        const refreshed = this.parameters.find(p => p.binding.id === binding.id);
+        if (refreshed) {
+          card.resolved = refreshed;
+        }
+        card.contextKey = this.contextKeyOf(binding.operatorID, baseline);
+      };
       card.flushWrite = () => {
         card.pendingWrite = false;
         // What this card changed since it was built is written back: the bound property, and the
@@ -1123,9 +1143,8 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
         // values without marking dirty).
         const isEmpty = (v: unknown) => v === undefined || v === null || v === "";
         // An empty string and an absent property mean the same to an operator, and formly fills a
-        // blank for a string the operator never had: neither is a change of the other.
-        const asJson = (value: unknown) => JSON.stringify(value === "" ? null : value ?? null);
-        const differs = (key: string) => asJson(model[key]) !== asJson(baseline[key]);
+        // blank for a string the operator never had: neither is a change of the other (sameValue).
+        const differs = (key: string) => !sameValue(model[key], baseline[key]);
         const bound = binding.propertyKey;
         const blankBeforeEdit = !form.dirty && isEmpty(model[bound]) && !isEmpty(baseline[bound]);
         const patch = Object.fromEntries(
@@ -1139,20 +1158,27 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
         // Write straight onto the operator (the same edit the canvas makes) and refresh this
         // card's snapshot, which the template reads.
         this.formBindingService.writeProperties(binding.operatorID, patch);
-        // The card has caught up with what it just sent; anything else on the operator stays
-        // someone else's, and only a rebuild re-seeds this card with it.
-        baseline = { ...baseline, ...cloneDeep(patch) };
         this.parameters = this.formBindingService.resolveFields();
-        const refreshed = this.parameters.find(p => p.binding.id === binding.id);
-        if (refreshed) {
-          card.resolved = refreshed;
+        caughtUp(patch);
+        // The operator's other cards take the same write: a picker's task change resets a sibling
+        // another card may be bound to, and a card left holding the old value would read as stale
+        // to the compilation this write triggers, which rebuilds every card, the picker's included
+        // (kunwp1).
+        for (const other of this.rendered) {
+          if (other !== card && other.resolved.binding.operatorID === binding.operatorID) {
+            other.absorbWrite?.(patch);
+          }
         }
-        // The context key advances with the baseline: a sibling this card just wrote (the HuggingFace
-        // picker's `task`) is not a change to its context. Left at what the card was built from, the
-        // compilation the write triggers rebuilt the card, recreating the picker and losing the state
-        // it keeps per task, so switching back blanked the model as a first visit does, where the
-        // panel's picker, which survives, restored it (kunwp1). Only someone else's change rebuilds now.
-        card.contextKey = this.contextKeyOf(binding.operatorID, baseline);
+      };
+      // A write another card of this operator made: the model and the controls take the written
+      // values without announcing an edit (the card has nothing of its own to send for them), and
+      // the card catches up as it does with its own write.
+      card.absorbWrite = patch => {
+        for (const [key, value] of Object.entries(patch)) {
+          model[key] = cloneDeep(value);
+          form.get(key)?.setValue(model[key], { emitEvent: false });
+        }
+        caughtUp(patch);
       };
       // The card holds an unwritten edit from the first change until the debounced write below has
       // run (or a rebuild has flushed it, see buildForm).

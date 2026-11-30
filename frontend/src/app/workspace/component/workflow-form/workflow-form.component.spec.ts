@@ -1214,7 +1214,7 @@ describe("WorkflowFormComponent", () => {
       formBindingService.readValue.mockReturnValue("seed");
       renderOne("n_hvg");
       const card = component.rendered[0];
-      const key = card.resolved.binding.id;
+      const key = card.resolved.binding.propertyKey;
       vi.useFakeTimers();
 
       card.model[key] = undefined;
@@ -1222,7 +1222,7 @@ describe("WorkflowFormComponent", () => {
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
       vi.useRealTimers();
 
-      expect(formBindingService.writeValue).not.toHaveBeenCalled();
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
 
     it("ignores an unchanged form emission", () => {
@@ -1753,6 +1753,73 @@ describe("WorkflowFormComponent", () => {
       expect(rebuild).toHaveBeenCalledTimes(1);
     });
 
+    // The operator's other cards take the write too (kunwp1): a picker's task change resets a
+    // sibling another card is bound to, and a card left holding the old value -- in its context key
+    // and in its model -- read as stale to the compilation the write triggers, which rebuilt every
+    // card, the picker's included. Nothing crosses to another operator's card.
+    it("hands a card's write to the operator's other cards, and keeps all of them", async () => {
+      build(formViewWorkflow).ngOnInit();
+      h.hasOperatorIds.add("op-1");
+      h.hasOperatorIds.add("op-2");
+      h.graphOperators.push(
+        {
+          operatorID: "op-1",
+          operatorType: "HuggingFace",
+          operatorProperties: { modelId: "seed", task: "image-classification", promptColumn: "p" },
+        },
+        { operatorID: "op-2", operatorType: "Filter", operatorProperties: { task: "other" } }
+      );
+      const operator = (id: string) => h.graphOperators.find(o => o.operatorID === id);
+      formBindingService.writeProperties.mockImplementation((id: string, patch: Record<string, unknown>) => {
+        operator(id).operatorProperties = { ...operator(id).operatorProperties, ...patch };
+      });
+      h.formlyJsonschema.toFieldConfig = () => ({
+        fieldGroup: [
+          { key: "modelId", props: { label: "Model" } },
+          { key: "promptColumn", props: { label: "Prompt" } },
+          { key: "task", props: { label: "Task" } },
+        ],
+      });
+      formBindingService.resolveFields.mockReturnValue([
+        resolved("modelId", "modelId", { value: "seed" }),
+        resolved("promptColumn", "promptColumn", { value: "p" }),
+        resolved("task", "task", {
+          value: "other",
+          binding: { id: "task", operatorID: "op-2", propertyKey: "task", displayName: "task" } as any,
+        }),
+      ]);
+      formBindingService.readValue.mockImplementation(
+        (id: string, key: string) => operator(id).operatorProperties[key]
+      );
+      (component as any).readConfig();
+      expect(component.rendered).toHaveLength(3);
+      const [model, prompt, elsewhere] = component.rendered;
+      const rebuild = vi.spyOn(component as any, "readConfig");
+
+      // The picker's task change, as it makes it: the task, and the task-scoped sibling reset.
+      model.form.get("task")!.setValue("text-generation");
+      model.form.get("promptColumn")!.setValue("");
+      model.form.markAsDirty();
+      await new Promise(r => setTimeout(r, FORM_DEBOUNCE_TIME_MS + 50));
+      expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", {
+        task: "text-generation",
+        promptColumn: "",
+      });
+
+      // The prompt card holds the written values: its own, and the sibling its controls carry.
+      expect(prompt.model.promptColumn).toBe("");
+      expect(prompt.model.task).toBe("text-generation");
+      expect(prompt.form.get("task")!.value).toBe("text-generation");
+      expect(prompt.pendingWrite).toBe(false);
+      // The other operator's card is untouched.
+      expect(elsewhere.model.task).toBe("other");
+
+      await compiled();
+
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(component.rendered).toEqual([model, prompt, elsewhere]);
+    });
+
     // Two inputs from one step: each card's own property is the other card's sibling, so counting
     // bound properties as context would make one card's edit rebuild the other -- and with it the
     // card being edited, which is the churn this PR exists to stop (Copilot).
@@ -1847,10 +1914,10 @@ describe("WorkflowFormComponent", () => {
       renderCard("n_hvg", undefined);
       const card = component.rendered[0];
 
-      card.model[card.resolved.binding.id] = "";
+      card.model[card.resolved.binding.propertyKey] = "";
       expect((component as any).cardsNeedRebuild()).toBe(false);
 
-      card.model[card.resolved.binding.id] = undefined;
+      card.model[card.resolved.binding.propertyKey] = undefined;
       formBindingService.readValue.mockReturnValue("");
       expect((component as any).cardsNeedRebuild()).toBe(false);
     });
@@ -1974,7 +2041,7 @@ describe("WorkflowFormComponent", () => {
 
       expect(card.flushWrite).toBeUndefined();
       expect(() => (component as any).readConfig()).not.toThrow();
-      expect(formBindingService.writeValue).not.toHaveBeenCalled();
+      expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
 
     it("rebuilds the inputs when a step is renamed, so each card's attribution follows", () => {
