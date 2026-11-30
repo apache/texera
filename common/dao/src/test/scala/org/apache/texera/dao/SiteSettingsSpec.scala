@@ -19,33 +19,13 @@
 package org.apache.texera.dao
 
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
-import org.scalatest.BeforeAndAfterAll
-import org.scalatest.BeforeAndAfterEach
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SiteSettingsSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach
-    with MockTexeraDB {
+import scala.util.Success
 
-  // Point SqlServer (used by SiteSettings.getInt/getLong internally) and the test's
-  // own getDSLContext at the same embedded Postgres.
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-    initializeDBAndReplaceDSLContext()
-  }
+class SiteSettingsSpec extends DatabaseFlatSpec() {
 
-  override protected def afterAll(): Unit =
-    try closeConnectionPool()
-    finally super.afterAll()
-
-  override protected def beforeEach(): Unit = {
-    super.beforeEach()
+  override protected def cleanup(): Unit =
     getDSLContext.deleteFrom(SITE_SETTINGS).execute()
-  }
 
   private def storedUpdatedBy(key: String): String =
     getDSLContext
@@ -88,9 +68,39 @@ class SiteSettingsSpec
     SiteSettings.getInt("bad_int", 7) shouldBe 7
   }
 
+  // Unlike `lookup`, the getters fold a failed read into the default, as the object doc says.
+  it should "return the default when the read itself fails" in {
+    SiteSettings.upsert(getDSLContext, "max_x", "42", "admin")
+    getDSLContext.execute("ALTER TABLE texera_db.site_settings RENAME TO site_settings_away")
+    try SiteSettings.getInt("max_x", 7) shouldBe 7
+    finally getDSLContext.execute(
+      "ALTER TABLE texera_db.site_settings_away RENAME TO site_settings"
+    )
+  }
+
   "getLong" should "return the stored long value when the key is present" in {
     SiteSettings.upsert(getDSLContext, "big", "9999999999", "admin")
     SiteSettings.getLong("big", 0L) shouldBe 9999999999L
+  }
+
+  "lookup" should "return the stored value, as written, for a key that has a row" in {
+    SiteSettings.upsert(getDSLContext, "flag", " TRUE ", "admin")
+    SiteSettings.lookup("flag") shouldBe Success(Some(" TRUE "))
+  }
+
+  it should "return no value, rather than a failure, for a key without a row" in {
+    SiteSettings.lookup("missing_flag") shouldBe Success(None)
+  }
+
+  // A caller deciding something security-relevant has to tell "never written" from "could not be
+  // read": only the first may fall back to a configured default.
+  it should "return a failure when the read itself fails" in {
+    SiteSettings.upsert(getDSLContext, "flag", "true", "admin")
+    getDSLContext.execute("ALTER TABLE texera_db.site_settings RENAME TO site_settings_away")
+    try SiteSettings.lookup("flag").isFailure shouldBe true
+    finally getDSLContext.execute(
+      "ALTER TABLE texera_db.site_settings_away RENAME TO site_settings"
+    )
   }
 
   "upsert" should "insert a new row and then overwrite it with the latest value and writer" in {
