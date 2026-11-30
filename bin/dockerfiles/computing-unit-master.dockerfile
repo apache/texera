@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM sbtscala/scala-sbt:eclipse-temurin-jammy-17.0.5_8_1.9.3_2.13.11 AS build
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-jammy-17.0.5_8_1.9.3_2.13.11@sha256:c20fad6183112843d6c87fd54bb9b507a424ab7893c6a570b1624acf2e0324c4 AS build
 
 # Set working directory
 WORKDIR /texera
@@ -38,14 +38,9 @@ COPY .jvmopts .jvmopts
 
 # python3-minimal is needed by bin/licensing/concat_license_binary.py;
 # python3-pip installs the betterproto plugin; unzip + curl fetch protoc.
-RUN apt-get update && apt-get install -y \
-    netcat \
-    unzip \
-    curl \
-    libpq-dev \
-    python3-minimal \
-    python3-pip \
-    && apt-get clean
+ARG PACKAGE_SNAPSHOT
+RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
+    bash /snapshot/install.sh apt netcat unzip curl libpq-dev python3-minimal python3-pip
 
 # Install protoc (version pinned in bin/protoc-version.txt) and the
 # betterproto plugin (version pinned via amber/requirements.txt as a
@@ -54,7 +49,8 @@ RUN apt-get update && apt-get install -y \
 # amber/src/main/python/proto/ before `sbt dist`.
 COPY bin/protoc-version.txt bin/protoc-version.txt
 COPY bin/python-proto-gen.sh bin/python-proto-gen.sh
-RUN PROTOC_VERSION=$(cat bin/protoc-version.txt) \
+RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
+    PROTOC_VERSION=$(cat bin/protoc-version.txt) \
     && case "$(uname -m)" in \
          x86_64 | amd64) PROTOC_ARCH=x86_64 ;; \
          aarch64 | arm64) PROTOC_ARCH=aarch_64 ;; \
@@ -64,15 +60,16 @@ RUN PROTOC_VERSION=$(cat bin/protoc-version.txt) \
     && unzip -o /tmp/protoc.zip -d /usr/local \
     && chmod +x /usr/local/bin/protoc \
     && rm /tmp/protoc.zip \
-    && pip3 install --no-cache-dir -c amber/requirements.txt 'betterproto[compiler]' \
+    && bash /snapshot/install.sh pip -c amber/requirements.txt 'betterproto[compiler]' \
     && bash bin/python-proto-gen.sh
 
-# Add .git for runtime calls to jgit from OPversion
-COPY .git .git
 COPY LICENSE NOTICE DISCLAIMER ./
 COPY licenses/ licenses/
 COPY bin/licensing/ bin/licensing/
 
+# Pins jar and dist-zip entry timestamps; pass the commit time
+# (git log -1 --format=%ct) for a reproducible build.
+ARG SOURCE_DATE_EPOCH
 RUN sbt clean WorkflowExecutionService/dist
 
 # Unzip the texera binary
@@ -87,7 +84,9 @@ RUN python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined
         amber/LICENSE-binary-java \
         amber/LICENSE-binary-python
 
-FROM eclipse-temurin:17-jdk-jammy AS runtime
+# Ubuntu 24.04 rather than the 22.04 of the other images: Python workers run
+# this image's python3, and 24.04's is 3.12, a version pyamber's CI tests.
+FROM docker.io/library/eclipse-temurin:17-jdk-noble@sha256:53686f59c44e08ac3310d39ef9c3e3d3bb03370366d9c45802229c86fa2d8369 AS runtime
 
 WORKDIR /texera/amber
 
@@ -95,20 +94,23 @@ COPY --from=build /texera/amber/requirements.txt /tmp/requirements.txt
 COPY --from=build /texera/amber/operator-requirements.txt /tmp/operator-requirements.txt
 
 # Install Python runtime dependencies
-RUN apt-get update && apt-get install -y \
-    python3-pip \
-    python3-dev \
-    python3-venv \
-    libpq-dev \
-    && apt-get clean
+ARG PACKAGE_SNAPSHOT
+RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
+    bash /snapshot/install.sh apt python3-pip python3-dev python3-venv libpq-dev
 
-# Install Python packages
-RUN pip3 install --upgrade pip setuptools wheel && \
-    pip3 install -r /tmp/requirements.txt && \
-    pip3 install -r /tmp/operator-requirements.txt
+# Install Python packages into a venv, as 24.04's python3 is externally managed
+# (PEP 668). Its bin/ leads PATH, so the venv's is the `python3` that runs
+# Python workers and creates PVEs when python.path in udf.conf (UDF_PYTHON_PATH)
+# is unset. It is created in this layer so the pip upgrade removes the pip it
+# is seeded with, whose .pyc files are not byte-compiled reproducibly.
+ENV PATH=/opt/venv/bin:$PATH
+RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
+    /usr/bin/python3 -m venv /opt/venv \
+ && bash /snapshot/install.sh pip --upgrade setuptools wheel \
+ && bash /snapshot/install.sh pip-requirements /tmp/requirements.txt \
+ && bash /snapshot/install.sh pip-requirements /tmp/operator-requirements.txt
 
 # Copy the built texera binary from the build phase
-COPY --from=build /texera/.git /texera/amber/.git
 COPY --from=build /texera/amber/target/amber-* /texera/amber/
 # Copy resources directories from build phase
 COPY --from=build /texera/common/config/src/main/resources /texera/amber/common/config/src/main/resources
@@ -124,6 +126,9 @@ COPY --from=build /texera/amber/NOTICE-binary /texera/NOTICE
 COPY --from=build /texera/licenses /texera/licenses
 COPY --from=build /texera/DISCLAIMER /texera/
 
+# Dates the texera account in /etc/shadow; pass the commit time
+# (git log -1 --format=%ct) for a reproducible build.
+ARG SOURCE_DATE_EPOCH
 RUN groupadd --system --gid 1001 texera \
  && useradd --system --uid 1001 --gid texera --home-dir /texera --no-create-home texera \
  && chown -R texera:texera /texera
