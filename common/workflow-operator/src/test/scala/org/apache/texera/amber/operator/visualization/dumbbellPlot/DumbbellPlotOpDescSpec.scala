@@ -49,7 +49,7 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChec
   "DumbbellPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new DumbbellPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "DumbbellPlotOpDesc.generatePythonCode" should "emit a Plotly Scatter (dumbbell) figure" in {

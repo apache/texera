@@ -51,7 +51,7 @@ class QuiverPlotOpDescSpec extends AnyFlatSpec with EncodedGeneratedCodeAssertio
   "QuiverPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new QuiverPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "QuiverPlotOpDesc.generatePythonCode" should

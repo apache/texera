@@ -63,11 +63,6 @@ private[operator] trait GeneratedCodeAssertionChecks
     error
   }
 
-  protected final def expectedHtmlOutputSchema(
-      op: PythonOperatorDescriptor
-  ): Map[PortIdentity, Schema] =
-    Map(op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING))
-
   protected final def assertHtmlOutputSchema(
       op: PythonOperatorDescriptor,
       inputSchemas: Map[PortIdentity, Schema] = Map.empty

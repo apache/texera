@@ -48,7 +48,7 @@ class PolarChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
   "PolarChartOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new PolarChartOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "PolarChartOpDesc.generatePythonCode" should "emit a Plotly Scatterpolargl figure" in {

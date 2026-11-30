@@ -52,7 +52,7 @@ class RadarPlotOpDescSpec extends AnyFlatSpec with EncodedGeneratedCodeAssertion
   "RadarPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new RadarPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "RadarPlotOpDesc.generatePythonCode" should

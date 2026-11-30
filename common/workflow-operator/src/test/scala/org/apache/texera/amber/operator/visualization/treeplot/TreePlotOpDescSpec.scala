@@ -35,8 +35,7 @@ class TreePlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
 
   // The not-blank assert lives directly in generatePythonCode().
   it should "throw AssertionError naming the Edge List Column when it is left empty" in {
-    val ex = expectError[AssertionError]("cannot be empty")(opDesc.generatePythonCode())
-    fieldPart(ex.getMessage) should include("edge")
+    expectEmptyFieldError("edge")(opDesc.generatePythonCode())
   }
 
   it should "generate python code carrying the configured edge list column" in {

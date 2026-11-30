@@ -48,7 +48,7 @@ class SankeyDiagramOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChe
   "SankeyDiagramOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new SankeyDiagramOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "SankeyDiagramOpDesc.generatePythonCode" should "emit a Plotly Sankey figure" in {

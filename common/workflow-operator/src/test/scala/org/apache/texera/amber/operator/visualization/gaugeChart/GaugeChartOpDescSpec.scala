@@ -50,7 +50,7 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
   "GaugeChartOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new GaugeChartOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "GaugeChartOpDesc.generatePythonCode" should "emit a Plotly Indicator figure" in {

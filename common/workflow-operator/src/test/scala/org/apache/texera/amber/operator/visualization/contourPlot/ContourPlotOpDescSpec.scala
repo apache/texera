@@ -50,7 +50,7 @@ class ContourPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new ContourPlotOpDesc
     // getOutputSchemas ignores its input; pass empty to prove that.
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "ContourPlotOpDesc" should "round-trip its column fields through the polymorphic base" in {

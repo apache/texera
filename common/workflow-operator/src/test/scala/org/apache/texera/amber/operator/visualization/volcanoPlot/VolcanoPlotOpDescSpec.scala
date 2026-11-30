@@ -60,18 +60,17 @@ class VolcanoPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
     render(configured { op => op.title = " "; op.xLabel = "\t"; op.yLabel = " \n " }) shouldBe
       render(configured)
 
-  private def assertLabels(
+  private def assertDecodedLabels(
       code: String,
-      encode: String => String,
       title: String,
       xLabel: String,
       yLabel: String
   ): Unit = {
-    code should include(s"title=${encode(title)}")
-    code should include(s"xaxis_title=${encode(xLabel)}")
-    code should include(s"yaxis_title=${encode(yLabel)}")
+    code should include(s"title=${decoded(title)}")
+    code should include(s"xaxis_title=${decoded(xLabel)}")
+    code should include(s"yaxis_title=${decoded(yLabel)}")
     // The color bar follows the x label, since both show the effect column.
-    code should include(s"coloraxis_colorbar_title_text=${encode(xLabel)}")
+    code should include(s"coloraxis_colorbar_title_text=${decoded(xLabel)}")
   }
 
   private def assertDefaultLabelsAbsent(code: String, encode: String => String): Unit =
@@ -330,13 +329,7 @@ class VolcanoPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
   }
 
   it should "fall back to the column-derived labels when no label is set" in {
-    assertLabels(
-      configured.generatePythonCode(),
-      decoded,
-      "Volcano Plot",
-      "log2fc",
-      "-log10(pvalue)"
-    )
+    assertDecodedLabels(configured.generatePythonCode(), "Volcano Plot", "log2fc", "-log10(pvalue)")
   }
 
   it should "route every configured label through the decoder instead of the default" in {
@@ -344,7 +337,7 @@ class VolcanoPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
     // they cannot break the Python source, and the raw text must never
     // appear in it.
     val code = withCustomLabels.generatePythonCode()
-    assertLabels(code, decoded, customTitle, customXLabel, customYLabel)
+    assertDecodedLabels(code, customTitle, customXLabel, customYLabel)
     Seq(customTitle, customXLabel, customYLabel).foreach(code should not include _)
     // A set label replaces the default rather than being emitted next to it.
     code should not include b64("Volcano Plot")
@@ -360,7 +353,7 @@ class VolcanoPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
 
   it should "treat each label independently so one set label leaves the others at their default" in {
     val code = configured(_.yLabel = "Y_ONLY_SENT").generatePythonCode()
-    assertLabels(code, decoded, "Volcano Plot", "log2fc", "Y_ONLY_SENT")
+    assertDecodedLabels(code, "Volcano Plot", "log2fc", "Y_ONLY_SENT")
   }
 
   it should "render a workflow saved before this change exactly as a default-constructed operator" in {
@@ -468,20 +461,22 @@ class VolcanoPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
   }
 
   it should "fall back to the column-derived labels when no label is set" in {
-    assertLabels(
-      configured.generateStandaloneCode(),
-      pyLiteral,
-      "Volcano Plot",
-      "log2fc",
-      "-log10(pvalue)"
-    )
+    val code = configured.generateStandaloneCode()
+    code should include("""title="Volcano Plot"""")
+    code should include("""xaxis_title="log2fc",""")
+    code should include("""yaxis_title="-log10(pvalue)",""")
+    code should include("""coloraxis_colorbar_title_text="log2fc"""")
   }
 
   it should "emit every configured label as an escaped Python literal" in {
     // The export has no decoder, so the text itself is in the script: a quote or
     // a backslash must come out escaped, or the label would end the literal early.
     val code = withCustomLabels.generateStandaloneCode()
-    assertLabels(code, pyLiteral, customTitle, customXLabel, customYLabel)
+    code should include("title=\"TITLE_SENT \\\"quoted\\\" 火山\"")
+    code should include("xaxis_title=\"X_LBL_SENT log₂ fold change\",")
+    code should include("yaxis_title=\"Y_LBL_SENT -log₁₀(BH-adjusted p) \\\\ back\\\\slash\",")
+    // The color bar follows the x label, since both show the effect column.
+    code should include("coloraxis_colorbar_title_text=\"X_LBL_SENT log₂ fold change\"")
     // A set label replaces the default rather than being emitted next to it.
     assertDefaultLabelsAbsent(code, pyLiteral)
     // The y column itself keeps the derived name: a label is text on the axis,

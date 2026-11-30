@@ -25,7 +25,6 @@ import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.{
   withPytexeraTableDriver
 }
 import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorMetadataGenerator
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -83,22 +82,19 @@ class FilledAreaPlotOpDescSpec
 
   it should "throw AssertionError naming the X-axis Attribute when only x is missing" in {
     opDesc.y = "area_y"
-    val ex = expectError[AssertionError]("cannot be empty")(opDesc.createPlotlyFigure())
-    fieldPart(ex.getMessage) should include("x")
+    expectEmptyFieldError("x")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError naming the Y-axis Attribute when only y is missing" in {
     opDesc.x = "area_x"
-    val ex = expectError[AssertionError]("cannot be empty")(opDesc.createPlotlyFigure())
-    fieldPart(ex.getMessage) should include("y")
+    expectEmptyFieldError("y")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError naming the Line Group when facetColumn is enabled without a line group" in {
     opDesc.x = "area_x"
     opDesc.y = "area_y"
     opDesc.facetColumn = true
-    val ex = expectError[AssertionError]("cannot be empty")(opDesc.createPlotlyFigure())
-    fieldPart(ex.getMessage) should include("line")
+    expectEmptyFieldError("line")(opDesc.createPlotlyFigure())
   }
 
   it should "render the configured x and y attributes when set" in {
@@ -112,9 +108,7 @@ class FilledAreaPlotOpDescSpec
 
   "FilledAreaPlotOpDesc.getOutputSchemas" should
     "return exactly one html-content STRING column" in {
-    opDesc.getOutputSchemas(Map.empty) shouldBe Map(
-      opDesc.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(opDesc)
   }
 
   "FilledAreaPlotOpDesc.createPlotlyFigure" should

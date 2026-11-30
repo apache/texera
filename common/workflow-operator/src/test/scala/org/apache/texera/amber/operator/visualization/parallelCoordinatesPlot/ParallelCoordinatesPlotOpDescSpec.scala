@@ -44,7 +44,7 @@ class ParallelCoordinatesPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAs
   "ParallelCoordinatesPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new ParallelCoordinatesPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "ParallelCoordinatesPlotOpDesc.generatePythonCode" should

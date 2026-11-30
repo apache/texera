@@ -59,9 +59,7 @@ class CandlestickChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertion
   "CandlestickChartOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new CandlestickChartOpDesc
-    op.getOutputSchemas(
-      Map(op.operatorInfo.inputPorts.head.id -> Schema())
-    ) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op, Map(op.operatorInfo.inputPorts.head.id -> Schema()))
   }
 
   "CandlestickChartOpDesc.generatePythonCode" should "emit a Plotly Candlestick figure" in {

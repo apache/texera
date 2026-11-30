@@ -49,7 +49,7 @@ class RangeSliderOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
   "RangeSliderOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new RangeSliderOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "RangeSliderOpDesc.generatePythonCode" should "emit a Plotly Scatter figure" in {

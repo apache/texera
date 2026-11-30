@@ -65,9 +65,7 @@ class Histogram2DOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
   "Histogram2DOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new Histogram2DOpDesc
-    op.getOutputSchemas(
-      Map(op.operatorInfo.inputPorts.head.id -> Schema())
-    ) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op, Map(op.operatorInfo.inputPorts.head.id -> Schema()))
   }
 
   "Histogram2DOpDesc.generatePythonCode" should "reject a non-positive bin count" in {

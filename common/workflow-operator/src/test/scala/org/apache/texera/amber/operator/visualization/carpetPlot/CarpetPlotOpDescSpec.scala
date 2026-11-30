@@ -49,7 +49,7 @@ class CarpetPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
   "CarpetPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new CarpetPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "CarpetPlotOpDesc.generatePythonCode" should "emit a Plotly Carpet figure" in {

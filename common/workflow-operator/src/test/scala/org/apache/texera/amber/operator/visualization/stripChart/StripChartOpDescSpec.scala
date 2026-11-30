@@ -48,7 +48,7 @@ class StripChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
   "StripChartOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new StripChartOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe expectedHtmlOutputSchema(op)
+    assertHtmlOutputSchema(op)
   }
 
   "StripChartOpDesc.generatePythonCode" should "emit a Plotly px.strip figure" in {
