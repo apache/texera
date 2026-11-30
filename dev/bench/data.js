@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795955798721,
+  "lastUpdate": 1796042787363,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -24756,6 +24756,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 950.4719205894863,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "fe9f75a1d3f1ce9858918184e100856c2f0149a2",
+          "message": "test(workflow-operator): share chart spec drivers and output schema checks (#9733)\n\n### What changes were proposed in this PR?\nThirty-nine chart operator specs share their Python drivers and two\ncommon checks instead of writing them out.\n\n- `ChartPythonTestSupport`, new next to the chart specs, runs a\ngenerated table operator inside the stubbed `pytexera` module, runs\nexported standalone code once per case and reads back the page it wrote,\nand parses the `CASE <id> <verdict>` lines that both drivers print. The\nTables Plot and Figure Factory Table specs, which carried the same\ndriver, call one `verifyTableChartCases`.\n- `GeneratedCodeAssertions` gains `assertHtmlOutputSchema` for the\nsingle `html-content` STRING output column, and `expectEmptyFieldError`\nfor the \"cannot be empty\" validation errors.\n\nEach spec keeps its own cases, inputs, expected pages and messages, and\nevery case keeps its name and expected outcome, in the same order.\n`PieChartOpDescSpec` keeps its own checks because #9633 edits it.\n\n### Any related issues, documentation, discussions?\nCloses #9732.\n\n### How was this PR tested?\n- `sbt \"WorkflowOperator/testOnly <the 42 chart suites>\"` with\n`UDF_PYTHON_PATH` set to a Python 3.12 that has pandas and plotly: main\nand this branch each run 378 cases in 42 suites (376 passing, 2\npending), with the same names, outcomes and order, compared case by case\nfrom the JUnit XML reports.\n- Mutation check: each break was applied to main and to this branch and\nreverted afterwards.\n- `PythonVisualizationOpDesc` naming its output column `HTML-CONTENT`:\n10 output-schema cases fail on main and 24 on this branch, where every\nchart spec now checks the column's exact name.\n- Volcano Plot's exported code putting a space before the comma after\nits x-axis label: the same two export label cases fail on both.\n- Carpet Plot's exported code rewording its numeric-conversion error\npage: the same standalone page case fails on both.\n- `sbt \"WorkflowOperator/Test/scalafmtCheck\"\n\"WorkflowOperator/Test/scalafix --check\"`.\n\n### Was this PR authored or co-authored using generative AI tooling?\nGenerated-by: Codex (GPT-6) and Claude Code (Claude Opus 5.5 and Claude\nFable 5.2)",
+          "timestamp": "2026-11-30T04:42:58Z",
+          "url": "https://github.com/apache/texera/commit/fe9f75a1d3f1ce9858918184e100856c2f0149a2"
+        },
+        "date": 1796042786321,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 880.6802603660207,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1691.7881711898895,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1905.0797277251047,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1112.0519979189303,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1747.7859833011814,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1930.1065046266488,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1147.3097701242973,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1820.9195485409386,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1907.937074998847,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 1028.9098993010564,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1431.3564783749364,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1494.1695302225992,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 1012.3243771079024,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1428.521553578056,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1474.3798925891697,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 1076.6508670359062,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1422.7176740789112,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1455.5826035279765,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 642.4423441756447,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 763.7335682234008,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 772.4596538161674,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 645.6794088908837,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 759.5704673927892,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 736.9672607592465,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 580.5302145288017,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 721.2259202711696,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 720.4321987755842,
             "unit": "tuples/sec"
           }
         ]
