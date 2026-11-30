@@ -22,11 +22,9 @@ package org.apache.texera.amber.operator.set.intersect
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   requirePython,
-  runSource
+  runPassing
 }
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.workflow.{
   HashPartition,
@@ -34,15 +32,11 @@ import org.apache.texera.amber.core.workflow.{
   SinglePartition,
   UnknownPartition
 }
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.testsupport.setop.SetRows
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class IntersectOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class IntersectOpDescSpec extends OperatorDescSpec {
 
   "IntersectOpDesc.operatorInfo" should "advertise the user-friendly name and Set group" in {
     val info = (new IntersectOpDesc).operatorInfo
@@ -85,12 +79,7 @@ class IntersectOpDescSpec extends AnyFlatSpec with Matchers {
     // toString output, which is brittle to scalapb formatting changes.
     val op = new IntersectOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.set.intersect.IntersectOpExec"
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.set.intersect.IntersectOpExec")
   }
 
   // A missing value and a stored NaN are two values to the engine's HashSet, so
@@ -139,10 +128,7 @@ class IntersectOpDescSpec extends AnyFlatSpec with Matchers {
          |print(len(out1df), list(out1df.columns))
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "intersect-schemas-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "intersect-schemas-", driver) { out =>
       out.trim shouldBe "0 ['x']"
     }
   }
