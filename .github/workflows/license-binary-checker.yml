@@ -17,7 +17,8 @@
 
 name: License Binary Checker
 
-# Scheduled drift checker for per-module LICENSE-binary files. Calls
+# Scheduled drift checker for the hand-maintained (Python / npm) per-module
+# LICENSE-binary files; Scala/Java dists generate theirs. Calls
 # build.yml with mode=nightly (strict) and files / updates / closes
 # one tracking issue (label `license-binary-drift`). Sub-task of #4688.
 on:

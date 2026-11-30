@@ -22,9 +22,9 @@ header:
     - 'DISCLAIMER'
     - 'LICENSE'
     - 'NOTICE'
-    # Per-module LICENSE-binary / NOTICE-binary describing the third-party
-    # content bundled in each module's binary artifact (Universal dist zip
-    # or Docker image). Plain-text manifests, not source files.
+    # Hand-maintained per-module LICENSE-binary / NOTICE-binary describing the
+    # third-party content bundled in a binary artifact (Python, npm, Jupyter).
+    # Plain-text manifests, not source files.
     - '**/LICENSE-binary'
     - '**/LICENSE-binary-*'
     - '**/NOTICE-binary'

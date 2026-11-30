@@ -43,17 +43,12 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-# Per-module LICENSE-binary files that the combined LICENSE-binary unions.
-# Resolved relative to the repo root (parent of bin/licensing/).
+# Hand-maintained per-module LICENSE-binary files that the combined
+# LICENSE-binary unions. Resolved relative to the repo root (parent of
+# bin/licensing/). The Scala/Java dists generate their LICENSE from the jars
+# they bundle (project/licensing/README.md), so `jar` checks pass that
+# generated file with --license-binary instead.
 PER_MODULE_LICENSE_BINARIES: list[str] = [
-    "access-control-service/LICENSE-binary",
-    "config-service/LICENSE-binary",
-    "file-service/LICENSE-binary",
-    "workflow-compiling-service/LICENSE-binary",
-    "computing-unit-managing-service/LICENSE-binary",
-    "notebook-migration-service/LICENSE-binary",
-    "result-service/LICENSE-binary",
-    "amber/LICENSE-binary-java",
     "amber/LICENSE-binary-python",
     "frontend/LICENSE-binary",
     "agent-service/LICENSE-binary",
@@ -106,13 +101,19 @@ ECO_HEADERS = {
 }
 
 # Used to point the user at a concrete file in the failure report when --license-binary is
-# not passed (npm / agent-npm / python CI invocations don't pass it).
+# not passed (npm / agent-npm / python CI invocations don't pass it). There is none for
+# jars: their LICENSE is generated, see GENERATED_JAR_LICENSE_NOTE.
 DEFAULT_TARGET_FILE = {
     "npm":       "frontend/LICENSE-binary",
     "agent-npm": "agent-service/LICENSE-binary",
     "python":    "amber/LICENSE-binary-python",
-    "jar":       "amber/LICENSE-binary-java",
 }
+
+GENERATED_JAR_LICENSE_NOTE = (
+    "NOTE: a Scala/Java dist's LICENSE is generated from the jars it bundles\n"
+    "  (project/licensing/README.md), so a mismatch here is a bug in that generator\n"
+    "  (project/src/main/scala/org/apache/texera/sbt/license), not a file to edit."
+)
 
 JAR_BULLET = re.compile(r"^\s*-\s+(\S+\.jar)\b")
 # `  - <name>@<version>` — npm form, name may start with @scope/.
@@ -598,6 +599,7 @@ def main() -> int:
         target_file = args.license_binary
 
     if args.kind == "jar":
+        target_file = None
         claimed = parse_prose(lb, "jar")
         reality = collect_jars(args.inputs)
         direct_artifacts = load_direct_jar_artifacts()
@@ -606,6 +608,8 @@ def main() -> int:
                     args.ignore_transitive_version, target_file=target_file)
         if rc == 0:
             print(f"OK: {len(reality)} JVM jars match LICENSE-binary.")
+        else:
+            print(GENERATED_JAR_LICENSE_NOTE)
         return rc
 
     if args.kind == "npm":

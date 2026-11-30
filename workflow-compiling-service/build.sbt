@@ -24,14 +24,13 @@ name := "workflow-compiling-service"
 
 enablePlugins(JavaAppPackaging)
 
-// Ship LICENSE-binary, NOTICE-binary, DISCLAIMER, and the licenses/
-// directory at the top of the Universal dist zip.
-// See project/AddMetaInfLicenseFiles.scala.
+// Ship the generated LICENSE and NOTICE, DISCLAIMER, and the licenses/
+// directory at the top of the Universal dist zip. LICENSE and NOTICE are
+// generated from the jars the dist bundles; see project/licensing/README.md.
 Universal / mappings := AddMetaInfLicenseFiles.distMappings(
   (Universal / mappings).value,
   (ThisBuild / baseDirectory).value,
-  baseDirectory.value / "LICENSE-binary",
-  baseDirectory.value / "NOTICE-binary"
+  licenseGenerate.value
 )
 
 // Enable semanticdb for Scalafix

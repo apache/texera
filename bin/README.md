@@ -100,10 +100,12 @@ Prebuilt images published by the Texera team are on the
 
 ## Licensing
 
-`licensing/` contains the scripts that audit JAR licenses and generate the
-binary `NOTICE`/`LICENSE` files (`audit_jar_licenses.py`,
-`check_binary_deps.py`, `concat_license_binary.py`,
-`generate_notice_binary.py`) plus their unit tests.
+`licensing/` contains the scripts that audit JAR licenses, check the
+hand-maintained Python/npm `LICENSE-binary` files, and merge per-aspect
+`LICENSE` files for multi-aspect images (`audit_jar_licenses.py`,
+`check_binary_deps.py`, `concat_license_binary.py`) plus their unit tests.
+The Scala/Java dists generate their own `LICENSE`/`NOTICE`; see
+[project/licensing/README.md](../project/licensing/README.md).
 
 ## Other components & configuration
 

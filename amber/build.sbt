@@ -20,17 +20,21 @@ name := "amber"
 
 enablePlugins(JavaAppPackaging)
 
-// Ship LICENSE-binary, NOTICE-binary, DISCLAIMER, and the licenses/
-// directory at the top of the Universal dist zip.
-// See project/AddMetaInfLicenseFiles.scala. The Universal zip is jar-only,
-// so we ship LICENSE-binary-java; the dockerfile merges in
-// LICENSE-binary-python at image build time for coordinator/runner.
+// Ship the generated LICENSE and NOTICE, DISCLAIMER, and the licenses/
+// directory at the top of the Universal dist zip. LICENSE and NOTICE are
+// generated from the jars the dist bundles; see project/licensing/README.md.
 Universal / mappings := AddMetaInfLicenseFiles.distMappings(
   (Universal / mappings).value,
   (ThisBuild / baseDirectory).value,
-  baseDirectory.value / "LICENSE-binary-java",
-  baseDirectory.value / "NOTICE-binary"
+  licenseGenerate.value
 )
+// The Universal zip is jar-only: the images that also ship Python merge
+// LICENSE-binary-python into the generated LICENSE at image build time. The
+// NOTICE carries the Python attributions too, so every image can use it as is.
+licenseTemplateProperties += "distribution" ->
+  ("the WorkflowExecutionService (shared by texera-dashboard-service, " +
+    "texera-workflow-execution-coordinator, and texera-workflow-execution-runner)")
+licenseExtraNotices += baseDirectory.value / "NOTICE-binary-python"
 
 semanticdbEnabled := true
 semanticdbVersion := scalafixSemanticdb.revision
