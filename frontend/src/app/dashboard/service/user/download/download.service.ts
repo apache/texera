@@ -239,10 +239,21 @@ export class DownloadService {
     };
     const token = localStorage.getItem(TOKEN_KEY) ?? "";
 
+    // On Kubernetes this path is routed to the computing unit through the gateway, whose
+    // authorization check needs the unit (`cuid`) and the token. A form cannot carry an
+    // Authorization header, and that check sees the query string but not the form body, so the
+    // token travels in the `access-token` parameter, as the websockets send it; the `token` field
+    // below is what the resource itself reads (#9724).
+    const query = new URLSearchParams();
+    if (unit && unit.computingUnit.type == "kubernetes" && unit.computingUnit?.cuid) {
+      query.set("cuid", String(unit.computingUnit.cuid));
+      if (token) {
+        query.set("access-token", token);
+      }
+    }
+    const queryString = query.toString();
     const urlPath =
-      unit && unit.computingUnit.type == "kubernetes" && unit.computingUnit?.cuid
-        ? `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local?cuid=${unit.computingUnit.cuid}`
-        : `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local`;
+      `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local` + (queryString ? `?${queryString}` : "");
 
     const iframe = document.createElement("iframe");
     iframe.name = "download-iframe";
