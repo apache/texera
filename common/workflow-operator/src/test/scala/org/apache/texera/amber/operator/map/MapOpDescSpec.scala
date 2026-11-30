@@ -35,5 +35,5 @@ class MapOpDescSpec extends AnyFlatSpec with StatelessReconfigurationBehaviors {
     ): PhysicalOp = recordPhysicalOp(workflowId, executionId)
   }
 
-  statelessReconfiguration("MapOpDesc", classOf[MapOpDesc], () => new StubMapDesc)
+  statelessReconfiguration[MapOpDesc](() => new StubMapDesc)
 }

@@ -19,9 +19,8 @@
 
 package org.apache.texera.amber.operator.limit
 
-import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 import scala.util.Success
 
@@ -30,9 +29,7 @@ class LimitOpDescSpec extends OperatorDescSpec {
   // LogicalOp carries @JsonTypeInfo(property = "operatorType"); deserialize via the
   // base type with the registered discriminator name "Limit".
   private def limitDesc(n: Int): LimitOpDesc =
-    objectMapper
-      .readValue(s"""{"operatorType":"Limit","limit":$n}""", classOf[LogicalOp])
-      .asInstanceOf[LimitOpDesc]
+    restore[LimitOpDesc](s"""{"operatorType":"Limit","limit":$n}""")
 
   "LimitOpDesc.operatorInfo" should
     "advertise the name, Cleaning group, and reconfiguration support" in {

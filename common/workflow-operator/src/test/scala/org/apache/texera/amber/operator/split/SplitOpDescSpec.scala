@@ -19,7 +19,6 @@
 
 package org.apache.texera.amber.operator.split
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.operator.OperatorDescSpec
@@ -75,10 +74,7 @@ class SplitOpDescSpec extends OperatorDescSpec {
     // executor via the serialized payload — pin that the JSON includes
     // the canonical wire keys.
     val physical = (new SplitOpDesc).getPhysicalOp(workflowId, executionId)
-    val payload = physical.opExecInitInfo match {
-      case OpExecWithClassName(_, p) => p
-      case other                     => fail(s"expected OpExecWithClassName, got $other")
-    }
+    val payload = expectJvmExecutor(physical, "org.apache.texera.amber.operator.split.SplitOpExec")
     payload should include("\"k\"")
     payload should include("\"random\"")
     payload should include("\"seed\"")

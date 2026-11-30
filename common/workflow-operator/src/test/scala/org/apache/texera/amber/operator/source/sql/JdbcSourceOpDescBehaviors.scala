@@ -19,10 +19,6 @@
 
 package org.apache.texera.amber.operator.source.sql
 
-import org.apache.texera.amber.core.workflow.WorkflowContext.{
-  DEFAULT_EXECUTION_ID,
-  DEFAULT_WORKFLOW_ID
-}
 import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -69,7 +65,7 @@ trait JdbcSourceOpDescBehaviors extends OperatorDescSpec {
     s"$descriptorName.getPhysicalOp" should
       s"wire the $databaseName exec as a source op with no input port and one output port" in {
       val d = newDescriptor
-      val physical = d.getPhysicalOp(DEFAULT_WORKFLOW_ID, DEFAULT_EXECUTION_ID)
+      val physical = d.getPhysicalOp(workflowId, executionId)
       expectJvmExecutor(physical, executorClassName)
       physical.inputPorts.keySet shouldBe empty
       physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet

@@ -21,7 +21,7 @@ package org.apache.texera.amber.operator.cartesianProduct
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
@@ -78,6 +78,6 @@ class CartesianProductOpDescSpec extends OperatorDescSpec {
     val d = new CartesianProductOpDesc
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"CartesianProduct\"")
-    objectMapper.readValue(json, classOf[LogicalOp]) shouldBe a[CartesianProductOpDesc]
+    restore[CartesianProductOpDesc](json)
   }
 }

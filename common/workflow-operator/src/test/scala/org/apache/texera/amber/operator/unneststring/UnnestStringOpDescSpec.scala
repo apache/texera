@@ -21,9 +21,8 @@ package org.apache.texera.amber.operator.unneststring
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorMetadataGenerator}
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 class UnnestStringOpDescSpec extends OperatorDescSpec {
 
@@ -216,13 +215,7 @@ class UnnestStringOpDescSpec extends OperatorDescSpec {
   }
 
   "UnnestStringOpDesc" should "round-trip its fields through the polymorphic base" in {
-    val restored =
-      objectMapper.readValue(
-        objectMapper.writeValueAsString(newDesc(";", "csv", "item")),
-        classOf[LogicalOp]
-      )
-    restored shouldBe a[UnnestStringOpDesc]
-    val u = restored.asInstanceOf[UnnestStringOpDesc]
+    val u = roundTrip(newDesc(";", "csv", "item"))
     u.delimiter shouldBe ";"
     u.attribute shouldBe "csv"
     u.resultAttribute shouldBe "item"

@@ -26,7 +26,7 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   runPassing
 }
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
@@ -70,7 +70,7 @@ class StableMergeSortOpDescSpec extends OperatorDescSpec {
     "deserialize its sort keys (List of SortCriteriaUnit) through the polymorphic base" in {
     val json =
       """{"operatorType":"StableMergeSort","keys":[{"attribute":"age","sortPreference":"DESC"}]}"""
-    val desc = objectMapper.readValue(json, classOf[LogicalOp]).asInstanceOf[StableMergeSortOpDesc]
+    val desc = restore[StableMergeSortOpDesc](json)
     desc.keys should have size 1
     desc.keys.head.attributeName shouldBe "age"
     desc.keys.head.sortPreference shouldBe SortPreference.DESC

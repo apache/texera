@@ -35,5 +35,5 @@ class FilterOpDescSpec extends AnyFlatSpec with StatelessReconfigurationBehavior
     ): PhysicalOp = recordPhysicalOp(workflowId, executionId)
   }
 
-  statelessReconfiguration("FilterOpDesc", classOf[FilterOpDesc], () => new StubFilterDesc)
+  statelessReconfiguration[FilterOpDesc](() => new StubFilterDesc)
 }

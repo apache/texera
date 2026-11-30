@@ -20,10 +20,6 @@
 package org.apache.texera.amber.operator.source.sql.asterixdb
 
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
-import org.apache.texera.amber.core.workflow.WorkflowContext.{
-  DEFAULT_EXECUTION_ID,
-  DEFAULT_WORKFLOW_ID
-}
 import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -135,7 +131,7 @@ class AsterixDBSourceOpDescSpec extends OperatorDescSpec with BeforeAndAfterAll 
   "AsterixDBSourceOpDesc.getPhysicalOp" should
     "wire the AsterixDB exec as a source op with no input port and one output port" in {
     val d = new AsterixDBSourceOpDesc
-    val physical = d.getPhysicalOp(DEFAULT_WORKFLOW_ID, DEFAULT_EXECUTION_ID)
+    val physical = d.getPhysicalOp(workflowId, executionId)
     expectJvmExecutor(
       physical,
       "org.apache.texera.amber.operator.source.sql.asterixdb.AsterixDBSourceOpExec"

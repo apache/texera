@@ -25,6 +25,7 @@ import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, Operat
 import org.scalatest.flatspec.AnyFlatSpecLike
 
 import java.lang.reflect.Modifier
+import scala.reflect.{ClassTag, classTag}
 
 /**
   * The base-independent half of a test-only stub for an abstract descriptor: a placeholder
@@ -64,15 +65,17 @@ trait StatelessReconfigurationBehaviors extends AnyFlatSpecLike {
   private val executionId = ExecutionIdentity(11L)
 
   /**
-    * Registers the abstract-class shape and reconfiguration cases under `descriptorName`. The
-    * bounds keep the LogicalOp check compile-time enforced: the stub is a LogicalOp only through
-    * the descriptor it extends.
+    * Registers the abstract-class shape and reconfiguration cases for the abstract descriptor `B`,
+    * under its simple name. The stub has to extend `B`, so a spec cannot register another
+    * descriptor's stub under that name, and the LogicalOp check stays compile-time enforced: the
+    * stub is a LogicalOp only through `B`.
     */
-  protected def statelessReconfiguration[D <: LogicalOp with ReconfigurationStub](
-      descriptorName: String,
-      descriptor: Class[_ <: LogicalOp],
-      newStub: () => D
+  protected def statelessReconfiguration[B <: LogicalOp: ClassTag](
+      newStub: () => B with ReconfigurationStub
   ): Unit = {
+    val descriptor = classTag[B].runtimeClass
+    val descriptorName = descriptor.getSimpleName
+
     descriptorName should "be declared abstract (cannot be instantiated directly)" in {
       assert(Modifier.isAbstract(descriptor.getModifiers))
     }
