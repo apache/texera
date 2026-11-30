@@ -326,6 +326,43 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     stats("ts") should contain key "max"
   }
 
+  it should "report no min or max for a column no data file bounds, as in an empty result" in {
+    val stats = newDocument().getTableStatistics
+    Seq("id", "amount", "score", "ts").foreach { field =>
+      stats(field) shouldBe Map("not_null_count" -> 0L)
+    }
+  }
+
+  it should "take a column's min and max only from the data files that bound it" in {
+    val doc = newDocument()
+    // One file whose scores are all null, so it bounds every column but that one.
+    write(
+      doc,
+      (1 to 3).map { id =>
+        Tuple
+          .builder(amberSchema)
+          .addSequentially(
+            Array(
+              Int.box(id),
+              Long.box(id * 100L),
+              null,
+              s"name-$id",
+              new Timestamp(1_600_000_000_000L + id)
+            )
+          )
+          .build()
+      }
+    )
+    doc.getTableStatistics("score") shouldBe Map("not_null_count" -> 0L)
+
+    write(doc, (4 to 5).map(tuple))
+    val stats = doc.getTableStatistics
+    stats("score")("min") shouldBe 4.5
+    stats("score")("max") shouldBe 5.5
+    stats("id")("min") shouldBe 1.0
+    stats("id")("max") shouldBe 5.0
+  }
+
   it should "throw NoSuchTableException from getTableStatistics when the table is missing" in {
     val doc = newDocumentHandle()
     intercept[NoSuchTableException] {

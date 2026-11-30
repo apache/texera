@@ -443,22 +443,16 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     val fieldStats = mutable.Map[String, mutable.Map[String, Any]]()
     val dateFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
-    // Initialize statistics for each field
-    fieldTypes.foreach {
-      case (field, (_, _, numeric, timestamp)) =>
-        val initialStats = mutable.Map[String, Any](
-          "not_null_count" -> 0L
-        )
-        if (numeric) {
-          initialStats("min") = Double.MaxValue
-          initialStats("max") = Double.MinValue
-        } else if (timestamp) {
-          initialStats("min") = LocalDate.MAX
-          initialStats("max") = LocalDate.MIN
-        }
-
-        fieldStats(field) = initialStats
+    // Initialize statistics for each field. A min or max is added by the first data file that
+    // bounds the column, so a column no file bounds, in an empty result or holding only nulls,
+    // reports neither.
+    fieldTypes.keys.foreach { field =>
+      fieldStats(field) = mutable.Map[String, Any]("not_null_count" -> 0L)
     }
+
+    // Records `value` under `key`, or what `pick` chooses between it and the one already recorded.
+    def record[A](stat: mutable.Map[String, Any], key: String, value: A)(pick: (A, A) => A): Unit =
+      stat(key) = stat.get(key).fold(value)(recorded => pick(recorded.asInstanceOf[A], value))
 
     def asUtcDate(buffer: ByteBuffer): LocalDate = {
       val epochMicros = Conversions
@@ -496,26 +490,24 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
               Option(lowerBounds.get(fieldId)).foreach { buffer =>
                 val minValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("min") = Math.min(fieldStat("min").asInstanceOf[Double], minValue)
+                record(fieldStat, "min", minValue)(Math.min)
               }
 
               Option(upperBounds.get(fieldId)).foreach { buffer =>
                 val maxValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("max") = Math.max(fieldStat("max").asInstanceOf[Double], maxValue)
+                record(fieldStat, "max", maxValue)(Math.max)
               }
             } else if (timestamp) {
               Option(lowerBounds.get(fieldId)).foreach { buffer =>
-                val date = asUtcDate(buffer)
-                if (date.isBefore(fieldStat("min").asInstanceOf[LocalDate])) {
-                  fieldStat("min") = date
-                }
+                record(fieldStat, "min", asUtcDate(buffer))((min, date) =>
+                  if (date.isBefore(min)) date else min
+                )
               }
               Option(upperBounds.get(fieldId)).foreach { buffer =>
-                val date = asUtcDate(buffer)
-                if (date.isAfter(fieldStat("max").asInstanceOf[LocalDate])) {
-                  fieldStat("max") = date
-                }
+                record(fieldStat, "max", asUtcDate(buffer))((max, date) =>
+                  if (date.isAfter(max)) date else max
+                )
               }
             }
             // Update non-null count
