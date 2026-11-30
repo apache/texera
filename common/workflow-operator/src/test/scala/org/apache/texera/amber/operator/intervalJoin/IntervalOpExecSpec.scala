@@ -38,8 +38,6 @@ class IntervalOpExecSpec extends AnyFlatSpec {
   // identical on every run and independent of test execution order.
   private val Seed: Long = 20260819L
 
-  var opDesc: IntervalJoinOpDesc = _
-
   def newTuple[T](name: String, n: Int, i: T, attributeType: AttributeType): Tuple = {
     Tuple
       .builder(schema(name, attributeType, n))
@@ -141,7 +139,7 @@ class IntervalOpExecSpec extends AnyFlatSpec {
         PortIdentity() -> schema(leftKey, dataType),
         PortIdentity(1) -> schema(rightKey, dataType)
       )
-    opDesc = new IntervalJoinOpDesc(
+    val opDesc = new IntervalJoinOpDesc(
       leftKey,
       rightKey,
       intervalConstant,
@@ -184,7 +182,8 @@ class IntervalOpExecSpec extends AnyFlatSpec {
         includeLeftBound,
         includeRightBound,
         intervalConstant,
-        dataType
+        dataType,
+        timeIntervalType
       )
       assert(outputTuples.size == bruteForceResult)
       assert(opExec.onFinish(left).isEmpty)

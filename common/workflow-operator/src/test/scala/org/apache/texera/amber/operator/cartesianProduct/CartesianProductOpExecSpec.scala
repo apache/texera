@@ -29,7 +29,6 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
   val rightPort: Int = 1
 
   var opDesc: CartesianProductOpDesc = _
-  var opExec: CartesianProductOpExec = _
 
   def generate_tuple(schema: Schema, value: Option[Int]): Tuple = {
     Tuple
@@ -63,7 +62,7 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
       numLeftTuples: Int,
       numRightTuples: Int
   ): List[TupleLike] = {
-    opExec = new CartesianProductOpExec()
+    val opExec = new CartesianProductOpExec()
     opExec.open()
     try {
       (1 to numLeftTuples).foreach(value =>
