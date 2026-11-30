@@ -61,6 +61,26 @@ class IntervalOpExecSpec extends AnyFlatSpec {
   def timeStampTuple(name: String, n: Int, i: Timestamp): Tuple =
     newTuple[Timestamp](name, n, i, AttributeType.TIMESTAMP)
 
+  private def intervalEnd(ts: Timestamp, unit: TimeIntervalType, constant: Long): Long = {
+    val ldt = ts.toLocalDateTime
+    val shifted = unit match {
+      case TimeIntervalType.YEAR   => ldt.plusYears(constant)
+      case TimeIntervalType.MONTH  => ldt.plusMonths(constant)
+      case TimeIntervalType.DAY    => ldt.plusDays(constant)
+      case TimeIntervalType.HOUR   => ldt.plusHours(constant)
+      case TimeIntervalType.MINUTE => ldt.plusMinutes(constant)
+      case TimeIntervalType.SECOND => ldt.plusSeconds(constant)
+    }
+    Timestamp.valueOf(shifted).getTime
+  }
+
+  private def withExec(desc: IntervalJoinOpDesc)(body: IntervalJoinOpExec => Unit): Unit = {
+    val exec = new IntervalJoinOpExec(objectMapper.writeValueAsString(desc))
+    exec.open()
+    try body(exec)
+    finally exec.close()
+  }
+
   def bruteForceJoin[T](
       leftInput: Array[T],
       rightInput: Array[T],
@@ -71,87 +91,25 @@ class IntervalOpExecSpec extends AnyFlatSpec {
       timeIntervalType: TimeIntervalType = TimeIntervalType.DAY
   ): Int = {
     var resultSize: Int = 0
-    for (k <- leftInput.indices) {
-      for (i <- rightInput.indices) {
-        dataType match {
-          case AttributeType.INTEGER =>
-            if (
-              compare(
-                leftInput(k).asInstanceOf[Int].toLong,
-                rightInput(i).asInstanceOf[Int].toLong,
-                rightInput(i).asInstanceOf[Int].toLong + constant,
-                includeLeftBound,
-                includeRightBound
-              )
-            ) {
-              resultSize += 1
-            }
-          case AttributeType.LONG =>
-            if (
-              compare(
-                leftInput(k).asInstanceOf[Long],
-                rightInput(i).asInstanceOf[Long],
-                rightInput(i).asInstanceOf[Long] + constant,
-                includeLeftBound,
-                includeRightBound
-              )
-            ) {
-              resultSize += 1
-            }
-          case AttributeType.TIMESTAMP =>
-            val leftBoundValue: Long = rightInput(i).asInstanceOf[Timestamp].getTime
-            val rightBoundValue: Long =
-              timeIntervalType match {
-                case TimeIntervalType.YEAR =>
-                  Timestamp
-                    .valueOf(
-                      rightInput(i).asInstanceOf[Timestamp].toLocalDateTime.plusYears(constant)
-                    )
-                    .getTime
-                case TimeIntervalType.MONTH =>
-                  Timestamp
-                    .valueOf(
-                      rightInput(i).asInstanceOf[Timestamp].toLocalDateTime.plusMonths(constant)
-                    )
-                    .getTime
-                case TimeIntervalType.DAY =>
-                  Timestamp
-                    .valueOf(
-                      rightInput(i).asInstanceOf[Timestamp].toLocalDateTime.plusDays(constant)
-                    )
-                    .getTime
-                case TimeIntervalType.HOUR =>
-                  Timestamp
-                    .valueOf(
-                      rightInput(i).asInstanceOf[Timestamp].toLocalDateTime.plusHours(constant)
-                    )
-                    .getTime
-                case TimeIntervalType.MINUTE =>
-                  Timestamp
-                    .valueOf(
-                      rightInput(i).asInstanceOf[Timestamp].toLocalDateTime.plusMinutes(constant)
-                    )
-                    .getTime
-                case TimeIntervalType.SECOND =>
-                  Timestamp
-                    .valueOf(
-                      rightInput(i).asInstanceOf[Timestamp].toLocalDateTime.plusSeconds(constant)
-                    )
-                    .getTime
-              }
-            if (
-              compare(
-                leftInput(k).asInstanceOf[Timestamp].getTime,
-                leftBoundValue,
-                rightBoundValue,
-                includeLeftBound,
-                includeRightBound
-              )
-            ) {
-              resultSize += 1
-            }
-          case _ => throw new RuntimeException(s"unexpected type $dataType")
-        }
+    for (k <- leftInput.indices; i <- rightInput.indices) {
+      val (leftVal, leftBound, rightBound) = dataType match {
+        case AttributeType.INTEGER =>
+          val r = rightInput(i).asInstanceOf[Int].toLong
+          (leftInput(k).asInstanceOf[Int].toLong, r, r + constant)
+        case AttributeType.LONG =>
+          val r = rightInput(i).asInstanceOf[Long]
+          (leftInput(k).asInstanceOf[Long], r, r + constant)
+        case AttributeType.TIMESTAMP =>
+          val r = rightInput(i).asInstanceOf[Timestamp]
+          (
+            leftInput(k).asInstanceOf[Timestamp].getTime,
+            r.getTime,
+            intervalEnd(r, timeIntervalType, constant)
+          )
+        case _ => throw new RuntimeException(s"unexpected type $dataType")
+      }
+      if (compare(leftVal, leftBound, rightBound, includeLeftBound, includeRightBound)) {
+        resultSize += 1
       }
     }
     resultSize
@@ -163,26 +121,18 @@ class IntervalOpExecSpec extends AnyFlatSpec {
       rightBound: Long,
       includeLeftBound: Boolean,
       includeRightBound: Boolean
-  ): Boolean = {
-    if (includeLeftBound && includeRightBound) {
-      input1 >= leftBound && input1 <= rightBound
-    } else if (includeLeftBound && !includeRightBound) {
-      input1 >= leftBound && input1 < rightBound
-    } else if (!includeLeftBound && includeRightBound) {
-      input1 > leftBound && input1 <= rightBound
-    } else {
-      input1 > leftBound && input1 < rightBound
-    }
-  }
+  ): Boolean =
+    (if (includeLeftBound) input1 >= leftBound else input1 > leftBound) &&
+      (if (includeRightBound) input1 <= rightBound else input1 < rightBound)
 
   def testJoin[T](
-      leftKey: String,
-      rightKey: String,
-      includeLeftBound: Boolean,
-      includeRightBound: Boolean,
+      leftKey: String = "point",
+      rightKey: String = "range",
+      includeLeftBound: Boolean = true,
+      includeRightBound: Boolean = true,
       dataType: AttributeType,
-      timeIntervalType: TimeIntervalType,
-      intervalConstant: Long,
+      timeIntervalType: TimeIntervalType = TimeIntervalType.DAY,
+      intervalConstant: Long = 3L,
       leftInput: Array[T],
       rightInput: Array[T]
   ): Unit = {
@@ -200,70 +150,55 @@ class IntervalOpExecSpec extends AnyFlatSpec {
       timeIntervalType
     )
     val outputSchema = opDesc.getExternalOutputSchemas(inputSchemas).values.head
-    val opExec = new IntervalJoinOpExec(objectMapper.writeValueAsString(opDesc))
-    opExec.open()
-    var leftIndex: Int = 0
-    var rightIndex: Int = 0
-    val orderRandom = new Random(Seed)
-    val leftOrder = LazyList.continually(orderRandom.nextInt(10)).take(leftInput.length).toList
-    val rightOrder = LazyList.continually(orderRandom.nextInt(10)).take(rightInput.length).toList
-    val outputTuples: ArrayBuffer[Tuple] = new ArrayBuffer[Tuple]
+    withExec(opDesc) { opExec =>
+      var leftIndex: Int = 0
+      var rightIndex: Int = 0
+      val orderRandom = new Random(Seed)
+      val leftOrder = LazyList.continually(orderRandom.nextInt(10)).take(leftInput.length).toList
+      val rightOrder = LazyList.continually(orderRandom.nextInt(10)).take(rightInput.length).toList
+      val outputTuples: ArrayBuffer[Tuple] = new ArrayBuffer[Tuple]
 
-    while (leftIndex < leftOrder.size || rightIndex < rightOrder.size) {
-      if (
-        leftIndex < leftOrder.size && (rightIndex >= rightOrder.size || leftOrder(
-          leftIndex
-        ) < rightOrder(rightIndex))
-      ) {
-        val result = opExec
-          .processTuple(newTuple[T](leftKey, 1, leftInput(leftIndex), dataType), left)
-          .map(tupleLike => tupleLike.asInstanceOf[SchemaEnforceable].enforceSchema(outputSchema))
-          .toBuffer
+      def feed(key: String, value: T, port: Int): Unit =
         outputTuples.appendAll(
-          result
+          opExec
+            .processTuple(newTuple[T](key, 1, value, dataType), port)
+            .map(_.asInstanceOf[SchemaEnforceable].enforceSchema(outputSchema))
         )
-        leftIndex += 1
-      } else if (rightIndex < rightOrder.size) {
-        val result = opExec
-          .processTuple(newTuple(rightKey, 1, rightInput(rightIndex), dataType), right)
-          .map(tupleLike => tupleLike.asInstanceOf[SchemaEnforceable].enforceSchema(outputSchema))
-          .toBuffer
-        outputTuples.appendAll(
-          result
-        )
-        rightIndex += 1
+
+      while (leftIndex < leftOrder.size || rightIndex < rightOrder.size) {
+        if (
+          leftIndex < leftOrder.size && (rightIndex >= rightOrder.size || leftOrder(
+            leftIndex
+          ) < rightOrder(rightIndex))
+        ) {
+          feed(leftKey, leftInput(leftIndex), left)
+          leftIndex += 1
+        } else if (rightIndex < rightOrder.size) {
+          feed(rightKey, rightInput(rightIndex), right)
+          rightIndex += 1
+        }
       }
+      val bruteForceResult: Int = bruteForceJoin(
+        leftInput,
+        rightInput,
+        includeLeftBound,
+        includeRightBound,
+        intervalConstant,
+        dataType
+      )
+      assert(outputTuples.size == bruteForceResult)
+      assert(opExec.onFinish(left).isEmpty)
+      assert(opExec.onFinish(right).isEmpty)
+      if (outputTuples.nonEmpty)
+        assert(outputTuples.head.getSchema.getAttributeNames.length == 4)
     }
-    val bruteForceResult: Int = bruteForceJoin(
-      leftInput,
-      rightInput,
-      includeLeftBound,
-      includeRightBound,
-      intervalConstant,
-      dataType
-    )
-    assert(outputTuples.size == bruteForceResult)
-    assert(opExec.onFinish(left).isEmpty)
-    assert(opExec.onFinish(right).isEmpty)
-    if (outputTuples.nonEmpty)
-      assert(outputTuples.head.getSchema.getAttributeNames.length == 4)
-    opExec.close()
   }
 
   it should "random order test" in {
-
-    val pointList: Array[Long] = (1L to 10L).toArray[Long]
-    val rangeList: Array[Long] = Array(1L, 5L, 8L)
     testJoin[Long](
-      "point",
-      "range",
-      includeLeftBound = true,
-      includeRightBound = true,
-      AttributeType.LONG,
-      TimeIntervalType.DAY,
-      3,
-      pointList,
-      rangeList
+      dataType = AttributeType.LONG,
+      leftInput = (1L to 10L).toArray,
+      rightInput = Array(1L, 5L, 8L)
     )
   }
   Seq(
@@ -275,67 +210,39 @@ class IntervalOpExecSpec extends AnyFlatSpec {
   ).foreach {
     case (title, leftKey, rightKey, includeLeft, includeRight) =>
       it should title in {
-        val pointList: Array[Int] = (1 to 10).toArray[Int]
-        val rangeList: Array[Int] = Array(1, 5, 8)
         testJoin[Int](
-          leftKey,
-          rightKey,
+          leftKey = leftKey,
+          rightKey = rightKey,
           includeLeftBound = includeLeft,
           includeRightBound = includeRight,
-          AttributeType.INTEGER,
-          TimeIntervalType.DAY,
-          3,
-          pointList,
-          rangeList
+          dataType = AttributeType.INTEGER,
+          leftInput = (1 to 10).toArray,
+          rightInput = Array(1, 5, 8)
         )
       }
   }
   it should "work with Timestamp value int [] interval" in {
-    val pointList: Array[Timestamp] = (1L to 10L)
-      .map(i => {
-        new Timestamp(i)
-      })
-      .toArray[Timestamp]
-    val rangeList: Array[Timestamp] = Array(1, 5, 8).map(i => {
-      new Timestamp(i)
-    })
     testJoin[Timestamp](
-      "point",
-      "range",
       includeLeftBound = false,
       includeRightBound = true,
-      AttributeType.TIMESTAMP,
-      TimeIntervalType.DAY,
-      3,
-      pointList,
-      rangeList
+      dataType = AttributeType.TIMESTAMP,
+      leftInput = (1L to 10L).map(new Timestamp(_)).toArray,
+      rightInput = Array(1L, 5L, 8L).map(new Timestamp(_))
     )
   }
 
   it should "work with Double value int [] interval" in {
-    opDesc.leftAttributeName = "point_1"
-    opDesc.rightAttributeName = "range_1"
-    opDesc.includeLeftBound = true
-    opDesc.includeRightBound = true
-    opDesc.constant = 3
-    opDesc.timeIntervalType = Option(TimeIntervalType.DAY)
-    val opExec = new IntervalJoinOpExec(objectMapper.writeValueAsString(opDesc))
-    opExec.open()
-    val pointList: Array[Double] = Array(1.1, 2.1, 3.1, 4.1, 5.1, 6.1, 7.1, 8.1, 9.1, 10.1)
-    pointList.foreach(i => {
-      assert(
-        opExec.processTuple(doubleTuple("point", 1, i), left).isEmpty
-      )
-    })
-    assert(opExec.onFinish(left).isEmpty)
-    val rangeList: Array[Double] = Array(1.1, 5.1, 8.1)
-    val outputTuples = rangeList
-      .map(i => opExec.processTuple(doubleTuple("range", 1, i), right))
-      .foldLeft(Iterator[TupleLike]())(_ ++ _)
-      .toList
-    assert(outputTuples.size == 11)
-    assert(outputTuples.head.getFields.length == 4)
-    opExec.close()
+    val desc = new IntervalJoinOpDesc("point_1", "range_1", 3L, true, true, TimeIntervalType.DAY)
+    withExec(desc) { opExec =>
+      val pointList: Array[Double] = Array(1.1, 2.1, 3.1, 4.1, 5.1, 6.1, 7.1, 8.1, 9.1, 10.1)
+      pointList.foreach(i => assert(opExec.processTuple(doubleTuple("point", 1, i), left).isEmpty))
+      assert(opExec.onFinish(left).isEmpty)
+      val outputTuples = Array(1.1, 5.1, 8.1)
+        .flatMap(i => opExec.processTuple(doubleTuple("range", 1, i), right))
+        .toList
+      assert(outputTuples.size == 11)
+      assert(outputTuples.head.getFields.length == 4)
+    }
   }
 
   Seq(
@@ -345,18 +252,10 @@ class IntervalOpExecSpec extends AnyFlatSpec {
   ).foreach {
     case (title, emptyLeft, emptyRight) =>
       it should title in {
-        val pointList: Array[Long] = if (emptyLeft) Array() else (1L to 10L).toArray
-        val rangeList: Array[Long] = if (emptyRight) Array() else Array(1L, 5L, 8L)
         testJoin[Long](
-          "point",
-          "range",
-          includeLeftBound = true,
-          includeRightBound = true,
-          AttributeType.LONG,
-          TimeIntervalType.DAY,
-          3,
-          pointList,
-          rangeList
+          dataType = AttributeType.LONG,
+          leftInput = if (emptyLeft) Array() else (1L to 10L).toArray,
+          rightInput = if (emptyRight) Array() else Array(1L, 5L, 8L)
         )
       }
   }
@@ -366,15 +265,10 @@ class IntervalOpExecSpec extends AnyFlatSpec {
     val pointList: Array[Long] = LazyList.continually(dataRandom.nextLong()).take(1000).toArray
     val rangeList: Array[Long] = LazyList.continually(dataRandom.nextLong()).take(1000).toArray
     testJoin[Long](
-      "point",
-      "range",
-      includeLeftBound = true,
-      includeRightBound = true,
-      AttributeType.LONG,
-      TimeIntervalType.DAY,
-      dataRandom.nextInt(1000).toLong,
-      pointList,
-      rangeList
+      dataType = AttributeType.LONG,
+      intervalConstant = dataRandom.nextInt(1000).toLong,
+      leftInput = pointList,
+      rightInput = rangeList
     )
   }
 
@@ -387,15 +281,12 @@ class IntervalOpExecSpec extends AnyFlatSpec {
       TimeIntervalType.MINUTE,
       TimeIntervalType.SECOND
     ).foreach { unit =>
-      val desc = new IntervalJoinOpDesc("point", "range", 3L, true, true, unit)
-      val exec = new IntervalJoinOpExec(objectMapper.writeValueAsString(desc))
-      exec.open()
-      try {
+      withExec(new IntervalJoinOpDesc("point", "range", 3L, true, true, unit)) { exec =>
         assert(exec.processTuple(timeStampTuple("range", 1, base), right).isEmpty)
         val out = exec.processTuple(timeStampTuple("point", 1, base), left).toList
         assert(out.size == 1, s"expected a match for unit $unit")
         assert(out.head.getFields.length == 4)
-      } finally exec.close()
+      }
     }
   }
 
@@ -412,9 +303,7 @@ class IntervalOpExecSpec extends AnyFlatSpec {
     desc.includeLeftBound = true
     desc.includeRightBound = true
 
-    val exec = new IntervalJoinOpExec(objectMapper.writeValueAsString(desc))
-    exec.open()
-    try {
+    withExec(desc) { exec =>
       val base = Timestamp.valueOf("2020-03-05 00:00:00")
       assert(exec.processTuple(timeStampTuple("range", 1, base), right).isEmpty)
 
@@ -425,7 +314,7 @@ class IntervalOpExecSpec extends AnyFlatSpec {
 
       val outside = Timestamp.valueOf("2020-03-09 00:00:00")
       assert(exec.processTuple(timeStampTuple("point", 1, outside), left).toList.isEmpty)
-    } finally exec.close()
+    }
   }
 
   // A null key used to unbox to 0 for a number, so it joined as if it were 0,
@@ -437,27 +326,20 @@ class IntervalOpExecSpec extends AnyFlatSpec {
       AttributeType.DOUBLE -> 0.0,
       AttributeType.TIMESTAMP -> Timestamp.valueOf("2020-03-05 00:00:00")
     )
+    val desc = new IntervalJoinOpDesc("point", "range", 3L, true, true, TimeIntervalType.DAY)
     zero.foreach {
       case (attributeType, value) =>
-        val desc = new IntervalJoinOpDesc("point", "range", 3L, true, true, TimeIntervalType.DAY)
-
-        val nullLeft = new IntervalJoinOpExec(objectMapper.writeValueAsString(desc))
-        nullLeft.open()
-        try {
-          assert(
-            nullLeft.processTuple(newTuple("range", 1, value, attributeType), right).isEmpty
-          )
+        withExec(desc) { nullLeft =>
+          assert(nullLeft.processTuple(newTuple("range", 1, value, attributeType), right).isEmpty)
           assert(
             nullLeft.processTuple(newTuple[Any]("point", 1, null, attributeType), left).isEmpty,
             s"a null $attributeType point joined"
           )
           // The null point stayed out of the cache, so a real one still joins.
           assert(nullLeft.processTuple(newTuple("point", 1, value, attributeType), left).size == 1)
-        } finally nullLeft.close()
+        }
 
-        val nullRight = new IntervalJoinOpExec(objectMapper.writeValueAsString(desc))
-        nullRight.open()
-        try {
+        withExec(desc) { nullRight =>
           assert(
             nullRight.processTuple(newTuple[Any]("range", 1, null, attributeType), right).isEmpty
           )
@@ -465,22 +347,21 @@ class IntervalOpExecSpec extends AnyFlatSpec {
             nullRight.processTuple(newTuple("point", 1, value, attributeType), left).isEmpty,
             s"a null $attributeType range joined"
           )
-        } finally nullRight.close()
+        }
     }
   }
 
   it should "reject a join key whose type does not support interval comparison" in {
-    val desc = new IntervalJoinOpDesc("point", "range", 3L, true, true, TimeIntervalType.DAY)
-    val exec = new IntervalJoinOpExec(objectMapper.writeValueAsString(desc))
-    exec.open()
-    assert(
-      exec.processTuple(newTuple[String]("range", 1, "a", AttributeType.STRING), right).isEmpty
-    )
-    val ex = intercept[org.apache.texera.amber.core.WorkflowRuntimeException] {
-      exec.processTuple(newTuple[String]("point", 1, "a", AttributeType.STRING), left).toList
+    withExec(new IntervalJoinOpDesc("point", "range", 3L, true, true, TimeIntervalType.DAY)) {
+      exec =>
+        assert(
+          exec.processTuple(newTuple[String]("range", 1, "a", AttributeType.STRING), right).isEmpty
+        )
+        val ex = intercept[org.apache.texera.amber.core.WorkflowRuntimeException] {
+          exec.processTuple(newTuple[String]("point", 1, "a", AttributeType.STRING), left).toList
+        }
+        assert(ex.getMessage == "The data type can not support comparison: string")
     }
-    assert(ex.getMessage == "The data type can not support comparison: string")
-    exec.close()
   }
 
 }
