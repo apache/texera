@@ -38,15 +38,24 @@ trait UdfUiParameterSupport {
   protected def uiParameterLanguage: String
   protected def mounts: RepositoryMountManager = RepositoryMountManager
 
+  /**
+    * The kinds whose value is swapped for the directory their version is mounted at when the run
+    * starts. Every kind by default, since R and Java read a dataset through its mount; a language
+    * whose runtime reads a kind some other way narrows this. A kind outside it reaches the UDF as
+    * stored, so a UDF naming only such kinds has no execution-time binding.
+    */
+  protected def mountedInputTypes: Set[String] = UiUdfParameterContract.resourceInputTypeNames
+
   protected final def injectUiParameters(code: String): String = {
     Option(uiParameters).getOrElse(Nil).foreach { parameter =>
-      if (isResource(parameter)) selectedVersionPath(parameter)
+      if (isResource(parameter)) selectedResourcePath(parameter)
     }
     injectParameterValues(code, uiParameters)
   }
 
-  protected final def executionBinding(code: String): Option[ExecutionTimeBinding] =
-    Option.when(Option(uiParameters).exists(_.exists(isResource))) {
+  protected final def executionBinding(code: String): Option[ExecutionTimeBinding] = {
+    val mountedKinds = mountedInputTypes
+    Option.when(Option(uiParameters).exists(_.exists(isMounted(_, mountedKinds)))) {
       // Snapshot the compiled descriptor; resolving versions stays lazy until execution.
       val parameters = uiParameters
       val language = uiParameterLanguage
@@ -55,10 +64,10 @@ trait UdfUiParameterSupport {
         private lazy val resolved = {
           val locators = Set.newBuilder[String]
           val bound = parameters.map { parameter =>
-            if (!isResource(parameter)) parameter
+            if (!isMounted(parameter, mountedKinds)) parameter
             else {
               val (repositoryName, commitHash) =
-                FileResolver.resolveRepositoryVersion(selectedVersionPath(parameter))
+                FileResolver.resolveRepositoryVersion(selectedResourcePath(parameter))
               val locator = s"$repositoryName:$commitHash"
               val mounted = new UiUDFParameter
               mounted.attribute = parameter.attribute
@@ -77,12 +86,19 @@ trait UdfUiParameterSupport {
         override def mountLocators: Set[String] = resolved._2
       }
     }
+  }
+
+  private def inputTypeOf(parameter: UiUDFParameter): String =
+    Option(parameter).flatMap(p => Option(p.inputType)).getOrElse("")
 
   private def isResource(parameter: UiUDFParameter): Boolean =
-    parameter != null &&
-      UiUdfParameterContract.isResourceInputType(Option(parameter.inputType).getOrElse(""))
+    UiUdfParameterContract.isResourceInputType(inputTypeOf(parameter))
 
-  private def selectedVersionPath(parameter: UiUDFParameter): String =
+  private def isMounted(parameter: UiUDFParameter, kinds: Set[String]): Boolean =
+    kinds.contains(inputTypeOf(parameter))
+
+  // Checked on every compile, so an unchosen resource shows in the editor rather than at run time.
+  private def selectedResourcePath(parameter: UiUDFParameter): String =
     Option(parameter.value).map(_.trim).filter(_.nonEmpty).getOrElse {
       throw new RuntimeException(
         s"No ${parameter.inputType} selected for the parameter " +

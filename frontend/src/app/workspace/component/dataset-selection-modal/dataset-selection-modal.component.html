@@ -61,6 +61,18 @@
   (selectedTreeNode)="onFileSelected($event)">
 </texera-user-dataset-version-filetree>
 <br />
+<!-- The two kinds hand back different things, so the window says which of them Select will
+     return: the version a version picker is on, or the file a file picker was given. -->
+<p
+  *ngIf="selectedPath && selectedDataset && selectedVersion"
+  class="selection-summary">
+  <span *ngIf="!selectedFilePath">
+    Selected: version {{ selectedVersion.name }} of {{ selectedDataset.dataset.name }}
+  </span>
+  <span *ngIf="selectedFilePath">
+    Selected: {{ selectedFileName }} in version {{ selectedVersion.name }} of {{ selectedDataset.dataset.name }}
+  </span>
+</p>
 <button
   nz-button
   nzType="primary"
