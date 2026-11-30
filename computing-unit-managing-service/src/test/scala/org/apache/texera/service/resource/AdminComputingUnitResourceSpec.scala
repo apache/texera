@@ -25,13 +25,13 @@ import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.KubernetesConfig
 import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW_COMPUTING_UNIT
-import org.apache.texera.dao.jooq.generated.enums.{
-  PrivilegeEnum,
-  UserRoleEnum,
-  WorkflowComputingUnitTypeEnum
-}
+import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.{UserDao, WorkflowComputingUnitDao}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{User, WorkflowComputingUnit}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
+import org.apache.texera.service.resource.ComputingUnitManagingResourceSpec.{
+  localUnitOwnedBy,
+  testUser
+}
 
 import java.sql.Timestamp
 
@@ -44,28 +44,25 @@ class AdminComputingUnitResourceSpec extends DatabaseFlatSpec() {
   override protected def cleanup(): Unit =
     getDSLContext.deleteFrom(WORKFLOW_COMPUTING_UNIT).execute()
 
-  private def makeUser(uid: Int, name: String): User = {
-    val u = new User()
-    u.setUid(uid)
-    u.setName(name)
-    u.setEmail(s"user$uid@example.com")
-    u.setRole(UserRoleEnum.ADMIN)
-    // Credentials live in auth_provider now, and this spec exercises the listing rather than
-    // login, so the user needs none. The avatar column is provider-neutral; the DTO field it
-    // feeds is still named ownerAvatar.
-    u.setAvatar(s"avatar-$uid")
-    u
+  private lazy val userDao = new UserDao(getDSLContext.configuration())
+  private lazy val unitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
+
+  // The avatar column is provider-neutral; the DTO field it feeds is still named ownerAvatar.
+  private def makeAdmin(uid: Int, name: String): User =
+    testUser(name, s"user$uid@example.com", UserRoleEnum.ADMIN, uid, s"avatar-$uid")
+
+  private def insertAdmin(uid: Int, name: String): User = {
+    val admin = makeAdmin(uid, name)
+    userDao.insert(admin)
+    admin
   }
 
   // Only local units are used here: a kubernetes unit would make the listing reach for the real
   // KubernetesClient singleton, and its stub seam is private[util].
-  private def localUnit(cuid: Int, uid: Int, name: String): WorkflowComputingUnit = {
-    val u = new WorkflowComputingUnit()
-    u.setCuid(cuid)
-    u.setUid(uid)
-    u.setName(name)
-    u.setType(WorkflowComputingUnitTypeEnum.local)
-    u
+  private def insertTerminatedUnit(cuid: Int, ownerUid: Int, name: String): Unit = {
+    val terminated = localUnitOwnedBy(cuid, ownerUid, name)
+    terminated.setTerminateTime(new Timestamp(0L))
+    unitDao.insert(terminated)
   }
 
   // The class-level @RolesAllowed(ADMIN) is what makes Jersey reject non-ADMIN callers; that this
@@ -79,17 +76,12 @@ class AdminComputingUnitResourceSpec extends DatabaseFlatSpec() {
   }
 
   "listAllComputingUnits" should "return every non-terminated unit across users, marked WRITE" in {
-    val userDao = new UserDao(getDSLContext.configuration())
-    val unitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
-    val admin = makeUser(700, "admin")
-    userDao.insert(admin)
-    userDao.insert(makeUser(701, "other"))
-    unitDao.insert(localUnit(cuid = 700, uid = 700, name = "admin-cu"))
-    unitDao.insert(localUnit(cuid = 701, uid = 701, name = "other-cu"))
+    val admin = insertAdmin(700, "admin")
+    userDao.insert(makeAdmin(701, "other"))
+    unitDao.insert(localUnitOwnedBy(cuid = 700, ownerUid = 700, name = "admin-cu"))
+    unitDao.insert(localUnitOwnedBy(cuid = 701, ownerUid = 701, name = "other-cu"))
     // A terminated unit must be excluded by the SQL filter.
-    val terminated = localUnit(cuid = 702, uid = 701, name = "terminated-cu")
-    terminated.setTerminateTime(new Timestamp(0L))
-    unitDao.insert(terminated)
+    insertTerminatedUnit(cuid = 702, ownerUid = 701, name = "terminated-cu")
 
     val result = new AdminComputingUnitResource().listAllComputingUnits(new SessionUser(admin))
 
@@ -106,20 +98,14 @@ class AdminComputingUnitResourceSpec extends DatabaseFlatSpec() {
   }
 
   it should "return an empty list when every unit is terminated" in {
-    val userDao = new UserDao(getDSLContext.configuration())
-    val unitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
-    val admin = makeUser(710, "lonely-admin")
-    userDao.insert(admin)
-    val terminated = localUnit(cuid = 710, uid = 710, name = "only-terminated-cu")
-    terminated.setTerminateTime(new Timestamp(0L))
-    unitDao.insert(terminated)
+    val admin = insertAdmin(710, "lonely-admin")
+    insertTerminatedUnit(cuid = 710, ownerUid = 710, name = "only-terminated-cu")
 
     new AdminComputingUnitResource().listAllComputingUnits(new SessionUser(admin)) shouldBe empty
   }
 
   it should "return an empty list when no unit exists at all" in {
-    val admin = makeUser(720, "empty-admin")
-    new UserDao(getDSLContext.configuration()).insert(admin)
+    val admin = insertAdmin(720, "empty-admin")
 
     new AdminComputingUnitResource().listAllComputingUnits(new SessionUser(admin)) shouldBe empty
   }
@@ -127,12 +113,9 @@ class AdminComputingUnitResourceSpec extends DatabaseFlatSpec() {
   // A caller whose own user row was deleted (or who is an admin from another realm) still sees
   // every unit, but owns none of them — isOwner must not accidentally default to true.
   it should "mark no row as owned when the caller owns none of the units" in {
-    val userDao = new UserDao(getDSLContext.configuration())
-    val unitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
-    val admin = makeUser(730, "outsider-admin")
-    userDao.insert(admin)
-    userDao.insert(makeUser(731, "owner"))
-    unitDao.insert(localUnit(cuid = 731, uid = 731, name = "someone-elses-cu"))
+    val admin = insertAdmin(730, "outsider-admin")
+    userDao.insert(makeAdmin(731, "owner"))
+    unitDao.insert(localUnitOwnedBy(cuid = 731, ownerUid = 731, name = "someone-elses-cu"))
 
     val result = new AdminComputingUnitResource().listAllComputingUnits(new SessionUser(admin))
 
@@ -150,7 +133,7 @@ class AdminComputingUnitResourceSpec extends DatabaseFlatSpec() {
       "kubernetes.enabled is set in this environment"
     )
     val refused = intercept[NotFoundException] {
-      new AdminComputingUnitResource().getClusterCapacity(new SessionUser(makeUser(740, "admin")))
+      new AdminComputingUnitResource().getClusterCapacity(new SessionUser(makeAdmin(740, "admin")))
     }
     refused.getMessage should include("Kubernetes")
   }
