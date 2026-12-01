@@ -32,18 +32,11 @@ global:
   # Linkerd service mesh (https://linkerd.io), which encrypts traffic between pods with mTLS.
   # Has no effect unless Linkerd is installed in the cluster.
   linkerd:
-    # Turns the mesh on or off for every pod this chart creates (the Texera services, jobs
-    # and DaemonSets, the computing unit and JupyterLab namespaces and the Envoy proxy) and
-    # for Postgres.
-    #
-    # RustFS, LakeFS, Lakekeeper and the Envoy Gateway controller cannot read this flag: their
-    # charts print pod annotations exactly as given. They reuse podAnnotations below through
-    # the &linkerdPodAnnotations anchor, which a --set or a separate values file does not
-    # reach. To turn the mesh off, set linkerd.io/inject below to "disabled" in this file;
-    # setting only `enabled: false` fails the install, since LakeFS and Lakekeeper would stay
-    # meshed and refuse the then-unmeshed Texera services. Without Linkerd they do nothing.
-    enabled: true
+    # Added to every pod this chart creates and to the third-party charts below, which reuse
+    # them through the &linkerdPodAnnotations anchor. An anchor works only within this file,
+    # so change them here, not with --set or a separate values file.
     podAnnotations: &linkerdPodAnnotations
+      # The on/off switch for the mesh: set to "disabled" to turn it off.
       linkerd.io/inject: "enabled"
       # Run the proxy as a native sidecar: otherwise Jobs never complete (the proxy keeps
       # running) and init containers that need the network fail.
@@ -96,10 +89,8 @@ postgresql:
       existingClaim: "postgresql-data-pvc"
     initdb:
       scriptsConfigMap: "postgresql-init-script"
-    # The Postgres chart renders these as templates, so inject follows global.linkerd.enabled.
     podAnnotations:
       <<: *linkerdPodAnnotations
-      linkerd.io/inject: '{{ ternary (index .Values.global.linkerd.podAnnotations "linkerd.io/inject") "disabled" .Values.global.linkerd.enabled }}'
       config.linkerd.io/opaque-ports: "5432"
     networkPolicy:
       # Meshed clients send opaque-port traffic to the Linkerd inbound proxy
@@ -178,7 +169,7 @@ rustfs:
     enabled: true
     size: 20Gi
     storageClass: local-path
-  # Linkerd: does not follow global.linkerd.enabled, see there.
+  # Linkerd annotations from global.linkerd.
   podAnnotations:
     <<: *linkerdPodAnnotations
     config.linkerd.io/opaque-ports: "9000,9001"
@@ -198,8 +189,7 @@ lakefs:
     secretKey: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
   service:
     port: 8000
-  # Linkerd: does not follow global.linkerd.enabled, see there. Also applied to Texera's
-  # lakefs-setup-job.
+  # Linkerd annotations from global.linkerd. Also applied to Texera's lakefs-setup-job.
   podAnnotations: *linkerdPodAnnotations
   lakefsConfig: |
     database:
@@ -228,7 +218,7 @@ lakekeeper:
       pullPolicy: IfNotPresent
     service:
       externalPort: 8181
-    # Linkerd: does not follow global.linkerd.enabled, see there.
+    # Linkerd annotations from global.linkerd.
     podAnnotations: *linkerdPodAnnotations
     dbMigrations:
       podAnnotations: *linkerdPodAnnotations
@@ -719,7 +709,7 @@ gatewayConfig:
 
 # Envoy Gateway Configuration
 envoy-gateway:
-  # Linkerd: does not follow global.linkerd.enabled, see there.
+  # Linkerd annotations from global.linkerd.
   deployment:
     pod:
       annotations:
