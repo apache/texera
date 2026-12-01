@@ -488,9 +488,7 @@ abstract class LogicalOp extends PortDescriptor with StateReferencing with Seria
   def orderSensitive: Boolean = false
 
   private def getOperatorVersion: String = {
-    val path = "amber/src/main/scala/"
-    val operatorPath = path + this.getClass.getPackage.getName.replace(".", "/")
-    OPVersion.getVersion(this.getClass.getSimpleName, operatorPath)
+    OPVersion.getVersion(this.getClass.getPackage.getName)
   }
 
   override def hashCode: Int = HashCodeBuilder.reflectionHashCode(this)
