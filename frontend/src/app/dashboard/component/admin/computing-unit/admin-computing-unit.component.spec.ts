@@ -19,7 +19,7 @@
 
 import { HttpErrorResponse } from "@angular/common/http";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { of, Subject, throwError } from "rxjs";
+import { NEVER, of, Subject, throwError } from "rxjs";
 import { NzMessageService } from "ng-zorro-antd/message";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { AdminComputingUnitComponent } from "./admin-computing-unit.component";
@@ -27,64 +27,59 @@ import { WorkflowComputingUnitManagingService } from "../../../../common/service
 import { ComputingUnitActionsService } from "../../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import {
   DashboardWorkflowComputingUnit,
-  WorkflowComputingUnit,
   WorkflowComputingUnitResourceLimit,
 } from "../../../../common/type/workflow-computing-unit";
 import { ComputingUnitState } from "../../../../common/type/computing-unit-connection.interface";
 import { commonTestImports, commonTestProviders } from "../../../../common/testing/test-utils";
 import { UserService } from "../../../../common/service/user/user.service";
 import { StubUserService } from "../../../../common/service/user/stub-user.service";
+import {
+  ComputingUnitFixtureOverrides,
+  NAN_COMPUTING_UNIT_RESOURCE,
+  makeDashboardComputingUnit,
+  makeLocalComputingUnit,
+} from "../../../../common/testing/computing-unit-test-fixtures";
 
-function makeUnit(over: Partial<DashboardWorkflowComputingUnit> = {}): DashboardWorkflowComputingUnit {
-  return {
+function makeUnit(over: ComputingUnitFixtureOverrides = {}): DashboardWorkflowComputingUnit {
+  return makeDashboardComputingUnit({
+    metrics: { cpuUsage: "NaN", memoryUsage: "NaN" },
+    isOwner: false,
+    ownerName: "alice",
+    ...over,
     computingUnit: {
-      cuid: 1,
       uid: 100,
       name: "cu",
       creationTime: 1_700_000_000_000,
-      terminateTime: undefined,
       type: "kubernetes",
       uri: "uri",
+      ...(over.computingUnit ?? {}),
       resource: {
         cpuLimit: "2",
         memoryLimit: "4Gi",
-        gpuLimit: "0",
         jvmMemorySize: "2G",
         shmSize: "64Mi",
-        nodeAddresses: [],
+        ...(over.computingUnit?.resource ?? {}),
       },
     },
-    status: "Running",
-    metrics: { cpuUsage: "NaN", memoryUsage: "NaN" },
-    isOwner: false,
-    accessPrivilege: "WRITE",
-    ownerAvatar: "",
-    ownerName: "alice",
-    ...over,
-  };
+  });
 }
 
 // Overrides fields of the nested `computingUnit`, so a test need not respread it.
-function withCu(over: Partial<WorkflowComputingUnit>): Partial<DashboardWorkflowComputingUnit> {
-  return { computingUnit: { ...makeUnit().computingUnit, ...over } };
+function withCu(over: ComputingUnitFixtureOverrides["computingUnit"]): ComputingUnitFixtureOverrides {
+  return { computingUnit: over };
 }
 
-// The all-placeholder resource a local unit carries.
-const NAN_RESOURCE: WorkflowComputingUnitResourceLimit = {
-  cpuLimit: "NaN",
-  memoryLimit: "NaN",
-  gpuLimit: "NaN",
-  jvmMemorySize: "NaN",
-  shmSize: "NaN",
-  nodeAddresses: [],
-};
-
-function withResource(over: Partial<WorkflowComputingUnitResourceLimit>): Partial<DashboardWorkflowComputingUnit> {
-  return withCu({ resource: { ...makeUnit().computingUnit.resource, ...over } });
+function withResource(over: Partial<WorkflowComputingUnitResourceLimit>): ComputingUnitFixtureOverrides {
+  return withCu({ resource: over });
 }
 
 function localUnit(cuid = 1): DashboardWorkflowComputingUnit {
-  return makeUnit(withCu({ cuid, type: "local", resource: NAN_RESOURCE }));
+  return makeLocalComputingUnit(cuid, {
+    metrics: { cpuUsage: "NaN", memoryUsage: "NaN" },
+    isOwner: false,
+    ownerName: "alice",
+    computingUnit: { uid: 100, name: "cu", creationTime: 1_700_000_000_000, uri: "uri" },
+  });
 }
 
 describe("AdminComputingUnitComponent", () => {
@@ -103,6 +98,8 @@ describe("AdminComputingUnitComponent", () => {
     service = TestBed.inject(WorkflowComputingUnitManagingService);
     // No `detectChanges()` here, so the poll starts only in the tests that ask for it.
     vi.spyOn(service, "listAllComputingUnits").mockReturnValue(of([]));
+    // Never answers, so the capacity panel stays hidden and adds no alert here.
+    vi.spyOn(service, "getClusterCapacity").mockReturnValue(NEVER);
   });
 
   afterEach(() => {
@@ -141,6 +138,15 @@ describe("AdminComputingUnitComponent", () => {
     const rows = dataRows();
     expect(rows.length).toBe(1);
     expect(rows[0].textContent).toContain("alice");
+  });
+
+  it("places the cluster capacity panel above the units table", () => {
+    fixture.detectChanges();
+
+    const panel = fixture.nativeElement.querySelector("texera-admin-cluster-capacity");
+    const table = fixture.nativeElement.querySelector("nz-table");
+    expect(panel).not.toBeNull();
+    expect(panel.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   describe("loading and polling", () => {
@@ -462,7 +468,7 @@ describe("AdminComputingUnitComponent", () => {
     });
 
     it("falls back to a dash when a non-local unit reports no usable spec", () => {
-      const blank = makeUnit(withCu({ resource: { ...NAN_RESOURCE, memoryLimit: "" } }));
+      const blank = makeUnit(withCu({ resource: { ...NAN_COMPUTING_UNIT_RESOURCE, memoryLimit: "" } }));
       expect(component.resourceSummary(blank)).toBe("—");
     });
 

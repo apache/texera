@@ -17,8 +17,19 @@
  * under the License.
  */
 
-import { Injectable } from "@angular/core";
-import { BehaviorSubject, interval, Observable, Subject, Subscription, timer } from "rxjs";
+import { Injectable, OnDestroy } from "@angular/core";
+import {
+  BehaviorSubject,
+  concatWith,
+  defer,
+  EMPTY,
+  interval,
+  Observable,
+  Subject,
+  Subscription,
+  throwError,
+  timer,
+} from "rxjs";
 import { webSocket, WebSocketSubject } from "rxjs/webSocket";
 import {
   TexeraWebsocketEvent,
@@ -40,7 +51,7 @@ export const WS_RECONNECT_INTERVAL_MS = 3000;
 @Injectable({
   providedIn: "root",
 })
-export class WorkflowWebsocketService {
+export class WorkflowWebsocketService implements OnDestroy {
   private static readonly TEXERA_WEBSOCKET_ENDPOINT = "wsapi/workflow-websocket";
 
   public numWorkers: number = -1;
@@ -50,10 +61,16 @@ export class WorkflowWebsocketService {
   private statusUpdateSubscription?: Subscription;
   private readonly webSocketResponseSubject: Subject<TexeraWebsocketEvent> = new Subject();
   private readonly connectionStatusSubject = new BehaviorSubject<boolean>(false);
+  private readonly heartbeatSubscription: Subscription;
 
   constructor(private config: GuiConfigService) {
     // setup heartbeat
-    interval(WS_HEARTBEAT_INTERVAL_MS).subscribe(_ => this.send("HeartBeatRequest", {}));
+    this.heartbeatSubscription = interval(WS_HEARTBEAT_INTERVAL_MS).subscribe(_ => this.send("HeartBeatRequest", {}));
+  }
+
+  ngOnDestroy(): void {
+    this.heartbeatSubscription.unsubscribe();
+    this.closeWebsocket();
   }
 
   /** Emit `true` when the socket is up, `false` when it is closed or lost. */
@@ -114,9 +131,28 @@ export class WorkflowWebsocketService {
       (isDefined(cuId) ? `&cuid=${cuId}` : "") +
       (AuthService.getAccessToken() !== null ? "&access-token=" + AuthService.getAccessToken() : "");
     console.log("websocketUrl", websocketUrl);
-    this.websocket = webSocket<TexeraWebsocketEvent | TexeraWebsocketRequest>(websocketUrl);
+    const websocket = webSocket<TexeraWebsocketEvent | TexeraWebsocketRequest>(websocketUrl);
+    this.websocket = websocket;
     // setup reconnection logic
-    const wsWithReconnect = this.websocket.pipe(
+    const wsWithReconnect = defer(() => {
+      // one flag per connection; each redial starts over
+      let receivedMessage = false;
+      return websocket.pipe(
+        tap(() => (receivedMessage = true)),
+        // A server-side close with a close frame completes the socket instead of erroring. If the
+        // server had sent something, turn the completion into an error so the retry below reports the
+        // drop and redials; a close before the server sent anything is a refused session and ends here.
+        concatWith(
+          defer(() => {
+            if (receivedMessage) {
+              return throwError(() => new Error("websocket closed by the server"));
+            }
+            console.log("websocket closed by the server before it sent anything, not reconnecting");
+            return EMPTY;
+          })
+        )
+      );
+    }).pipe(
       retryWhen(errors =>
         errors.pipe(
           tap(_ => this.updateConnectionStatus(false)), // update connection status

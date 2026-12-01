@@ -89,7 +89,7 @@ object ComputingUnitMaster {
         case Nil => map
         case "--cluster" :: value :: tail =>
           nextOption(map ++ Map(Symbol("cluster") -> value.toBoolean), tail)
-        case option :: tail =>
+        case _ =>
           throw new InvalidArgumentException("unknown command-line arg")
       }
     }
@@ -138,6 +138,8 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
   }
 
   override def run(configuration: Configuration, environment: Environment): Unit = {
+    org.apache.texera.observability.OtelInit.init("computing-unit-master")
+    org.apache.texera.web.observability.WorkflowMetricsRecorder.init()
     ObjectMapperUtils.warmupObjectMapperForOperatorsSerde()
 
     SqlServer.initConnection(

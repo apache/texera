@@ -17,17 +17,15 @@
  * under the License.
  */
 
-import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { TestBed } from "@angular/core/testing";
+import { HttpTestingController } from "@angular/common/http/testing";
+import { flushHttpRequest, setupHttpServiceTest } from "../../../../common/testing/http-service-test-utils";
 import {
   AdminUserService,
   USER_LIST_URL,
   USER_UPDATE_URL,
   USER_ADD_URL,
-  USER_CREATED_FILES,
   USER_CREATED_DATASETS,
   USER_CREATED_WORKFLOWS,
-  USER_ACCESS_FILES,
   USER_ACCESS_WORKFLOWS,
   USER_QUOTA_SIZE,
   USER_DELETE_EXECUTION_COLLECTION,
@@ -40,12 +38,7 @@ describe("AdminUserService", () => {
   let httpMock: HttpTestingController;
 
   beforeEach(() => {
-    TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
-      providers: [AdminUserService],
-    });
-    service = TestBed.inject(AdminUserService);
-    httpMock = TestBed.inject(HttpTestingController);
+    ({ service, httpMock } = setupHttpServiceTest(AdminUserService));
   });
 
   afterEach(() => {
@@ -61,92 +54,43 @@ describe("AdminUserService", () => {
     let result: readonly any[] | undefined;
     service.getUserList().subscribe(r => (result = r));
 
-    const req = httpMock.expectOne(USER_LIST_URL);
-    expect(req.request.method).toEqual("GET");
-    req.flush(users);
-
+    flushHttpRequest(httpMock, USER_LIST_URL, "GET", users);
     expect(result).toEqual(users);
   });
 
   it("updateUser() PUTs the full user record", () => {
     service.updateUser(1, "Alice", "alice@x.com", Role.ADMIN, "vip").subscribe();
 
-    const req = httpMock.expectOne(USER_UPDATE_URL);
-    expect(req.request.method).toEqual("PUT");
-    expect(req.request.body).toEqual({
-      uid: 1,
-      name: "Alice",
-      email: "alice@x.com",
-      role: Role.ADMIN,
-      comment: "vip",
+    flushHttpRequest(httpMock, USER_UPDATE_URL, "PUT", null, {
+      body: { uid: 1, name: "Alice", email: "alice@x.com", role: Role.ADMIN, comment: "vip" },
     });
-    req.flush(null);
   });
 
   it("addUser() POSTs an empty body to the trailing-slash add endpoint", () => {
     service.addUser().subscribe();
 
-    const req = httpMock.expectOne(`${USER_ADD_URL}/`);
-    expect(req.request.method).toEqual("POST");
-    expect(req.request.body).toEqual({});
-    req.flush({});
+    flushHttpRequest(httpMock, `${USER_ADD_URL}/`, "POST", {}, { body: {} });
   });
 
-  it("getUploadedFiles() sends the uid as a user_id query param", () => {
-    service.getUploadedFiles(9).subscribe();
+  const userResourceQueryCases: { name: string; call: (uid: number) => Observable<unknown>; url: string }[] = [
+    { name: "getCreatedDatasets", call: uid => service.getCreatedDatasets(uid), url: USER_CREATED_DATASETS },
+    { name: "getCreatedWorkflows", call: uid => service.getCreatedWorkflows(uid), url: USER_CREATED_WORKFLOWS },
+    { name: "getAccessWorkflows", call: uid => service.getAccessWorkflows(uid), url: USER_ACCESS_WORKFLOWS },
+    { name: "getExecutionQuota", call: uid => service.getExecutionQuota(uid), url: USER_QUOTA_SIZE },
+  ];
 
-    const req = httpMock.expectOne(r => r.url === USER_CREATED_FILES);
-    expect(req.request.params.get("user_id")).toEqual("9");
-    req.flush([]);
-  });
+  userResourceQueryCases.forEach(({ name, call, url }) => {
+    it(`${name}() sends the uid as a user_id query param`, () => {
+      call(3).subscribe();
 
-  it("getCreatedDatasets() sends the uid as a user_id query param", () => {
-    service.getCreatedDatasets(9).subscribe();
-
-    const req = httpMock.expectOne(r => r.url === USER_CREATED_DATASETS);
-    expect(req.request.method).toEqual("GET");
-    expect(req.request.params.get("user_id")).toEqual("9");
-    req.flush([]);
-  });
-
-  it("getCreatedWorkflows() sends the uid as a user_id query param", () => {
-    service.getCreatedWorkflows(3).subscribe();
-
-    const req = httpMock.expectOne(r => r.url === USER_CREATED_WORKFLOWS);
-    expect(req.request.params.get("user_id")).toEqual("3");
-    req.flush([]);
-  });
-
-  it("getAccessFiles() sends the uid as a user_id query param", () => {
-    service.getAccessFiles(3).subscribe();
-
-    const req = httpMock.expectOne(r => r.url === USER_ACCESS_FILES);
-    expect(req.request.params.get("user_id")).toEqual("3");
-    req.flush([]);
-  });
-
-  it("getAccessWorkflows() sends the uid as a user_id query param", () => {
-    service.getAccessWorkflows(3).subscribe();
-
-    const req = httpMock.expectOne(r => r.url === USER_ACCESS_WORKFLOWS);
-    expect(req.request.params.get("user_id")).toEqual("3");
-    req.flush([]);
-  });
-
-  it("getExecutionQuota() sends the uid as a user_id query param", () => {
-    service.getExecutionQuota(3).subscribe();
-
-    const req = httpMock.expectOne(r => r.url === USER_QUOTA_SIZE);
-    expect(req.request.params.get("user_id")).toEqual("3");
-    req.flush([]);
+      flushHttpRequest(httpMock, r => r.url === url, "GET", [], { params: { user_id: "3" } });
+    });
   });
 
   it("deleteExecutionCollection() DELETEs the per-execution endpoint", () => {
     service.deleteExecutionCollection(77).subscribe();
 
-    const req = httpMock.expectOne(`${USER_DELETE_EXECUTION_COLLECTION}/77`);
-    expect(req.request.method).toEqual("DELETE");
-    req.flush(null);
+    flushHttpRequest(httpMock, `${USER_DELETE_EXECUTION_COLLECTION}/77`, "DELETE", null);
   });
 
   describe("error propagation", () => {
@@ -158,10 +102,8 @@ describe("AdminUserService", () => {
         url: USER_UPDATE_URL,
       },
       { name: "addUser", call: () => service.addUser(), url: `${USER_ADD_URL}/` },
-      { name: "getUploadedFiles", call: () => service.getUploadedFiles(9), url: USER_CREATED_FILES },
       { name: "getCreatedDatasets", call: () => service.getCreatedDatasets(9), url: USER_CREATED_DATASETS },
       { name: "getCreatedWorkflows", call: () => service.getCreatedWorkflows(3), url: USER_CREATED_WORKFLOWS },
-      { name: "getAccessFiles", call: () => service.getAccessFiles(3), url: USER_ACCESS_FILES },
       { name: "getAccessWorkflows", call: () => service.getAccessWorkflows(3), url: USER_ACCESS_WORKFLOWS },
       { name: "getExecutionQuota", call: () => service.getExecutionQuota(3), url: USER_QUOTA_SIZE },
       {

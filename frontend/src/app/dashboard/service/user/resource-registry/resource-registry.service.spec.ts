@@ -75,7 +75,6 @@ describe("ResourceRegistryService", () => {
       getModel: vi.fn().mockReturnValue(of({ model: { isPublic: true } })),
       updateModelPublicity: vi.fn().mockReturnValue(of({})),
       getModelCoverUrl: vi.fn().mockReturnValue(of({ url: "http://cover" })),
-      updateModelCoverImage: vi.fn().mockReturnValue(of({})),
     };
 
     downloadService = {
@@ -252,10 +251,8 @@ describe("ResourceRegistryService", () => {
     expect(await firstValueFrom(model.isPublic!(3))).toBe(true);
     model.setPublished!(3, false);
     expect(await firstValueFrom(model.coverUrl!(3))).toBe("http://cover");
-    model.setCover!(3, "v1/preview.png");
 
     expect(modelService["updateModelPublicity"]).toHaveBeenCalledWith(3);
-    expect(modelService["updateModelCoverImage"]).toHaveBeenCalledWith(3, "v1/preview.png");
   });
 
   it("reads ownership off the kind's own payload", () => {
@@ -274,6 +271,12 @@ describe("ResourceRegistryService", () => {
     expect(registry.entryLink(workflow, undefined)).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "7"]);
 
     const dataset = entry({ type: EntityType.Dataset, id: 5, accessibleUserIds: [42] });
+    expect(registry.entryLink(dataset, 42)).toEqual([USER_DATASET, "5"]);
+    expect(registry.entryLink(dataset, 99)).toEqual([HUB_DATASET_RESULT_DETAIL, "5"]);
+  });
+
+  it("routes the owner to the private page even without an access row", () => {
+    const dataset = entry({ type: EntityType.Dataset, id: 5, ownerId: 42, accessibleUserIds: [] });
     expect(registry.entryLink(dataset, 42)).toEqual([USER_DATASET, "5"]);
     expect(registry.entryLink(dataset, 99)).toEqual([HUB_DATASET_RESULT_DETAIL, "5"]);
   });

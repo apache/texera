@@ -20,14 +20,13 @@
 import { Component } from "@angular/core";
 import { FieldType, FieldTypeConfig } from "@ngx-formly/core";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
-import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { DatasetSelectionModalComponent } from "../dataset-selection-modal/dataset-selection-modal.component";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { NgIf } from "@angular/common";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzInputDirective } from "ng-zorro-antd/input";
-import { FormsModule, ReactiveFormsModule } from "@angular/forms";
+import { ReactiveFormsModule } from "@angular/forms";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
@@ -39,7 +38,6 @@ import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patc
     NgIf,
     NzSpaceCompactItemDirective,
     NzInputDirective,
-    FormsModule,
     ReactiveFormsModule,
     NzButtonComponent,
     NzWaveDirective,
@@ -49,7 +47,6 @@ import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patc
 export class DatasetFileSelectorComponent extends FieldType<FieldTypeConfig> {
   constructor(
     private modalService: NzModalService,
-    public workflowActionService: WorkflowActionService,
     private config: GuiConfigService
   ) {
     super();
