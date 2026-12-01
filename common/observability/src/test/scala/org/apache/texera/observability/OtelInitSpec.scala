@@ -80,7 +80,9 @@ class OtelInitSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach {
 
   "validateEndpoint" should "accept loopback OTLP http(s) URLs" in {
     Seq(localEndpoint, "http://127.0.0.1:4317", "https://localhost:4318").foreach { endpoint =>
-      OtelInit.validateEndpoint(endpoint, OtelInit.DefaultAllowedHosts) shouldBe Right(())
+      withClue(s"endpoint $endpoint: ") {
+        OtelInit.validateEndpoint(endpoint, OtelInit.DefaultAllowedHosts) shouldBe Right(())
+      }
     }
   }
 
