@@ -18,7 +18,8 @@
  */
 
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { buildApp, start, _resetAgentStoreForTests, _getAgentForTests } from "./server";
+import { buildApp, start, resolveAgentName, _resetAgentStoreForTests, _getAgentForTests } from "./server";
+import { TexeraAgent } from "./agent/texera-agent";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
 import { mintTestToken } from "./api/test-token";
 import { env } from "./config/env";
@@ -147,6 +148,66 @@ describe(`POST ${API}/agents`, () => {
   test("rejects missing modelType", async () => {
     const res = await createAgent({ modelType: undefined, name: "no-model" });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("resolveAgentName", () => {
+  test.each([
+    [undefined, [], "Agent 1"],
+    ["", [], "Agent 1"],
+    ["   ", ["Agent 1"], "Agent 2"],
+    [undefined, ["Agent 1", "Agent 3"], "Agent 2"],
+    ["  Analyst  ", [], "Analyst"],
+    ["Analyst", ["Analyst"], "Analyst (2)"],
+    ["Analyst", ["Analyst", "Analyst (2)"], "Analyst (3)"],
+    ["Analyst", ["Analyst (2)"], "Analyst"],
+  ])("%p with %p taken gives %p", (requested, taken, expected) => {
+    expect(resolveAgentName(requested, new Set(taken))).toBe(expected);
+  });
+});
+
+describe("agent names", () => {
+  const nameOf = async (res: Response) => (await readJson<{ name: string }>(res)).name;
+
+  test("numbers agents created without a name", async () => {
+    expect(await nameOf(await createAgent())).toBe("Agent 1");
+    expect(await nameOf(await createAgent({ name: "  " }))).toBe("Agent 2");
+  });
+
+  test("suffixes a name the owner already uses", async () => {
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst");
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst (2)");
+    expect(await nameOf(await createAgent({ name: " Analyst " }))).toBe("Analyst (3)");
+  });
+
+  test("compares names only within one owner's agents", async () => {
+    await createAgent({ name: "Analyst" });
+    expect(await nameOf(await createAgent({ name: "Analyst" }, OTHER_USER_TOKEN))).toBe("Analyst");
+  });
+
+  test("frees a name when its agent is deleted", async () => {
+    const id = (await readJson<{ id: string }>(await createAgent({ name: "Analyst" }))).id;
+    await del(`${API}/agents/${id}`);
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst");
+  });
+
+  test("gives concurrent creates distinct names", async () => {
+    // The workflow load awaits a request, so both creates are in flight together.
+    const names = await Promise.all([
+      createAgent({ name: "Analyst", workflowId: 1 }).then(nameOf),
+      createAgent({ name: "Analyst", workflowId: 1 }).then(nameOf),
+    ]);
+    expect(names.sort()).toEqual(["Analyst", "Analyst (2)"]);
+  });
+
+  test("releases the name of an agent that failed to initialize", async () => {
+    const spy = spyOn(TexeraAgent.prototype, "initialize").mockRejectedValueOnce(new Error("boom"));
+    try {
+      expect((await createAgent({ name: "Analyst" })).status).toBe(500);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst");
   });
 });
 

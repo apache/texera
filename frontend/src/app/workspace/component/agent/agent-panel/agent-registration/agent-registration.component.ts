@@ -60,7 +60,7 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
 
   public modelTypes: ModelType[] = [];
   public selectedModelType: string | null = null;
-  public customAgentName: string = "Texera Agent";
+  public customAgentName: string = "";
   public isLoadingModels: boolean = false;
   public computingUnitConnected: boolean = false;
   public isCreating: boolean = false;
@@ -108,6 +108,10 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
     this.destroy$.complete();
   }
 
+  public get defaultAgentName(): string {
+    return this.agentService.nextDefaultAgentName();
+  }
+
   public selectModelType(modelTypeId: string): void {
     this.selectedModelType = modelTypeId;
   }
@@ -121,12 +125,19 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
 
     const workflowMetadata = this.workflowActionService.getWorkflowMetadata();
     const workflowId = workflowMetadata?.wid;
+    const requestedName = this.customAgentName.trim();
 
     this.agentService
-      .createAgent(this.selectedModelType!, this.customAgentName || undefined, workflowId)
+      .createAgent(this.selectedModelType!, requestedName || undefined, workflowId)
       .pipe(takeUntil(this.destroy$))
       .subscribe({
         next: agentInfo => {
+          // The agent service suffixes a name one of the user's agents already has.
+          if (requestedName && agentInfo.name !== requestedName) {
+            this.notificationService.info(
+              `An agent named "${requestedName}" already exists, so this one is named "${agentInfo.name}".`
+            );
+          }
           this.agentCreated.emit(agentInfo.id);
           this.resetForm();
         },

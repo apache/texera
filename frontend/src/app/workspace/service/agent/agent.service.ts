@@ -718,6 +718,17 @@ export class AgentService {
   }
 
   /**
+   * The name the agent service gives an agent created without one: the first
+   * "Agent N" none of the user's agents uses.
+   */
+  public nextDefaultAgentName(): string {
+    const taken = new Set(Array.from(this.agents.values(), agent => agent.name));
+    let n = 1;
+    while (taken.has(`Agent ${n}`)) n++;
+    return `Agent ${n}`;
+  }
+
+  /**
    * Get all agents.
    * Also syncs local cache with backend - removes any stale agents that no longer exist on the backend.
    */

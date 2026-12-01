@@ -737,6 +737,7 @@ describe("AgentPanelComponent", () => {
       // agent-registration
       public fetchModelTypes = vi.fn((): Observable<ModelType[]> => of([MODEL]));
       public createAgent = vi.fn();
+      public nextDefaultAgentName = vi.fn(() => "Agent 1");
     }
 
     let service: FullMockAgentService;

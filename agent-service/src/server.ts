@@ -46,12 +46,64 @@ import type { OperatorExecutionSummary } from "./types/execution";
 
 const agentStore = new Map<string, TexeraAgent>();
 let agentCounter = 0;
+// Names claimed by agents of each owner that are still being created, so two
+// concurrent creates cannot end up with the same name.
+const pendingAgentNames = new Map<number, Set<string>>();
+
+/**
+ * The name a new agent gets: an empty name becomes the first free "Agent N",
+ * and a name already in `taken` gets the first free " (N)" suffix.
+ */
+export function resolveAgentName(requested: string | undefined, taken: ReadonlySet<string>): string {
+  const base = requested?.trim();
+  if (!base) {
+    let n = 1;
+    while (taken.has(`Agent ${n}`)) n++;
+    return `Agent ${n}`;
+  }
+  if (!taken.has(base)) {
+    return base;
+  }
+  let n = 2;
+  while (taken.has(`${base} (${n})`)) n++;
+  return `${base} (${n})`;
+}
+
+function takenAgentNames(ownerUid: number): Set<string> {
+  const taken = new Set(pendingAgentNames.get(ownerUid));
+  for (const agent of agentStore.values()) {
+    if (agent.ownerUid === ownerUid) {
+      taken.add(agent.agentName);
+    }
+  }
+  return taken;
+}
 
 async function createAgentInstance(
   modelType: string,
   owner: UserInfo,
   delegateConfig: AgentDelegateConfig,
   customName?: string
+): Promise<{ agentId: string; agent: TexeraAgent }> {
+  const agentName = resolveAgentName(customName, takenAgentNames(owner.uid));
+  const pending = pendingAgentNames.get(owner.uid) ?? new Set<string>();
+  pendingAgentNames.set(owner.uid, pending);
+  pending.add(agentName);
+  try {
+    return await buildAgentInstance(modelType, owner, delegateConfig, agentName);
+  } finally {
+    pending.delete(agentName);
+    if (pending.size === 0) {
+      pendingAgentNames.delete(owner.uid);
+    }
+  }
+}
+
+async function buildAgentInstance(
+  modelType: string,
+  owner: UserInfo,
+  delegateConfig: AgentDelegateConfig,
+  agentName: string
 ): Promise<{ agentId: string; agent: TexeraAgent }> {
   const agentId = `agent-${++agentCounter}`;
   const config = getBackendConfig();
@@ -70,7 +122,7 @@ async function createAgentInstance(
     model: openai.chat(modelType),
     modelType,
     agentId,
-    agentName: customName || "Bob",
+    agentName,
     userToken: delegateConfig.userToken,
     ownerUid: owner.uid,
   });
@@ -584,6 +636,7 @@ export function buildApp() {
 // Reset module-level state. Used by tests to start each case from a clean store.
 export function _resetAgentStoreForTests(): void {
   agentStore.clear();
+  pendingAgentNames.clear();
   agentCounter = 0;
 }
 
