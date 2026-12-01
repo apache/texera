@@ -19,20 +19,13 @@
 
 package org.apache.texera.amber.operator.dictionary
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class DictionaryMatcherOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class DictionaryMatcherOpDescSpec extends OperatorDescSpec {
 
   private def newDesc(
       dict: String,
@@ -63,15 +56,11 @@ class DictionaryMatcherOpDescSpec extends AnyFlatSpec with Matchers {
     "wire the DictionaryMatcherOpExec class name and carry forward the operatorInfo port identities" in {
     val op = newDesc("a,b,c", "word", "matched", MatchingType.SCANBASED)
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.dictionary.DictionaryMatcherOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    // Pin the actual port identities (not just counts).
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.dictionary.DictionaryMatcherOpExec"
+    ) should not be empty
+    assertDeclaredPorts(op, physical)
   }
 
   "DictionaryMatcherOpDesc schema propagation" should
@@ -84,12 +73,7 @@ class DictionaryMatcherOpDescSpec extends AnyFlatSpec with Matchers {
 
   "DictionaryMatcherOpDesc JSON round-trip" should
     "preserve all fields including MatchingType via the polymorphic base" in {
-    val json = objectMapper.writeValueAsString(
-      newDesc("x,y", "col", "isMatch", MatchingType.CONJUNCTION_INDEXBASED)
-    )
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[DictionaryMatcherOpDesc]
-    val dm = restored.asInstanceOf[DictionaryMatcherOpDesc]
+    val dm = roundTrip(newDesc("x,y", "col", "isMatch", MatchingType.CONJUNCTION_INDEXBASED))
     dm.dictionary shouldBe "x,y"
     dm.attribute shouldBe "col"
     dm.resultAttribute shouldBe "isMatch"
