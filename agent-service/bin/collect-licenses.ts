@@ -23,7 +23,7 @@
 // Run after `bun install --production --frozen-lockfile`. Output goes
 // to stdout so a CI step can redirect it to dist/3rdpartylicenses.json.
 
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 type Entry = { name: string; version: string; license: string; notice?: string };
@@ -70,33 +70,63 @@ async function readPackageJson(dir: string): Promise<Entry | null> {
   }
 }
 
-async function walk(nm: string): Promise<Entry[]> {
-  const entries: Entry[] = [];
-  const top = await readdir(nm);
-  for (const name of top) {
-    if (name.startsWith(".")) continue;
-    const path = join(nm, name);
-    const st = await stat(path);
-    if (!st.isDirectory()) continue;
-    if (name.startsWith("@")) {
-      // scoped: walk one more level
-      const inner = await readdir(path);
-      for (const sub of inner) {
-        if (sub.startsWith(".")) continue;
-        const e = await readPackageJson(join(path, sub));
-        if (e) entries.push(e);
-      }
-    } else {
-      const e = await readPackageJson(path);
-      if (e) entries.push(e);
-    }
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
   }
-  return entries;
 }
 
-const nm = join(import.meta.dir, "..", "node_modules");
-const entries = await walk(nm);
-entries.sort((a, b) =>
-  a.name === b.name ? a.version.localeCompare(b.version) : a.name.localeCompare(b.name),
-);
+// Every package the image ships is listed, including transitive ones the
+// installer could not hoist: when two versions of a package are needed, one
+// takes the top-level slot and the other is installed in its dependent's own
+// node_modules (e.g. node_modules/pino/node_modules/sonic-boom). Bun's
+// isolated linker instead keeps every package in node_modules/.bun/<key>/
+// node_modules, so that store is walked too. Directories are visited once by
+// real path, so symlinked layouts cannot loop.
+class Walker {
+  readonly entries: Entry[] = [];
+  private readonly visited = new Set<string>();
+
+  private async firstVisit(path: string): Promise<boolean> {
+    const real = await realpath(path);
+    if (this.visited.has(real)) return false;
+    this.visited.add(real);
+    return true;
+  }
+
+  async nodeModules(nm: string): Promise<void> {
+    if (!(await isDirectory(nm)) || !(await this.firstVisit(nm))) return;
+    for (const name of await readdir(nm)) {
+      const path = join(nm, name);
+      if (name === ".bun") {
+        for (const key of await readdir(path)) await this.nodeModules(join(path, key, "node_modules"));
+      } else if (name.startsWith(".")) {
+        continue;
+      } else if (name.startsWith("@")) {
+        // scoped: packages are one level down
+        if (!(await isDirectory(path))) continue;
+        for (const sub of await readdir(path)) {
+          if (!sub.startsWith(".")) await this.pkg(join(path, sub));
+        }
+      } else {
+        await this.pkg(path);
+      }
+    }
+  }
+
+  private async pkg(dir: string): Promise<void> {
+    if (!(await isDirectory(dir)) || !(await this.firstVisit(dir))) return;
+    const e = await readPackageJson(dir);
+    if (e) this.entries.push(e);
+    await this.nodeModules(join(dir, "node_modules"));
+  }
+}
+
+const walker = new Walker();
+await walker.nodeModules(join(import.meta.dir, "..", "node_modules"));
+// The same name@version can be installed at more than one place.
+const entries = [...new Map(walker.entries.map(e => [`${e.name}@${e.version}`, e])).values()];
+entries.sort((a, b) => (a.name === b.name ? a.version.localeCompare(b.version) : a.name.localeCompare(b.name)));
 process.stdout.write(JSON.stringify(entries, null, 2) + "\n");
