@@ -617,10 +617,23 @@ object StandaloneRunner extends LazyLogging {
       sb.append("\n")
     }
 
+    // An exported script hands every operator drawn from one port the same
+    // frame, so a body that writes to its input changes what the others read.
+    // The check compares values rather than reading the body, so it also sees a
+    // write through an alias or an augmented assignment.
+    val inputNames = inputs.keys.toSeq.sorted.map(n => s"in${n}df")
+    inputNames.foreach(v => sb.append(s"_texera_${v}_before = $v.copy(deep=True)\n"))
+
     sb.append("# ── operator body ──\n")
     sb.append(body)
     if (!body.endsWith("\n")) sb.append('\n')
     sb.append("\n")
+
+    inputNames.foreach { v =>
+      val message = py(s"the operator changed $v, which other branches also read")
+      sb.append(s"if not $v.equals(_texera_${v}_before):\n")
+      sb.append(s"    raise RuntimeError($message)\n")
+    }
 
     // Epilogue: dump each out{N}df to JSONL. When producesDataFrame() is false
     // (visualization ops), `outputs` is empty and this block is a no-op — the
