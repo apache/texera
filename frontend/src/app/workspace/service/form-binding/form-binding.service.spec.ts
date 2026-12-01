@@ -84,22 +84,28 @@ describe("FormBindingService", () => {
   // canvas. That equivalence is what lets both views run the very same workflow.
   describe("filling in a value", () => {
     it("writes through to the operator's property", () => {
-      service.addBinding(scanId, "tableName");
-      const [binding] = service.getConfig().fields;
-
-      service.writeValue(binding, "reddit");
+      service.writeProperties(scanId, { tableName: "reddit" });
 
       expect(workflowActionService.getTexeraGraph().getOperator(scanId).operatorProperties["tableName"]).toBe("reddit");
     });
 
-    it("leaves the operator's other properties alone", () => {
-      workflowActionService.setOperatorProperty(scanId, { tableName: "twitter", keep: "me" });
-      service.addBinding(scanId, "tableName");
-      const [binding] = service.getConfig().fields;
+    // A card's widget may change siblings along with the bound property, as it does on the panel;
+    // they land in one edit, over the operator's current properties, and a property the card did
+    // not touch is left alone.
+    it("writes several properties at once, over the current ones", () => {
+      workflowActionService.setOperatorProperty(scanId, { tableName: "twitter", keep: "me", limit: 5 });
 
-      service.writeValue(binding, "reddit");
+      service.writeProperties(scanId, { tableName: "reddit", limit: 10 });
 
-      expect(workflowActionService.getTexeraGraph().getOperator(scanId).operatorProperties["keep"]).toBe("me");
+      expect(workflowActionService.getTexeraGraph().getOperator(scanId).operatorProperties).toEqual({
+        tableName: "reddit",
+        keep: "me",
+        limit: 10,
+      });
+    });
+
+    it("writing several properties to a missing operator is a no-op", () => {
+      expect(() => service.writeProperties("gone", { x: 1 })).not.toThrow();
     });
   });
 
@@ -344,12 +350,6 @@ describe("FormBindingService", () => {
       workflowActionService.setOperatorProperty(scanId, { tableName: "twitter" });
       expect(service.readValue(scanId, "tableName")).toBe("twitter");
       expect(service.readValue("missing", "tableName")).toBeUndefined();
-    });
-
-    it("writing to a missing operator is a no-op", () => {
-      expect(() =>
-        service.writeValue({ id: "b", operatorID: "gone", propertyKey: "x", displayName: "" }, 1)
-      ).not.toThrow();
     });
 
     it("labels by custom name (trimmed), else falls back to the operator type", () => {
