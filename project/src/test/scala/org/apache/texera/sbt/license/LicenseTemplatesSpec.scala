@@ -102,6 +102,10 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
       s"PROJECT NOTICE\n\n$sep\nh\n$sep\n\nt\n"
   }
 
+  it should "end with the project's NOTICE when no bundled component carries one" in {
+    render("NOTICE-binary.ftl") shouldBe "PROJECT NOTICE\n"
+  }
+
   "the LICENSE template" should "group jars by license section, in configuration order, sorted by name" in {
     val resolution = LicenseResolution(
       Seq(

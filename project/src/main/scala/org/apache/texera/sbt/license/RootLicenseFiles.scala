@@ -26,7 +26,12 @@ object RootLicenseFiles {
 
   private val ThirdPartyHeader = "THIRD-PARTY DEPENDENCIES"
 
-  /** The Apache License 2.0 text: the root LICENSE up to its THIRD-PARTY DEPENDENCIES section. */
+  /**
+    * The Apache License 2.0 text: the root LICENSE up to its THIRD-PARTY
+    * DEPENDENCIES section, verbatim apart from leading blank lines and trailing
+    * whitespace, so that its centered title keeps its indentation and the
+    * generated LICENSE diffs cleanly against the root one.
+    */
   def apacheLicenseText(rootDir: File): String = {
     val lines = IO.readLines(rootDir / "LICENSE")
     val headerIndex = lines.indexWhere(_.trim == ThirdPartyHeader)
@@ -38,7 +43,7 @@ object RootLicenseFiles {
       } else {
         lines.length
       }
-    lines.take(cutoffIndex).mkString("\n").trim + "\n"
+    lines.take(cutoffIndex).dropWhile(_.trim.isEmpty).mkString("\n").replaceAll("\\s+$", "") + "\n"
   }
 
   /** The root NOTICE without trailing whitespace. */

@@ -23,14 +23,11 @@
   then the NOTICE texts configured for bundled components.
 -->
 ${projectNotice}
-
 <#list notices as notice>
+
 --------------------------------------------------------------------------------
 ${notice.heading}
 --------------------------------------------------------------------------------
 
 ${notice.text}
-<#sep>
-
-</#sep>
 </#list>
