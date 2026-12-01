@@ -78,7 +78,8 @@ on:
         default: true
       mode:
         # PR (default) | nightly | release. Only "PR" passes
-        # --ignore-transitive-version to check_binary_deps.py.
+        # --ignore-transitive-version to check_binary_deps.py, which only
+        # older release branches (backport legs) still have.
         required: false
         type: string
         default: PR
@@ -160,8 +161,18 @@ jobs:
         run: yarn --cwd frontend format:ci
       - name: Prod build
         run: yarn --cwd frontend run build:ci
+      - name: Check bundled npm packages' licenses
+        # The texera-web-application image's LICENSE and NOTICE are assembled
+        # from this inventory (project/licensing/README.md); fail here rather
+        # than when the image is built. Older release branches (backport legs)
+        # check their hand-maintained frontend/LICENSE-binary instead.
+        if: matrix.os == 'ubuntu-latest' && hashFiles('project/licensing/licenses.conf') != ''
+        uses: ./.github/actions/check-component-licenses
+        with:
+          ecosystem: npm
+          inventory: frontend/dist/3rdpartylicenses.json
       - name: Check bundled npm packages against per-module LICENSE-binary files
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && hashFiles('project/licensing/licenses.conf') == ''
         run: ./bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} npm frontend/dist/3rdpartylicenses.json
       - name: Run frontend unit tests
         run: yarn --cwd frontend run test:ci
@@ -273,12 +284,10 @@ jobs:
         # The dist ships its LICENSE and NOTICE at the top level. On branches
         # with project/licensing they are generated from the bundled jars by
         # the dist build itself, which fails on a jar whose license cannot be
-        # determined or may not be distributed (see project/licensing/README.md).
-        # This step cross-checks that LICENSE against the jars with an
-        # independent parser, and runs the advisory jar LICENSE audit. Older
-        # release branches (backport legs) commit LICENSE-binary-java and
-        # NOTICE-binary instead; there the NOTICE is also checked against
-        # generate_notice_binary.py, as before.
+        # determined or may not be distributed (see project/licensing/README.md),
+        # so this step only runs the advisory jar LICENSE audit. Older release
+        # branches (backport legs) commit LICENSE-binary-java and NOTICE-binary
+        # instead; there both are checked as before.
         run: |
           set -euo pipefail
           mkdir -p /tmp/dists
@@ -286,9 +295,11 @@ jobs:
           dist=$(echo /tmp/dists/amber-*)
 
           check_exit=0
-          ./bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} jar \
-            --license-binary "$dist/LICENSE" \
-            "$dist/lib" || check_exit=$?
+          if [ -f bin/licensing/check_binary_deps.py ]; then
+            ./bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} jar \
+              --license-binary "$dist/LICENSE" \
+              "$dist/lib" || check_exit=$?
+          fi
           ./bin/licensing/audit_jar_licenses.py "$dist/lib" || true
 
           if [ -f amber/NOTICE-binary ]; then
@@ -871,10 +882,9 @@ jobs:
           TEXERA_SERVICE_LOG_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARN' }}
         run: sbt "${{ matrix.sbt_project }}/dist" "${{ matrix.sbt_project }}/jacoco"
       - name: Unzip ${{ matrix.service }} dist and check binary LICENSE + NOTICE
-        # Same as the amber job: cross-check the dist's own LICENSE (generated
-        # by the dist build where project/licensing exists) against its jars,
-        # run the advisory audit, and on older release branches that still
-        # commit NOTICE-binary, check it against generate_notice_binary.py.
+        # Same as the amber job: run the advisory audit and, on older release
+        # branches that still commit LICENSE-binary / NOTICE-binary, check
+        # them as before.
         if: ${{ steps.module_check.outputs.present == 'true' }}
         run: |
           set -euo pipefail
@@ -883,9 +893,11 @@ jobs:
           dist=$(echo /tmp/dists/${{ matrix.service }}-*)
 
           check_exit=0
-          ./bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} jar \
-            --license-binary "$dist/LICENSE" \
-            "$dist/lib" || check_exit=$?
+          if [ -f bin/licensing/check_binary_deps.py ]; then
+            ./bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} jar \
+              --license-binary "$dist/LICENSE" \
+              "$dist/lib" || check_exit=$?
+          fi
           ./bin/licensing/audit_jar_licenses.py "$dist/lib" || true
 
           if [ -f ${{ matrix.service }}/NOTICE-binary ]; then
@@ -1171,14 +1183,15 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
-        # 3.12 is the only leg that drives the binary-license check via
-        # pip-licenses. Keep stock pip there so the resolved versions
-        # match amber/LICENSE-binary-python (also generated with pip,
-        # tracking what the production image installs). Other legs use
-        # uv purely for install-speed.
+        # 3.12 is the only leg that drives the license check. Keep stock pip
+        # there so the resolved versions match what the production images
+        # install with pip. Other legs use uv purely for install-speed.
+        # pip-licenses is only for older release branches (backport legs),
+        # which check a hand-maintained amber/LICENSE-binary-python.
         run: |
           if [ "${{ matrix.python-version }}" = "3.12" ]; then
-            python -m pip install --upgrade pip pip-licenses
+            python -m pip install --upgrade pip
+            if [ -f amber/LICENSE-binary-python ]; then python -m pip install pip-licenses; fi
             install="pip install"
           else
             python -m pip install uv
@@ -1187,11 +1200,23 @@ jobs:
           fi
           if [ -f amber/requirements.txt ]; then $install -r amber/requirements.txt; fi
           if [ -f amber/operator-requirements.txt ]; then $install -r amber/operator-requirements.txt; fi
+      - name: List installed Python packages' licenses
+        # The computing-unit images' LICENSE and NOTICE are assembled from the
+        # same listing of their venv (project/licensing/README.md); fail here
+        # rather than when an image is built.
+        if: matrix.python-version == '3.12' && hashFiles('project/licensing/licenses.conf') != ''
+        run: python -I bin/licensing/collect_python_components.py > /tmp/python-components.json
+      - name: Check installed Python packages' licenses
+        if: matrix.python-version == '3.12' && hashFiles('project/licensing/licenses.conf') != ''
+        uses: ./.github/actions/check-component-licenses
+        with:
+          ecosystem: pypi
+          inventory: /tmp/python-components.json
       - name: Generate pip-licenses manifest
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && hashFiles('project/licensing/licenses.conf') == ''
         run: pip-licenses --format=csv --ignore-packages pip-licenses prettytable wcwidth > /tmp/pip-licenses.csv
       - name: Check installed Python packages against per-module LICENSE-binary files
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && hashFiles('project/licensing/licenses.conf') == ''
         run: ./bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} python /tmp/pip-licenses.csv
       - name: Create iceberg catalog database
         run: psql -h localhost -U postgres -f sql/iceberg_postgres_catalog.sql
@@ -1199,8 +1224,8 @@ jobs:
           PGPASSWORD: postgres
       - name: Install dev dependencies
         # Test-only deps live in amber/dev-requirements.txt and are
-        # installed after the LICENSE-binary snapshot above so they never
-        # appear in pip-licenses output. Packaging skips this file. uv
+        # installed after the license listing above so they never
+        # appear in it. Packaging skips this file. uv
         # is safe here regardless of leg because it runs post-snapshot.
         run: |
           python -m pip install uv
@@ -1300,8 +1325,16 @@ jobs:
         run: |
           mkdir -p dist
           bun run bin/collect-licenses.ts > dist/3rdpartylicenses.json
+      - name: Check bundled agent-service packages' licenses
+        # The agent-service image's LICENSE and NOTICE are assembled from this
+        # inventory (project/licensing/README.md).
+        if: matrix.os == 'ubuntu-latest' && hashFiles('project/licensing/licenses.conf') != ''
+        uses: ./.github/actions/check-component-licenses
+        with:
+          ecosystem: npm
+          inventory: agent-service/dist/3rdpartylicenses.json
       - name: Check bundled agent-service packages against per-module LICENSE-binary files
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && hashFiles('project/licensing/licenses.conf') == ''
         run: ../bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} agent-npm dist/3rdpartylicenses.json
       - name: Install development dependencies
         run: bun install --frozen-lockfile
@@ -1346,7 +1379,7 @@ jobs:
     # sbt, no live stack) unit and smoke tests for anything under
     # `bin/` that doesn't belong to a specific service. Today that's
     #   • bin/local-dev*     dev-loop stack manager + TUI
-    #   • bin/licensing/*    LICENSE-binary version-drift checker
+    #   • bin/licensing/*    license collectors and the jar LICENSE audit
     # New tooling test suites should land here too — bias against
     # spinning up another CI job unless the suite needs docker / a
     # heavy install / a different python matrix.
@@ -1400,7 +1433,7 @@ jobs:
       - name: Run Python unit tests
         # `pytest bin/` discovers every `test_*.py` recursively — covers
         # bin/local-dev/tests (TUI helpers, dirty detection) and
-        # bin/licensing (LICENSE-binary version-drift checker) in one
+        # bin/licensing (license collectors and jar audit) in one
         # pass, and any future tooling test suite under bin/ comes
         # along without this workflow being edited.
         run: python -m pytest bin/ -v --tb=short

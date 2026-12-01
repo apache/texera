@@ -31,7 +31,9 @@ declares, most authoritative first:
   3. the License field, when it is a short name rather than a license text.
 and the text of any NOTICE file it ships among its license files.
 
---exclude drops distributions by name (the installer itself, for example).
+Every distribution in the environment is listed, pip, setuptools and wheel
+included: they ship in the image's venv. --exclude drops distributions by name,
+for an environment that holds tools that do not ship.
 """
 from __future__ import annotations
 
@@ -44,8 +46,6 @@ from importlib import metadata
 # A License field longer than this, or spanning lines, is a license text, not a name.
 MAX_LICENSE_NAME = 80
 NOTICE_NAME = re.compile(r"(^|/)NOTICE[^/]*$", re.IGNORECASE)
-# Never part of what ships: the installer and its bootstrap.
-DEFAULT_EXCLUDES = {"pip", "setuptools", "wheel"}
 
 
 def canonical_name(name: str) -> str:
@@ -110,7 +110,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--exclude", action="append", default=[], help="distribution name to leave out")
     args = ap.parse_args()
-    excludes = {canonical_name(n) for n in DEFAULT_EXCLUDES | set(args.exclude)}
+    excludes = {canonical_name(n) for n in args.exclude}
     inventory = {"ecosystem": "pypi", "components": collect(excludes)}
     json.dump(inventory, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")

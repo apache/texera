@@ -35,12 +35,14 @@ final case class LicenseInventory(ecosystem: Ecosystem, file: File)
   *                    `org.apache.texera:frontend`), so the third-party sources
   *                    configured as bundled in that content are listed
   * @param includeDist whether it ships the defining project's Java distribution
+  * @param properties  template properties for this artifact, e.g. `npmLocation`
   */
 final case class LicenseArtifact(
     description: String,
     inventories: Seq[LicenseInventory] = Nil,
     ownContent: Seq[String] = Nil,
-    includeDist: Boolean = true
+    includeDist: Boolean = true,
+    properties: Map[String, String] = Map.empty
 )
 
 /**
@@ -124,7 +126,7 @@ object LicenseAssemblyPlugin extends AutoPlugin {
               artifactName,
               bundled,
               if (artifact.includeDist) distUnidentified else Nil,
-              licenseTemplateProperties.value + ("distribution" -> artifact.description),
+              licenseTemplateProperties.value ++ artifact.properties + ("distribution" -> artifact.description),
               licenseConfigFile.value,
               licenseTemplateDirectory.value,
               licenseTemplates.value,
@@ -145,6 +147,13 @@ object LicenseAssemblyPlugin extends AutoPlugin {
         val config = LicenseConfig.load(licenseConfigFile.value)
         val resolution = LicenseResolver.resolve(config, ComponentInventory.read(file, ecosystem))
         report(resolution, licenseConfigFile.value, file.getName, streams.value.log)
+        checkLicenseTexts(
+          resolution,
+          config,
+          licenseConfigFile.value,
+          (LocalRootProject / baseDirectory).value,
+          file.getName
+        )
       }
     )
 
@@ -167,17 +176,7 @@ object LicenseAssemblyPlugin extends AutoPlugin {
     val config = LicenseConfig.load(configFile)
     val resolution = LicenseResolver.resolve(config, bundled, unidentified)
     report(resolution, configFile, label, log)
-
-    val missingTexts = resolution.dependencies
-      .flatMap(_.licenses)
-      .++(resolution.sources.flatMap(s => config.license(s.license)))
-      .flatMap(_.file)
-      .distinct
-      .filterNot(f => (root / "licenses" / f).isFile)
-    if (missingTexts.nonEmpty)
-      throw new MessageOnlyException(
-        s"$label: license texts cited by $configFile are missing from licenses/: ${missingTexts.mkString(", ")}"
-      )
+    checkLicenseTexts(resolution, config, configFile, root, label)
 
     val thirdParty = bundled.filterNot(d => config.isExcluded(d.gav))
     val notices = NoticeCollector.collect(
@@ -199,6 +198,25 @@ object LicenseAssemblyPlugin extends AutoPlugin {
         log.info(s"Wrote $file")
         file
     }
+  }
+
+  /** Fails if a license the resolution lists cites a text that licenses/ does not hold. */
+  def checkLicenseTexts(
+      resolution: LicenseResolution,
+      config: LicenseConfig,
+      configFile: File,
+      root: File,
+      label: String
+  ): Unit = {
+    val missing = (resolution.dependencies.flatMap(_.licenses) ++
+      resolution.sources.flatMap(s => config.license(s.license)))
+      .flatMap(_.file)
+      .distinct
+      .filterNot(f => (root / "licenses" / f).isFile)
+    if (missing.nonEmpty)
+      throw new MessageOnlyException(
+        s"$label: license texts cited by $configFile are missing from licenses/: ${missing.mkString(", ")}"
+      )
   }
 
   def report(resolution: LicenseResolution, configFile: File, label: String, log: Logger): Unit = {

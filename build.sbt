@@ -362,6 +362,7 @@ lazy val TexeraProject = (project in file("."))
     licenseArtifacts += "agent-service" -> LicenseArtifact(
       "the agent-service Docker image",
       inventories = Seq(LicenseInventory(LicenseEcosystem.Npm, file("license-inputs/agent-service.json"))),
-      includeDist = false
+      includeDist = false,
+      properties = Map("npmLocation" -> "npm packages are installed under node_modules/ and run by Bun.")
     )
   )

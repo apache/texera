@@ -19,7 +19,8 @@
 <#--
   LICENSE of a binary distribution (a dist zip or a Docker image), generated
   from the components it bundles. Properties: `distribution` names what is
-  distributed (default "this service").
+  distributed (default "this service"); `npmLocation` where its npm packages
+  are (default: compiled into the bundled JavaScript).
 -->
 ${apacheLicense}
 ================================================================================
@@ -41,7 +42,7 @@ Locations within the distribution:
 </#if>
 <#if ecosystems?seq_contains("npm")>
 
-  - npm packages are compiled into the bundled JavaScript.
+  - ${npmLocation!"npm packages are compiled into the bundled JavaScript."}
 </#if>
 <#if hasSources>
 
