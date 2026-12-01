@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.core.storage.result.iceberg
 
+import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.storage.IcebergCatalogInstance
 import org.apache.texera.amber.core.storage.model.{BufferedItemWriter, VirtualDocument}
 import org.apache.texera.amber.core.storage.util.StorageUtil.{withLock, withReadLock, withWriteLock}
@@ -40,6 +41,7 @@ import java.util.zip.{ZipEntry, ZipOutputStream}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import scala.util.Using
+import scala.util.control.NonFatal
 
 object Constants {
   // Default buffer size for streaming Parquet files to outside
@@ -68,7 +70,8 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     val deserde: (org.apache.iceberg.Schema, Record) => T,
     val warehouse: Option[String] = None
 ) extends VirtualDocument[T]
-    with OnIceberg {
+    with OnIceberg
+    with LazyLogging {
 
   private val lock = new ReentrantReadWriteLock()
 
@@ -264,7 +267,21 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             // bound to a catalog the bounded cache may have closed, and re-resolving
             // also keeps this warehouse's cache entry live for as long as the reader
             // polls. Snapshot continuity lives in lastSnapshotId, not in the Table.
-            table = loadTableMetadata()
+            //
+            // Once resolved, a later seek only looks for rows committed since, after every row
+            // seen so far has been returned. Failing it must not fail the read, so the table
+            // resolved last stands in: it has nothing newer. A first resolve still throws, since
+            // a table that was never resolved must not read as empty.
+            table =
+              try loadTableMetadata()
+              catch {
+                case NonFatal(e) if table.isDefined =>
+                  logger.warn(
+                    s"Could not look for newer rows of $tableNamespace.$tableName",
+                    e
+                  )
+                  table
+              }
 
             // Retrieve and sort the file scan tasks by file sequence number.
             // Materialize inside `Using.resource` so the `planFiles()`
@@ -426,22 +443,17 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     val fieldStats = mutable.Map[String, mutable.Map[String, Any]]()
     val dateFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
-    // Initialize statistics for each field
-    fieldTypes.foreach {
-      case (field, (_, _, numeric, timestamp)) =>
-        val initialStats = mutable.Map[String, Any](
-          "not_null_count" -> 0L
-        )
-        if (numeric) {
-          initialStats("min") = Double.MaxValue
-          initialStats("max") = Double.MinValue
-        } else if (timestamp) {
-          initialStats("min") = LocalDate.MAX
-          initialStats("max") = LocalDate.MIN
-        }
-
-        fieldStats(field) = initialStats
+    // Each column starts with only a non-null count. min and max come from the files' bounds, so
+    // a column with no bounds (an empty result, or only nulls) has neither.
+    fieldTypes.keys.foreach { field =>
+      fieldStats(field) = mutable.Map[String, Any]("not_null_count" -> 0L)
     }
+
+    // Stores the first bound as is, and compares each later one with it using `pick`.
+    def mergeBound[A](stat: mutable.Map[String, Any], key: String, value: A)(
+        pick: (A, A) => A
+    ): Unit =
+      stat(key) = stat.get(key).fold(value)(stored => pick(stored.asInstanceOf[A], value))
 
     def asUtcDate(buffer: ByteBuffer): LocalDate = {
       val epochMicros = Conversions
@@ -479,26 +491,24 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
               Option(lowerBounds.get(fieldId)).foreach { buffer =>
                 val minValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("min") = Math.min(fieldStat("min").asInstanceOf[Double], minValue)
+                mergeBound(fieldStat, "min", minValue)(Math.min)
               }
 
               Option(upperBounds.get(fieldId)).foreach { buffer =>
                 val maxValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("max") = Math.max(fieldStat("max").asInstanceOf[Double], maxValue)
+                mergeBound(fieldStat, "max", maxValue)(Math.max)
               }
             } else if (timestamp) {
               Option(lowerBounds.get(fieldId)).foreach { buffer =>
-                val date = asUtcDate(buffer)
-                if (date.isBefore(fieldStat("min").asInstanceOf[LocalDate])) {
-                  fieldStat("min") = date
-                }
+                mergeBound(fieldStat, "min", asUtcDate(buffer))((min, date) =>
+                  if (date.isBefore(min)) date else min
+                )
               }
               Option(upperBounds.get(fieldId)).foreach { buffer =>
-                val date = asUtcDate(buffer)
-                if (date.isAfter(fieldStat("max").asInstanceOf[LocalDate])) {
-                  fieldStat("max") = date
-                }
+                mergeBound(fieldStat, "max", asUtcDate(buffer))((max, date) =>
+                  if (date.isAfter(max)) date else max
+                )
               }
             }
             // Update non-null count

@@ -19,18 +19,14 @@
 
 package org.apache.texera.amber.operator.source.apis.twitter.v2
 
-import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.annotation.nowarn
 
 // The Twitter source operators are @deprecated (no longer executable) but retained so
 // legacy workflows still deserialize; the coverage below pins that backward-compatible contract.
 @nowarn("cat=deprecation")
-class TwitterFullArchiveSearchSourceOpDescSpec
-    extends AnyFlatSpec
-    with TwitterSourceOpDescSpecSupport {
+class TwitterFullArchiveSearchSourceOpDescSpec extends TwitterSourceOpDescSpecSupport {
 
   "TwitterFullArchiveSearchSourceOpDesc.operatorInfo" should
     "advertise the Twitter Full Archive Search API source in the External API group" in {
@@ -66,9 +62,7 @@ class TwitterFullArchiveSearchSourceOpDescSpec
     d.apiSecretKey = "s"
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"TwitterFullArchiveSearch\"")
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[TwitterFullArchiveSearchSourceOpDesc]
-    val r = restored.asInstanceOf[TwitterFullArchiveSearchSourceOpDesc]
+    val r = restore[TwitterFullArchiveSearchSourceOpDesc](json)
     r.searchQuery shouldBe "texera"
     r.fromDateTime shouldBe "2021-04-01T00:00:00Z"
     r.toDateTime shouldBe "2021-05-01T00:00:00Z"
