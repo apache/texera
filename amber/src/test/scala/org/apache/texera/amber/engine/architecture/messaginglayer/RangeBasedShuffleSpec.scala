@@ -59,7 +59,9 @@ class RangeBasedShuffleSpec extends AnyFlatSpec {
     // outside it -- unclamped the arithmetic yields -2, and `OutputManager.passTupleToDownstream`
     // feeds the bucket index straight into `partitioner.allReceivers(...)`.
     Seq(-600, -1000).foreach { value =>
-      assert(partitioner.getBucketIndex(intTuple(value)).toList == List(0))
+      withClue(s"value $value: ") {
+        assert(partitioner.getBucketIndex(intTuple(value)).toList == List(0))
+      }
     }
   }
 
@@ -70,7 +72,9 @@ class RangeBasedShuffleSpec extends AnyFlatSpec {
   "RangeBasedShuffleSpec" should "find index correctly" in {
     Seq(-400 -> 0, -200 -> 0, -199 -> 1).foreach {
       case (value, bucket) =>
-        assert(partitioner.getBucketIndex(intTuple(value)).toList == List(bucket))
+        withClue(s"value $value: ") {
+          assert(partitioner.getBucketIndex(intTuple(value)).toList == List(bucket))
+        }
     }
   }
 

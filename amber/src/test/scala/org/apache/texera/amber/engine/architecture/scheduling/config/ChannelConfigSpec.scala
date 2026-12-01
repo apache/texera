@@ -37,6 +37,9 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
 
   private val port = PortIdentity(id = 0, internal = false)
 
+  private def endpointsOf(configs: List[ChannelConfig]): List[(String, String)] =
+    endpoints(configs.map(_.channelId))
+
   // ----- cross-product partition arms -----
 
   "generateChannelConfigs" should "produce the full from*to cross product for HashPartition" in {
@@ -46,7 +49,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       port,
       HashPartition()
     )
-    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(twoSenders, receivers)
+    endpointsOf(out) shouldBe expectedCrossProduct(twoSenders, receivers)
     out.foreach(_.channelId.isControl shouldBe false)
     out.foreach(_.toPortId shouldBe port)
   }
@@ -58,7 +61,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       port,
       BroadcastPartition()
     )
-    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(twoSenders, twoReceivers)
+    endpointsOf(out) shouldBe expectedCrossProduct(twoSenders, twoReceivers)
   }
 
   it should "produce the full from*to cross product for RangePartition" in {
@@ -68,7 +71,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       port,
       RangePartition(List("k"), 0L, 100L)
     )
-    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(oneSender, twoReceivers)
+    endpointsOf(out) shouldBe expectedCrossProduct(oneSender, twoReceivers)
   }
 
   it should "produce the full from*to cross product for UnknownPartition" in {
@@ -78,7 +81,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       port,
       UnknownPartition()
     )
-    endpoints(out.map(_.channelId)) shouldBe expectedCrossProduct(twoSenders, oneReceiver)
+    endpointsOf(out) shouldBe expectedCrossProduct(twoSenders, oneReceiver)
   }
 
   // ----- SinglePartition arm -----
@@ -90,7 +93,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       port,
       SinglePartition()
     )
-    endpoints(out.map(_.channelId)) shouldBe List(("w1", "u1"), ("w2", "u1"), ("w3", "u1"))
+    endpointsOf(out) shouldBe List(("w1", "u1"), ("w2", "u1"), ("w3", "u1"))
   }
 
   it should "raise an AssertionError when more than one to-worker is supplied" in {
@@ -115,7 +118,7 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       port,
       OneToOnePartition()
     )
-    endpoints(out.map(_.channelId)) shouldBe List(("w1", "u1"), ("w2", "u2"), ("w3", "u3"))
+    endpointsOf(out) shouldBe List(("w1", "u1"), ("w2", "u2"), ("w3", "u3"))
   }
 
   it should "raise an AssertionError when from and to lengths differ" in {
