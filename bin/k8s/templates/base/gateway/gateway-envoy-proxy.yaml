@@ -25,7 +25,8 @@ spec:
     type: Kubernetes
     kubernetes:
       envoyDeployment:
-        {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.gatewayConfig.envoyProxyPodAnnotations) }}
+        {{- /* Envoy takes traffic from outside the cluster, so it cannot require mesh identity. */}}
+        {{- $annotations := include "texera.annotations" (dict "root" $ "linkerd" (dict "config.linkerd.io/default-inbound-policy" "all-unauthenticated") "annotations" .Values.gatewayConfig.envoyProxyPodAnnotations) }}
         {{- if $annotations }}
         pod:
           annotations:

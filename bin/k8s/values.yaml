@@ -38,15 +38,19 @@ global:
     #
     # RustFS, LakeFS, Lakekeeper and the Envoy Gateway controller cannot read this flag: their
     # charts print pod annotations exactly as given. They reuse podAnnotations below through
-    # the &linkerdPodAnnotations anchor, so they stay meshed whatever `enabled` says. To turn
-    # the mesh off for them too, set linkerd.io/inject below to "disabled" in this file; a
-    # --set or a separate values file does not reach them. Without Linkerd they do nothing.
+    # the &linkerdPodAnnotations anchor, which a --set or a separate values file does not
+    # reach. To turn the mesh off, set linkerd.io/inject below to "disabled" in this file;
+    # setting only `enabled: false` fails the install, since LakeFS and Lakekeeper would stay
+    # meshed and refuse the then-unmeshed Texera services. Without Linkerd they do nothing.
     enabled: true
     podAnnotations: &linkerdPodAnnotations
       linkerd.io/inject: "enabled"
       # Run the proxy as a native sidecar: otherwise Jobs never complete (the proxy keeps
       # running) and init containers that need the network fail.
       config.linkerd.io/proxy-enable-native-sidecar: "true"
+      # Accept only meshed (mTLS) clients. Pods reached from outside the mesh override this:
+      # the Envoy proxy, RustFS and the Envoy Gateway controller.
+      config.linkerd.io/default-inbound-policy: "all-authenticated"
     # Added for the computing unit and JupyterLab namespaces, whose pods are created at
     # runtime and so are meshed through their namespace. The pools' ResourceQuotas reject
     # containers without requests, so the injected Linkerd containers get them here.
@@ -178,6 +182,8 @@ rustfs:
   podAnnotations:
     <<: *linkerdPodAnnotations
     config.linkerd.io/opaque-ports: "9000,9001"
+    # Browsers upload and download through presigned URLs on the NodePort, outside the mesh.
+    config.linkerd.io/default-inbound-policy: "all-unauthenticated"
 
 lakefs:
   # The blockstore below points LakeFS at the in-cluster RustFS. To use an
@@ -716,7 +722,10 @@ envoy-gateway:
   # Linkerd: does not follow global.linkerd.enabled, see there.
   deployment:
     pod:
-      annotations: *linkerdPodAnnotations
+      annotations:
+        <<: *linkerdPodAnnotations
+        # The Kubernetes API server, which is not meshed, calls the controller's webhook.
+        config.linkerd.io/default-inbound-policy: "all-unauthenticated"
   certgen:
     job:
       pod:
