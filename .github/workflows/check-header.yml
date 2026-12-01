@@ -31,3 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: apache/skywalking-eyes@61275cc80d0798a405cb070f7d3a8aaf7cf2c2c1 # v0.8.0
+      # Minified or bundled code (e.g. a vendored tool release) must not reach
+      # the source release, which is a `git archive` of the tree. A step here
+      # rather than its own job, so it rides on this already-required check.
+      - name: Check for minified or generated code (long lines)
+        run: bash .github/scripts/check-long-lines.sh
