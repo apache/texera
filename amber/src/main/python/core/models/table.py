@@ -86,8 +86,11 @@ class Table(pandas.DataFrame):
         df = pandas.DataFrame.from_records(records, columns=column_names)
         # from_records turns an integer column holding a None into float64,
         # which rounds every value past 2**53. Only such columns are rebuilt,
-        # as nullable Int64, so a column without a null keeps its int64.
+        # as nullable Int64, so a column without a null keeps its int64. Only a
+        # float64 column can be one, so no other column is scanned.
         for i, name in enumerate(column_names or []):
+            if df.dtypes.iloc[i] != "float64":
+                continue
             values = [record[i] for record in records]
             if _holds_integers_and_a_null(values):
                 try:
