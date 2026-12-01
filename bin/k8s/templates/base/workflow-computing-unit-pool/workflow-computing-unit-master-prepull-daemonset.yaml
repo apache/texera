@@ -30,10 +30,9 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-computing-unit-master-prepuller
-      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.workflowComputingUnitPool.prepullerPodAnnotations) }}
-      {{- if $annotations }}
+      {{- if .Values.workflowComputingUnitPool.prepullerPodAnnotations }}
       annotations:
-        {{- $annotations | nindent 8 }}
+        {{- toYaml .Values.workflowComputingUnitPool.prepullerPodAnnotations | nindent 8 }}
       {{- end }}
     spec:
       {{- if .Values.global.texeraMicroServiceRuntimeClass }}
@@ -53,7 +52,7 @@ spec:
           resources:
             limits:
               cpu: 1m
-              memory: 256Mi
+              memory: 8Mi
             requests:
               cpu: 1m
               memory: 8Mi 

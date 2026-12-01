@@ -319,7 +319,8 @@ jupyterPool:
   # Pull the image onto every node ahead of time, so a first-time pull cannot outlast the
   # bounded wait for a new pod to answer. Costs one small pod per node.
   prepullImage: true
-  # Extra annotations for the prepuller DaemonSet, which runs in the release namespace.
+  # Annotations for the prepuller DaemonSet, which runs in the release namespace. It is left
+  # out of the Linkerd mesh (global.linkerd): it makes no network connections.
   prepullerPodAnnotations: {}
   # Path prefix each user's JupyterLab is served under; the uid is appended, so user 7 is
   # served at /jupyter/7/. Drives the pod's base_url, the gateway route and the uid regex
@@ -465,8 +466,9 @@ workflowComputingUnitPool:
   # units, curated-image validation jobs and prepulls are created at runtime, so they are
   # meshed through the namespace.
   namespaceAnnotations: {}
-  # Extra annotations for the computing-unit-master image prepuller DaemonSet, which runs in
-  # the release namespace.
+  # Annotations for the computing-unit-master image prepuller DaemonSet, which runs in the
+  # release namespace. It is left out of the Linkerd mesh (global.linkerd): it makes no
+  # network connections.
   prepullerPodAnnotations: {}
   # Computing unit pods are named "<podNamePrefix>-<cuid>". The manager creates them under
   # this name and the mounter reads a CU's id back out of it, so both are given this value.
