@@ -20,6 +20,7 @@
 package org.apache.texera.amber.engine.architecture.worker.promisehandlers
 
 import com.twitter.util.Future
+import org.apache.texera.amber.engine.architecture.messaginglayer.AmberFIFOChannel
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   AsyncRPCContext,
   EmptyRequest
@@ -35,8 +36,9 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
 }
 
 /**
-  * The EndWorker control messages is needed to ensure all the other control messages in a worker
-  * are processed before worker termination.
+  * The EndWorker control message is needed to ensure that a worker has processed all the other
+  * control messages and all of its input data before termination: nothing left in its arrival
+  * queue or data channels, and no input batch or output half processed.
   */
 trait EndHandler {
   this: DataProcessorRPCHandlerInitializer =>
@@ -63,8 +65,8 @@ trait EndHandler {
     val pendingWork = findUnprocessedWork
     if (pendingWork.isDefined) {
       logger.warn(
-        s"Received EndHandler before all messages are processed. Unprocessed message: " +
-          s"${describe(pendingWork.get)}"
+        s"Received EndHandler before all messages are processed. Unprocessed work: " +
+          s"${pendingWork.get}"
       )
       return Future.exception(new IllegalStateException("worker still has unprocessed messages"))
     }
@@ -73,7 +75,9 @@ trait EndHandler {
   }
 
   /**
-    * The first queued element that represents work, if any.
+    * A description of the first unprocessed work found, if any: an element of the arrival queue
+    * that represents work, a message queued or stashed in a data channel, or an unfinished input
+    * batch or output.
     *
     * A `ReturnInvocation` is excluded: processing one only fulfills a promise for a request this
     * worker already issued (`AmberProcessor.processDCM`), and every worker-to-coordinator call
@@ -81,10 +85,14 @@ trait EndHandler {
     * embedded control messages, timer-based controls, actor commands — still blocks termination, so
     * the coordinator retries and this worker drains it first.
     *
-    * This is the worker's own arrival queue rather than its actor mailbox, and at termination it
-    * holds at most a couple of elements.
+    * The arrival queue (this worker's, not its actor mailbox) is not enough: the DP thread moves
+    * all of it into per-channel queues before it processes anything, and it picks a queued
+    * control message ahead of the rest of an unfinished batch. So every data channel is checked
+    * too, paused or not, since a paused channel's data is still unprocessed. Control channels are
+    * not: a reply to one of this worker's requests can legitimately sit behind `EndWorker` there
+    * (see `endWorker`). At termination each of these holds at most a couple of elements.
     */
-  private def findUnprocessedWork: Option[DPInputQueueElement] = {
+  private def findUnprocessedWork: Option[String] = {
     val iterator = dp.inputManager.inputMessageQueue.iterator()
     while (iterator.hasNext) {
       val element = iterator.next()
@@ -93,10 +101,15 @@ trait EndHandler {
         case _                           => true
       }
       if (isWork) {
-        return Some(element)
+        return Some(describe(element))
       }
     }
-    None
+    dp.inputGateway.getAllDataChannels.find(_.hasPendingMessage) match {
+      case Some(channel)                                => Some(describe(channel))
+      case None if dp.inputManager.hasUnfinishedInput   => Some("unfinished input batch")
+      case None if dp.outputManager.hasUnfinishedOutput => Some("unfinished output")
+      case None                                         => None
+    }
   }
 
   /** Identifies a queued element without logging payload contents. */
@@ -106,4 +119,11 @@ trait EndHandler {
         s"${message.payload.getClass.getSimpleName} on ${message.channelId}"
       case other => other.getClass.getSimpleName
     }
+
+  /** Identifies a data channel that still holds a message, without logging its contents. */
+  private def describe(channel: AmberFIFOChannel): String = {
+    val where = if (channel.hasMessage) "queued" else "stashed out of order"
+    val paused = if (channel.isEnabled) "" else " (paused)"
+    s"message $where in data channel ${channel.channelId}$paused"
+  }
 }
