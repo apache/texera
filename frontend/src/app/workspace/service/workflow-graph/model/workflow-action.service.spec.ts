@@ -987,6 +987,21 @@ describe("WorkflowActionService", () => {
         });
       });
 
+      it("keeps every further comment box within reach of its operator", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+
+        const commentBoxIDs = [1, 2, 3, 4, 5, 6].map(() =>
+          service.addCommentBoxToOperator(mockScanPredicate.operatorID)
+        );
+
+        commentBoxIDs.forEach((a, i) =>
+          commentBoxIDs.slice(i + 1).forEach(b => expect(overlaps(boundingBox(a), boundingBox(b))).toBe(false))
+        );
+        commentBoxIDs.forEach(commentBoxID =>
+          expect(service.isCommentBoxWithinAnchorReach(commentBoxID, mockScanPredicate.operatorID)).toBe(true)
+        );
+      });
+
       it("undoes the added comment box in one step", () => {
         service.addOperator(mockScanPredicate, { x: 100, y: 100 });
         texeraGraph.sharedModel.undoManager.stopCapturing();
@@ -1053,7 +1068,10 @@ describe("WorkflowActionService", () => {
         addComment(anchoredID, { x: 170, y: 100 });
       });
 
-      afterEach(() => disconnect());
+      afterEach(() => {
+        disconnect();
+        peer.ngOnDestroy();
+      });
 
       it("shows the first move of a floating comment box on the other canvas", () => {
         // The box's first move is the first time its position enters the shared position map.

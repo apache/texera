@@ -611,7 +611,8 @@ export class JointGraphWrapper {
    *
    * Comment boxes anchored to an operator are not laid out on their own: the operator is laid out as
    * the bounding box of itself and its anchored comment boxes, so that nothing is placed on top of
-   * them, and the comment boxes are then put back at their offsets from the operator.
+   * them, and the comment boxes are then put back at their offsets from the operator. agent-service's
+   * autoLayoutWorkflow (agent-service/src/agent/util/auto-layout.ts) mirrors this; change both together.
    *
    * @param anchoredCommentBoxIDs the IDs of the comment boxes anchored to each operator, by operator ID
    * @param isSpacedFor whether the layout makes room for an anchored comment box. One it does not (say,

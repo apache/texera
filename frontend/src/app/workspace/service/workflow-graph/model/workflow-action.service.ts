@@ -540,9 +540,8 @@ export class WorkflowActionService implements OnDestroy {
   }
 
   /**
-   * Whether a comment box is close enough to an operator to stay anchored to it: anchored from farther
-   * than <code>COMMENT_BOX_DETACH_DISTANCE</code>, its next drop would detach it again. False when either
-   * is not on the canvas.
+   * Whether a comment box is within <code>COMMENT_BOX_DETACH_DISTANCE</code> (px, edge to edge) of an
+   * operator, the reach the "anchor to operator" menu item requires. False when either is not on the canvas.
    * @param commentBoxID
    * @param operatorID
    */
@@ -564,19 +563,43 @@ export class WorkflowActionService implements OnDestroy {
     const operatorPosition = this.jointGraphWrapper.getElementPosition(operatorID);
     // Off the operator's top-right corner, above its delete and chat buttons (which the right-click
     // that opens the menu reveals) and clear of the links leaving its output ports on the right.
-    const position = new joint.g.Rect(
-      operatorPosition.x + JointUIService.DEFAULT_OPERATOR_WIDTH + COMMENT_BOX_GAP,
-      operatorPosition.y + JointUIService.OPERATOR_BUTTON_Y - COMMENT_BOX_GAP - JointUIService.DEFAULT_COMMENT_HEIGHT,
-      JointUIService.DEFAULT_COMMENT_WIDTH,
-      JointUIService.DEFAULT_COMMENT_HEIGHT
-    );
-    // Stepped up past any comment box already there, so a second one does not hide the first.
+    const slot = (column: number, row: number) =>
+      new joint.g.Rect(
+        operatorPosition.x +
+          JointUIService.DEFAULT_OPERATOR_WIDTH +
+          COMMENT_BOX_GAP +
+          column * (JointUIService.DEFAULT_COMMENT_WIDTH + COMMENT_BOX_GAP),
+        operatorPosition.y +
+          JointUIService.OPERATOR_BUTTON_Y -
+          COMMENT_BOX_GAP -
+          JointUIService.DEFAULT_COMMENT_HEIGHT -
+          row * (JointUIService.DEFAULT_COMMENT_HEIGHT + COMMENT_BOX_GAP),
+        JointUIService.DEFAULT_COMMENT_WIDTH,
+        JointUIService.DEFAULT_COMMENT_HEIGHT
+      );
     const commentBoxBBoxes = this.texeraGraph
       .getAllCommentBoxes()
       .filter(existing => this.jointGraph.getCell(existing.commentBoxID) !== undefined)
       .map(existing => this.getElementBBox(existing.commentBoxID));
-    while (commentBoxBBoxes.some(bbox => bbox.intersect(position) !== null)) {
-      position.y -= JointUIService.DEFAULT_COMMENT_HEIGHT + COMMENT_BOX_GAP;
+    const isFree = (rect: joint.g.Rect) => commentBoxBBoxes.every(bbox => bbox.intersect(rect) === null);
+    const operatorBBox = this.getElementBBox(operatorID);
+    const isWithinReach = (rect: joint.g.Rect) => distanceBetween(rect, operatorBBox) <= COMMENT_BOX_DETACH_DISTANCE;
+    // Stacked up past any comment box already there, so a second one does not hide the first, and on
+    // in a new column to the right once the next row would be out of reach, so the box stays anchored.
+    let position: joint.g.Rect | undefined;
+    for (let column = 0; position === undefined && isWithinReach(slot(column, 0)); column++) {
+      for (let row = 0; position === undefined && isWithinReach(slot(column, row)); row++) {
+        if (isFree(slot(column, row))) {
+          position = slot(column, row);
+        }
+      }
+    }
+    // Every slot within reach is taken: stack above the first column, as far as it takes.
+    if (position === undefined) {
+      position = slot(0, 0);
+      while (!isFree(position)) {
+        position.y -= JointUIService.DEFAULT_COMMENT_HEIGHT + COMMENT_BOX_GAP;
+      }
     }
     const commentBox: CommentBox = {
       ...this.workflowUtilService.getNewCommentBox(),

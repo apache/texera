@@ -86,6 +86,7 @@ export interface Comment
     creatorID: number;
   }> {}
 
+/** agent-service mirrors this in agent-service/src/types/workflow.ts; change both together. */
 export interface CommentBox {
   commentBoxID: string;
   comments: Comment[];

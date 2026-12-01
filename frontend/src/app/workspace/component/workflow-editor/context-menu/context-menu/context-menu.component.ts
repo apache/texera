@@ -203,7 +203,7 @@ export class ContextMenuComponent {
 
   /**
    * Anchoring takes the selected comment boxes and exactly one selected operator to anchor them to,
-   * each box close enough to the operator that its next drop does not detach it again.
+   * each box within <code>COMMENT_BOX_DETACH_DISTANCE</code> (px, edge to edge) of the operator.
    */
   public canAnchorCommentBoxes(): boolean {
     return (
