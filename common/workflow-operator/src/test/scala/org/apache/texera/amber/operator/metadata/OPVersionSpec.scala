@@ -306,4 +306,17 @@ class OPVersionSpec extends AnyFlatSpec with Matchers {
       }
     }
   }
+
+  // -- the operator catalog ----------------------------------------------------
+
+  it should "give every operator in the catalog a version of 64 lowercase hex characters" in {
+    // The operators the metadata endpoint serves to the property panel.
+    val operators = OperatorMetadataGenerator.allOperatorMetadata.operators
+    operators should not be empty
+    val unversioned = operators
+      .filterNot(op => Option(op.operatorVersion).exists(_.matches("[0-9a-f]{64}")))
+      .map(op => s"${op.operatorType}: ${op.operatorVersion}")
+      .sorted
+    unversioned shouldBe empty
+  }
 }
