@@ -26,7 +26,7 @@ frontend:
 
 pyright-language-service:
   # Standalone Pyright LSP bridge served to the frontend code editor. It is
-  # NOT part of the frontend yarn workspace (own classic-yarn lockfile) and
+  # NOT part of the frontend npm project (own classic-yarn lockfile) and
   # nothing else builds it, so without this label a change here — most often
   # a Dependabot bump to pyright-language-service/package.json — would land
   # only `dependencies` (a no-op stack) and silently skip every CI stack.

@@ -1,7 +1,7 @@
-diff --git a/dist/index.js b/dist/index.js
+diff --git a/node_modules/@vitest/spy/dist/index.js b/node_modules/@vitest/spy/dist/index.js
 index 6d907fc02f65ca9b3959f75c623e83ca866a457c..d29a2b2b310b19ffb13bbe82d99877e7317c919c 100644
---- a/dist/index.js
-+++ b/dist/index.js
+--- a/node_modules/@vitest/spy/dist/index.js
++++ b/node_modules/@vitest/spy/dist/index.js
 @@ -5,7 +5,12 @@ const MOCK_RESTORE = new Set();
  // Jest keeps the state in a separate WeakMap which is good for memory,
  // but it makes the state slower to access and return different values

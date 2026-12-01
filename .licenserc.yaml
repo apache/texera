@@ -40,7 +40,7 @@ header:
     - 'site.webmanifest'
     - '.gitignore'
     - '.licenserc.yaml'
-    - 'frontend/.yarn/**'
+    - 'frontend/patches/*.patch'
     - 'amber/src/main/python/proto/**'
     - '**/.env.example'
     - '**/.prettierrc'

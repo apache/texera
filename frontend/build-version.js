@@ -17,10 +17,10 @@
  * under the License.
  */
 
-// Runs as the first step of `yarn build` / `yarn build:ci`. Writes
+// Runs as the first step of `npm run build` / `npm run build:ci`. Writes
 // version.prod.ts with a timestamped build number; Angular's production
 // fileReplacements (angular.json) swaps version.ts for version.prod.ts.
-// Dev builds (`yarn start`) keep the static "dev" string in version.ts.
+// Dev builds (`npm start`) keep the static "dev" string in version.ts.
 // When SOURCE_DATE_EPOCH is set the timestamp comes from it rather than the
 // clock, so rebuilding the same commit reproduces the same bundle
 // (https://reproducible-builds.org/specs/source-date-epoch/).

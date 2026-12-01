@@ -23,15 +23,6 @@
 
 .angular
 
-# yarn v4 related
-.yarn/*
-!.yarn/cache
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/sdks
-!.yarn/versions
-
 # nx migration
 /migrations.json
 

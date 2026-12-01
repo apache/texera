@@ -132,7 +132,7 @@ You should also write some unit tests to cover your code. When others need to ch
 The unit tests should be written inside `.spec.ts` file.
 4. Run the following command to fix the formatting of the frontend code.
 ```
-yarn format:fix
+npm run format:fix
 ```
 
 ### 4. PR Review

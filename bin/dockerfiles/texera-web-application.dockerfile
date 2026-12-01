@@ -33,14 +33,10 @@ RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
 WORKDIR /frontend
 COPY frontend /frontend
 COPY common/workflow-operator/src/main/resources/udf/ui-parameter-types.json /common/workflow-operator/src/main/resources/udf/ui-parameter-types.json
-# The repo's .yarnrc.yml pins Yarn (yarnPath) and the node-modules linker;
-# --immutable fails rather than re-resolving anything yarn.lock does not pin.
-RUN corepack enable && corepack prepare yarn@4.14.1 --activate
-
 # Fixes the build number build-version.js bakes into the bundle; pass the
 # commit time (git log -1 --format=%ct) for a reproducible build.
 ARG SOURCE_DATE_EPOCH
-RUN yarn install --immutable && yarn run build
+RUN npm ci --foreground-scripts && npm run build
 
 FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-jammy-17.0.5_8_1.9.3_2.13.11@sha256:c20fad6183112843d6c87fd54bb9b507a424ab7893c6a570b1624acf2e0324c4 AS build
 

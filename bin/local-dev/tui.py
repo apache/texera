@@ -206,12 +206,12 @@ POLL_INTERVAL_S = 1.0     # how often to refresh service state
 DIRTY_INTERVAL_S = 2.0    # how often to recompute dirty indicators
 
 # Services whose own runtime watches the filesystem and rebuilds on source
-# change: `yarn start` runs `ng serve` (Angular dev server, hot-reload) and
+# change: `npm start` runs `ng serve` (Angular dev server, hot-reload) and
 # `bun run --watch` reloads the agent-service on change.  The dashboard
 # surfaces this in the SRC column so the user doesn't try to bounce them
 # unnecessarily; the ★ "dirty" indicator only flashes for them when the lock
 # file changes (i.e. an actual dep refresh is needed).
-WATCH_TYPES = {"yarn", "bun"}
+WATCH_TYPES = {"npm", "bun"}
 
 
 # ─────────────────── Texera version (dynamic) ───────────────────
@@ -251,7 +251,7 @@ TEXERA_VERSION = texera_version()
 @dataclass
 class Service:
     name: str
-    type: str             # "docker" | "jvm" | "yarn" | "bun"
+    type: str             # "docker" | "jvm" | "npm" | "bun"
     port: int
     sbt_project: Optional[str] = None     # for jvm
     own_src: Optional[str] = None         # for jvm
@@ -303,7 +303,7 @@ SERVICES: list[Service] = [
     _jvm("texera-web",                      8080, "WorkflowExecutionService",
          "amber/src"),
     Service("agent-service", "bun",  3001),
-    Service("frontend",      "yarn", 4200),
+    Service("frontend",      "npm", 4200),
 ]
 
 SERVICES_BY_NAME = {s.name: s for s in SERVICES}
@@ -623,16 +623,16 @@ def is_dirty(svc: Service) -> bool:
 
     JVM: SHA-1 of all .scala/.java/.proto bytes vs. the hash we wrote at the
     last build, with an mtime fast filter so 99% of ticks are O(stat).
-    yarn/bun: lock vs. node_modules dir mtime — cheap.
+    npm/bun: lock vs. the last install mtime.
     docker: always clean.
     """
     if svc.type == "docker":
         return False
     if svc.type == "jvm":
         return _jvm_is_dirty(svc)
-    if svc.type == "yarn":
-        nm = REPO_ROOT / "frontend" / "node_modules" / ".yarn-state.yml"
-        lock = REPO_ROOT / "frontend" / "yarn.lock"
+    if svc.type == "npm":
+        nm = REPO_ROOT / "frontend" / "node_modules" / ".package-lock.json"
+        lock = REPO_ROOT / "frontend" / "package-lock.json"
         if not nm.exists() or not lock.exists():
             return True
         return lock.stat().st_mtime > nm.stat().st_mtime
@@ -683,8 +683,8 @@ def artifact_mtime_str(svc: Service) -> Optional[str]:
         return None
     if svc.type == "bun":
         f = REPO_ROOT / "agent-service" / "bun.lock"
-    elif svc.type == "yarn":
-        f = REPO_ROOT / "frontend" / "yarn.lock"
+    elif svc.type == "npm":
+        f = REPO_ROOT / "frontend" / "package-lock.json"
     else:
         return None
     if f.exists():

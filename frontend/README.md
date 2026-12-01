@@ -21,31 +21,33 @@
 
 The web UI for [Apache Texera](https://github.com/apache/texera). An Angular single-page app that talks to the JVM backend services (`amber`, `access-control-service`, `file-service`, …) and to the agent service.
 
-Angular (standalone components) · Vitest (unit tests) · `@angular/build` builder · Yarn (Berry).
+Angular (standalone components) · Vitest (unit tests) · `@angular/build` builder · npm.
 
 ## Setup
 
-Requires Node.js and Yarn — see the `engines` field in `package.json` for the supported versions. Yarn ships in-repo via `.yarn/`, no separate install.
+Install Node.js with npm. The `engines.node` and `packageManager` fields in `package.json` specify the Node.js requirement and npm version.
 
 ```bash
 cd frontend
-yarn install
+npm ci
 ```
+
+To add or update a dependency, run `npm install --save-exact <package>@<version>` and commit both `package.json` and `package-lock.json`.
 
 ## Common commands
 
 | What                                                  | Command                              |
 | ----------------------------------------------------- | ------------------------------------ |
-| Dev server (UI + y-websocket sidecar)                 | `yarn start` → http://localhost:4200 |
-| Production build                                      | `yarn build`                         |
-| Unit tests (jsdom, watch off)                         | `yarn test`                          |
-| Unit tests in real browser mode (Playwright Chromium) | `ng run gui:test-browser`            |
-| Unit tests with coverage in lcov form (CI shape)      | `yarn test:ci`                       |
-| Format (Prettier + ESLint --fix)                      | `yarn format:fix`                    |
-| Format check (CI shape)                               | `yarn format:ci`                     |
-| Lint only                                             | `yarn lint`                          |
+| Dev server (UI + y-websocket sidecar)                 | `npm start` → http://localhost:4200  |
+| Production build                                      | `npm run build`                      |
+| Unit tests (jsdom, watch off)                         | `npm test`                           |
+| Unit tests in real browser mode (Playwright Chromium) | `npx ng run gui:test-browser`        |
+| Unit tests with coverage in lcov form (CI shape)      | `npm run test:ci`                    |
+| Format (Prettier + ESLint --fix)                      | `npm run format:fix`                 |
+| Format check (CI shape)                               | `npm run format:ci`                  |
+| Lint only                                             | `npm run lint`                       |
 
-Run `ng help` for the full Angular CLI surface.
+Run `npx ng help` for the full Angular CLI surface.
 
 ## Testing
 

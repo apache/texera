@@ -40,7 +40,7 @@
 #                                            to detach).
 #   bin/single-node.sh --help                full reference.
 #
-# For development with native JVM + frontend (sbt / yarn / bun) instead of
+# For development with native JVM + frontend (sbt / npm / bun) instead of
 # docker, see `bin/local-dev.sh`.
 
 set -euo pipefail

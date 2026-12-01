@@ -74,18 +74,7 @@ On Mac and Linux, [use NVM to install NodeJS](https://www.linode.com/docs/guides
 Verify the installation by:
 ```console
 node -v
-```
-
-#### **Angular 21 Cli**
-
-Install the angular 21 cli globally:
-```console
-npm install -g @angular/cli@21
-```
-
-Verify the installation by:
-```console
-ng version
+npm -v
 ```
 </details>
 
@@ -243,10 +232,10 @@ This is for developers that work on the frontend part of the project. This step 
 
 Before you start, make sure the backend services are all running.
 
-### Install Angular CLI
+### Install frontend dependencies
 ```console
 cd frontend
-yarn install
+npm ci
 ```
 
 Ignore those warnings (warnings are usually marked in yellow color or start with `WARN`).
@@ -262,14 +251,14 @@ Ignore those warnings (warnings are usually marked in yellow color or start with
 Every time you save the changes to the frontend code, the browser will automatically refresh to show the latest UI.
 You can also run frontend using command line:
 ```console
-yarn start
+npm start
 ```
 
 ### Launch Frontend in the production environment
 
 Run the following command
 ```
-yarn run build
+npm run build
 ```
 This command will optimize the frontend code to make it run faster. This step will take a while. After that, start the backend engine in IntelliJ and use your browser to access `http://localhost:8080`.
 

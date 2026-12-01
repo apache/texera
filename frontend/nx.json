@@ -2,7 +2,7 @@
   "tasksRunnerOptions": {
     "default": {
       "options": {
-        "runtimeCacheInputs": ["node -v", "yarn run nodecat ./src/environments/environment.prod.ts"]
+        "runtimeCacheInputs": ["node -v", "npm exec -- nodecat ./src/environments/environment.prod.ts"]
       }
     }
   },

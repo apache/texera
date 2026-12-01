@@ -148,6 +148,30 @@ def test_is_dirty_docker_always_clean(tui):
     assert tui.is_dirty(svc) is False
 
 
+def test_frontend_install_tracks_package_lock(tmp_path, monkeypatch, tui):
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    svc = tui.SERVICES_BY_NAME["frontend"]
+    frontend = tmp_path / "frontend"
+    marker = frontend / "node_modules" / ".package-lock.json"
+    marker.parent.mkdir(parents=True)
+    lock = frontend / "package-lock.json"
+    lock.touch()
+    assert tui.is_dirty(svc)
+
+    marker.touch()
+    os.utime(lock, (100, 100))
+    os.utime(marker, (200, 200))
+    (frontend / "package.json").write_text('{"version":"2.0.0"}')
+    assert not tui.is_dirty(svc)
+    assert tui.artifact_mtime_str(svc) is not None
+
+    os.utime(lock, (300, 300))
+    assert tui.is_dirty(svc)
+    lock.unlink()
+    assert tui.is_dirty(svc)
+    assert tui.artifact_mtime_str(svc) is None
+
+
 def test_is_dirty_after_seed_then_edit(tmp_path, monkeypatch, tui):
     monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(tui, "BUILD_STAMP_DIR", tmp_path / "stamps")
@@ -273,7 +297,7 @@ def test_docker_services_have_no_jar(tui):
 
 
 def test_watch_types_constant(tui):
-    assert tui.WATCH_TYPES == {"yarn", "bun"}
+    assert tui.WATCH_TYPES == {"npm", "bun"}
     # Every watch-type service must show up in the catalog
     for t in tui.WATCH_TYPES:
         assert any(s.type == t for s in tui.SERVICES), f"no service of type {t}"

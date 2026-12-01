@@ -43,7 +43,7 @@
 #                       [--install-missing | --no-install]
 #                                             Default: skip build if no source/lock
 #                                             changes since last build. --build forces
-#                                             incremental sbt dist + yarn/bun install.
+#                                             incremental sbt dist + npm ci / bun install.
 #                                             --fresh runs `sbt clean dist`.
 #                                             --skip-build skips the build step
 #                                             entirely. --json sends progress to
@@ -109,7 +109,7 @@
 #   texera-web                     :8080  JVM (sbt WorkflowExecutionService, amber)
 #   computing-unit-master          :8085  JVM (rides amber dist; no own sbt project)
 #   agent-service                  :3001  Bun --watch (cd agent-service && bun run dev)
-#   frontend                       :4200  ng serve via cd frontend && yarn start
+#   frontend                       :4200  ng serve via cd frontend && npm start
 #
 # Docker infra (postgres / rustfs / lakefs / lakekeeper / litellm / jupyter) IS managed
 # here: `up` brings it up via `docker compose` (project texera-local-dev) and
@@ -567,7 +567,7 @@ export JAVA_HOME="$JAVA_HOME_DETECTED"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 # Node: source the user's version manager (if any) so the right `node` is on
-# PATH for yarn/bun/ng. Try nvm, fnm, volta in that order; `command -v node`
+# PATH for npm/bun/ng. Try nvm, fnm, volta in that order; `command -v node`
 # remains the ultimate fallback.
 if [[ -z "${NVM_DIR:-}" && -d "$HOME/.nvm" ]]; then
     export NVM_DIR="$HOME/.nvm"
@@ -1000,7 +1000,7 @@ amap_set SVC_PORT   agent-service 3001
 amap_set SVC_CWD    agent-service "agent-service"
 amap_set SVC_HEALTH agent-service "/api/healthcheck"
 
-amap_set SVC_TYPE   frontend yarn
+amap_set SVC_TYPE   frontend npm
 amap_set SVC_PORT   frontend 4200
 amap_set SVC_CWD    frontend "frontend"
 amap_set SVC_HEALTH frontend ""
@@ -1181,9 +1181,9 @@ tui_wait_panel() {
     # JVM + docker services bind their port within ~10-30s; 90s leaves slack
     # for cold-cache machines. The frontend's `ng serve` does a full Angular
     # compile before listening — on a fresh checkout that's 90-180s easily,
-    # so give yarn-typed services 5 minutes. bun is in between.
+    # so give the frontend 5 minutes. bun is in between.
     local timeout_default=90
-    local timeout_yarn=300
+    local timeout_npm=300
     local timeout_bun=120
     local frame_idx=0
     local first_render=true
@@ -1204,7 +1204,7 @@ tui_wait_panel() {
         for svc in "${svcs[@]}"; do
             svc_timeout=$timeout_default
             case "$(amap_get SVC_TYPE "$svc")" in
-                yarn) svc_timeout=$timeout_yarn ;;
+                npm) svc_timeout=$timeout_npm ;;
                 bun)  svc_timeout=$timeout_bun  ;;
             esac
             waited=0
@@ -1254,11 +1254,11 @@ tui_wait_panel() {
 
         for svc in "${svcs[@]}"; do
             state_color="" state_sym=""
-            # Per-service wait budget — yarn (ng serve cold compile) gets the
+            # Per-service wait budget — npm (ng serve cold compile) gets the
             # most slack, bun a moderate amount, everything else the default.
             local svc_timeout=$timeout_default
             case "$(amap_get SVC_TYPE "$svc")" in
-                yarn) svc_timeout=$timeout_yarn ;;
+                npm) svc_timeout=$timeout_npm ;;
                 bun)  svc_timeout=$timeout_bun  ;;
             esac
             if [[ "$(amap_get SVC_TYPE "$svc")" == "docker" ]]; then
@@ -1346,19 +1346,13 @@ _install_hint() {
             printf "  or set TEXERA_PYTHON=/path/to/python explicitly (must have textual installed)\n"
             ;;
         node)
-            printf "  ${BOLD}install Node 20+ (needed for frontend & agent-service):${RESET}\n"
+            printf "  ${BOLD}install Node %s with npm (needed for frontend & agent-service):${RESET}\n" "$TEXERA_NODE_VERSION"
             printf "    macOS:   brew install node\n"
             printf "    Linux:   use a version manager below — distro packages\n"
             printf "             (apt/dnf nodejs) are older than the frontend needs\n"
             printf "    nvm:     nvm install --lts && nvm use --lts\n"
             printf "    fnm:     fnm install --lts\n"
             printf "    volta:   volta install node\n"
-            ;;
-        yarn)
-            printf "  ${BOLD}install yarn (needed for the frontend):${RESET}\n"
-            printf "    any OS:  corepack enable    ${DIM}# ships with Node; frontend pins yarn@4${RESET}\n"
-            printf "    macOS:   brew install yarn\n"
-            printf "    Linux:   npm install -g yarn\n"
             ;;
         bun)
             printf "  ${BOLD}install bun (needed for agent-service):${RESET}\n"
@@ -1383,12 +1377,12 @@ _install_hint() {
     esac
 }
 
-# Inspect the user's Node/yarn/bun setup and print what we actually find,
-# so "yarn not found" reads as "you have node 18 but no yarn" instead of
+# Inspect the user's Node/npm/bun setup and print what we actually find,
+# so "npm not found" reads as "you have node 18 but no npm" instead of
 # the generic install hint. Called from start_one's frontend/agent paths.
 _diagnose_node() {
     printf "\n  ${BOLD}node environment:${RESET}\n"
-    for tool in node npm yarn bun corepack; do
+    for tool in node npm bun; do
         local p=""
         p=$(command -v "$tool" 2>/dev/null) || true
         if [[ -n "$p" ]]; then
@@ -2122,7 +2116,7 @@ svc_artifact_mtime() {
             echo "—"
             ;;
         bun)    _file_mtime_str "$(amap_get SVC_CWD "$svc")/bun.lock" || echo "—" ;;
-        yarn)   _file_mtime_str "$(amap_get SVC_CWD "$svc")/yarn.lock" || echo "—" ;;
+        npm)    _file_mtime_str "$(amap_get SVC_CWD "$svc")/package-lock.json" || echo "—" ;;
         docker) echo "—" ;;
     esac
 }
@@ -2191,7 +2185,7 @@ start_one() {
     type=$(amap_get SVC_TYPE "$svc")
     # JVMs and docker services need STORAGE_S3_ENDPOINT exported before
     # launch (JVM clients dial RustFS; lakekeeper bakes the URL into the
-    # warehouse storage profile). yarn/bun watch services don't.
+    # warehouse storage profile). npm/bun watch services don't.
     if [[ "$type" == "jvm" || "$type" == "docker" ]]; then
         _require_host_lan_ip
     fi
@@ -2244,19 +2238,15 @@ start_one() {
             fi
             ( cd "$cwd" && nohup bun run dev >"$log" 2>&1 </dev/null & )
             ;;
-        yarn)
-            if ! command -v yarn >/dev/null 2>&1; then
+        npm)
+            if ! command -v npm >/dev/null 2>&1; then
                 phase_clear "$svc"
-                tui_err "$svc: \`yarn\` not found on PATH"
+                tui_err "$svc: \`npm\` not found on PATH"
                 _diagnose_node
-                if ! command -v node >/dev/null 2>&1; then
-                    _install_hint node
-                else
-                    _install_hint yarn
-                fi
+                _install_hint node
                 return 1
             fi
-            ( cd "$cwd" && nohup yarn start >"$log" 2>&1 </dev/null & )
+            ( cd "$cwd" && nohup npm start >"$log" 2>&1 </dev/null & )
             ;;
     esac
 }
@@ -2332,11 +2322,10 @@ all_launchers_present() {
     return 0
 }
 
-needs_yarn_install() {
-    [[ ! -f frontend/node_modules/.yarn-state.yml ]] && return 0
-    [[ frontend/yarn.lock -nt frontend/node_modules/.yarn-state.yml ]] && return 0
-    [[ frontend/package.json -nt frontend/node_modules/.yarn-state.yml ]] && return 0
-    return 1
+needs_npm_install() {
+    local lock=frontend/package-lock.json
+    local installed=frontend/node_modules/.package-lock.json
+    [[ ! -f "$installed" || ! -f "$lock" || "$lock" -nt "$installed" ]]
 }
 
 needs_bun_install() {
@@ -2494,7 +2483,7 @@ svc_src_changed() {
             fi
             return 0   # content really changed → dirty
             ;;
-        yarn)   needs_yarn_install ;;
+        npm)    needs_npm_install ;;
         bun)    needs_bun_install ;;
         docker) return 1 ;;
     esac
@@ -2626,15 +2615,15 @@ build_all() {
 
 refresh_node_deps() {
     if ! is_skipped frontend; then
-        if [[ "${BUILD:-auto}" == "auto" ]] && ! needs_yarn_install; then
-            tui_skip "yarn install: skipped (lock unchanged)"
+        if [[ "${BUILD:-auto}" == "auto" ]] && ! needs_npm_install; then
+            tui_skip "npm ci: skipped (lock unchanged)"
         else
-            local log="$LOG_DIR/yarn-install.log"
-            if tui_run_with_spinner "$log" "yarn install (frontend)  ${DIM}(log: $log)${RESET}" \
-                bash -c "cd frontend && yarn install"; then
-                tui_ok "yarn: deps refreshed"
+            local log="$LOG_DIR/npm-ci.log"
+            if tui_run_with_spinner "$log" "npm ci (frontend)  ${DIM}(log: $log)${RESET}" \
+                bash -c "cd frontend && npm ci"; then
+                tui_ok "npm: deps refreshed"
             else
-                tui_warn "yarn install failed  ${DIM}(tail -f $log)${RESET}"
+                tui_warn "npm ci failed  ${DIM}(tail -f $log)${RESET}"
             fi
         fi
     fi
@@ -2869,7 +2858,7 @@ cmd_up() {
     if [[ "$BUILD" == "auto" && -z "$SKIP_LIST" ]]; then
         local nothing_to_build=true
         any_jvm_src_changed   && nothing_to_build=false
-        needs_yarn_install    && nothing_to_build=false
+        needs_npm_install    && nothing_to_build=false
         needs_bun_install     && nothing_to_build=false
 
         local all_running=true svc=""
@@ -2952,7 +2941,7 @@ cmd_up() {
                 fi
                 ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & ) ;;
             bun)  ( cd "$cwd" && nohup bun run dev >"$log" 2>&1 </dev/null & ) ;;
-            yarn) ( cd "$cwd" && nohup yarn start  >"$log" 2>&1 </dev/null & ) ;;
+            npm) ( cd "$cwd" && nohup npm start  >"$log" 2>&1 </dev/null & ) ;;
         esac
     done
 
@@ -2988,10 +2977,10 @@ cmd_up() {
 
 # `auto`: the minimal "make the running services match my current source" path.
 # Walks every service, identifies what's actually dirty (content-hash for JVM,
-# lock mtime for yarn/bun, never for docker), and only touches those:
+# lock mtime for npm/bun, never for docker), and only touches those:
 #   - dirty JVM, currently running   → rebuild + bounce
 #   - dirty JVM, currently stopped   → rebuild only (don't auto-start)
-#   - dirty yarn (frontend lock)     → yarn install + bounce frontend if up
+#   - dirty npm (frontend lock)     → npm ci + bounce frontend if up
 #   - dirty bun (agent-service lock) → bun install (bun --watch reloads itself)
 # Clean services are left alone — no pre-bounce, no restart.
 cmd_auto() {
@@ -3024,7 +3013,7 @@ cmd_auto() {
     tui_section "Scan"
     local svc=""
     local dirty_jvms=()
-    local need_yarn=false
+    local need_npm=false
     local need_bun=false
     for svc in "${SERVICES[@]}"; do
         is_skipped "$svc" && continue
@@ -3034,10 +3023,10 @@ cmd_auto() {
                     dirty_jvms+=("$svc")
                     tui_warn "$svc: source changed since last build"
                 fi ;;
-            yarn)
-                if needs_yarn_install; then
-                    need_yarn=true
-                    tui_warn "frontend: yarn.lock newer than node_modules — needs install"
+            npm)
+                if needs_npm_install; then
+                    need_npm=true
+                    tui_warn "frontend: dependencies need npm ci"
                 fi ;;
             bun)
                 if needs_bun_install; then
@@ -3047,7 +3036,7 @@ cmd_auto() {
         esac
     done
 
-    if (( ${#dirty_jvms[@]} == 0 )) && ! $need_yarn && ! $need_bun; then
+    if (( ${#dirty_jvms[@]} == 0 )) && ! $need_npm && ! $need_bun; then
         tui_ok "everything up-to-date — nothing to bounce"
         printf "\n"
         $JSON_OUT && { emit_status_json >&3 || true; }
@@ -3191,12 +3180,12 @@ cmd_auto() {
     fi
 
     # ── Node deps ────────────────────────────────────────────────────────
-    if $need_yarn; then
+    if $need_npm; then
         tui_section "Frontend deps"
-        local log="$LOG_DIR/yarn-install.log"
-        if tui_run_with_spinner "$log" "yarn install  ${DIM}(log: $log)${RESET}" \
-                bash -c "cd frontend && yarn install"; then
-            tui_ok "yarn: deps refreshed"
+        local log="$LOG_DIR/npm-ci.log"
+        if tui_run_with_spinner "$log" "npm ci  ${DIM}(log: $log)${RESET}" \
+                bash -c "cd frontend && npm ci"; then
+            tui_ok "npm: deps refreshed"
             # ng serve doesn't pick up dependency-tree changes from a running
             # process; bounce if it was up.
             if [[ -n "$(svc_running_pid frontend)" ]]; then
@@ -3207,7 +3196,7 @@ cmd_auto() {
                 tui_skip "frontend: was stopped — deps refreshed but not started"
             fi
         else
-            tui_err "yarn install failed  ${DIM}(tail -f $log)${RESET}"
+            tui_err "npm ci failed  ${DIM}(tail -f $log)${RESET}"
         fi
     fi
 
@@ -3338,19 +3327,19 @@ cmd_up_one() {
             # the docker poller's job, not a port wait here.
             return 0
             ;;
-        yarn)
+        npm)
             if [[ -n "$(svc_running_pid "$svc")" ]]; then
                 tui_warn "frontend uses ng's watch -- source changes hot-reload automatically."
                 printf "  ${DIM}For dep changes: bin/local-dev.sh down frontend && bin/local-dev.sh up frontend${RESET}\n"
                 return 0
             fi
-            tui_banner "Starting ${svc}" "yarn start (ng serve)"
-            if [[ "$BUILD" != "no" ]] && needs_yarn_install; then
+            tui_banner "Starting ${svc}" "npm start (ng serve)"
+            if [[ "$BUILD" != "no" ]] && needs_npm_install; then
                 tui_section "Deps"
-                local _ylog="$LOG_DIR/yarn-install.log"
-                tui_run_with_spinner "$_ylog" "yarn install  ${DIM}(log: $_ylog)${RESET}" \
-                    bash -c "cd frontend && yarn install" \
-                    || { tui_err "yarn install failed  ${DIM}(tail -f $_ylog)${RESET}"; return 1; }
+                local _log="$LOG_DIR/npm-ci.log"
+                tui_run_with_spinner "$_log" "npm ci  ${DIM}(log: $_log)${RESET}" \
+                    bash -c "cd frontend && npm ci" \
+                    || { tui_err "npm ci failed  ${DIM}(tail -f $_log)${RESET}"; return 1; }
             fi
             start_one "$svc" || return 1
             ;;

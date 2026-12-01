@@ -92,8 +92,9 @@ rebel.xml
 # Ignoring the entire log folder
 log/
 
-# Ignoring package-lock.json
+# The frontend lockfile is a Docker build input.
 package-lock.json
+!frontend/package-lock.json
 
 # Ignoring Protobuf related files
 scalapb/scalapb

@@ -18,7 +18,7 @@
  */
 
 // No-op replacement for the LGPL-2.1 `jschardet` package, which is
-// ASF Category X. Redirected here via `resolutions` in
+// ASF Category X. Redirected here via npm `overrides` in
 // frontend/package.json. The upstream call site lives in
 // @codingame/monaco-vscode-api's encoding service and is only reached
 // when opening binary files through Monaco, which Texera never does.

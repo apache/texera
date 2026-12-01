@@ -82,14 +82,14 @@ fi
 
 # --- 2) Frontend formatting ---
 if $run_frontend; then
-  tx_info "Running yarn format:fix in frontend..."
-  if ! command -v yarn >/dev/null 2>&1; then
-    tx_error "yarn not found. Please install Yarn."
+  tx_info "Running npm run format:fix in frontend..."
+  if ! command -v npm >/dev/null 2>&1; then
+    tx_error "npm not found. Install Node.js and npm."
     exit 1
   fi
   (
     cd "$FRONTEND_DIR"
-    yarn format:fix
+    npm run format:fix
   )
   tx_success "Frontend formatting completed."
 fi

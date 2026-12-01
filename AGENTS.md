@@ -258,7 +258,7 @@ Every test must cover:
   be tested with bad input.
 
 Don't claim "tested" without commands. Paste the exact `sbt testOnly` /
-`pytest` / `yarn test:ci` / `bun test` invocation under "How was this PR
+`pytest` / `npm run test:ci` / `bun test` invocation under "How was this PR
 tested?".
 
 ### CI labels & gating

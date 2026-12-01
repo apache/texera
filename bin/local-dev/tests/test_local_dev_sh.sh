@@ -296,7 +296,7 @@ assert need <= names, f"missing services: {need - names}"
 assert isinstance(d["elapsed_seconds"], int) and d["elapsed_seconds"] >= 0, "elapsed_seconds missing/bad"
 for s in d["services"]:
     assert isinstance(s["port"], int), "port not int"
-    assert s["type"] in {"jvm", "docker", "yarn", "bun"}, "bad service type"
+    assert s["type"] in {"jvm", "docker", "npm", "bun"}, "bad service type"
     assert s["pid"] is None or isinstance(s["pid"], int), "pid not int|null"
 ' 2>/tmp/.local-dev-json.err; then
         _pass "status --json emits valid, consistent JSON with all services"
@@ -821,7 +821,7 @@ fi
 
 # 33) Install hints have to be actionable on Linux: `docker-compose-plugin`
 #     only exists in Docker's own apt repo (stock Ubuntu ships
-#     `docker-compose-v2`), and node/yarn/bun had no Linux line at all.
+#     `docker-compose-v2`), and node/bun had no Linux line at all.
 hint_body=$(awk '/^_install_hint\(\)/{f=1} f{print} f&&/^}/{exit}' "$MAIN_SH")
 if [[ "$hint_body" != *"docker-compose-plugin"* ]] \
    && [[ "$hint_body" == *"docker-compose-v2"* ]]; then
@@ -830,7 +830,7 @@ else
     _fail "docker hint still points at docker-compose-plugin"
 fi
 hint_missing=""
-for tool in java python node yarn bun sbt docker; do
+for tool in java python node bun sbt docker; do
     case_body=$(printf '%s\n' "$hint_body" | awk -v t="$tool" '
         $0 ~ "^[[:space:]]*"t"\\)" {f=1}
         f {print}

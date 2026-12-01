@@ -147,7 +147,7 @@ Avoid including:
    ```
 2. Format code:
    ```bash
-   yarn format:fix
+   npm run format:fix
    ```
 
 Write `.spec.ts` tests for new functionality to ensure future safety.

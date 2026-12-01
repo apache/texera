@@ -55,23 +55,23 @@ For repo-wide testing philosophy (TDD, characterization tests, "every test must 
 
 ```bash
 # default — jsdom, watch off
-yarn test
+npm test
 
 # the same, with coverage in lcov form (CI shape)
-yarn test:ci
+npm run test:ci
 
 # only the specs routed to real browser DOM (Playwright Chromium)
-ng run gui:test-browser
+npx ng run gui:test-browser
 
 # coverage report you can open in a browser
-yarn test -- --coverage --coverage.reporter=html
+npm test -- --coverage --coverage-reporters=html
 # then open coverage/index.html
 ```
 
-Single-file and watch loops use Vitest's own filtering:
+Use `--include` to run a single spec.
 
 ```bash
-ng test --test-file src/app/workspace/component/workflow-editor/mini-map/mini-map.component.spec.ts
+npm test -- --include src/app/workspace/component/workflow-editor/mini-map/mini-map.component.spec.ts
 ```
 
 ## Why `detectChanges()` is the coverage switch
@@ -388,7 +388,7 @@ ESLint enforces this rule on `*.spec.ts` files; any `template` or `imports` key 
 
 ## Coverage troubleshooting
 
-`yarn test:ci` produces `coverage/lcov.info`; the GitHub-side dashboard is at [app.codecov.io/gh/apache/texera](https://app.codecov.io/gh/apache/texera). If a `.component.html` shows 0 % even though the spec passes, walk this list top-to-bottom:
+`npm run test:ci` produces `coverage/lcov.info`; the GitHub-side dashboard is at [app.codecov.io/gh/apache/texera](https://app.codecov.io/gh/apache/texera). If a `.component.html` shows 0 % even though the spec passes, walk this list top-to-bottom:
 
 1. **Did `compileComponents()` actually resolve?** A missing provider makes `TestBed.configureTestingModule(...).compileComponents()` reject; Vitest reports the spec as failed but coverage still says 0 %. Run the spec locally, read the actual error in the output, and add the missing provider (commonly `HttpClient`, `Router`, `ActivatedRoute`, or a service that pulls in `GuiConfigService`).
 2. **Is `fixture.detectChanges()` actually called?** Step through `beforeEach`; an early-throw or a typo means the line is dead code.
@@ -396,7 +396,7 @@ ESLint enforces this rule on `*.spec.ts` files; any `template` or `imports` key 
 4. **Does the spec use `NO_ERRORS_SCHEMA` to silence missing children, and then assert nothing about the rendered children**? Coverage will reflect that the children's branches were never reached. See Anti-pattern 2.
 5. **Is the build source-map-enabled?** `angular.json` `gui:test` inherits from `build.test`. Confirm `sourceMap: true` (the default). A custom builder swap can silently turn it off; without source maps, v8 hits land on the compiled JS, not on the `.html`.
 6. **Is the file on the exclusion list?** Check `angular.json` for `unit-test` `polyfills` / `include` / `exclude` patterns. Some files in `common/formly/*.type.ts` are intentionally excluded (their license header file mentions TypeFox).
-7. **Is the spec routed to a different builder than expected?** If a file is in `gui:test-browser`'s include list, `yarn test` won't run it. Inspect both targets' `include` arrays.
+7. **Is the spec routed to a different builder than expected?** If a file is in `gui:test-browser`'s include list, `npm test` won't run it. Inspect both targets' `include` arrays.
 8. **Is the spec file fully commented out?** See Anti-pattern 1. If Vitest reports "0 tests" for the file, this is the cause.
 
 ## References

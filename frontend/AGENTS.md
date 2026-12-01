@@ -37,7 +37,7 @@ The layout table in [`README.md`](README.md) tells you where things live; these 
 ## Conventions
 
 - **Components are standalone.** Declare them in `imports:`, never `declarations:` (the latter errors at compile time). The same applies inside `TestBed.configureTestingModule({...})`.
-- **Run `yarn format:fix` before pushing**; `yarn format:ci` mirrors what CI runs. ESLint and Prettier are wired together via `prettier-eslint`.
+- **Run `npm run format:fix` before pushing**; `npm run format:ci` mirrors what CI runs. ESLint and Prettier are wired together via `prettier-eslint`.
 - **Reuse shared test infrastructure** before inventing parallel one-off mocks. If a service already has a `Stub…Service`, extend the stub rather than ship a new partial mock from inside a spec.
 
 ## Before writing or fixing a spec
