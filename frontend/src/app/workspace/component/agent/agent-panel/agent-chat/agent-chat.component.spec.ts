@@ -28,7 +28,7 @@ import { BehaviorSubject, Observable, of, throwError } from "rxjs";
 import { AgentChatComponent } from "./agent-chat.component";
 import { ReActStepDetailModalComponent } from "../react-step-detail-modal/react-step-detail-modal.component";
 import { AgentInfo, AgentService, AgentSettingsApi } from "../../../../service/agent/agent.service";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../../service/agent/agent-types";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../../../common/service/workflow-persist/workflow-persist.service";
@@ -48,8 +48,13 @@ class MockAgentService {
   public stepsSubject = new BehaviorSubject<ReActStep[]>([]);
   public headIdSubject = new BehaviorSubject<string | null>(null);
   public workflowSubject = new BehaviorSubject<Workflow | null>(null);
+  public connectionSubject = new BehaviorSubject<AgentConnectionState>(AgentConnectionState.CONNECTED);
 
   public ensureWorkflowPolling = vi.fn();
+  public getConnectionStateObservable = vi.fn(
+    (): Observable<AgentConnectionState> => this.connectionSubject.asObservable()
+  );
+  public reconnectAgent = vi.fn();
   public getAgentState = vi.fn((): Observable<AgentState> => of(this.stateSubject.getValue()));
   public getAgentStateObservable = vi.fn((): Observable<AgentState> => this.stateSubject.asObservable());
   public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => this.stepsSubject.asObservable());
@@ -1010,14 +1015,16 @@ describe("AgentChatComponent", () => {
       expect(fixture.nativeElement.querySelector(".loading-message").textContent).toContain("Stopping...");
     });
 
-    it("shows the disconnected banner and hides the clear button when unavailable", () => {
+    it("shows the connecting banner and hides the clear button when unavailable", () => {
       createComponent();
+      agentService.connectionSubject.next(AgentConnectionState.CONNECTING);
       agentService.stateSubject.next(AgentState.UNAVAILABLE);
       fixture.detectChanges();
 
       const warning = fixture.nativeElement.querySelector(".connection-warning");
       expect(warning).toBeTruthy();
-      expect(warning.textContent).toContain("Agent is disconnected. Please check your connection.");
+      expect(warning.textContent).toContain("Connecting to the agent...");
+      expect(warning.querySelector(".reconnect-button")).toBeNull();
       // Clear button (*ngIf isAvailable) is gone: only info + export remain.
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(2);
 
@@ -1025,6 +1032,19 @@ describe("AgentChatComponent", () => {
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector(".connection-warning")).toBeNull();
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(3);
+    });
+
+    it("says the connection is lost and reconnects from the banner's button", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      agentService.connectionSubject.next(AgentConnectionState.LOST);
+      fixture.detectChanges();
+
+      const warning = fixture.nativeElement.querySelector(".connection-warning");
+      expect(warning.textContent).toContain("Could not reconnect to the agent service.");
+      warning.querySelector(".reconnect-button").click();
+
+      expect(agentService.reconnectAgent).toHaveBeenCalledWith(AGENT_ID);
     });
 
     it("disables the send button until there is input and the agent is available", () => {

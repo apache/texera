@@ -32,7 +32,7 @@ import {
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { Subject } from "rxjs";
 import { distinctUntilChanged, filter, pairwise, startWith, takeUntil } from "rxjs/operators";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../../service/agent/agent-types";
 import { AgentInfo, AgentService } from "../../../../service/agent/agent.service";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
@@ -119,6 +119,7 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
   public systemPrompt: string = "";
   public availableTools: Array<{ name: string; description: string; inputSchema: any }> = [];
   public agentState: AgentState = AgentState.UNAVAILABLE;
+  public connectionState: AgentConnectionState = AgentConnectionState.CONNECTING;
 
   // Current HEAD step ID in the version tree
   public currentHeadId: string | null = null;
@@ -176,6 +177,14 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       .subscribe(state => {
         this.agentState = state;
         // Force immediate change detection
+        this.cdr.detectChanges();
+      });
+
+    this.agentService
+      .getConnectionStateObservable(this.agentInfo.id)
+      .pipe(untilDestroyed(this))
+      .subscribe(connectionState => {
+        this.connectionState = connectionState;
         this.cdr.detectChanges();
       });
 
@@ -552,6 +561,14 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
 
   public isConnected(): boolean {
     return this.agentState !== AgentState.UNAVAILABLE;
+  }
+
+  public isConnectionLost(): boolean {
+    return this.connectionState === AgentConnectionState.LOST;
+  }
+
+  public reconnect(): void {
+    this.agentService.reconnectAgent(this.agentInfo.id);
   }
 
   public isStopping(): boolean {

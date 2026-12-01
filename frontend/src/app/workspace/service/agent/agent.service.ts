@@ -37,7 +37,7 @@ import {
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { AppSettings } from "../../../common/app-setting";
-import { AgentState, ReActStep } from "./agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "./agent-types";
 import { Workflow } from "../../../common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
@@ -197,6 +197,10 @@ interface AgentStateTracking {
   wsWorkflowActive: boolean;
   /** WebSocket connection for real-time updates */
   websocket?: WebSocket;
+  connectionSubject: BehaviorSubject<AgentConnectionState>;
+  /** Reconnects tried since the WebSocket last opened */
+  reconnectAttempts: number;
+  reconnectTimer?: ReturnType<typeof setTimeout>;
   /** Whether this agent is currently active (tab selected) */
   isActive: boolean;
 }
@@ -213,6 +217,8 @@ interface AgentStateTracking {
 export class AgentService {
   /** Base URL for agent service API */
   private readonly AGENT_API_BASE = "/api";
+  /** Wait before each reconnect after the WebSocket drops; it gives up once these run out. */
+  public static readonly RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
   /** Local cache of agent info */
   private agents = new Map<string, AgentInfo>();
@@ -398,6 +404,8 @@ export class AgentService {
         workflowId,
         stopPolling$: new Subject<void>(),
         wsWorkflowActive: false,
+        connectionSubject: new BehaviorSubject<AgentConnectionState>(AgentConnectionState.CONNECTING),
+        reconnectAttempts: 0,
         isActive: false,
       };
       this.agentStateTracking.set(agentId, tracking);
@@ -437,6 +445,12 @@ export class AgentService {
    * Start WebSocket connection for real-time ReActSteps updates
    */
   private startStatePolling(agentId: string, tracking: AgentStateTracking): void {
+    this.openWebSocket(agentId, tracking);
+    this.startWorkflowPolling(tracking);
+  }
+
+  private openWebSocket(agentId: string, tracking: AgentStateTracking): void {
+    this.clearReconnectTimer(tracking);
     // Build WebSocket URL. The agent service opens the socket only for the agent's owner, and a
     // browser cannot set headers on a WebSocket, so the user's token rides in the query, as it
     // does on the workflow websocket.
@@ -448,6 +462,14 @@ export class AgentService {
 
     const ws = new WebSocket(wsUrl);
     tracking.websocket = ws;
+    tracking.connectionSubject.next(AgentConnectionState.CONNECTING);
+
+    ws.onopen = () => {
+      if (tracking.websocket === ws) {
+        tracking.reconnectAttempts = 0;
+        tracking.connectionSubject.next(AgentConnectionState.CONNECTED);
+      }
+    };
 
     ws.onmessage = event => {
       try {
@@ -471,12 +493,53 @@ export class AgentService {
         tracking.websocket = undefined;
         if (event.code !== 1000) {
           tracking.stateSubject.next(AgentState.UNAVAILABLE);
+          this.scheduleReconnect(agentId, tracking, event.code);
         }
       }
     };
+  }
 
-    // Start workflow polling if workflowId is set
-    this.startWorkflowPolling(tracking);
+  /**
+   * Reopen a dropped WebSocket after the next delay in RECONNECT_DELAYS_MS,
+   * or mark the connection lost once they run out.
+   */
+  private scheduleReconnect(agentId: string, tracking: AgentStateTracking, closeCode: number): void {
+    const delays = AgentService.RECONNECT_DELAYS_MS;
+    if (tracking.reconnectAttempts >= delays.length) {
+      console.error(`Agent ${agentId} WebSocket closed (code ${closeCode}); gave up after ${delays.length} reconnects`);
+      tracking.connectionSubject.next(AgentConnectionState.LOST);
+      return;
+    }
+    const delay = delays[tracking.reconnectAttempts++];
+    console.warn(
+      `Agent ${agentId} WebSocket closed (code ${closeCode}); ` +
+        `reconnect ${tracking.reconnectAttempts} of ${delays.length} in ${delay} ms`
+    );
+    tracking.connectionSubject.next(AgentConnectionState.CONNECTING);
+    // Deactivating or opening a socket another way clears this timer first.
+    tracking.reconnectTimer = setTimeout(() => this.openWebSocket(agentId, tracking), delay);
+  }
+
+  private clearReconnectTimer(tracking: AgentStateTracking): void {
+    clearTimeout(tracking.reconnectTimer);
+    tracking.reconnectTimer = undefined;
+  }
+
+  /**
+   * Reconnect an active agent's WebSocket now, starting the attempt count over.
+   * Does nothing if the agent is not active or its socket is already open or opening.
+   */
+  public reconnectAgent(agentId: string): void {
+    const tracking = this.agentStateTracking.get(agentId);
+    if (!tracking?.isActive || tracking.websocket) {
+      return;
+    }
+    tracking.reconnectAttempts = 0;
+    this.openWebSocket(agentId, tracking);
+  }
+
+  public getConnectionStateObservable(agentId: string): Observable<AgentConnectionState> {
+    return this.getOrCreateStateTracking(agentId).connectionSubject.asObservable();
   }
 
   /**
@@ -581,6 +644,7 @@ export class AgentService {
   private stopStatePolling(agentId: string): void {
     const tracking = this.agentStateTracking.get(agentId);
     if (tracking) {
+      this.clearReconnectTimer(tracking);
       // Close WebSocket if open
       if (tracking.websocket) {
         tracking.websocket.close();
@@ -636,6 +700,8 @@ export class AgentService {
     }
 
     tracking.isActive = false;
+    this.clearReconnectTimer(tracking);
+    tracking.reconnectAttempts = 0;
 
     // Close WebSocket connection
     if (tracking.websocket) {
@@ -818,7 +884,16 @@ export class AgentService {
 
     const tracking = this.agentStateTracking.get(agentId);
     if (!tracking || !tracking.websocket || tracking.websocket.readyState !== WebSocket.OPEN) {
-      this.notificationService.error("WebSocket connection not available");
+      console.warn(
+        `Message to agent ${agentId} not sent: WebSocket is ` +
+          (tracking?.websocket ? `in readyState ${tracking.websocket.readyState}` : "not open")
+      );
+      if (!tracking?.isActive) {
+        this.notificationService.error(`"${agent.name}" is not connected. Open its tab in the agent panel to connect.`);
+        return;
+      }
+      this.reconnectAgent(agentId);
+      this.notificationService.warning(`Reconnecting to "${agent.name}". Send the message again once it is connected.`);
       return;
     }
 
