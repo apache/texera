@@ -19,40 +19,21 @@
 
 package org.apache.texera.amber.engine.architecture.logreplay
 
-import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.engine.architecture.logreplay.ReplayLogWriterFixtures.{
   Closed,
   Flushed,
   Recorder,
   RecordingRecordWriter,
+  ReplayOutput,
   Sent,
   WriterEvent,
   Wrote,
-  terminatesWithin
+  shutdownBudgetMillis,
+  shutdownTrace
 }
-import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.MainThreadDelegateMessage
-import org.apache.texera.amber.engine.common.ambermessage.{DataFrame, WorkflowFIFOMessage}
 import org.scalatest.flatspec.AnyFlatSpec
 
-class AsyncReplayLogWriterSpec extends AnyFlatSpec {
-
-  private val channel =
-    ChannelIdentity(ActorVirtualIdentity("from"), ActorVirtualIdentity("to"), isControl = false)
-
-  private def fifo(seq: Long): WorkflowFIFOMessage =
-    WorkflowFIFOMessage(channel, seq, DataFrame(Array.empty))
-
-  private def output(seq: Long): Either[MainThreadDelegateMessage, WorkflowFIFOMessage] =
-    Right(fifo(seq))
-
-  /**
-    * The other arm of the queue element's `Either`. `DPThread`,
-    * `PrepareCheckpointHandler` and `FinalizeCheckpointHandler` all push
-    * `Left(MainThreadDelegateMessage(...))` through this writer, so dropping one
-    * would break checkpointing silently rather than loudly.
-    */
-  private def delegate(): Either[MainThreadDelegateMessage, WorkflowFIFOMessage] =
-    Left(MainThreadDelegateMessage(_ => ()))
+class AsyncReplayLogWriterSpec extends AnyFlatSpec with ReplayLogWriterFixtures.Messages {
 
   private def newWriter(recorder: Recorder): AsyncReplayLogWriter = {
     val writer = new AsyncReplayLogWriter(recorder.handler, new RecordingRecordWriter(recorder))
@@ -61,29 +42,12 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec {
     writer
   }
 
-  private val shutdownBudgetMillis = 30000L
-
   /**
     * Slack allowed off a configured flush interval when asserting that the
     * writer really slept for it. `Thread.sleep` guarantees no upper bound and in
     * practice can undershoot its argument by a scheduling quantum.
     */
   private val sleepGranularityToleranceMillis = 50L
-
-  /**
-    * Shuts the writer down and returns the trace as of the instant
-    * `terminate()` returned. Bounded, because `terminate()` blocks on an untimed
-    * future (see `ReplayLogWriterFixtures.terminatesWithin`).
-    */
-  private def shutdownTrace(
-      writer: AsyncReplayLogWriter,
-      recorder: Recorder
-  ): List[WriterEvent] = {
-    val (returned, trace) =
-      terminatesWithin(shutdownBudgetMillis, recorder)(() => writer.terminate())
-    assert(returned, "terminate() did not return")
-    trace
-  }
 
   /**
     * `logInterval` is copied from `ApplicationConfig.faultToleranceLogFlushIntervalInMs`,
@@ -105,8 +69,21 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec {
     val recorder = new Recorder
     val writer = newWriter(recorder)
     writer.start()
-    shutdownTrace(writer, recorder)
+    shutdownTrace(recorder)(writer.terminate())
     writer
+  }
+
+  /** Starts the writer after all inputs have been queued so the drain order is deterministic. */
+  private def queuedTrace(
+      records: Array[ReplayLogRecord],
+      outputs: ReplayOutput*
+  ): List[WriterEvent] = {
+    val recorder = new Recorder
+    val writer = newWriter(recorder)
+    if (records.nonEmpty) writer.putLogRecords(records)
+    outputs.foreach(writer.putOutput)
+    writer.start()
+    shutdownTrace(recorder)(writer.terminate())
   }
 
   "AsyncReplayLogWriter" should
@@ -117,33 +94,22 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec {
     // items are queued *before* start(), so the writer thread's first drainTo is
     // guaranteed to pick up both in one batch, which is exactly the batch in
     // which the ordering can be got wrong.
-    val recorder = new Recorder
-    val writer = newWriter(recorder)
     val step = ProcessingStep(channel, 0L)
     val released = output(1L)
 
-    writer.putLogRecords(Array(step))
-    writer.putOutput(released)
-    writer.start()
+    val trace = queuedTrace(Array(step), released)
 
-    assert(shutdownTrace(writer, recorder) == List(Wrote(step), Flushed, Sent(released), Closed))
+    assert(trace == List(Wrote(step), Flushed, Sent(released), Closed))
   }
 
   it should "write every queued record, in queue order, before the outputs that follow them" in {
-    val recorder = new Recorder
-    val writer = newWriter(recorder)
     val first = ProcessingStep(channel, 0L)
     val second = MessageContent(fifo(7L))
     val released = output(2L)
 
-    writer.putLogRecords(Array(first, second))
-    writer.putOutput(released)
-    writer.start()
+    val trace = queuedTrace(Array(first, second), released)
 
-    assert(
-      shutdownTrace(writer, recorder) ==
-        List(Wrote(first), Wrote(second), Flushed, Sent(released), Closed)
-    )
+    assert(trace == List(Wrote(first), Wrote(second), Flushed, Sent(released), Closed))
   }
 
   it should "release main-thread delegates as well as FIFO messages, in queue order" in {
@@ -151,21 +117,13 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec {
     // (checkpoint closures) ride the same ordering guarantee as network
     // messages. A writer that released only the Right arm would drop every
     // checkpoint closure while still writing its log records.
-    val recorder = new Recorder
-    val writer = newWriter(recorder)
     val step = ProcessingStep(channel, 0L)
     val closure = delegate()
     val released = output(3L)
 
-    writer.putLogRecords(Array(step))
-    writer.putOutput(closure)
-    writer.putOutput(released)
-    writer.start()
+    val trace = queuedTrace(Array(step), closure, released)
 
-    assert(
-      shutdownTrace(writer, recorder) ==
-        List(Wrote(step), Flushed, Sent(closure), Sent(released), Closed)
-    )
+    assert(trace == List(Wrote(step), Flushed, Sent(closure), Sent(released), Closed))
   }
 
   it should "close the underlying record writer exactly once when it shuts down" in {
@@ -175,11 +133,9 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec {
     // the instant terminate() returned is what makes this an ordering claim
     // rather than a race: an implementation that released the caller before
     // closing is caught even though it does eventually close.
-    val recorder = new Recorder
-    val writer = newWriter(recorder)
-    writer.start()
+    val trace = queuedTrace(Array.empty)
 
-    assert(shutdownTrace(writer, recorder) == List(Closed))
+    assert(trace == List(Closed))
   }
 
   it should "reject further log records once it has been terminated" in {
@@ -212,7 +168,7 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec {
     assert(recorder.awaitFirstEvent(shutdownBudgetMillis), "the queued record was never written")
     val elapsedMillis = (System.nanoTime() - startedAt) / 1000000L
 
-    assert(shutdownTrace(writer, recorder) == List(Wrote(step), Flushed, Closed))
+    assert(shutdownTrace(recorder)(writer.terminate()) == List(Wrote(step), Flushed, Closed))
     // Derived from the interval actually configured above rather than written out
     // as a literal, so the bound follows flushIntervalMillis if it is retuned.
     // The tolerance absorbs the platform's timer granularity: Thread.sleep is

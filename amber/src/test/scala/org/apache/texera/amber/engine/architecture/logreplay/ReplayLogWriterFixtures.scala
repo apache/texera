@@ -19,8 +19,9 @@
 
 package org.apache.texera.amber.engine.architecture.logreplay
 
+import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.MainThreadDelegateMessage
-import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
+import org.apache.texera.amber.engine.common.ambermessage.{DataFrame, WorkflowFIFOMessage}
 import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage.SequentialRecordWriter
 
 import java.io.{ByteArrayOutputStream, DataOutputStream}
@@ -31,16 +32,40 @@ import scala.jdk.CollectionConverters.CollectionHasAsScala
 /**
   * In-process fixtures shared by `AsyncReplayLogWriterSpec` and
   * `ReplayLogManagerImplSpec`, the two specs that drive a real
-  * `AsyncReplayLogWriter` thread. Nothing here touches the filesystem, an
-  * ActorSystem, or `AmberRuntime.serde`.
+  * `AsyncReplayLogWriter` thread; `Messages` also serves the other logreplay
+  * specs. Nothing here touches the filesystem, an ActorSystem, or
+  * `AmberRuntime.serde`.
   */
 object ReplayLogWriterFixtures {
+
+  /** What the writer releases: a FIFO message, or a closure for the DP main thread. */
+  type ReplayOutput = Either[MainThreadDelegateMessage, WorkflowFIFOMessage]
+
+  /** One data channel, and the messages and outputs the logreplay specs build on it. */
+  private[logreplay] trait Messages {
+    protected val channel: ChannelIdentity =
+      ChannelIdentity(ActorVirtualIdentity("from"), ActorVirtualIdentity("to"), isControl = false)
+
+    protected def fifo(seq: Long): WorkflowFIFOMessage =
+      WorkflowFIFOMessage(channel, seq, DataFrame(Array.empty))
+
+    protected def output(seq: Long): ReplayOutput =
+      Right(fifo(seq))
+
+    /**
+      * The other arm of the output `Either`. `DPThread`,
+      * `PrepareCheckpointHandler` and `FinalizeCheckpointHandler` all push
+      * `Left(MainThreadDelegateMessage(...))` through the writer, so dropping one
+      * would break checkpointing silently rather than loudly.
+      */
+    protected def delegate(): ReplayOutput =
+      Left(MainThreadDelegateMessage(_ => ()))
+  }
 
   /** Ordered trace of everything the writer thread did, in the order it did it. */
   sealed trait WriterEvent
   final case class Wrote(record: ReplayLogRecord) extends WriterEvent
-  final case class Sent(msg: Either[MainThreadDelegateMessage, WorkflowFIFOMessage])
-      extends WriterEvent
+  final case class Sent(msg: ReplayOutput) extends WriterEvent
 
   /**
     * A flush that actually made previously written records durable. Without this
@@ -72,7 +97,7 @@ object ReplayLogWriterFixtures {
     def snapshot: List[WriterEvent] = events.asScala.toList
 
     /** The `handler` an AsyncReplayLogWriter calls for each released output. */
-    val handler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit =
+    val handler: ReplayOutput => Unit =
       msg => record(Sent(msg))
   }
 
@@ -120,6 +145,9 @@ object ReplayLogWriterFixtures {
     }
   }
 
+  /** How long a spec waits on the writer thread, for its first event or for a shutdown. */
+  val shutdownBudgetMillis = 30000L
+
   /** See `RecordingRecordWriter.close()`. */
   val CloseDelayMillis = 250L
 
@@ -145,33 +173,34 @@ object ReplayLogWriterFixtures {
     * return: `CompletableFuture.get()` is interruptible, so this actually
     * releases it instead of leaving it holding the writer for the rest of the
     * run. The interrupt is deliberately *not* reported as the failure — a wedge
-    * is the caller's `returned == false`, and rethrowing the resulting
+    * fails the check that the shutdown returned, and rethrowing the resulting
     * InterruptedException instead would rename the symptom after its own
     * remedy.
     *
-    * @return (whether the shutdown returned inside the budget, the trace as of
-    *         the moment it returned).
+    * @param what the shutdown call, named in the failure when it does not return.
+    * @return the trace as of the moment the shutdown returned.
     */
-  def terminatesWithin(timeoutMillis: Long, recorder: Recorder)(
-      shutdown: () => Unit
-  ): (Boolean, List[WriterEvent]) = {
+  def shutdownTrace(recorder: Recorder, what: String = "terminate()")(
+      shutdown: => Unit
+  ): List[WriterEvent] = {
     val captured = new AtomicReference[List[WriterEvent]](Nil)
     val thrown = new AtomicReference[Throwable]()
     val shutdownThread = new Thread(() => {
       try {
-        shutdown()
+        shutdown
         captured.set(recorder.snapshot)
       } catch { case t: Throwable => thrown.set(t) }
     })
     shutdownThread.setDaemon(true)
     shutdownThread.start()
-    shutdownThread.join(timeoutMillis)
+    shutdownThread.join(shutdownBudgetMillis)
     val returned = !shutdownThread.isAlive
     if (returned) {
       Option(thrown.get()).foreach(t => throw t)
     } else {
       shutdownThread.interrupt()
     }
-    (returned, captured.get())
+    org.scalatest.Assertions.assert(returned, s"$what did not return")
+    captured.get()
   }
 }
