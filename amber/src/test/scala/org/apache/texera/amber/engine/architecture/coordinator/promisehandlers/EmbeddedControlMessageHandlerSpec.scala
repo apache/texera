@@ -116,11 +116,13 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   }
 
   /**
-    * Seed one running region execution spanning source -> middle -> sink, with one worker each and
-    * a channel execution per data link. The region's only port is the sink's input port and it is
-    * left incomplete, which is what keeps the region execution in the running set.
+    * A fresh fixture with one running region execution spanning source -> middle -> sink, with one
+    * worker each and a channel execution per data link. The region's only port is the sink's input
+    * port and it is left incomplete, which is what keeps the region execution in the running set.
     */
-  private def seedRunningRegion(init: CoordinatorAsyncRPCHandlerInitializer): Unit = {
+  private def runningFixture(): Fixture = {
+    val fixture = newFixture()
+    val init = fixture.init
     val region = Region(
       RegionIdentity(1),
       physicalOps = Set(sourceOp, middleOp, sinkOp),
@@ -137,6 +139,7 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
     regionExecution
       .initLinkExecution(middleToSink)
       .initChannelExecution(ChannelIdentity(middleWorker, sinkWorker, isControl = false))
+    fixture
   }
 
   /**
@@ -174,8 +177,7 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   behavior of "EmbeddedControlMessageHandler"
 
   it should "inject the ECM on the control channel of every source operator's workers" in {
-    val fixture = newFixture()
-    seedRunningRegion(fixture.init)
+    val fixture = runningFixture()
 
     fixture.init.propagateEmbeddedControlMessage(request(), fixture.init.mkContext(COORDINATOR))
 
@@ -188,8 +190,7 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   }
 
   it should "pack one invocation per target worker, not per in-scope worker" in {
-    val fixture = newFixture()
-    seedRunningRegion(fixture.init)
+    val fixture = runningFixture()
 
     fixture.init.propagateEmbeddedControlMessage(request(), fixture.init.mkContext(COORDINATOR))
 
@@ -204,8 +205,7 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   }
 
   it should "scope the ECM to in-scope data channels plus both source control directions" in {
-    val fixture = newFixture()
-    seedRunningRegion(fixture.init)
+    val fixture = runningFixture()
 
     fixture.init.propagateEmbeddedControlMessage(request(), fixture.init.mkContext(COORDINATOR))
 
@@ -222,8 +222,7 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   }
 
   it should "answer only after every target worker replied, and report the replies by worker" in {
-    val fixture = newFixture()
-    seedRunningRegion(fixture.init)
+    val fixture = runningFixture()
 
     val response = fixture.init.propagateEmbeddedControlMessage(
       request(),
@@ -250,24 +249,11 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   }
 
   it should "ignore the workers of a region execution that already completed" in {
-    val fixture = newFixture()
-    seedRunningRegion(fixture.init)
+    val fixture = runningFixture()
     // A second, finished execution of the middle operator with a different worker. Its output port
     // is marked completed, which is what makes the region execution report COMPLETED.
     val retiredWorker = mkWorkerId(middleOp, 7)
-    val completedRegion = Region(
-      RegionIdentity(2),
-      physicalOps = Set(middleOp),
-      physicalLinks = Set.empty,
-      ports = Set(GlobalPortIdentity(middleOp.id, PortIdentity(), input = false))
-    )
-    val completedExecution = fixture.init.cp.workflowExecution
-      .initRegionExecution(completedRegion)
-      .initOperatorExecution(middleOp.id)
-    completedExecution
-      .initWorkerExecution(retiredWorker)
-      .getOutputPortExecution(PortIdentity())
-      .setCompleted()
+    seedOutputRegion(fixture.init, 2, Seq(middleOp -> Seq(retiredWorker)), completed = true)
 
     fixture.init.propagateEmbeddedControlMessage(request(), fixture.init.mkContext(COORDINATOR))
 
@@ -302,8 +288,7 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   }
 
   it should "inject one ECM per source worker when a source operator has multiple workers" in {
-    val fixture = newFixture()
-    seedRunningRegion(fixture.init)
+    val fixture = runningFixture()
     val secondSourceWorker = mkWorkerId(sourceOp, 1)
     val regionExec = fixture.init.cp.workflowExecution.getRunningRegionExecutions.head
     regionExec.getOperatorExecution(sourceOp.id).initWorkerExecution(secondSourceWorker)
