@@ -157,4 +157,25 @@ class TransformVerificationRunnerSpec extends AnyFlatSpec with Matchers {
     disposition(classOf[PythonUDFOpDescV2]) shouldBe
       Flagged("does not implement StandaloneCodeGenerator")
   }
+
+  // A script that stops at an import never saw the input, so it cannot have
+  // refused it. Counting that as a refusal let a run without pandas pass.
+  "scriptNeverRan" should "catch a script that stopped before reaching its input" in {
+    val missingPandas =
+      "Traceback (most recent call last):\n" +
+        "  File \"/tmp/run/script.py\", line 5, in <module>\n" +
+        "    import pandas as pd\n" +
+        "ModuleNotFoundError: No module named 'pandas'\n"
+    scriptNeverRan(missingPandas) shouldBe Some("ModuleNotFoundError: No module named 'pandas'")
+    scriptNeverRan("  File \"script.py\", line 9\nSyntaxError: invalid syntax") shouldBe
+      Some("SyntaxError: invalid syntax")
+  }
+
+  it should "let through a script that raised on the input itself" in {
+    val badInteger =
+      "Traceback (most recent call last):\n" +
+        "  File \"/tmp/run/script.py\", line 120, in <module>\n" +
+        "ValueError: invalid literal for int() with base 10: 'abc'\n"
+    scriptNeverRan(badInteger) shouldBe None
+  }
 }

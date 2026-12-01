@@ -1152,6 +1152,20 @@ object TransformVerificationRunner {
       .filter(_ > 0)
       .getOrElse(ConfigGenerator.DefaultRowCount)
 
+  /** The traceback's last line when the script failed before it could reach its
+    * input: a missing package, or source Python cannot compile. Both the
+    * one-shot subprocess and the pooled worker end stderr with that line.
+    */
+  private[verify] def scriptNeverRan(stderr: String): Option[String] = {
+    val notStarted = Set("ModuleNotFoundError", "ImportError", "SyntaxError")
+    stderr.linesIterator
+      .map(_.trim)
+      .filter(_.nonEmpty)
+      .toSeq
+      .lastOption
+      .filter(line => notStarted.contains(line.takeWhile(_ != ':')))
+  }
+
   /** Run a variant both paths must refuse, and pass only when each raises.
     *
     * What each says is not compared: the engine's refusal is a Java or a Python
@@ -1193,16 +1207,18 @@ object TransformVerificationRunner {
         exactIntegers = !pathAIsPython
       )
     }
-    // A script that does not compile, or is never generated, has not refused
-    // the input: only a run that ends in an error counts.
+    // A script that is never generated, does not compile, or stops at an import
+    // has not refused the input: only a run that got going and then raised counts.
     val scriptRefused = pathB match {
-      case Failure(_: StandaloneExecutionException) => true
+      case Failure(e: StandaloneExecutionException) => scriptNeverRan(e.stderr).isEmpty
       case _                                        => false
     }
     if (pathA.isSuccess || !scriptRefused) {
       def said(t: Try[_]): String =
         t match {
           case Success(_) => "answered"
+          case Failure(e: StandaloneExecutionException) if scriptNeverRan(e.stderr).nonEmpty =>
+            s"never ran: ${scriptNeverRan(e.stderr).get}"
           case Failure(e) => s"raised ${e.getClass.getSimpleName}: ${e.getMessage}"
         }
       throw new AssertionError(
