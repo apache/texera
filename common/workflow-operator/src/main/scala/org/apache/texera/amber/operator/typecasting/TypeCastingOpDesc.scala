@@ -99,7 +99,7 @@ class TypeCastingOpDesc extends MapOpDesc with StandaloneCodeGenerator {
         inputSchema match {
           case None => Some(unit.attribute -> unit)
           case Some(schema) if schema.containsAttribute(unit.attribute) =>
-            Some(schema.getAttribute(unit.attribute).getName -> unit)
+            Some(columnAsStored(unit.attribute, inputSchema) -> unit)
           case Some(_) => None
         }
       case _ => None
