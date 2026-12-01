@@ -30,14 +30,19 @@ import scala.collection.JavaConverters._
   *
   *  - `apacheLicense`: the Apache License 2.0 text from the root LICENSE
   *  - `projectNotice`: the root NOTICE
+  *  - `ecosystems`: ids of the ecosystems the distribution bundles components of
+  *    (`maven`, `pypi`, `npm`), and `hasSources` whether it bundles source components
   *  - `sections`: one per LICENSE heading, in configuration order, each with
   *    `heading`, `headingLines` (wrapped to 80 columns) and `parts`; a part has
-  *    `licenseId`, `subHeading` (absent unless configured), `subHeadingUnderline`,
-  *    `sources` (`name`, `url`, `paths`) and `jars` (file names, sorted)
-  *  - `dependencies`: every bundled third-party jar (`gav`, `jarName`, `path`, `licenseId`)
-  *  - `notices`: embedded NOTICE blocks (`heading`, `text`, `artifacts`)
-  *  - `extraNotices`: texts of extra NOTICE files, trailing whitespace removed
-  *  - every template property set on the project
+  *    `licenseId`, `file` (the full text under licenses/, absent for Apache-2.0),
+  *    `subHeading` (absent unless configured), `subHeadingUnderline`, `sources`
+  *    and `assets` (`name`, `url`, `paths`) and `lists`, one per ecosystem
+  *    (`heading`, `entries`)
+  *  - `dependencies`: every bundled third-party component (`gav`, `ecosystem`,
+  *    `entry`, `licenseIds`)
+  *  - `notices`: NOTICE blocks (`heading`, `text`, `artifacts`), the bundled
+  *    components' own first, then configured ones
+  *  - every template property set for the distribution
   */
 object LicenseTemplates {
 
@@ -47,10 +52,13 @@ object LicenseTemplates {
       notices: Seq[NoticeBlock],
       apacheLicense: String,
       projectNotice: String,
-      extraNotices: Seq[String],
       properties: Map[String, String]
   ): JMap[String, AnyRef] = {
-    val byLicense = resolution.dependencies.groupBy(_.license.id)
+    val byLicense: Map[String, Seq[ResolvedDependency]] =
+      resolution.dependencies
+        .flatMap(r => r.licenses.map(_.id -> r))
+        .groupBy(_._1)
+        .map { case (id, rs) => id -> rs.map(_._2) }
     val sourcesByLicense = resolution.sources.groupBy(_.license)
     val sections = config.licenses
       .filter(l => byLicense.contains(l.id) || sourcesByLicense.contains(l.id))
@@ -63,37 +71,58 @@ object LicenseTemplates {
             "heading" -> heading,
             "headingLines" -> jlist(wrap(heading, 80)),
             "parts" -> jlist(specs.map { spec =>
+              val deps = byLicense.getOrElse(spec.id, Nil)
               jmap(
                 "licenseId" -> spec.id,
+                "file" -> spec.file.orNull,
                 "subHeading" -> spec.subHeading.orNull,
                 "subHeadingUnderline" -> spec.subHeading.map(h => "~" * h.length).orNull,
-                "sources" -> jlist(sourcesByLicense.getOrElse(spec.id, Nil).map { s =>
-                  jmap("name" -> s.name, "url" -> s.url, "paths" -> jlist(s.paths))
+                "sources" -> jlist(sourcesByLicense.getOrElse(spec.id, Nil).filterNot(_.asset).map {
+                  s =>
+                    jmap("name" -> s.name, "url" -> s.url, "paths" -> jlist(s.paths))
                 }),
-                "jars" -> jlist(
-                  byLicense.getOrElse(spec.id, Nil).map(_.dependency.jarName).distinct.sorted
-                )
+                "assets" -> jlist(sourcesByLicense.getOrElse(spec.id, Nil).filter(_.asset).map {
+                  s =>
+                    jmap("name" -> s.name, "url" -> s.url, "paths" -> jlist(s.paths))
+                }),
+                "lists" -> jlist(Ecosystem.all.flatMap { eco =>
+                  val entries = deps
+                    .filter(_.dependency.ecosystem == eco)
+                    .map(_.dependency.entry)
+                    .distinct
+                    .sorted
+                  if (entries.isEmpty) None
+                  else Some(jmap("heading" -> eco.listHeading, "entries" -> jlist(entries)))
+                })
               )
             })
           )
       }
-    val dependencies = resolution.dependencies.sortBy(_.dependency.jarName).map { r =>
-      jmap(
-        "gav" -> r.dependency.gav.toString,
-        "jarName" -> r.dependency.jarName,
-        "path" -> r.dependency.path,
-        "licenseId" -> r.license.id
-      )
-    }
+    val dependencies =
+      resolution.dependencies.sortBy(r => (r.dependency.ecosystem.id, r.dependency.entry)).map {
+        r =>
+          jmap(
+            "gav" -> r.dependency.gav.toString,
+            "ecosystem" -> r.dependency.ecosystem.id,
+            "entry" -> r.dependency.entry,
+            "licenseIds" -> jlist(r.licenses.map(_.id))
+          )
+      }
+    val allNotices = notices ++ resolution.notices.map(n => NoticeBlock(n.heading, n.text, Nil))
     val base = Map[String, AnyRef](
       "apacheLicense" -> apacheLicense,
       "projectNotice" -> projectNotice,
+      "ecosystems" -> jlist(
+        Ecosystem.all
+          .filter(e => resolution.dependencies.exists(_.dependency.ecosystem == e))
+          .map(_.id)
+      ),
+      "hasSources" -> java.lang.Boolean.valueOf(resolution.sources.nonEmpty),
       "sections" -> jlist(sections),
       "dependencies" -> jlist(dependencies),
-      "notices" -> jlist(notices.map { n =>
+      "notices" -> jlist(allNotices.map { n =>
         jmap("heading" -> n.heading, "text" -> n.text, "artifacts" -> jlist(n.labels))
-      }),
-      "extraNotices" -> jlist(extraNotices)
+      })
     )
     (properties ++ base).asJava
   }

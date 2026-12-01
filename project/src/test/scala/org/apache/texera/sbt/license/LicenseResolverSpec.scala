@@ -48,7 +48,7 @@ class LicenseResolverSpec extends AnyFlatSpec with Matchers {
   private val unknown = DeclaredLicense("BSD", Some("LICENSE.txt"))
 
   private def dep(group: String, artifact: String, licenses: DeclaredLicense*): BundledDependency =
-    BundledDependency(
+    BundledDependency.jar(
       Gav(group, artifact, "1.0"),
       new File(s"$artifact.jar"),
       s"lib/$group.$artifact-1.0.jar",
@@ -176,5 +176,110 @@ class LicenseResolverSpec extends AnyFlatSpec with Matchers {
   it should "handle an empty distribution" in {
     val r = LicenseResolver.resolve(config(), Nil)
     r shouldBe LicenseResolution(Nil, Nil, Nil, Nil)
+  }
+
+  private def pkg(name: String, licenses: DeclaredLicense*): BundledDependency =
+    BundledDependency(Gav("pypi", name, "1.0"), Ecosystem.PyPI, s"$name==1.0", licenses)
+  private def expr(e: String) = DeclaredLicense(e, None, expression = true)
+  private def licensesOf(r: LicenseResolution): Map[String, Seq[String]] =
+    r.dependencies.map(d => d.dependency.gav.artifact -> d.licenses.map(_.id)).toMap
+
+  "an SPDX expression" should "list an AND component under every license that applies, primary first" in {
+    val r = LicenseResolver.resolve(config(), Seq(pkg("aiohttp", expr("Apache-2.0 AND MIT"))))
+    licensesOf(r) shouldBe Map("aiohttp" -> Seq("Apache-2.0", "MIT"))
+    r.dependencies.head.license.id shouldBe "Apache-2.0"
+  }
+
+  it should "take the category A alternative of an OR, whatever the order" in {
+    licensesOf(LicenseResolver.resolve(config(), Seq(pkg("x", expr("EPL-2.0 OR MIT"))))) shouldBe
+      Map("x" -> Seq("MIT"))
+    licensesOf(
+      LicenseResolver.resolve(config(), Seq(pkg("y", expr("(EPL-2.0 OR Apache-2.0)"))))
+    ) shouldBe
+      Map("y" -> Seq("Apache-2.0"))
+  }
+
+  it should "take a category B alternative when it is the only permitted one" in {
+    licensesOf(
+      LicenseResolver.resolve(config(), Seq(pkg("x", expr("LGPL-2.1 OR EPL-2.0"))))
+    ) shouldBe
+      Map("x" -> Seq("EPL-2.0"))
+  }
+
+  it should "skip an alternative with an unrecognized license" in {
+    licensesOf(LicenseResolver.resolve(config(), Seq(pkg("x", expr("AFL-2.1 OR MIT"))))) shouldBe
+      Map("x" -> Seq("MIT"))
+  }
+
+  it should "prohibit a component whose every alternative includes category X" in {
+    val r = LicenseResolver.resolve(config(), Seq(pkg("x", expr("MIT AND LGPL-2.1"))))
+    r.problems.map(_.getClass) shouldBe Seq(classOf[LicenseProblem.Prohibited])
+    r.problems.head.message should (include("LGPL-2.1") and not include "MIT,")
+  }
+
+  it should "report an AND with an unrecognized license as unrecognized" in {
+    val r = LicenseResolver.resolve(config(), Seq(pkg("x", expr("MIT AND Zlib"))))
+    r.problems.map(_.getClass) shouldBe Seq(classOf[LicenseProblem.Unrecognized])
+  }
+
+  it should "be authoritative over trove classifiers and free-form names" in {
+    val r = LicenseResolver.resolve(config(), Seq(pkg("x", mit, expr("Apache-2.0"))))
+    licensesOf(r) shouldBe Map("x" -> Seq("Apache-2.0"))
+  }
+
+  it should "fall back to the name when an expression is malformed" in {
+    licensesOf(LicenseResolver.resolve(config(), Seq(pkg("x", expr("MIT License"))))) shouldBe
+      Map("x" -> Seq("MIT"))
+  }
+
+  it should "not be mistaken for a free-form name, nor vice versa" in {
+    // a free-form name with a lower-case "with" is looked up whole
+    val c = config(
+      """licenses += { id = "GPL-CPE", category = X, heading = "g", names = ["GPL version 2 with the Classpath Exception"] }"""
+    )
+    LicenseResolver
+      .resolve(
+        c,
+        Seq(pkg("x", DeclaredLicense("GPL version 2 with the Classpath Exception", None)))
+      )
+      .problems
+      .map(_.getClass) shouldBe Seq(classOf[LicenseProblem.Prohibited])
+  }
+
+  "an override" should "replace an expression's licenses, and be redundant only if it restates all of them" in {
+    val c =
+      config("""overrides = [{ artifacts = ["pypi:x"], license = "Apache-2.0", reason = "r" }]""")
+    val r = LicenseResolver.resolve(c, Seq(pkg("x", expr("Apache-2.0 AND MIT"))))
+    licensesOf(r) shouldBe Map("x" -> Seq("Apache-2.0"))
+    r.redundantOverrides shouldBe empty
+  }
+
+  "configured notices" should "be included only when a matching component is bundled" in {
+    val c = config(
+      """notices = [{ artifacts = ["pypi:matplotlib"], heading = "Matplotlib", text = "  (c) 2012-  " }]"""
+    )
+    LicenseResolver
+      .resolve(c, Seq(pkg("matplotlib", mit)))
+      .notices
+      .map(n => n.heading -> n.text) shouldBe
+      Seq("Matplotlib" -> "(c) 2012-")
+    LicenseResolver.resolve(c, Seq(pkg("numpy", mit))).notices shouldBe empty
+  }
+
+  "own content" should "trigger its source components without being listed" in {
+    val c = config(
+      """sources = [{ name = "icons", license = "MIT", kind = "asset", bundled-in = "org.apache.texera:frontend",
+        |             url = "u", paths = ["a.png"] }]""".stripMargin
+    )
+    val own = BundledDependency(
+      Gav("org.apache.texera", "frontend", ""),
+      Ecosystem.Maven,
+      "org.apache.texera:frontend",
+      Nil
+    )
+    val r = LicenseResolver.resolve(c, Seq(own))
+    r.sources.map(s => s.name -> s.asset) shouldBe Seq("icons" -> true)
+    r.dependencies shouldBe empty
+    r.problems shouldBe empty
   }
 }

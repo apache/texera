@@ -17,10 +17,10 @@
  under the License.
 -->
 <#--
-  NOTICE of a Scala/Java binary distribution: the project's own NOTICE, then each
-  distinct NOTICE embedded in a bundled jar under a version-less heading (so that
-  a version bump that leaves the upstream text unchanged changes nothing here),
-  then any extra NOTICE files configured for the module.
+  NOTICE of a binary distribution: the project's own NOTICE, then each distinct
+  NOTICE that bundled components carry, under a version-less heading (so that a
+  version bump that leaves the upstream text unchanged changes nothing here),
+  then the NOTICE texts configured for bundled components.
 -->
 ${projectNotice}
 
@@ -33,8 +33,4 @@ ${notice.text}
 <#sep>
 
 </#sep>
-</#list>
-<#list extraNotices as extra>
-
-${extra}
 </#list>

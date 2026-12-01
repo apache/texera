@@ -34,7 +34,7 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
     ConfigFactory.parseString(
       """licenses = [
       |  { id = "Apache-2.0", category = A, heading = "Dependencies under the Apache License, Version 2.0" }
-      |  { id = "MIT", category = A, heading = "Dependencies under the MIT License" }
+      |  { id = "MIT", category = A, heading = "Dependencies under the MIT License", file = "LICENSE-MIT.txt" }
       |  { id = "BSD-3-Clause", category = A, heading = "Dependencies under the BSD 3-Clause License" }
       |  { id = "CDDL-1.0", category = B, sub-heading = "CDDL 1.0",
       |    heading = "Dependencies under the Common Development and Distribution License (CDDL) (some are dual licensed with GPL-2.0 with Classpath Exception)" }
@@ -49,8 +49,8 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
 
   private def resolved(id: String, jarName: String): ResolvedDependency =
     ResolvedDependency(
-      BundledDependency(Gav("g", jarName, "1"), new File(jarName), s"lib/$jarName", Nil),
-      config.license(id).get,
+      BundledDependency.jar(Gav("g", jarName, "1"), new File(jarName), s"lib/$jarName", Nil),
+      Seq(config.license(id).get),
       overridden = false
     )
 
@@ -58,7 +58,6 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
       template: String,
       resolution: LicenseResolution = LicenseResolution(Nil, Nil, Nil, Nil),
       notices: Seq[NoticeBlock] = Nil,
-      extraNotices: Seq[String] = Nil,
       properties: Map[String, String] = Map.empty
   ): String =
     LicenseTemplates.render(
@@ -70,7 +69,6 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
         notices,
         "APACHE LICENSE TEXT\n",
         "PROJECT NOTICE",
-        extraNotices,
         properties
       )
     )
@@ -81,15 +79,25 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
       notices = Seq(
         NoticeBlock("org.a", "A notice\nline 2", Seq("org.a.x")),
         NoticeBlock("org.b.y", "B notice", Seq("org.b.y"))
-      ),
-      extraNotices = Seq("Python extras")
+      )
     )
-    // "\n".join([notice, "", block1, block2, extras, ""]) with block = "\n".join([SEP, heading, SEP, "", text, ""])
+    // "\n".join([notice, "", block1, block2]) with block = "\n".join([SEP, heading, SEP, "", text, ""])
     out shouldBe
-      s"PROJECT NOTICE\n\n$sep\norg.a\n$sep\n\nA notice\nline 2\n\n$sep\norg.b.y\n$sep\n\nB notice\n\nPython extras\n"
+      s"PROJECT NOTICE\n\n$sep\norg.a\n$sep\n\nA notice\nline 2\n\n$sep\norg.b.y\n$sep\n\nB notice\n"
   }
 
-  it should "end after the last block when there are no extras" in {
+  it should "add configured notices of bundled components as blocks after the components' own" in {
+    val configured =
+      ConfiguredNotice(Seq(GavPattern("pypi:matplotlib")), "Matplotlib", "Copyright (c) 2012-")
+    val out = render(
+      "NOTICE-binary.ftl",
+      LicenseResolution(Nil, Nil, Nil, Nil, notices = Seq(configured)),
+      notices = Seq(NoticeBlock("org.a", "A", Seq("org.a")))
+    )
+    out shouldBe s"PROJECT NOTICE\n\n$sep\norg.a\n$sep\n\nA\n\n$sep\nMatplotlib\n$sep\n\nCopyright (c) 2012-\n"
+  }
+
+  it should "end after the last block" in {
     render("NOTICE-binary.ftl", notices = Seq(NoticeBlock("h", "t", Seq("h")))) shouldBe
       s"PROJECT NOTICE\n\n$sep\nh\n$sep\n\nt\n"
   }
@@ -116,7 +124,7 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
     out should not include "BSD 3-Clause"
     out should not include "Source files derived"
     out should include("binary distribution of this service includes")
-    out should endWith("the use of those components.\n")
+    out should endWith("those files continue to govern the use of\nthose components.\n")
   }
 
   it should "list licenses that share a heading in one section under their sub-headings, heading wrapped at 80" in {
@@ -167,6 +175,54 @@ class LicenseTemplatesSpec extends AnyFlatSpec with Matchers {
     )
     out should include("Source files derived from third-party projects are compiled")
     out should include("binary distribution of the Foo service includes")
+  }
+
+  it should "list each ecosystem's components separately within a section, citing the license file" in {
+    def other(eco: Ecosystem, name: String, ids: String*) =
+      ResolvedDependency(
+        BundledDependency(Gav(eco.id, name, "1.0"), eco, eco.entry(name, "1.0"), Nil),
+        ids.map(id => config.license(id).get),
+        overridden = false
+      )
+    val resolution = LicenseResolution(
+      Seq(
+        resolved("MIT", "x.jar"),
+        other(Ecosystem.Npm, "left-pad", "MIT"),
+        other(Ecosystem.PyPI, "both", "Apache-2.0", "MIT")
+      ),
+      Nil,
+      Nil,
+      Nil
+    )
+    val out = render("LICENSE-binary.ftl", resolution)
+    out should include(
+      s"""$sep
+         |Dependencies under the MIT License
+         |$sep
+         |
+         |Full license text: licenses/LICENSE-MIT.txt
+         |
+         |Scala/Java jars:
+         |  - x.jar
+         |
+         |Python packages:
+         |  - both==1.0
+         |
+         |npm packages:
+         |  - left-pad@1.0
+         |""".stripMargin
+    )
+    // a component under "Apache-2.0 AND MIT" is listed in both sections
+    out should include("Python packages:\n  - both==1.0\n\n" + sep + "\nDependencies under the MIT")
+    out should (include("Scala/Java jars ship under") and include("Python packages are installed")
+      and include("npm packages are compiled"))
+  }
+
+  it should "list assets apart from source files" in {
+    val asset = config.sources.head.copy(name = "Some icons", asset = true)
+    val out = render("LICENSE-binary.ftl", LicenseResolution(Nil, Seq(asset), Nil, Nil))
+    out should include("Third-party assets:\n  - Some icons\n")
+    out should not include "Source files derived from third-party MIT"
   }
 
   "render" should "fail on a template that references an undefined value" in {

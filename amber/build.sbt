@@ -28,13 +28,33 @@ Universal / mappings := AddMetaInfLicenseFiles.distMappings(
   (ThisBuild / baseDirectory).value,
   licenseGenerate.value
 )
-// The Universal zip is jar-only: the images that also ship Python merge
-// LICENSE-binary-python into the generated LICENSE at image build time. The
-// NOTICE carries the Python attributions too, so every image can use it as is.
 licenseTemplateProperties += "distribution" ->
   ("the WorkflowExecutionService (shared by texera-dashboard-service, " +
     "texera-workflow-execution-coordinator, and texera-workflow-execution-runner)")
-licenseExtraNotices += baseDirectory.value / "NOTICE-binary-python"
+
+// The images that ship this dist together with Python or npm packages. Their
+// Dockerfiles collect those packages' metadata into license-inputs/ and run
+// `WorkflowExecutionService/licenseAssemble <image>`; see project/licensing/README.md.
+licenseArtifacts ++= {
+  val python = LicenseInventory(LicenseEcosystem.PyPI, file("license-inputs/python.json"))
+  Map(
+    "computing-unit-master" -> LicenseArtifact(
+      "the computing-unit-master Docker image (texera-workflow-execution-coordinator)",
+      inventories = Seq(python),
+      // ships amber/src/main/python, the Python worker sources
+      ownContent = Seq("org.apache.texera:pyamber")
+    ),
+    "computing-unit-worker" -> LicenseArtifact(
+      "the computing-unit-worker Docker image (texera-workflow-execution-runner)",
+      inventories = Seq(python)
+    ),
+    "texera-web-application" -> LicenseArtifact(
+      "the texera-web-application Docker image (texera-dashboard-service)",
+      inventories = Seq(LicenseInventory(LicenseEcosystem.Npm, file("license-inputs/frontend.json"))),
+      ownContent = Seq("org.apache.texera:frontend")
+    )
+  )
+}
 
 semanticdbEnabled := true
 semanticdbVersion := scalafixSemanticdb.revision

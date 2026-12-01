@@ -27,9 +27,11 @@ import scala.util.Try
 /**
   * One distinct upstream NOTICE text, and the artifacts that carry it.
   *
-  * @param heading version-less label: the artifacts' common `groupId.artifactId` prefix
+  * @param heading version-less label: the jars' common `groupId.artifactId` prefix,
+  *                then the labels of other components carrying the text
   * @param text    the NOTICE text, line endings normalized and trimmed
-  * @param labels  version-less `groupId.artifactId` of every jar carrying this text
+  * @param labels  version-less `groupId.artifactId` of every jar carrying this text,
+  *                then the labels of other components
   */
 final case class NoticeBlock(heading: String, text: String, labels: Seq[String])
 
@@ -46,23 +48,31 @@ object NoticeCollector {
   private val VersionSuffix = "-\\d[A-Za-z0-9.]*(?:-[A-Za-z0-9.]+)*\\.jar$".r
 
   /**
-    * Blocks ordered by number of contributing jars (most first), then by text hash.
+    * Blocks ordered by number of contributing components (most first), then by text hash.
     *
-    * @param jars each jar with the file name it ships under in the distribution
+    * @param jars  each jar with the file name it ships under in the distribution
+    * @param texts NOTICE texts of components that are not jars, each with its label
+    *              (e.g. `pypi:boto3`); jars and other components with the same
+    *              text share a block
     */
-  def collect(jars: Seq[(File, String)]): Seq[NoticeBlock] = {
+  def collect(jars: Seq[(File, String)], texts: Seq[(String, String)] = Nil): Seq[NoticeBlock] = {
     val byName = jars.groupBy(_._2).map { case (name, files) => name -> files.head._1 }
-    val noticed = byName.toSeq.sortBy(_._1).flatMap {
-      case (name, jar) =>
-        noticeText(jar).map(text => (shortHash(text), text, artifactLabel(jar, name)))
+    val fromJars = byName.toSeq.sortBy(_._1).flatMap {
+      case (name, jar) => noticeText(jar).map(text => (text, artifactLabel(jar, name), true))
     }
-    noticed
-      .groupBy(_._1)
+    val fromTexts = texts.distinct.sortBy(_._1).collect {
+      case (label, text) if pythonStrip(text).nonEmpty => (pythonStrip(text), label, false)
+    }
+    (fromJars ++ fromTexts)
+      .groupBy(e => shortHash(e._1))
       .toSeq
       .map {
         case (hash, entries) =>
-          val labels = entries.map(_._3).sorted
-          (hash, NoticeBlock(headingFor(labels), entries.head._2, labels))
+          val jarLabels = entries.filter(_._3).map(_._2).sorted
+          val otherLabels = entries.filterNot(_._3).map(_._2).distinct.sorted
+          val heading =
+            (if (jarLabels.nonEmpty) Seq(headingFor(jarLabels)) else Nil) ++ otherLabels
+          (hash, NoticeBlock(heading.mkString(", "), entries.head._1, jarLabels ++ otherLabels))
       }
       .sortBy { case (hash, block) => (-block.labels.size, hash) }
       .map(_._2)

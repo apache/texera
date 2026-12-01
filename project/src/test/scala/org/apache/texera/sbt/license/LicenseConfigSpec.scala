@@ -205,4 +205,37 @@ class LicenseConfigSpec extends AnyFlatSpec with Matchers {
     config.license("Apache-2.0") shouldBe defined
     config.isExcluded(Gav("org.apache.texera", "amber", "1.0")) shouldBe true
   }
+
+  it should "read license files, source kinds and configured notices" in {
+    val config = parse(
+      """licenses = [{ id = "MIT", category = A, heading = "MIT", file = "LICENSE-MIT.txt" }]
+        |sources = [{ name = "icons", license = "MIT", kind = "asset", bundled-in = "a:b", url = "u", paths = [] },
+        |           { name = "code", license = "MIT", bundled-in = "a:b", url = "u", paths = [] }]
+        |notices = [{ artifacts = ["pypi:aiohttp"], heading = "llhttp", text = "\n  MIT License\n" }]
+        |""".stripMargin
+    )
+    config.license("MIT").flatMap(_.file) shouldBe Some("LICENSE-MIT.txt")
+    config.sources.map(_.asset) shouldBe Seq(true, false)
+    config.notices.map(n => (n.heading, n.text)) shouldBe Seq("llhttp" -> "MIT License")
+    config.notices.head.matches(Gav("pypi", "aiohttp", "3.0")) shouldBe true
+  }
+
+  it should "reject an unknown source kind" in {
+    an[IllegalArgumentException] should be thrownBy parse(
+      twoLicenses + """sources = [{ name = "n", license = "Apache-2.0", kind = "font", bundled-in = "a:b", url = "u", paths = [] }]"""
+    )
+  }
+
+  it should "cite a text under licenses/ for every license of the project's configuration but Apache-2.0" in {
+    val config = LicenseConfig.load(TestFiles.projectFile("licensing/licenses.conf"))
+    val licensesDir =
+      new File(TestFiles.projectFile("licensing").getParentFile.getParentFile, "licenses")
+    config.licenses.filter(_.category != AsfCategory.X).filterNot(_.id == "Apache-2.0").foreach {
+      l =>
+        withClue(l.id) {
+          l.file shouldBe defined
+          new File(licensesDir, l.file.get).isFile shouldBe true
+        }
+    }
+  }
 }

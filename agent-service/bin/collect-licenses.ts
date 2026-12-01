@@ -16,15 +16,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Walk node_modules and emit a {name, version, license}[] manifest in
-// the same shape license-webpack-plugin produces for the frontend.
+// Walk node_modules and emit a {name, version, license, notice?}[] manifest
+// in the same shape license-webpack-plugin produces for the frontend. The
+// generated LICENSE and NOTICE of the agent-service image are built from it
+// (project/licensing/README.md).
 // Run after `bun install --production --frozen-lockfile`. Output goes
 // to stdout so a CI step can redirect it to dist/3rdpartylicenses.json.
 
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-type Entry = { name: string; version: string; license: string };
+type Entry = { name: string; version: string; license: string; notice?: string };
 
 function normalizeLicense(license: unknown): string {
   if (typeof license === "string") return license;
@@ -39,16 +41,29 @@ function normalizeLicense(license: unknown): string {
   return "UNKNOWN";
 }
 
+// The text of a package's NOTICE file(s); Apache-2.0 packages must have theirs passed on.
+async function readNotice(dir: string): Promise<string | undefined> {
+  const names = (await readdir(dir)).filter((f) => /^notice(\.(txt|md))?$/i.test(f)).sort();
+  const texts: string[] = [];
+  for (const f of names) {
+    const text = (await readFile(join(dir, f), "utf8")).replace(/\r\n?/g, "\n").trim();
+    if (text) texts.push(text);
+  }
+  return texts.length > 0 ? texts.join("\n\n") : undefined;
+}
+
 async function readPackageJson(dir: string): Promise<Entry | null> {
   try {
     const raw = await readFile(join(dir, "package.json"), "utf8");
     const pkg = JSON.parse(raw);
     if (!pkg.name || !pkg.version) return null;
     const license = pkg.license ?? pkg.licenses ?? "UNKNOWN";
+    const notice = await readNotice(dir);
     return {
       name: pkg.name,
       version: pkg.version,
       license: normalizeLicense(license),
+      ...(notice ? { notice } : {}),
     };
   } catch {
     return null;

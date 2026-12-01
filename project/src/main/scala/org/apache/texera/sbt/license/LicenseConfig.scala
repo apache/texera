@@ -58,8 +58,12 @@ object AsfCategory {
   *                   `subHeading` (e.g. CDDL 1.0 and CDDL 1.1)
   * @param subHeading optional heading within a shared section
   * @param urls       license URLs, as declared in POMs, that mean this license
-  * @param names      license names, as declared in POMs, that mean this license;
-  *                   only consulted when no URL matches
+  * @param names      license names, as declared in metadata (POM names, SPDX ids,
+  *                   Python trove classifiers), that mean this license; only
+  *                   consulted when no URL matches
+  * @param file       the license's full text in the distribution's licenses/
+  *                   directory, cited by its LICENSE section; None only for the
+  *                   Apache License, whose text heads the LICENSE itself
   */
 final case class LicenseSpec(
     id: String,
@@ -67,7 +71,8 @@ final case class LicenseSpec(
     heading: String,
     subHeading: Option[String],
     urls: Seq[String],
-    names: Seq[String]
+    names: Seq[String],
+    file: Option[String] = None
 )
 
 /** A `group:artifact[:version]` pattern; `*` matches any run of characters within one part. */
@@ -101,28 +106,44 @@ final case class LicenseOverride(artifacts: Seq[GavPattern], license: String, re
 }
 
 /**
-  * Third-party source code compiled into one of this project's own jars. It is listed
-  * whenever that jar is bundled.
+  * Third-party code or assets inside this project's own content (a jar, the
+  * frontend bundle, the Python sources). It is listed whenever that content ships.
   *
   * @param name      the upstream project
   * @param license   id of the [[LicenseSpec]] the code is under
-  * @param bundledIn the project's own artifact that contains the code
+  * @param bundledIn the project's own component that contains the code
   * @param url       the upstream project's home page
   * @param paths     where the code lives in this source tree
+  * @param asset     whether it is an asset (icons, logos) rather than code
   */
 final case class SourceComponent(
     name: String,
     license: String,
     bundledIn: GavPattern,
     url: String,
-    paths: Seq[String]
+    paths: Seq[String],
+    asset: Boolean = false
 )
+
+/**
+  * NOTICE text for components that do not ship it themselves (hyracks'
+  * `noticeUrl` overrides): added to the NOTICE whenever a matching component is
+  * bundled.
+  *
+  * @param artifacts the components the text belongs to
+  * @param heading   heading of its NOTICE block
+  * @param text      the attribution
+  */
+final case class ConfiguredNotice(artifacts: Seq[GavPattern], heading: String, text: String) {
+  def matches(gav: Gav): Boolean = artifacts.exists(_.matches(gav))
+}
 
 final case class LicenseConfig(
     licenses: Seq[LicenseSpec],
     overrides: Seq[LicenseOverride],
     sources: Seq[SourceComponent],
-    excludes: Seq[GavPattern]
+    excludes: Seq[GavPattern],
+    notices: Seq[ConfiguredNotice] = Nil
 ) {
   private val byId: Map[String, LicenseSpec] = licenses.map(l => l.id -> l).toMap
   private val byUrl: Map[String, LicenseSpec] =
@@ -204,7 +225,8 @@ object LicenseConfig {
     parse(ConfigFactory.parseFile(file).resolve())
   }
 
-  def parse(config: Config): LicenseConfig = {
+  def parse(unresolved: Config): LicenseConfig = {
+    val config = unresolved.resolve()
     def strings(c: Config, path: String): Seq[String] =
       if (c.hasPath(path)) c.getStringList(path).asScala.toList else Nil
     def optString(c: Config, path: String): Option[String] =
@@ -220,7 +242,8 @@ object LicenseConfig {
           heading = c.getString("heading"),
           subHeading = optString(c, "sub-heading"),
           urls = strings(c, "urls"),
-          names = strings(c, "names")
+          names = strings(c, "names"),
+          file = optString(c, "file")
         )
       },
       overrides = objects("overrides").map { c =>
@@ -236,10 +259,25 @@ object LicenseConfig {
           license = c.getString("license"),
           bundledIn = GavPattern(c.getString("bundled-in")),
           url = c.getString("url"),
-          paths = strings(c, "paths")
+          paths = strings(c, "paths"),
+          asset = optString(c, "kind") match {
+            case None | Some("source") => false
+            case Some("asset")         => true
+            case Some(other) =>
+              throw new IllegalArgumentException(
+                s"source ${c.getString("name")}: unknown kind '$other' (source or asset)"
+              )
+          }
         )
       },
-      excludes = strings(config, "excludes").map(GavPattern)
+      excludes = strings(config, "excludes").map(GavPattern),
+      notices = objects("notices").map { c =>
+        ConfiguredNotice(
+          artifacts = strings(c, "artifacts").map(GavPattern),
+          heading = c.getString("heading"),
+          text = c.getString("text").trim
+        )
+      }
     )
   }
 }

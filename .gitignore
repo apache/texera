@@ -1,5 +1,7 @@
 # Ignoring binary/output
 target/
+# Component inventories collected for license assembly (project/licensing/README.md)
+license-inputs/
 out/
 
 # Ignoring packages

@@ -17,10 +17,8 @@
  under the License.
 -->
 <#--
-  LICENSE of a Scala/Java binary distribution, generated from the jars it bundles.
-  Its layout is what bin/licensing/concat_license_binary.py parses to merge it with
-  the LICENSE-binary of the Python and npm content of an image, so keep section
-  headings in step with those files. Properties: `distribution` names what is
+  LICENSE of a binary distribution (a dist zip or a Docker image), generated
+  from the components it bundles. Properties: `distribution` names what is
   distributed (default "this service").
 -->
 ${apacheLicense}
@@ -28,23 +26,27 @@ ${apacheLicense}
 THIRD-PARTY COMPONENTS
 ================================================================================
 
-Apache Texera's binary distribution of ${distribution!"this service"} includes the following third-party components, grouped by license. Each section references licenses/ for the full text of the applicable license. Components under the Apache License, Version 2.0 are governed by the same license terms as Apache Texera itself and are listed for completeness.
+Apache Texera's binary distribution of ${distribution!"this service"} includes the following third-party components, grouped by license. Each section names the file under licenses/ that holds the full text of its license. Components under the Apache License, Version 2.0 are governed by the same license terms as Apache Texera itself and are listed for completeness.
 
 Locations within the distribution:
+<#if ecosystems?seq_contains("maven")>
 
-  - Scala/Java jars listed below ship under the lib/ directory of
-    the Universal zip.
-<#list sections as section>
-  <#list section.parts as part>
-    <#if part.sources?has_content>
-      <#assign hasSources = true>
-    </#if>
-  </#list>
-</#list>
-<#if hasSources!false>
+  - Scala/Java jars ship under the lib/ directory of the Java
+    distribution.
+</#if>
+<#if ecosystems?seq_contains("pypi")>
 
-  - Source files derived from third-party projects are compiled into
-    the bundled jars under lib/ and live at the listed paths in the
+  - Python packages are installed in the Python environment that
+    runs Python workers.
+</#if>
+<#if ecosystems?seq_contains("npm")>
+
+  - npm packages are compiled into the bundled JavaScript.
+</#if>
+<#if hasSources>
+
+  - Source files derived from third-party projects are compiled or
+    copied into the distribution and live at the listed paths in the
     Apache Texera source tree.
 </#if>
 
@@ -61,6 +63,10 @@ ${part.subHeading}
 ${part.subHeadingUnderline}
 
     </#if>
+    <#if part.file??>
+Full license text: licenses/${part.file}
+
+    </#if>
     <#if part.sources?has_content>
 Source files derived from third-party ${part.licenseId}-licensed projects:
       <#list part.sources as source>
@@ -72,15 +78,26 @@ Source files derived from third-party ${part.licenseId}-licensed projects:
       </#list>
 
     </#if>
-    <#if part.jars?has_content>
-Scala/Java jars:
-      <#list part.jars as jar>
-  - ${jar}
+    <#if part.assets?has_content>
+Third-party assets:
+      <#list part.assets as asset>
+  - ${asset.name}
+        <#list asset.paths as path>
+    ${path}
+        </#list>
+    ${asset.url}
       </#list>
 
     </#if>
+    <#list part.lists as list>
+${list.heading}
+      <#list list.entries as entry>
+  - ${entry}
+      </#list>
+
+    </#list>
   </#list>
 </#list>
-Individual jars may contain their own META-INF/LICENSE and META-INF/NOTICE
-files that apply to their specific contents; those files continue to govern
-the use of those components.
+Individual components may contain their own LICENSE and NOTICE files that
+apply to their specific contents; those files continue to govern the use of
+those components.

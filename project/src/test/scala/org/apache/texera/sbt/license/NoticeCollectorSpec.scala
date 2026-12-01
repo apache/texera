@@ -165,4 +165,37 @@ class NoticeCollectorSpec extends AnyFlatSpec with Matchers {
     NoticeCollector.pythonStrip("﻿BOM") shouldBe "﻿BOM"
   }
 
+  "collect" should "add package NOTICE texts, clustering them with jars that carry the same text" in {
+    val arrow = "Apache Arrow\nCopyright The Apache Software Foundation"
+    val blocks = NoticeCollector.collect(
+      Seq(
+        jar(
+          "1.jar",
+          "META-INF/NOTICE" -> arrow,
+          pomProperties("org.apache.arrow", "arrow-vector")
+        ) ->
+          "org.apache.arrow.arrow-vector-1.0.jar"
+      ),
+      Seq(
+        "pypi:pyarrow" -> s"\n$arrow\n",
+        "pypi:boto3" -> "AWS SDK",
+        "pypi:botocore" -> "AWS SDK",
+        "pypi:empty" -> " "
+      )
+    )
+    blocks shouldBe Seq(
+      NoticeBlock(
+        "org.apache.arrow.arrow-vector, pypi:pyarrow",
+        arrow,
+        Seq("org.apache.arrow.arrow-vector", "pypi:pyarrow")
+      ),
+      NoticeBlock("pypi:boto3, pypi:botocore", "AWS SDK", Seq("pypi:boto3", "pypi:botocore"))
+    )
+  }
+
+  it should "leave jar-only output as it was without package texts" in {
+    val j = jar("1.jar", "META-INF/NOTICE" -> "n", pomProperties("org.a", "b")) -> "org.a.b-1.jar"
+    NoticeCollector.collect(Seq(j), Nil) shouldBe NoticeCollector.collect(Seq(j))
+    NoticeCollector.collect(Seq(j)) shouldBe Seq(NoticeBlock("org.a.b", "n", Seq("org.a.b")))
+  }
 }
