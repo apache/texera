@@ -23,22 +23,20 @@ import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.github.tototoshi.csv.{CSVReader, DefaultCSVFormat}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.storage.DocumentFactory
 import org.apache.texera.amber.core.tuple.AttributeTypeUtils.inferSchemaFromRows
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
+import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{PhysicalOp, SchemaPropagationFunc}
+import org.apache.texera.amber.core.workflow.PhysicalOp
 import org.apache.texera.amber.operator.metadata.annotations.UIWidget
 import org.apache.texera.amber.operator.source.scan.ScanSourceOpDesc
-import org.apache.texera.amber.util.JSONUtils.objectMapper
+import org.apache.texera.amber.operator.{StandaloneCodeGenerator, StandaloneHelpers}
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 import java.io.IOException
-import java.net.URI
 
-class ParallelCSVScanSourceOpDesc extends ScanSourceOpDesc {
+class ParallelCSVScanSourceOpDesc extends ScanSourceOpDesc with StandaloneCodeGenerator {
 
-  // One character -- see CSVScanSourceOpDesc.
   @JsonProperty(defaultValue = ",")
   @JsonSchemaTitle("Delimiter")
   @JsonPropertyDescription("single character separating the fields on each line")
@@ -58,76 +56,65 @@ class ParallelCSVScanSourceOpDesc extends ScanSourceOpDesc {
       workflowId: WorkflowIdentity,
       executionId: ExecutionIdentity
   ): PhysicalOp = {
-    // fill in default values
     if (customDelimiter.forall(_.isEmpty)) {
       customDelimiter = Option(",")
     }
+    sourcePhysicalOp(
+      workflowId,
+      executionId,
+      "org.apache.texera.amber.operator.source.scan.csv.ParallelCSVScanSourceOpExec",
+      parallelizable = true
+    )
+  }
 
-    PhysicalOp
-      .sourcePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.source.scan.csv.ParallelCSVScanSourceOpExec",
-          objectMapper.writeValueAsString(this)
+  override def standaloneSourcePath(): Option[String] = fileName
+
+  override def standaloneHelpers(): Seq[String] = Seq(StandaloneHelpers.AttributeCasts)
+
+  override def generateStandaloneCode(): String = {
+    val ignoredWindow =
+      if (offset.isEmpty && limit.isEmpty) Seq.empty
+      else
+        Seq(
+          "# NOTE: this operator's limit and offset are ignored, as the parallel CSV reader ignores them."
         )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
-      .withParallelizable(true)
-      .withPropagateSchema(
-        SchemaPropagationFunc(_ => Map(operatorInfo.outputPorts.head.id -> sourceSchema()))
-      )
+    CsvScanSupport.generateStandaloneCode(
+      this,
+      customDelimiter,
+      hasHeader,
+      dtypeByType = Map(AttributeType.LONG -> "Int64", AttributeType.STRING -> "string"),
+      includeNaValuesBlank = true,
+      includeWindow = false,
+      declaredSchemaBody = { (readCall, declared) =>
+        val names = declared.getAttributes.map(a => pyStringLiteral(a.getName))
+        Seq(
+          readCall,
+          s"out1df.columns = [${names.mkString(", ")}]",
+          StandaloneCodeGenerator.parseDoubles("out1df", declared)
+        ).filter(_.nonEmpty).mkString("\n")
+      },
+      ignoredWindowPrefix = ignoredWindow
+    )
   }
 
   override def sourceSchema(): Schema = {
-    val delimiterChar = customDelimiter.filter(_.nonEmpty).getOrElse(",").charAt(0)
-    require(
-      fileResolved(),
-      "No file selected. Please select a valid .csv file from the 'File' dropdown in the right panel."
-    )
-
-    val uri = new URI(fileName.get)
-    if (uri.getScheme == "file") {
-      require(
-        new java.io.File(uri).isFile,
-        "The selected item is a folder or does not exist. Please select an actual .csv file from the 'File' dropdown."
-      )
-    }
+    val (uri, delimiterChar) = CsvScanSupport.resolveCsvUriAndDelimiter(this, customDelimiter)
     val file = DocumentFactory.openReadonlyDocument(uri).asFile()
     implicit object CustomFormat extends DefaultCSVFormat {
       override val delimiter: Char = delimiterChar
-
     }
     var reader: CSVReader = CSVReader.open(file)(CustomFormat)
     val firstRow: Array[String] = reader.iterator.next().toArray
     reader.close()
 
-    // reopen the file to read from the beginning
     reader = CSVReader.open(file.toPath.toString)(CustomFormat)
-    if (hasHeader)
-      reader.readNext()
+    if (hasHeader) reader.readNext()
 
     val attributeTypeList: Array[AttributeType] = inferSchemaFromRows(
-      reader.iterator
-        .take(inferSampleSize)
-        .map(seq => seq.toArray)
+      reader.iterator.take(inferSampleSize).map(seq => seq.toArray)
     )
-
     reader.close()
 
-    // build schema based on inferred AttributeTypes.
-    // Auto-rename blank header positions to `column-N` so empty CSV headers
-    // (e.g. a trailing comma) do not propagate empty attribute names to
-    // downstream Iceberg/Parquet writers, which reject them.
-    Schema().add(firstRow.indices.map { i =>
-      new Attribute(
-        if (hasHeader && firstRow(i).nonEmpty) firstRow(i) else s"column-${i + 1}",
-        attributeTypeList(i)
-      )
-    })
-
+    CsvScanSupport.buildSchemaFromFirstRow(firstRow, attributeTypeList, hasHeader)
   }
-
 }

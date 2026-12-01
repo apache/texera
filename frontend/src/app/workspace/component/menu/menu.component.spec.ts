@@ -49,6 +49,7 @@ import { loadPersistedHeatmapView, savePersistedHeatmapView } from "../../servic
 import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
 import { mockPoint, mockScanPredicate } from "../../service/workflow-graph/model/mock-workflow-data";
 import { FileSaverService } from "../../../dashboard/service/user/file/file-saver.service";
+import JSZip from "jszip";
 import type { ModalOptions } from "ng-zorro-antd/modal";
 import type { ComputingUnitSelectionComponent } from "../power-button/computing-unit-selection.component";
 import { WorkflowContent } from "../../../common/type/workflow";
@@ -58,6 +59,8 @@ import { USER_WORKFLOW, workspaceFormUrl } from "../../../app-routing.constant";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { MockGuiConfigService } from "../../../common/service/gui-config.service.mock";
 import { JupyterPanelService } from "../../service/jupyter-panel/jupyter-panel.service";
+import { WorkflowCompilingService } from "../../service/compile-workflow/workflow-compiling.service";
+import { CompilationState } from "../../types/workflow-compiling.interface";
 import type { Mocked } from "vitest";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { Privilege } from "../../../dashboard/type/share-access.interface";
@@ -76,8 +79,10 @@ describe("MenuComponent", () => {
   let notificationService: NotificationService;
   let location: Location;
   let validationStream$: BehaviorSubject<ValidationOutput>;
+  let compilationStream$: Subject<CompilationState>;
 
   beforeEach(async () => {
+    compilationStream$ = new Subject<CompilationState>();
     await TestBed.configureTestingModule({
       imports: [MenuComponent, HttpClientTestingModule, RouterTestingModule.withRoutes([]), NzModalModule],
       providers: [
@@ -94,6 +99,11 @@ describe("MenuComponent", () => {
           },
         },
         { provide: UserService, useClass: StubUserService },
+        {
+          // stubbed so the debounced compile request of the real service does not outlive the test injector
+          provide: WorkflowCompilingService,
+          useValue: { getCompilationStateInfoChangedStream: () => compilationStream$.asObservable() },
+        },
         ...commonTestProviders,
       ],
     }).compileComponents();
@@ -393,10 +403,51 @@ describe("MenuComponent", () => {
     });
   });
 
+  describe("kill button enablement", () => {
+    const killButton = () => fixture.nativeElement.querySelector("button[nzdanger]") as HTMLButtonElement;
+    const setConnected = (connected: boolean) =>
+      Object.defineProperty(component.workflowWebsocketService, "isConnected", {
+        get: () => connected,
+        configurable: true,
+      });
+
+    it.each([
+      [ExecutionState.Running, ComputingUnitState.NoComputingUnit, false, true],
+      [ExecutionState.Running, ComputingUnitState.NoComputingUnit, true, false],
+      [ExecutionState.Running, ComputingUnitState.Running, false, true],
+      [ExecutionState.Running, ComputingUnitState.Running, true, false],
+      [ExecutionState.Completed, ComputingUnitState.Running, false, true],
+      [ExecutionState.Completed, ComputingUnitState.Running, true, true],
+    ])(
+      "execution %s, unit status %s, socket connected %s: disabled %s",
+      (executionState, computingUnitStatus, connected, disabled) => {
+        component.executionState = executionState;
+        component.computingUnitStatus = computingUnitStatus;
+        setConnected(connected);
+
+        fixture.detectChanges();
+
+        expect(killButton().disabled).toBe(disabled);
+      }
+    );
+  });
+
   describe("getRunButtonBehavior", () => {
     it("returns 'Invalid Workflow' when the workflow is invalid", () => {
       component.isWorkflowValid = false;
       component.isWorkflowEmpty = false;
+
+      const behavior = component.getRunButtonBehavior();
+
+      expect(behavior.text).toBe("Invalid Workflow");
+      expect(behavior.icon).toBe("warning");
+      expect(behavior.disable).toBe(true);
+    });
+
+    it("returns 'Invalid Workflow' when the workflow does not compile", () => {
+      component.isWorkflowValid = true;
+      component.isWorkflowEmpty = false;
+      component.isWorkflowCompilable = false;
 
       const behavior = component.getRunButtonBehavior();
 
@@ -696,6 +747,78 @@ describe("MenuComponent", () => {
     expect(component.runDisable).toBe(true);
   });
 
+  describe("export as Python", () => {
+    // Exporting the valid part of the graph answers a workflow with a required
+    // value missing by leaving that operator and its links out, and handing back
+    // a script that runs and is not the workflow.
+    it("refuses a workflow the canvas reports errors on", () => {
+      const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
+      const convert = vi.spyOn(component["workflowToPythonService"], "convertToPython");
+      validationStream$.next({
+        errors: { "operator-1": { isValid: false, messages: { attribute: "required" } } } as any,
+        workflowEmpty: false,
+      });
+
+      component.onClickExportAsPython();
+
+      expect(convert).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+      expect(component.isTranslatingToPython).toBe(false);
+    });
+
+    it("refuses an empty workflow", () => {
+      vi.spyOn(notificationService, "error").mockImplementation(() => {});
+      const convert = vi.spyOn(component["workflowToPythonService"], "convertToPython");
+      validationStream$.next({ errors: {}, workflowEmpty: true });
+
+      component.onClickExportAsPython();
+
+      expect(convert).not.toHaveBeenCalled();
+    });
+
+    // The whole graph, not the valid part of it: the two agree once the workflow
+    // is valid, and asking for the valid part is what dropped operators.
+    it("sends the whole graph once the workflow is valid", () => {
+      const convert = vi
+        .spyOn(component["workflowToPythonService"], "convertToPython")
+        .mockReturnValue(of({ type: "success", pythonCode: "print(1)" } as any));
+      const validSubgraph = vi.spyOn(validationWorkflowService, "getValidTexeraGraph");
+      workflowActionService.addOperator(mockScanPredicate, mockPoint);
+      validationStream$.next({ errors: {}, workflowEmpty: false });
+
+      component.onClickExportAsPython();
+
+      expect(validSubgraph).not.toHaveBeenCalled();
+      expect(convert).toHaveBeenCalled();
+      expect(convert.mock.calls[0][0].operators).toHaveLength(1);
+    });
+
+    it("keeps the module the script imports for the download", () => {
+      vi.spyOn(component["workflowToPythonService"], "convertToPython").mockReturnValue(
+        of({ type: "success", pythonCode: "print(1)", helpersModule: "def f(): pass" } as any)
+      );
+      workflowActionService.addOperator(mockScanPredicate, mockPoint);
+      validationStream$.next({ errors: {}, workflowEmpty: false });
+
+      component.onClickExportAsPython();
+
+      expect(component.pythonHelpersModuleForModal).toBe("def f(): pass");
+    });
+
+    it("keeps the inputs the script reads under a new name", () => {
+      const renamedSources = [{ from: "Script.py", to: "Script-2.py" }];
+      vi.spyOn(component["workflowToPythonService"], "convertToPython").mockReturnValue(
+        of({ type: "success", pythonCode: "print(1)", renamedSources } as any)
+      );
+      workflowActionService.addOperator(mockScanPredicate, mockPoint);
+      validationStream$.next({ errors: {}, workflowEmpty: false });
+
+      component.onClickExportAsPython();
+
+      expect(component.pythonRenamedSourcesForModal).toEqual(renamedSources);
+    });
+  });
+
   describe("hasOperators", () => {
     it("returns false on an empty graph", () => {
       expect(component.hasOperators()).toBe(false);
@@ -786,6 +909,19 @@ describe("MenuComponent", () => {
       expect(component.computingUnitSelectionComponent.showAddComputeUnitModalVisible).not.toHaveBeenCalled();
     });
 
+    it("does nothing when the workflow does not compile", () => {
+      component.isWorkflowValid = true;
+      component.isWorkflowEmpty = false;
+      component.isWorkflowCompilable = false;
+      component.computingUnitStatus = ComputingUnitState.Running;
+      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflowWithEmailNotification");
+
+      component.runWorkflow();
+
+      expect(executeSpy).not.toHaveBeenCalled();
+      expect(component.computingUnitSelectionComponent.showAddComputeUnitModalVisible).not.toHaveBeenCalled();
+    });
+
     it("does nothing when the workflow is empty", () => {
       component.isWorkflowValid = true;
       component.isWorkflowEmpty = true;
@@ -819,7 +955,7 @@ describe("MenuComponent", () => {
       component.currentExecutionName = "exec-1";
       const executeSpy = vi
         .spyOn(executeWorkflowService, "executeWorkflowWithEmailNotification")
-        .mockImplementation(() => {});
+        .mockImplementation(() => true);
 
       component.runWorkflow();
 
@@ -846,7 +982,7 @@ describe("MenuComponent", () => {
       component.currentExecutionName = "";
       const executeSpy = vi
         .spyOn(executeWorkflowService, "executeWorkflowWithEmailNotification")
-        .mockImplementation(() => {});
+        .mockImplementation(() => true);
 
       component.runWorkflow();
 
@@ -890,7 +1026,7 @@ describe("MenuComponent", () => {
       } as unknown as Mocked<ComputingUnitSelectionComponent>;
       const executeSpy = vi
         .spyOn(executeWorkflowService, "executeWorkflowWithEmailNotification")
-        .mockImplementation(() => {});
+        .mockImplementation(() => true);
 
       component.runWorkflow();
 
@@ -1000,6 +1136,71 @@ describe("MenuComponent", () => {
     });
   });
 
+  it("copyPythonCodeToClipboard writes the generated Python script to the clipboard", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const successSpy = vi.spyOn(notificationService, "success").mockImplementation(() => {});
+    component.pythonCodeForModal = "print('hello')";
+
+    await component.copyPythonCodeToClipboard();
+
+    expect(writeText).toHaveBeenCalledWith("print('hello')");
+    expect(successSpy).toHaveBeenCalledWith("Python script copied to clipboard");
+    vi.unstubAllGlobals();
+  });
+
+  it("copyPythonCodeToClipboard says where the helper module is when the script imports one", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const successSpy = vi.spyOn(notificationService, "success").mockImplementation(() => {});
+    component.pythonCodeForModal = "from texera_helpers import f";
+    component.pythonHelpersModuleForModal = "def f(): pass";
+
+    await component.copyPythonCodeToClipboard();
+
+    expect(writeText).toHaveBeenCalledWith("from texera_helpers import f");
+    expect(successSpy).toHaveBeenCalledWith(
+      "Python script copied to clipboard. It needs the texera_helpers.py in the zip download next to it."
+    );
+    vi.unstubAllGlobals();
+  });
+
+  describe("downloadPythonZip", () => {
+    const download = async () => {
+      const saveAs = vi.spyOn(TestBed.inject(FileSaverService), "saveAs").mockImplementation(() => {});
+      await component.downloadPythonZip();
+      const [blob, name] = saveAs.mock.calls[0] as [Blob, string];
+      // jsdom's Blob has no arrayBuffer(), so it is read the way a browser without one would.
+      const bytes = await new Promise<ArrayBuffer>(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.readAsArrayBuffer(blob);
+      });
+      return { name, zip: await JSZip.loadAsync(bytes) };
+    };
+
+    it("zips the script with the module it imports, under the workflow name", async () => {
+      component.currentWorkflowName = "my-workflow";
+      component.pythonCodeForModal = "from texera_helpers import f";
+      component.pythonHelpersModuleForModal = "def f(): pass";
+
+      const { name, zip } = await download();
+
+      expect(name).toBe("my-workflow.zip");
+      expect(await zip.file("script.py")?.async("string")).toBe("from texera_helpers import f");
+      expect(await zip.file("texera_helpers.py")?.async("string")).toBe("def f(): pass");
+    });
+
+    it("zips the script alone when it imports nothing", async () => {
+      component.pythonCodeForModal = "print(1)";
+      component.pythonHelpersModuleForModal = undefined;
+
+      const { zip } = await download();
+
+      expect(Object.keys(zip.files)).toEqual(["script.py"]);
+    });
+  });
+
   // The export flags are reset when a menu is destroyed -- right on leaving the workspace, wrong on
   // a hand-over between a workflow's two views, where the results are kept. A menu mounting on
   // retained results asks for them to be recomputed rather than offering a dead button.
@@ -1015,14 +1216,6 @@ describe("MenuComponent", () => {
   });
 
   describe("version history", () => {
-    it("onClickGetAllVersions delegates to workflowVersionService.displayWorkflowVersions", () => {
-      const displaySpy = vi.spyOn(workflowVersionService, "displayWorkflowVersions").mockImplementation(() => {});
-
-      component.onClickGetAllVersions();
-
-      expect(displaySpy).toHaveBeenCalledTimes(1);
-    });
-
     it("closeParticularVersionDisplay delegates to workflowVersionService", () => {
       const closeSpy = vi.spyOn(workflowVersionService, "closeParticularVersionDisplay").mockImplementation(() => {});
 
@@ -1797,6 +1990,14 @@ describe("MenuComponent", () => {
         expect(run).toHaveBeenCalled();
         expect(kill).toHaveBeenCalled();
       });
+
+      it("explains the kill button with a tooltip", () => {
+        fixture.detectChanges();
+
+        expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
+          "Stop this run. A stopped run can't be resumed."
+        );
+      });
     });
 
     describe("toolbar", () => {
@@ -1951,6 +2152,53 @@ describe("MenuComponent", () => {
       } finally {
         stateFixture.destroy();
       }
+    });
+
+    it("re-applies the run button behavior on every compilation state event", () => {
+      component.isWorkflowValid = true;
+      component.isWorkflowEmpty = false;
+      component.computingUnitStatus = ComputingUnitState.Running;
+      component.executionState = ExecutionState.Uninitialized;
+      Object.defineProperty(component.workflowWebsocketService, "isConnected", {
+        get: () => true,
+        configurable: true,
+      });
+
+      compilationStream$.next(CompilationState.Failed);
+      expect(component.isWorkflowCompilable).toBe(false);
+      expect(component.runButtonText).toBe("Invalid Workflow");
+      expect(component.runDisable).toBe(true);
+
+      compilationStream$.next(CompilationState.Succeeded);
+      expect(component.isWorkflowCompilable).toBe(true);
+      expect(component.runButtonText).toBe("Run");
+      expect(component.runDisable).toBe(false);
+    });
+
+    it("keeps Pause and Resume when a compile fails after the run started", () => {
+      component.isWorkflowValid = true;
+      component.isWorkflowEmpty = false;
+      component.computingUnitStatus = ComputingUnitState.Running;
+      Object.defineProperty(component.workflowWebsocketService, "isConnected", {
+        get: () => true,
+        configurable: true,
+      });
+
+      component.executionState = ExecutionState.Running;
+      compilationStream$.next(CompilationState.Failed);
+      expect(component.runButtonText).toBe("Pause");
+      expect(component.runDisable).toBe(false);
+
+      component.executionState = ExecutionState.Paused;
+      compilationStream$.next(CompilationState.Failed);
+      expect(component.runButtonText).toBe("Resume");
+      expect(component.runDisable).toBe(false);
+
+      // the failure still blocks the next run once this one ends
+      component.executionState = ExecutionState.Completed;
+      compilationStream$.next(CompilationState.Failed);
+      expect(component.runButtonText).toBe("Invalid Workflow");
+      expect(component.runDisable).toBe(true);
     });
 
     it("deactivates the export button unless the feature is on and results exist", () => {

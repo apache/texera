@@ -19,6 +19,8 @@
 
 package org.apache.texera.web.service
 
+import com.fasterxml.jackson.databind.node.ObjectNode
+import org.apache.texera.amber.core.state.StateReferencing.literalReferences
 import org.apache.texera.amber.core.storage.RepositoryMountManager
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
 import org.apache.texera.amber.engine.architecture.coordinator.{UpdateExecutorCompleted, Workflow}
@@ -27,6 +29,8 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   WorkflowReconfigureRequest
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
+import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.web.SubscriptionManager
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.model.websocket.request.ModifyLogicRequest
@@ -37,7 +41,7 @@ import org.apache.texera.web.model.websocket.response.{
 import org.apache.texera.web.storage.{ExecutionReconfigurationStore, ExecutionStateStore}
 
 import java.util.UUID
-import scala.util.{Failure, Success}
+import scala.util.{Failure, Success, Try}
 
 class ExecutionReconfigurationService(
     client: AmberClient,
@@ -60,23 +64,51 @@ class ExecutionReconfigurationService(
     val newOp = modifyLogicRequest.operator
     val opId = newOp.operatorIdentifier
     val currentOp = workflow.logicalPlan.getOperator(opId)
-    val reconfiguredPhysicalOp =
-      currentOp.runtimeReconfiguration(
-        workflow.context.workflowId,
-        workflow.context.executionId,
-        currentOp,
-        newOp
+    if (refersToLoopVariables(currentOp) || refersToLoopVariables(newOp)) {
+      ModifyLogicResponse(
+        opId.id,
+        isValid = false,
+        s"${currentOp.operatorInfo.userFriendlyName} refers to loop variables, so it can't be " +
+          "changed while the workflow runs."
       )
-    reconfiguredPhysicalOp match {
-      case Failure(exception) => ModifyLogicResponse(opId.id, isValid = false, exception.getMessage)
-      case Success(op) => {
-        stateStore.reconfigurationStore.updateState(old =>
-          old.copy(unscheduledReconfigurations = old.unscheduledReconfigurations :+ op)
-        )
-        ModifyLogicResponse(opId.id, isValid = true, "")
+    } else {
+      // An operator that throws instead of returning Failure, such as one without a
+      // runtimeReconfiguration override, is reported as a rejected edit the same way.
+      val reconfiguredPhysicalOp =
+        Try(
+          currentOp.runtimeReconfiguration(
+            workflow.context.workflowId,
+            workflow.context.executionId,
+            currentOp,
+            newOp
+          )
+        ).flatten
+      reconfiguredPhysicalOp match {
+        case Failure(exception) =>
+          val reason = Option(exception.getMessage).getOrElse(exception.toString)
+          ModifyLogicResponse(opId.id, isValid = false, reason)
+        case Success(op) => {
+          stateStore.reconfigurationStore.updateState(old =>
+            old.copy(unscheduledReconfigurations = old.unscheduledReconfigurations :+ op)
+          )
+          ModifyLogicResponse(opId.id, isValid = true, "")
+        }
       }
     }
   }
+
+  /**
+    * Whether `op`, in the deployed operator's place, refers to loop variables: its sidecar names
+    * one (the compiler's final one on the deployed operator, the parse's typed ones on an edit),
+    * or it sits inside a loop block and holds a whole-string `$name`. The rebuilt executor would
+    * parse the placeholders after the loop state that writes them into its setting has arrived
+    * (`OperatorExecutor.registerState`), so nothing would ever set them.
+    */
+  private def refersToLoopVariables(op: LogicalOp): Boolean =
+    op.stateReferences.nonEmpty || (
+      workflow.logicalPlan.operatorsInsideLoopBlocks.contains(op.operatorIdentifier) &&
+        literalReferences(objectMapper.valueToTree[ObjectNode](op)).nonEmpty
+    )
 
   // actually performs all reconfiguration requests the user made during pause
   // sends ModifyLogic messages to operators and workers,

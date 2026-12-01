@@ -19,16 +19,17 @@
 
 package org.apache.texera.amber.operator.visualization.quiverPlot
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
-import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.PythonOperatorDescriptor
-import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
+import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
+import org.apache.texera.amber.operator.metadata.annotations.{AutofillAttributeName, SampleColumn}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 import javax.validation.constraints.NotNull
 
@@ -50,7 +51,7 @@ import javax.validation.constraints.NotNull
   }
 }
 """)
-class QuiverPlotOpDesc extends PythonOperatorDescriptor {
+class QuiverPlotOpDesc extends PythonVisualizationOpDesc {
 
   //property panel variable: 4 requires: {x,y,u,v}, all columns should only contain numerical data
 
@@ -72,6 +73,7 @@ class QuiverPlotOpDesc extends PythonOperatorDescriptor {
   @JsonSchemaTitle("u")
   @JsonPropertyDescription("Column for the vector component in the x-direction")
   @AutofillAttributeName
+  @SampleColumn("uvec")
   @NotNull(message = "u cannot be empty")
   var u: EncodableString = ""
 
@@ -79,16 +81,9 @@ class QuiverPlotOpDesc extends PythonOperatorDescriptor {
   @JsonSchemaTitle("v")
   @JsonPropertyDescription("Column for the vector component in the y-direction")
   @AutofillAttributeName
+  @SampleColumn("log2fc")
   @NotNull(message = "v cannot be empty")
   var v: EncodableString = ""
-
-  override def getOutputSchemas(
-      inputSchemas: Map[PortIdentity, Schema]
-  ): Map[PortIdentity, Schema] = {
-    val outputSchema = Schema()
-      .add("html-content", AttributeType.STRING)
-    Map(operatorInfo.outputPorts.head.id -> outputSchema)
-  }
 
   override def operatorInfo: OperatorInfo =
     OperatorInfo.forVisualization(
@@ -116,16 +111,11 @@ class QuiverPlotOpDesc extends PythonOperatorDescriptor {
          |
          |class ProcessTableOperator(UDFTableOperator):
          |
-         |    def render_error(self, error_msg):
-         |        return '''<h1>Quiver Plot is not available.</h1>
-         |                  <p>Reasons are: {} </p>
-         |               '''.format(error_msg)
+         |${runtimeError("Quiver Plot is not available.", plural = true)}
          |
          |    @overrides
          |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-         |        if table.empty:
-         |            yield {'html-content': self.render_error("Input table is empty.")}
-         |            return
+         |${emptyTableGuard("Input table is empty.", bodyIndent = 4)}
          |
          |        required_columns = {$x, $y, $u, $v}
          |        if not required_columns.issubset(table.columns):
@@ -153,10 +143,46 @@ class QuiverPlotOpDesc extends PythonOperatorDescriptor {
          |            yield {'html-content': self.render_error(f"Plotly error: {str(e)}")}
          |            return
          |
-         |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-         |        yield {'html-content': html}
+         |${plotlyHtmlYield()}
          |"""
     finalCode.encode
+  }
+
+  override def generateStandaloneCode(): String = {
+    val xLit = pyStringLiteral(x)
+    val yLit = pyStringLiteral(y)
+    val uLit = pyStringLiteral(u)
+    val vLit = pyStringLiteral(v)
+    s"""import plotly.figure_factory as ff
+       |
+       |${standaloneError("Quiver Plot is not available.", plural = true)}
+       |
+       |if in1df.empty:
+       |${standaloneErrorPage("Input table is empty.")}
+       |else:
+       |    table = in1df
+       |    required_columns = {$xLit, $yLit, $uLit, $vLit}
+       |    if not required_columns.issubset(table.columns):
+       |        with open(outputHtml, "w", encoding="utf-8") as output:
+       |            output.write(render_error(f"Input table must contain columns: {', '.join(required_columns)}"))
+       |    else:
+       |        table = table.dropna()
+       |        def type_check(value):
+       |            return isinstance(value, (int, float))
+       |        if any(not table[col].apply(type_check).all() for col in required_columns):
+       |            with open(outputHtml, "w", encoding="utf-8") as output:
+       |                output.write("Type error: All columns should only contain numerical data")
+       |        else:
+       |            try:
+       |                fig = ff.create_quiver(
+       |                    table[$xLit], table[$yLit],
+       |                    table[$uLit], table[$vLit],
+       |                    scale=0.1
+       |                )
+       |${standaloneFigure("Quiver plot", indent = 16)}
+       |            except Exception as e:
+       |                with open(outputHtml, "w", encoding="utf-8") as output:
+       |                    output.write(render_error(f"Plotly error: {str(e)}"))""".stripMargin
   }
 
 }

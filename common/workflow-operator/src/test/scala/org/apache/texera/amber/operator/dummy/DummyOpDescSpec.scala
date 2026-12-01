@@ -19,17 +19,11 @@
 
 package org.apache.texera.amber.operator.dummy
 
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{InputPort, OutputPort, PortIdentity, UnknownPartition}
-import org.apache.texera.amber.operator.PortDescription
+import org.apache.texera.amber.operator.{OperatorDescSpec, PortDescription}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class DummyOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class DummyOpDescSpec extends OperatorDescSpec {
 
   "DummyOpDesc.operatorInfo" should
     "advertise the Utility group and enable all dynamic / reconfiguration / customization flags" in {

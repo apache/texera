@@ -17,12 +17,11 @@
  * under the License.
  */
 
-import { AfterViewInit, Component, Input, OnInit, ViewChild } from "@angular/core";
+import { AfterViewInit, Component, OnInit, ViewChild } from "@angular/core";
 import { ActivatedRoute } from "@angular/router";
 import { NgIf } from "@angular/common";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzTooltipModule } from "ng-zorro-antd/tooltip";
 import {
   SearchResultsComponent,
   SearchResultsViewMode,
@@ -50,7 +49,6 @@ const HUB_VIEW_MODE_STORAGE_KEY = "texera.hub.dataset.viewMode";
     NgIf,
     NzButtonComponent,
     NzIconDirective,
-    NzTooltipModule,
     SortButtonComponent,
     FiltersComponent,
     SearchResultsComponent,
@@ -102,7 +100,6 @@ export class HubSearchResultComponent implements OnInit, AfterViewInit {
   }
   private masterFilterList: ReadonlyArray<string> | null = null;
 
-  @Input() public accessLevel?: string = undefined;
   public sortMethod = SortMethod.EditTimeDesc;
   lastSortMethod: SortMethod | null = null;
 

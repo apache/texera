@@ -20,27 +20,19 @@
 import { Component, OnInit, ViewChild } from "@angular/core";
 import { ActivatedRoute } from "@angular/router";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
-import { catchError, map, switchMap } from "rxjs/operators";
+import { catchError, filter, map, switchMap, tap } from "rxjs/operators";
 import { Observable, of } from "rxjs";
 import { format } from "date-fns";
 import { NgIf, NgClass, NgFor } from "@angular/common";
 import { FormsModule } from "@angular/forms";
-import { NzResizeEvent, NzResizableDirective, NzResizeHandleComponent } from "ng-zorro-antd/resizable";
 import { NzCardComponent, NzCardMetaComponent } from "ng-zorro-antd/card";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzTagComponent } from "ng-zorro-antd/tag";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { NzLayoutComponent, NzContentComponent, NzSiderComponent } from "ng-zorro-antd/layout";
-import { NzEmptyComponent } from "ng-zorro-antd/empty";
-import { NzCollapseComponent, NzCollapsePanelComponent } from "ng-zorro-antd/collapse";
 import { NzSelectComponent, NzOptionComponent } from "ng-zorro-antd/select";
 import { NzTabsComponent, NzTabComponent } from "ng-zorro-antd/tabs";
 import { NzDividerComponent } from "ng-zorro-antd/divider";
-import { NzInputDirective } from "ng-zorro-antd/input";
-import { NzSwitchComponent } from "ng-zorro-antd/switch";
 
 import {
   MODEL_FORMATS,
@@ -64,9 +56,8 @@ import {
   getRelativePathFromDatasetFileNode,
 } from "../../../../../common/type/datasetVersionFileTree";
 import { MarkdownDescriptionComponent } from "../../markdown-description/markdown-description.component";
-import { VersionUploaderComponent } from "../../version-uploader/version-uploader.component";
-import { UserDatasetFileRendererComponent } from "../../user-dataset/user-dataset-explorer/user-dataset-file-renderer/user-dataset-file-renderer.component";
-import { UserDatasetVersionFiletreeComponent } from "../../user-dataset/user-dataset-explorer/user-dataset-version-filetree/user-dataset-version-filetree.component";
+import { VersionsFilesBrowserComponent } from "../../versions-files-browser/versions-files-browser.component";
+import { ResourceDetailSettingsComponent } from "../../resource-detail-settings.component";
 
 @UntilDestroy()
 @Component({
@@ -83,27 +74,14 @@ import { UserDatasetVersionFiletreeComponent } from "../../user-dataset/user-dat
     NzTagComponent,
     ɵNzTransitionPatchDirective,
     NzIconDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    NzLayoutComponent,
-    NzContentComponent,
-    NzSiderComponent,
-    NzResizableDirective,
-    NzResizeHandleComponent,
-    NzEmptyComponent,
-    NzCollapseComponent,
-    NzCollapsePanelComponent,
     NzSelectComponent,
     NzOptionComponent,
     NzTabsComponent,
     NzTabComponent,
     NzDividerComponent,
-    NzInputDirective,
-    NzSwitchComponent,
     MarkdownDescriptionComponent,
-    VersionUploaderComponent,
-    UserDatasetFileRendererComponent,
-    UserDatasetVersionFiletreeComponent,
+    VersionsFilesBrowserComponent,
+    ResourceDetailSettingsComponent,
   ],
 })
 export class ModelDetailComponent implements OnInit {
@@ -142,8 +120,10 @@ export class ModelDetailComponent implements OnInit {
   public likeCount: number = 0;
   public isLiked: boolean = false;
 
-  public isRightBarCollapsed = false;
+  // The versions/files browser is presentational; its two toolbar flags live here (maximizing
+  // the file view also hides the page header) and are shared through two-way bindings.
   public isMaximized = false;
+  public isRightBarCollapsed = false;
 
   public isLogin: boolean = this.userService.isLogin();
   public currentUid: number | undefined = this.userService.getCurrentUser()?.uid;
@@ -153,13 +133,23 @@ export class ModelDetailComponent implements OnInit {
   public readonly frameworks = MODEL_FRAMEWORKS;
   public readonly formats = MODEL_FORMATS;
 
-  @ViewChild(VersionUploaderComponent) private versionUploader?: VersionUploaderComponent;
+  @ViewChild(VersionsFilesBrowserComponent) private versionsFilesBrowser?: VersionsFilesBrowserComponent<ModelVersion>;
 
   // Renaming mid-upload strands the in-flight parts under the old name, so the Settings tab
   // blocks it until the panel is idle.
   public uploadsInFlight = false;
 
-  formatSize = formatSize;
+  protected get overviewStatistics() {
+    return [
+      { label: "Created", value: this.modelCreationTime },
+      { label: "Last updated", value: this.latestVersionCreationTime || "—" },
+      { label: "Versions", value: this.versions.length },
+      { label: "Framework", value: this.modelFramework || "—" },
+      { label: "Format", value: this.modelFormat || "—" },
+      { label: "Latest version file", value: this.latestVersionFileName || "—" },
+      { label: "Latest version size", value: formatSize(this.latestVersionSize) },
+    ];
+  }
   formatCount = formatCount;
 
   constructor(
@@ -180,42 +170,32 @@ export class ModelDetailComponent implements OnInit {
       });
   }
 
-  // Resizable sider holding the version picker and the file tree.
-  MAX_SIDER_WIDTH = 600;
-  MIN_SIDER_WIDTH = 150;
-  siderWidth = 400;
-  id = -1;
-
-  onSideResize({ width }: NzResizeEvent): void {
-    cancelAnimationFrame(this.id);
-    this.id = requestAnimationFrame(() => {
-      this.siderWidth = width!;
-    });
-  }
-
   ngOnInit(): void {
     this.route.params
       .pipe(
-        switchMap(params => {
+        tap(params => {
           // Route params are strings, and the segment is whatever the URL carried: reject
           // anything that is not a positive integer once, here, rather than at each use.
           const mid = Number(params["mid"]);
           this.mid = Number.isInteger(mid) && mid > 0 ? mid : undefined;
           if (this.mid === undefined) {
             this.notificationService.error("This is not a valid model id");
-            return this.route.data;
+            return;
           }
           this.retrieveModelInfo();
           this.retrieveModelVersionList();
           this.loadHubActivity();
-          return this.route.data;
         }),
         untilDestroyed(this)
       )
       .subscribe();
   }
 
-  /** Opening the page counts as a view; the like state needs a signed-in viewer. */
+  /**
+   * Opening the page counts as a view; the like state needs a signed-in viewer. A reply that
+   * lands after the route has moved on to another model is dropped, so it cannot overwrite
+   * that model's values.
+   */
   private loadHubActivity(): void {
     if (!this.mid) {
       return;
@@ -223,12 +203,18 @@ export class ModelDetailComponent implements OnInit {
     const mid = this.mid;
     this.hubService
       .postView(mid, this.currentUid ?? 0, EntityType.Model)
-      .pipe(untilDestroyed(this))
+      .pipe(
+        filter(() => this.mid === mid),
+        untilDestroyed(this)
+      )
       .subscribe(count => (this.viewCount = count));
 
     this.hubService
       .getCounts([EntityType.Model], [mid], [ActionType.Like])
-      .pipe(untilDestroyed(this))
+      .pipe(
+        filter(() => this.mid === mid),
+        untilDestroyed(this)
+      )
       .subscribe(counts => (this.likeCount = counts[0]?.counts.like ?? 0));
 
     if (this.currentUid === undefined) {
@@ -236,7 +222,10 @@ export class ModelDetailComponent implements OnInit {
     }
     this.hubService
       .isLiked([mid], [EntityType.Model])
-      .pipe(untilDestroyed(this))
+      .pipe(
+        filter(() => this.mid === mid),
+        untilDestroyed(this)
+      )
       .subscribe(statuses => (this.isLiked = statuses[0]?.isLiked ?? false));
   }
 
@@ -258,9 +247,13 @@ export class ModelDetailComponent implements OnInit {
       return;
     }
     const mid = this.mid;
+    // As in loadHubActivity, a model that arrives after the route has moved on is dropped.
     this.modelService
       .getModel(mid, this.isLogin)
-      .pipe(untilDestroyed(this))
+      .pipe(
+        filter(() => this.mid === mid),
+        untilDestroyed(this)
+      )
       .subscribe({
         next: dashboardModel => {
           const model = dashboardModel.model;
@@ -294,11 +287,15 @@ export class ModelDetailComponent implements OnInit {
   private loadCoverImageUrl(mid: number): void {
     this.modelService
       .getModelCoverUrl(mid)
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: ({ url }) => (this.coverImageUrl = url),
-        error: () => (this.coverImageUrl = null),
-      });
+      .pipe(
+        map(({ url }) => url),
+        // A failed presign means no cover. Turned into a value here, a late failure is dropped
+        // by the filter below just like a late url (filter lets errors through).
+        catchError(() => of(null)),
+        filter(() => this.mid === mid),
+        untilDestroyed(this)
+      )
+      .subscribe(url => (this.coverImageUrl = url));
   }
 
   retrieveModelVersionList(): void {
@@ -448,26 +445,6 @@ export class ModelDetailComponent implements OnInit {
       .subscribe();
   }
 
-  async copyCurrentFilePath(): Promise<void> {
-    if (!this.currentDisplayedFileName) {
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(this.currentDisplayedFileName);
-      this.notificationService.success("File path copied to clipboard");
-    } catch {
-      this.notificationService.error("Failed to copy file path");
-    }
-  }
-
-  onClickScaleTheView(): void {
-    this.isMaximized = !this.isMaximized;
-  }
-
-  onClickHideRightBar(): void {
-    this.isRightBarCollapsed = !this.isRightBarCollapsed;
-  }
-
   isDownloadAllowed(): boolean {
     if (this.isOwner) {
       return true;
@@ -494,7 +471,7 @@ export class ModelDetailComponent implements OnInit {
           );
           // Undefined only when the panel is not rendered, which is the same write-access
           // condition that gates the tree's delete control.
-          this.versionUploader?.notePathStaged(relativePath);
+          this.versionsFilesBrowser?.notePathStaged(relativePath);
         },
         error: () => this.notificationService.error("Failed to delete the file"),
       });

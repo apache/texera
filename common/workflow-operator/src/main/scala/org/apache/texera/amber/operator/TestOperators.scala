@@ -19,7 +19,8 @@
 
 package org.apache.texera.amber.operator
 
-import org.apache.texera.amber.core.storage.FileResolver
+import org.apache.commons.vfs2.FileNotFoundException
+import org.apache.texera.amber.core.storage.{FileResolver, ScanFileResolver}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.operator.aggregate.{
   AggregateOpDesc,
@@ -30,13 +31,34 @@ import org.apache.texera.amber.operator.hashJoin.HashJoinOpDesc
 import org.apache.texera.amber.operator.keywordSearch.KeywordSearchOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.json.JSONLScanSourceOpDesc
-import org.apache.texera.amber.operator.source.sql.asterixdb.AsterixDBSourceOpDesc
 import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
 import org.apache.texera.amber.operator.udf.python.source.PythonUDFSourceOpDescV2
 
-import java.nio.file.Path
+import java.net.URI
+import java.nio.file.{Files, Path, Paths}
 
 object TestOperators {
+
+  /**
+    * The URI of a fixture file on the local disk.
+    *
+    * @throws FileNotFoundException if there is no such file
+    */
+  def localFileUri(path: String): URI = {
+    val filePath = Paths.get(path)
+    if (!Files.exists(filePath)) {
+      throw new FileNotFoundException(s"Local file $path does not exist")
+    }
+    filePath.toUri
+  }
+
+  /**
+    * Resolves the fixture files the scan operators below read: a path on the local disk, or the
+    * `file:` URI one of them was already given. Tests hand this to the compiler in place of a
+    * user's resolver, which knows nothing about local files.
+    */
+  val fixtureFileResolver: ScanFileResolver = fileName =>
+    if (FileResolver.isFileResolved(fileName)) new URI(fileName) else localFileUri(fileName)
 
   val parentDir = Path
     .of(sys.env.getOrElse("TEXERA_HOME", "."))
@@ -48,6 +70,8 @@ object TestOperators {
   val CountrySalesMediumCsvPath = s"$parentDir/src/test/resources/country_sales_medium.csv"
   val CountrySalesHeaderlessSmallCsvPath =
     s"$parentDir/src/test/resources/country_sales_headerless_small.csv"
+  val CountrySalesHeaderlessMultiLineDataCsvPath =
+    s"$parentDir/src/test/resources/country_sales_headerless_small_multi_line.csv"
   val CountrySalesSmallMultiLineCsvPath =
     s"$parentDir/src/test/resources/country_sales_small_multi_line.csv"
   val CountrySalesSmallMultiLineCustomDelimiterCsvPath =
@@ -66,9 +90,8 @@ object TestOperators {
 
   def headerlessSmallMultiLineDataCsvScanOpDesc(): CSVScanSourceOpDesc = {
     getCsvScanOpDesc(
-      CountrySalesHeaderlessSmallCsvPath,
-      header = false,
-      multiLine = true
+      CountrySalesHeaderlessMultiLineDataCsvPath,
+      header = false
     )
   }
 
@@ -86,14 +109,13 @@ object TestOperators {
 
   def getCsvScanOpDesc(
       fileName: String,
-      header: Boolean,
-      multiLine: Boolean = false
+      header: Boolean
   ): CSVScanSourceOpDesc = {
     val csvHeaderlessOp = new CSVScanSourceOpDesc()
     csvHeaderlessOp.fileName = Some(fileName)
     csvHeaderlessOp.customDelimiter = Some(",")
     csvHeaderlessOp.hasHeader = header
-    csvHeaderlessOp.setResolvedFileName(FileResolver.resolve(fileName))
+    csvHeaderlessOp.setResolvedFileName(localFileUri(fileName))
     csvHeaderlessOp
 
   }
@@ -102,7 +124,7 @@ object TestOperators {
     val jsonlOp = new JSONLScanSourceOpDesc
     jsonlOp.fileName = Some(fileName)
     jsonlOp.flatten = flatten
-    jsonlOp.setResolvedFileName(FileResolver.resolve(fileName))
+    jsonlOp.setResolvedFileName(localFileUri(fileName))
     jsonlOp
   }
 
@@ -137,17 +159,6 @@ object TestOperators {
     aggOp.aggregations = List(aggFunc)
     aggOp.groupByKeys = groupByAttributes
     aggOp
-  }
-
-  // TODO: use mock data to perform the test, remove dependency on the real AsterixDB
-  def asterixDBSourceOpDesc(): AsterixDBSourceOpDesc = {
-    val asterixDBOp = new AsterixDBSourceOpDesc()
-    asterixDBOp.host = "ipubmed4.ics.uci.edu" // AsterixDB at version 0.9.5
-    asterixDBOp.port = "default"
-    asterixDBOp.database = "twitter"
-    asterixDBOp.table = "ds_tweet"
-    asterixDBOp.limit = Some(1000)
-    asterixDBOp
   }
 
   def pythonOpDesc(): PythonUDFOpDescV2 = {

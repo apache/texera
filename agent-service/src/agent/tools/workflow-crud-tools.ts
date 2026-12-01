@@ -22,7 +22,7 @@ import { tool } from "ai";
 import { WorkflowState } from "../workflow-state";
 import { autoLayoutWorkflow } from "../util/auto-layout";
 import { WorkflowUtilService } from "../util/workflow-utils";
-import type { OperatorLink } from "../../types/workflow";
+import type { OperatorLink, PortDescription } from "../../types/workflow";
 import {
   createToolResult,
   createErrorResult,
@@ -43,6 +43,11 @@ export interface ToolContext {
     toolTimeoutMs?: number;
     executionTimeoutMs?: number;
   };
+  /**
+   * Executes an operator and returns the result as the execute tool words it. When it is set,
+   * adding or modifying an operator executes that operator too.
+   */
+  executeOperator?: (operatorId: string, options: { abortSignal?: AbortSignal }) => Promise<string>;
 }
 
 export const TOOL_NAME_ADD_OPERATOR = "addOperator";
@@ -55,6 +60,78 @@ function formatInputArgs(args: Record<string, any>): string {
     if (value !== undefined) compact[key] = value;
   }
   return `Input: ${JSON.stringify(compact)}`;
+}
+
+/** What a tool's description says about the execution that follows its change, if there is one. */
+function executionNote(context: ToolContext | undefined): string {
+  return context?.executeOperator
+    ? "\n\nThe operator is then executed, and this tool's result ends with the result or the error of that execution."
+    : "";
+}
+
+/**
+ * The result of a change that went through, followed by the result of executing the operator it
+ * changed. The execution is part of the tool call so that its result stays in the conversation:
+ * the agent reports numbers from it, and a later turn that found them in no tool result would take
+ * them for unverified. The change stands whatever the execution returns, so a failed or stopped
+ * execution follows the change's own line and never replaces it.
+ */
+async function withExecutionResult(
+  changeResult: string,
+  operatorId: string,
+  context: ToolContext | undefined,
+  abortSignal: AbortSignal | undefined
+): Promise<string> {
+  if (!context?.executeOperator) return changeResult;
+  try {
+    return `${changeResult}\n${await context.executeOperator(operatorId, { abortSignal })}`;
+  } catch (error: any) {
+    return `${changeResult}\n${createErrorResult(`Execution did not finish: ${error?.message || String(error)}`)}`;
+  }
+}
+
+/**
+ * Checks every port index and source operator in inputOperatorIds and returns the links to create,
+ * or the first error. It doesn't change the workflow, so callers must run it before any mutation.
+ */
+function resolveInputLinks(
+  workflowState: WorkflowState,
+  operatorId: string,
+  inputPorts: PortDescription[],
+  inputOperatorIds: Record<string, string[]> | undefined,
+  inputInfo: string
+): { links: Omit<OperatorLink, "linkID">[] } | { error: string } {
+  const links: Omit<OperatorLink, "linkID">[] = [];
+  for (const [portIndexStr, sourceOpIds] of Object.entries(inputOperatorIds ?? {})) {
+    if (!/^\d+$/.test(portIndexStr)) {
+      return { error: `Invalid input port index: "${portIndexStr}". Must be a non-negative integer. ${inputInfo}` };
+    }
+    const targetPortIdx = parseInt(portIndexStr, 10);
+    if (targetPortIdx >= inputPorts.length) {
+      return {
+        error: `Input port index ${targetPortIdx} out of range. Operator "${operatorId}" has ${inputPorts.length} input port(s). ${inputInfo}`,
+      };
+    }
+    const targetPortId = inputPorts[targetPortIdx].portID;
+
+    for (const sourceOpId of sourceOpIds) {
+      if (sourceOpId === operatorId) {
+        return { error: `Operator "${operatorId}" cannot be its own input source. ${inputInfo}` };
+      }
+      const sourceOp = workflowState.getOperator(sourceOpId);
+      if (!sourceOp) {
+        return {
+          error: `Source operator "${sourceOpId}" not found. Make sure it exists before referencing it in inputOperatorIds. ${inputInfo}`,
+        };
+      }
+      const sourcePortId = sourceOp.outputPorts.length > 0 ? sourceOp.outputPorts[0].portID : "output-0";
+      links.push({
+        source: { operatorID: sourceOpId, portID: sourcePortId },
+        target: { operatorID: operatorId, portID: targetPortId },
+      });
+    }
+  }
+  return { links };
 }
 
 export function createAddOperatorTool(
@@ -72,7 +149,7 @@ Examples:
    { "operatorId": "op1", "operatorType": "TableFileScan", "properties": { "fileName": "data.csv" }, "summary": "Load CSV data" }
 
 2. Add an operator with input connections:
-   { "operatorId": "op2", "operatorType": "TableFilter", "properties": { "predicates": [...] }, "inputOperatorIds": { "0": ["op1"] }, "summary": "Filter rows by condition" }`,
+   { "operatorId": "op2", "operatorType": "TableFilter", "properties": { "predicates": [...] }, "inputOperatorIds": { "0": ["op1"] }, "summary": "Filter rows by condition" }${executionNote(context)}`,
     inputSchema: z.object({
       operatorId: z
         .string()
@@ -91,13 +168,16 @@ Examples:
         ),
       summary: z.string().describe("Very brief summary of operator behavior. Within 5 words"),
     }),
-    execute: async (args: {
-      operatorId: string;
-      operatorType: string;
-      properties?: Record<string, any>;
-      inputOperatorIds?: Record<string, string[]>;
-      summary: string;
-    }) => {
+    execute: async (
+      args: {
+        operatorId: string;
+        operatorType: string;
+        properties?: Record<string, any>;
+        inputOperatorIds?: Record<string, string[]>;
+        summary: string;
+      },
+      options?: { abortSignal?: AbortSignal }
+    ) => {
       try {
         const inputInfo = formatInputArgs(args);
 
@@ -143,44 +223,21 @@ Examples:
           operatorProperties: { ...operator.operatorProperties, ...args.properties },
         };
 
+        const resolved = resolveInputLinks(
+          workflowState,
+          args.operatorId,
+          operator.inputPorts,
+          args.inputOperatorIds,
+          inputInfo
+        );
+        if ("error" in resolved) return createErrorResult(resolved.error);
+
         workflowState.addOperator(operator);
 
         const createdLinkPairs: { source: string; target: string }[] = [];
-        if (args.inputOperatorIds) {
-          const addedOperator = workflowState.getOperator(operator.operatorID)!;
-          for (const [portIndexStr, sourceOpIds] of Object.entries(args.inputOperatorIds)) {
-            const targetPortIdx = parseInt(portIndexStr, 10);
-            if (isNaN(targetPortIdx) || targetPortIdx < 0) {
-              return createErrorResult(
-                `Invalid input port index: "${portIndexStr}". Must be a non-negative integer. ${inputInfo}`
-              );
-            }
-            if (targetPortIdx >= addedOperator.inputPorts.length) {
-              return createErrorResult(
-                `Input port index ${targetPortIdx} out of range. Operator "${args.operatorId}" has ${addedOperator.inputPorts.length} input port(s). ${inputInfo}`
-              );
-            }
-            const targetPortId = addedOperator.inputPorts[targetPortIdx].portID;
-
-            for (const sourceOpId of sourceOpIds) {
-              const sourceOp = workflowState.getOperator(sourceOpId);
-              if (!sourceOp) {
-                return createErrorResult(
-                  `Source operator "${sourceOpId}" not found. Make sure it exists before referencing it in inputOperatorIds. ${inputInfo}`
-                );
-              }
-              const sourcePortId = sourceOp.outputPorts.length > 0 ? sourceOp.outputPorts[0].portID : "output-0";
-
-              const linkId = workflowState.generateLinkId();
-              const link: OperatorLink = {
-                linkID: linkId,
-                source: { operatorID: sourceOpId, portID: sourcePortId },
-                target: { operatorID: args.operatorId, portID: targetPortId },
-              };
-              workflowState.addLink(link);
-              createdLinkPairs.push({ source: sourceOpId, target: args.operatorId });
-            }
-          }
+        for (const link of resolved.links) {
+          workflowState.addLink({ linkID: workflowState.generateLinkId(), ...link });
+          createdLinkPairs.push({ source: link.source.operatorID, target: args.operatorId });
         }
 
         autoLayoutWorkflow(workflowState);
@@ -196,7 +253,12 @@ Examples:
           createdLinkPairs.length > 0 ? createdLinkPairs : undefined
         );
 
-        return createToolResult(resultMsg);
+        return await withExecutionResult(
+          createToolResult(resultMsg),
+          operator.operatorID,
+          context,
+          options?.abortSignal
+        );
       } catch (error: any) {
         return createErrorResult(error.message || String(error));
       }
@@ -216,7 +278,7 @@ Examples:
    { "operatorId": "join_op", "inputOperatorIds": { "0": ["users"], "1": ["orders"] }, "summary": "Re-link join inputs" }
 
 3. Modify both properties and links:
-   { "operatorId": "filter", "properties": { "predicates": [...] }, "inputOperatorIds": { "0": ["cleaned"] }, "summary": "Update filter and re-link" }`,
+   { "operatorId": "filter", "properties": { "predicates": [...] }, "inputOperatorIds": { "0": ["cleaned"] }, "summary": "Update filter and re-link" }${executionNote(context)}`,
     inputSchema: z.object({
       operatorId: z.string().describe("ID of the operator to modify"),
       properties: z.record(z.any()).optional().describe("Properties to update (merged with existing)"),
@@ -230,12 +292,15 @@ Examples:
         ),
       summary: z.string().describe("Very brief summary of operator behavior after your modification. Within 5 words"),
     }),
-    execute: async (args: {
-      operatorId: string;
-      properties?: Record<string, any>;
-      inputOperatorIds?: Record<string, string[]>;
-      summary?: string;
-    }) => {
+    execute: async (
+      args: {
+        operatorId: string;
+        properties?: Record<string, any>;
+        inputOperatorIds?: Record<string, string[]>;
+        summary?: string;
+      },
+      options?: { abortSignal?: AbortSignal }
+    ) => {
       try {
         const inputInfo = formatInputArgs(args);
 
@@ -253,6 +318,15 @@ Examples:
             );
           }
         }
+
+        const resolved = resolveInputLinks(
+          workflowState,
+          args.operatorId,
+          operator.inputPorts,
+          args.inputOperatorIds,
+          inputInfo
+        );
+        if ("error" in resolved) return createErrorResult(resolved.error);
 
         const createdLinkPairs: { source: string; target: string }[] = [];
         const deletedLinkPairs: { source: string; target: string }[] = [];
@@ -274,38 +348,9 @@ Examples:
             workflowState.deleteLink(link.linkID);
           }
 
-          for (const [portIndexStr, sourceOpIds] of Object.entries(args.inputOperatorIds)) {
-            const targetPortIdx = parseInt(portIndexStr, 10);
-            if (isNaN(targetPortIdx) || targetPortIdx < 0) {
-              return createErrorResult(
-                `Invalid input port index: "${portIndexStr}". Must be a non-negative integer. ${inputInfo}`
-              );
-            }
-            if (targetPortIdx >= operator.inputPorts.length) {
-              return createErrorResult(
-                `Input port index ${targetPortIdx} out of range. Operator "${args.operatorId}" has ${operator.inputPorts.length} input port(s). ${inputInfo}`
-              );
-            }
-            const targetPortId = operator.inputPorts[targetPortIdx].portID;
-
-            for (const sourceOpId of sourceOpIds) {
-              const sourceOp = workflowState.getOperator(sourceOpId);
-              if (!sourceOp) {
-                return createErrorResult(
-                  `Source operator "${sourceOpId}" not found. Make sure it exists before referencing it in inputOperatorIds. ${inputInfo}`
-                );
-              }
-              const sourcePortId = sourceOp.outputPorts.length > 0 ? sourceOp.outputPorts[0].portID : "output-0";
-
-              const linkId = workflowState.generateLinkId();
-              const link: OperatorLink = {
-                linkID: linkId,
-                source: { operatorID: sourceOpId, portID: sourcePortId },
-                target: { operatorID: args.operatorId, portID: targetPortId },
-              };
-              workflowState.addLink(link);
-              createdLinkPairs.push({ source: sourceOpId, target: args.operatorId });
-            }
+          for (const link of resolved.links) {
+            workflowState.addLink({ linkID: workflowState.generateLinkId(), ...link });
+            createdLinkPairs.push({ source: link.source.operatorID, target: args.operatorId });
           }
 
           autoLayoutWorkflow(workflowState);
@@ -317,7 +362,7 @@ Examples:
           deletedLinkPairs.length > 0 ? deletedLinkPairs : undefined
         );
 
-        return createToolResult(resultMsg);
+        return await withExecutionResult(createToolResult(resultMsg), args.operatorId, context, options?.abortSignal);
       } catch (error: any) {
         return createErrorResult(formatOperatorError(args.operatorId, error.message || String(error)));
       }

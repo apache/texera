@@ -18,7 +18,7 @@
  */
 
 import { DatePipe, Location, NgIf, NgFor, NgTemplateOutlet, AsyncPipe } from "@angular/common";
-import { Component, ElementRef, Input, OnDestroy, OnInit, ViewChild } from "@angular/core";
+import { Component, ElementRef, Input, OnDestroy, OnInit, TemplateRef, ViewChild } from "@angular/core";
 import { Router, RouterLink } from "@angular/router";
 import { UserService } from "../../../common/service/user/user.service";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
@@ -44,6 +44,7 @@ import { firstValueFrom, of } from "rxjs";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { ResultExportationComponent } from "../result-exportation/result-exportation.component";
 import { ReportGenerationService } from "../../service/report-generation/report-generation.service";
+import { WorkflowToPythonService } from "../../../dashboard/service/user/workflow-to-python/workflow-to-python.service";
 import { ShareAccessComponent } from "src/app/dashboard/component/user/share-access/share-access.component";
 import { PanelService } from "../../service/panel/panel.service";
 import { USER_WORKFLOW, workspaceFormUrl } from "../../../app-routing.constant";
@@ -74,6 +75,9 @@ import { NzSwitchComponent } from "ng-zorro-antd/switch";
 import { NzBadgeComponent } from "ng-zorro-antd/badge";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { JupyterPanelService } from "../../service/jupyter-panel/jupyter-panel.service";
+import { WorkflowCompilingService } from "../../service/compile-workflow/workflow-compiling.service";
+import { CompilationState } from "../../types/workflow-compiling.interface";
+import JSZip from "jszip";
 
 /**
  * MenuComponent is the top level menu bar that shows
@@ -141,6 +145,9 @@ export class MenuComponent implements OnInit, OnDestroy {
   public ComputingUnitState = ComputingUnitState; // make Angular HTML access enum definition
   public isWorkflowValid: boolean = true; // this will check whether the workflow error or not
   public isWorkflowEmpty: boolean = false;
+  // whether the last compilation of the workflow failed. A workflow that cannot compile cannot be executed,
+  // so it is treated the same way as one that fails the schema / port validation.
+  public isWorkflowCompilable: boolean = true;
   public isSaving: boolean = false;
   /** A Form View hand-over is in progress (saving, then the route); a second click is a no-op. */
   private handingOverToFormView = false;
@@ -154,6 +161,7 @@ export class MenuComponent implements OnInit, OnDestroy {
   public showNumWorkers: boolean = false;
   public showStatus: boolean = false;
   public showHeatmap: boolean = false;
+  public showResultPreview: boolean = true;
   public heatmapView: HeatmapView = HeatmapView.Runtime;
   public HeatmapView = HeatmapView; // make Angular HTML access enum definition
   protected readonly USER_WORKFLOW = USER_WORKFLOW;
@@ -164,6 +172,7 @@ export class MenuComponent implements OnInit, OnDestroy {
   @Input() public currentExecutionName: string = ""; // reset executionName
   @Input() public particularVersionDate: string = ""; // placeholder for the metadata information of a particular workflow version
   @ViewChild("workflowNameInput") workflowNameInput: ElementRef<HTMLInputElement> | undefined;
+  @ViewChild("workflowPythonScriptModal", { static: true }) workflowPythonScriptModal?: TemplateRef<void>;
 
   // variable bound with HTML to decide if the running spinner should show
   public runButtonText = "Run";
@@ -189,6 +198,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     private location: Location,
     public undoRedoService: UndoRedoService,
     public validationWorkflowService: ValidationWorkflowService,
+    private workflowCompilingService: WorkflowCompilingService,
     public workflowPersistService: WorkflowPersistService,
     public workflowVersionService: WorkflowVersionService,
     public userService: UserService,
@@ -205,6 +215,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     private warehouseService: WarehouseService,
     protected config: GuiConfigService,
     private router: Router,
+    private workflowToPythonService: WorkflowToPythonService,
     private jupyterPanelService: JupyterPanelService,
     private fileSaverService: FileSaverService
   ) {
@@ -234,6 +245,7 @@ export class MenuComponent implements OnInit, OnDestroy {
 
   public ngOnInit(): void {
     this.restorePersistedHeatmapOverlay();
+    this.showResultPreview = this.workflowActionService.getJointGraphWrapper().isResultPreviewEnabled();
     // The export flags are reset when a menu is destroyed, which is right when the workspace is
     // left and wrong when a workflow's two views hand over and the results are kept. Recompute
     // from what is in hand, so a menu arriving on retained results does not offer a dead button.
@@ -260,6 +272,16 @@ export class MenuComponent implements OnInit, OnDestroy {
       .subscribe(value => {
         this.isWorkflowEmpty = value.workflowEmpty;
         this.isWorkflowValid = Object.keys(value.errors).length === 0;
+        this.applyRunButtonBehavior(this.getRunButtonBehavior());
+      });
+
+    // the compilation errors are reported per operator on the canvas and in the result panel, but a workflow
+    // that cannot compile cannot be executed either, so the run button has to reflect the compilation state too
+    this.workflowCompilingService
+      .getCompilationStateInfoChangedStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(state => {
+        this.isWorkflowCompilable = state !== CompilationState.Failed;
         this.applyRunButtonBehavior(this.getRunButtonBehavior());
       });
 
@@ -334,6 +356,10 @@ export class MenuComponent implements OnInit, OnDestroy {
     document.body.removeChild(tempSpan);
   }
 
+  toggleResultPreview() {
+    this.workflowActionService.getJointGraphWrapper().setResultPreviewEnabled(this.showResultPreview);
+  }
+
   toggleNumWorkers() {
     this.workflowActionService
       .getJointGraphWrapper()
@@ -397,14 +423,27 @@ export class MenuComponent implements OnInit, OnDestroy {
     this.onClickRunHandler = behavior.onClick;
   }
 
+  // the execution states in which the run button starts a new run rather than controlling one
+  private buttonStartsRun(): boolean {
+    return [
+      ExecutionState.Uninitialized,
+      ExecutionState.Completed,
+      ExecutionState.Terminated,
+      ExecutionState.Killed,
+      ExecutionState.Failed,
+    ].includes(this.executionState);
+  }
+
   public getRunButtonBehavior(): {
     text: string;
     icon: string;
     disable: boolean;
     onClick: () => void;
   } {
-    // If workflow is invalid, always disable and show "Invalid Workflow"
-    if (!this.isWorkflowValid) {
+    // If workflow is invalid, always disable and show "Invalid Workflow". A failed compile
+    // does the same, but only where the button would start a run: a compile can answer
+    // after the run started, and it must not take Pause/Resume away from that run.
+    if (!this.isWorkflowValid || (!this.isWorkflowCompilable && this.buttonStartsRun())) {
       return {
         text: "Invalid Workflow",
         icon: "warning",
@@ -470,16 +509,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     // the click into the create-warehouse modal. Only in the states whose
     // button would start a run: mid-execution the button is Pause/Resume/Kill,
     // and losing the last warehouse must not take that control away.
-    if (
-      this.computingUnitSelectionComponent?.warehouseRequiredButMissing &&
-      [
-        ExecutionState.Uninitialized,
-        ExecutionState.Completed,
-        ExecutionState.Terminated,
-        ExecutionState.Killed,
-        ExecutionState.Failed,
-      ].includes(this.executionState)
-    ) {
+    if (this.computingUnitSelectionComponent?.warehouseRequiredButMissing && this.buttonStartsRun()) {
       return {
         text: "Warehouse",
         icon: "plus-circle",
@@ -725,6 +755,88 @@ export class MenuComponent implements OnInit, OnDestroy {
     this.jupyterPanelService.openJupyterNotebookPanel();
   }
 
+  public isTranslatingToPython = false;
+  public pythonCodeForModal = "";
+  public pythonHelpersModuleForModal?: string;
+  public pythonRenamedSourcesForModal: { from: string; to: string }[] = [];
+
+  public onClickExportAsPython(): void {
+    // Exporting the valid part of the graph answers a workflow with a required
+    // value missing by leaving that operator and its links out, and handing back
+    // a script that runs and is not the workflow. The button is disabled in that
+    // state; this says the same thing for a click that arrives another way.
+    if (this.isWorkflowEmpty || !this.isWorkflowValid) {
+      this.notificationService.error("This workflow cannot be exported yet: fix the errors the canvas reports first.");
+      return;
+    }
+
+    // The whole graph, now that it is known to be whole.
+    const logicalPlan = ExecuteWorkflowService.getLogicalPlanRequest(this.workflowActionService.getTexeraGraph());
+
+    this.isTranslatingToPython = true;
+    this.workflowToPythonService
+      .convertToPython(logicalPlan)
+      .pipe(untilDestroyed(this))
+      .subscribe({
+        next: response => {
+          this.isTranslatingToPython = false;
+          if (response.type === "success") {
+            this.pythonCodeForModal = response.pythonCode ?? "";
+            this.pythonHelpersModuleForModal = response.helpersModule;
+            this.pythonRenamedSourcesForModal = response.renamedSources ?? [];
+            this.modalService.create({
+              nzTitle: "Workflow as Python Script",
+              nzContent: this.workflowPythonScriptModal ?? "",
+              nzFooter: null,
+              nzWidth: 800,
+            });
+          } else {
+            this.notificationService.error(response.errorMessage ?? "Failed to translate workflow to Python.");
+          }
+        },
+        error: () => {
+          this.isTranslatingToPython = false;
+          this.notificationService.error("Request failed while translating workflow to Python.");
+        },
+      });
+  }
+
+  public async copyPythonCodeToClipboard(): Promise<void> {
+    if (!this.pythonCodeForModal) {
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(this.pythonCodeForModal);
+      // The copied script imports its helpers, so it does not run without the module.
+      this.notificationService.success(
+        this.pythonHelpersModuleForModal
+          ? "Python script copied to clipboard. It needs the texera_helpers.py in the zip download next to it."
+          : "Python script copied to clipboard"
+      );
+    } catch (error) {
+      this.notificationService.error("Failed to copy Python script");
+    }
+  }
+
+  /**
+   * The script as a zip, with the `texera_helpers.py` it imports beside it: Python finds a
+   * module in the script's own directory, so the unzipped folder runs with nothing installed.
+   * WorkflowToPythonTranslator keeps sources off both file names, since they unzip beside them.
+   */
+  public async downloadPythonZip(): Promise<void> {
+    if (!this.pythonCodeForModal) {
+      return;
+    }
+    const zip = new JSZip();
+    zip.file("script.py", this.pythonCodeForModal);
+    if (this.pythonHelpersModuleForModal) {
+      zip.file("texera_helpers.py", this.pythonHelpersModuleForModal);
+    }
+    const blob = await zip.generateAsync({ type: "blob" });
+    this.fileSaverService.saveAs(blob, `${this.currentWorkflowName || "workflow"}.zip`);
+  }
+
   public onClickExportWorkflow(): void {
     // The same shape the dashboard download produces (see exportedWorkflow): the content plus the
     // landing view as a sibling key, so a file exported here uploads as a form-default workflow too.
@@ -955,10 +1067,6 @@ export class MenuComponent implements OnInit, OnDestroy {
       });
   }
 
-  onClickGetAllVersions() {
-    this.workflowVersionService.displayWorkflowVersions();
-  }
-
   private handleWorkflowVersionDisplay(): void {
     this.workflowVersionService
       .getDisplayParticularVersionStream()
@@ -1030,7 +1138,7 @@ export class MenuComponent implements OnInit, OnDestroy {
    */
   runWorkflow(): void {
     // Use the existing flags that were already updated via subscriptions
-    if (!this.isWorkflowValid || this.isWorkflowEmpty) {
+    if (!this.isWorkflowValid || !this.isWorkflowCompilable || this.isWorkflowEmpty) {
       return;
     }
 

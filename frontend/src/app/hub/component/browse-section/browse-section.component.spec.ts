@@ -113,7 +113,7 @@ describe("BrowseSectionComponent", () => {
       expect(component.routeFor(workflow)).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "501"]);
 
       component.currentUid = 1;
-      component.ngOnChanges({} as any);
+      component.ngOnChanges();
 
       expect(component.routeFor(workflow)).toEqual([USER_WORKSPACE, "501"]);
     });
@@ -142,7 +142,7 @@ describe("BrowseSectionComponent", () => {
       } as unknown as DashboardEntry;
       component.entities = [entity];
       component.ngOnInit();
-      component.ngOnChanges({} as any);
+      component.ngOnChanges();
 
       expect(component.getCoverImage(entity)).toBe(PRESIGNED_COVER);
       expect(cover).toHaveBeenCalledTimes(1);
@@ -280,7 +280,7 @@ describe("BrowseSectionComponent rendering", () => {
     return fixture.nativeElement as HTMLElement;
   }
 
-  const entity = (over: Partial<Record<string, unknown>> = {}) =>
+  const entity = (over: Partial<Record<string, unknown>>) =>
     ({ id: 1, type: "dataset", accessibleUserIds: [], name: "flow", ...over }) as unknown as DashboardEntry;
 
   it("renders nothing at all for an empty section", () => {
@@ -326,7 +326,7 @@ describe("BrowseSectionComponent rendering", () => {
 
     img.dispatchEvent(new Event("error"));
 
-    expect(img.src).toContain("card_background.jpg");
+    expect(img.src).toContain("card_background.svg");
   });
 
   it("labels the avatar with the entity id", () => {

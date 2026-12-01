@@ -19,20 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.dumbbellPlot
 
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class DumbbellPlotOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
+class DumbbellPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   "DumbbellPlotOpDesc.operatorInfo" should
     "advertise the name and Basic visualization group" in {
@@ -56,9 +49,7 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with Matchers {
   "DumbbellPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new DumbbellPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "DumbbellPlotOpDesc.generatePythonCode" should "emit a Plotly Scatter (dumbbell) figure" in {

@@ -24,7 +24,6 @@ import { of, Subject, throwError } from "rxjs";
 import { MarkdownService } from "ngx-markdown";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { NgModel } from "@angular/forms";
-import { NzResizableDirective } from "ng-zorro-antd/resizable";
 import { By } from "@angular/platform-browser";
 import { commonTestImports, commonTestProviders } from "../../../../../common/testing/test-utils";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
@@ -195,9 +194,6 @@ describe("ModelDetailComponent", () => {
     return el as unknown as E;
   };
 
-  // The sider coalesces resize events into one write per animation frame.
-  const nextFrame = (): Promise<void> => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-
   // ─── loading the model ──────────────────────────────────────────────────────
 
   it("reads the mid off the route as a number and loads the model", () => {
@@ -277,6 +273,78 @@ describe("ModelDetailComponent", () => {
     create();
 
     expect(component.coverImageUrl).toBeNull();
+  });
+
+  /** Serves the route params from a subject, so a test can move the page to another model in place. */
+  const createWithRoute = (): Subject<Record<string, string>> => {
+    const params = new Subject<Record<string, string>>();
+    TestBed.overrideProvider(ActivatedRoute, { useValue: { params, data: of({}) } });
+    create();
+    return params;
+  };
+
+  it("keeps the new model's view count, like count and liked state when the old model's replies land late", () => {
+    const params = createWithRoute();
+
+    const lateViewCount = new Subject<number>();
+    const lateCounts = new Subject<unknown[]>();
+    const lateStatuses = new Subject<unknown[]>();
+    hubService["postView"].mockReturnValueOnce(lateViewCount);
+    hubService["getCounts"].mockReturnValueOnce(lateCounts);
+    hubService["isLiked"].mockReturnValueOnce(lateStatuses);
+    params.next({ mid: "5" });
+
+    hubService["postView"].mockReturnValueOnce(of(80));
+    hubService["getCounts"].mockReturnValueOnce(of([{ counts: { like: 8 } }]));
+    hubService["isLiked"].mockReturnValueOnce(of([{ isLiked: false }]));
+    params.next({ mid: "6" });
+
+    lateViewCount.next(50);
+    lateCounts.next([{ counts: { like: 5 } }]);
+    lateStatuses.next([{ isLiked: true }]);
+
+    expect([component.likeCount, component.viewCount, component.isLiked]).toEqual([8, 80, false]);
+  });
+
+  it("keeps the new model's details when the old model's reply lands late", () => {
+    const params = createWithRoute();
+
+    const lateModel = new Subject<unknown>();
+    modelService["getModel"].mockReturnValueOnce(lateModel);
+    params.next({ mid: "5" });
+    modelService["getModel"].mockReturnValueOnce(of(dashboardModel({ model: { mid: 6, name: "six" } })));
+    params.next({ mid: "6" });
+
+    lateModel.next(dashboardModel({ model: { name: "five" } }));
+
+    expect(component.modelName).toBe("six");
+  });
+
+  /** Opens 5 with its cover url still in flight, then moves on to 6, whose cover resolves at once. */
+  const leaveModelWithCoverInFlight = (): Subject<{ url: string }> => {
+    const params = createWithRoute();
+    const withCover = (mid: number) => of(dashboardModel({ model: { mid, coverImage: "v1/cover.png" } }));
+
+    const lateCoverUrl = new Subject<{ url: string }>();
+    modelService["getModel"].mockReturnValueOnce(withCover(5));
+    modelService["getModelCoverUrl"].mockReturnValueOnce(lateCoverUrl);
+    params.next({ mid: "5" });
+    modelService["getModel"].mockReturnValueOnce(withCover(6));
+    modelService["getModelCoverUrl"].mockReturnValueOnce(of({ url: "http://cover/6" }));
+    params.next({ mid: "6" });
+    return lateCoverUrl;
+  };
+
+  it("keeps the new model's cover when the old model's cover url lands late", () => {
+    leaveModelWithCoverInFlight().next({ url: "http://cover/5" });
+
+    expect(component.coverImageUrl).toBe("http://cover/6");
+  });
+
+  it("keeps the new model's cover when the old model's cover url fails late", () => {
+    leaveModelWithCoverInFlight().error(new Error("boom"));
+
+    expect(component.coverImageUrl).toBe("http://cover/6");
   });
 
   // ─── versions and the file tree ─────────────────────────────────────────────
@@ -457,29 +525,6 @@ describe("ModelDetailComponent", () => {
 
     render({ isOwner: false, modelIsDownloadable: true, modelIsPublic: false, userModelAccessLevel: "READ" });
     expect(component.isDownloadAllowed()).toBe(true);
-  });
-
-  // ─── the file path clipboard ────────────────────────────────────────────────
-
-  it("copies the open file's path and reports failure", async () => {
-    create();
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-
-    render({ currentDisplayedFileName: "/model/a/b/v1/model.pt" });
-    await component.copyCurrentFilePath();
-    expect(writeText).toHaveBeenCalledWith("/model/a/b/v1/model.pt");
-    expect(notificationService["success"]).toHaveBeenCalled();
-
-    writeText.mockImplementationOnce(() => Promise.reject(new Error("denied")));
-    await component.copyCurrentFilePath();
-    expect(notificationService["error"]).toHaveBeenCalled();
-
-    // Nothing open: no clipboard call at all.
-    writeText.mockClear();
-    render({ currentDisplayedFileName: "" });
-    await component.copyCurrentFilePath();
-    expect(writeText).not.toHaveBeenCalled();
   });
 
   // ─── template ───────────────────────────────────────────────────────────────
@@ -1021,13 +1066,13 @@ describe("ModelDetailComponent", () => {
     const root = openTab("Versions & Files");
 
     expect(root.querySelector("nz-sider")).not.toBeNull();
-    component.onClickHideRightBar();
+    // The browser owns the toolbar controls; the page keeps the two flags and feeds them back in.
+    component.isRightBarCollapsed = true;
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector("nz-sider")).toBeNull();
 
-    component.onClickScaleTheView();
+    component.isMaximized = true;
     fixture.detectChanges();
-    expect(component.isMaximized).toBe(true);
     expect(fixture.nativeElement.querySelector(".model-header")).toBeNull();
   });
 
@@ -1052,23 +1097,6 @@ describe("ModelDetailComponent", () => {
 
     expect(component.isLogin).toBe(true);
     expect(component.currentUid).toBe(42);
-  });
-
-  // ─── the resizable sider ────────────────────────────────────────────────────
-
-  it("stores the dragged sider width on the next animation frame", async () => {
-    create();
-    expect(component.siderWidth).toBe(400);
-
-    // A drag emits continuously; the component coalesces to one write per frame.
-    component.onSideResize({ width: 250, height: 999 });
-
-    // The write is deferred, not immediate — that deferral is the whole point of the
-    // requestAnimationFrame hop, and a synchronous assignment would land here.
-    expect(component.siderWidth).toBe(400);
-    await nextFrame();
-
-    expect(component.siderWidth).toBe(250);
   });
 
   // ─── guards against an absent model id ──────────────────────────────────────
@@ -1367,19 +1395,6 @@ describe("ModelDetailComponent", () => {
     render({ isOwner: false, modelIsDownloadable: false, modelIsPublic: true });
     expect(byTooltip("Download the file").disabled).toBe(true);
     expect(q<HTMLButtonElement>(fixture.nativeElement, ".spaced-button").disabled).toBe(true);
-  });
-
-  it("wires the sider's resize handle to the width the page keeps", async () => {
-    oneVersionWithOneFile();
-    create();
-    openTab("Versions & Files");
-
-    const sider = fixture.debugElement.query(By.directive(NzResizableDirective));
-    expect(sider).not.toBeNull();
-    sider.injector.get(NzResizableDirective).nzResize.emit({ width: 275, height: 0 });
-    await nextFrame();
-
-    expect(component.siderWidth).toBe(275);
   });
 
   it("wires the version picker to both the selection and the file tree", () => {

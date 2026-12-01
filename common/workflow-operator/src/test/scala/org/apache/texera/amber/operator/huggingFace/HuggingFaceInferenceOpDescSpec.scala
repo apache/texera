@@ -111,7 +111,9 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
     code should include("self.MAX_NEW_TOKENS")
     code should include("self.TEMPERATURE")
     // Parse — text-gen pulls choices[0].message.content out of the response.
-    code should include("""body["choices"][0]["message"]["content"]""")
+    code should include(
+      """content = self._chat_message_content(body)"""
+    )
   }
 
   it should "send the provider-specific model id on provider-scoped chat routes" in {
@@ -228,7 +230,9 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
       safeTemp = 0.0
     )
     TextGenCodegen.payloadPython(ctx) should include("self.MODEL_ID")
-    TextGenCodegen.parsePython(ctx) should include("""body["choices"][0]["message"]["content"]""")
+    TextGenCodegen.parsePython(ctx) should include(
+      """content = self._chat_message_content(body)"""
+    )
   }
 
   "image task family" should
@@ -245,7 +249,7 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
     code should include("self._read_image_input()")
     code should include("self._read_binary_value")
     code should include("self._compress_image_bytes")
-    code should include("""if content_type.startswith("image/"):""")
+    code should include("""if content_type.startswith(("image/", "audio/", "video/")):""")
   }
 
   it should
@@ -316,8 +320,8 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
     code should include("MAX_REMOTE_FETCH_BYTES")
     code should include("Remote file exceeds the")
     // all remote fetch sites route through the helper (no raw requests.get on these URLs)
-    code should include("_, data = self._fetch_remote_url(image_input)")
-    code should include("_, data = self._fetch_remote_url(audio_input)")
+    code should include("def _read_media_upload(self, value, error_message):")
+    code should include("_, data = self._fetch_remote_url(source)")
     code should include("_, data = self._fetch_remote_url(val)")
     code should include("raw_content_type, data = self._fetch_remote_url(url)")
     code should not include "def _audio_url_to_data_url"
@@ -507,7 +511,7 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
     )
     code should not include "data:audio/wav;base64"
     code should include(
-      """if content_type.startswith("audio/") or content_type.startswith("video/"):"""
+      """if content_type.startswith(("image/", "audio/", "video/")):"""
     )
   }
 
@@ -556,6 +560,7 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
     MediaGenCodegen.tasks.foreach { t =>
       val code = makeDesc(task = t).generatePythonCode()
       code should include("""payload = {"inputs": prompt_value}""")
+      code should include("""if "video" in body:""")
     }
   }
 
@@ -568,7 +573,9 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
     code should include("Context column")
     code should include("""payload = {"inputs": {"question": prompt_value, "context": ctx_val}}""")
     code should include("""body.get("answer", json.dumps(body))""")
-    code should include("""body["choices"][0]["message"]["content"]""")
+    code should include(
+      """content = self._chat_message_content(body)"""
+    )
   }
 
   it should "route table-question-answering with a precomputed table payload" in {
@@ -577,7 +584,9 @@ class HuggingFaceInferenceOpDescSpec extends AnyFlatSpec with Matchers {
     code should include("table_dict = {}")
     code should include("""payload = {"inputs": {"query": prompt_value, "table": table_dict}}""")
     code should include("""body.get("answer", json.dumps(body))""")
-    code should include("""body["choices"][0]["message"]["content"]""")
+    code should include(
+      """content = self._chat_message_content(body)"""
+    )
   }
 
   it should "route zero-shot-classification with candidate labels" in {

@@ -19,14 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.contourPlot
 
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-class ContourPlotOpDescSpec extends AnyFlatSpec with Matchers {
+class ContourPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   "ContourPlotOpDesc.operatorInfo" should
     "advertise the name and Scientific visualization group" in {
@@ -51,10 +50,7 @@ class ContourPlotOpDescSpec extends AnyFlatSpec with Matchers {
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new ContourPlotOpDesc
     // getOutputSchemas ignores its input; pass empty to prove that.
-    val out = op.getOutputSchemas(Map.empty)
-    out shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "ContourPlotOpDesc" should "round-trip its column fields through the polymorphic base" in {
@@ -113,5 +109,48 @@ class ContourPlotOpDescSpec extends AnyFlatSpec with Matchers {
     d.generatePythonCode() should include("grid_size = 10")
     d.gridSize = Some(25)
     d.generatePythonCode() should include("grid_size = 25")
+  }
+
+  it should "drop the rows a blank leaves unusable, and answer an emptied table" in {
+    // The drop names all three columns: griddata refuses a NaN coordinate, and a
+    // NaN in z quietly interpolates to an all-NaN grid, which draws an empty chart.
+    val code = plottingCode
+    code should include("table = table.dropna(subset=[")
+    code should include("if table.empty:")
+    code should include("Table should not have any empty/null values or fields.")
+  }
+
+  it should "answer a point set that cannot be triangulated" in {
+    // Guarded by a rank test rather than by catching the QhullError, so a genuine
+    // failure inside griddata still surfaces as one.
+    val code = plottingCode
+    code should include("np.linalg.matrix_rank(points - points.mean(axis=0)) < 2")
+    code should include("no area to contour")
+  }
+
+  it should "define the render_error it now calls" in {
+    plottingCode should include("def render_error(self, error_msg)")
+  }
+
+  "ContourPlotOpDesc.generateStandaloneCode" should
+    "leave the rest of the script running when it cannot contour" in {
+    // The exported block is one operator among many in a single script, so the
+    // guard branches around the plot rather than ending the process.
+    val code = configured.generateStandaloneCode()
+    code should include("no area to contour")
+    code should not include "SystemExit"
+    code should not include "sys.exit"
+  }
+
+  /** The emitted code for a fully configured operator, which the guards above read. */
+  private def plottingCode: String = configured.generatePythonCode()
+
+  private def configured: ContourPlotOpDesc = {
+    val d = new ContourPlotOpDesc
+    d.x = "lon"
+    d.y = "lat"
+    d.z = "elev"
+    d.coloringMethod = ContourPlotColoringFunction.HEATMAP
+    d
   }
 }

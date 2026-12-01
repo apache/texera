@@ -15,6 +15,11 @@
     "secure": false,
     "changeOrigin": true
   },
+  "/api/results": {
+    "target": "http://localhost:9102",
+    "secure": false,
+    "changeOrigin": true
+  },
   "/api/models": {
     "target": "http://localhost:9096",
     "secure": false,
@@ -26,6 +31,11 @@
     "changeOrigin": true
   },
   "/api/compile": {
+    "target": "http://localhost:9090",
+    "secure": false,
+    "changeOrigin": true
+  },
+  "/api/workflow-to-python": {
     "target": "http://localhost:9090",
     "secure": false,
     "changeOrigin": true

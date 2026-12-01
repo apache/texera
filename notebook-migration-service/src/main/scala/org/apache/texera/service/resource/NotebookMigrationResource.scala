@@ -26,6 +26,7 @@ import jakarta.ws.rs._
 import jakarta.ws.rs.core._
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.SqlServer
+import org.apache.texera.dao.SqlStates
 import org.jooq.JSONB
 import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
@@ -401,7 +402,7 @@ object NotebookMigrationResource extends LazyLogging {
       // Backstop for the pre-check TOCTOU race: two writers on a shared workflow can both
       // pass the existence check, then one INSERT trips the UNIQUE(wid) constraint. Translate
       // that (Postgres SQLState 23505) to a 409 rather than a generic 500.
-      case e: DataAccessException if e.sqlState == "23505" =>
+      case e: DataAccessException if e.sqlState == SqlStates.UNIQUE_VIOLATION =>
         Response
           .status(Response.Status.CONFLICT)
           .entity(errorJson("A notebook is already stored for this workflow"))
@@ -443,7 +444,6 @@ object NotebookMigrationResource extends LazyLogging {
       // UNIQUE constraint and add a vid filter here.
       val result = dsl
         .select(
-          Notebook.NOTEBOOK.NID,
           Notebook.NOTEBOOK.NOTEBOOK_,
           WorkflowNotebookMapping.WORKFLOW_NOTEBOOK_MAPPING.MAPPING
         )
@@ -459,12 +459,10 @@ object NotebookMigrationResource extends LazyLogging {
       if (result == null) {
         Response.ok("""{"exists": false}""").build()
       } else {
-        val nid: Int = result.getValue(Notebook.NOTEBOOK.NID)
         val notebookJson: String =
-          result.get(Notebook.NOTEBOOK.NOTEBOOK_).asInstanceOf[JSONB].data()
+          result.get(Notebook.NOTEBOOK.NOTEBOOK_).data()
         val mappingJson: String = result
           .get(WorkflowNotebookMapping.WORKFLOW_NOTEBOOK_MAPPING.MAPPING)
-          .asInstanceOf[JSONB]
           .data()
 
         Response

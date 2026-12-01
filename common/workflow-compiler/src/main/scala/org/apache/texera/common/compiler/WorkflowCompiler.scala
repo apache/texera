@@ -30,7 +30,11 @@ import org.apache.texera.common.compiler.WorkflowCompiler.{
 }
 import org.apache.texera.common.compiler.model.{LogicalPlan, LogicalPlanPojo}
 import org.apache.texera.amber.core.executor.OpExecWithCode
-import org.apache.texera.amber.core.state.StateReferencing.literalReferences
+import org.apache.texera.amber.core.state.StateReferencing.{
+  literalReferences,
+  noLoopVariableReferences
+}
+import org.apache.texera.amber.core.storage.ScanFileResolver
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
@@ -42,7 +46,7 @@ import org.apache.texera.amber.core.workflow.{
 }
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.StackTraceUtils.getStackTraceWithAllCauses
 
@@ -82,16 +86,19 @@ object WorkflowCompiler {
   /**
     * Makes `logicalOp`'s `stateReferences` sidecar final, before its physical plan serializes it
     * into the executor's descString. Inside a loop block it adds every whole-string `$name` value
-    * of the operator's JSON (`StateReferencing.literalReferences`). Outside every block a string
-    * such as "$AAPL" stays a literal, and a typed placeholder (the user wrote "$n" for an Int),
-    * which nothing would bind, is an error; it stays in the sidecar, so a recompile reports it too.
+    * of the operator's JSON (`StateReferencing.literalReferences`), and an entry in a property that
+    * cannot hold a loop variable is an error (`referencesInNoLoopVariableProperties`). Outside
+    * every block a string such as "$AAPL" stays a literal, and a typed placeholder (the user wrote
+    * "$n" for an Int), which nothing would bind, is an error; it stays in the sidecar, so a
+    * recompile reports it too.
     */
   def normalizeStateReferences(logicalOp: LogicalOp, plan: LogicalPlan): Option[Throwable] =
     if (plan.operatorsInsideLoopBlocks.contains(logicalOp.operatorIdentifier)) {
       logicalOp.stateReferences =
         literalReferences(objectMapper.valueToTree[ObjectNode](logicalOp)) ++
           logicalOp.stateReferences
-      inputsAheadOfLoopState(logicalOp, plan)
+      referencesInNoLoopVariableProperties(logicalOp)
+        .orElse(inputsAheadOfLoopState(logicalOp, plan))
     } else {
       Option.when(logicalOp.stateReferences.nonEmpty) {
         new IllegalArgumentException(
@@ -100,6 +107,25 @@ object WorkflowCompiler {
         )
       }
     }
+
+  /**
+    * The loop state writes a loop variable into the operator's setting only once the workflow runs,
+    * but a property marked `NoLoopVariable` -- the name or type of an output column, or what an
+    * input is partitioned on -- has been built into the plan by then: from the placeholder. A
+    * Projection alias "$a" would output a column named "$a", null in every row; a SortPartitions
+    * domain would stay 0 to 0. A reference there is an error instead.
+    */
+  private def referencesInNoLoopVariableProperties(logicalOp: LogicalOp): Option[Throwable] = {
+    val references = noLoopVariableReferences(logicalOp)
+    Option.when(references.nonEmpty) {
+      val those = if (references.size == 1) "that property" else "those properties"
+      new IllegalArgumentException(
+        s"${logicalOp.operatorInfo.userFriendlyName} cannot refer to loop variables " +
+          s"(${formatReferences(references)}): its output schema or partitioning is built from " +
+          s"$those when the workflow is compiled, before the loop runs"
+      )
+    }
+  }
 
   /**
     * The first tuple fails on a loop variable its state has not written yet, and the states of
@@ -214,9 +240,12 @@ case class WorkflowCompilationResult(
   * the other; the engine `Workflow` wrapper stays in amber as a thin adapter over
   * [[WorkflowCompilationResult]]. `outputPortsNeedingStorage` is always computed — the
   * editing-path caller simply ignores it — keeping both paths on one code path.
+  *
+  * @param fileResolver resolves scan source file names to URIs.
   */
 class WorkflowCompiler(
-    context: WorkflowContext
+    context: WorkflowContext,
+    fileResolver: ScanFileResolver
 ) extends LazyLogging {
 
   /**
@@ -278,10 +307,12 @@ class WorkflowCompiler(
               // **Check for Python-based operator errors during code generation**
               if (physicalOp.isPythonBased) {
                 val code = physicalOp.getCode
-                val exceptionPattern = """#EXCEPTION DURING CODE GENERATION:\s*(.*)""".r
+                // A failed generation leaves the marker at the very start of the code; everything
+                // after it, across all lines, is the failure message.
+                val marker = PythonOperatorDescriptor.CodeGenerationFailureMarker
 
-                exceptionPattern.findFirstMatchIn(code).foreach { matchResult =>
-                  val errorMessage = matchResult.group(1).trim
+                if (code.startsWith(marker)) {
+                  val errorMessage = code.drop(marker.length).trim
                   val error =
                     new RuntimeException(s"Operator is not configured properly: $errorMessage")
 
@@ -348,7 +379,7 @@ class WorkflowCompiler(
     val logicalPlan: LogicalPlan = LogicalPlan(logicalPlanPojo)
 
     // 2. resolve the file name in each scan source operator
-    logicalPlan.resolveScanSourceOpFileName(errorList)
+    logicalPlan.resolveScanSourceOpFileName(fileResolver, errorList)
 
     // 3. expand the logical plan to the physical plan, and get the output ports that need storage
     val (physicalPlan, outputPortsNeedingStorage) =

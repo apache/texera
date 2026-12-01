@@ -19,17 +19,18 @@
 
 package org.apache.texera.amber.operator.distinct
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.util.PythonTestSupport.{
+  NeedsPythonPackages,
+  canImport,
+  configuredPython,
+  runPassing
+}
+import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.workflow.{HashPartition, SinglePartition, UnknownPartition}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class DistinctOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class DistinctOpDescSpec extends OperatorDescSpec {
 
   // ---------------------------------------------------------------------------
   // operatorInfo — descriptor metadata
@@ -58,12 +59,7 @@ class DistinctOpDescSpec extends AnyFlatSpec with Matchers {
     "wire the DistinctOpExec class name into the OpExecInitInfo" in {
     val op = new DistinctOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.distinct.DistinctOpExec"
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.distinct.DistinctOpExec")
   }
 
   it should "require HashPartition on the single input port" in {
@@ -107,11 +103,47 @@ class DistinctOpDescSpec extends AnyFlatSpec with Matchers {
     a.operatorIdentifier should not equal b.operatorIdentifier
   }
 
-  // The JVM operator keeps the first occurrence of a duplicate, which is what
-  // drop_duplicates does by default, so the emitted line says nothing about order.
-  "DistinctOpDesc.generateStandaloneCode" should "drop duplicates in place" in {
-    (new DistinctOpDesc).generateStandaloneCode() shouldBe
-      "out1df = in1df.drop_duplicates(ignore_index=True)"
-  }
+  // The engine's LinkedHashSet compares rows with Scala's ==, under which NaN
+  // equals nothing, and hashes them by each double's bits, which tell 0.0 from
+  // -0.0. A repeated finite value and a repeated null are the controls, and the
+  // rows are compared in order, since the first of each is the one kept.
+  "DistinctOpDesc.generateStandaloneCode" should
+    "keep the rows the engine keeps for NaN and signed zero" taggedAs NeedsPythonPackages in {
+    val python = configuredPython().getOrElse(cancel("No runnable python executable"))
+    if (!canImport(python, "pandas", "numpy")) cancel(s"'$python' cannot import pandas")
 
+    val values: Seq[java.lang.Double] =
+      Seq(1.0, Double.NaN, 0.0, -0.0, null, 1.0, Double.NaN, null, -0.0)
+    val schema = Schema().add("v", AttributeType.DOUBLE)
+
+    val exec = new DistinctOpExec
+    exec.open()
+    values.foreach(v => exec.processTuple(Tuple(schema, Array[Any](v)), 0))
+    val engine = exec
+      .onFinish(0)
+      .map(_.getFields.head match {
+        case null                           => "None"
+        case d: java.lang.Double if d.isNaN => "nan"
+        case d                              => d.toString
+      })
+      .toList
+    exec.close()
+
+    val desc = new DistinctOpDesc
+    val pyValues =
+      values.map(v => if (v == null) "None" else if (v.isNaN) "np.nan" else v.toString)
+    val driver =
+      s"""import pandas as pd, numpy as np
+         |vals = [${pyValues.mkString(", ")}]
+         |mask = np.array([v is None for v in vals])
+         |in1df = pd.DataFrame({"v": pd.arrays.FloatingArray(
+         |    np.array([0.0 if v is None else v for v in vals]), mask)})
+         |${(desc.standaloneHelpers() :+ desc.generateStandaloneCode()).mkString("\n")}
+         |for v in out1df["v"]:
+         |    print("None" if v is pd.NA else repr(float(v)))
+         |""".stripMargin
+    runPassing(python, "distinct-nan-zero-", driver) { out =>
+      out.linesIterator.toList shouldBe engine
+    }
+  }
 }

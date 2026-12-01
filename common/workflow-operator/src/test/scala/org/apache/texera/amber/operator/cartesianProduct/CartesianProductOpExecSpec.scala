@@ -29,7 +29,6 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
   val rightPort: Int = 1
 
   var opDesc: CartesianProductOpDesc = _
-  var opExec: CartesianProductOpExec = _
 
   def generate_tuple(schema: Schema, value: Option[Int]): Tuple = {
     Tuple
@@ -57,6 +56,30 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     opDesc = new CartesianProductOpDesc()
   }
 
+  private def runCartesianProduct(
+      leftSchema: Schema,
+      rightSchema: Schema,
+      numLeftTuples: Int,
+      numRightTuples: Int
+  ): List[TupleLike] = {
+    val opExec = new CartesianProductOpExec()
+    opExec.open()
+    try {
+      (1 to numLeftTuples).foreach(value =>
+        assert(opExec.processTuple(generate_tuple(leftSchema, Some(value)), leftPort).isEmpty)
+      )
+      assert(opExec.onFinish(leftPort).isEmpty)
+      val outputTuples = (numLeftTuples + 1 to numLeftTuples + numRightTuples)
+        .map(value => opExec.processTuple(generate_tuple(rightSchema, Some(value)), rightPort))
+        .iterator
+        .flatten
+        .toList
+      assert(opExec.onFinish(rightPort).isEmpty)
+      assert(outputTuples.size == numLeftTuples * numRightTuples)
+      outputTuples
+    } finally opExec.close()
+  }
+
   it should "work with basic two input streams with no duplicate attribute names" in {
     val numLeftSchemaAttributes: Int = 3
     val numRightSchemaAttributes: Int = 3
@@ -65,37 +88,11 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
 
     val leftSchema = generate_schema("left", numLeftSchemaAttributes)
     val rightSchema = generate_schema("right", numRightSchemaAttributes)
+    val outputTuples = runCartesianProduct(leftSchema, rightSchema, numLeftTuples, numRightTuples)
 
-    opExec = new CartesianProductOpExec()
-
-    opExec.open()
-    // process 5 left tuples
-    (1 to numLeftTuples).map(value => {
-      assert(
-        opExec
-          .processTuple(generate_tuple(leftSchema, Some(value)), leftPort)
-          .isEmpty
-      )
-    })
-    assert(opExec.onFinish(leftPort).isEmpty)
-
-    // process 5 right tuples
-    val outputTuples: List[TupleLike] = (numLeftTuples + 1 to numLeftTuples + numRightTuples)
-      .map(value =>
-        opExec
-          .processTuple(generate_tuple(rightSchema, Some(value)), rightPort)
-      )
-      .foldLeft(Iterator[TupleLike]())(_ ++ _)
-      .toList
-    assert(opExec.onFinish(rightPort).isEmpty)
-
-    // verify correct output size
-    assert(outputTuples.size == numLeftTuples * numRightTuples)
     assert(
       outputTuples.head.getFields.length == numLeftSchemaAttributes + numRightSchemaAttributes
     )
-
-    opExec.close()
   }
 
   it should "work with basic two input streams with duplicate attribute names" in {
@@ -142,34 +139,10 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
       )
     )
 
-    opExec = new CartesianProductOpExec()
-    opExec.open()
-    // process 4 left tuples
-    (1 to numLeftTuples).map(value => {
-      assert(
-        opExec
-          .processTuple(generate_tuple(leftSchema, Some(value)), leftPort)
-          .isEmpty
-      )
-    })
-    assert(opExec.onFinish(leftPort).isEmpty)
-
-    // process 3 right tuples
-    val outputTuples: List[TupleLike] = (numLeftTuples + 1 to numLeftTuples + numRightTuples)
-      .map(value =>
-        opExec
-          .processTuple(generate_tuple(rightSchema, Some(value)), rightPort)
-      )
-      .foldLeft(Iterator[TupleLike]())(_ ++ _)
-      .toList
-    assert(opExec.onFinish(rightPort).isEmpty)
-
-    // verify correct output size
-    assert(outputTuples.size == numLeftTuples * numRightTuples)
+    val outputTuples = runCartesianProduct(leftSchema, rightSchema, numLeftTuples, numRightTuples)
     // verify output tuple like matches schema
     outputTuples.foreach(tupleLike =>
       tupleLike.asInstanceOf[SchemaEnforceable].enforceSchema(outputSchema)
     )
-    opExec.close()
   }
 }
