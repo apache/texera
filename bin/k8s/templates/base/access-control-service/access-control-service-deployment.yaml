@@ -31,9 +31,10 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.accessControlService.name }}
-      {{- with .Values.accessControlService.podAnnotations }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.accessControlService.podAnnotations) }}
+      {{- if $annotations }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- $annotations | nindent 8 }}
       {{- end }}
     spec:
       {{- if .Values.mounter.enabled }}

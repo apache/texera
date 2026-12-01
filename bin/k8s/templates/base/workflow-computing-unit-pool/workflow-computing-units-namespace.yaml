@@ -20,8 +20,9 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ .Values.workflowComputingUnitPool.namespace }}
-  {{- with .Values.workflowComputingUnitPool.namespaceAnnotations }}
+  {{- $annotations := include "texera.annotations" (dict "root" $ "namespace" true "annotations" .Values.workflowComputingUnitPool.namespaceAnnotations) }}
+  {{- if $annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
+    {{- $annotations | nindent 4 }}
   {{- end }}
 {{- end }}

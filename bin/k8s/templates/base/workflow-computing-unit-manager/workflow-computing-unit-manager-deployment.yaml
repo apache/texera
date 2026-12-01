@@ -31,9 +31,10 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.workflowComputingUnitManager.name }}
-      {{- with .Values.workflowComputingUnitManager.podAnnotations }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.workflowComputingUnitManager.podAnnotations) }}
+      {{- if $annotations }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- $annotations | nindent 8 }}
       {{- end }}
     spec:
       {{- if .Values.global.texeraMicroServiceRuntimeClass }}

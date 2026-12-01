@@ -25,9 +25,10 @@ spec:
   template:
     metadata:
       name: {{ .Release.Name }}-lakefs-setup-job
-      {{- with .Values.lakefs.podAnnotations }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.lakefs.podAnnotations) }}
+      {{- if $annotations }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- $annotations | nindent 8 }}
       {{- end }}
     spec:
       {{- if .Values.global.texeraMicroServiceRuntimeClass }}

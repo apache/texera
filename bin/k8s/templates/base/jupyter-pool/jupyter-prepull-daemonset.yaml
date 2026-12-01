@@ -35,9 +35,10 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-jupyter-prepuller
-      {{- with .Values.jupyterPool.prepullerPodAnnotations }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.jupyterPool.prepullerPodAnnotations) }}
+      {{- if $annotations }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- $annotations | nindent 8 }}
       {{- end }}
     spec:
       restartPolicy: Always

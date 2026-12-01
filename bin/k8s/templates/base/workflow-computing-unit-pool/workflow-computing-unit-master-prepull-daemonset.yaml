@@ -30,9 +30,10 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-computing-unit-master-prepuller
-      {{- with .Values.workflowComputingUnitPool.prepullerPodAnnotations }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.workflowComputingUnitPool.prepullerPodAnnotations) }}
+      {{- if $annotations }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- $annotations | nindent 8 }}
       {{- end }}
     spec:
       {{- if .Values.global.texeraMicroServiceRuntimeClass }}

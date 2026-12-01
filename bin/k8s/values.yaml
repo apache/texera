@@ -29,6 +29,30 @@ global:
   # Required by the Bitnami postgresql sub-chart to allow custom images
   security:
     allowInsecureImages: true
+  # Linkerd service mesh (https://linkerd.io), which encrypts traffic between pods with mTLS.
+  # Has no effect unless Linkerd is installed in the cluster.
+  linkerd:
+    # Turns the mesh on or off for every pod this chart creates (the Texera services, jobs
+    # and DaemonSets, the computing unit and JupyterLab namespaces and the Envoy proxy) and
+    # for Postgres.
+    #
+    # RustFS, LakeFS, Lakekeeper and the Envoy Gateway controller cannot read this flag: their
+    # charts print pod annotations exactly as given. They reuse podAnnotations below through
+    # the &linkerdPodAnnotations anchor, so they stay meshed whatever `enabled` says. To turn
+    # the mesh off for them too, set linkerd.io/inject below to "disabled" in this file; a
+    # --set or a separate values file does not reach them. Without Linkerd they do nothing.
+    enabled: true
+    podAnnotations: &linkerdPodAnnotations
+      linkerd.io/inject: "enabled"
+      # Run the proxy as a native sidecar: otherwise Jobs never complete (the proxy keeps
+      # running) and init containers that need the network fail.
+      config.linkerd.io/proxy-enable-native-sidecar: "true"
+    # Added for the computing unit and JupyterLab namespaces, whose pods are created at
+    # runtime and so are meshed through their namespace. The pools' ResourceQuotas reject
+    # containers without requests, so the injected Linkerd containers get them here.
+    namespaceAnnotations:
+      config.linkerd.io/proxy-cpu-request: "10m"
+      config.linkerd.io/proxy-memory-request: "32Mi"
 
 # Persistence Configuration
 # This controls how Persistent Volumes (PVs) and Persistent Volume Claims (PVCs) are managed
@@ -68,10 +92,11 @@ postgresql:
       existingClaim: "postgresql-data-pvc"
     initdb:
       scriptsConfigMap: "postgresql-init-script"
+    # The Postgres chart renders these as templates, so inject follows global.linkerd.enabled.
     podAnnotations:
-      linkerd.io/inject: "enabled"
+      <<: *linkerdPodAnnotations
+      linkerd.io/inject: '{{ ternary (index .Values.global.linkerd.podAnnotations "linkerd.io/inject") "disabled" .Values.global.linkerd.enabled }}'
       config.linkerd.io/opaque-ports: "5432"
-      config.linkerd.io/proxy-enable-native-sidecar: "true"
     networkPolicy:
       # Meshed clients send opaque-port traffic to the Linkerd inbound proxy
       # port (4143), not 5432, so the chart's NetworkPolicy must allow it.
@@ -149,10 +174,10 @@ rustfs:
     enabled: true
     size: 20Gi
     storageClass: local-path
+  # Linkerd: does not follow global.linkerd.enabled, see there.
   podAnnotations:
-    linkerd.io/inject: "enabled"
+    <<: *linkerdPodAnnotations
     config.linkerd.io/opaque-ports: "9000,9001"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
 
 lakefs:
   # The blockstore below points LakeFS at the in-cluster RustFS. To use an
@@ -167,10 +192,9 @@ lakefs:
     secretKey: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
   service:
     port: 8000
-  # Also applied to the chart's own lakefs-setup-job.
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  # Linkerd: does not follow global.linkerd.enabled, see there. Also applied to Texera's
+  # lakefs-setup-job.
+  podAnnotations: *linkerdPodAnnotations
   lakefsConfig: |
     database:
       type: postgres
@@ -198,13 +222,10 @@ lakekeeper:
       pullPolicy: IfNotPresent
     service:
       externalPort: 8181
-    podAnnotations:
-      linkerd.io/inject: "enabled"
-      config.linkerd.io/proxy-enable-native-sidecar: "true"
+    # Linkerd: does not follow global.linkerd.enabled, see there.
+    podAnnotations: *linkerdPodAnnotations
     dbMigrations:
-      podAnnotations:
-        linkerd.io/inject: "enabled"
-        config.linkerd.io/proxy-enable-native-sidecar: "true"
+      podAnnotations: *linkerdPodAnnotations
   externalDatabase:
     type: postgres
     host_read: texera-postgresql
@@ -237,9 +258,7 @@ lakekeeperInit:
     # Object-key prefix for this warehouse. Must stay non-empty: a warehouse at the
     # bucket root overlaps every per-user warehouse's prefix (#7739).
     keyPrefix: "shared"
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 # Part2: configurations of Texera-related micro services
 texeraImages:
@@ -253,9 +272,7 @@ exampleDataLoader:
   password: texera
   datasetDir: datasets
   workflowDir: workflows
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 webserver:
   name: webserver
@@ -264,9 +281,7 @@ webserver:
   service:
     type: ClusterIP
     port: 8080
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 notebookMigrationService:
   # Turns the whole notebook migration tool on or off: the service, its route, the per-user
@@ -279,9 +294,7 @@ notebookMigrationService:
   service:
     type: ClusterIP
     port: 9098
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
   # Origin the browser reaches Texera on, used for the JupyterLab iframe URL and for the
   # CSP that lets Texera embed it. Required wherever there is no DNS name, such as a
   # port-forward or a NodePort. Falls back to the gateway hostname when left empty.
@@ -299,22 +312,15 @@ jupyterPool:
   # Note: like the computing unit pool, this namespace can collide when several Texera
   # deployments share a cluster.
   namespace: texera-jupyter-pool
-  # JupyterLab pods are created at runtime, so the mesh is enabled for the whole namespace.
-  # The pool's ResourceQuota rejects containers without requests, so the injected
-  # linkerd-init/linkerd-proxy get them here too.
-  namespaceAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
-    config.linkerd.io/proxy-cpu-request: "10m"
-    config.linkerd.io/proxy-memory-request: "32Mi"
+  # Extra annotations for the pool namespace (Linkerd's come from global.linkerd). JupyterLab
+  # pods are created at runtime, so they are meshed through the namespace.
+  namespaceAnnotations: {}
   imageName: texera-jupyter
   # Pull the image onto every node ahead of time, so a first-time pull cannot outlast the
   # bounded wait for a new pod to answer. Costs one small pod per node.
   prepullImage: true
-  # The prepuller DaemonSet runs in the release namespace, not the pool.
-  prepullerPodAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  # Extra annotations for the prepuller DaemonSet, which runs in the release namespace.
+  prepullerPodAnnotations: {}
   # Path prefix each user's JupyterLab is served under; the uid is appended, so user 7 is
   # served at /jupyter/7/. Drives the pod's base_url, the gateway route and the uid regex
   # access-control matches on, so all three move together.
@@ -346,9 +352,7 @@ workflowComputingUnitManager:
   service:
     type: ClusterIP
     port: 8888
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 workflowCompilingService:
   name: workflow-compiling-service
@@ -357,9 +361,7 @@ workflowCompilingService:
   service:
     type: ClusterIP
     port: 9090
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 fileService:
   name: file-service
@@ -368,9 +370,7 @@ fileService:
   service:
     type: ClusterIP
     port: 9092
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 configService:
   name: config-service
@@ -379,9 +379,7 @@ configService:
   service:
     type: ClusterIP
     port: 9094
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 accessControlService:
   name: access-control-service
@@ -395,9 +393,7 @@ accessControlService:
   service:
     type: ClusterIP
     port: 9096
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 agentService:
   enabled: true
@@ -407,9 +403,7 @@ agentService:
   service:
     type: ClusterIP
     port: 3001
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 litellm:
   enabled: true
@@ -419,9 +413,7 @@ litellm:
   service:
     type: ClusterIP
     port: 4000
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
   masterKey: "sk-texera-litellm-key"
   # Postgres persistence: the database is created by the postgres init script and
   # LiteLLM stores keys/spend (and model config when storeModelInDb is true) there.
@@ -469,18 +461,13 @@ workflowComputingUnitPool:
   name: texera-workflow-computing-unit
   # Note: the namespace of the workflow computing unit pool might conflict when there are multiple texera deployments in the same cluster
   namespace: texera-workflow-computing-unit-pool
-  # Computing units, curated-image validation jobs and prepulls are created at runtime, so
-  # the mesh is enabled for the whole namespace. The pool's ResourceQuota rejects containers
-  # without requests, so the injected linkerd-init/linkerd-proxy get them here too.
-  namespaceAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
-    config.linkerd.io/proxy-cpu-request: "10m"
-    config.linkerd.io/proxy-memory-request: "32Mi"
-  # The computing-unit-master image prepuller DaemonSet, which runs in the release namespace.
-  prepullerPodAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  # Extra annotations for the pool namespace (Linkerd's come from global.linkerd). Computing
+  # units, curated-image validation jobs and prepulls are created at runtime, so they are
+  # meshed through the namespace.
+  namespaceAnnotations: {}
+  # Extra annotations for the computing-unit-master image prepuller DaemonSet, which runs in
+  # the release namespace.
+  prepullerPodAnnotations: {}
   # Computing unit pods are named "<podNamePrefix>-<cuid>". The manager creates them under
   # this name and the mounter reads a CU's id back out of it, so both are given this value.
   podNamePrefix: computing-unit
@@ -520,9 +507,7 @@ mounter:
   # cache is sized by the data, so the two generally belong on different volumes.
   cacheRoot: ""
   serviceAccountName: texera-mounter-service-account
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
   # The mounter authenticates its callers: a caller presents a service-account token
   # projected for the mounter's audience, which the mounter verifies with TokenReview and
   # matches against the one identity it serves. Neither the audience nor that identity is
@@ -656,9 +641,7 @@ yWebsocketServer:
   name: y-websocket-server
   replicaCount: 1
   image: texera/y-websocket-server:latest
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 
 pythonLanguageServer:
@@ -671,9 +654,7 @@ pythonLanguageServer:
     limits:
       cpu: "100m"
       memory: "100Mi"
-  podAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  podAnnotations: {}
 
 # Metrics Server configuration
 metrics-server:
@@ -724,24 +705,20 @@ gatewayConfig:
   # e.g., "texera-tls"
   tlsSecretName: ""
 
-  # Annotations for the Envoy proxy pods that serve the Gateway.
-  envoyProxyPodAnnotations:
-    linkerd.io/inject: "enabled"
-    config.linkerd.io/proxy-enable-native-sidecar: "true"
+  # Extra annotations for the Envoy proxy pods that serve the Gateway (Linkerd's come from
+  # global.linkerd).
+  envoyProxyPodAnnotations: {}
 
 # Envoy Gateway Configuration
 envoy-gateway:
+  # Linkerd: does not follow global.linkerd.enabled, see there.
   deployment:
     pod:
-      annotations:
-        linkerd.io/inject: "enabled"
-        config.linkerd.io/proxy-enable-native-sidecar: "true"
+      annotations: *linkerdPodAnnotations
   certgen:
     job:
       pod:
-        annotations:
-          linkerd.io/inject: "enabled"
-          config.linkerd.io/proxy-enable-native-sidecar: "true"
+        annotations: *linkerdPodAnnotations
   config:
     envoyGateway:
       extensionApis:

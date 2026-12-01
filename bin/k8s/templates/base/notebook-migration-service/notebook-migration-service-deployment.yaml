@@ -31,9 +31,10 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.notebookMigrationService.name }}
-      {{- with .Values.notebookMigrationService.podAnnotations }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.notebookMigrationService.podAnnotations) }}
+      {{- if $annotations }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- $annotations | nindent 8 }}
       {{- end }}
     spec:
       # Needed to create and delete each user's JupyterLab pod in the pool namespace.
