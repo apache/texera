@@ -19,16 +19,11 @@
 
 package org.apache.texera.amber.operator
 
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{InputPort, OutputPort}
 import org.apache.texera.amber.operator.distinct.DistinctOpDesc
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
-import org.scalatest.flatspec.AnyFlatSpec
 
-class LogicalOpSpec extends AnyFlatSpec {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class LogicalOpSpec extends OperatorDescSpec {
 
   // a minimal subtype that leaves getPhysicalOp unoverridden to hit the base `???` default
   private class BareLogicalOp extends LogicalOp {
