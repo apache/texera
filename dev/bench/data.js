@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796042790788,
+  "lastUpdate": 1796130502664,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -24913,6 +24913,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 720.4321987755842,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Meng Wang",
+            "username": "mengw15",
+            "email": "mengw15@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "d34f015a3f48a99fc52d17360311e39fc8ae157a",
+          "message": "feat(result-service, local-dev): manage the result service (#9650)\n\n### What changes were proposed in this PR?\n\nAdds result-service (#9356) to local development, the way the other\nbackend services are set up:\n\n- `bin/local-dev/main.sh` and `tui.py` register it as a JVM service on\nport 9102, so `bin/local-dev.sh up` builds and starts it after\nnotebook-migration-service and waits for its port.\n- `frontend/proxy.config.json` sends `/api/results` to it from the dev\nserver, ahead of the `/api` catch-all, as nginx does in the single-node\nstack (#9556).\n- `.run/ResultService.run.xml` and the `texera micro services` compound\nadd it to IntelliJ, like file-service and config-service.\n- The developer guide lists it among the services to run in IntelliJ.\n\n### Any related issues, documentation, discussions?\n\nCloses #9649. Part of #8995. #7934 added notebook-migration-service to\nlocal-dev the same way; the Kubernetes deployment follows separately.\n\n### How was this PR tested?\n\n- Built it with `sbt ResultService/dist` and started it with\n`bin/local-dev.sh up result-service --skip-build` against a local\nPostgres: `/api/healthcheck` answers 200, the result endpoints answer\n401 without a token, `status --json` reports it running, and `down\nresult-service` stops it.\n- Served `proxy.config.json` with webpack-dev-server and stub backends:\n`/api/results/...` reaches 9102 and `/api/workflow/...` reaches 8080. On\nmain both reach 8080.\n- `pytest bin/local-dev/tests` passes (44). Giving result-service a port\nalready in use turns the port-uniqueness case red.\n- `test_local_dev_sh.sh` gives the same result as on main: 116 of 117\npass, and the other fails on both on my machine.\n- The run configuration differs from FileService's only in the names. I\ndid not open it in IntelliJ.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (claude-opus-5-5)",
+          "timestamp": "2026-12-01T06:35:59Z",
+          "url": "https://github.com/apache/texera/commit/d34f015a3f48a99fc52d17360311e39fc8ae157a"
+        },
+        "date": 1796130502249,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 714.6492954327803,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1324.2596002219086,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1477.8881917310537,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 951.5090257577109,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1376.9239680809792,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1458.2643915920114,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 945.2829027381364,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1389.3285943118246,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1458.1792929132816,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 765.8198819965222,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1116.7576931869974,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1132.5263381943591,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 840.8252541626293,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1109.8976511299495,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1121.8553512928293,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 846.273452454604,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1094.0343658910856,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1109.743287626121,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 506.50854258769715,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 585.3131746790737,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 594.5420711241283,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 498.9119935540331,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 583.6031873181566,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 585.399782853689,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 476.1433376599455,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 561.4839899878597,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 551.509081959295,
             "unit": "tuples/sec"
           }
         ]
