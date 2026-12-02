@@ -78,6 +78,9 @@ object PhysicalPlanCodec {
     .`with`(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
     .`with`(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
 
+  // How the messages of the JSON parser quote a value: as (JString(secret)), or after a colon.
+  private val quotedValue = raw"(?s)\(?J[A-Z]\w+\(.*\)|(?<=(int\d\d|numeric) value: ).*".r
+
   def toJson(stored: StoredPhysicalPlan): String = {
     val json = JsonFormat.toJsonString(stored)
     val bytes = json.getBytes(UTF_8).length
@@ -106,8 +109,10 @@ object PhysicalPlanCodec {
     }
     try JsonFormat.fromJson[StoredPhysicalPlan](value)
     catch {
+      // Without the exception as the cause, because its message can quote a value of the plan.
       case e: JsonFormatException =>
-        refuse(s"The plan is not in the format of version $FormatVersion: ${e.getMessage}", e)
+        val reason = quotedValue.replaceAllIn(e.getMessage, "...")
+        refuse(s"The plan is not in the format of version $FormatVersion: $reason")
     }
   }
 
@@ -247,12 +252,13 @@ object PhysicalPlanCodec {
       workflowSettings = decodeSettings(needed(stored.settings, "settings")),
       warehouse = stored.warehouse
     )
+    if (stored.operators.isEmpty) refuse("The plan has no operators.")
     val schemas = stored.schemas.map(decodeSchema)
     val operators = stored.operators.map(decodeOperator(context, stored.links, schemas))
     requireOnce(operators.map(_.id))(id => s"operator ${show(id)}")
     requireOnce(stored.links)(link => s"link ${show(link)}")
     val plan = PhysicalPlan(operators.toSet, stored.links.toSet)
-    requirePorts(plan, context.workflowSettings)
+    requireConsistentPorts(plan, context.workflowSettings)
     try plan.dag
     catch {
       case e: IllegalArgumentException => refuse("The links of the plan form a cycle.", e)
@@ -260,7 +266,10 @@ object PhysicalPlanCodec {
     ExecutionPlan(context, plan)
   }
 
-  private def decodeSettings(stored: StoredWorkflowSettings): WorkflowSettings =
+  private def decodeSettings(stored: StoredWorkflowSettings): WorkflowSettings = {
+    if (stored.dataTransferBatchSize < 1) {
+      refuse(s"The plan has a batch size of ${stored.dataTransferBatchSize}, but needs at least 1.")
+    }
     WorkflowSettings(
       dataTransferBatchSize = stored.dataTransferBatchSize,
       executionMode = ExecutionMode.values
@@ -268,6 +277,7 @@ object PhysicalPlanCodec {
         .getOrElse(refuse(s"The plan has no execution mode, but ${stored.executionMode}.")),
       outputPortsNeedingStorage = stored.outputPortsNeedingStorage.toSet
     )
+  }
 
   private def decodeOperator(
       context: WorkflowContext,
@@ -277,6 +287,9 @@ object PhysicalPlanCodec {
     val id = needed(stored.id, "id of an operator")
     val name = show(id)
     if (stored.opExecInitInfo.isEmpty) refuse(s"The plan has no executor of operator $name.")
+    stored.suggestedWorkerNum
+      .filter(_ < 1)
+      .foreach(count => refuse(s"Operator $name has $count workers, but needs at least 1."))
     def schemaOf(port: GlobalPortIdentity, position: Option[Int]): Either[Throwable, Schema] =
       Right(needed(position.flatMap(schemas.lift), s"schema of the ${show(port)}"))
     val inputPorts = stored.inputPorts.map { input =>
@@ -287,6 +300,11 @@ object PhysicalPlanCodec {
     val outputPorts = stored.outputPorts.map { output =>
       val port = needed(output.port, s"id of an output port of operator $name")
       val schema = schemaOf(GlobalPortIdentity(id, port.id), output.schema)
+      if (port.mode.isUnrecognized) {
+        refuse(
+          s"Output port ${show(port.id)} of operator $name has no known mode, but ${port.mode}."
+        )
+      }
       port.id ->
         (port, links.filter(l => l.fromOpId == id && l.fromPortId == port.id).toList, schema)
     }
@@ -358,24 +376,38 @@ object PhysicalPlanCodec {
       new Attribute(attribute.attributeName, attributeType)
     })
 
-  /** Fails if a link, a dependency between input ports, or the settings name a missing port. */
-  private def requirePorts(plan: PhysicalPlan, settings: WorkflowSettings): Unit = {
-    def input(op: PhysicalOpIdentity)(port: PortIdentity) = GlobalPortIdentity(op, port, true)
-    def output(op: PhysicalOpIdentity)(port: PortIdentity) = GlobalPortIdentity(op, port)
-    val ports = plan.operators.flatMap(op =>
-      op.inputPorts.keySet.map(input(op.id)) ++ op.outputPorts.keySet.map(output(op.id))
+  /**
+    * Fails unless the plan has every port that it names, the kept results are of output ports, and
+    * every input port gets its tuples from an output port with the same schema.
+    */
+  private def requireConsistentPorts(plan: PhysicalPlan, settings: WorkflowSettings): Unit = {
+    val inputs = plan.operators.flatMap(op =>
+      op.inputPorts.keySet.map(GlobalPortIdentity(op.id, _, input = true))
     )
-    val linked = plan.links.flatMap(link =>
-      Set(output(link.fromOpId)(link.fromPortId), input(link.toOpId)(link.toPortId))
-    )
+    val outputs =
+      plan.operators.flatMap(op => op.outputPorts.keySet.map(GlobalPortIdentity(op.id, _)))
+    val linkedInputs = plan.links.map(l => GlobalPortIdentity(l.toOpId, l.toPortId, input = true))
+    val linkedOutputs = plan.links.map(l => GlobalPortIdentity(l.fromOpId, l.fromPortId))
     val awaited = plan.operators.flatMap(op =>
-      op.inputPorts.values.flatMap(_._1.dependencies).map(input(op.id))
+      op.inputPorts.values
+        .flatMap(_._1.dependencies)
+        .map(GlobalPortIdentity(op.id, _, input = true))
     )
-    val missing = linked ++ awaited ++ settings.outputPortsNeedingStorage -- ports
-    missing
-      .map(show)
-      .minOption
-      .foreach(port => refuse(s"The plan names the $port, but has no such port."))
+    def requireNone(ports: Set[GlobalPortIdentity])(message: String => String): Unit =
+      ports.map(show).minOption.foreach(port => refuse(message(port)))
+
+    requireNone(linkedInputs ++ awaited ++ linkedOutputs -- inputs -- outputs)(port =>
+      s"The plan names the $port, but has no such port."
+    )
+    requireNone(settings.outputPortsNeedingStorage -- outputs)(port =>
+      s"The plan keeps the results of the $port, which is not an output port of it."
+    )
+    requireNone(inputs -- linkedInputs)(port => s"The plan has no link to the $port.")
+    plan.links.foreach { link =>
+      val (_, _, sent) = plan.getOperator(link.fromOpId).outputPorts(link.fromPortId)
+      val (_, _, received) = plan.getOperator(link.toOpId).inputPorts(link.toPortId)
+      if (sent != received) refuse(s"The ports of the link ${show(link)} have different schemas.")
+    }
   }
 
   private def requireOnce[A](items: Seq[A])(show: A => String): Unit =
