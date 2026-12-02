@@ -124,8 +124,8 @@ object WorkflowExecutionsResource {
     * This function retrieves the id of the latest execution of a workflow that a computing unit started.
     *
     * An execution is created before the unit starts it, and the unit may fail to. It has no results
-    * then, and those of the execution before are still there. The unit records a table of statistics
-    * for each execution that it starts, which is how this tells them apart.
+    * then, and those of the execution before are still there. Where the statistics of an execution are
+    * is recorded when the unit has started it, which is how this tells them apart.
     *
     * @param wid workflow id
     * @param cuid computing unit id

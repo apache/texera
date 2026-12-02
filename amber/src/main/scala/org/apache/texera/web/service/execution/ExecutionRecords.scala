@@ -19,16 +19,26 @@
 
 package org.apache.texera.web.service.execution
 
-import org.apache.texera.amber.core.storage.VFSURIFactory
+import org.apache.texera.amber.core.storage.{ExecutionTable, VFSResourceType, VFSURIFactory}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.TerminalWorkflowExecutionStatus
+import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
+import org.apache.texera.amber.core.workflow.{
+  ExecutionPlan,
+  TerminalWorkflowExecutionStatus,
+  WorkflowContext
+}
+import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.dao.SqlServer
+import org.apache.texera.dao.SqlServer.withTransaction
 import org.apache.texera.dao.jooq.generated.Tables.{
+  OPERATOR_EXECUTIONS,
+  OPERATOR_PORT_EXECUTIONS,
   USER,
   USER_WAREHOUSE,
   WORKFLOW_EXECUTIONS,
   WORKFLOW_VERSION
 }
+import org.apache.texera.dao.jooq.generated.enums.OutputModeEnum
 import org.jooq.DSLContext
 
 import java.net.URI
@@ -64,7 +74,7 @@ private[execution] final case class ExecutionRecord(
   def hasFailed: Boolean = status == ExecutionRecords.Failed
 }
 
-/** Reads and changes what the database has of executions, for [[ExecutionClosingJob]]. */
+/** Reads and changes what the database has of executions that are created already. */
 private[execution] object ExecutionRecords {
 
   val Failed: Short = TerminalWorkflowExecutionStatus.Failed.id.toShort
@@ -132,4 +142,117 @@ private[execution] object ExecutionRecords {
       .where(WORKFLOW_EXECUTIONS.EID.eq(execution.executionId.id.toInt))
       .and(WORKFLOW_EXECUTIONS.STATUS.eq(execution.status))
       .execute() == 1
+
+  /**
+    * Records where an execution is going to keep the results that its workflow keeps. The plan says
+    * which ones these are, so they can be listed as soon as it starts.
+    */
+  def recordPlannedResults(plan: ExecutionPlan): Unit = {
+    val planned = plan.context
+    withTransaction(context) { transaction =>
+      planned.workflowSettings.outputPortsNeedingStorage.foreach { port =>
+        val baseUri = VFSURIFactory.createPortBaseURI(
+          planned.workflowId,
+          planned.executionId,
+          port,
+          planned.warehouse
+        )
+        transaction
+          .insertInto(OPERATOR_PORT_EXECUTIONS)
+          .set(
+            OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID,
+            Integer.valueOf(planned.executionId.id.toInt)
+          )
+          .set(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID, port.serializeAsString)
+          .set(OPERATOR_PORT_EXECUTIONS.RESULT_URI, VFSURIFactory.resultURI(baseUri).toString)
+          .set(
+            OPERATOR_PORT_EXECUTIONS.OUTPUT_MODE,
+            toOutputModeEnum(plan.plan.getOperator(port.opId).outputPorts(port.portId)._1.mode)
+          )
+          .execute()
+      }
+    }
+  }
+
+  /**
+    * Records that a computing unit has started an execution: it makes the table of the statistics first.
+    * An execution without the location of that table has no results to read.
+    */
+  def recordStart(started: WorkflowContext): Unit =
+    context
+      .update(WORKFLOW_EXECUTIONS)
+      .set(
+        WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI,
+        VFSURIFactory
+          .createRuntimeStatisticsURI(started.workflowId, started.executionId, started.warehouse)
+          .toString
+      )
+      .where(WORKFLOW_EXECUTIONS.EID.eq(started.executionId.id.toInt))
+      .execute()
+
+  /**
+    * The stored form of a port's output mode. Recorded with the URI so that a finished
+    * execution's results can be listed without the engine's physical plan (#8994).
+    * output_mode_enum in sql/texera_ddl.sql mirrors OutputMode.
+    */
+  def toOutputModeEnum(mode: OutputMode): OutputModeEnum =
+    mode match {
+      case OutputMode.SET_SNAPSHOT    => OutputModeEnum.SET_SNAPSHOT
+      case OutputMode.SET_DELTA       => OutputModeEnum.SET_DELTA
+      case OutputMode.SINGLE_SNAPSHOT => OutputModeEnum.SINGLE_SNAPSHOT
+      case OutputMode.Unrecognized(_) =>
+        throw new IllegalArgumentException(s"Unrecognized output mode: $mode")
+    }
+
+  /**
+    * Records the tables that an execution has now, and how much they hold. Among them are the results
+    * that the engine stores only to hand them to the next region, and the console messages, which the
+    * plan does not tell.
+    */
+  def recordTables(executionId: ExecutionIdentity, tables: Seq[ExecutionTable]): Unit = {
+    val eid = Integer.valueOf(executionId.id.toInt)
+    withTransaction(context) { transaction =>
+      tables.foreach { table =>
+        val uri = table.uri.toString
+        val bytes = Long.box(table.bytes)
+        val rowCount = Long.box(table.rowCount)
+        table.kind match {
+          case VFSResourceType.RESULT =>
+            transaction
+              .insertInto(OPERATOR_PORT_EXECUTIONS)
+              .set(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID, eid)
+              .set(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID, table.owner)
+              .set(OPERATOR_PORT_EXECUTIONS.RESULT_URI, uri)
+              .set(
+                OPERATOR_PORT_EXECUTIONS.OUTPUT_MODE,
+                table.outputMode.map(toOutputModeEnum).orNull
+              )
+              .set(OPERATOR_PORT_EXECUTIONS.RESULT_SIZE, bytes)
+              .set(OPERATOR_PORT_EXECUTIONS.RESULT_COUNT, rowCount)
+              .onDuplicateKeyUpdate()
+              .set(OPERATOR_PORT_EXECUTIONS.RESULT_SIZE, bytes)
+              .set(OPERATOR_PORT_EXECUTIONS.RESULT_COUNT, rowCount)
+              .execute()
+          case VFSResourceType.CONSOLE_MESSAGES =>
+            transaction
+              .insertInto(OPERATOR_EXECUTIONS)
+              .set(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID, eid)
+              .set(OPERATOR_EXECUTIONS.OPERATOR_ID, table.owner)
+              .set(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI, uri)
+              .set(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE, bytes)
+              .onDuplicateKeyUpdate()
+              .set(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE, bytes)
+              .execute()
+          case VFSResourceType.RUNTIME_STATISTICS =>
+            transaction
+              .update(WORKFLOW_EXECUTIONS)
+              .set(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI, uri)
+              .set(WORKFLOW_EXECUTIONS.RUNTIME_STATS_SIZE, bytes)
+              .where(WORKFLOW_EXECUTIONS.EID.eq(eid))
+              .execute()
+          case _ =>
+        }
+      }
+    }
+  }
 }

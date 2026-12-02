@@ -21,7 +21,12 @@ package org.apache.texera.web.service.execution
 
 import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.lifecycle.Managed
-import org.apache.texera.amber.core.storage.{ExecutionLogHead, ExecutionLogStore}
+import org.apache.texera.amber.core.storage.{
+  ExecutionLogHead,
+  ExecutionLogStore,
+  ExecutionTable,
+  ExecutionTables
+}
 import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.FAILED
@@ -58,9 +63,11 @@ object ExecutionClosingJob {
   /**
     * What the job saw when it last looked at an execution.
     *
-    * @param silentLooks how often in a row it has seen this sign of life before.
+    * @param signOfLifeMs the last sign of life in its log; 0 if there is none.
+    * @param silentLooks  how often in a row the job had seen this sign of life before.
+    * @param showsLife    whether the job had seen another one before that.
     */
-  private final case class Seen(signOfLifeMs: Long, silentLooks: Int)
+  private final case class Seen(signOfLifeMs: Long, silentLooks: Int, showsLife: Boolean)
 
   /** @param sinceMs since when an execution has this status, on the clock of its computing unit. */
   private final case class CurrentStatus(state: WorkflowAggregatedState, sinceMs: Long)
@@ -85,8 +92,9 @@ object ExecutionClosingJob {
 }
 
 /**
-  * Keeps the status of the executions in the database up to date. At fixed times, it reads the logs
-  * that the engine keeps of the executions that have not ended (see [[ExecutionRecorder]]).
+  * Keeps the database up to date about the executions: their status, and where their tables are and how
+  * much they hold. At fixed times, it reads the logs that the engine keeps of the executions that have
+  * not ended (see [[ExecutionRecorder]]), and looks at their tables if the engine has written since.
   *
   * An execution whose log shows no sign of life for a while has lost its computing unit, and is
   * recorded as failed. The job never compares the clock of a unit with its own: it counts how often it
@@ -99,6 +107,7 @@ object ExecutionClosingJob {
   * @param intervalSeconds   how often the logs are read.
   * @param lostAfterSeconds  after how long without a sign of life an execution is lost.
   * @param log               where the logs are.
+  * @param tablesOf          the tables that an execution has now.
   * @param sendEmail         tells a user about the status that an execution has since a time.
   * @param clock             the time now, in epoch milliseconds.
   * @param warehousesEnabled whether executions write into the warehouses of their users.
@@ -107,6 +116,8 @@ class ExecutionClosingJob(
     intervalSeconds: Int = ApplicationConfig.executionClosingIntervalInSecs,
     lostAfterSeconds: Int = ApplicationConfig.executionClosingLostAfterInSecs,
     log: ExecutionLogStore = ExecutionLogStore,
+    tablesOf: ExecutionRecord => Seq[ExecutionTable] = execution =>
+      ExecutionTables.of(execution.workflowId, execution.executionId, execution.warehouse),
     sendEmail: (ExecutionRecord, StatusEmail, WorkflowAggregatedState, Long) => Unit =
       sendStatusEmail,
     clock: () => Long = () => System.currentTimeMillis(),
@@ -165,12 +176,14 @@ class ExecutionClosingJob(
   private def lookAt(execution: ExecutionRecord): Unit =
     try {
       val head = if (isReadable(execution)) log.head(execution.logUri) else None
-      currentStatus(execution, head)
-        .filter(current =>
-          maptoStatusCode(current.state).toShort != execution.status ||
-            execution.updatedAtMs.isEmpty
-        )
-        .foreach(record(execution, _))
+      val seen = see(execution, head)
+      val change = currentStatus(execution, head, seen).filter(current =>
+        maptoStatusCode(current.state).toShort != execution.status ||
+          execution.updatedAtMs.isEmpty
+      )
+      // First the tables, so that they are complete for whoever finds that the execution has ended.
+      if (head.isDefined && (seen.silentLooks == 0 || change.isDefined)) recordTables(execution)
+      change.foreach(recordStatus(execution, _))
     } catch {
       case NonFatal(failure) =>
         // Without the stack trace: a storage that is away says the same of every execution.
@@ -184,25 +197,32 @@ class ExecutionClosingJob(
   private def isReadable(execution: ExecutionRecord): Boolean =
     warehousesEnabled || execution.warehouse.isEmpty
 
+  private def see(execution: ExecutionRecord, head: Option[ExecutionLogHead]): Seen = {
+    val signOfLifeMs = head.fold(0L)(_.signOfLifeMs)
+    val seen = Option(lastSeen.get(execution.executionId)) match {
+      case Some(before) if before.signOfLifeMs == signOfLifeMs =>
+        before.copy(silentLooks = before.silentLooks + 1)
+      case before => Seen(signOfLifeMs, silentLooks = 0, showsLife = before.isDefined)
+    }
+    lastSeen.put(execution.executionId, seen)
+    seen
+  }
+
   /** The status that an execution has now, as far as its log and its signs of life tell. */
   private def currentStatus(
       execution: ExecutionRecord,
-      head: Option[ExecutionLogHead]
+      head: Option[ExecutionLogHead],
+      seen: Seen
   ): Option[CurrentStatus] = {
-    val signOfLifeMs = head.fold(0L)(_.signOfLifeMs)
-    val before = Option(lastSeen.get(execution.executionId))
-    val showsLife = before.exists(_.signOfLifeMs != signOfLifeMs)
-    val silentLooks = before.filterNot(_ => showsLife).fold(0)(_.silentLooks + 1)
-    lastSeen.put(execution.executionId, Seen(signOfLifeMs, silentLooks))
-
     val logged = for {
       entry <- head.flatMap(_.latest)
       state <- WorkflowAggregatedState.fromName(entry.status)
     } yield CurrentStatus(state, entry.timeMs)
 
     if (logged.exists(status => ExecutionRecorder.isEnd(status.state))) logged
-    else if (silentLooks >= lostAfterLooks) Some(CurrentStatus(FAILED, lastActive(execution, head)))
-    else if (execution.hasFailed && !showsLife) None
+    else if (seen.silentLooks >= lostAfterLooks) {
+      Some(CurrentStatus(FAILED, lastActive(execution, head)))
+    } else if (execution.hasFailed && !seen.showsLife) None
     else logged
   }
 
@@ -212,7 +232,15 @@ class ExecutionClosingJob(
       .orElse(execution.updatedAtMs)
       .getOrElse(execution.startedAtMs)
 
-  private def record(execution: ExecutionRecord, current: CurrentStatus): Unit = {
+  /** A status is recorded all the same when the tables cannot be read. */
+  private def recordTables(execution: ExecutionRecord): Unit =
+    try ExecutionRecords.recordTables(execution.executionId, tablesOf(execution))
+    catch {
+      case NonFatal(failure) =>
+        logger.warn(s"The tables of ${nameOf(execution)} could not be recorded.", failure)
+    }
+
+  private def recordStatus(execution: ExecutionRecord, current: CurrentStatus): Unit = {
     // The time is from the clock of the computing unit, which may be wrong.
     val sinceMs = current.sinceMs.min(clock()).max(execution.startedAtMs)
     if (ExecutionRecords.updateStatus(execution, maptoStatusCode(current.state), sinceMs)) {

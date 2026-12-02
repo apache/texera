@@ -19,10 +19,12 @@
 
 package org.apache.texera.web.service.execution
 
+import org.apache.texera.amber.core.storage.VFSResourceType.CONSOLE_MESSAGES
 import org.apache.texera.amber.core.storage.{
   ExecutionLogEntry,
   ExecutionLogHead,
   ExecutionLogStore,
+  ExecutionTable,
   VFSURIFactory
 }
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -30,7 +32,12 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.Tables.{USER, USER_WAREHOUSE, WORKFLOW}
+import org.apache.texera.dao.jooq.generated.Tables.{
+  OPERATOR_EXECUTIONS,
+  USER,
+  USER_WAREHOUSE,
+  WORKFLOW
+}
 import org.apache.texera.dao.jooq.generated.enums.UserWarehouseFlavorEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
 import org.apache.texera.web.ExecutionDatabaseTestSupport
@@ -137,6 +144,7 @@ class ExecutionClosingJobSpec
   private def jobOn(
       logs: Logs,
       nowSecond: => Int = 1000,
+      tablesOf: ExecutionRecord => Seq[ExecutionTable] = _ => Nil,
       sendEmail: (ExecutionRecord, StatusEmail, WorkflowAggregatedState, Long) => Unit =
         (_, email, state, sinceMs) => emails.add((email.address, email.linkBase, state, sinceMs))
   ): ExecutionClosingJob =
@@ -144,6 +152,7 @@ class ExecutionClosingJobSpec
       intervalSeconds = 60,
       lostAfterSeconds = 180,
       log = logs,
+      tablesOf = tablesOf,
       sendEmail = sendEmail,
       clock = () => atSecond(nowSecond)
     )
@@ -194,7 +203,7 @@ class ExecutionClosingJobSpec
       .getWhid
     val eid = execution(whid = Some(warehouse))
 
-    new ExecutionClosingJob(60, 180, logs, warehousesEnabled = true).runOnce()
+    new ExecutionClosingJob(60, 180, logs, _ => Nil, warehousesEnabled = true).runOnce()
     statusOf(eid)._1 shouldBe COMPLETED
   }
 
@@ -329,6 +338,73 @@ class ExecutionClosingJobSpec
     jobOn(logs).runOnce()
     statusOf(broken)._1 shouldBe RUNNING
     others.map(statusOf(_)._1).distinct shouldBe Seq(COMPLETED)
+  }
+
+  "The tables of an execution" should "be recorded when its engine has written since the last look" in {
+    val logs = new Logs
+    var looks = 0
+    val eid = execution()
+    val console = ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 0)
+    val job = jobOn(
+      logs,
+      tablesOf = record => {
+        record.executionId shouldBe ExecutionIdentity(eid.toLong)
+        looks += 1
+        Seq(console.copy(bytes = looks * 10L))
+      }
+    )
+    def recorded: Option[Long] =
+      Option(
+        getDSLContext
+          .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE)
+          .from(OPERATOR_EXECUTIONS)
+          .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid))
+          .fetchOne(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE)
+      ).map(_.longValue)
+
+    job.runOnce()
+    recorded shouldBe None // The engine has not started yet.
+
+    logs.says(eid, RUNNING, 1)
+    (1 to 2).foreach(_ => job.runOnce())
+    recorded shouldBe Some(10)
+
+    logs.says(eid, RUNNING, 1, aliveAtSecond = Some(31))
+    (1 to 2).foreach(_ => job.runOnce())
+    recorded shouldBe Some(20)
+
+    logs.says(eid, COMPLETED, 40)
+    (1 to 2).foreach(_ => job.runOnce())
+    recorded shouldBe Some(30)
+  }
+
+  it should "be recorded by the time the database shows the end" in {
+    val logs = new Logs
+    val eid = execution()
+    logs.says(eid, COMPLETED, 40)
+    var statusThen: WorkflowAggregatedState = UNKNOWN
+    jobOn(logs, tablesOf = _ => { statusThen = statusOf(eid)._1; Nil }).runOnce()
+    statusThen shouldBe RUNNING
+    statusOf(eid)._1 shouldBe COMPLETED
+  }
+
+  it should "be recorded, too, when the execution has lost its unit" in {
+    val logs = new Logs
+    val eid = execution()
+    logs.says(eid, RUNNING, 1)
+    var looks = 0
+    val job = jobOn(logs, tablesOf = _ => { looks += 1; Nil })
+    (1 to 4).foreach(_ => job.runOnce())
+    statusOf(eid)._1 shouldBe FAILED
+    looks shouldBe 2
+  }
+
+  it should "not hold up the status when they cannot be read" in {
+    val logs = new Logs
+    val eid = execution()
+    logs.says(eid, COMPLETED, 40)
+    jobOn(logs, tablesOf = _ => throw new RuntimeException("no tables")).runOnce()
+    statusOf(eid)._1 shouldBe COMPLETED
   }
 
   "An e-mail" should "be sent for each status that the user is told about, to one who asked for it" in {

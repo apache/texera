@@ -22,6 +22,7 @@ package org.apache.texera.web.service.execution
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.executor.{InputFile, OpExecWithCode, OperatorInputs}
 import org.apache.texera.amber.core.storage.ExecutionNamespaces
+import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
@@ -30,7 +31,7 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow._
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.Tables.USER_WAREHOUSE
+import org.apache.texera.dao.jooq.generated.Tables.{OPERATOR_PORT_EXECUTIONS, USER_WAREHOUSE}
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserWarehouseFlavorEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   ComputingUnitUserAccessDao,
@@ -110,6 +111,7 @@ class ExecutionCreatorSpec
       whenStarting: => Unit = (),
       whenCreatingNamespace: => Unit = (),
       operators: Set[PhysicalOp] = Set(operator),
+      portsToKeep: Set[GlobalPortIdentity] = Set.empty,
       warehousesEnabled: Boolean = false,
       replayLogRoot: Option[URI] = None
   ) {
@@ -133,7 +135,7 @@ class ExecutionCreatorSpec
         val context = new WorkflowContext(
           WorkflowIdentity(request.workflowId),
           ExecutionIdentity(request.executionId),
-          request.settings,
+          request.settings.copy(outputPortsNeedingStorage = portsToKeep),
           warehouse = request.warehouse
         )
         val plan =
@@ -329,6 +331,36 @@ class ExecutionCreatorSpec
     deployment.create(request)
 
     deployment.mounted.loneElement shouldBe ((Set(named), unit.getCuid, token))
+  }
+
+  it should "record where the results of the execution are going to be, before it starts" in {
+    val port = GlobalPortIdentity(operator.id, PortIdentity())
+    var recordedByTheStart = 0
+    val deployment = new Deployment(
+      whenStarting = recordedByTheStart = getDSLContext.fetchCount(OPERATOR_PORT_EXECUTIONS),
+      operators = Set(
+        operator.copy(outputPorts =
+          Map(port.portId -> ((OutputPort(port.portId), List(), Right(Schema()))))
+        )
+      ),
+      portsToKeep = Set(port)
+    )
+
+    val eid = deployment.create(request)
+
+    recordedByTheStart shouldBe 1
+    val result = getDSLContext.selectFrom(OPERATOR_PORT_EXECUTIONS).fetchOne()
+    result.getWorkflowExecutionId shouldBe eid
+    result.getResultUri should startWith(s"vfs:///wid/$wid/eid/$eid/globalportid/")
+  }
+
+  it should "record where the statistics of the execution are, once the unit has started it" in {
+    val eid = new Deployment(
+      whenStarting = executions.loneElement.getRuntimeStatsUri shouldBe null
+    ).create(request)
+
+    workflowExecutionsDao.fetchOneByEid(eid.toInt).getRuntimeStatsUri shouldBe
+      s"vfs:///wid/$wid/eid/$eid/runtimestatistics"
   }
 
   it should "keep where e-mails link to only when the user wants them" in {
@@ -544,6 +576,7 @@ class ExecutionCreatorSpec
       val failed = executions.loneElement
       failed.getStatus.intValue() shouldBe 4
       failed.getLastUpdateTime should not be null
+      failed.getRuntimeStatsUri shouldBe null
       workflowExecutionsDao.deleteById(failed.getEid)
       refusal
     }

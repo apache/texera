@@ -29,6 +29,7 @@ import org.apache.texera.amber.core.storage.VFSResourceType.{
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
   DocumentNotFoundException,
+  ExecutionTable,
   IcebergCatalogInstance,
   IcebergExecutionNamespaces,
   VFSResourceType,
@@ -41,14 +42,12 @@ import org.apache.texera.amber.core.virtualidentity.{
   PhysicalOpIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
-import org.apache.texera.amber.engine.architecture.coordinator.OperatorPortResultUriAvailable
 import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.IcebergUtil
+import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
-import org.apache.texera.web.service.ExecutionResultService
 
 import java.net.URI
 
@@ -107,12 +106,14 @@ class ExecutionTablesFixture(wid: Int, val eid: Int, warehouse: Option[String] =
 
   /** The database has no URI of a state. */
   private def record(): this.type = {
-    ExecutionResultService.persistOperatorPortResultUri(
+    ExecutionRecords.recordTables(
       execution,
-      OperatorPortResultUriAvailable(port, uris(RESULT), OutputMode.SET_SNAPSHOT)
+      Seq(
+        ExecutionTable(RESULT, port.serializeAsString, uris(RESULT), 0, 0),
+        ExecutionTable(CONSOLE_MESSAGES, operator.id, uris(CONSOLE_MESSAGES), 0, 0),
+        ExecutionTable(RUNTIME_STATISTICS, "", uris(RUNTIME_STATISTICS), 0, 0)
+      )
     )
-    WorkflowExecutionsResource.insertOperatorExecutions(eid, operator.id, uris(CONSOLE_MESSAGES))
-    WorkflowExecutionsResource.updateRuntimeStatsUri(wid, eid, uris(RUNTIME_STATISTICS))
     this
   }
 

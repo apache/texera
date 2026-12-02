@@ -28,6 +28,7 @@ import org.apache.texera.amber.core.workflow.{
   ExecutionPlan,
   PhysicalPlanCodec,
   ReplaySource,
+  WorkflowContext,
   WorkflowSettings
 }
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
@@ -67,15 +68,15 @@ object ExecutionCreator {
   *  1. '''Check''': the user may read the workflow, and execute workflows on the computing unit.
   *  1. '''Plan''': the Workflow Compiling Service makes the physical plan, with the access of the
   *     user. A workflow with errors stops here, so it creates no execution.
-  *  1. '''Record''': the execution is inserted into the database.
+  *  1. '''Record''': the execution is inserted into the database, with the places where it is going to
+  *     keep its results.
   *  1. '''Complete''': what the engine would otherwise have to look up is added to the plan, and the
   *     datasets and models that its UDFs read as directories are mounted.
   *  1. '''Start''': the plan is sent to the computing unit, which executes it.
   *
-  * An execution that fails in one of the last two steps is recorded as failed, and the user sees
-  * why. The plan holds links to the input files, and it can hold a password, for example of a SQL
-  * source. So it only goes to the computing unit: it is not answered to the user, not stored and not
-  * logged.
+  * An execution that fails after it was inserted is recorded as failed, and the user sees why. The plan
+  * holds links to the input files, and it can hold a password, for example of a SQL source. So it only
+  * goes to the computing unit: it is not answered to the user, not stored and not logged.
   *
   * @param linker     adds a link to each input file to the plan
   * @param mounts     has the datasets and models mounted that the plan names
@@ -136,6 +137,8 @@ class ExecutionCreator(
     )
 
     try {
+      ExecutionRecords.recordPlannedResults(compiled)
+
       // 4. Complete
       compiled.context.costHints = costHints(workflowId)
       val linked = linker.link(compiled.plan, user)
@@ -163,6 +166,7 @@ class ExecutionCreator(
         recordFailure(executionId)
         throw ServiceClient.answerTo(failure)
     }
+    recordStart(compiled.context)
     executionId
   }
 
@@ -233,6 +237,17 @@ class ExecutionCreator(
           .getOrElse(JsonNodeFactory.instance.objectNode())
         throw new WorkflowNotCompiled(refused.getMessage, operatorErrors)
       case NonFatal(failure) => throw ServiceClient.answerTo(failure)
+    }
+
+  /**
+    * The closing job records this as well, but the user may ask for a result before it comes by. So a
+    * failure to do so is only logged.
+    */
+  private def recordStart(started: WorkflowContext): Unit =
+    try ExecutionRecords.recordStart(started)
+    catch {
+      case NonFatal(failure) =>
+        logger.warn(s"Could not record that execution ${started.executionId.id} started.", failure)
     }
 
   /** A failure to record the failure is only logged: the user is owed the reason of the first one. */
