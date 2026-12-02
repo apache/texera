@@ -19,13 +19,18 @@
 
 package org.apache.texera.web.service
 
-import io.dropwizard.lifecycle.Managed
+import org.eclipse.jetty.util.component.AbstractLifeCycle.AbstractLifeCycleListener
+import org.eclipse.jetty.util.component.LifeCycle
 
 import scala.concurrent.duration.{DurationInt, FiniteDuration}
 
 /**
-  * Ends the executions of a computing unit when the unit is stopped, and waits until that is recorded.
-  * Otherwise the Dashboard Service only finds out after a while that they are lost.
+  * Ends the executions of a computing unit when its server begins to stop, and waits until that is
+  * recorded. Otherwise the Dashboard Service only finds out after a while that they are lost. The server
+  * waits for its requests next, and some of these wait for an execution to end.
+  *
+  * The statistics and console messages that are not committed by then are lost. Iceberg needs threads for
+  * that which are gone when the process is asked to exit, and the log is the only table that does without.
   *
   * @param timeout how long the unit waits. It is killed if it takes too long to stop: by Docker after 10
   *                seconds, and by Kubernetes after 30.
@@ -33,11 +38,9 @@ import scala.concurrent.duration.{DurationInt, FiniteDuration}
 class EndExecutionsOnStop(
     executions: () => Iterable[WorkflowExecutionService] = () => WorkflowService.executions,
     timeout: FiniteDuration = 5.seconds
-) extends Managed {
+) extends AbstractLifeCycleListener {
 
-  override def start(): Unit = ()
-
-  override def stop(): Unit = {
+  override def lifeCycleStopping(server: LifeCycle): Unit = {
     val held = executions().toList
     held.foreach(_.fail(new IllegalStateException("The computing unit was stopped.")))
     val deadline = timeout.fromNow

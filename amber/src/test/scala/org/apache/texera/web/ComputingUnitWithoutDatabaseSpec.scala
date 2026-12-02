@@ -124,7 +124,8 @@ class ComputingUnitWithoutDatabaseSpec extends AnyFlatSpec with ComputingUnitFix
         workspace.execute(9832561, List(linesSource(120), sleep(1)), linkTo(sleep(1)))
       eventually(workspace.statesOf(execution).last shouldBe "Running")
 
-      new EndExecutionsOnStop(() => WorkflowService.findExecution(execution.identity, cuid)).stop()
+      new EndExecutionsOnStop(() => WorkflowService.findExecution(execution.identity, cuid))
+        .lifeCycleStopping(null)
 
       execution.loggedStatuses.last shouldBe "FAILED"
       workspace.statesOf(execution).last shouldBe "Failed"

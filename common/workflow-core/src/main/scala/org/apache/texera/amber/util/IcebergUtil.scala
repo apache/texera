@@ -499,7 +499,8 @@ object IcebergUtil {
   /**
     * Adds `file` to `table` with `append`, all on the calling thread. Iceberg does it on threads that all
     * tables share. These are gone when the process is asked to exit, which is also when a computing unit
-    * records how its executions end.
+    * records how its executions end. The snapshot does not say how large the file is then, so this is not
+    * for a table whose size matters.
     */
   def appendOnCallingThread(table: Table, append: AppendFiles, file: DataFile): AppendFiles = {
     val operations = table.asInstanceOf[HasTableOperations].operations()

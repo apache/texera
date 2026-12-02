@@ -72,7 +72,7 @@ class EndExecutionsOnStopSpec extends AnyFlatSpec with Matchers {
     val executions =
       Seq(RUNNING, PAUSED, COMPLETED).zip(recorders).map((executionIn _).tupled)
 
-    new EndExecutionsOnStop(() => executions).stop()
+    new EndExecutionsOnStop(() => executions).lifeCycleStopping(null)
 
     recorders.map(_.statuses.toList) shouldBe
       Seq(List(RUNNING, FAILED), List(PAUSED, FAILED), List(COMPLETED))
@@ -82,7 +82,7 @@ class EndExecutionsOnStopSpec extends AnyFlatSpec with Matchers {
     val recorders = Seq(new SlowRecorder(needed = 300.millis), new SlowRecorder)
     val executions = recorders.map(executionIn(RUNNING, _))
 
-    new EndExecutionsOnStop(() => executions, timeout = 1.second).stop()
+    new EndExecutionsOnStop(() => executions, timeout = 1.second).lifeCycleStopping(null)
 
     val Seq(Seq(first), Seq(second)) = recorders.map(_.given.toSeq): @unchecked
     first should be <= 1.second
