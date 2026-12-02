@@ -95,6 +95,27 @@ class StorageConfigSpec extends AnyFlatSpec with Matchers {
     StorageConfig.requireLinkLifetime(604800) shouldBe 604800
   }
 
+  "StorageConfig REST catalog sign-in settings" should "be off by default" in {
+    // Lakekeeper refuses every client until it is set up for this, so it must be opt-in.
+    // Only assert when the env override is unset, since it would win otherwise.
+    if (sys.env.get("STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED").isEmpty) {
+      // The resource is read directly as well, because a catalog of another type, as in CI's
+      // amber job, keeps the sign-in off either way.
+      ConfigFactory
+        .parseResources("storage.conf")
+        .resolve()
+        .getBoolean("storage.iceberg.catalog.rest.auth.enabled") shouldBe false
+
+      StorageConfig.icebergRESTCatalogAuthEnabled shouldBe false
+    }
+  }
+
+  it should "load an issuer, a key file, and a limit for the tokens" in {
+    StorageConfig.icebergRESTCatalogAuthIssuer should startWith("http")
+    StorageConfig.icebergRESTCatalogAuthSigningKeyFile.toString should not be empty
+    StorageConfig.icebergRESTCatalogAuthExecutionTokenDays should be > 0
+  }
+
   "StorageConfig jupyter settings" should "default the public URL to the internal one" in {
     // Keeps the split a no-op outside containerized deployments.
     // Only assert when neither env override is set, since either would win otherwise.

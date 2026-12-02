@@ -41,6 +41,19 @@ object StorageConfig {
   val icebergRESTCatalogS3Bucket: String =
     conf.getString("storage.iceberg.catalog.rest.s3-bucket")
 
+  // Signing in to the REST catalog (#9833). On only when the switch is on AND the catalog is REST,
+  // because no other catalog asks who is calling.
+  val icebergRESTCatalogAuthEnabled: Boolean =
+    conf.getBoolean("storage.iceberg.catalog.rest.auth.enabled") && icebergCatalogType == "rest"
+  val icebergRESTCatalogAuthIssuer: String =
+    conf.getString("storage.iceberg.catalog.rest.auth.issuer")
+  val icebergRESTCatalogAuthSigningKeyFile: Path =
+    Path.of(conf.getString("storage.iceberg.catalog.rest.auth.signing-key-file"))
+  val icebergRESTCatalogAuthExecutionTokenDays: Int = requireAtLeastOne(
+    conf.getInt("storage.iceberg.catalog.rest.auth.execution-token-days"),
+    "STORAGE_ICEBERG_CATALOG_REST_AUTH_EXECUTION_TOKEN_DAYS"
+  )
+
   // Iceberg Postgres specifics
   val icebergPostgresCatalogUriWithoutScheme: String =
     conf.getString("storage.iceberg.catalog.postgres.uri-without-scheme")
