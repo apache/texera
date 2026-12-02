@@ -379,6 +379,12 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       writeRefusal(operator("op").withOutputPorts(List(OutputPort(internalPort)))) ==
         "The output port 0 (internal) of operator op-main has no schema: schema is not available"
     )
+    Seq(HashPartition(List("a", null)), new RangePartition(List(null), 0L, 1L)).foreach(partition =>
+      assert(
+        writeRefusal(operator("op").withPartitionRequirement(List(Some(partition)))) ==
+          "Operator op-main lacks an attribute to partition on."
+      )
+    )
     val binding = new ExecutionTimeBinding {
       override def opExecInitInfo: OpExecInitInfo = fail("writing a plan must not bind anything")
       override def mountLocators: Set[String] = fail("writing a plan must not bind anything")
