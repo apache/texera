@@ -22,7 +22,13 @@ package org.apache.texera.amber.operator.set.symmetricDifference
 import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.workflow.{HashPartition, PortIdentity}
+import org.apache.texera.amber.core.workflow.{
+  HashPartition,
+  PartitionRule,
+  PortIdentity,
+  SinglePartition,
+  UnknownPartition
+}
 import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.testsupport.setop.SetRows
@@ -52,6 +58,15 @@ class SymmetricDifferenceOpDescSpec extends OperatorDescSpec {
     )
     assertDeclaredPorts(op, physical)
     physical.partitionRequirement shouldBe List(Option(HashPartition()), Option(HashPartition()))
+  }
+
+  it should "derive HashPartition for the output regardless of input partition kinds" in {
+    val physical = (new SymmetricDifferenceOpDesc).getPhysicalOp(workflowId, executionId)
+    val rule = physical.outputPartitionRule
+    rule shouldBe PartitionRule.Fixed(HashPartition())
+    rule.outputPartition(List(SinglePartition(), UnknownPartition())) shouldBe HashPartition()
+    val keyed = List(HashPartition(List("a")), HashPartition(List("b")))
+    rule.outputPartition(keyed) shouldBe HashPartition()
   }
 
   "SymmetricDifferenceOpDesc schema propagation" should
