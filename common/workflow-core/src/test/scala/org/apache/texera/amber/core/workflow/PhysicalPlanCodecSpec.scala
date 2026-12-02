@@ -287,6 +287,25 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     assertRoundTrips(planOf(withPorts(operator("op"), inputs = Seq(InputPort() -> Schema()))))
   }
 
+  it should "write each schema once, so that a chain of operators can work on a wide table" in {
+    val wide =
+      Schema((1 to 20000).toList.map(i => new Attribute(s"column $i", AttributeType.DOUBLE)))
+    val scan = withPorts(operator("scan"), outputs = Seq(OutputPort(port0) -> wide))
+    val filters = (1 to 50).map(i =>
+      withPorts(
+        operator(s"filter $i"),
+        inputs = Seq(InputPort(port0) -> wide),
+        outputs = Seq(OutputPort(port0) -> wide)
+      )
+    )
+    val chain = scan +: filters
+    val links = chain.zip(filters).map {
+      case (from, to) => PhysicalLink(from.id, port0, to.id, port0)
+    }
+    val json = assertRoundTrips(ExecutionPlan(context(), linked(chain, links)))
+    assert(PhysicalPlanCodec.fromJson(json).schemas.size == 1)
+  }
+
   it should "keep a plan without operators" in {
     assertRoundTrips(planOf())
   }
@@ -482,8 +501,9 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       )
     )
     assert(
-      refusalWith(""""LARGE_BINARY"""", "99")
-        .contains("no type of the attribute Ünïcode LARGE_BINARY of the output port 0")
+      refusalWith(""""LARGE_BINARY"""", "99").contains(
+        "no type of the attribute Ünïcode LARGE_BINARY"
+      )
     )
   }
 
@@ -528,9 +548,11 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       lacking(_.update(_.operators(3).inputPorts(0).optionalPort := None)) ==
         "The plan has no id of an input port of operator udf-main."
     )
-    assert(
-      lacking(_.update(_.operators(3).outputPorts(0).optionalSchema := None)) ==
-        "The plan has no schema of the output port 0 of operator udf-main."
+    Seq(None, Some(-1), Some(stored.schemas.size)).foreach(position =>
+      assert(
+        lacking(_.update(_.operators(3).outputPorts(0).optionalSchema := position)) ==
+          "The plan has no schema of the output port 0 of operator udf-main."
+      )
     )
   }
 

@@ -29,6 +29,56 @@
     ]
   },
   "warehouse": "my-warehouse",
+  "schemas": [
+    {
+      "attributes": [
+        {
+          "attributeName": "Key",
+          "attributeType": "STRING"
+        }
+      ]
+    },
+    {
+      "attributes": [
+        {
+          "attributeName": "Ünïcode STRING",
+          "attributeType": "STRING"
+        },
+        {
+          "attributeName": "Ünïcode INTEGER",
+          "attributeType": "INTEGER"
+        },
+        {
+          "attributeName": "Ünïcode LONG",
+          "attributeType": "LONG"
+        },
+        {
+          "attributeName": "Ünïcode DOUBLE",
+          "attributeType": "DOUBLE"
+        },
+        {
+          "attributeName": "Ünïcode BOOLEAN",
+          "attributeType": "BOOLEAN"
+        },
+        {
+          "attributeName": "Ünïcode TIMESTAMP",
+          "attributeType": "TIMESTAMP"
+        },
+        {
+          "attributeName": "Ünïcode BINARY",
+          "attributeType": "BINARY"
+        },
+        {
+          "attributeName": "Ünïcode LARGE_BINARY",
+          "attributeType": "LARGE_BINARY"
+        },
+        {
+          "attributeName": "Ünïcode ANY",
+          "attributeType": "ANY"
+        }
+      ]
+    }
+  ],
   "operators": [
     {
       "id": {
@@ -61,14 +111,7 @@
               "internal": true
             }
           },
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Key",
-                "attributeType": "STRING"
-              }
-            ]
-          }
+          "schema": 0
         }
       ],
       "outputPorts": [
@@ -77,14 +120,7 @@
             "mode": "SINGLE_SNAPSHOT",
             "reuseStorage": true
           },
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Key",
-                "attributeType": "STRING"
-              }
-            ]
-          }
+          "schema": 0
         }
       ]
     },
@@ -108,14 +144,7 @@
       "inputPorts": [
         {
           "port": {},
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Key",
-                "attributeType": "STRING"
-              }
-            ]
-          }
+          "schema": 0
         }
       ],
       "outputPorts": [
@@ -125,14 +154,7 @@
               "internal": true
             }
           },
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Key",
-                "attributeType": "STRING"
-              }
-            ]
-          }
+          "schema": 0
         }
       ],
       "requiresMaterializedExecution": true,
@@ -160,46 +182,7 @@
           "port": {
             "displayName": "rows"
           },
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Ünïcode STRING",
-                "attributeType": "STRING"
-              },
-              {
-                "attributeName": "Ünïcode INTEGER",
-                "attributeType": "INTEGER"
-              },
-              {
-                "attributeName": "Ünïcode LONG",
-                "attributeType": "LONG"
-              },
-              {
-                "attributeName": "Ünïcode DOUBLE",
-                "attributeType": "DOUBLE"
-              },
-              {
-                "attributeName": "Ünïcode BOOLEAN",
-                "attributeType": "BOOLEAN"
-              },
-              {
-                "attributeName": "Ünïcode TIMESTAMP",
-                "attributeType": "TIMESTAMP"
-              },
-              {
-                "attributeName": "Ünïcode BINARY",
-                "attributeType": "BINARY"
-              },
-              {
-                "attributeName": "Ünïcode LARGE_BINARY",
-                "attributeType": "LARGE_BINARY"
-              },
-              {
-                "attributeName": "Ünïcode ANY",
-                "attributeType": "ANY"
-              }
-            ]
-          }
+          "schema": 1
         }
       ]
     },
@@ -247,46 +230,7 @@
             "displayName": "left",
             "disallowMultiLinks": true
           },
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Ünïcode STRING",
-                "attributeType": "STRING"
-              },
-              {
-                "attributeName": "Ünïcode INTEGER",
-                "attributeType": "INTEGER"
-              },
-              {
-                "attributeName": "Ünïcode LONG",
-                "attributeType": "LONG"
-              },
-              {
-                "attributeName": "Ünïcode DOUBLE",
-                "attributeType": "DOUBLE"
-              },
-              {
-                "attributeName": "Ünïcode BOOLEAN",
-                "attributeType": "BOOLEAN"
-              },
-              {
-                "attributeName": "Ünïcode TIMESTAMP",
-                "attributeType": "TIMESTAMP"
-              },
-              {
-                "attributeName": "Ünïcode BINARY",
-                "attributeType": "BINARY"
-              },
-              {
-                "attributeName": "Ünïcode LARGE_BINARY",
-                "attributeType": "LARGE_BINARY"
-              },
-              {
-                "attributeName": "Ünïcode ANY",
-                "attributeType": "ANY"
-              }
-            ]
-          }
+          "schema": 1
         },
         {
           "port": {
@@ -298,46 +242,7 @@
               {}
             ]
           },
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Ünïcode STRING",
-                "attributeType": "STRING"
-              },
-              {
-                "attributeName": "Ünïcode INTEGER",
-                "attributeType": "INTEGER"
-              },
-              {
-                "attributeName": "Ünïcode LONG",
-                "attributeType": "LONG"
-              },
-              {
-                "attributeName": "Ünïcode DOUBLE",
-                "attributeType": "DOUBLE"
-              },
-              {
-                "attributeName": "Ünïcode BOOLEAN",
-                "attributeType": "BOOLEAN"
-              },
-              {
-                "attributeName": "Ünïcode TIMESTAMP",
-                "attributeType": "TIMESTAMP"
-              },
-              {
-                "attributeName": "Ünïcode BINARY",
-                "attributeType": "BINARY"
-              },
-              {
-                "attributeName": "Ünïcode LARGE_BINARY",
-                "attributeType": "LARGE_BINARY"
-              },
-              {
-                "attributeName": "Ünïcode ANY",
-                "attributeType": "ANY"
-              }
-            ]
-          }
+          "schema": 1
         }
       ],
       "outputPorts": [
@@ -346,14 +251,7 @@
             "blocking": true,
             "mode": "SET_DELTA"
           },
-          "schema": {
-            "attributes": [
-              {
-                "attributeName": "Key",
-                "attributeType": "STRING"
-              }
-            ]
-          }
+          "schema": 0
         }
       ],
       "isOneToManyOp": true,

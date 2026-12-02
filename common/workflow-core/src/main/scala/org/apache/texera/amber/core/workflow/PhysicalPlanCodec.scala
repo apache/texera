@@ -37,6 +37,7 @@ import org.json4s.{JInt, JObject, JValue}
 import scalapb.json4s.{JsonFormat, JsonFormatException}
 
 import java.nio.charset.StandardCharsets.UTF_8
+import scala.collection.mutable
 import scala.jdk.CollectionConverters.IteratorHasAsScala
 
 /**
@@ -59,8 +60,8 @@ object PhysicalPlanCodec {
 
   /**
     * The most bytes that a plan can have. It travels as one string in a JSON request, and a JSON
-    * reader takes strings of up to 20 million characters. This is room for about 250,000 attributes
-    * in the schemas of its ports.
+    * reader takes strings of up to 20 million characters. This is room for schemas with about
+    * 250,000 attributes together.
     */
   val MaxPlanBytes: Int = 16 * 1024 * 1024
 
@@ -118,13 +119,18 @@ object PhysicalPlanCodec {
     */
   def encode(execution: ExecutionPlan): StoredPhysicalPlan = {
     val ExecutionPlan(context, plan) = execution
+    val schemas = mutable.LinkedHashMap.empty[StoredSchema, Int]
+    val operators = plan.operators.toSeq
+      .sortBy(_.id.toProtoString)
+      .map(encodeOperator(context, schema => schemas.getOrElseUpdate(schema, schemas.size)))
     StoredPhysicalPlan(
       formatVersion = FormatVersion,
       workflowId = Some(context.workflowId),
       executionId = Some(context.executionId),
       settings = Some(encodeSettings(context.workflowSettings)),
       warehouse = context.warehouse,
-      operators = plan.operators.toSeq.sortBy(_.id.toProtoString).map(encodeOperator(context)),
+      schemas = schemas.keys.toSeq,
+      operators = operators,
       links = linksInPortOrder(plan)
     )
   }
@@ -138,7 +144,10 @@ object PhysicalPlanCodec {
       outputPortsNeedingStorage = settings.outputPortsNeedingStorage.toSeq.sortBy(_.toProtoString)
     )
 
-  private def encodeOperator(context: WorkflowContext)(op: PhysicalOp): StoredPhysicalOp = {
+  /** @param positionOf where a schema is in the plan's list of schemas */
+  private def encodeOperator(context: WorkflowContext, positionOf: StoredSchema => Int)(
+      op: PhysicalOp
+  ): StoredPhysicalOp = {
     val name = show(op.id)
     if (op.workflowId != context.workflowId || op.executionId != context.executionId) {
       refuse(s"Operator $name belongs to another execution than the plan.")
@@ -163,12 +172,12 @@ object PhysicalPlanCodec {
       inputPorts = op.inputPorts.values.toSeq.map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id, input = true))
-          StoredInputPort(Some(port), Some(encodeSchema(name, schema)))
+          StoredInputPort(Some(port), Some(positionOf(encodeSchema(name, schema))))
       },
       outputPorts = op.outputPorts.values.toSeq.map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id))
-          StoredOutputPort(Some(port), Some(encodeSchema(name, schema)))
+          StoredOutputPort(Some(port), Some(positionOf(encodeSchema(name, schema))))
       },
       isOneToManyOp = op.isOneToManyOp,
       requiresMaterializedExecution = op.requiresMaterializedExecution,
@@ -238,7 +247,8 @@ object PhysicalPlanCodec {
       workflowSettings = decodeSettings(needed(stored.settings, "settings")),
       warehouse = stored.warehouse
     )
-    val operators = stored.operators.map(decodeOperator(context, stored.links))
+    val schemas = stored.schemas.map(decodeSchema)
+    val operators = stored.operators.map(decodeOperator(context, stored.links, schemas))
     requireOnce(operators.map(_.id))(id => s"operator ${show(id)}")
     requireOnce(stored.links)(link => s"link ${show(link)}")
     val plan = PhysicalPlan(operators.toSet, stored.links.toSet)
@@ -259,20 +269,24 @@ object PhysicalPlanCodec {
       outputPortsNeedingStorage = stored.outputPortsNeedingStorage.toSet
     )
 
-  private def decodeOperator(context: WorkflowContext, links: Seq[PhysicalLink])(
-      stored: StoredPhysicalOp
-  ): PhysicalOp = {
+  private def decodeOperator(
+      context: WorkflowContext,
+      links: Seq[PhysicalLink],
+      schemas: Seq[Schema]
+  )(stored: StoredPhysicalOp): PhysicalOp = {
     val id = needed(stored.id, "id of an operator")
     val name = show(id)
     if (stored.opExecInitInfo.isEmpty) refuse(s"The plan has no executor of operator $name.")
+    def schemaOf(port: GlobalPortIdentity, position: Option[Int]): Either[Throwable, Schema] =
+      Right(needed(position.flatMap(schemas.lift), s"schema of the ${show(port)}"))
     val inputPorts = stored.inputPorts.map { input =>
       val port = needed(input.port, s"id of an input port of operator $name")
-      val schema = decodeSchema(show(GlobalPortIdentity(id, port.id, input = true)), input.schema)
+      val schema = schemaOf(GlobalPortIdentity(id, port.id, input = true), input.schema)
       port.id -> (port, links.filter(l => l.toOpId == id && l.toPortId == port.id).toList, schema)
     }
     val outputPorts = stored.outputPorts.map { output =>
       val port = needed(output.port, s"id of an output port of operator $name")
-      val schema = decodeSchema(show(GlobalPortIdentity(id, port.id)), output.schema)
+      val schema = schemaOf(GlobalPortIdentity(id, port.id), output.schema)
       port.id ->
         (port, links.filter(l => l.fromOpId == id && l.fromPortId == port.id).toList, schema)
     }
@@ -331,21 +345,18 @@ object PhysicalPlanCodec {
       case Kind.Empty        => refuse(s"The plan has no $what.")
     }
 
-  private def decodeSchema(
-      port: String,
-      stored: Option[StoredSchema]
-  ): Either[Throwable, Schema] =
-    Right(Schema(needed(stored, s"schema of the $port").attributes.toList.map { attribute =>
+  private def decodeSchema(stored: StoredSchema): Schema =
+    Schema(stored.attributes.toList.map { attribute =>
       val attributeType = AttributeType.values
         .find(_.name == attribute.attributeType.name)
         .getOrElse(
           refuse(
-            s"The plan has no type of the attribute ${attribute.attributeName} of the $port, but " +
+            s"The plan has no type of the attribute ${attribute.attributeName}, but " +
               s"${attribute.attributeType}."
           )
         )
       new Attribute(attribute.attributeName, attributeType)
-    }))
+    })
 
   /** Fails if a link, a dependency between input ports, or the settings name a missing port. */
   private def requirePorts(plan: PhysicalPlan, settings: WorkflowSettings): Unit = {
