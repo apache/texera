@@ -69,6 +69,17 @@ class VFSURIFactorySpec extends AnyFlatSpec {
     assert(VFSURIFactory.decodeURI(stateURI).resourceType == VFSResourceType.STATE)
   }
 
+  "VFSURIFactory.stateURIBeside" should "name the state of the port that a result is of" in {
+    Seq(None, Some("user-2-foo")).foreach { warehouse =>
+      val baseURI =
+        VFSURIFactory.createPortBaseURI(workflowId, executionId, portId, warehouse)
+      assert(
+        VFSURIFactory.stateURIBeside(VFSURIFactory.resultURI(baseURI)) ==
+          VFSURIFactory.stateURI(baseURI)
+      )
+    }
+  }
+
   "VFSURIFactory.createRuntimeStatisticsURI" should "produce a runtimeStatistics URI without an opid segment" in {
     val uri = VFSURIFactory.createRuntimeStatisticsURI(workflowId, executionId)
     val path = uri.getPath

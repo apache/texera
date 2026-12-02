@@ -24,7 +24,6 @@ import io.dropwizard.auth.Auth
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
   DocumentNotFoundException,
-  ExecutionResultUris,
   FileResolver,
   WarehouseReadGuard
 }
@@ -48,6 +47,7 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{WorkflowExecutions, Us
 import org.apache.texera.web.model.http.request.result.ResultExportRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource._
 import org.apache.texera.web.service.ResultExportService
+import org.apache.texera.web.service.execution.ExecutionStorage
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
 import play.api.libs.json.Json
@@ -324,6 +324,18 @@ object WorkflowExecutionsResource {
     ).filter(_.nonEmpty)
       .map(URI.create)
 
+  /** The name that the catalog has for the warehouse of an execution, `None` for the default one. */
+  def getWarehouseByExecutionId(eid: ExecutionIdentity): Option[String] =
+    Option(
+      context
+        .select(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME)
+        .from(WORKFLOW_EXECUTIONS)
+        .join(USER_WAREHOUSE)
+        .on(USER_WAREHOUSE.WHID.eq(WORKFLOW_EXECUTIONS.WHID))
+        .where(WORKFLOW_EXECUTIONS.EID.eq(eid.id.toInt))
+        .fetchOneInto(classOf[String])
+    )
+
   def getWorkflowExecutions(
       wid: Integer,
       context: DSLContext,
@@ -377,36 +389,20 @@ object WorkflowExecutionsResource {
   }
 
   /**
-    * Removes all resources related to the specified execution IDs,
-    * including runtime statistics, console messages, result documents, and database records.
+    * Deletes executions: their records, and everything they keep outside of the database.
     *
-    * @param eids Array of execution IDs to be cleaned up.
+    * @param eids Array of execution IDs to be deleted.
     */
   def removeAllExecutionFiles(eids: Array[Integer]): Unit = {
-    val eIdsLong = eids.map(_.toLong)
-    val eIdsList = eIdsLong.toSeq.asJava
+    // The records say where the rest is, so this is read before they are deleted.
+    val storages = eids.map(eid => ExecutionStorage.of(ExecutionIdentity(eid.longValue())))
 
-    // Collect all related document URIs (runtime stats, console logs, results)
-    val uris: Seq[URI] = eIdsLong.toIndexedSeq.flatMap { eid =>
-      val execId = ExecutionIdentity(eid)
-      WorkflowExecutionsResource
-        .getRuntimeStatsUriByExecutionId(execId)
-        .toList ++
-        WorkflowExecutionsResource.getConsoleMessagesUriByExecutionId(execId) ++
-        ExecutionResultUris.getResultUrisByExecutionId(execId)
-    }
-
-    // Delete execution-related URIs from database tables
     context
       .deleteFrom(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.in(eIdsList))
+      .where(WORKFLOW_EXECUTIONS.EID.in(eids: _*))
       .execute()
 
-    // Clear corresponding Iceberg documents. While per-user warehouses are disabled,
-    // cleanup must not reach into them (#6930) — those URIs are skipped.
-    uris
-      .filterNot(WarehouseReadGuard.skipWhileDisabled(_))
-      .foreach(clearDocument(_))
+    storages.foreach(_.delete())
   }
 
   /**

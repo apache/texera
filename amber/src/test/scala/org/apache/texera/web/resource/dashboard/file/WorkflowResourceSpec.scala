@@ -42,6 +42,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource.{
   WorkflowWithPrivilege
 }
 import org.apache.texera.web.resource.dashboard.{DashboardResource, FulltextSearchQueryUtils}
+import org.apache.texera.web.service.execution.ExecutionTablesFixture
 import org.jooq.Condition
 import org.jooq.impl.DSL.noCondition
 import org.scalamock.scalatest.MockFactory
@@ -1260,14 +1261,31 @@ class WorkflowResourceSpec
     assert(thrown.getCause.isInstanceOf[NullPointerException])
   }
 
-  // What this pins, and what it does not. It DOES pin that a URI which cannot be decoded is
-  // tolerated rather than aborting the delete: removing the `case NonFatal(exception) =>` arm of
-  // deleteWorkflow's outer catch turns this test red.
-  //
-  // It does NOT pin the post-transaction cleanup tail it happens to execute. `LargeBinaryManager`
-  // is an object talking to S3 with no injectable seam, and the document cleanup needs real
-  // Iceberg-backed documents this spec has no fixture for -- emptying the collected execution ids
-  // leaves the suite green. Those lines are entered, not verified.
+  it should "delete what the executions of the workflow keep in the catalog" in {
+    val wid = seedWorkflow(sessionUser1, "wf-with-executions").workflow.getWid
+    def insertExecution(): Integer =
+      getDSLContext
+        .insertInto(WORKFLOW_EXECUTIONS)
+        .set(WORKFLOW_EXECUTIONS.VID, WorkflowVersionResource.getLatestVersion(wid))
+        .set(WORKFLOW_EXECUTIONS.UID, testUser.getUid)
+        .set(WORKFLOW_EXECUTIONS.ENVIRONMENT_VERSION, "test-env")
+        .returning(WORKFLOW_EXECUTIONS.EID)
+        .fetchOne(WORKFLOW_EXECUTIONS.EID)
+    val executions = Seq(
+      new ExecutionTablesFixture(wid, insertExecution()).create(),
+      new ExecutionTablesFixture(wid, insertExecution()).createShared()
+    )
+    try {
+      // Someone who may not delete the workflow deletes nothing of it.
+      workflowResource.deleteWorkflow(WorkflowIDs(List(wid)), sessionUser2)
+      assert(executions.forall(execution => execution.kinds == execution.uris.keySet))
+
+      workflowResource.deleteWorkflow(WorkflowIDs(List(wid)), sessionUser1)
+      assert(executions.forall(execution => execution.kinds.isEmpty && !execution.hasNamespace))
+    } finally executions.foreach(_.cleanUp())
+  }
+
+  // The tables behind such a URI cannot be deleted, which must not keep the workflow.
   it should "still delete the workflow when a stored execution URI cannot be decoded" in {
     val wid = seedWorkflow(sessionUser1, "undecodable-uri-wf").workflow.getWid
     getDSLContext

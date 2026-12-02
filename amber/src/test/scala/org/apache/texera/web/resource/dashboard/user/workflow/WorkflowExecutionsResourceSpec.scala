@@ -76,6 +76,7 @@ import org.apache.texera.amber.engine.common.storage.VFSRecordStorage
 import org.apache.texera.web.model.http.request.result.{OperatorExportInfo, ResultExportRequest}
 import org.apache.texera.web.model.http.response.result.ResultExportResponse
 import org.apache.texera.web.service.ExecutionResultService
+import org.apache.texera.web.service.execution.ExecutionTablesFixture
 import org.jose4j.jwt.JwtClaims
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach, PrivateMethodTester}
@@ -658,6 +659,49 @@ class WorkflowExecutionsResourceSpec
     assert(!survivorEids.contains(a.getEid))
     assert(!survivorEids.contains(b.getEid))
     assert(survivorEids.contains(survivor.getEid))
+  }
+
+  it should "delete everything that the executions keep in the catalog, and nothing of others" in {
+    def tablesOfNewExecution(): ExecutionTablesFixture =
+      new ExecutionTablesFixture(testWorkflowWid, insertExecution().getEid)
+
+    // The second of each pair was made before executions had namespaces, so each of its tables has
+    // to be found.
+    val deleted = Seq(tablesOfNewExecution().create(), tablesOfNewExecution().createShared())
+    val kept = Seq(tablesOfNewExecution().create(), tablesOfNewExecution().createShared())
+    try {
+      assert((deleted ++ kept).forall(tables => tables.kinds == tables.uris.keySet))
+      assert(deleted.map(_.hasNamespace) == Seq(true, false))
+
+      WorkflowExecutionsResource.removeAllExecutionFiles(
+        deleted.map(t => Integer.valueOf(t.eid)).toArray
+      )
+
+      // The state is among them, which the database has no URI of.
+      assert(deleted.forall(tables => tables.kinds.isEmpty && !tables.hasNamespace))
+      assert(kept.forall(tables => tables.kinds == tables.uris.keySet))
+    } finally (deleted ++ kept).foreach(_.cleanUp())
+  }
+
+  "getWarehouseByExecutionId" should "name the warehouse of an execution as the catalog does" in {
+    val warehouse = getDSLContext.newRecord(USER_WAREHOUSE)
+    warehouse.setUid(testUser.getUid)
+    warehouse.setName("storage-warehouse")
+    warehouse.setLakekeeperWarehouseName(s"user-${testUser.getUid}-storage")
+    warehouse.setLakekeeperWarehouseId(UUID.randomUUID())
+    warehouse.setFlavor(UserWarehouseFlavorEnum.local)
+    warehouse.store()
+    def warehouseOf(eid: Integer): Option[String] =
+      WorkflowExecutionsResource.getWarehouseByExecutionId(ExecutionIdentity(eid.longValue()))
+
+    val inWarehouse = insertExecution(whid = warehouse.getWhid)
+    assert(warehouseOf(inWarehouse.getEid).contains(s"user-${testUser.getUid}-storage"))
+    assert(warehouseOf(insertExecution().getEid).isEmpty)
+    assert(warehouseOf(inWarehouse.getEid + 1000).isEmpty)
+
+    // Deleting a warehouse deletes the tables in it, so there is nothing left to find.
+    warehouse.delete()
+    assert(warehouseOf(inWarehouse.getEid).isEmpty)
   }
 
   // ─── clearDocument ────────────────────────────────────────────────────────

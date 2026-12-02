@@ -27,7 +27,6 @@ import io.reactivex.rxjava3.subjects.BehaviorSubject
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
   DocumentNotFoundException,
-  ExecutionResultUris,
   WarehouseReadGuard
 }
 import org.apache.texera.common.config.ApplicationConfig
@@ -43,11 +42,11 @@ import org.apache.texera.amber.error.ErrorUtils.{
   getOperatorFromActorIdOpt,
   getStackTraceWithAllCauses
 }
-import org.apache.texera.service.util.LargeBinaryManager
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.observability.WorkflowMetricsRecorder
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
+import org.apache.texera.web.service.execution.ExecutionStorage
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.apache.texera.web.{SubscriptionManager, WorkflowLifecycleManager}
@@ -308,32 +307,16 @@ class WorkflowService(
   }
 
   /**
-    * Cleans up all resources associated with a workflow execution.
-    *
-    * This method performs resource cleanup in the following sequence:
-    *  1. Retrieves all document URIs associated with the execution
-    *  2. Clears URI references from the execution registry
-    *  3. Safely clears all result and console message documents
-    *  4. Expires Iceberg snapshots for runtime statistics
-    *  5. Deletes this execution's large binaries from the object store
+    * Deletes the results of an execution: its result, state and console message tables, its large
+    * binaries, and the records of them. The execution and its statistics stay.
     *
     * @param eid The execution identity to clean up resources for
     */
   private def clearExecutionResources(eid: ExecutionIdentity): Unit = {
-    // Retrieve URIs for all resources associated with this execution
-    val resultUris = ExecutionResultUris.getResultUrisByExecutionId(eid)
-    val consoleMessagesUris = WorkflowExecutionsResource.getConsoleMessagesUriByExecutionId(eid)
-
-    // Remove references from registry first
+    // The records say where the results are, so this is read before they are deleted
+    val storage = ExecutionStorage.of(eid)
     WorkflowExecutionsResource.deleteConsoleMessageAndExecutionResultUris(eid)
-
-    // Clean up all result and console message documents. While per-user warehouses are
-    // disabled, cleanup must not reach into them (#6930) — those URIs are skipped.
-    (resultUris ++ consoleMessagesUris).foreach { uri =>
-      if (WarehouseReadGuard.skipWhileDisabled(uri)) {
-        logger.info(s"skipping cleanup of $uri: per-user warehouses are disabled")
-      } else WorkflowExecutionsResource.clearDocument(uri)
-    }
+    storage.deleteResults()
 
     // Expire any Iceberg snapshots for runtime statistics
     WorkflowExecutionsResource.getRuntimeStatsUriByExecutionId(eid).foreach { uri =>
@@ -354,7 +337,5 @@ class WorkflowService(
           case NonFatal(e)                  => logger.warn(s"Could not expire the snapshots of $uri", e)
         }
     }
-    // Delete this execution's large binaries
-    LargeBinaryManager.deleteByExecution(eid.id)
   }
 }
