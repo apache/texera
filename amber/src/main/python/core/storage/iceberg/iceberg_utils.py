@@ -223,6 +223,7 @@ def create_rest_catalog(
     catalog_name: str,
     warehouse_name: str,
     rest_uri: str,
+    token: Optional[str] = None,
 ) -> Catalog:
     """
     Creates a REST catalog instance by connecting to a REST endpoint.
@@ -232,6 +233,7 @@ def create_rest_catalog(
     :param catalog_name: the name of the catalog.
     :param warehouse_name: the warehouse identifier.
     :param rest_uri: the URI of the REST catalog endpoint.
+    :param token: who the client signs in as; without one, it does not sign in.
     :return: a Catalog instance (REST catalog).
     """
     # PyIceberg caches filesystems per FileIO thread. The additional global S3
@@ -245,6 +247,7 @@ def create_rest_catalog(
         type="rest",
         uri=rest_uri,
         warehouse=warehouse_name,
+        **({"token": token} if token else {}),
     )
 
 

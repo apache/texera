@@ -282,12 +282,13 @@ class TestCreateRestCatalog:
     filesystem. `load_catalog` is patched so these run without a REST server.
     """
 
-    def _make(self, catalog_name, warehouse_name, rest_uri):
+    def _make(self, catalog_name, warehouse_name, rest_uri, **sign_in):
         with patch.object(iceberg_utils, "load_catalog") as mock_load_catalog:
             catalog = create_rest_catalog(
                 catalog_name=catalog_name,
                 warehouse_name=warehouse_name,
                 rest_uri=rest_uri,
+                **sign_in,
             )
         assert mock_load_catalog.call_count == 1
         assert catalog is mock_load_catalog.return_value
@@ -327,6 +328,19 @@ class TestCreateRestCatalog:
             "uri": "http://lakekeeper:8181/catalog",
             "warehouse": "texera-warehouse",
         }
+
+    def test_signs_in_with_the_token_it_is_given(self):
+        _, kwargs = self._make(
+            "texera_iceberg", "texera", "http://localhost:8181", token="token-of-42"
+        )
+        assert kwargs["token"] == "token-of-42"
+
+    @pytest.mark.parametrize("token", [None, ""])
+    def test_does_not_sign_in_without_a_token(self, token):
+        _, kwargs = self._make(
+            "texera_iceberg", "texera", "http://localhost:8181", token=token
+        )
+        assert "token" not in kwargs
 
     def test_a_windows_style_warehouse_name_is_not_normalized(self):
         """

@@ -21,6 +21,7 @@ package org.apache.texera.amber.engine.architecture.scheduling.config
 
 import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.executor.OperatorInputs
+import org.apache.texera.amber.core.storage.{CatalogSignIn, ExecutionNamespace, ExecutionSignIn}
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
 import org.apache.texera.amber.core.workflow.PhysicalOp
 import org.apache.texera.amber.util.VirtualIdentityUtils
@@ -44,12 +45,15 @@ case object WorkerConfig {
     }
 
     lazy val largeBinaryBaseUri = LargeBinaryManager.baseUriForExecution(physicalOp.executionId.id)
+    lazy val catalogSignIn =
+      CatalogSignIn.ofExecution(ExecutionNamespace.nameOf(physicalOp.executionId))
     List.tabulate(workerCount)(idx =>
       WorkerConfig(
         VirtualIdentityUtils.createWorkerIdentity(physicalOp.workflowId, physicalOp.id, idx),
         pveName = physicalOp.pveName,
         cuid = cuid,
-        largeBinaryBaseUri = largeBinaryBaseUri
+        largeBinaryBaseUri = largeBinaryBaseUri,
+        catalogSignIn = catalogSignIn
       )
     )
   }
@@ -64,5 +68,7 @@ case class WorkerConfig(
     largeBinaryBaseUri: String = "",
     // What the operator reads from outside the execution, which the worker gets when it is created
     // (see ExecutorDeployment). Links are secrets, so they are in no message, which can be logged.
-    inputs: OperatorInputs = OperatorInputs()
+    inputs: OperatorInputs = OperatorInputs(),
+    // Who this worker signs in to the Iceberg catalog as: its execution. None where nobody signs in.
+    catalogSignIn: Option[ExecutionSignIn] = None
 )

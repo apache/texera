@@ -21,6 +21,7 @@ package org.apache.texera.amber.engine.architecture.scheduling.config
 
 import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.executor.OpExecInitInfo
+import org.apache.texera.amber.core.storage.{CatalogSignIn, ExecutionNamespace, ExecutionSignIn}
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
   ChannelIdentity,
@@ -31,6 +32,7 @@ import org.apache.texera.amber.core.virtualidentity.{
 }
 import org.apache.texera.amber.core.workflow._
 import org.apache.texera.amber.engine.architecture.sendsemantics.partitionings._
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.service.util.LargeBinaryManager
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -322,5 +324,23 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val expected = LargeBinaryManager.baseUriForExecution(eid.id)
     assert(expected.contains(s"objects/${eid.id}/"))
     assert(configs.forall(_.largeBinaryBaseUri == expected))
+  }
+
+  it should "let every worker sign in to the catalog as its execution" in {
+    def signInsOf(eid: ExecutionIdentity): Set[Option[ExecutionSignIn]] =
+      WorkerConfig
+        .generateWorkerConfigs(
+          physicalOp(parallelizable = true, suggested = Some(3), executionId = eid)
+        )
+        .map(_.catalogSignIn)
+        .toSet
+    val (eid, other) = (ExecutionIdentity(983301L), ExecutionIdentity(983302L))
+    val signIn = ExecutionSignIn(ExecutionNamespace.nameOf(eid), CatalogToken("token of 983301"))
+
+    assert(signInsOf(eid) == Set(None), "nobody signs in without a token")
+
+    CatalogSignIn.asExecution(signIn)
+    assert(signInsOf(eid) == Set(Some(signIn)))
+    assert(signInsOf(other) == Set(None))
   }
 }

@@ -21,6 +21,7 @@ package org.apache.texera.amber.engine.architecture.worker
 
 import org.apache.pekko.actor.Props
 import org.apache.texera.amber.core.executor.ExecutorInputs
+import org.apache.texera.amber.core.storage.CatalogSignIn
 import org.apache.texera.amber.core.virtualidentity.{
   ChannelIdentity,
   EmbeddedControlMessageIdentity
@@ -96,6 +97,8 @@ class WorkflowWorker(
     new mutable.HashMap[EmbeddedControlMessageIdentity, mutable.ArrayBuffer[WorkflowFIFOMessage]]()
 
   override def initState(): Unit = {
+    // This JVM need not be the one that started the execution.
+    workerConfig.catalogSignIn.foreach(CatalogSignIn.asExecution)
     dp.initTimerService(timerService)
     if (replayInitialization.restoreConfOpt.isDefined) {
       context.parent ! ReplayStatusUpdate(actorId, status = true)

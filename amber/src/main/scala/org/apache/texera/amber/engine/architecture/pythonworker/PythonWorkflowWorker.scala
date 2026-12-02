@@ -48,12 +48,14 @@ import org.apache.texera.amber.engine.common.ambermessage._
 import org.apache.texera.amber.engine.common.{CheckpointState, Utils}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import org.apache.texera.web.resource.pythonvirtualenvironment.PveManager
 import java.util.Base64
 import java.util.concurrent.{ExecutorService, Executors, TimeUnit}
 import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 object PythonWorkflowWorker {
 
@@ -374,7 +376,15 @@ class PythonWorkflowWorker(
       .environment()
       .putAll(PythonWorkflowWorker.environmentFor(workerConfig.inputs).asJava)
     pythonServerProcess = processBuilder.start()
-    pythonServerProcess.getOutputStream.close() // the worker reads no input
+    // The worker's input is the token of its execution, if there is one, so only the worker gets it.
+    try Using.resource(pythonServerProcess.getOutputStream)(input =>
+      workerConfig.catalogSignIn.foreach(signIn =>
+        input.write(signIn.token.value.getBytes(StandardCharsets.UTF_8))
+      )
+    )
+    catch {
+      case _: IOException => // The process has ended already, which is reported below.
+    }
     watchPythonProcess()
   }
 

@@ -85,7 +85,7 @@ def test_full_config_keys_match_the_expected_set():
 
 def _assert_startup_dispatch(config):
     with _patched_collaborators() as (storage_config, python_worker, _):
-        entry.main(_encode(config))
+        entry.main(_encode(config), "token-of-42")
 
     storage_config.initialize.assert_called_once_with(
         "postgres",
@@ -101,6 +101,7 @@ def _assert_startup_dispatch(config):
         "s3-user",
         "s3-pass",
         "s3://bucket/base",
+        rest_catalog_token="token-of-42",
     )
     python_worker.assert_called_once_with(
         worker_id="worker-1", host="localhost", output_port=5005
@@ -327,7 +328,8 @@ def test_init_loguru_logger_replaces_handlers_at_the_requested_level(
 
 def test_script_entry_point_starts_the_worker_from_argv(restored_loguru_sink):
     """Run as a script — the way PythonWorkflowWorker on the JVM side spawns it —
-    the module must start a worker from the config in argv[1]."""
+    the module must start a worker from the config in argv[1], with the token of its
+    execution from stdin."""
     python_worker = mock.MagicMock()
     worker_module = types.ModuleType("core.python_worker")
     worker_module.PythonWorker = python_worker
@@ -351,8 +353,12 @@ def test_script_entry_point_starts_the_worker_from_argv(restored_loguru_sink):
             },
         ),
         mock.patch.object(sys, "argv", argv),
+        mock.patch.object(sys, "stdin", io.StringIO("token-of-42")),
     ):
         _exec_entry_module("__main__")
+
+    initialize = storage_module.StorageConfig.initialize
+    assert initialize.call_args.kwargs == {"rest_catalog_token": "token-of-42"}
 
     python_worker.assert_called_once_with(
         worker_id="worker-1", host="localhost", output_port=5005

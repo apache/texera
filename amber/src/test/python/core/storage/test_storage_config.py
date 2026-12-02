@@ -34,6 +34,7 @@ _INIT_KWARGS = {
     "s3_auth_username": "s3_user",
     "s3_auth_password": "s3_pass",
     "s3_large_binaries_base_uri": "s3://bucket/objects/1/",
+    "rest_catalog_token": "token-of-42",
 }
 
 
@@ -75,6 +76,7 @@ class TestInitialize:
         assert fresh_config.S3_AUTH_USERNAME == "s3_user"
         assert fresh_config.S3_AUTH_PASSWORD == "s3_pass"
         assert fresh_config.S3_LARGE_BINARIES_BASE_URI == "s3://bucket/objects/1/"
+        assert fresh_config.ICEBERG_REST_CATALOG_TOKEN == "token-of-42"
 
     def test_sets_initialized_flag(self, fresh_config):
         assert fresh_config._initialized is False

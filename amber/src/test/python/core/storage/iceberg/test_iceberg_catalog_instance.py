@@ -99,6 +99,27 @@ class TestRestCatalogCachedPerWarehouse:
         assert mock_create.call_count == 1
         assert mock_create.call_args.args[1] == "default-wh"
 
+    @pytest.mark.parametrize("token", [None, "", "token-of-42"])
+    def test_signs_in_as_the_execution_of_this_process(self, token):
+        type_p, default_p, uri_p = _rest_config()
+        with (
+            type_p,
+            default_p,
+            uri_p,
+            patch.object(StorageConfig, "ICEBERG_REST_CATALOG_TOKEN", token),
+            patch.object(
+                iceberg_catalog_instance, "create_rest_catalog"
+            ) as mock_create,
+        ):
+            IcebergCatalogInstance.get_instance("wh-a")
+
+        assert mock_create.call_args.args == (
+            "texera_iceberg",
+            "wh-a",
+            "http://localhost:8181",
+            token,
+        )
+
     def test_replace_instance_keys_by_warehouse(self):
         sentinel = object()
         type_p, default_p, uri_p = _rest_config()

@@ -36,6 +36,7 @@ import org.apache.pekko.testkit.{ImplicitSender, TestActorRef, TestKit, TestProb
 import org.apache.texera.amber.clustering.SingleNodeListener
 import org.apache.texera.amber.core.WorkflowRuntimeException
 import org.apache.texera.amber.core.executor.{LinksByName, OperatorInputs}
+import org.apache.texera.amber.core.storage.ExecutionSignIn
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor
@@ -56,6 +57,7 @@ import org.apache.texera.amber.engine.architecture.scheduling.config.WorkerConfi
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
 import org.apache.texera.amber.operator.TestOperators
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.common.config.{PythonUtils, UdfConfig}
 import org.scalatest.BeforeAndAfterAll
@@ -607,6 +609,63 @@ class PythonWorkflowWorkerSpec
     ack.ackedCredit shouldBe getInMemSize(message)
     // The payload is queued for the Python process, which holds no data of its own here.
     ack.queuedCredit shouldBe 0L
+  }
+
+  /**
+    * What a Python process is started with: its arguments, its environment and its input, as the process
+    * itself sees them.
+    */
+  private def startedWith(
+      name: String,
+      signIn: Option[ExecutionSignIn]
+  ): (String, String, String) = {
+    val seen = Files.createTempDirectory("python-worker-spec")
+    standInInterpreter(
+      name,
+      s"""echo "$$@" > '$seen/arguments'
+         |env > '$seen/environment'
+         |cat > '$seen/input.part' && mv '$seen/input.part' '$seen/input'""".stripMargin
+    )
+    val worker = newWorker(failureConfig(name, name).copy(catalogSignIn = signIn)).underlyingActor
+    worker.startProxyServer()
+    openPort(worker, freePort)
+    try {
+      worker.startPythonProcess()
+      awaitCond(Files.exists(seen.resolve("input")), 15.seconds)
+      def read(file: String): String = Files.readString(seen.resolve(file))
+      (read("arguments"), read("environment"), read("input"))
+    } finally deleteRecursively(seen)
+  }
+
+  it should "give a Python process the token of its execution on its input, and only there" in {
+    val token = CatalogToken("token-of-42")
+    val (arguments, environment, input) =
+      startedWith("py-signs-in", Some(ExecutionSignIn("execution-42", token)))
+
+    input shouldBe token.value
+    val settings = new String(
+      Base64.getDecoder.decode(arguments.trim.split(" ").last),
+      StandardCharsets.UTF_8
+    )
+    settings should include("workerId")
+    Seq(arguments, settings, environment).foreach(_ should not include token.value)
+  }
+
+  it should "give a Python process no input where nobody signs in" in {
+    val (_, _, input) = startedWith("py-does-not-sign-in", signIn = None)
+
+    input shouldBe ""
+  }
+
+  it should "leave it to the exit code that a Python process ended before it read its token" in {
+    val name = "py-ends-at-once"
+    standInInterpreter(name, "exec 0<&-\nexit 3")
+    val signIn = ExecutionSignIn("execution-42", CatalogToken("t" * 1000000))
+    val s = supervise(held =>
+      new ProcessOnlyWorker(failureConfig(name, name).copy(catalogSignIn = Some(signIn)), held)
+    )
+    try messagesOf(s.failures.expectMsgType[Throwable](15.seconds)) should include("code 3")
+    finally stopQuietly(s)
   }
 
   it should "refuse to load from a checkpoint" in {
