@@ -108,11 +108,11 @@ class ExecutionLogStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
 
   it should "change the rows and the head in one commit" in {
     val uri = createdLog()
-    val commitsBefore = commitCount(uri)
+    val versionsBefore = versionsOf(uri).size
 
     ExecutionLogStore.append(uri, Seq(ready, running), nowMs = 2000)
 
-    commitCount(uri) shouldBe commitsBefore + 1
+    versionsOf(uri) should have size versionsBefore + 1
     snapshotCount(uri) shouldBe 1
   }
 
@@ -134,14 +134,25 @@ class ExecutionLogStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     snapshotCount(uri) shouldBe 1
   }
 
+  it should "not leave a file for each time" in {
+    val uri = createdLog()
+    ExecutionLogStore.append(uri, Seq(running), nowMs = 2000)
+
+    (1 to 30).foreach(second => ExecutionLogStore.signOfLife(uri, nowMs = 2000 + second * 1000))
+
+    versionsOf(uri) should have size 11
+    ExecutionLogStore.head(uri) shouldBe Some(ExecutionLogHead(Some(running), 32000))
+    rowsOf(uri) shouldBe List(running)
+  }
+
   "A check whether the log can be written" should "not change what it says" in {
     val uri = createdLog()
     ExecutionLogStore.append(uri, Seq(running), nowMs = 2000)
-    val commitsBefore = commitCount(uri)
+    val versionsBefore = versionsOf(uri).size
 
     ExecutionLogStore.requireWritable(uri, nowMs = 90000)
 
-    commitCount(uri) shouldBe commitsBefore + 1
+    versionsOf(uri) should have size versionsBefore + 1
     ExecutionLogStore.head(uri) shouldBe Some(ExecutionLogHead(Some(running), 2000))
     rowsOf(uri) shouldBe List(running)
   }
@@ -194,10 +205,15 @@ class ExecutionLogStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
   private def metadataOf(uri: URI): Path =
     Path.of(URI.create(tableOf(uri).location()).getPath, "metadata")
 
-  /** How many versions of its metadata the table had: each commit makes one. */
-  private def commitCount(uri: URI): Int = {
+  /** The files with the versions of the table: each commit makes one. */
+  private def versionsOf(uri: URI): Seq[String] = {
     val files = Files.list(metadataOf(uri))
-    try files.iterator().asScala.count(_.getFileName.toString.matches("v\\d+\\.metadata\\.json"))
+    try files
+      .iterator()
+      .asScala
+      .map(_.getFileName.toString)
+      .filter(_.matches("v\\d+\\.metadata\\.json"))
+      .toSeq
     finally files.close()
   }
 }

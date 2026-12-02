@@ -20,7 +20,7 @@
 package org.apache.texera.amber.core.storage
 
 import org.apache.iceberg.exceptions.NoSuchNamespaceException
-import org.apache.iceberg.{Table, UpdateProperties}
+import org.apache.iceberg.{Table, TableProperties, UpdateProperties}
 import org.apache.texera.amber.core.storage.result.ResultSchema.executionLogSchema
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.util.IcebergUtil
@@ -63,7 +63,7 @@ trait ExecutionLogStore {
     * @throws DocumentNotFoundException if its execution has no namespace, e.g. since it was deleted.
     */
   def create(uri: URI): Unit =
-    try DocumentFactory.createDocument(uri, executionLogSchema)
+    try DocumentFactory.createDocument(uri, executionLogSchema, KeptVersions)
     catch { case _: NoSuchNamespaceException => throw notFound(uri) }
 
   /**
@@ -132,6 +132,16 @@ trait ExecutionLogStore {
 }
 
 object ExecutionLogStore extends ExecutionLogStore {
+
+  /**
+    * Each write makes another version of the table, which is a file of its own. So the old ones are deleted.
+    * A few are kept, for whoever is still reading one of them.
+    */
+  private val KeptVersions = Map(
+    TableProperties.METADATA_DELETE_AFTER_COMMIT_ENABLED -> "true",
+    TableProperties.METADATA_PREVIOUS_VERSIONS_MAX -> "10"
+  )
+
   private val StatusProperty = "texera.execution.status"
   private val StatusTimeProperty = "texera.execution.status-time-ms"
   private val SignOfLifeProperty = "texera.execution.sign-of-life-ms"
