@@ -19,23 +19,16 @@
 
 package org.apache.texera.amber.operator.source.sql.asterixdb
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
-import org.apache.texera.amber.core.workflow.WorkflowContext.{
-  DEFAULT_EXECUTION_ID,
-  DEFAULT_WORKFLOW_ID
-}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.BeforeAndAfterAll
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import scala.collection.mutable
 import scala.util.Try
 
-class AsterixDBSourceOpDescSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
+class AsterixDBSourceOpDescSpec extends OperatorDescSpec with BeforeAndAfterAll {
 
   // ---------------------------------------------------------------------------
   // In-process AsterixDB stub
@@ -138,12 +131,11 @@ class AsterixDBSourceOpDescSpec extends AnyFlatSpec with Matchers with BeforeAnd
   "AsterixDBSourceOpDesc.getPhysicalOp" should
     "wire the AsterixDB exec as a source op with no input port and one output port" in {
     val d = new AsterixDBSourceOpDesc
-    val physical = d.getPhysicalOp(DEFAULT_WORKFLOW_ID, DEFAULT_EXECUTION_ID)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.source.sql.asterixdb.AsterixDBSourceOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    val physical = d.getPhysicalOp(workflowId, executionId)
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.source.sql.asterixdb.AsterixDBSourceOpExec"
+    )
     physical.inputPorts.keySet shouldBe empty
     physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
   }
@@ -163,9 +155,7 @@ class AsterixDBSourceOpDescSpec extends AnyFlatSpec with Matchers with BeforeAnd
     // username/password are dropped via @JsonIgnoreProperties on this subclass.
     json should not include "secret-user"
     json should not include "secret-pass"
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[AsterixDBSourceOpDesc]
-    val r = restored.asInstanceOf[AsterixDBSourceOpDesc]
+    val r = restore[AsterixDBSourceOpDesc](json)
     r.host shouldBe "localhost"
     r.database shouldBe "db"
     r.table shouldBe "t"
