@@ -22,7 +22,8 @@ import { Subject } from "rxjs";
 import { WorkflowConsoleService } from "./workflow-console.service";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { commonTestProviders } from "../../../common/testing/test-utils";
-import { ExecutionState } from "../../types/execute-workflow.interface";
+import { ExecuteWorkflowService } from "../execute-workflow/execute-workflow.service";
+import { ExecutionState, ExecutionStateInfo } from "../../types/execute-workflow.interface";
 import { ConsoleMessage, ConsoleUpdateEvent } from "../../types/workflow-common.interface";
 
 function consoleMessage(name: string): ConsoleMessage {
@@ -38,17 +39,16 @@ function consoleMessage(name: string): ConsoleMessage {
 
 describe("WorkflowConsoleService", () => {
   let service: WorkflowConsoleService;
-  // The service subscribes to these websocket events in its constructor, so the
-  // doubles must be in place before it is injected.
+  // The service subscribes to these in its constructor, so the doubles must be in place
+  // before it is injected.
   let consoleUpdateEvent$: Subject<ConsoleUpdateEvent>;
-  let workflowStateEvent$: Subject<{ state: ExecutionState }>;
+  let executionState$: Subject<{ previous: ExecutionStateInfo; current: ExecutionStateInfo }>;
 
   beforeEach(() => {
     consoleUpdateEvent$ = new Subject<ConsoleUpdateEvent>();
-    workflowStateEvent$ = new Subject<{ state: ExecutionState }>();
+    executionState$ = new Subject();
     const subscribeToEvent = vi.fn((eventType: string) => {
       if (eventType === "ConsoleUpdateEvent") return consoleUpdateEvent$.asObservable();
-      if (eventType === "WorkflowStateEvent") return workflowStateEvent$.asObservable();
       return new Subject().asObservable();
     });
 
@@ -56,6 +56,7 @@ describe("WorkflowConsoleService", () => {
       providers: [
         WorkflowConsoleService,
         { provide: WorkflowWebsocketService, useValue: { subscribeToEvent } },
+        { provide: ExecuteWorkflowService, useValue: { getExecutionStateStream: () => executionState$ } },
         ...commonTestProviders,
       ],
     });
@@ -110,19 +111,22 @@ describe("WorkflowConsoleService", () => {
     expect(notified).toBe(true);
   });
 
-  it("clears the console store when the workflow re-initializes (WorkflowStateEvent)", () => {
+  const executionBecomes = (state: ExecutionState.Initializing | ExecutionState.Running) =>
+    executionState$.next({ previous: { state: ExecutionState.Uninitialized }, current: { state } });
+
+  it("clears the console store once an execution is requested", () => {
     consoleUpdateEvent$.next({ operatorId: "op1", messages: [consoleMessage("PRINT")] });
     expect(service.hasConsoleMessages("op1")).toBe(true);
 
-    workflowStateEvent$.next({ state: ExecutionState.Initializing });
+    executionBecomes(ExecutionState.Initializing);
 
     expect(service.hasConsoleMessages("op1")).toBe(false);
   });
 
-  it("leaves the store untouched for a non-initializing workflow state event", () => {
+  it("leaves the store untouched in the other states", () => {
     consoleUpdateEvent$.next({ operatorId: "op1", messages: [consoleMessage("PRINT")] });
 
-    workflowStateEvent$.next({ state: ExecutionState.Running });
+    executionBecomes(ExecutionState.Running);
 
     expect(service.hasConsoleMessages("op1")).toBe(true);
   });
