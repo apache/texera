@@ -59,7 +59,6 @@ class WorkflowWebsocketResource extends LazyLogging {
         .asInstanceOf[String]
     )
 
-    sessionState.setUserComputingUnitAccess(cuAccessEnum)
     logger.info(
       s"Websocket connection opened for workflow $wid with computing unit $cuid and access $cuAccessEnum"
     )

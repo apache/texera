@@ -199,9 +199,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   /** Registers a SessionState for `session` and remembers it for cleanup. */
-  private def registerState(session: Session, access: PrivilegeEnum): SessionState = {
+  private def registerState(session: Session): SessionState = {
     val state = new SessionState(session)
-    state.setUserComputingUnitAccess(access)
     SessionState.setState(session.getId, state)
     registeredSessions += session.getId
     state
@@ -271,11 +270,10 @@ class WorkflowWebsocketResourceSpec
   /** A session state holding `workflow`, with `execution` published into it when given. */
   private def attach(
       session: Session,
-      access: PrivilegeEnum,
       workflow: TestWorkflowService,
       execution: Option[WorkflowExecutionService] = None
   ): SessionState = {
-    val state = registerState(session, access)
+    val state = registerState(session)
     state.subscribe(workflow)
     execution.foreach(workflow.executionService.onNext)
     state
@@ -303,7 +301,7 @@ class WorkflowWebsocketResourceSpec
 
   "myOnMsg" should "answer a heartbeat without needing a workflow" in {
     val (session, sent) = mockSession()
-    registerState(session, PrivilegeEnum.WRITE)
+    registerState(session)
 
     resource.myOnMsg(session, frameOf(HeartBeatRequest()))
 
@@ -317,7 +315,7 @@ class WorkflowWebsocketResourceSpec
     // exists once an execution has been created. This is the no-workflow state; the workflow-but-no-
     // execution state is the next case, and both have to report the same thing.
     val (session, sent) = mockSession(uid = Some(42))
-    registerState(session, PrivilegeEnum.WRITE)
+    registerState(session)
 
     val ex = intercept[IllegalStateException] {
       resource.myOnMsg(session, """{"type":"WorkflowPauseRequest"}""")
@@ -344,7 +342,7 @@ class WorkflowWebsocketResourceSpec
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9102L)
     val execution = newExecution()
-    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    attach(session, workflow, Some(execution))
 
     val received = ArrayBuffer.empty[(TexeraWebSocketRequest, Option[Integer])]
     execution.wsInput.subscribe[TexeraWebSocketRequest]((req, uid) => received += ((req, uid)))
@@ -373,7 +371,7 @@ class WorkflowWebsocketResourceSpec
     // produces: the client cannot act on the difference, and an NPE tells it nothing at all.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9107L)
-    attach(session, PrivilegeEnum.WRITE, workflow)
+    attach(session, workflow)
 
     val ex = intercept[IllegalStateException] {
       resource.myOnMsg(session, """{"type":"WorkflowPauseRequest"}""")
@@ -389,7 +387,7 @@ class WorkflowWebsocketResourceSpec
   it should "answer a pagination request with what the result service returns" in {
     val (session, sent) = mockSession()
     val workflow = new TestWorkflowService(9104L)
-    attach(session, PrivilegeEnum.WRITE, workflow)
+    attach(session, workflow)
 
     resource.myOnMsg(session, paginationFrame)
 
@@ -420,7 +418,7 @@ class WorkflowWebsocketResourceSpec
     // `workflowStateOpt.get.resultService...` throws NoSuchElementException here, which the
     // catch-all turns into a WorkflowErrorEvent and then rethrows — so both assertions bite.
     val (session, sent) = mockSession()
-    registerState(session, PrivilegeEnum.WRITE)
+    registerState(session)
 
     noException should be thrownBy resource.myOnMsg(session, paginationFrame)
 
@@ -435,7 +433,7 @@ class WorkflowWebsocketResourceSpec
     // the endpoint's error mapper on its way out, exactly like a failure raised by a handler. The
     // rethrow AND the send are both asserted: losing either one leaves the other silently missing.
     val (session, sent) = mockSession(uid = Some(42))
-    registerState(session, PrivilegeEnum.WRITE)
+    registerState(session)
 
     val ex = intercept[InvalidTypeIdException] {
       resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
@@ -457,7 +455,7 @@ class WorkflowWebsocketResourceSpec
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9109L)
     val execution = newExecution()
-    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    attach(session, workflow, Some(execution))
 
     intercept[InvalidTypeIdException] {
       resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
@@ -477,7 +475,7 @@ class WorkflowWebsocketResourceSpec
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9105L)
     val execution = newExecution()
-    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    attach(session, workflow, Some(execution))
     workflow.results.failure = Some("No execution is recorded")
 
     val store = execution.executionStateStore.metadataStore
@@ -519,9 +517,9 @@ class WorkflowWebsocketResourceSpec
 
   // -- session lifecycle --------------------------------------------------------
 
-  "myOnOpen" should "bind the session to the requested workflow, computing unit and privilege" in {
+  "myOnOpen" should "bind the session to the requested workflow and computing unit" in {
     // Two rows, because one cannot tell a real parse from a constant: the ids differ from each
-    // other and from 1, and the privilege differs between rows.
+    // other and from 1.
     Seq((970101L, 7, PrivilegeEnum.READ), (970102L, 13, PrivilegeEnum.WRITE)).foreach {
       case (wid, cuid, access) =>
         withClue(s"wid=$wid cuid=$cuid access=$access: ") {
@@ -551,10 +549,6 @@ class WorkflowWebsocketResourceSpec
           ) should be theSameInstanceAs shared
           state.getCurrentWorkflowState.map(s => (s.workflowId.id, s.computingUnitId)) shouldBe
             Some((wid, cuid))
-          // READ/WRITE, never NONE: NONE is SessionState's own field default, so feeding it would
-          // pass with the privilege never being set at all.
-          state.getUserComputingUnitAccess shouldBe access
-
           // Ordered, not merely present. The state event is the "hack to refresh frontend run
           // button state" and has to go out before the workflow subscription is established.
           sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "ClusterStatusUpdateEvent")
@@ -592,7 +586,7 @@ class WorkflowWebsocketResourceSpec
 
   "myOnClose" should "drop the state registered under that session id" in {
     val (session, _) = mockSession()
-    val state = registerState(session, PrivilegeEnum.WRITE)
+    val state = registerState(session)
     SessionState.getState(session.getId) shouldBe state
 
     resource.myOnClose(session, null)
