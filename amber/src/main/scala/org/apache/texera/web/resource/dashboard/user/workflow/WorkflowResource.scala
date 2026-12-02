@@ -637,8 +637,8 @@ class WorkflowResource extends LazyLogging {
         .asScala
         .toList
 
-      // The records of the executions say where they keep the rest, so this is read before the
-      // records are deleted with the workflows.
+      // The records of the executions say where their tables are, so this is read before the records
+      // are deleted with the workflows.
       val storages = eids.map(eid => ExecutionStorage.of(ExecutionIdentity(eid.longValue())))
 
       // Delete workflows in a transaction
@@ -652,7 +652,7 @@ class WorkflowResource extends LazyLogging {
         }
       }
 
-      // Delete what the executions kept outside of the database
+      // Delete the tables and the large binaries of the executions
       storages.foreach(_.delete())
     } catch {
       case _: BadRequestException =>

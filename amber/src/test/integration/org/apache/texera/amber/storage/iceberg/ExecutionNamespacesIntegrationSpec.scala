@@ -93,11 +93,24 @@ class ExecutionNamespacesIntegrationSpec extends AnyFlatSpec with Matchers with 
     VFSURIFactory.createRuntimeStatisticsURI(workflow, execution, warehouse)
 
   /** Creates a table with one row. */
-  private def store(uri: URI): Unit = {
-    val writer = DocumentFactory
-      .createDocument(uri, schema)
-      .writer("writer")
-      .asInstanceOf[BufferedItemWriter[Tuple]]
+  private def store(uri: URI): Unit = write(DocumentFactory.createDocument(uri, schema), uri)
+
+  /** Creates it in a namespace that all executions share, as before executions had namespaces. */
+  private def storeIn(sharedNamespace: String)(uri: URI): Unit = {
+    val catalog = IcebergCatalogInstance.getInstance()
+    IcebergUtil.createNamespace(catalog, sharedNamespace)
+    IcebergUtil.createTable(
+      catalog,
+      sharedNamespace,
+      uri.getPath.stripPrefix("/").replace("/", "_"),
+      IcebergUtil.toIcebergSchema(schema),
+      overrideIfExists = true
+    )
+    write(DocumentFactory.openDocument(uri)._1, uri)
+  }
+
+  private def write(document: VirtualDocument[_], uri: URI): Unit = {
+    val writer = document.writer("writer").asInstanceOf[BufferedItemWriter[Tuple]]
     writer.open()
     writer.putOne(Tuple.builder(schema).add("v", AttributeType.STRING, uri.toString).build())
     writer.close()
@@ -131,6 +144,11 @@ class ExecutionNamespacesIntegrationSpec extends AnyFlatSpec with Matchers with 
         .loadNamespaceMetadata(namespaceOf(execution))
         .get("location")
     )
+    (location.getHost, location.getPath.stripPrefix("/"))
+  }
+
+  private def tableFolderOf(uri: URI): (String, String) = {
+    val location = DocumentFactory.openDocument(uri)._1.getURI
     (location.getHost, location.getPath.stripPrefix("/"))
   }
 
@@ -182,18 +200,40 @@ class ExecutionNamespacesIntegrationSpec extends AnyFlatSpec with Matchers with 
       )
       val statistics = statisticsOf(execution)
       (dropped :+ statistics).foreach(store)
-      val folders = dropped.map(uri => DocumentFactory.openDocument(uri)._1.getURI)
+      val folders = dropped.map(tableFolderOf)
 
       namespaces.dropResults(execution, None) shouldBe true
 
       dropped.foreach(uri => DocumentFactory.documentExists(uri) shouldBe false)
-      folders.foreach { location =>
-        eventually(
-          hasFiles((location.getHost, location.getPath.stripPrefix("/"))) shouldBe false
-        )
-      }
+      folders.foreach(folder => eventually(hasFiles(folder) shouldBe false))
       read(statistics) shouldBe List(statistics.toString)
     }
+  }
+
+  "an execution from before executions had namespaces" should "be read, expired and deleted" in {
+    val execution = ExecutionIdentity(nextId.getAndIncrement())
+    val base = portBase(execution, "op")
+    val result = VFSURIFactory.resultURI(base)
+    val state = VFSURIFactory.stateURI(base)
+    val console =
+      VFSURIFactory.createConsoleMessagesURI(workflow, execution, OperatorIdentity("op"))
+    val statistics = statisticsOf(execution)
+    storeIn(StorageConfig.icebergTableResultNamespace)(result)
+    storeIn(StorageConfig.icebergTableStateNamespace)(state)
+    storeIn(StorageConfig.icebergTableConsoleMessagesNamespace)(console)
+    storeIn(StorageConfig.icebergTableRuntimeStatisticsNamespace)(statistics)
+    val produced = Seq(result, state, console)
+    (produced :+ statistics).foreach(uri => read(uri) shouldBe List(uri.toString))
+    val folders = (produced :+ statistics).map(tableFolderOf)
+
+    val storage = new ExecutionStorage(execution, None, produced, Some(statistics))
+    storage.deleteResults()
+    produced.foreach(uri => a[DocumentNotFoundException] should be thrownBy read(uri))
+    read(statistics) shouldBe List(statistics.toString)
+
+    storage.delete()
+    a[DocumentNotFoundException] should be thrownBy read(statistics)
+    folders.foreach(folder => eventually(hasFiles(folder) shouldBe false))
   }
 
   "an execution in a per-user warehouse" should "have its namespace there" in {

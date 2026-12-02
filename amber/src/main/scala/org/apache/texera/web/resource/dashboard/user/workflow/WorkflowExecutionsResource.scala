@@ -394,7 +394,7 @@ object WorkflowExecutionsResource {
     * @param eids Array of execution IDs to be deleted.
     */
   def removeAllExecutionFiles(eids: Array[Integer]): Unit = {
-    // The records say where the rest is, so this is read before they are deleted.
+    // The records say where the tables are, so this is read before they are deleted.
     val storages = eids.map(eid => ExecutionStorage.of(ExecutionIdentity(eid.longValue())))
 
     context
