@@ -54,15 +54,42 @@ import org.apache.texera.web.{SubscriptionManager, WorkflowLifecycleManager}
 
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.IterableHasAsScala
 import scala.util.control.NonFatal
 
 object WorkflowService {
+
+  /** An execution is not started, because a later one of the workflow has been started already. */
+  final class AlreadyReplaced(later: ExecutionIdentity)
+      extends RuntimeException(
+        s"Execution ${later.id} of this workflow was started in the meantime."
+      )
+
   private val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
 
   val cleanUpDeadlineInSeconds: Int = ApplicationConfig.executionStateCleanUpInSecs
 
   def getAllWorkflowServices: Iterable[WorkflowService] = workflowServiceMapping.values().asScala
+
+  /**
+    * Has the service of a workflow do something. The service is not cleaned up meanwhile, as if
+    * somebody had the workflow open.
+    */
+  @tailrec
+  def withService[A](workflowId: WorkflowIdentity, computingUnitId: Int)(
+      use: WorkflowService => A
+  ): A = {
+    val service = getOrCreate(workflowId, computingUnitId)
+    service.lifeCycleManager.increaseUserCount()
+    if (workflowServiceMapping.get(mkWorkflowStateId(workflowId)) eq service) {
+      try use(service)
+      finally service.disconnect()
+    } else {
+      // It was cleaned up just before.
+      withService(workflowId, computingUnitId)(use)
+    }
+  }
 
   /**
     * An execution that a computing unit has: the last one of its workflow, until it is cleaned up.
@@ -169,6 +196,9 @@ class WorkflowService(
     * An execution that cannot be set up takes the place too, so that everybody who has the workflow
     * open sees why it failed. It is also thrown.
     *
+    * An execution has its id before its workflow is compiled, so an earlier one can arrive after a later
+    * one. It is refused then (AlreadyReplaced), and the later one stays.
+    *
     * @param emailNotifier tells the user about the status of the execution; None if they do not want it
     */
   def startExecution(
@@ -190,7 +220,11 @@ class WorkflowService(
         .startSpan()
       val scope = span.makeCurrent()
       try {
-        Option(executionService.getValue).foreach(_.unsubscribeAll())
+        val previous = Option(executionService.getValue)
+        previous.map(_.workflowContext.executionId).filter(_.id > executionId.id).foreach { later =>
+          throw new WorkflowService.AlreadyReplaced(later)
+        }
+        previous.foreach(_.unsubscribeAll())
 
         // clean up results from previous run
         WorkflowExecutionService

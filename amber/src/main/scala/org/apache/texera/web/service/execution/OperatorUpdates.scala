@@ -30,7 +30,7 @@ import org.apache.texera.web.service.ExecutionsMetadataPersistService
 import org.apache.texera.web.service.execution.WorkflowCompilingClient.UpdateRequest
 
 import javax.ws.rs.core.Response.Status
-import javax.ws.rs.{BadRequestException, NotFoundException, WebApplicationException}
+import javax.ws.rs.{BadRequestException, NotFoundException}
 import scala.util.control.NonFatal
 
 /**
@@ -47,7 +47,7 @@ class OperatorUpdates(
 
   /**
     * @param authorization the `Authorization` header the user sent
-    * @throws WebApplicationException if the operator is not changed, with why
+    * @throws javax.ws.rs.WebApplicationException if the operator is not changed, with why
     */
   def change(
       executionId: ExecutionIdentity,
@@ -62,30 +62,31 @@ class OperatorUpdates(
       }
     val unit = ExecutionAccess.requireAccess(workflowId, computingUnitId, user.getUid)
 
-    val update = asking(refusesWith = Status.BAD_REQUEST) {
-      OperatorUpdate.fromJson(
-        compiler.updateFor(
-          UpdateRequest(
-            workflowId.longValue(),
-            executionId.id,
-            request.operatorId,
-            request.logicalPlan
-          ),
-          authorization
-        )
-      )
-    }
-    asking(refusesWith = Status.CONFLICT) {
+    try {
+      val update = compile(workflowId, executionId, request, authorization)
       units.update(unit, UpdateExecutionRequest(update.toJson, unit.getCuid), authorization)
-    }
+    } catch { case NonFatal(failure) => throw ServiceClient.answerTo(failure) }
   }
 
-  /** @param refusesWith how the service says that the user asks for something that is not possible */
-  private def asking[A](refusesWith: Status)(ask: => A): A =
-    try ask
+  private def compile(
+      workflowId: Integer,
+      executionId: ExecutionIdentity,
+      request: UpdateOperatorRequest,
+      authorization: String
+  ): OperatorUpdate =
+    try OperatorUpdate.fromJson(
+      compiler.updateFor(
+        UpdateRequest(
+          workflowId.longValue(),
+          executionId.id,
+          request.operatorId,
+          request.logicalPlan
+        ),
+        authorization
+      )
+    )
     catch {
-      case refused: ServiceClient.Refused if refused.status == refusesWith.getStatusCode =>
-        throw new WebApplicationException(refused.getMessage, refused, refusesWith)
-      case NonFatal(failure) => throw ServiceClient.answerTo(failure)
+      case refused: ServiceClient.Refused if refused.status == Status.BAD_REQUEST.getStatusCode =>
+        throw new BadRequestException(refused.getMessage)
     }
 }

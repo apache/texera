@@ -479,6 +479,10 @@ class ExecutionCreatorSpec
     refusalWhen(throw new ServiceClient.Refused(500, "out of memory", noAnswer)) shouldBe
       (502, "out of memory")
     refusalWhen(
+      throw new ServiceClient.Refused(409, "Execution 43 was started.", noAnswer)
+    ) shouldBe
+      (409, "Execution 43 was started.")
+    refusalWhen(
       throw new ServiceClient.Unanswered(timedOut = false, "The unit is not there.", null)
     ) shouldBe (503, "The unit is not there.")
     refusalWhen(

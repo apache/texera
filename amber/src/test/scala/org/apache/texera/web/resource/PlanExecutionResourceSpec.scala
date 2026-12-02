@@ -23,7 +23,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import io.dropwizard.Configuration
 import io.dropwizard.setup.Bootstrap
 import io.reactivex.rxjava3.subjects.BehaviorSubject
-import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.executor.{OpExecWithClassName, OpExecWithCode}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
@@ -33,8 +33,10 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.{
   ExecutionPlan,
   OperatorUpdate,
+  PhysicalOp,
   PhysicalPlan,
   PhysicalPlanCodec,
+  RepositoryMounts,
   WorkflowContext
 }
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -101,23 +103,16 @@ class PlanExecutionResourceSpec
     bootstrap.getObjectMapper
   }
 
-  /** The routes, with a service that notes the executions it is to start, and then does `starting`. */
+  /** The routes, which note the executions that they are to start, and then do `starting`. */
   private class Routes(starting: => Unit = ()) {
     val started: mutable.Buffer[(ExecutionPlan, Option[EmailNotifier])] = mutable.Buffer()
 
     private val api = new InMemoryApi(
       mapper,
-      new PlanExecutionResource((workflowId, computingUnitId) =>
-        new WorkflowService(workflowId, computingUnitId, 10) {
-          override def startExecution(
-              execution: ExecutionPlan,
-              emailNotifier: Option[EmailNotifier]
-          ): Unit = {
-            started += ((execution, emailNotifier))
-            starting
-          }
-        }
-      )
+      new PlanExecutionResource((execution, emailNotifier) => {
+        started += ((execution, emailNotifier))
+        starting
+      })
     )
 
     def post(path: String, body: ObjectNode, as: Option[User] = Some(owner)): (Int, String) = {
@@ -129,12 +124,12 @@ class PlanExecutionResourceSpec
       post("/execution/start", objectMapper.createObjectNode().put("plan", plan), as)
   }
 
-  private def planOf(executionId: Long): String =
+  private def planOf(executionId: Long, operators: PhysicalOp*): String =
     PhysicalPlanCodec.toJson(
       PhysicalPlanCodec.encode(
         ExecutionPlan(
           new WorkflowContext(WorkflowIdentity(wid), ExecutionIdentity(executionId)),
-          PhysicalPlan(Set.empty, Set.empty)
+          PhysicalPlan(operators.toSet, Set.empty)
         )
       )
     )
@@ -163,6 +158,27 @@ class PlanExecutionResourceSpec
     new Routes().start(planOf(executionId))._1 shouldBe 409
 
     routes.started should have size 1
+  }
+
+  it should "not start an execution after a later one of the workflow" in {
+    val routes = new Routes(throw new WorkflowService.AlreadyReplaced(ExecutionIdentity(43)))
+    routes.start(planOf(newExecutionId())) shouldBe
+      ((409, "Execution 43 of this workflow was started in the meantime."))
+  }
+
+  it should "answer why it cannot execute a plan that names a dataset" in {
+    val executionId = newExecutionId()
+    val udf = PhysicalOp(
+      PhysicalOpIdentity(OperatorIdentity("udf"), "main"),
+      WorkflowIdentity(wid),
+      ExecutionIdentity(executionId),
+      OpExecWithCode("print('dataset-1:abc')", "python")
+    ).withRepositoryMounts(Some(RepositoryMounts(Set("dataset-1:abc"))))
+    // Nothing is mounted here, and neither is it on a local unit.
+    val routes = new Routes()
+    routes.start(planOf(executionId, udf)) shouldBe
+      ((500, "TEXERA_MOUNT_IN_POD_ROOT is not set in this computing unit."))
+    routes.started shouldBe empty
   }
 
   it should "answer why an execution could not be started" in {

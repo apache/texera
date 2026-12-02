@@ -678,6 +678,27 @@ class WorkflowServiceSpec
       execution.executionStateStore
   }
 
+  it should "not let an execution take the place of one that was created later" in {
+    // The compilation of the later one was faster. It stays, and is the latest one in the database too.
+    val service = new TestWorkflowService(testWid.toLong, testCuid)
+    val later = new WorkflowExecutionService(
+      planOf(testWid, newEid + 1, testCuid),
+      null,
+      new ExecutionStateStore(),
+      _ => ()
+    )
+    service.executionService.onNext(later)
+    val events = collectExecutionEvents(later)
+
+    the[WorkflowService.AlreadyReplaced] thrownBy
+      service.startExecution(planOf(testWid, newEid, testCuid)) should have message
+      s"Execution ${newEid + 1} of this workflow was started in the meantime."
+
+    service.executionService.getValue should be theSameInstanceAs later
+    later.executionStateStore.metadataStore.updateState(_.withState(RUNNING))
+    events should not be empty
+  }
+
   "WorkflowService.getOrCreate" should "reuse one service per workflow and publish it in the registry" in {
     // The services created here stay in the JVM-wide registry (nothing but the DB-backed clean-up
     // callback removes them). That is safe as long as no execution is published into them:

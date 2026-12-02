@@ -20,8 +20,7 @@
 package org.apache.texera.web.resource
 
 import io.dropwizard.auth.Auth
-import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
-import org.apache.texera.amber.core.workflow.OperatorUpdate
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, OperatorUpdate}
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.web.model.http.request.execution.{
   StartExecutionRequest,
@@ -30,6 +29,7 @@ import org.apache.texera.web.model.http.request.execution.{
 import org.apache.texera.web.resource.PlanExecutionResource.started
 import org.apache.texera.web.service.execution.ExecutionAccess.requireWriteAccess
 import org.apache.texera.web.service.{
+  EmailNotifier,
   WorkflowEmailNotifier,
   WorkflowExecutionService,
   WorkflowService
@@ -63,23 +63,28 @@ object PlanExecutionResource {
   *
   * Errors are answered as `{"code", "message"}`, and the message is shown to the user.
   *
-  * @param serviceOf what executes a workflow on a computing unit
+  * @param startExecution starts an execution on the computing unit that its context names
   */
 @Path("/execution")
 @Consumes(Array(MediaType.APPLICATION_JSON))
 @Produces(Array(MediaType.APPLICATION_JSON))
 @RolesAllowed(Array("REGULAR", "ADMIN"))
-class PlanExecutionResource(serviceOf: (WorkflowIdentity, Int) => WorkflowService) {
+class PlanExecutionResource(startExecution: (ExecutionPlan, Option[EmailNotifier]) => Unit) {
 
   // No-arg constructor for Jersey.
-  def this() = this(WorkflowService.getOrCreate(_, _))
+  def this() =
+    this((execution, emailNotifier) =>
+      WorkflowService.withService(execution.context.workflowId, execution.context.cuid.get)(
+        _.startExecution(execution, emailNotifier)
+      )
+    )
 
   /**
     * Starts an execution, in place of the one before of the same workflow. This answers once the engine
     * is set up. From then on, the execution is followed and controlled over the websocket.
     *
     * @return 204. Otherwise 400 when this version cannot read the plan, 409 when the execution was
-    *         started before, and 500 when it cannot be set up.
+    *         started before, or a later one of the workflow was, and 500 when it cannot be set up.
     */
   @POST
   @Path("/start")
@@ -87,7 +92,6 @@ class PlanExecutionResource(serviceOf: (WorkflowIdentity, Int) => WorkflowServic
     requireWriteAccess(request.computingUnitId, user.getUid)
     val execution =
       readable(WorkflowExecutionService.readPlan(request.plan, Some(request.computingUnitId)))
-    val workflowId = execution.context.workflowId
     val executionId = execution.context.executionId.id
     if (!started.add(executionId)) {
       throw new WebApplicationException(
@@ -99,14 +103,16 @@ class PlanExecutionResource(serviceOf: (WorkflowIdentity, Int) => WorkflowServic
       val emailNotifier = for {
         link <- request.emailLinkBase
         address <- Option(user.getUser.getEmail)
-      } yield new WorkflowEmailNotifier(workflowId.id, address, URI.create(link))
-      serviceOf(workflowId, request.computingUnitId).startExecution(execution, emailNotifier)
+      } yield new WorkflowEmailNotifier(
+        execution.context.workflowId.id,
+        address,
+        URI.create(link)
+      )
+      startExecution(execution, emailNotifier)
     } catch {
-      case NonFatal(failure) =>
-        throw new InternalServerErrorException(
-          Option(failure.getMessage).getOrElse(failure.toString),
-          failure
-        )
+      case late: WorkflowService.AlreadyReplaced =>
+        throw new WebApplicationException(late.getMessage, Status.CONFLICT)
+      case NonFatal(failure) => throw explained(failure)
     }
   }
 
@@ -135,5 +141,13 @@ class PlanExecutionResource(serviceOf: (WorkflowIdentity, Int) => WorkflowServic
     try read
     catch {
       case refused: IllegalArgumentException => throw new BadRequestException(refused.getMessage)
+      case NonFatal(failure)                 => throw explained(failure)
     }
+
+  /** With its message. Otherwise the answer would only be that there was an error. */
+  private def explained(failure: Throwable): InternalServerErrorException =
+    new InternalServerErrorException(
+      Option(failure.getMessage).getOrElse(failure.toString),
+      failure
+    )
 }

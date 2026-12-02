@@ -58,8 +58,12 @@ object ServiceClient {
   def answerTo(failure: Throwable): WebApplicationException =
     failure match {
       case answer: WebApplicationException => answer
-      case refused: Refused =>
-        new WebApplicationException(refused.getMessage, refused, Status.BAD_GATEWAY)
+      case refused: Refused                =>
+        // A conflict, such as with another execution, is not a failure of the service.
+        val status =
+          if (refused.status == Status.CONFLICT.getStatusCode) Status.CONFLICT
+          else Status.BAD_GATEWAY
+        new WebApplicationException(refused.getMessage, refused, status)
       case late: Unanswered if late.timedOut =>
         new WebApplicationException(late.getMessage, late, Status.GATEWAY_TIMEOUT)
       case unreachable: Unanswered =>

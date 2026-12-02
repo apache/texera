@@ -44,8 +44,10 @@ import org.apache.texera.web.resource.{
   SyncExecutionResult
 }
 import org.scalatest.BeforeAndAfterAll
+import org.scalatest.concurrent.Eventually.{eventually, timeout}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{Seconds, Span}
 
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 
@@ -153,5 +155,28 @@ class PlanExecutionSpec
     linesOf(second) shouldBe Seq("a")
     latest shouldBe Some(ExecutionIdentity(secondEid))
     ExecutionResultUris.getResultUrisByExecutionId(ExecutionIdentity(firstEid)) shouldBe empty
+  }
+
+  it should "not clean a workflow up while an execution of it is started" in {
+    // Nobody else has it open, and it would be cleaned up after a second.
+    val workflowId = WorkflowIdentity(wid + 90)
+    val idle = WorkflowService.getOrCreate(workflowId, cuid, cleanupTimeout = 1)
+    def isThere: Boolean = WorkflowService.getAllWorkflowServices.exists(_ eq idle)
+
+    WorkflowService.withService(workflowId, cuid) { service =>
+      service should be theSameInstanceAs idle
+      // The last session closes.
+      idle.lifeCycleManager.increaseUserCount()
+      idle.disconnect()
+      Thread.sleep(2000)
+      isThere shouldBe true
+    }
+    eventually(timeout(Span(20, Seconds)))(isThere shouldBe false)
+
+    // A start after that has a service that can be found.
+    WorkflowService.withService(workflowId, cuid) { service =>
+      service should not be theSameInstanceAs(idle)
+      WorkflowService.getAllWorkflowServices.exists(_ eq service) shouldBe true
+    }
   }
 }

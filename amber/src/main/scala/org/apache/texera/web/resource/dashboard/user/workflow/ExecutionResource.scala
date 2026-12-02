@@ -64,7 +64,8 @@ class ExecutionResource(creator: ExecutionCreator, updates: OperatorUpdates) {
     *         with errors (400) also `operatorErrors`:
     *          - 400 when the request or the workflow has an error
     *          - 403 when the user may not use the workflow or the computing unit
-    *          - 409 when the computing unit is terminated
+    *          - 409 when the computing unit is terminated, or a later execution of the workflow was started
+    *            in the meantime
     *          - 502, 503 or 504 when the Workflow Compiling Service or the computing unit fails, cannot
     *            be reached, or takes too long
     */
