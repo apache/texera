@@ -20,9 +20,19 @@
 package org.apache.texera.amber.operator
 
 import com.fasterxml.jackson.annotation.JsonSubTypes
+import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.core.virtualidentity.{OperatorIdentity, PhysicalOpIdentity}
 import org.apache.texera.amber.core.workflow.PhysicalPlanRoundTrip.assertRoundTrips
-import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlan, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{
+  ExecutionPlan,
+  OutputPort,
+  PhysicalLink,
+  PhysicalOp,
+  PhysicalPlan,
+  PortIdentity,
+  WorkflowContext
+}
 import org.apache.texera.amber.operator.dummy.DummyOpDesc
 import org.apache.texera.amber.operator.hashJoin.HashJoinOpDesc
 import org.apache.texera.amber.operator.intervalJoin.IntervalJoinOpDesc
@@ -55,22 +65,40 @@ class OperatorPlanRoundTripSpec extends AnyFlatSpec {
     operator
   }
 
-  /** `plan` as the compiler would leave it: each port has a schema, and lists its links. */
-  private def completed(plan: PhysicalPlan): PhysicalPlan =
-    plan.copy(operators = plan.operators.map { op =>
+  /**
+    * `plan` as it is in a compiled workflow: each input port gets its tuples from another operator,
+    * and each port has a schema and lists its links.
+    */
+  private def completed(plan: PhysicalPlan): PhysicalPlan = {
+    val sourcePort = OutputPort(PortIdentity())
+    val source = PhysicalOp(
+      PhysicalOpIdentity(OperatorIdentity("source"), "main"),
+      context.workflowId,
+      context.executionId,
+      OpExecWithClassName("source")
+    ).withOutputPorts(List(sourcePort))
+    val unlinked = for {
+      op <- plan.operators
+      port <- op.inputPorts.keys
+      if !plan.links.exists(link => link.toOpId == op.id && link.toPortId == port)
+    } yield PhysicalLink(source.id, sourcePort.id, op.id, port)
+    val links = plan.links ++ unlinked
+    val operators = (plan.operators + source).map { op =>
       op.copy(
         inputPorts = op.inputPorts.map {
           case (id, (port, _, _)) =>
-            val links = plan.links.filter(link => link.toOpId == op.id && link.toPortId == id)
-            id -> (port, links.toList, Right(schema))
+            val ofPort = links.filter(link => link.toOpId == op.id && link.toPortId == id)
+            id -> (port, ofPort.toList, Right(schema))
         },
         outputPorts = op.outputPorts.map {
           case (id, (port, _, _)) =>
-            val links = plan.links.filter(link => link.fromOpId == op.id && link.fromPortId == id)
-            id -> (port, links.toList, Right(schema))
+            val ofPort = links.filter(link => link.fromOpId == op.id && link.fromPortId == id)
+            id -> (port, ofPort.toList, Right(schema))
         }
       )
-    })
+    }
+    PhysicalPlan(operators, links)
+  }
 
   "The physical plan of every operator type" should "read back from its text as it was" in {
     assert(operatorTypes.length > 100)

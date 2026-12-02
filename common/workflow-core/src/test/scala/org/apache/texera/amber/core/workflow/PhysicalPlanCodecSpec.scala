@@ -246,8 +246,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     )
     Seq(OpExecWithClassName("x", "{}"), OpExecWithCode("x", "r-table"), OpExecWithCode("", ""))
       .foreach(executor => assertRoundTrips(planOf(operator("op").copy(opExecInitInfo = executor))))
-    // A count of 0 is not "no count".
-    Seq(None, Some(0), Some(16)).foreach(workers =>
+    Seq(None, Some(1), Some(16)).foreach(workers =>
       assertRoundTrips(planOf(operator("op").copy(suggestedWorkerNum = workers)))
     )
     Seq("", "my env").foreach(name => assertRoundTrips(planOf(operator("op").withPveName(name))))
@@ -284,7 +283,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       StoredAttribute.AttributeType.values.map(_.name).toSet ==
         AttributeType.values.map(_.name).toSet + "ATTRIBUTE_TYPE_UNSPECIFIED"
     )
-    assertRoundTrips(planOf(withPorts(operator("op"), inputs = Seq(InputPort() -> Schema()))))
+    assertRoundTrips(planOf(withPorts(operator("op"), outputs = Seq(OutputPort() -> Schema()))))
   }
 
   it should "write each schema once, so that a chain of operators can work on a wide table" in {
@@ -306,10 +305,6 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     assert(PhysicalPlanCodec.fromJson(json).schemas.size == 1)
   }
 
-  it should "keep a plan without operators" in {
-    assertRoundTrips(planOf())
-  }
-
   // ----- order -----
 
   it should "keep the order of an operator's ports, and of the links of each port" in {
@@ -322,15 +317,13 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
         inputs = Seq(InputPort(port1) -> keyOnly, InputPort(port0) -> keyOnly)
       )
     )
-    // Each source feeds each sink, and the links are made neither in the order of their names nor
-    // in that of a set of them.
-    val links =
-      for { sink <- sinks.reverse; source <- sources.reverse } yield PhysicalLink(
-        source.id,
-        port0,
-        sink.id,
-        port1
-      )
+    // Each source feeds each port of each sink, and the links are made neither in the order of their
+    // names nor in that of a set of them.
+    val links = for {
+      sink <- sinks.reverse
+      port <- Seq(port1, port0)
+      source <- sources.reverse
+    } yield PhysicalLink(source.id, port0, sink.id, port)
     val plan = linked(sources ++ sinks, links)
     assertRoundTrips(ExecutionPlan(context(), plan))
     assert(plan.getOperator(sinks.head.id).inputPorts.keys.toList == List(port1, port0))
@@ -491,6 +484,28 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     )
   }
 
+  it should "not quote a value of the plan in the reason why it is not read" in {
+    Seq(
+      // an object, a list and a text where the format has something else
+      """"pveName":"my-env"""" -> """"pveName":{"a":"secret (1)"}""",
+      """"isOneToManyOp":true""" -> """"isOneToManyOp":[{"a":"secret (1)"}]""",
+      """"isOneToManyOp":true""" -> """"isOneToManyOp":"secret (1)"""",
+      """"suggestedWorkerNum":3""" -> """"suggestedWorkerNum":"secret (1)"""",
+      """"workflowId":{"id":"7"}""" -> """"workflowId":{"id":"secret (1)"}""",
+      """"workflowId":{"id":"7"}""" -> """"workflowId":"secret (1)""""
+    ).foreach {
+      case (part, replacement) =>
+        assert(fullJson.contains(part), s"$part is not in $fullJson")
+        val error = intercept[IllegalArgumentException](
+          PhysicalPlanCodec.fromJson(fullJson.replace(part, replacement))
+        )
+        assert(error.getMessage.startsWith("The plan is not in the format of version 1: "))
+        assert(!error.getMessage.contains("secret"))
+        // Whoever logs an error logs its causes too.
+        assert(error.getCause == null)
+    }
+  }
+
   it should "not read a value that the format does not have" in {
     assert(refusalWith(""""MATERIALIZED"""", """"TURBO"""").contains("Invalid enum value"))
     assert(refusalWith(""""MATERIALIZED"""", "9").contains("no execution mode"))
@@ -498,6 +513,11 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     assert(
       refusalWith(""""PREFER_COORDINATOR"""", "9").contains(
         "scan-main has no known location preference"
+      )
+    )
+    assert(
+      refusalWith(""""SINGLE_SNAPSHOT"""", "9").contains(
+        "Output port 0 of operator agg-globalAgg has no known mode"
       )
     )
     assert(
@@ -554,9 +574,27 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
           "The plan has no schema of the output port 0 of operator udf-main."
       )
     )
+    assert(lacking(_.clearOperators.clearLinks) == "The plan has no operators.")
+    assert(
+      lacking(_.withLinks(links.filterNot(_.toPortId == port1))) ==
+        "The plan has no link to the input port 1 of operator udf-main."
+    )
   }
 
-  it should "not read a plan that has something twice, or names a port that it does not have" in {
+  it should "not read a plan with a number that nothing can be executed with" in {
+    Seq(0, -1).foreach { number =>
+      assert(
+        refusalWith(""""suggestedWorkerNum":3""", s""""suggestedWorkerNum":$number""") ==
+          s"Operator udf-main has $number workers, but needs at least 1."
+      )
+      assert(
+        refusalWith(""""dataTransferBatchSize":100""", s""""dataTransferBatchSize":$number""") ==
+          s"The plan has a batch size of $number, but needs at least 1."
+      )
+    }
+  }
+
+  it should "not read a plan that contradicts itself" in {
     def contradicting(change: StoredPhysicalPlan => StoredPhysicalPlan): String =
       refusal(PhysicalPlanCodec.decode(change(stored)))
     assert(
@@ -580,17 +618,26 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       contradicting(_.withOperators(stored.operators.init)) ==
         "The plan names the input port 0 of operator udf-main, but has no such port."
     )
-    assert(
-      contradicting(
-        _.update(_.settings.outputPortsNeedingStorage :+= GlobalPortIdentity(scan.id, port1))
-      ) == "The plan names the output port 1 of operator scan-main, but has no such port."
-    )
+    Seq(
+      GlobalPortIdentity(scan.id, port1) -> "output port 1 of operator scan-main",
+      GlobalPortIdentity(udf.id, port0, input = true) -> "input port 0 of operator udf-main"
+    ).foreach {
+      case (port, name) =>
+        assert(
+          contradicting(_.update(_.settings.outputPortsNeedingStorage :+= port)) ==
+            s"The plan keeps the results of the $name, which is not an output port of it."
+        )
+    }
     assert(
       contradicting(_.update(_.operators(3).inputPorts(0).port.dependencies :+= PortIdentity(5))) ==
         "The plan names the input port 5 of operator udf-main, but has no such port."
     )
     assert(
       contradicting(_.addLinks(PhysicalLink(globalAgg.id, port0, udf.id, port0))) ==
+        "The ports of the link agg-globalAgg[0] -> udf-main[0] have different schemas."
+    )
+    assert(
+      contradicting(_.addLinks(PhysicalLink(globalAgg.id, port0, localAgg.id, port0))) ==
         "The links of the plan form a cycle."
     )
   }

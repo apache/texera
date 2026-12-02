@@ -75,7 +75,8 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   private def newContext(): WorkflowContext =
     new WorkflowContext(workflowId = WorkflowIdentity(0))
 
-  // Every plan that is compiled here must also read back from its text as it was.
+  // Every plan that is compiled here must also read back from its text as it was, but for one
+  // without operators, which cannot be executed.
   private def newCompiler(
       purpose: CompileFor,
       context: WorkflowContext = newContext()
@@ -83,7 +84,9 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     new WorkflowCompiler(context, purpose) {
       override def compile(logicalPlanPojo: LogicalPlanPojo): WorkflowCompilationResult = {
         val result = super.compile(logicalPlanPojo)
-        result.executionPlan.foreach(PhysicalPlanRoundTrip.assertRoundTrips)
+        result.executionPlan
+          .filter(_.plan.operators.nonEmpty)
+          .foreach(PhysicalPlanRoundTrip.assertRoundTrips)
         result
       }
     }
