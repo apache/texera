@@ -93,6 +93,19 @@ class VFSURIFactorySpec extends AnyFlatSpec {
     assert(resourceType == VFSResourceType.RUNTIME_STATISTICS)
   }
 
+  "VFSURIFactory.createExecutionLogURI" should "name the log of the execution, also in a warehouse" in {
+    val uri = VFSURIFactory.createExecutionLogURI(workflowId, executionId)
+    assert(uri == new URI("vfs:///wid/7/eid/11/executionlog"))
+    assert(
+      VFSURIFactory.decodeURI(uri) ==
+        VFSUriComponents(workflowId, executionId, None, VFSResourceType.EXECUTION_LOG)
+    )
+
+    val inWarehouse = VFSURIFactory.createExecutionLogURI(workflowId, executionId, Some("user-1"))
+    assert(inWarehouse == new URI("vfs:///wh/user-1/wid/7/eid/11/executionlog"))
+    assert(VFSURIFactory.decodeURI(inWarehouse).warehouse.contains("user-1"))
+  }
+
   "VFSURIFactory.createConsoleMessagesURI" should "embed the operator id and the consoleMessages resource type" in {
     val uri = VFSURIFactory.createConsoleMessagesURI(workflowId, executionId, operatorId)
     val path = uri.getPath
