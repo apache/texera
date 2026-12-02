@@ -20,7 +20,11 @@
 import { describe, expect, test } from "bun:test";
 import type { OperatorSchema } from "../../api/backend-api";
 import { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
-import { createGetOperatorSchemaTool, createListOperatorTypesTool } from "./operator-tools";
+import {
+  createGetOperatorSchemaTool,
+  createListOperatorTypesTool,
+  MAX_OPERATOR_TYPES_PER_LOOKUP,
+} from "./operator-tools";
 
 function schema(operatorType: string, friendly: string, group: string, description: string): OperatorSchema {
   return {
@@ -70,9 +74,10 @@ describe("list_operator_types", () => {
     );
   });
 
-  test("fails when no operator type is loaded", async () => {
-    await expect(run(createListOperatorTypesTool(new WorkflowSystemMetadata()), {})).rejects.toThrow(
-      "No operator types are loaded."
+  test("answers with an error when no operator type is loaded", async () => {
+    // An error result, as every other tool gives, not a thrown error.
+    expect(await run(createListOperatorTypesTool(new WorkflowSystemMetadata()), {})).toBe(
+      "[ERROR] No operator types are loaded."
     );
   });
 });
@@ -92,13 +97,27 @@ describe("get_operator_schema", () => {
     ["a type that does not exist", ["Sort", "Pivot"], "Pivot"],
     ["a type in another case", ["aggregate"], "aggregate"],
   ])("refuses %s, naming it and the tool that lists the types", async (_, operatorTypes, refused) => {
-    await expect(run(get, { operatorTypes })).rejects.toThrow(
-      `No such operator types: ${refused}. list_operator_types names the types that exist.`
+    expect(await run(get, { operatorTypes })).toBe(
+      `[ERROR] No such operator types: ${refused}. list_operator_types names the types that exist.`
     );
   });
 
   test("takes at least one type", async () => {
     expect(get.inputSchema).toBeDefined();
     expect((get.inputSchema as any).safeParse({ operatorTypes: [] }).success).toBe(false);
+  });
+
+  test("takes at most 20 types, and tells the model to ask again for the rest", () => {
+    // Asking for every type would bring back the 219 KB of schemas the all-types prompt had, and the
+    // result is sent again with every later model call.
+    const types = (n: number) => Array.from({ length: n }, (_, i) => `Type${i}`);
+    const inputSchema = get.inputSchema as any;
+    expect(MAX_OPERATOR_TYPES_PER_LOOKUP).toBe(20);
+    expect(inputSchema.safeParse({ operatorTypes: types(20) }).success).toBe(true);
+    const tooMany = inputSchema.safeParse({ operatorTypes: types(21) });
+    expect(tooMany.success).toBe(false);
+    expect(tooMany.error.issues.map((issue: any) => issue.message)).toEqual([
+      "Ask for at most 20 operator types in one call, then call again for the rest.",
+    ]);
   });
 });

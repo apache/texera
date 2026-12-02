@@ -216,13 +216,14 @@ export class TexeraAgent {
   }
 
   async initialize(): Promise<void> {
+    // The prompt names no operator type, so it is set before the metadata fetch, which can fail.
+    this.systemPrompt = buildSystemPrompt();
+    this.settings.systemPrompt = this.systemPrompt;
+
     try {
       if (!this.metadataStore.isInitialized()) {
         await this.metadataStore.initializeFromBackend();
       }
-
-      this.systemPrompt = buildSystemPrompt();
-      this.settings.systemPrompt = this.systemPrompt;
 
       this.tools = this.createTools();
       this.log.info({ operatorCount: this.metadataStore.getOperatorCount() }, "agent initialized");

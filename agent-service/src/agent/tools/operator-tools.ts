@@ -24,9 +24,17 @@
 import { tool } from "ai";
 import { z } from "zod";
 import type { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
+import { createErrorResult } from "./tools-utility";
 
 export const TOOL_NAME_LIST_OPERATOR_TYPES = "list_operator_types";
 export const TOOL_NAME_GET_OPERATOR_SCHEMA = "get_operator_schema";
+
+/**
+ * The most types one `get_operator_schema` call takes. Its result stays in the conversation and is
+ * sent again with every later model call, so the largest one stays near the 18 schemas the system
+ * prompt used to hold.
+ */
+export const MAX_OPERATOR_TYPES_PER_LOOKUP = 20;
 
 export function createListOperatorTypesTool(metadataStore: WorkflowSystemMetadata) {
   return tool({
@@ -36,7 +44,7 @@ export function createListOperatorTypesTool(metadataStore: WorkflowSystemMetadat
     inputSchema: z.object({}),
     execute: async () => {
       const types = Object.entries(metadataStore.getAllOperatorTypes());
-      if (types.length === 0) throw new Error("No operator types are loaded.");
+      if (types.length === 0) return createErrorResult("No operator types are loaded.");
       return types
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([type, description]) => `${type}: ${description.replace(/\s+/g, " ").trim()}`)
@@ -49,18 +57,25 @@ export function createGetOperatorSchemaTool(metadataStore: WorkflowSystemMetadat
   return tool({
     description:
       "Get the properties of one or more operator types: which are required, and each one's type, allowed " +
-      "values and default. Call it, once for all the types you need, before you add operators of types you " +
-      "have not used in this conversation.",
+      "values and default. Call it, once for all the types you need, before you add or change operators of " +
+      "types you have not used in this conversation.",
     inputSchema: z.object({
       operatorTypes: z
         .array(z.string())
         .min(1)
-        .describe(`The operator types, as ${TOOL_NAME_LIST_OPERATOR_TYPES} names them, such as Aggregate`),
+        .max(
+          MAX_OPERATOR_TYPES_PER_LOOKUP,
+          `Ask for at most ${MAX_OPERATOR_TYPES_PER_LOOKUP} operator types in one call, then call again for the rest.`
+        )
+        .describe(
+          `The operator types, as ${TOOL_NAME_LIST_OPERATOR_TYPES} names them, such as Aggregate. ` +
+            `At most ${MAX_OPERATOR_TYPES_PER_LOOKUP}.`
+        ),
     }),
     execute: async ({ operatorTypes }) => {
       const unknown = operatorTypes.filter(type => metadataStore.getSchema(type) === undefined);
       if (unknown.length > 0) {
-        throw new Error(
+        return createErrorResult(
           `No such operator types: ${unknown.join(", ")}. ${TOOL_NAME_LIST_OPERATOR_TYPES} names the types that exist.`
         );
       }
