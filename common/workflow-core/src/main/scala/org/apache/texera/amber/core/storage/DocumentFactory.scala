@@ -94,7 +94,11 @@ object DocumentFactory {
       namespace: String,
       sharedNamespace: Option[String],
       storageKey: String
-  )
+  ) {
+
+    /** The catalog of the warehouse, for a client that may use the namespace of the execution. */
+    def catalog: Catalog = IcebergCatalogInstance.getInstance(warehouse, Some(namespace))
+  }
 
   private[storage] def resolveIcebergLocation(uri: URI): IcebergLocation = {
     val components = decodeURI(uri)
@@ -128,7 +132,7 @@ object DocumentFactory {
     */
   private[storage] def loadTable(uri: URI): Option[Table] = {
     val location = resolveIcebergLocation(uri)
-    findTable(IcebergCatalogInstance.getInstance(location.warehouse), location).map(_._2)
+    findTable(location.catalog, location).map(_._2)
   }
 
   private val tupleSerde: (IcebergSchema, Tuple) => Record = IcebergUtil.toGenericRecord
@@ -154,7 +158,7 @@ object DocumentFactory {
 
         val icebergSchema = IcebergUtil.toIcebergSchema(schema)
         IcebergUtil.createTable(
-          IcebergCatalogInstance.getInstance(warehouse),
+          IcebergCatalogInstance.getInstance(warehouse, Some(namespace)),
           namespace,
           storageKey,
           icebergSchema,
@@ -191,8 +195,9 @@ object DocumentFactory {
     uri.getScheme match {
       case VFS_FILE_URI_SCHEME =>
         val location = resolveIcebergLocation(uri)
-        val catalog = IcebergCatalogInstance.getInstance(location.warehouse)
-        catalog.tableExists(TableIdentifier.of(location.namespace, location.storageKey))
+        location.catalog.tableExists(
+          TableIdentifier.of(location.namespace, location.storageKey)
+        )
 
       case unsupportedScheme =>
         throw new UnsupportedOperationException(
@@ -235,7 +240,7 @@ object DocumentFactory {
       case VFS_FILE_URI_SCHEME =>
         val location = resolveIcebergLocation(uri)
         val (namespace, table) =
-          findTable(IcebergCatalogInstance.getInstance(location.warehouse), location).getOrElse(
+          findTable(location.catalog, location).getOrElse(
             throw new DocumentNotFoundException(s"No storage is found for the given URI: $uri")
           )
 

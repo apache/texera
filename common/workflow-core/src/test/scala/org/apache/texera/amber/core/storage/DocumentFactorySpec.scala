@@ -345,7 +345,9 @@ class DocumentFactorySpec
   // ---------------------------------------------------------------------------
 
   private def catalog: Catalog with SupportsNamespaces =
-    IcebergCatalogInstance.getInstance().asInstanceOf[Catalog with SupportsNamespaces]
+    IcebergCatalogInstance
+      .getInstance(namespace = None)
+      .asInstanceOf[Catalog with SupportsNamespaces]
 
   private def tablesIn(namespace: String): Set[String] =
     catalog.listTables(Namespace.of(namespace)).asScala.map(_.name()).toSet

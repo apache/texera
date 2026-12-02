@@ -70,9 +70,10 @@ object ExecutionTables {
       executionId: ExecutionIdentity,
       warehouse: Option[String]
   ): List[ExecutionTable] = {
-    val namespace = Namespace.of(ExecutionNamespace.nameOf(executionId))
+    val namespace = ExecutionNamespace.nameOf(executionId)
+    val catalog = IcebergCatalogInstance.getInstance(warehouse, Some(namespace))
     val names =
-      try IcebergCatalogInstance.getInstance(warehouse).listTables(namespace).asScala.map(_.name())
+      try catalog.listTables(Namespace.of(namespace)).asScala.map(_.name())
       catch { case _: NoSuchNamespaceException => Nil }
 
     // A table is named after the path of its URI.

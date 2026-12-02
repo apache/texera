@@ -20,7 +20,9 @@
 package org.apache.texera.amber.util
 
 import com.google.common.util.concurrent.MoreExecutors
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.common.config.StorageConfig
+import org.apache.texera.amber.core.storage.CatalogTokenAuthManager
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, LargeBinary, Schema, Tuple}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.util.Shell
@@ -33,6 +35,7 @@ import org.apache.iceberg.io.{CloseableIterator, DataWriter, InputFile}
 import org.apache.iceberg.jdbc.JdbcCatalog
 import org.apache.iceberg.parquet.{Parquet, ParquetValueReader}
 import org.apache.iceberg.rest.RESTCatalog
+import org.apache.iceberg.rest.auth.{AuthProperties, OAuth2Properties}
 import org.apache.iceberg.types.Type.PrimitiveType
 import org.apache.iceberg.types.Types
 import org.apache.iceberg.{
@@ -129,34 +132,43 @@ object IcebergUtil {
     * - Configures the catalog to interact with a REST endpoint.
     * - The `warehouse` parameter specifies the root directory for storing table data.
     * - Sets the file I/O implementation to `HadoopFileIO`.
-    * - Authentication support is not implemented yet (see TODO).
+    * - Signs in with `token`, if there is one, for the files of a table too.
     *
     * Note: The only tested REST catalog implementation is `tabulario/iceberg-rest`
     * (https://hub.docker.com/r/tabulario/iceberg-rest).
     *
-    * TODO: Add authentication support, such as OAuth2, using `OAuth2Properties`.
-    *
     * @param catalogName the name of the catalog.
     * @param warehouse   the root path for the warehouse where the tables are stored.
+    * @param token       who the client signs in as; without one, it does not sign in.
+    * @param uri         the REST endpoint.
     * @return the initialized RESTCatalog instance.
     */
   def createRestCatalog(
       catalogName: String,
-      warehouse: String
+      warehouse: String,
+      token: Option[CatalogToken] = None,
+      uri: String = StorageConfig.icebergRESTCatalogUri
   ): RESTCatalog = {
     val catalog = new RESTCatalog()
+
+    val signIn = token.fold(Map.empty[String, String])(token =>
+      Map(
+        AuthProperties.AUTH_TYPE -> classOf[CatalogTokenAuthManager].getName,
+        OAuth2Properties.TOKEN -> token.value
+      )
+    )
 
     // S3 settings (endpoint, region, credentials) are supplied by the REST
     // catalog server at runtime.
     val properties = Map(
       "warehouse" -> warehouse,
-      CatalogProperties.URI -> StorageConfig.icebergRESTCatalogUri,
+      CatalogProperties.URI -> uri,
       CatalogProperties.FILE_IO_IMPL -> classOf[S3FileIO].getName,
       // The client waits three minutes for each by default. An engine that waits that long for a lost
       // connection shows no sign of life meanwhile, and its execution is taken for lost.
       "rest.client.connection-timeout-ms" -> "10000",
       "rest.client.socket-timeout-ms" -> "60000"
-    )
+    ) ++ signIn
 
     catalog.initialize(catalogName, properties.asJava)
     catalog

@@ -91,7 +91,7 @@ class ExecutionTablesFixture(wid: Int, val eid: Int, warehouse: Option[String] =
       CONSOLE_MESSAGES -> StorageConfig.icebergTableConsoleMessagesNamespace,
       RUNTIME_STATISTICS -> StorageConfig.icebergTableRuntimeStatisticsNamespace
     )
-    val catalog = IcebergCatalogInstance.getInstance(warehouse)
+    val catalog = IcebergCatalogInstance.getInstance(warehouse, namespace = None)
     uris.foreach {
       case (kind, uri) =>
         IcebergUtil.createNamespace(catalog, namespaces(kind))
@@ -131,7 +131,7 @@ class ExecutionTablesFixture(wid: Int, val eid: Int, warehouse: Option[String] =
 
   def hasNamespace: Boolean =
     IcebergUtil
-      .namespacesOf(IcebergCatalogInstance.getInstance(warehouse))
+      .namespacesOf(IcebergCatalogInstance.getInstance(warehouse, namespace = None))
       .namespaceExists(Namespace.of(s"execution-$eid"))
 
   /** Deletes what a spec leaves in the catalog, which outlives the database of the spec. */

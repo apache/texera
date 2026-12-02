@@ -97,7 +97,7 @@ class ExecutionNamespacesIntegrationSpec extends AnyFlatSpec with Matchers with 
 
   /** Creates it in a namespace that all executions share, as before executions had namespaces. */
   private def storeIn(sharedNamespace: String)(uri: URI): Unit = {
-    val catalog = IcebergCatalogInstance.getInstance()
+    val catalog = IcebergCatalogInstance.getInstance(namespace = None)
     IcebergUtil.createNamespace(catalog, sharedNamespace)
     IcebergUtil.createTable(
       catalog,
@@ -130,7 +130,7 @@ class ExecutionNamespacesIntegrationSpec extends AnyFlatSpec with Matchers with 
 
   private def exists(execution: ExecutionIdentity, warehouse: Option[String] = None): Boolean =
     IcebergUtil
-      .namespacesOf(IcebergCatalogInstance.getInstance(warehouse))
+      .namespacesOf(IcebergCatalogInstance.getInstance(warehouse, namespace = None))
       .namespaceExists(namespaceOf(execution))
 
   /** The folder of the namespace, as a bucket and a prefix. */
@@ -140,7 +140,7 @@ class ExecutionNamespacesIntegrationSpec extends AnyFlatSpec with Matchers with 
   ): (String, String) = {
     val location = new URI(
       IcebergUtil
-        .namespacesOf(IcebergCatalogInstance.getInstance(warehouse))
+        .namespacesOf(IcebergCatalogInstance.getInstance(warehouse, namespace = None))
         .loadNamespaceMetadata(namespaceOf(execution))
         .get("location")
     )
@@ -167,7 +167,7 @@ class ExecutionNamespacesIntegrationSpec extends AnyFlatSpec with Matchers with 
       val folder = folderOf(execution)
       hasFiles(folder) shouldBe true
       IcebergCatalogInstance
-        .getInstance()
+        .getInstance(namespace = None)
         .listTables(namespaceOf(execution))
         .asScala should have size 105
 

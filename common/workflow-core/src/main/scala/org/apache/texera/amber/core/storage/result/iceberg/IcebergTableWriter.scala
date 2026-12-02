@@ -57,7 +57,8 @@ private[storage] class IcebergTableWriter[T](
 
   // Resolved per use (#7290): the catalog cache is bounded and closes evicted entries,
   // so the writer must not pin one across its lifetime.
-  private def catalog: Catalog = IcebergCatalogInstance.getInstance(warehouse)
+  private def catalog: Catalog =
+    IcebergCatalogInstance.getInstance(warehouse, Some(tableNamespace))
 
   // Buffer to hold items before flushing to the table
   private val buffer = new ArrayBuffer[T]()

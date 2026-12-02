@@ -196,7 +196,7 @@ class ResultResourceSpec extends DatabaseFlatSpec() {
 
   /** Runs `body` on a catalog that lets `succeeding` `loadTable` calls through, then fails. */
   private def withFailingCatalog(succeeding: Int)(body: => Unit): Unit = {
-    val catalog = IcebergCatalogInstance.getInstance()
+    val catalog = IcebergCatalogInstance.getInstance(namespace = None)
     IcebergCatalogInstance.replaceInstance(new FailingCatalog(catalog, succeeding))
     try body
     finally IcebergCatalogInstance.replaceInstance(catalog)

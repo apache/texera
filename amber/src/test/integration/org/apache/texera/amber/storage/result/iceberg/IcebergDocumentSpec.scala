@@ -78,7 +78,7 @@ class IcebergDocumentSpec extends VirtualDocumentSpec[Tuple] {
     withWriter(document)(w => batch2.foreach(w.putOne))
 
     val loadCount = new AtomicInteger(0)
-    val realCatalog = IcebergCatalogInstance.getInstance()
+    val realCatalog = IcebergCatalogInstance.getInstance(namespace = None)
     IcebergCatalogInstance.replaceInstance(catalogWithLoadSpy(realCatalog, loadCount))
     // Open a fresh reader; it resolves its catalog per use (#7290), so every metadata
     // load inside seekToUsableFile goes through the spy installed above.

@@ -23,6 +23,7 @@ import com.google.common.base.Ticker
 import org.apache.texera.amber.core.storage.result.iceberg.IcebergDocument
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
 import org.apache.texera.amber.util.IcebergUtil
+import org.apache.texera.auth.CatalogToken
 import org.apache.iceberg.Table
 import org.apache.iceberg.catalog.{Catalog, Namespace, TableIdentifier}
 import org.scalatest.flatspec.AnyFlatSpec
@@ -158,12 +159,40 @@ class IcebergCatalogInstanceSpec extends AnyFlatSpec with Matchers {
       IcebergCatalogInstance.getOrLoad(cache, "fatal", () => throw new StackOverflowError("boom"))
   }
 
+  "the key of a catalog" should "differ for every warehouse and everybody who signs in" in {
+    val keys = for {
+      warehouse <- Seq("texera", "user-7")
+      token <- Seq(None, Some(CatalogToken("token of 42")), Some(CatalogToken("token of 43")))
+    } yield IcebergCatalogInstance.cacheKey("rest", warehouse, token)
+
+    keys.distinct should have size 6
+    IcebergCatalogInstance.cacheKey("rest", "texera", Some(CatalogToken("token of 42"))) shouldBe
+      IcebergCatalogInstance.cacheKey("rest", "texera", Some(CatalogToken("token of 42")))
+  }
+
+  it should "not show the token, because it ends up in the log" in {
+    IcebergCatalogInstance.cacheKey(
+      "rest",
+      "texera",
+      Some(CatalogToken("a-secret"))
+    ) should not include "a-secret"
+  }
+
+  it should "be the same for every warehouse where the catalog has none" in {
+    for (catalogType <- Seq("postgres", "hadoop")) {
+      IcebergCatalogInstance.cacheKey(catalogType, "texera", None) shouldBe
+        IcebergCatalogInstance.cacheKey(catalogType, "user-7", Some(CatalogToken("token of 42")))
+    }
+  }
+
   "getInstance" should "return the catalog installed for its warehouse" in {
     val installed = new FakeCatalog("installed")
     IcebergCatalogInstance.replaceInstance(installed, Some("catalog-cache-spec-get"))
 
-    IcebergCatalogInstance.getInstance(Some("catalog-cache-spec-get")) should be theSameInstanceAs
-      installed
+    IcebergCatalogInstance.getInstance(
+      Some("catalog-cache-spec-get"),
+      namespace = None
+    ) should be theSameInstanceAs installed
   }
 
   "replaceInstance" should "leave the displaced catalog open for its owner (wrap-and-restore)" in {
@@ -179,7 +208,8 @@ class IcebergCatalogInstanceSpec extends AnyFlatSpec with Matchers {
     IcebergCatalogInstance.replaceInstance(original, Some("catalog-cache-spec-replace"))
     wrapper.closed shouldBe false
     IcebergCatalogInstance.getInstance(
-      Some("catalog-cache-spec-replace")
+      Some("catalog-cache-spec-replace"),
+      namespace = None
     ) should be theSameInstanceAs
       original
   }
@@ -193,8 +223,10 @@ class IcebergCatalogInstanceSpec extends AnyFlatSpec with Matchers {
     IcebergCatalogInstance.replaceInstance(shared, Some("catalog-cache-spec-idempotent"))
 
     shared.closed shouldBe false
-    IcebergCatalogInstance.getInstance(Some("catalog-cache-spec-idempotent")) should
-      be theSameInstanceAs shared
+    IcebergCatalogInstance.getInstance(
+      Some("catalog-cache-spec-idempotent"),
+      namespace = None
+    ) should be theSameInstanceAs shared
   }
 
   "IcebergDocument.clear" should "address one catalog for the whole check-then-drop" in {

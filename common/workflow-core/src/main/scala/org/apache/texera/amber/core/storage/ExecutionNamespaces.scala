@@ -68,7 +68,7 @@ trait ExecutionNamespaces {
   *                         again, the first time.
   */
 class IcebergExecutionNamespaces(
-    catalogOf: Option[String] => Catalog = IcebergCatalogInstance.getInstance,
+    catalogOf: Option[String] => Catalog = IcebergCatalogInstance.getInstance(_, namespace = None),
     retryDelayMillis: Long = 100
 ) extends ExecutionNamespaces
     with LazyLogging {
