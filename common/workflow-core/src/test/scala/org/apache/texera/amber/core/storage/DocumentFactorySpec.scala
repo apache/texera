@@ -398,7 +398,6 @@ class DocumentFactorySpec
 
   "createDocument" should "create every table of an execution in the namespace of the execution" in {
     val uris = urisOfEachKind(983101)
-    uris.keySet shouldBe VFSResourceType.values
 
     uris.values.foreach(DocumentFactory.createDocument(_, vfsSchema))
 

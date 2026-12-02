@@ -178,6 +178,23 @@ object IcebergUtil {
     catalog
   }
 
+  /** The namespaces of a catalog. */
+  def namespacesOf(catalog: Catalog): SupportsNamespaces =
+    catalog match {
+      case namespaces: SupportsNamespaces => namespaces
+      case _ =>
+        throw new IllegalArgumentException(
+          s"Catalog ${catalog.getClass.getName} does not support namespaces"
+        )
+    }
+
+  /** Creates a namespace, unless it is already there. */
+  def createNamespace(catalog: Catalog, namespace: String): Unit =
+    try namespacesOf(catalog).createNamespace(Namespace.of(namespace))
+    catch {
+      case _: AlreadyExistsException => ()
+    }
+
   /**
     * Creates a new Iceberg table with the specified schema and properties.
     * - Drops the existing table if `overrideIfExists` is true and the table already exists.
@@ -204,19 +221,7 @@ object IcebergUtil {
       TableProperties.COMMIT_MIN_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMinRetryWaitMs.toString
     )
 
-    val namespace = Namespace.of(tableNamespace)
-
-    catalog match {
-      case nsCatalog: SupportsNamespaces =>
-        try nsCatalog.createNamespace(namespace, Map.empty[String, String].asJava)
-        catch {
-          case _: AlreadyExistsException => ()
-        }
-      case _ =>
-        throw new IllegalArgumentException(
-          s"Catalog ${catalog.getClass.getName} does not support namespaces"
-        )
-    }
+    createNamespace(catalog, tableNamespace)
 
     val identifier = TableIdentifier.of(tableNamespace, tableName)
     if (catalog.tableExists(identifier) && overrideIfExists) {
