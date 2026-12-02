@@ -371,6 +371,16 @@ object FileResolver {
   }
 
   /**
+    * The version that a dataset path names, or that the file it names is in, as
+    * /dataset/ownerEmail/datasetName/versionName. None if it is not a well-formed dataset path.
+    */
+  def parseDatasetVersion(path: String): Option[String] =
+    parsePrefixedPath(path).collect {
+      case (ResourceType.Dataset, ownerEmail, datasetName, versionName, _) =>
+        s"/${ResourceType.Dataset}/$ownerEmail/$datasetName/$versionName"
+    }
+
+  /**
     * Extracts the owner email and dataset name from a dataset logical path,
     * or None if it is not a well-formed dataset path.
     */
