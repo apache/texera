@@ -19,7 +19,7 @@
 
 package org.apache.texera.web.service.execution
 
-import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
@@ -29,6 +29,7 @@ import org.apache.texera.web.model.http.request.execution.{
 }
 
 import java.net.URI
+import javax.ws.rs.core.Response.Status
 import scala.concurrent.duration.{DurationInt, FiniteDuration}
 
 object ComputingUnitClient {
@@ -102,12 +103,7 @@ class HttpComputingUnitClient(
     body.put("computingUnitId", request.computingUnitId)
     request.catalogToken.foreach(body.put("catalogToken", _))
     request.emailLinkBase.foreach(body.put("emailLinkBase", _))
-    service.post(
-      endpointOf(unit).resolve("/api/execution/start"),
-      body,
-      credential(authorization),
-      Timeout
-    )
+    ask(unit, "/api/execution/start", body, authorization)
   }
 
   override def update(
@@ -118,13 +114,25 @@ class HttpComputingUnitClient(
     val body = mapper.createObjectNode()
     body.put("update", request.update)
     body.put("computingUnitId", request.computingUnitId)
-    service.post(
-      endpointOf(unit).resolve("/api/execution/update"),
-      body,
-      credential(authorization),
-      Timeout
-    )
+    ask(unit, "/api/execution/update", body, authorization)
   }
+
+  private def ask(
+      unit: WorkflowComputingUnit,
+      path: String,
+      body: JsonNode,
+      authorization: String
+  ): Unit =
+    try service.post(endpointOf(unit).resolve(path), body, credential(authorization), Timeout)
+    catch {
+      // On Kubernetes, a unit outlives an upgrade of the services.
+      case unknown: ServiceClient.Refused if unknown.status == Status.NOT_FOUND.getStatusCode =>
+        throw new ServiceClient.Refused(
+          unknown.status,
+          "The computing unit is of an earlier version, which cannot do this. Please create a new one.",
+          unknown.answer
+        )
+    }
 
   /**
     * Where `unit` is. For a unit on Kubernetes, the computing unit manager recorded it as host and

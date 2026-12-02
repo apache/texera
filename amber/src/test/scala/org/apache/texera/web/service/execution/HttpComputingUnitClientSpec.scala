@@ -139,6 +139,23 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "say that a unit is of an earlier version when it does not know the route" in {
+    Using.resource(new StubService(_ => Answer(404, """{"code": 404, "message": "Not Found"}"""))) {
+      service =>
+        val client = new HttpComputingUnitClient(service.endpoint)
+        val message =
+          "The computing unit is of an earlier version, which cannot do this. Please create a new one."
+        the[ServiceClient.Refused] thrownBy client.start(
+          local(""),
+          start,
+          token
+        ) should have message
+          message
+        the[ServiceClient.Refused] thrownBy
+          client.update(local(""), UpdateExecutionRequest("", 3), token) should have message message
+    }
+  }
+
   it should "pass on why a unit does not start an execution" in {
     val error = """{"code": 409, "message": "Execution 5 was already started."}"""
     Using.resource(new StubService(_ => Answer(409, error))) { service =>
