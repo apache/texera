@@ -454,7 +454,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     )
   }
 
-  it should "not read a field that the format does not have, has once, or has with another type" in {
+  it should "not read an unknown field, a repeated one, or one of another type" in {
     assert(
       refusalWith(""""warehouse"""", """"wareHouse"""").contains("Cannot find field: wareHouse")
     )
