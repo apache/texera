@@ -92,10 +92,11 @@ class ExecutionCreatorSpec
 
   /**
     * A creator whose steps note that they were done, and whether the execution was recorded by then.
-    * The first two parameters are what happens in a step besides, such as a failure.
+    * The first three parameters are what happens in a step besides, such as a failure.
     */
   private class Deployment(
       whenCompiling: => Unit = (),
+      whenLinking: => Unit = (),
       whenStarting: => Unit = (),
       warehousesEnabled: Boolean = false,
       replayLogRoot: Option[URI] = None
@@ -141,6 +142,9 @@ class ExecutionCreatorSpec
     private val creator = new ExecutionCreator(
       compiler,
       costHints = workflowId => Map(s"operator of ${workflowId.id}" -> 1.5),
+      linker = (plan, _) => { did("link"); whenLinking; plan },
+      namespaces = plan => { did("namespace"); plan },
+      access = _ => { did("access"); Some("token-of-the-execution") },
       units,
       warehousesEnabled,
       replayLogRoot
@@ -205,6 +209,9 @@ class ExecutionCreatorSpec
 
     deployment.steps.toList shouldBe List(
       "compile (not recorded)",
+      "link (recorded)",
+      "namespace (recorded)",
+      "access (recorded)",
       "start (recorded)"
     )
     val execution = executions.loneElement
@@ -237,6 +244,7 @@ class ExecutionCreatorSpec
     val (startedOn, start, authorization) = deployment.started.loneElement
     startedOn.getCuid shouldBe unit.getCuid
     start.computingUnitId shouldBe unit.getCuid
+    start.catalogToken shouldBe Some("token-of-the-execution")
     start.emailLinkBase shouldBe None
     authorization shouldBe token
     val plan = deployment.startedPlan
@@ -448,6 +456,16 @@ class ExecutionCreatorSpec
     refusalWhen(
       throw new ServiceClient.Unanswered(timedOut = true, "The unit is too slow.", null)
     ) shouldBe (504, "The unit is too slow.")
+  }
+
+  it should "record the execution as failed and not start it when its plan cannot be completed" in {
+    val deployment =
+      new Deployment(whenLinking = throw new IllegalStateException("The file is gone."))
+
+    deployment.refusalOf(request) shouldBe (500, "The file is gone.")
+
+    deployment.steps.toList shouldBe List("compile (not recorded)", "link (recorded)")
+    executions.loneElement.getStatus.intValue() shouldBe 4
   }
 
   it should "leave the status to a unit that started the execution but did not answer in time" in {

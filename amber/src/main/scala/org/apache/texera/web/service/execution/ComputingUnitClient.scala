@@ -79,6 +79,7 @@ class HttpComputingUnitClient(
     val body = mapper.createObjectNode()
     body.put("plan", request.plan)
     body.put("computingUnitId", request.computingUnitId)
+    request.catalogToken.foreach(body.put("catalogToken", _))
     request.emailLinkBase.foreach(body.put("emailLinkBase", _))
     service.post(
       endpointOf(unit).resolve("/api/execution/start"),

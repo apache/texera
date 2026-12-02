@@ -27,6 +27,7 @@ package org.apache.texera.web.model.http.request.execution
   *                        password, for example of a SQL source, so it is never logged or stored.
   * @param computingUnitId the unit the execution was created for: locally, one process serves all of
   *                        them
+  * @param catalogToken    what the execution uses the Iceberg catalog with (#9833)
   * @param emailLinkBase   where the user works with Texera, e.g. `http://texera.example.com/`, when
   *                        they want an e-mail about each change of the status: the e-mail links to
   *                        the workflow there
@@ -34,9 +35,10 @@ package org.apache.texera.web.model.http.request.execution
 case class StartExecutionRequest(
     plan: String,
     computingUnitId: Int,
+    catalogToken: Option[String] = None,
     emailLinkBase: Option[String] = None
 ) {
 
-  /** Without the plan, so that it never ends up in a log. */
+  /** Without the plan and the token, so that neither ends up in a log. */
   override def toString: String = s"StartExecutionRequest(computingUnitId=$computingUnitId)"
 }
