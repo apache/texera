@@ -45,6 +45,13 @@ object EnvironmentalVariable {
     "FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT"
 
   /**
+    * How a `DatasetFileDocument` in the code of a Python UDF gets a link to its file. The engine
+    * gives them to the Python process of a worker.
+    */
+  val ENV_LINKS_BY_NAME_ENDPOINT = "TEXERA_LINKS_BY_NAME_ENDPOINT"
+  val ENV_LINKS_BY_NAME_TOKEN = "TEXERA_LINKS_BY_NAME_TOKEN"
+
+  /**
     * Auth related vars
     */
   val ENV_USER_JWT_TOKEN = "USER_JWT_TOKEN"

@@ -20,6 +20,7 @@
 package org.apache.texera.amber.engine.architecture.worker
 
 import org.apache.pekko.actor.Props
+import org.apache.texera.amber.core.executor.ExecutorInputs
 import org.apache.texera.amber.core.virtualidentity.{
   ChannelIdentity,
   EmbeddedControlMessageIdentity
@@ -86,6 +87,7 @@ class WorkflowWorker(
   // Internal inputQueue is passed to dp.InputManager because input port materialization
   // reader threads need to put input data read from materialization into this queue.
   var dp = new DataProcessor(workerConfig.workerId, logManager.sendCommitted, inputQueue)
+  dp.inputs = new ExecutorInputs(workerConfig.inputs)
   val timerService = new WorkerTimerService(actorService)
 
   var dpThread: DPThread = _
@@ -173,9 +175,10 @@ class WorkflowWorker(
     logger.info("output messages restored.")
     dp = dpState // overwrite dp state
     dp.outputHandler = logManager.sendCommitted
+    dp.inputs = new ExecutorInputs(workerConfig.inputs)
     dp.initTimerService(timerService)
     logger.info("start re-initialize executor from checkpoint.")
-    val (executor, iter) = dp.serializationManager.restoreExecutorState(chkpt)
+    val (executor, iter) = dp.serializationManager.restoreExecutorState(chkpt, dp.inputs)
     dp.executor = executor
     logger.info("re-initialize executor done.")
     dp.outputManager.outputIterator.setTupleOutput(iter)

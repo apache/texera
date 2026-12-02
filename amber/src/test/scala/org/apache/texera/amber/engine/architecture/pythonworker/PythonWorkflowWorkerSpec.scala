@@ -35,6 +35,7 @@ import org.apache.pekko.actor.{
 import org.apache.pekko.testkit.{ImplicitSender, TestActorRef, TestKit, TestProbe}
 import org.apache.texera.amber.clustering.SingleNodeListener
 import org.apache.texera.amber.core.WorkflowRuntimeException
+import org.apache.texera.amber.core.executor.{LinksByName, OperatorInputs}
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor
@@ -66,6 +67,7 @@ import java.io.{InputStream, OutputStream}
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
+import java.util.Base64
 import java.util.concurrent.{ExecutorService, TimeUnit}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.concurrent.duration._
@@ -611,6 +613,38 @@ class PythonWorkflowWorkerSpec
     val worker = newWorker(config())
 
     a[NotImplementedError] should be thrownBy worker.underlyingActor.loadFromCheckpoint(null)
+  }
+
+  it should "let only the process of an operator that may ask for links by name do so" in {
+    val name = "py-links-by-name"
+    val found = Files.createTempFile("python-workflow-worker-spec", ".txt")
+    standInInterpreter(
+      name,
+      s"""echo "$$TEXERA_LINKS_BY_NAME_ENDPOINT|$$TEXERA_LINKS_BY_NAME_TOKEN|$$*" > '$found'"""
+    )
+    def processFinds(inputs: OperatorInputs): List[String] = {
+      val s = supervise(held =>
+        new ProcessOnlyWorker(failureConfig(name, name).copy(inputs = inputs), held)
+      )
+      try {
+        // The stand-in is done when its exit is reported.
+        s.failures.expectMsgType[Throwable](15.seconds)
+        Files.readString(found).trim.split("\\|", -1).toList
+      } finally stopQuietly(s)
+    }
+
+    try {
+      val List(endpoint, token, arguments) =
+        processFinds(
+          OperatorInputs(linksByName = Some(LinksByName("http://file-service", "t0ken")))
+        )
+      (endpoint, token) shouldBe (("http://file-service", "t0ken"))
+      // Everybody on the machine can see the arguments of a process.
+      arguments should not include "t0ken"
+      new String(Base64.getDecoder.decode(arguments.split(" ").last)) should not include "t0ken"
+
+      processFinds(OperatorInputs()).take(2) shouldBe List("", "")
+    } finally Files.delete(found)
   }
 
   // ---------------------------------------------------------------------------
