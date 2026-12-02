@@ -323,7 +323,7 @@ class ExecutionResultServiceSpec
     ResultPaginationRequest(requestID = "req-1", operatorID = "", pageIndex = 1, pageSize = 3)
 
   "handleResultPagination" should "return the rows of the requested page" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     val schema = new Schema(
       List(new Attribute("id", AttributeType.INTEGER), new Attribute("label", AttributeType.STRING))
     )
@@ -358,7 +358,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "clamp the last page to the rows that exist" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     val schema = new Schema(List(new Attribute("id", AttributeType.INTEGER)))
     storeResult(
       executionId,
@@ -375,7 +375,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "return an empty page with the stored schema past the end of the result" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     val schema = new Schema(List(new Attribute("id", AttributeType.INTEGER)))
     storeResult(
       executionId,
@@ -393,7 +393,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "report the stored columns of a result with no rows" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     val schema = new Schema(
       List(new Attribute("id", AttributeType.INTEGER), new Attribute("label", AttributeType.STRING))
     )
@@ -407,7 +407,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "match a column search case-insensitively" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     val schema = new Schema(
       List(
         new Attribute("userName", AttributeType.STRING),
@@ -443,7 +443,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "slice the projected columns by offset and limit" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     val columnNames = List("c0", "c1", "c2", "c3")
     val schema = new Schema(columnNames.map(new Attribute(_, AttributeType.STRING)))
     storeResult(
@@ -468,7 +468,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "read the output port the request names, and count that port's rows" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     val schema = new Schema(List(new Attribute("id", AttributeType.INTEGER)))
     val rows = (n: Int, offset: Int) =>
       (0 until n).map(i =>
@@ -494,7 +494,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "return an empty page when the operator has no stored result" in {
-    newExecution()
+    newStartedExecution()
 
     val event = paginate(
       paginationRequest.copy(operatorID = "erss-never-stored", pageIndex = 2)
@@ -519,7 +519,7 @@ class ExecutionResultServiceSpec
   }
 
   it should "refuse to read a result whose warehouse the URI cannot resolve" in {
-    val executionId = newExecution()
+    val executionId = newStartedExecution()
     // Only the URI row is needed: the guard has to reject before the document is
     // opened, and no table was ever created for this warehouse. An unresolvable
     // /wh/ prefix is what the guard refuses in *either* flag state, so this pins
@@ -1074,7 +1074,11 @@ class ExecutionResultServiceSpec
       case other                     => fail(s"expected a WebDataUpdate, got $other")
     }
 
-  private def newExecution(): ExecutionIdentity = {
+  /** The statistics are how the latest execution that the unit started is told apart. */
+  private def newStartedExecution(): ExecutionIdentity =
+    newExecution(runtimeStatsUri = "vfs:///execution-result-instance-test/statistics")
+
+  private def newExecution(runtimeStatsUri: String = null): ExecutionIdentity = {
     val execution = new WorkflowExecutions
     execution.setVid(testVid)
     execution.setUid(testUid)
@@ -1084,6 +1088,7 @@ class ExecutionResultServiceSpec
     execution.setBookmarked(false)
     execution.setName("execution-result-instance-test")
     execution.setEnvironmentVersion("test-env")
+    execution.setRuntimeStatsUri(runtimeStatsUri)
     executionsDao.insert(execution)
     ExecutionIdentity(execution.getEid.longValue())
   }

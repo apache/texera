@@ -282,6 +282,9 @@ class WorkflowExecutionsResourceSpec
     execution
   }
 
+  private def insertStartedExecution(cuid: Integer): WorkflowExecutions =
+    insertExecution(cuid = cuid, runtimeStatsUri = "vfs:///started/statistics")
+
   // An execution that is real, readable by testUser's session, and belongs to a
   // *different* workflow than `testWorkflowWid` — the shape an endpoint that
   // forgets to join execution -> version -> workflow would happily serve.
@@ -437,15 +440,17 @@ class WorkflowExecutionsResourceSpec
     assert(result.isEmpty)
   }
 
-  it should "return the largest EID for matching (wid, cuid)" in {
+  it should "return the largest EID of those that the unit started, for matching (wid, cuid)" in {
     // cuid has an FK to WORKFLOW_COMPUTING_UNIT — seed two units.
     val unitA = insertComputingUnit()
     val unitB = insertComputingUnit()
 
-    val a = insertExecution(cuid = unitA.getCuid)
-    val b = insertExecution(cuid = unitA.getCuid)
+    val a = insertStartedExecution(unitA.getCuid)
+    val b = insertStartedExecution(unitA.getCuid)
     // Distractor with a different cuid — should be ignored.
-    insertExecution(cuid = unitB.getCuid)
+    insertStartedExecution(unitB.getCuid)
+    // Distractor that was created, but that the unit has not started, or could not.
+    insertExecution(cuid = unitA.getCuid)
 
     val result = WorkflowExecutionsResource.getLatestExecutionID(testWorkflowWid, unitA.getCuid)
     assert(result.isDefined)
@@ -1633,7 +1638,7 @@ class WorkflowExecutionsResourceSpec
   it should "parse the form-encoded request and run the export once the token checks out" in {
     grantReadAccess()
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
+    insertStartedExecution(unit.getCuid)
 
     // Two operators, so the request takes the zip branch, which only reaches a 200 once
     // the workflow id and computing unit id off the parsed body find a real execution.
@@ -1659,7 +1664,7 @@ class WorkflowExecutionsResourceSpec
 
   it should "deny a valid download request from a user without workflow read access" in {
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
+    insertStartedExecution(unit.getCuid)
 
     val response = resource.exportResultToLocal(
       Json.stringify(
@@ -1690,7 +1695,7 @@ class WorkflowExecutionsResourceSpec
   "exportResultToDataset" should "report a per-operator failure inside a 200 response" in {
     grantReadAccess()
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
+    insertStartedExecution(unit.getCuid)
 
     val response = resource.exportResultToDataset(
       exportRequest(List(OperatorExportInfo("op-1", "csv")), unit.getCuid),

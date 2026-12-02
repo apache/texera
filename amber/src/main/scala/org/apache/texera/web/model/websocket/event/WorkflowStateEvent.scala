@@ -19,4 +19,6 @@
 
 package org.apache.texera.web.model.websocket.event
 
-case class WorkflowStateEvent(state: String) extends TexeraWebSocketEvent
+/** @param executionId the execution that has this state; None when the workflow has no execution here */
+case class WorkflowStateEvent(state: String, executionId: Option[Long] = None)
+    extends TexeraWebSocketEvent

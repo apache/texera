@@ -20,10 +20,8 @@
 package org.apache.texera.amber.engine.architecture.coordinator
 
 import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext}
-import org.apache.texera.common.compiler.model.LogicalPlan
 
 case class Workflow(
     context: WorkflowContext,
-    logicalPlan: LogicalPlan,
     physicalPlan: PhysicalPlan
 )

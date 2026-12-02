@@ -19,11 +19,9 @@
 
 package org.apache.texera.web.service
 
-import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
-import org.apache.texera.amber.core.executor.{OpExecWithClassName, OpExecWithCode}
-import org.apache.texera.amber.core.storage.RepositoryVersionResolver
+import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName, OpExecWithCode}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
@@ -33,36 +31,23 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{
-  InputPort,
-  OutputPort,
+  OperatorUpdate,
   PhysicalOp,
   PhysicalPlan,
-  PortIdentity,
   RepositoryMounts,
   WorkflowContext
 }
 import org.apache.texera.amber.engine.architecture.coordinator.{UpdateExecutorCompleted, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.WorkflowReconfigureRequest
-import org.apache.texera.amber.operator.dummy.DummyOpDesc
-import org.apache.texera.amber.operator.filter.{
-  ComparisonType,
-  FilterPredicate,
-  SpecializedFilterOpDesc
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
+  PAUSED,
+  RUNNING
 }
-import org.apache.texera.amber.operator.limit.LimitOpDesc
-import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
-import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.operator.udf.UiUDFParameter
-import org.apache.texera.amber.operator.udf.python.{PythonUDFOpDescV2, PythonUdfUiParameterInjector}
-import org.apache.texera.amber.operator.{LogicalOp, StateTransferFunc}
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlan}
+import org.apache.texera.amber.operator.udf.python.PythonUdfUiParameterInjector
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
-import org.apache.texera.web.model.websocket.request.ModifyLogicRequest
-import org.apache.texera.web.model.websocket.response.{
-  ModifyLogicCompletedEvent,
-  ModifyLogicResponse
-}
+import org.apache.texera.web.model.websocket.response.ModifyLogicCompletedEvent
 import org.apache.texera.web.storage.{
   ExecutionReconfigurationStore,
   ExecutionStateStore,
@@ -75,7 +60,6 @@ import org.scalatest.matchers.should.Matchers
 import java.nio.file.{Path, Paths}
 import scala.collection.mutable
 import scala.concurrent.duration.DurationInt
-import scala.util.{Failure, Success, Try}
 
 /**
   * Web-service-layer tests for ExecutionReconfigurationService.
@@ -84,8 +68,8 @@ import scala.util.{Failure, Success, Try}
   * UpdateExecutor on workers) is covered by ReconfigurationSpec. This spec covers the
   * service's own wiring:
   *
-  *   - `modifyOperatorLogic`, validating a frontend edit against the operator that is
-  *     currently deployed and queueing the resulting physical op,
+  *   - `modifyOperator`, checking a compiled edit against the operator that is currently
+  *     deployed and queueing the resulting physical op,
   *   - `performReconfigurationOnResume`, i.e. empty short-circuit, request construction
   *     and store reset semantics,
   *   - the two constructor-time subscriptions: the engine's UpdateExecutorCompleted
@@ -123,13 +107,7 @@ class ExecutionReconfigurationServiceSpec
     } finally super.afterAll()
   }
 
-  // Deliberately different from WorkflowContext's defaults (1L / 1L) and from each other, so an
-  // op built from the wrong identity is a visibly different op.
-  private val testWorkflowId: WorkflowIdentity = WorkflowIdentity(9231L)
   private val testExecutionId: ExecutionIdentity = ExecutionIdentity(9232L)
-
-  /** The message the test-only descriptor below rejects a reconfiguration with. */
-  private val rejectionMessage = "this operator refuses to be reconfigured at runtime"
 
   private def mkPhysicalOp(name: String): PhysicalOp =
     PhysicalOp(
@@ -145,92 +123,11 @@ class ExecutionReconfigurationServiceSpec
   private def mkWorker(opName: String, workerIndex: Int): ActorVirtualIdentity =
     ActorVirtualIdentity(s"Worker:WF1-$opName-main-$workerIndex")
 
-  private def mkLimitOp(opId: String, limit: Int): LimitOpDesc = {
-    val op = new LimitOpDesc
-    op.setOperatorId(opId)
-    op.limit = limit
-    op
-  }
-
-  /** The message the test-only descriptor below throws from a reconfiguration with. */
-  private val thrownMessage = "this operator blew up while being reconfigured"
-
-  /**
-    * Minimal test-only [[LogicalOp]] supporting runtime reconfiguration, with ports pre-wired so
-    * subclasses only define `runtimeReconfiguration`.
-    */
-  private abstract class StubReconfigurationOpDesc(name: String, desc: String) extends LogicalOp {
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        name,
-        desc,
-        OperatorGroupConstants.CLEANING_GROUP,
-        inputPorts = List(InputPort()),
-        outputPorts = List(OutputPort()),
-        supportReconfiguration = true
-      )
-  }
-
-  /**
-    * Test-only reconfiguration descriptor evaluating `outcome` on `runtimeReconfiguration` (to
-    * return `Failure` or throw). Invisible to `OperatorMetadataGenerator`, which scans `@JsonSubTypes`.
-    */
-  private class StaticReconfigurationOpDesc(
-      outcome: => Try[(PhysicalOp, Option[StateTransferFunc])]
-  ) extends StubReconfigurationOpDesc(
-        "Stub Reconfiguration",
-        "test-only operator returning a configured reconfiguration outcome"
-      ) {
-    override def runtimeReconfiguration(
-        workflowId: WorkflowIdentity,
-        executionId: ExecutionIdentity,
-        oldOpDesc: LogicalOp,
-        newOpDesc: LogicalOp
-    ): Try[(PhysicalOp, Option[StateTransferFunc])] = outcome
-  }
-
-  /**
-    * Records the arguments `modifyOperatorLogic` hands to `runtimeReconfiguration`. Every
-    * production override ignores the `oldOpDesc` parameter (FilterOpDesc, MapOpDesc, LimitOpDesc,
-    * JavaUDFOpDesc, PythonUDFOpDescV2, RUDFOpDesc), so the service's choice of which descriptor
-    * is the deployed one is unobservable without a descriptor that writes it down.
-    */
-  private class RecordingReconfigurationOpDesc
-      extends StubReconfigurationOpDesc(
-        "Recording Reconfiguration",
-        "test-only operator that records the reconfiguration arguments it was given"
-      ) {
-    var seenWorkflowId: WorkflowIdentity = _
-    var seenExecutionId: ExecutionIdentity = _
-    var seenOld: LogicalOp = _
-    var seenNew: LogicalOp = _
-
-    override def runtimeReconfiguration(
-        workflowId: WorkflowIdentity,
-        executionId: ExecutionIdentity,
-        oldOpDesc: LogicalOp,
-        newOpDesc: LogicalOp
-    ): Try[(PhysicalOp, Option[StateTransferFunc])] = {
-      seenWorkflowId = workflowId
-      seenExecutionId = executionId
-      seenOld = oldOpDesc
-      seenNew = newOpDesc
-      Success((mkPhysicalOp(operatorIdentifier.id), None))
-    }
-  }
-
-  private def mkWorkflow(
-      logicalOps: List[LogicalOp] = List(),
-      physicalOps: Set[PhysicalOp] = Set()
-  ): Workflow =
+  private def mkWorkflow(physicalOps: PhysicalOp*): Workflow =
     Workflow(
-      new WorkflowContext(workflowId = testWorkflowId, executionId = testExecutionId),
-      LogicalPlan(logicalOps, List()),
-      PhysicalPlan(physicalOps, Set.empty)
+      new WorkflowContext(executionId = testExecutionId),
+      PhysicalPlan(physicalOps.toSet, Set.empty)
     )
-
-  private val noRepositories: RepositoryVersionResolver =
-    versionPath => throw new FileNotFoundException(versionPath)
 
   /** Service variant that records dispatched requests and skips the AmberClient
     * registration / workflow-dependent diff handler so it can be constructed
@@ -240,8 +137,7 @@ class ExecutionReconfigurationServiceSpec
       extends ExecutionReconfigurationService(
         client = null,
         stateStore,
-        workflow = null,
-        noRepositories
+        workflow = null
       ) {
     val captured: mutable.ArrayBuffer[WorkflowReconfigureRequest] = mutable.ArrayBuffer.empty
     val mounted: mutable.ArrayBuffer[Set[String]] = mutable.ArrayBuffer.empty
@@ -255,11 +151,8 @@ class ExecutionReconfigurationServiceSpec
   /** Service over a real workflow, with only the client-dependent seam disabled: the diff
     * handler stays live because it needs the workflow, not the client.
     */
-  private class WorkflowOnlyService(
-      stateStore: ExecutionStateStore,
-      workflow: Workflow,
-      repositories: RepositoryVersionResolver = noRepositories
-  ) extends ExecutionReconfigurationService(client = null, stateStore, workflow, repositories) {
+  private class WorkflowOnlyService(stateStore: ExecutionStateStore, workflow: Workflow)
+      extends ExecutionReconfigurationService(client = null, stateStore, workflow) {
     override protected def registerWorkerCompletionCallback(): Unit = ()
     override protected def directoryOf(locator: String): Path =
       Paths.get("/mnt/unit").resolve(locator.replace(':', '/'))
@@ -274,29 +167,22 @@ class ExecutionReconfigurationServiceSpec
   /** Builds a service with every seam left in place, so the constructor really registers the
     * engine callback and the diff handler and `dispatch` really goes through the client.
     */
-  private def withLiveService(
-      logicalOps: List[LogicalOp] = List(),
-      physicalOps: Set[PhysicalOp] = Set()
-  )(body: LiveFixture => Unit): Unit = {
+  private def withLiveService(physicalOps: PhysicalOp*)(body: LiveFixture => Unit): Unit = {
     sharedClient.reset()
     val stateStore = new ExecutionStateStore
     val service = new ExecutionReconfigurationService(
       sharedClient,
       stateStore,
-      mkWorkflow(logicalOps, physicalOps),
-      noRepositories
+      mkWorkflow(physicalOps: _*)
     )
     try body(new LiveFixture(sharedClient, stateStore, service))
     finally service.unsubscribeAll()
   }
 
-  private def withLiveOpPair(logicalOps: List[LogicalOp] = Nil)(body: LiveFixture => Unit): Unit =
-    withLiveService(logicalOps, physicalOps = Set(mkPhysicalOp("opA"), mkPhysicalOp("opB")))(body)
+  private def withLiveOpPair(body: LiveFixture => Unit): Unit =
+    withLiveService(mkPhysicalOp("opA"), mkPhysicalOp("opB"))(body)
 
-  private def enqueueReconfigs(
-      stateStore: ExecutionStateStore,
-      ops: (PhysicalOp, Option[StateTransferFunc])*
-  ): Unit =
+  private def enqueueReconfigs(stateStore: ExecutionStateStore, ops: PhysicalOp*): Unit =
     stateStore.reconfigurationStore.updateState(old =>
       old.copy(unscheduledReconfigurations = ops.toList)
     )
@@ -332,152 +218,40 @@ class ExecutionReconfigurationServiceSpec
   private def announcedOps(batch: Iterable[TexeraWebSocketEvent]): List[String] =
     batch.collect { case e: ModifyLogicCompletedEvent => e.opIds }.flatten.toList
 
-  private def limitOf(op: PhysicalOp): Int =
-    objectMapper
-      .readTree(op.opExecInitInfo.asInstanceOf[OpExecWithClassName].descString)
-      .get("limit")
-      .asInt()
-
-  "modifyOperatorLogic" should
-    "queue every edited operator's physical op in request order and report each edit as valid" in {
-    // The operators in the plan and the ones in the requests differ only in `limit`, so the
-    // queued physical ops show which of the two each reconfiguration was built from.
-    val stateStore = new ExecutionStateStore
-    val service = new WorkflowOnlyService(
-      stateStore,
-      mkWorkflow(List(mkLimitOp("limit-a", 1), mkLimitOp("limit-b", 2)))
-    )
-
-    service.modifyOperatorLogic(ModifyLogicRequest(mkLimitOp("limit-a", 7))) shouldBe
-      ModifyLogicResponse("limit-a", isValid = true, "")
-    service.modifyOperatorLogic(ModifyLogicRequest(mkLimitOp("limit-b", 11))) shouldBe
-      ModifyLogicResponse("limit-b", isValid = true, "")
-
-    // A user can edit several operators during one pause, so the queue has to accumulate:
-    // overwriting would silently drop every edit but the last, and prepending would reverse the
-    // order the engine reconfigures them in on resume.
-    val queued = queuedReconfigs(stateStore)
-    queued should have size 2
-    queued.map(_._1.id) shouldBe List(
-      PhysicalOpIdentity(OperatorIdentity("limit-a"), "main"),
-      PhysicalOpIdentity(OperatorIdentity("limit-b"), "main")
-    )
-    // The engine is asked to install the NEW logic; installing the deployed one would be a
-    // silently successful no-op reconfiguration.
-    queued.map { case (op, _) => limitOf(op) } shouldBe List(7, 11)
-    // The workflow's identities are threaded into the reconfiguration, not left at the
-    // WorkflowContext defaults the executor would otherwise be addressed with.
-    queued.map(_._1.workflowId).distinct shouldBe List(testWorkflowId)
-    queued.map(_._1.executionId).distinct shouldBe List(testExecutionId)
-    // The queued tuple keeps the descriptor's state-transfer closure -- for LimitOpDesc the one
-    // that carries the old executor's row count into the new one. Storing None instead would
-    // restart counting on resume.
-    queued.map { case (_, stateTransfer) => stateTransfer.isDefined } shouldBe List(true, true)
-  }
-
-  it should "reconfigure the deployed descriptor, giving it itself as old logic and the request as new" in {
-    val opId = "recording-op"
-    val deployedOp = new RecordingReconfigurationOpDesc
-    deployedOp.setOperatorId(opId)
-    val requestOp = mkLimitOp(opId, 7)
-    val stateStore = new ExecutionStateStore
-    val service = new WorkflowOnlyService(stateStore, mkWorkflow(List(deployedOp)))
-
-    service.modifyOperatorLogic(ModifyLogicRequest(requestOp))
-
-    // `theSameInstanceAs` rather than equality: both descriptors carry the same operator id, so
-    // only identity distinguishes the deployed one from the one the frontend sent. The service is
-    // the only place in the system that makes this choice -- every production override of
-    // `runtimeReconfiguration` ignores the old descriptor, so a swap is invisible everywhere else.
-    deployedOp.seenOld should be theSameInstanceAs deployedOp
-    deployedOp.seenNew should be theSameInstanceAs requestOp
-    deployedOp.seenWorkflowId shouldBe testWorkflowId
-    deployedOp.seenExecutionId shouldBe testExecutionId
-  }
-
-  /** Sends an edit to a deployed `deployedOp` with one reconfiguration already pending and
-    * returns the response together with the ids left in the pending queue.
-    */
-  private def modifyWithOnePending(
-      deployedOp: LogicalOp,
-      request: LogicalOp
-  ): (TexeraWebSocketEvent, List[PhysicalOpIdentity]) = {
-    val stateStore = new ExecutionStateStore
-    val service = new WorkflowOnlyService(stateStore, mkWorkflow(List(deployedOp)))
-    // An edit the user already made earlier in the same pause.
-    enqueueReconfigs(stateStore, (mkPhysicalOp("already-queued"), None))
-    val response = service.modifyOperatorLogic(ModifyLogicRequest(request))
-    (response, queuedReconfigs(stateStore).map(_._1.id))
-  }
-
-  private def assertRejectedEdit(
-      opId: String,
-      deployedOp: LogicalOp
-  )(checkMessage: String => Unit): Unit = {
-    deployedOp.setOperatorId(opId)
-    val (response, queued) = modifyWithOnePending(deployedOp, mkLimitOp(opId, 7))
-    response shouldBe a[ModifyLogicResponse]
-    val rejected = response.asInstanceOf[ModifyLogicResponse]
-    rejected.opId shouldBe opId
-    rejected.isValid shouldBe false
-    checkMessage(rejected.errorMessage)
-    // A rejected edit neither queues itself nor discards work that was already pending.
-    queued shouldBe List(mkPhysicalOp("already-queued").id)
-  }
-
-  it should "report the deployed operator's rejection and leave the pending queue untouched" in {
-    // The request carries a LimitOpDesc, which would reconfigure happily. Only the operator
-    // that is actually deployed refuses, so an invalid response proves the service asked the
-    // plan's operator rather than the one the frontend sent.
-    // The frontend shows this string in an error notification, so it has to be the reason the
-    // operator gave -- not an empty string, which is also what the valid arm reports.
-    assertRejectedEdit(
-      "rejecting-op",
-      new StaticReconfigurationOpDesc(Failure(new RuntimeException(rejectionMessage)))
-    )(_ shouldBe rejectionMessage)
-  }
-
-  it should "report an operator without a reconfiguration override as a rejected edit" in {
-    // DummyOpDesc advertises supportReconfiguration but inherits the LogicalOp base, which
-    // throws UnsupportedOperationException instead of returning Failure.
-    assertRejectedEdit("dummy-op", new DummyOpDesc)(
-      _ should include("DummyOpDesc does not support reconfiguration")
-    )
-  }
-
-  it should "report an operator whose reconfiguration override throws as a rejected edit" in {
-    assertRejectedEdit(
-      "throwing-op",
-      new StaticReconfigurationOpDesc(throw new IllegalStateException(thrownMessage))
-    )(_ shouldBe thrownMessage)
-  }
-
-  it should "describe a rejection by its exception type when the exception has no message" in {
-    assertRejectedEdit(
-      "throwing-op",
-      new StaticReconfigurationOpDesc(throw new IllegalStateException())
-    )(_ shouldBe "java.lang.IllegalStateException")
-  }
-
-  it should "let a fatal reconfiguration exception escape instead of reporting a rejection" in {
-    val opId = "throwing-op"
-    val deployedOp = new StaticReconfigurationOpDesc(throw new InterruptedException("stop"))
-    deployedOp.setOperatorId(opId)
-
-    an[InterruptedException] should be thrownBy modifyWithOnePending(deployedOp, mkLimitOp(opId, 7))
-  }
-
   // ---------------------------------------------------------------------------
-  // A UDF that names a dataset
+  // Taking a change
   // ---------------------------------------------------------------------------
 
-  private val udfCode =
-    """from pytexera import *
-      |
-      |class ProcessTupleOperator(UDFOperatorV2):
-      |    def process_tuple(self, tuple_, port):
-      |        yield tuple_
-      |""".stripMargin
+  private def updateOf(
+      op: PhysicalOp,
+      executor: OpExecInitInfo,
+      mounts: Option[RepositoryMounts] = None
+  ): OperatorUpdate = OperatorUpdate(testExecutionId, op.id, executor, mounts)
+
+  /** A service over an execution of `ops` that is in `state`, with one change already pending. */
+  private def withOnePending(
+      state: WorkflowAggregatedState,
+      ops: PhysicalOp*
+  ): (WorkflowOnlyService, ExecutionStateStore) = {
+    val stateStore = new ExecutionStateStore
+    stateStore.metadataStore.updateState(_.withState(state))
+    enqueueReconfigs(stateStore, alreadyQueued)
+    (new WorkflowOnlyService(stateStore, mkWorkflow(ops: _*)), stateStore)
+  }
+
+  private val alreadyQueued = mkPhysicalOp("already-queued")
+
+  "modifyOperator" should "queue the deployed operator with its new executor, after the others" in {
+    val deployed = mkPhysicalOp("op-a").withSuggestedWorkerNum(3)
+    val (service, stateStore) = withOnePending(PAUSED, deployed, mkPhysicalOp("op-b"))
+    val changed = OpExecWithClassName("op-a.Class", """{"limit":7}""")
+
+    service.modifyOperator(updateOf(deployed, changed))
+
+    // A user can change several operators during one pause: none of them may get lost.
+    queuedReconfigs(stateStore) shouldBe
+      List(alreadyQueued, deployed.copy(opExecInitInfo = changed))
+  }
 
   private def datasetParameter(value: String): UiUDFParameter = {
     val parameter = new UiUDFParameter
@@ -487,150 +261,85 @@ class ExecutionReconfigurationServiceSpec
     parameter
   }
 
-  private def udfReading(versionPath: String): PythonUDFOpDescV2 = {
-    val udf = new PythonUDFOpDescV2
-    udf.setOperatorId("udf")
-    udf.code = udfCode
-    udf.uiParameters = List(datasetParameter(versionPath))
-    udf
-  }
+  it should "put the directory of a dataset into the code that names it" in {
+    val code =
+      """from pytexera import *
+        |
+        |class ProcessTupleOperator(UDFOperatorV2):
+        |    def process_tuple(self, tuple_, port):
+        |        yield tuple_
+        |""".stripMargin
+    def codeReading(dataset: String): OpExecWithCode =
+      OpExecWithCode(
+        PythonUdfUiParameterInjector.inject(code, List(datasetParameter(dataset))),
+        "python"
+      )
+    val deployed = mkPhysicalOp("udf").copy(opExecInitInfo = OpExecWithCode(code, "python"))
+    val (service, stateStore) = withOnePending(PAUSED, deployed)
+    val mounts = Some(RepositoryMounts(Set("dataset-1:v2hash")))
 
-  "modifyOperatorLogic" should "look up the dataset that an edited UDF names" in {
-    val stateStore = new ExecutionStateStore
-    val service = new WorkflowOnlyService(
-      stateStore,
-      mkWorkflow(List(udfReading("/dataset/a@x.com/ds/v1"))),
-      { case "/dataset/a@x.com/ds/v2" => ("dataset-1", "v2hash") }
-    )
+    service.modifyOperator(updateOf(deployed, codeReading("dataset-1:v2hash"), mounts))
 
-    val response =
-      service.modifyOperatorLogic(ModifyLogicRequest(udfReading("/dataset/a@x.com/ds/v2")))
-
-    response shouldBe ModifyLogicResponse("udf", isValid = true, "")
-    val List((op, _)) = queuedReconfigs(stateStore): @unchecked
-    op.repositoryMounts shouldBe Some(RepositoryMounts(Set("dataset-1:v2hash")))
-    // The code is ready for the workers: it names the directory on this unit.
-    op.opExecInitInfo shouldBe OpExecWithCode(
-      PythonUdfUiParameterInjector
-        .inject(udfCode, List(datasetParameter("/mnt/unit/dataset-1/v2hash"))),
-      "python"
+    queuedReconfigs(stateStore).last shouldBe deployed.copy(
+      opExecInitInfo = codeReading("/mnt/unit/dataset-1/v2hash"),
+      repositoryMounts = mounts
     )
   }
 
-  it should "reject an edited UDF whose dataset does not resolve" in {
-    val stateStore = new ExecutionStateStore
-    val service =
-      new WorkflowOnlyService(stateStore, mkWorkflow(List(udfReading("/dataset/a@x.com/ds/v1"))))
-
-    service.modifyOperatorLogic(
-      ModifyLogicRequest(udfReading("/dataset/a@x.com/ds/v9"))
-    ) match {
-      case ModifyLogicResponse(opId, isValid, errorMessage) =>
-        opId shouldBe "udf"
-        isValid shouldBe false
-        errorMessage should include("/dataset/a@x.com/ds/v9")
-      case other => fail(s"unexpected response: $other")
-    }
-    queuedReconfigs(stateStore) shouldBe empty
-  }
-
-  // ---------------------------------------------------------------------------
-  // An operator that refers to loop variables
-  // ---------------------------------------------------------------------------
-
-  private def loopStartOp(): LoopStartOpDesc = {
-    val op = new LoopStartOpDesc
-    op.initialization = "i = 0"
-    op.output = "table.iloc[i]"
-    op
-  }
-
-  private def loopEndOp(): LoopEndOpDesc = {
-    val op = new LoopEndOpDesc
-    op.update = "i += 1"
-    op.condition = "i < len(table)"
-    op
-  }
-
-  /** A service over a workflow whose plan is LoopStart -> `deployedOp` -> LoopEnd. */
-  private def insideLoopBlock(deployedOp: LogicalOp): (ExecutionStateStore, WorkflowOnlyService) = {
-    val start = loopStartOp()
-    val end = loopEndOp()
-    def link(from: LogicalOp, to: LogicalOp): LogicalLink =
-      LogicalLink(from.operatorIdentifier, PortIdentity(), to.operatorIdentifier, PortIdentity())
-    val workflow = Workflow(
-      new WorkflowContext(workflowId = testWorkflowId, executionId = testExecutionId),
-      LogicalPlan(
-        List(start, deployedOp, end),
-        List(link(start, deployedOp), link(deployedOp, end))
-      ),
-      PhysicalPlan(Set.empty, Set.empty)
-    )
-    val stateStore = new ExecutionStateStore
-    (stateStore, new WorkflowOnlyService(stateStore, workflow))
-  }
-
-  private def filterOp(opId: String, value: String): SpecializedFilterOpDesc = {
-    val op = new SpecializedFilterOpDesc
-    op.setOperatorId(opId)
-    op.predicates = List(new FilterPredicate("line", ComparisonType.EQUAL_TO, value))
-    op
-  }
-
-  private def refused(name: String): String =
-    s"$name refers to loop variables, so it can't be changed while the workflow runs."
-
-  private def assertLoopBlocked(
-      deployedOp: LogicalOp,
-      edit: LogicalOp,
-      opId: String,
-      opLabel: String
+  private def assertRefused(
+      state: WorkflowAggregatedState,
+      deployed: PhysicalOp,
+      changed: PhysicalOp,
+      reason: String
   ): Unit = {
-    val (store, service) = insideLoopBlock(deployedOp)
-    service.modifyOperatorLogic(ModifyLogicRequest(edit)) shouldBe
-      ModifyLogicResponse(opId, isValid = false, refused(opLabel))
-    queuedReconfigs(store) shouldBe empty
-  }
-
-  "modifyOperatorLogic" should
-    "refuse to modify an operator whose deployed setting refers to a loop variable" in {
-    // The references the compiler left on the deployed operator, as it does inside a loop block.
-    val deployedOp = mkLimitOp("limit-a", 0)
-    deployedOp.stateReferences = Map("/limit" -> "n")
-    assertLoopBlocked(deployedOp, mkLimitOp("limit-a", 7), "limit-a", "Limit")
-  }
-
-  it should "refuse an edit that makes an operator inside a loop block refer to a loop variable" in {
-    // As the frontend sends it: "$n" in the Int property.
-    val typedEdit = objectMapper.readValue(
-      """{"operatorID":"limit-a","limit":"$n","operatorType":"Limit"}""",
-      classOf[LogicalOp]
+    val (service, stateStore) = withOnePending(state, deployed)
+    val refusal = intercept[IllegalStateException](
+      service.modifyOperator(updateOf(changed, OpExecWithClassName("op-a.Class", "{}")))
     )
-    assertLoopBlocked(mkLimitOp("limit-a", 1), typedEdit, "limit-a", "Limit")
+    refusal.getMessage shouldBe s"Operator op-a $reason"
+    // A refused change leaves those alone that are already pending.
+    queuedReconfigs(stateStore) shouldBe List(alreadyQueued)
+  }
 
-    // A whole-string "$x" refers to a loop variable inside a loop block; the compiler never saw it.
-    assertLoopBlocked(
-      filterOp("filter-a", "Asia"),
-      filterOp("filter-a", "$x"),
-      "filter-a",
-      "Filter"
+  it should "refuse a change that comes after the execution was resumed" in {
+    // It would wait for the next pause, while the user believes that it was made.
+    val op = mkPhysicalOp("op-a")
+    assertRefused(RUNNING, op, op, "can't be changed, because the execution is not paused.")
+  }
+
+  it should "refuse a change to an operator that the execution does not have" in {
+    assertRefused(
+      PAUSED,
+      mkPhysicalOp("op-b"),
+      mkPhysicalOp("op-a"),
+      "can't be changed, because the execution does not have it."
     )
   }
 
-  it should "still modify an operator inside a loop block that refers to no loop variable, and a '$x' literal outside every block" in {
-    val (insideStore, inside) = insideLoopBlock(mkLimitOp("limit-a", 1))
-    inside.modifyOperatorLogic(ModifyLogicRequest(mkLimitOp("limit-a", 7))) shouldBe
-      ModifyLogicResponse("limit-a", isValid = true, "")
-    queuedReconfigs(insideStore).map { case (op, _) => limitOf(op) } shouldBe List(7)
+  it should "refuse a change to an operator whose setting is a loop variable" in {
+    // The references that the compiler leaves on an operator inside a loop block.
+    val op = mkPhysicalOp("op-a").copy(
+      opExecInitInfo =
+        OpExecWithClassName("op-a.Class", """{"limit":0,"stateReferences":{"/limit":"n"}}""")
+    )
+    assertRefused(
+      PAUSED,
+      op,
+      op,
+      "refers to loop variables, so it can't be changed during an execution."
+    )
 
-    // Outside every block "$x" is the literal it is on main.
-    val outsideStore = new ExecutionStateStore
-    val outside =
-      new WorkflowOnlyService(outsideStore, mkWorkflow(List(filterOp("filter-a", "Asia"))))
-    outside.modifyOperatorLogic(ModifyLogicRequest(filterOp("filter-a", "$x"))) shouldBe
-      ModifyLogicResponse("filter-a", isValid = true, "")
-    queuedReconfigs(outsideStore) should have size 1
+    val withoutReferences = op.copy(
+      opExecInitInfo = OpExecWithClassName("op-a.Class", """{"limit":0,"stateReferences":{}}""")
+    )
+    val (service, stateStore) = withOnePending(PAUSED, withoutReferences)
+    service.modifyOperator(updateOf(op, OpExecWithClassName("op-a.Class", "{}")))
+    queuedReconfigs(stateStore) should have size 2
   }
+
+  // ---------------------------------------------------------------------------
+  // Making the changes
+  // ---------------------------------------------------------------------------
 
   "performReconfigurationOnResume" should
     "return without dispatching when no reconfigurations are pending" in {
@@ -657,7 +366,7 @@ class ExecutionReconfigurationServiceSpec
     val service = new RecordingService(stateStore)
     val op = mkPhysicalOp("op-1")
       .withRepositoryMounts(Some(RepositoryMounts(Set("dataset-1:abc123"))))
-    enqueueReconfigs(stateStore, (op, None))
+    enqueueReconfigs(stateStore, op)
 
     service.performReconfigurationOnResume()
 
@@ -676,7 +385,7 @@ class ExecutionReconfigurationServiceSpec
     val staleWorker = mkWorker("op-1", 0)
     stateStore.reconfigurationStore.updateState(_ =>
       ExecutionReconfigurationStore(
-        unscheduledReconfigurations = List((op1, None), (op2, None)),
+        unscheduledReconfigurations = List(op1, op2),
         completedReconfigurations = Set(staleWorker)
       )
     )
@@ -703,7 +412,7 @@ class ExecutionReconfigurationServiceSpec
     val service = new RecordingService(stateStore)
 
     def queueAndDispatch(opName: String): String = {
-      enqueueReconfigs(stateStore, (mkPhysicalOp(opName), None))
+      enqueueReconfigs(stateStore, mkPhysicalOp(opName))
       service.performReconfigurationOnResume()
       service.captured.last.reconfigurationId
     }
@@ -721,7 +430,7 @@ class ExecutionReconfigurationServiceSpec
     withLiveService() { f =>
       val op1 = mkPhysicalOp("dispatched-op-1")
       val op2 = mkPhysicalOp("dispatched-op-2")
-      enqueueReconfigs(f.stateStore, (op1, None), (op2, None))
+      enqueueReconfigs(f.stateStore, op1, op2)
 
       f.service.performReconfigurationOnResume()
 
@@ -758,7 +467,7 @@ class ExecutionReconfigurationServiceSpec
     "announce the logical operator of every worker that reports in" in {
     // Driven only through the engine event, so it also pins that the constructor registered the
     // callback for UpdateExecutorCompleted and passed the reported worker on.
-    withLiveOpPair() { f =>
+    withLiveOpPair { f =>
       val batches = recordBatches(f.stateStore.reconfigurationStore) {
         f.client.fire(UpdateExecutorCompleted(mkWorker("opA", 0)))
         f.client.fire(UpdateExecutorCompleted(mkWorker("opB", 0)))
@@ -792,7 +501,7 @@ class ExecutionReconfigurationServiceSpec
     // running execution is handed one diff carrying every worker that has finished so far. It is
     // the only path that produces a multi-worker diff, and therefore the only thing that
     // distinguishes announcing the whole diff from announcing one of its members.
-    withLiveOpPair() { f =>
+    withLiveOpPair { f =>
       f.client.fire(UpdateExecutorCompleted(mkWorker("opA", 0)))
       f.client.fire(UpdateExecutorCompleted(mkWorker("opB", 0)))
 
@@ -809,8 +518,8 @@ class ExecutionReconfigurationServiceSpec
   it should "announce nothing to a client that attaches after a new round has started" in {
     // Same catch-up pair, but this time it straddles a round boundary (reconfigId None -> Some).
     // It is not a completion report, so the joining client must not be told that opA finished.
-    withLiveOpPair() { f =>
-      enqueueReconfigs(f.stateStore, (mkPhysicalOp("opA"), None))
+    withLiveOpPair { f =>
+      enqueueReconfigs(f.stateStore, mkPhysicalOp("opA"))
       f.service.performReconfigurationOnResume()
       f.client.fire(UpdateExecutorCompleted(mkWorker("opA", 0)))
 
@@ -827,17 +536,15 @@ class ExecutionReconfigurationServiceSpec
   }
 
   it should "publish nothing to announce when the completed set is untouched" in {
-    val opId = "queued-limit"
-    withLiveService(
-      logicalOps = List(mkLimitOp(opId, 1)),
-      physicalOps = Set(mkPhysicalOp("opA"))
-    ) { f =>
+    val opA = mkPhysicalOp("opA")
+    withLiveService(opA) { f =>
+      f.stateStore.metadataStore.updateState(_.withState(PAUSED))
       val batches = recordBatches(f.stateStore.reconfigurationStore) {
         // A real announcement first, so the empty batch below cannot be explained by a dead
         // subscription, a handler that was never registered, or a state that never changed.
         f.client.fire(UpdateExecutorCompleted(mkWorker("opA", 0)))
         // Queueing a reconfiguration changes the store without completing anything.
-        f.service.modifyOperatorLogic(ModifyLogicRequest(mkLimitOp(opId, 7)))
+        f.service.modifyOperator(updateOf(opA, opA.opExecInitInfo))
       }
 
       batches should have size 2
@@ -849,7 +556,7 @@ class ExecutionReconfigurationServiceSpec
   it should "stop announcing completions once the service is unsubscribed" in {
     val workerA = mkWorker("opA", 0)
     val workerB = mkWorker("opB", 0)
-    withLiveOpPair() { f =>
+    withLiveOpPair { f =>
       val batches = recordBatches(f.stateStore.reconfigurationStore) {
         f.client.fire(UpdateExecutorCompleted(workerA))
         f.service.unsubscribeAll()
@@ -874,7 +581,7 @@ class ExecutionReconfigurationServiceSpec
   it should "release the engine subscription once the service is unsubscribed" in {
     val workerA = mkWorker("opA", 0)
     val workerB = mkWorker("opB", 0)
-    withLiveOpPair() { f =>
+    withLiveOpPair { f =>
       // A live registration first, so a disposed one below cannot be confused with one that was
       // never made.
       f.client.fire(UpdateExecutorCompleted(workerA))

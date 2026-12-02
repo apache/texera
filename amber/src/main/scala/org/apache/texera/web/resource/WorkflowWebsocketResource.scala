@@ -97,36 +97,6 @@ class WorkflowWebsocketResource extends LazyLogging {
           workflowStateOpt.foreach(state =>
             sessionState.send(state.resultService.handleResultPagination(paginationRequest))
           )
-        case modifyLogicRequest: ModifyLogicRequest =>
-          if (workflowStateOpt.isDefined) {
-            // Reconfiguration needs the execution, not merely the workflow. `executionService` is a
-            // BehaviorSubject with no initial value, so reading it through a workflow-shaped guard
-            // yields null and NPEs one dereference later.
-            val executionService = executionStateOpt.getOrElse(
-              throw new IllegalStateException("workflow execution is not initialized")
-            )
-            val modifyLogicResponse =
-              executionService.executionReconfigurationService.modifyOperatorLogic(
-                modifyLogicRequest
-              )
-            sessionState.send(modifyLogicResponse)
-          }
-        case workflowExecuteRequest: WorkflowExecuteRequest =>
-          if (sessionState.getUserComputingUnitAccess != PrivilegeEnum.WRITE) {
-            throw new IllegalStateException("User does not have write access to the computing unit")
-          }
-          workflowStateOpt match {
-            case Some(workflow) =>
-              sessionState.send(WorkflowStateEvent("Initializing"))
-              synchronized {
-                workflow.initExecutionService(
-                  workflowExecuteRequest,
-                  userOpt,
-                  session.getRequestURI
-                )
-              }
-            case None => throw new IllegalStateException("workflow is not initialized")
-          }
         case other =>
           // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
           // wraps a null execution into Some(null), which walks past the None arm below and NPEs.

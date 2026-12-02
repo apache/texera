@@ -430,6 +430,8 @@ class ResultExportServiceSpec
       uid = testUser.getUid,
       cuidOpt = Some(testComputingUnit.getCuid),
       logLocation = Some(""),
+      // Only an execution that the unit started has one, and only such an execution has results.
+      runtimeStatsUri = Some("vfs:///export-execution/statistics"),
       name = "export-execution",
       envVersion = "test-env-1.0"
     )

@@ -30,43 +30,28 @@ import org.apache.texera.amber.core.storage.{
   ExecutionResultUris,
   WarehouseReadGuard
 }
-import org.apache.texera.common.compiler.WorkflowCompilationFailed
 import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
 import org.apache.texera.amber.core.WorkflowRuntimeException
 import org.apache.texera.amber.core.storage.result.iceberg.OnIceberg
-import org.apache.texera.amber.core.virtualidentity.{
-  EmbeddedControlMessageIdentity,
-  ExecutionIdentity,
-  WorkflowIdentity
-}
-import org.apache.texera.amber.core.workflow.WorkflowContext
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.workflow.ExecutionPlan
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
-import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
-  FAILED
-}
-import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
-  FaultToleranceConfig,
-  StateRestoreConfig
-}
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.FAILED
 import org.apache.texera.amber.error.ErrorUtils.{
   getOperatorFromActorIdOpt,
   getStackTraceWithAllCauses
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.service.util.LargeBinaryManager
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
+import org.apache.texera.web.observability.WorkflowMetricsRecorder
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
-import org.apache.texera.web.service.execution.{CostHints, ExecutionWarehouse}
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.apache.texera.web.{SubscriptionManager, WorkflowLifecycleManager}
 
-import java.net.URI
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters.IterableHasAsScala
@@ -78,6 +63,21 @@ object WorkflowService {
   val cleanUpDeadlineInSeconds: Int = ApplicationConfig.executionStateCleanUpInSecs
 
   def getAllWorkflowServices: Iterable[WorkflowService] = workflowServiceMapping.values().asScala
+
+  /**
+    * An execution that a computing unit has: the last one of its workflow, until it is cleaned up.
+    * Locally, this process serves all units.
+    */
+  def findExecution(
+      executionId: ExecutionIdentity,
+      computingUnitId: Int
+  ): Option[WorkflowExecutionService] =
+    getAllWorkflowServices
+      .flatMap(service => Option(service.executionService.getValue))
+      .find { execution =>
+        val context = execution.workflowContext
+        context.executionId == executionId && context.cuid.contains(computingUnitId)
+      }
 
   def mkWorkflowStateId(workflowId: WorkflowIdentity): String = {
     workflowId.toString
@@ -125,10 +125,6 @@ class WorkflowService(
           clearExecutionResources(eid)
         })
       WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
-      if (executionService.getValue != null) {
-        // shutdown client
-        executionService.getValue.client.shutdown()
-      }
       unsubscribeAll()
     }
   )
@@ -166,182 +162,108 @@ class WorkflowService(
     )
   }
 
-  private[this] def createWorkflowContext(): WorkflowContext = {
-    new WorkflowContext(workflowId = workflowId, cuid = Some(computingUnitId))
-  }
-
-  def initExecutionService(
-      req: WorkflowExecuteRequest,
-      userOpt: Option[User],
-      sessionUri: URI
-  ): Unit = {
-    val span = TexeraTracer.tracer
-      .spanBuilder("WorkflowService.initExecutionService")
-      .setAttribute(SpanAttrs.WorkflowId, Long.box(workflowId.id))
-      .startSpan()
-    val scope = span.makeCurrent()
-    try {
-
-      val (uidOpt, userEmailOpt) = userOpt.map(user => (user.getUid, user.getEmail)).unzip
-
-      // Validate before touching the execution already in flight: a request that is
-      // going to be refused must not take the running one's subscriptions with it.
-      // uid is NOT NULL in the DB; fail early here rather than letting the insert fail downstream.
-      val uid = uidOpt.getOrElse(
-        throw new IllegalArgumentException(
-          "Cannot start execution: a user id (uid) is required but none was provided."
+  /**
+    * Starts an execution of this workflow. It takes the place of the one that this service holds, whose
+    * results are deleted.
+    *
+    * An execution that cannot be set up takes the place too, so that everybody who has the workflow
+    * open sees why it failed. It is also thrown.
+    *
+    * @param emailNotifier tells the user about the status of the execution; None if they do not want it
+    */
+  def startExecution(
+      execution: ExecutionPlan,
+      emailNotifier: Option[EmailNotifier] = None
+  ): Unit =
+    synchronized {
+      val executionId = execution.context.executionId
+      val cuid = execution.context.cuid.getOrElse(computingUnitId)
+      val span = TexeraTracer.tracer
+        .spanBuilder("WorkflowService.startExecution")
+        .setAttribute(SpanAttrs.WorkflowId, Long.box(workflowId.id))
+        .setAttribute(SpanAttrs.ExecutionId, Long.box(executionId.id))
+        .setAttribute(SpanAttrs.ComputingUnitId, Long.box(cuid.toLong))
+        .setAttribute(
+          SpanAttrs.OperatorCount,
+          Long.box(execution.plan.operators.map(_.id.logicalOpId).size.toLong)
         )
-      )
-      val warehouseName = ExecutionWarehouse.resolveLakekeeperWarehouseName(req.warehouseId, uid)
-
-      if (executionService.hasValue) {
-        executionService.getValue.unsubscribeAll()
-      }
-
-      val workflowContext: WorkflowContext = createWorkflowContext()
-      workflowContext.warehouse = warehouseName
-      workflowContext.costHints = CostHints.load(workflowId)
-      var coordinatorConf = CoordinatorConfig.default
-
-      // clean up results from previous run
-      val previousExecutionId =
-        WorkflowExecutionService.getLatestExecutionId(workflowId, req.computingUnitId)
-      previousExecutionId.foreach(eid => {
-        clearExecutionResources(eid)
-      }) // TODO: change this behavior after enabling cache.
-
-      workflowContext.executionId = ExecutionsMetadataPersistService.reserveExecutionId()
-      ExecutionsMetadataPersistService.insertNewExecution(
-        workflowContext.executionId,
-        workflowContext.workflowId,
-        uid,
-        req.executionName,
-        req.engineVersion,
-        req.computingUnitId,
-        req.warehouseId
-      )
-      span.setAttribute(SpanAttrs.ExecutionId, Long.box(workflowContext.executionId.id))
-      // A run has started: record the start counter and stamp its start time.
-      org.apache.texera.web.observability.WorkflowMetricsRecorder
-        .onStart(workflowContext.executionId)
-
-      if (ApplicationConfig.faultToleranceLogRootFolder.isDefined) {
-        val writeLocation = ApplicationConfig.faultToleranceLogRootFolder.get.resolve(
-          s"${workflowContext.workflowId}/${workflowContext.executionId}/"
-        )
-        ExecutionsMetadataPersistService.tryUpdateExistingExecution(workflowContext.executionId) {
-          execution => execution.setLogLocation(writeLocation.toString)
-        }
-        coordinatorConf = coordinatorConf.copy(faultToleranceConfOpt =
-          Some(FaultToleranceConfig(writeTo = writeLocation))
-        )
-      }
-      if (req.replayFromExecution.isDefined) {
-        val replayInfo = req.replayFromExecution.get
-        ExecutionsMetadataPersistService
-          .tryGetExistingExecution(ExecutionIdentity(replayInfo.eid))
-          .foreach { execution =>
-            val readLocation = new URI(execution.getLogLocation)
-            coordinatorConf = coordinatorConf.copy(stateRestoreConfOpt =
-              Some(
-                StateRestoreConfig(
-                  readFrom = readLocation,
-                  replayDestination = EmbeddedControlMessageIdentity(replayInfo.interaction)
-                )
-              )
-            )
-          }
-      }
-
-      val executionStateStore = new ExecutionStateStore()
-      // assign execution id to find the execution from DB in case the constructor fails.
-      executionStateStore.metadataStore.updateState(state =>
-        state.withExecutionId(workflowContext.executionId)
-      )
-      val errorHandler: Throwable => Unit = { t =>
-        {
-          val fromActorOpt = t match {
-            case ex: WorkflowRuntimeException =>
-              ex.relatedWorkerId
-            case _ =>
-              None
-          }
-          val (operatorId, workerId) = getOperatorFromActorIdOpt(fromActorOpt)
-          logger.error("error during execution", t)
-          // Do NOT touch `span` here: this handler is passed into
-          // WorkflowExecutionService and invoked asynchronously (runtime,
-          // websocket, startWorkflow callbacks) after initExecutionService has
-          // returned and the setup span has already ended, so recording onto it
-          // would be a silent no-op. The failure is surfaced via the metadata
-          // store below; setup-span errors are recorded in the catch block.
-          executionStateStore.statsStore.updateState(stats =>
-            stats.withEndTimeStamp(System.currentTimeMillis())
-          )
-          val fatalErrors = t match {
-            case failed: WorkflowCompilationFailed => failed.operatorErrors.values
-            case _ =>
-              List(
-                WorkflowFatalError(
-                  EXECUTION_FAILURE,
-                  Timestamp(Instant.now),
-                  t.toString,
-                  getStackTraceWithAllCauses(t),
-                  operatorId,
-                  workerId
-                )
-              )
-          }
-          executionStateStore.metadataStore.updateState { metadataStore =>
-            updateWorkflowState(FAILED, metadataStore).addAllFatalErrors(fatalErrors)
-          }
-        }
-      }
-      // WorkflowExecutionService construction does no external work and cannot
-      // throw; it registers its error/state diff handler up front. Once published
-      // via `executionService.onNext`, any failure in `executeWorkflow()` is
-      // recorded by `errorHandler` into the metadata store, whose handler emits a
-      // WorkflowErrorEvent that `connectToExecution` forwards.
+        .startSpan()
+      val scope = span.makeCurrent()
       try {
-        val execution = new WorkflowExecutionService(
-          coordinatorConf,
-          workflowContext,
-          resultService,
-          req,
-          executionStateStore,
-          errorHandler,
-          uid,
-          userEmailOpt,
-          sessionUri
-        )
+        Option(executionService.getValue).foreach(_.unsubscribeAll())
+
+        // clean up results from previous run
+        WorkflowExecutionService
+          .getLatestExecutionId(workflowId, cuid)
+          .foreach(clearExecutionResources) // TODO: change this behavior after enabling cache.
+
+        // A run has started: record the start counter and stamp its start time.
+        WorkflowMetricsRecorder.onStart(executionId)
+
+        val executionStateStore = new ExecutionStateStore()
+        // assign execution id to find the execution from DB in case the setup fails.
+        executionStateStore.metadataStore.updateState(_.withExecutionId(executionId))
+        val errorHandler = recordFailureIn(executionStateStore)
+        // WorkflowExecutionService construction does no external work and cannot
+        // throw; it registers its error/state diff handler up front. Once published
+        // via `executionService.onNext`, any failure in `executeWorkflow()` is
+        // recorded by `errorHandler` into the metadata store, whose handler emits a
+        // WorkflowErrorEvent that `connectToExecution` forwards.
+        val service =
+          newExecutionService(execution, executionStateStore, errorHandler, emailNotifier)
         lifeCycleManager.registerCleanUpOnStateChange(executionStateStore)
-        executionService.onNext(execution)
-        // A synchronous setup failure (e.g. compilation) is surfaced to the UI by
-        // the run's errorHandler and signalled back here; record it on the still-open
-        // setup span so error-trace searches find it. None means the run started, after
-        // which runtime failures arrive asynchronously through errorHandler and belong
-        // to later execution work, not this setup span.
-        execution.executeWorkflow().foreach { setupErr =>
-          span.recordException(setupErr)
-          span.setStatus(StatusCode.ERROR)
+        executionService.onNext(service)
+        try service.executeWorkflow()
+        catch {
+          case t: Throwable =>
+            errorHandler(t)
+            throw t
         }
       } catch {
-        case e: Throwable =>
-          // Setup threw before the run's errorHandler could record it; mark the
-          // open setup span and surface the failure to the UI.
-          span.recordException(e)
+        case t: Throwable =>
+          span.recordException(t)
           span.setStatus(StatusCode.ERROR)
-          errorHandler(e)
+          throw t
+      } finally {
+        scope.close()
+        span.end()
       }
+    }
 
-    } catch {
-      case t: Throwable =>
-        // Synchronous setup failure (before the run's own errorHandler is wired).
-        span.recordException(t)
-        span.setStatus(StatusCode.ERROR)
-        throw t
-    } finally {
-      scope.close()
-      span.end()
+  // Seam for unit testing without an engine to start.
+  protected def newExecutionService(
+      execution: ExecutionPlan,
+      stateStore: ExecutionStateStore,
+      errorHandler: Throwable => Unit,
+      emailNotifier: Option[EmailNotifier]
+  ): WorkflowExecutionService =
+    new WorkflowExecutionService(execution, resultService, stateStore, errorHandler, emailNotifier)
+
+  /**
+    * Ends an execution as failed, with the error, in the store that the websocket sessions are sent its
+    * state from. This is also called after the execution was set up, when the engine reports an error.
+    */
+  private def recordFailureIn(executionStateStore: ExecutionStateStore): Throwable => Unit = { t =>
+    val fromActorOpt = t match {
+      case ex: WorkflowRuntimeException => ex.relatedWorkerId
+      case _                            => None
+    }
+    val (operatorId, workerId) = getOperatorFromActorIdOpt(fromActorOpt)
+    logger.error("error during execution", t)
+    executionStateStore.statsStore.updateState(stats =>
+      stats.withEndTimeStamp(System.currentTimeMillis())
+    )
+    executionStateStore.metadataStore.updateState { metadataStore =>
+      updateWorkflowState(FAILED, metadataStore).addFatalErrors(
+        WorkflowFatalError(
+          EXECUTION_FAILURE,
+          Timestamp(Instant.now),
+          t.toString,
+          getStackTraceWithAllCauses(t),
+          operatorId,
+          workerId
+        )
+      )
     }
   }
 

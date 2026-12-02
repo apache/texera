@@ -109,8 +109,12 @@ object TestUtils {
     // As on a computing unit, what the tests execute was written as text and read back.
     val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
     val execution = WorkflowExecutionService.readPlan(plan, context.cuid)
-    Workflow(execution.context, compiled.logicalPlan, execution.plan)
+    Workflow(execution.context, execution.plan)
   }
+
+  /** The operators whose results are kept: the last ones, as `buildWorkflow` names no others. */
+  private def terminalOperatorIds(workflow: Workflow): Set[OperatorIdentity] =
+    workflow.context.workflowSettings.outputPortsNeedingStorage.map(_.opId.logicalOpId)
 
   /**
     * Resolve and read each operator's external RESULT document at `executionId`,
@@ -139,7 +143,7 @@ object TestUtils {
   def readMaterializedResults(workflow: Workflow): Map[OperatorIdentity, List[Tuple]] =
     readMaterializedResults(
       workflow.context.executionId,
-      workflow.logicalPlan.getTerminalOperatorIds,
+      terminalOperatorIds(workflow),
       _.get().toList
     )
 
@@ -221,7 +225,7 @@ object TestUtils {
     runWorkflowAndReadResults(
       system,
       workflow,
-      workflow.logicalPlan.getTerminalOperatorIds,
+      terminalOperatorIds(workflow),
       _.get().toList,
       completionTimeout
     )

@@ -242,24 +242,6 @@ class ExecutionsMetadataPersistServiceSpec
     ) shouldBe None
   }
 
-  // -- tryGetExistingExecution ------------------------------------------------
-
-  "tryGetExistingExecution" should "return Some(row) for a known eid" in {
-    val eid = seedExecution()
-    val fetched = ExecutionsMetadataPersistService.tryGetExistingExecution(
-      ExecutionIdentity(eid.longValue())
-    )
-    fetched shouldBe defined
-    fetched.get.getEid shouldBe eid
-  }
-
-  it should "return None for an unknown eid" in {
-    val fetched = ExecutionsMetadataPersistService.tryGetExistingExecution(
-      ExecutionIdentity(-1L)
-    )
-    fetched shouldBe None
-  }
-
   // -- tryUpdateExistingExecution ---------------------------------------------
 
   "tryUpdateExistingExecution" should "apply the update function to the stored row" in {

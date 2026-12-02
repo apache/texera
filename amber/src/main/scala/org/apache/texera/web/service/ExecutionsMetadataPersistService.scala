@@ -156,16 +156,6 @@ object ExecutionsMetadataPersistService extends LazyLogging {
         .fetchOneInto(classOf[String])
     ).filter(_.nonEmpty)
 
-  def tryGetExistingExecution(executionId: ExecutionIdentity): Option[WorkflowExecutions] = {
-    try {
-      Option(workflowExecutionsDao.fetchOneByEid(executionId.id.toInt))
-    } catch {
-      case t: Throwable =>
-        logger.info("Unable to get execution. Error = " + t.getMessage)
-        None
-    }
-  }
-
   def tryUpdateExistingExecution(
       executionId: ExecutionIdentity
   )(updateFunc: WorkflowExecutions => Unit): Unit = {

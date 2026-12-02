@@ -29,12 +29,8 @@ import org.apache.texera.amber.core.workflow.{
   ReplaySource,
   WorkflowSettings
 }
-import org.apache.texera.auth.util.{ComputingUnitAccess, WorkflowAccess}
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
-import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.WorkflowComputingUnitDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.{User, WorkflowComputingUnit}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.model.http.request.execution.{
   CreateExecutionRequest,
   ReplayExecutionInfo,
@@ -46,7 +42,7 @@ import org.apache.texera.web.service.execution.WorkflowCompilingClient.PlanReque
 
 import java.net.URI
 import javax.ws.rs.core.Response.Status
-import javax.ws.rs.{BadRequestException, ForbiddenException, WebApplicationException}
+import javax.ws.rs.{BadRequestException, WebApplicationException}
 import scala.util.control.NonFatal
 
 object ExecutionCreator {
@@ -129,7 +125,7 @@ class ExecutionCreator(
     requireWellFormed(request)
     val uid = user.getUid
     val workflowId = WorkflowIdentity(request.wid.toLong)
-    val unit = requireAccess(request, uid)
+    val unit = ExecutionAccess.requireAccess(request.wid, request.computingUnitId, uid)
     val warehouse = warehouseOf(request, uid)
     val replay = request.replayFromExecution.map(replaySourceOf(request.wid, _))
 
@@ -191,30 +187,6 @@ class ExecutionCreator(
         refuse(s"The request names no interaction of execution ${replay.eid} to replay up to.")
       }
     }
-  }
-
-  /**
-    * The computing unit of the request, when the user may read the workflow and execute workflows on
-    * the unit, and the unit is not terminated.
-    */
-  private def requireAccess(
-      request: CreateExecutionRequest,
-      uid: Integer
-  ): WorkflowComputingUnit = {
-    val cuid = request.computingUnitId
-    if (!WorkflowAccess.hasReadAccess(request.wid, uid)) {
-      throw new ForbiddenException(s"You have no access to workflow ${request.wid}.")
-    }
-    if (ComputingUnitAccess.getComputingUnitAccess(cuid, uid) != PrivilegeEnum.WRITE) {
-      throw new ForbiddenException(s"You have no write access to computing unit $cuid.")
-    }
-    val unit = new WorkflowComputingUnitDao(
-      SqlServer.getInstance().createDSLContext().configuration()
-    ).fetchOneByCuid(cuid)
-    if (unit.getTerminateTime != null) {
-      throw new WebApplicationException(s"Computing unit $cuid is terminated.", Status.CONFLICT)
-    }
-    unit
   }
 
   /** The Lakekeeper name of the warehouse the execution writes into; None for the shared one. */
