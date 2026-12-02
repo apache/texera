@@ -27,8 +27,12 @@ tags: [external-api]
 
 [Home](../../) > [External Api](../)
 
-{{< alert color="warning" title="Note" >}}
-This operator can no longer run. Apache Texera removed its Twitter client library in 1.1.0-incubating for licensing reasons, so running it fails with "Twitter source operator is no longer executable in Apache Texera." The operator is kept only so that workflows created with earlier versions still open.
+{{< alert color="warning" title="This operator is disabled" >}}
+To read posts from X (formerly Twitter), use a [1-out Python UDF](../../user-defined-functions/python/1-out-python-udf/) that calls the [X API](https://docs.x.com/x-api/introduction) with your own credentials, for example with the preinstalled `requests` library. We recommend this approach for new workflows, and suggest moving existing workflows that use this operator to it soon.
+
+**Why it is disabled:** in 1.1.0-incubating, Apache Texera removed the Twitter client library this operator used, `twittered`, because that library depends on LGPL-licensed components that Apache projects cannot include in their releases.
+
+**What's next:** this operator is deprecated and may be removed in a future release. Until then, it is kept only so that workflows created with earlier versions still open.
 {{< /alert >}}
 
 ### Input Properties
