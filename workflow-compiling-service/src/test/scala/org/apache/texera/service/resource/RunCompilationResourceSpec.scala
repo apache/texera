@@ -171,7 +171,7 @@ class RunCompilationResourceSpec
     val (status, answer) = post("/compile/run", request, owner)
 
     status shouldBe 200
-    val ExecutionPlan(context, plan, replay, replayLog) = planIn(answer)
+    val ExecutionPlan(context, plan, replay, replayLog, namespace) = planIn(answer)
     context.workflowId shouldBe WorkflowIdentity(7)
     context.executionId shouldBe ExecutionIdentity(42)
     context.warehouse shouldBe Some("my-warehouse")
@@ -182,7 +182,7 @@ class RunCompilationResourceSpec
     plan.operators.map(_.id.logicalOpId) shouldBe
       Set(text.operatorIdentifier, limit.operatorIdentifier)
     // what the Dashboard Service adds
-    (context.costHints, replay, replayLog) shouldBe ((Map.empty, None, None))
+    (context.costHints, replay, replayLog, namespace) shouldBe ((Map.empty, None, None, None))
   }
 
   it should "look up what the workflow names with the access of the user" in {

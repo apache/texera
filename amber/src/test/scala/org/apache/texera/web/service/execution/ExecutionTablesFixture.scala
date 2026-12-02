@@ -28,6 +28,7 @@ import org.apache.texera.amber.core.storage.VFSResourceType.{
 }
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
+  DocumentNotFoundException,
   IcebergCatalogInstance,
   IcebergExecutionNamespaces,
   VFSResourceType,
@@ -117,7 +118,13 @@ class ExecutionTablesFixture(wid: Int, val eid: Int, warehouse: Option[String] =
 
   /** The kinds of tables that are there. */
   def kinds: Set[VFSResourceType.Value] =
-    uris.collect { case (kind, uri) if DocumentFactory.documentExists(uri) => kind }.toSet
+    uris.collect { case (kind, uri) if isThere(uri) => kind }.toSet
+
+  private def isThere(uri: URI): Boolean =
+    try {
+      DocumentFactory.openDocument(uri)
+      true
+    } catch { case _: DocumentNotFoundException => false }
 
   def hasNamespace: Boolean =
     IcebergUtil

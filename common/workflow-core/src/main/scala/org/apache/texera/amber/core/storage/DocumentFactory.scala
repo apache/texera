@@ -95,14 +95,7 @@ object DocumentFactory {
       namespace: String,
       sharedNamespace: Option[String],
       storageKey: String
-  ) {
-
-    /**
-      * The namespaces to look for the table in, until it is found. In this order, a table in the
-      * namespace of its execution takes one call to the catalog, as if there were no other place.
-      */
-    def namespaces: Seq[String] = namespace +: sharedNamespace.toSeq
-  }
+  )
 
   private[storage] def resolveIcebergLocation(uri: URI): IcebergLocation = {
     val components = decodeURI(uri)
@@ -114,12 +107,15 @@ object DocumentFactory {
     )
   }
 
-  /** The table at `location`, with the namespace it is in. */
+  /**
+    * The table at `location`, with the namespace it is in. The namespace of its execution comes first,
+    * so a table that is there takes one call to the catalog, as if there were no other place.
+    */
   private[storage] def findTable(
       catalog: Catalog,
       location: IcebergLocation
   ): Option[(String, Table)] =
-    location.namespaces.iterator
+    (location.namespace +: location.sharedNamespace.toSeq).iterator
       .flatMap(namespace =>
         IcebergUtil
           .loadTableMetadata(catalog, namespace, location.storageKey)
@@ -172,6 +168,9 @@ object DocumentFactory {
     * Returns true iff the underlying storage already has an entry for this
     * URI (e.g., an iceberg table at the resolved namespace + storage key).
     *
+    * This is for an execution that makes its documents, so unlike `openDocument`, it does not look
+    * for a table of an execution from before executions had namespaces.
+    *
     * @throws UnsupportedOperationException if the URI scheme is not `vfs`.
     */
   def documentExists(uri: URI): Boolean = {
@@ -179,9 +178,7 @@ object DocumentFactory {
       case VFS_FILE_URI_SCHEME =>
         val location = resolveIcebergLocation(uri)
         val catalog = IcebergCatalogInstance.getInstance(location.warehouse)
-        location.namespaces.exists(namespace =>
-          catalog.tableExists(TableIdentifier.of(namespace, location.storageKey))
-        )
+        catalog.tableExists(TableIdentifier.of(location.namespace, location.storageKey))
 
       case unsupportedScheme =>
         throw new UnsupportedOperationException(

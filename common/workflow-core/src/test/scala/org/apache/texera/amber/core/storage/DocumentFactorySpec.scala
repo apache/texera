@@ -423,14 +423,13 @@ class DocumentFactorySpec
         withClue(s"$kind: ") {
           val table = createSharedTable(uri)
 
-          DocumentFactory.documentExists(uri) shouldBe true
           val (document, schema) = DocumentFactory.openDocument(uri)
           schema shouldBe Some(vfsSchema)
 
           // The document is the table where it was found, not one in a namespace it never had.
           document.clear()
           catalog.tableExists(table) shouldBe false
-          DocumentFactory.documentExists(uri) shouldBe false
+          a[DocumentNotFoundException] should be thrownBy DocumentFactory.openDocument(uri)
         }
     }
     catalog.namespaceExists(Namespace.of("execution-983104")) shouldBe false
@@ -442,6 +441,16 @@ class DocumentFactorySpec
     DocumentFactory.createDocument(uri, vfsSchema)
 
     DocumentFactory.openDocument(uri)._2 shouldBe Some(vfsSchema)
+  }
+
+  // It is for an execution that makes its tables, and those are only ever in its own namespace.
+  "documentExists" should "only look in the namespace of the execution" in {
+    val uri = urisOfEachKind(983108)(VFSResourceType.RESULT)
+    createSharedTable(uri)
+    DocumentFactory.documentExists(uri) shouldBe false
+
+    DocumentFactory.createDocument(uri, vfsSchema)
+    DocumentFactory.documentExists(uri) shouldBe true
   }
 
   "findTable" should "ask the catalog once for a table in the namespace of its execution" in {
