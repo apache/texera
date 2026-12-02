@@ -443,4 +443,20 @@ class HarnessSpec extends AnyFlatSpec with Matchers {
   it should "hand any other binary cell to the script as bytes" taggedAs NeedsPython in {
     blobKind(Array[Byte](0, 1, 2)) should include("\"kind\":\"bytes\"")
   }
+
+  // An exported script imports its shared helpers from the file beside it. The
+  // pooled worker runs it with exec(), which does not look there on its own, and a
+  // second run in another directory must find that directory's copy.
+  it should "let a translated script import texera_helpers from its own directory" taggedAs
+    NeedsPython in {
+    val script =
+      "from texera_helpers import _texera_python_operator_input\n" +
+        "df1 = pd.DataFrame({'id': [7]})\n"
+    val idSchema = new Schema(List(new Attribute("id", AttributeType.INTEGER)))
+    (1 to 2).foreach { _ =>
+      val dir = Files.createTempDirectory("translated-helpers-")
+      val result = StandaloneRunner.runTranslated(script, Seq("df1"), Seq(idSchema), dir)
+      Files.readString(result.outputs(1)) should include("\"id\":7")
+    }
+  }
 }

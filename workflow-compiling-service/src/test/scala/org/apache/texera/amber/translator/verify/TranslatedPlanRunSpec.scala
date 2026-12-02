@@ -111,6 +111,7 @@ class TranslatedPlanRunSpec extends AnyFlatSpec with Matchers {
     val script = new WorkflowToPythonTranslator().translate(LogicalPlan(ops, links), schemas)
     val scriptPath = dir.resolve("script.py")
     Files.write(scriptPath, script.getBytes(StandardCharsets.UTF_8))
+    StandaloneRunner.writeHelpersModule(dir)
 
     val out = ArrayBuffer.empty[String]
     val err = ArrayBuffer.empty[String]
@@ -125,10 +126,13 @@ class TranslatedPlanRunSpec extends AnyFlatSpec with Matchers {
     (dir, stdout)
   }
 
-  // The files the plan wrote, script and inputs aside.
+  // The files the plan wrote, the bundle and inputs aside. Importing the helpers
+  // module leaves Python's __pycache__ behind.
   private def written(dir: Path): Seq[String] =
     Option(dir.toFile.list()).toSeq.flatten
-      .filterNot(name => name.endsWith(".csv") || name == "script.py")
+      .filterNot(name =>
+        name.endsWith(".csv") || Set("script.py", "texera_helpers.py", "__pycache__")(name)
+      )
       .sorted
 
   /** Two charts run in one directory, so a name either had chosen for itself

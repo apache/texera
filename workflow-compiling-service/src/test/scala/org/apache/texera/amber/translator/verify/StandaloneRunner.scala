@@ -22,7 +22,7 @@ package org.apache.texera.amber.translator.verify
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{LogicalOp, StandaloneCodeGenerator}
+import org.apache.texera.amber.operator.{LogicalOp, StandaloneCodeGenerator, StandaloneHelpers}
 import org.apache.texera.amber.util.python.PythonWorkerPool
 
 import java.nio.charset.StandardCharsets
@@ -160,6 +160,7 @@ object StandaloneRunner extends LazyLogging {
         None
       )
     Files.write(scriptPath, source.getBytes(StandardCharsets.UTF_8))
+    writeHelpersModule(workDir)
 
     val (exit, stdout, stderr) = execute(scriptPath, workDir, pythonExe)
     if (exit != 0) {
@@ -167,6 +168,15 @@ object StandaloneRunner extends LazyLogging {
     }
     Result(outputPaths, stdout, stderr)
   }
+
+  /** Save `texera_helpers.py` beside a translated script, as the export hands the two
+    * out together. A script that imports nothing from it never sees it.
+    */
+  def writeHelpersModule(workDir: Path): Unit =
+    Files.write(
+      workDir.resolve("texera_helpers.py"),
+      StandaloneHelpers.helpersModule.getBytes(StandardCharsets.UTF_8)
+    )
 
   private val WorkerResourcePath = "/python/standalone_worker.py"
 
