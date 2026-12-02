@@ -23,7 +23,6 @@ import io.dropwizard.auth.Auth
 import jakarta.annotation.security.RolesAllowed
 import jakarta.ws.rs.core.{MediaType, Response}
 import jakarta.ws.rs.{BadRequestException, Consumes, POST, Path, Produces}
-import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
@@ -86,7 +85,10 @@ object RunCompilationResource {
 @Produces(Array(MediaType.APPLICATION_JSON))
 @RolesAllowed(Array("REGULAR", "ADMIN"))
 @Path("/compile")
-class RunCompilationResource {
+class RunCompilationResource(purposeFor: Integer => CompileFor.Execution) {
+
+  // Jersey makes the resource with this one.
+  def this() = this(CompileFor.Execution.forUser)
 
   @POST
   @Path("/run")
@@ -143,10 +145,7 @@ class RunCompilationResource {
         settings,
         warehouse = warehouse
       ),
-      CompileFor.Execution(
-        FileResolver.forUser(user.getUid),
-        FileResolver.repositoryVersionResolverForUser(user.getUid)
-      )
+      purposeFor(user.getUid)
     )
 
   private def require[A](part: A, name: String): A =

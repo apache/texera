@@ -19,7 +19,19 @@
 
 package org.apache.texera.common.compiler
 
-import org.apache.texera.amber.core.storage.{RepositoryVersionResolver, ScanFileResolver}
+import org.apache.texera.amber.core.executor.OperatorInputs
+import org.apache.texera.amber.core.storage.{
+  DatasetVersionLister,
+  FileResolver,
+  InputFileLocator,
+  LakeFSDatasetVersionLister,
+  LakeFSInputFileLocator,
+  RepositoryVersionResolver,
+  ScanFileResolver
+}
+import org.apache.texera.common.config.ApplicationConfig
+
+import java.net.URI
 
 /** What a workflow is compiled for, and with that what the compiler looks up. */
 sealed trait CompileFor {
@@ -40,7 +52,37 @@ object CompileFor {
     * To execute it: the plan holds everything that the operators name.
     *
     * @param repositories looks up the datasets and models that UDFs name
+    * @param locator      says where the files are that the operators read
+    * @param lister       lists the files of the dataset versions that File Listers name
     */
-  final case class Execution(files: ScanFileResolver, repositories: RepositoryVersionResolver)
-      extends CompileFor
+  final case class Execution(
+      files: ScanFileResolver,
+      repositories: RepositoryVersionResolver,
+      locator: InputFileLocator,
+      lister: DatasetVersionLister
+  ) extends CompileFor {
+
+    /** `inputs` with where each file is, and with the files of the version that they name. */
+    def lookUp(inputs: OperatorInputs): OperatorInputs =
+      inputs.copy(
+        files = inputs.files.map(file => file.copy(address = locator.locate(new URI(file.name)))),
+        listing = inputs.listing.map(listing => lister.list(listing.versionPath))
+      )
+  }
+
+  object Execution {
+
+    /** Finds the files in LakeFS, as every deployment does. */
+    def apply(files: ScanFileResolver, repositories: RepositoryVersionResolver): Execution =
+      Execution(
+        files,
+        repositories,
+        LakeFSInputFileLocator,
+        new LakeFSDatasetVersionLister(repositories, ApplicationConfig.maxListedFiles)
+      )
+
+    /** Looks everything up with the access of user `uid`, who executes the workflow. */
+    def forUser(uid: Integer): Execution =
+      Execution(FileResolver.forUser(uid), FileResolver.repositoryVersionResolverForUser(uid))
+  }
 }

@@ -41,6 +41,7 @@ import org.apache.texera.amber.core.workflow.{
   GlobalPortIdentity,
   OperatorUpdate,
   PhysicalLink,
+  PhysicalOp,
   PhysicalPlan,
   PortIdentity,
   WorkflowContext
@@ -257,6 +258,20 @@ case class WorkflowCompilationResult(
 class WorkflowCompiler(context: WorkflowContext, purpose: CompileFor) extends LazyLogging {
 
   /**
+    * `op` with where its input files are, which only a plan for an execution has. An input that does
+    * not exist, or that the user may not read, is an error of the operator.
+    */
+  private def lookUpInputs(op: PhysicalOp, report: Throwable => Unit): PhysicalOp =
+    purpose match {
+      case execution: CompileFor.Execution =>
+        Try(op.withInputs(execution.lookUp(op.inputs))) match {
+          case Success(complete) => complete
+          case Failure(error)    => report(error); op
+        }
+      case _: CompileFor.Editing => op
+    }
+
+  /**
     * Expands the logical plan to a physical plan. The error of an operator is appended to
     * `errorList`, and the expansion goes on with the others.
     * @return the expanded physical plan and a set of output ports that need storage
@@ -303,7 +318,8 @@ class WorkflowCompiler(context: WorkflowContext, purpose: CompileFor) extends La
               val internalLinks = subPlan.getUpstreamPhysicalLinks(physicalOp.id)
 
               // Add the operator to the physical plan
-              physicalPlan = physicalPlan.addOperator(physicalOp.propagateSchema())
+              physicalPlan =
+                physicalPlan.addOperator(lookUpInputs(physicalOp, report).propagateSchema())
 
               // Add all the links to the physical plan
               physicalPlan = (externalLinks ++ internalLinks)
@@ -420,8 +436,8 @@ class WorkflowCompiler(context: WorkflowContext, purpose: CompileFor) extends La
         )
       }
       (operator, purpose) match {
-        case (udf: UdfUiParameterSupport, CompileFor.Execution(_, repositories)) =>
-          udf.lookUpResources(repositories)
+        case (udf: UdfUiParameterSupport, execution: CompileFor.Execution) =>
+          udf.lookUpResources(execution.repositories)
         case _ =>
       }
       operator

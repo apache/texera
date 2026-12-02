@@ -21,9 +21,20 @@ package org.apache.texera.common.compiler
 
 import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
-import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName}
+import org.apache.texera.amber.core.executor.{
+  ExecFactory,
+  FileListing,
+  InputFile,
+  OpExecWithClassName,
+  OperatorInputs
+}
 import org.apache.texera.amber.core.state.State
-import org.apache.texera.amber.core.storage.{RepositoryVersionResolver, ScanFileResolver}
+import org.apache.texera.amber.core.storage.{
+  DatasetVersionLister,
+  InputFileLocator,
+  RepositoryVersionResolver,
+  ScanFileResolver
+}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -52,6 +63,7 @@ import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.operator.projection.{AttributeUnit, ProjectionOpDesc}
 import org.apache.texera.amber.operator.sort.{SortCriteriaUnit, SortOpDesc, SortPreference}
+import org.apache.texera.amber.operator.source.dataset.FileListerSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.amber.operator.udf.UiUDFParameter
@@ -1065,9 +1077,20 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
   private def compilerForExecution(
       repositories: RepositoryVersionResolver = _ => fail("no operator names a dataset or model"),
-      context: WorkflowContext = newContext()
+      context: WorkflowContext = newContext(),
+      locator: InputFileLocator = TestOperators.fixtureFileLocator,
+      lister: DatasetVersionLister = _ => fail("no operator lists a dataset version")
   ): WorkflowCompiler =
-    newCompiler(CompileFor.Execution(TestOperators.fixtureFileResolver, repositories), context)
+    newCompiler(
+      CompileFor.Execution(TestOperators.fixtureFileResolver, repositories, locator, lister),
+      context
+    )
+
+  private def fileLister(versionPath: String): FileListerSourceOpDesc = {
+    val op = new FileListerSourceOpDesc()
+    op.datasetVersionPath = versionPath
+    op
+  }
 
   private def udfReading(versionPath: String): PythonUDFOpDescV2 = {
     val dataset = new UiUDFParameter
@@ -1138,6 +1161,56 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(result.operatorIdToError.keySet == Set(udf.operatorIdentifier))
     assert(result.operatorIdToError(udf.operatorIdentifier).message.contains(datasetPath))
     assert(result.executionPlan.isEmpty)
+  }
+
+  it should "say where the file of a scan is, and which files a File Lister outputs" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val files = fileLister(datasetPath)
+    val workflow = pojo(List(csv, files), List.empty)
+    val file = TestOperators.localFileUri(TestOperators.CountrySalesSmallCsvPath).toString
+    def inputsIn(result: WorkflowCompilationResult): List[OperatorInputs] =
+      List(csv, files).map(op =>
+        result.physicalPlan.get.getPhysicalOpsOfLogicalOp(op.operatorIdentifier).head.inputs
+      )
+
+    // Nothing is looked up for a workflow that is being edited.
+    assert(
+      inputsIn(newCompiler().compile(workflow)) == List(
+        OperatorInputs(files = Seq(InputFile(file)), csvParserMaxColumns = Some(512)),
+        OperatorInputs(listing = Some(FileListing(datasetPath)))
+      )
+    )
+
+    val result = compilerForExecution(
+      locator = uri => s"s3://texera-dataset/${uri.getPath.split('/').last}",
+      lister = path => FileListing(path, Seq("a.txt", "b/c.txt"))
+    ).compile(workflow)
+    assert(
+      inputsIn(result) == List(
+        OperatorInputs(
+          files = Seq(InputFile(file, "s3://texera-dataset/country_sales_small.csv")),
+          csvParserMaxColumns = Some(512)
+        ),
+        OperatorInputs(listing = Some(FileListing(datasetPath, Seq("a.txt", "b/c.txt"))))
+      )
+    )
+  }
+
+  it should "report a file or a dataset version that is not there as the error of its operator" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val files = fileLister(datasetPath)
+
+    val result = compilerForExecution(
+      locator = file => throw new FileNotFoundException(file),
+      lister = path => throw new FileNotFoundException(path)
+    ).compile(pojo(List(csv, files), List.empty))
+
+    assert(result.executionPlan.isEmpty)
+    assert(result.operatorIdToError.size == 2)
+    Map(csv -> "country_sales_small.csv", files -> datasetPath).foreach {
+      case (operator, name) =>
+        assert(result.operatorIdToError(operator.operatorIdentifier).message.contains(name))
+    }
   }
 
   it should "find the errors of all operators, the cause of a chain of errors first" in {

@@ -21,7 +21,7 @@ package org.apache.texera.amber.operator.udf.python.source
 
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
-import org.apache.texera.amber.core.executor.OpExecWithCode
+import org.apache.texera.amber.core.executor.{ExecutorInputs, OpExecWithCode}
 import org.apache.texera.amber.core.tuple.{Attribute, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{OutputPort, PhysicalOp, SchemaPropagationFunc}
@@ -112,6 +112,7 @@ class PythonUDFSourceOpDescV2 extends SourceOperatorDescriptor with PythonUdfUiP
       .withLocationPreference(Option.empty)
       .withPveName(pveName)
       .withRepositoryMounts(repositoryMounts)
+      .withInputs(ExecutorInputs.filesByName) // with DatasetFileDocument
 
     if (workers > 1) {
       physicalOp

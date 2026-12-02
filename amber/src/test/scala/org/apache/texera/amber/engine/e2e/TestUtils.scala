@@ -23,7 +23,7 @@ import com.twitter.util.{Await, Duration, Promise, Return, Throw, Try}
 import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.pekko.actor.ActorSystem
 import org.apache.texera.amber.core.executor.OpExecInitInfo
-import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.storage.{DatasetVersionLister, DocumentFactory}
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{
@@ -97,12 +97,15 @@ object TestUtils {
   def buildWorkflow(
       operators: List[LogicalOp],
       links: List[LogicalLink],
-      context: WorkflowContext
+      context: WorkflowContext,
+      lister: DatasetVersionLister = versionPath => throw new FileNotFoundException(versionPath)
   ): Workflow = {
     // the scan sources in these tests read fixture files on the local disk
     val purpose = CompileFor.Execution(
       TestOperators.fixtureFileResolver,
-      versionPath => throw new FileNotFoundException(versionPath)
+      versionPath => throw new FileNotFoundException(versionPath),
+      TestOperators.fixtureFileLocator,
+      lister
     )
     val compiled = new WorkflowCompiler(context, purpose)
       .compile(LogicalPlanPojo(operators, links, List(), List()))

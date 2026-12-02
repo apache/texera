@@ -37,11 +37,13 @@ import org.apache.texera.amber.core.workflow.{
 }
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.limit.LimitOpDesc
+import org.apache.texera.amber.operator.source.dataset.FileListerSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.file.FileScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.amber.operator.udf.UiUDFParameter
 import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
 import org.apache.texera.amber.util.JSONUtils.objectMapper
+import org.apache.texera.common.compiler.CompileFor
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.scalatest.BeforeAndAfterAll
@@ -60,7 +62,14 @@ class RunCompilationResourceSpec
     with BeforeAndAfterAll
     with LoggedInResourceFixture {
 
-  private val resources: ResourceExtension = resourcesFor(new RunCompilationResource())
+  // LakeFS, which knows where the files are, is not here.
+  private val resources: ResourceExtension = resourcesFor(
+    new RunCompilationResource(uid =>
+      CompileFor.Execution
+        .forUser(uid)
+        .copy(locator = file => s"s3://texera-dataset${file.getPath}")
+    )
+  )
 
   override protected def beforeAll(): Unit = {
     initializeDBAndReplaceDSLContext()
@@ -105,6 +114,12 @@ class RunCompilationResourceSpec
         |""".stripMargin
     udf.uiParameters = List(dataset)
     udf
+  }
+
+  private def fileLister(versionPath: String): FileListerSourceOpDesc = {
+    val op = new FileListerSourceOpDesc()
+    op.datasetVersionPath = versionPath
+    op
   }
 
   private def link(from: LogicalOp, to: LogicalOp): LogicalLink =
@@ -193,6 +208,14 @@ class RunCompilationResourceSpec
     val (ownersStatus, plan) = compile(workflow, as = owner)
     ownersStatus shouldBe 200
     planIn(plan).plan
+      .getPhysicalOpsOfLogicalOp(scan.operatorIdentifier)
+      .head
+      .inputs
+      .files
+      .map(_.address) shouldBe Seq(
+      s"s3://texera-dataset/$privateDatasetRepositoryName/$privateDatasetVersionHash/notes.txt"
+    )
+    planIn(plan).plan
       .getPhysicalOpsOfLogicalOp(udf.operatorIdentifier)
       .head
       .repositoryMounts shouldBe
@@ -208,6 +231,22 @@ class RunCompilationResourceSpec
       List(scan.operatorIdentifier.id, udf.operatorIdentifier.id)
     errors.toString should not include privateDatasetRepositoryName
     errors.toString should not include privateDatasetVersionHash
+  }
+
+  it should "not tell a file or a version that the user may not read from one that is not there" in {
+    def errorOf(operator: LogicalOp, name: String, as: User): String = {
+      val (status, answer) = compile(chain(operator), as)
+      status shouldBe 400
+      val error = answer.get("operatorErrors").get(operator.operatorIdentifier.id)
+      error.get("message").asText().replace(name, "<name>")
+    }
+    val version = "/dataset/owner@test.com/private_dataset/v1"
+    val file = s"$version/notes.txt"
+
+    errorOf(wholeFileScanOp(file), file, otherUser) shouldBe
+      errorOf(wholeFileScanOp(s"$version.2/notes.txt"), s"$version.2/notes.txt", otherUser)
+    errorOf(fileLister(version), version, otherUser) shouldBe
+      errorOf(fileLister(s"$version.2"), s"$version.2", otherUser)
   }
 
   it should "answer the error of each operator, as the compile of the editor does" in {
