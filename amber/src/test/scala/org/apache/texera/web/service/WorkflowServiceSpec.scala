@@ -28,6 +28,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
@@ -701,6 +702,9 @@ class WorkflowServiceSpec
     val fatalErrors = execution.executionStateStore.metadataStore.getState.fatalErrors
     fatalErrors should have size 1
     fatalErrors.head.message should include("No file selected")
+    // It is the operator's own error, so that the user sees it there.
+    fatalErrors.head.`type` shouldBe COMPILATION_ERROR
+    fatalErrors.head.operatorId shouldBe "scan-op"
 
     // The clean-up deadline is armed, with this execution's own store. Nothing else in the method
     // touches `lifeCycleManager`, so without this the one statement that wires deferred clean-up

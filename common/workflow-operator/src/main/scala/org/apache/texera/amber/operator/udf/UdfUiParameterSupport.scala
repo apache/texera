@@ -19,13 +19,12 @@
 
 package org.apache.texera.amber.operator.udf
 
-import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
+import com.fasterxml.jackson.annotation.{JsonIgnore, JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
-import org.apache.texera.amber.core.executor.OpExecWithCode
-import org.apache.texera.amber.core.storage.{FileResolver, RepositoryMountManager}
-import org.apache.texera.amber.core.workflow.ExecutionTimeBinding
+import org.apache.texera.amber.core.storage.RepositoryVersionResolver
+import org.apache.texera.amber.core.workflow.RepositoryMounts
 
-/** Shared serialized UI-parameter property and execution-time resource binding. */
+/** Shared serialized UI-parameter property, and the datasets and models that its values name. */
 trait UdfUiParameterSupport {
   @JsonProperty
   @JsonSchemaTitle("Parameters")
@@ -34,49 +33,56 @@ trait UdfUiParameterSupport {
   )
   var uiParameters: List[UiUDFParameter] = List()
 
+  // The locator of the repository behind each version that was looked up, by the version's path.
+  @JsonIgnore
+  private var locators: Map[String, String] = Map.empty
+
   protected def injectParameterValues(code: String, parameters: List[UiUDFParameter]): String
-  protected def uiParameterLanguage: String
-  protected def mounts: RepositoryMountManager = RepositoryMountManager
 
-  protected final def injectUiParameters(code: String): String = {
-    Option(uiParameters).getOrElse(Nil).foreach { parameter =>
-      if (isResource(parameter)) selectedVersionPath(parameter)
-    }
-    injectParameterValues(code, uiParameters)
-  }
-
-  protected final def executionBinding(code: String): Option[ExecutionTimeBinding] =
-    Option.when(Option(uiParameters).exists(_.exists(isResource))) {
-      // Snapshot the compiled descriptor; resolving versions stays lazy until execution.
-      val parameters = uiParameters
-      val language = uiParameterLanguage
-      val mountManager = mounts
-      new ExecutionTimeBinding {
-        private lazy val resolved = {
-          val locators = Set.newBuilder[String]
-          val bound = parameters.map { parameter =>
-            if (!isResource(parameter)) parameter
-            else {
-              val (repositoryName, commitHash) =
-                FileResolver.resolveRepositoryVersion(selectedVersionPath(parameter))
-              val locator = s"$repositoryName:$commitHash"
-              val mounted = new UiUDFParameter
-              mounted.attribute = parameter.attribute
-              mounted.inputType = parameter.inputType
-              mounted.value = mountManager.mountPointOf(locator).toString
-              locators += locator
-              mounted
-            }
-          }
-          (bound, locators.result())
-        }
-
-        override lazy val opExecInitInfo: OpExecWithCode =
-          OpExecWithCode(injectParameterValues(code, resolved._1), language)
-
-        override def mountLocators: Set[String] = resolved._2
+  /**
+    * Looks up the dataset and model versions that the parameters name, so that the physical
+    * operator names the repositories behind them. This is done for the plan of an execution, and
+    * not while a workflow is edited, because that compiles on every edit.
+    */
+  final def lookUpResources(resolver: RepositoryVersionResolver): Unit =
+    locators = parameters
+      .filter(isResource)
+      .map(selectedVersionPath)
+      .distinct
+      .map { versionPath =>
+        val (repositoryName, commitHash) = resolver.resolve(versionPath)
+        versionPath -> RepositoryMounts.locator(repositoryName, commitHash)
       }
-    }
+      .toMap
+
+  /** The repositories behind the versions that were looked up. */
+  protected final def repositoryMounts: Option[RepositoryMounts] =
+    Option.when(locators.nonEmpty)(RepositoryMounts(locators.values.toSet))
+
+  /**
+    * The code with the values of the parameters. A version that was looked up is named by the
+    * locator of its repository, which the computing unit replaces by the directory that it mounts
+    * the repository at ([[UdfRepositoryDirectories]]).
+    */
+  protected final def injectUiParameters(code: String): String =
+    injectParameterValues(
+      code,
+      parameters.map {
+        case resource if isResource(resource) =>
+          locators.get(selectedVersionPath(resource)).fold(resource)(withValue(resource, _))
+        case parameter => parameter
+      }
+    )
+
+  private def parameters: List[UiUDFParameter] = Option(uiParameters).getOrElse(Nil)
+
+  private def withValue(parameter: UiUDFParameter, value: String): UiUDFParameter = {
+    val copy = new UiUDFParameter
+    copy.attribute = parameter.attribute
+    copy.inputType = parameter.inputType
+    copy.value = value
+    copy
+  }
 
   private def isResource(parameter: UiUDFParameter): Boolean =
     parameter != null &&

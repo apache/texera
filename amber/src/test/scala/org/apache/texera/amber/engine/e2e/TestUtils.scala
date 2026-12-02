@@ -20,6 +20,7 @@
 package org.apache.texera.amber.engine.e2e
 
 import com.twitter.util.{Await, Duration, Promise, Return, Throw, Try}
+import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.pekko.actor.ActorSystem
 import org.apache.texera.amber.core.executor.OpExecInitInfo
 import org.apache.texera.amber.core.storage.DocumentFactory
@@ -68,7 +69,7 @@ import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.amber.core.storage.ExecutionResultUris.getResultUriByLogicalPortId
 import org.apache.texera.web.service.ExecutionResultService
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
 
 object TestUtils {
 
@@ -94,14 +95,14 @@ object TestUtils {
       context: WorkflowContext
   ): Workflow = {
     // the scan sources in these tests read fixture files on the local disk
-    val workflowCompiler = new WorkflowCompiler(context, TestOperators.fixtureFileResolver)
-    // Execution path: strict, fail-fast on compilation errors. Strict guarantees
-    // a defined physicalPlan (errors throw rather than clearing it).
-    val compilationResult = workflowCompiler.compile(
-      LogicalPlanPojo(operators, links, List(), List()),
-      CompilationErrorHandling.Strict
+    val purpose = CompileFor.Execution(
+      TestOperators.fixtureFileResolver,
+      versionPath => throw new FileNotFoundException(versionPath)
     )
-    Workflow.fromCompilationResult(context, compilationResult)
+    val compiled = new WorkflowCompiler(context, purpose)
+      .compile(LogicalPlanPojo(operators, links, List(), List()))
+    val execution = compiled.executionPlanOrThrow
+    Workflow(execution.context, compiled.logicalPlan, execution.plan)
   }
 
   /**

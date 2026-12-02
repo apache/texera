@@ -88,6 +88,10 @@ message StoredPhysicalOp {
   bool isLoopStart = 11;
   // Absent: as many workers as the engine gives an operator by default.
   optional int32 suggestedWorkerNum = 12;
+  // The datasets and models that the operator's code reads: the repository of each, at one commit,
+  // as "<repositoryName>:<commitHash>". The code names them the same way, and the computing unit
+  // puts its own directories there (UdfRepositoryDirectories).
+  repeated string repositoryMounts = 13;
   // The name of the Python virtual environment on the computing unit that the operator's workers
   // run in. Empty: the engine's own environment.
   string pveName = 16;

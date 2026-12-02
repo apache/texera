@@ -113,8 +113,8 @@ object PhysicalPlanCodec {
   // ----- writing -----
 
   /**
-    * @throws IllegalArgumentException if the plan is not complete: an operator still has to be
-    *                                  bound, or a port has no schema
+    * @throws IllegalArgumentException if the plan is not complete: a port has no schema, or an
+    *                                  operator lacks an attribute to partition on
     */
   def encode(execution: ExecutionPlan): StoredPhysicalPlan = {
     val ExecutionPlan(context, plan) = execution
@@ -142,9 +142,6 @@ object PhysicalPlanCodec {
     val name = show(op.id)
     if (op.workflowId != context.workflowId || op.executionId != context.executionId) {
       refuse(s"Operator $name belongs to another execution than the plan.")
-    }
-    if (op.executionTimeBinding.isDefined) {
-      refuse(s"Operator $name names datasets or models that were not looked up.")
     }
     StoredPhysicalOp(
       id = Some(op.id),
@@ -177,6 +174,7 @@ object PhysicalPlanCodec {
       requiresMaterializedExecution = op.requiresMaterializedExecution,
       isLoopStart = op.isLoopStart,
       suggestedWorkerNum = op.suggestedWorkerNum,
+      repositoryMounts = op.repositoryMounts.toSeq.flatMap(_.locators).sorted,
       pveName = op.pveName
     )
   }
@@ -313,6 +311,9 @@ object PhysicalPlanCodec {
       requiresMaterializedExecution = stored.requiresMaterializedExecution,
       isLoopStart = stored.isLoopStart,
       suggestedWorkerNum = stored.suggestedWorkerNum,
+      repositoryMounts = Option.when(stored.repositoryMounts.nonEmpty)(
+        RepositoryMounts(stored.repositoryMounts.toSet)
+      ),
       pveName = stored.pveName
     )
   }

@@ -530,52 +530,106 @@ class FileResolverSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexer
 
   "resolveRepositoryVersion" should "resolve a dataset version path to its repository and commit" in {
     assert(
-      FileResolver.resolveRepositoryVersion("/dataset/test_user@test.com/test_dataset/v2")
+      FileResolver.resolveRepositoryVersion(
+        "/dataset/test_user@test.com/test_dataset/v2",
+        testUser.getUid
+      )
         == ((testDataset.getRepositoryName, testDatasetVersion2.getVersionHash))
     )
   }
 
   it should "resolve a model version path to its repository and commit" in {
     assert(
-      FileResolver.resolveRepositoryVersion("/model/test_user@test.com/test_model/v1")
+      FileResolver.resolveRepositoryVersion(
+        "/model/test_user@test.com/test_model/v1",
+        testUser.getUid
+      )
         == ((testModel.getRepositoryName, testModelVersion1.getVersionHash))
     )
   }
 
   it should "resolve a legacy unprefixed dataset version path" in {
     assert(
-      FileResolver.resolveRepositoryVersion("/test_user@test.com/test_dataset/v1")
+      FileResolver.resolveRepositoryVersion("/test_user@test.com/test_dataset/v1", testUser.getUid)
         == ((testDataset.getRepositoryName, testDatasetVersion1.getVersionHash))
     )
   }
 
   it should "reject a path that names a file rather than a version" in {
     assertThrows[FileNotFoundException] {
-      FileResolver.resolveRepositoryVersion(dataset1TxtFilePath)
+      FileResolver.resolveRepositoryVersion(dataset1TxtFilePath, testUser.getUid)
     }
   }
 
   it should "reject a path that stops short of a version" in {
     assertThrows[FileNotFoundException] {
-      FileResolver.resolveRepositoryVersion("/dataset/test_user@test.com/test_dataset")
+      FileResolver.resolveRepositoryVersion(
+        "/dataset/test_user@test.com/test_dataset",
+        testUser.getUid
+      )
     }
   }
 
   it should "reject an empty or null path" in {
-    assertThrows[FileNotFoundException](FileResolver.resolveRepositoryVersion(""))
-    assertThrows[FileNotFoundException](FileResolver.resolveRepositoryVersion(null))
+    assertThrows[FileNotFoundException](FileResolver.resolveRepositoryVersion("", testUser.getUid))
+    assertThrows[FileNotFoundException](
+      FileResolver.resolveRepositoryVersion(null, testUser.getUid)
+    )
   }
 
   it should "reject a version that does not exist" in {
     assertThrows[FileNotFoundException] {
-      FileResolver.resolveRepositoryVersion("/dataset/test_user@test.com/test_dataset/v99")
+      FileResolver.resolveRepositoryVersion(
+        "/dataset/test_user@test.com/test_dataset/v99",
+        testUser.getUid
+      )
     }
   }
 
   it should "not resolve a model under the dataset prefix" in {
     assertThrows[FileNotFoundException] {
-      FileResolver.resolveRepositoryVersion("/dataset/test_user@test.com/test_model/v1")
+      FileResolver.resolveRepositoryVersion(
+        "/dataset/test_user@test.com/test_model/v1",
+        testUser.getUid
+      )
     }
+  }
+
+  private val privateVersions = Seq(
+    "/dataset/test_user@test.com/private_dataset/v1" ->
+      (privateDataset.getRepositoryName, privateDatasetVersion.getVersionHash),
+    "/model/test_user@test.com/private_model/v1" ->
+      (privateModel.getRepositoryName, privateModelVersion.getVersionHash)
+  )
+
+  "repositoryVersionResolverForUser" should
+    "resolve a private version for its owner and for a user who may read it" in {
+    for ((versionPath, repository) <- privateVersions; user <- Seq(testUser, grantedUser)) {
+      val resolver = FileResolver.repositoryVersionResolverForUser(user.getUid)
+      assert(resolver.resolve(versionPath) == repository)
+    }
+  }
+
+  it should "resolve a public version for any user" in {
+    assert(
+      FileResolver
+        .repositoryVersionResolverForUser(otherUser.getUid)
+        .resolve("/dataset/test_user@test.com/test_dataset/v1")
+        == ((testDataset.getRepositoryName, testDatasetVersion1.getVersionHash))
+    )
+  }
+
+  it should "treat a version that the user may not read like one that does not exist" in {
+    val resolver = FileResolver.repositoryVersionResolverForUser(otherUser.getUid)
+    def refusal(versionPath: String): String =
+      intercept[FileNotFoundException](resolver.resolve(versionPath)).getMessage
+        .replace(versionPath, "")
+    val missing = refusal("/dataset/test_user@test.com/no_such_dataset/v1")
+    assert(refusal("/dataset/test_user@test.com/private_dataset/v1") == missing)
+    assert(
+      refusal("/model/test_user@test.com/private_model/v1") ==
+        refusal("/model/test_user@test.com/no_such_model/v1")
+    )
   }
 
   override protected def afterAll(): Unit = {

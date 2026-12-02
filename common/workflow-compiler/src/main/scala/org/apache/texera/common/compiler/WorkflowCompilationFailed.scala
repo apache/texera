@@ -17,23 +17,19 @@
  * under the License.
  */
 
-package org.apache.texera.amber.core.workflow
+package org.apache.texera.common.compiler
 
-import org.apache.texera.amber.core.executor.OpExecInitInfo
+import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
+import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 
 /**
-  * Setup an operator leaves until its execution starts.
+  * A workflow cannot be executed, because some of its operators have errors.
   *
-  * Compilation runs again on every edit of a workflow, so anything expensive there is paid far
-  * more often than the workflow is run; and some answers — a directory inside the computing unit
-  * that will run the operator — only exist at run time. Implementations must be idempotent: the
-  * engine may ask more than once, and a region that re-executes asks again.
+  * @param operatorErrors the first error of each of them
   */
-trait ExecutionTimeBinding {
-
-  /** Executor initialization info with every late-bound value in place. */
-  def opExecInitInfo: OpExecInitInfo
-
-  /** Repositories, as "<repositoryName>:<commitHash>", to mount before the operator runs. */
-  def mountLocators: Set[String]
-}
+class WorkflowCompilationFailed(val operatorErrors: Map[OperatorIdentity, WorkflowFatalError])
+    extends RuntimeException(
+      operatorErrors
+        .map { case (operator, error) => s"${operator.id}: ${error.message}" }
+        .mkString("The workflow does not compile.\n", "\n", "")
+    )

@@ -1245,7 +1245,7 @@ class SyncExecutionResourceSpec
     errors should have size 1
     // The fatal error is rendered as "<type>: <message>"; dropping the type loses the only
     // machine-readable part of it.
-    errors.head should startWith("EXECUTION_FAILURE: ")
+    errors.head should startWith("COMPILATION_ERROR: ")
     errors.head should include("No file selected")
 
     // The requested target is still reported, with no stats, so the caller learns which operator

@@ -358,6 +358,10 @@
       ],
       "isOneToManyOp": true,
       "suggestedWorkerNum": 3,
+      "repositoryMounts": [
+        "dataset-1:d4t4",
+        "model-1:m0d3l"
+      ],
       "pveName": "my-env"
     }
   ],

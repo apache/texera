@@ -30,6 +30,7 @@ import org.apache.texera.amber.core.storage.{
   ExecutionResultUris,
   WarehouseReadGuard
 }
+import org.apache.texera.common.compiler.WorkflowCompilationFailed
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
 import org.apache.texera.dao.SqlServer
@@ -319,17 +320,22 @@ class WorkflowService(
           executionStateStore.statsStore.updateState(stats =>
             stats.withEndTimeStamp(System.currentTimeMillis())
           )
-          executionStateStore.metadataStore.updateState { metadataStore =>
-            updateWorkflowState(FAILED, metadataStore).addFatalErrors(
-              WorkflowFatalError(
-                EXECUTION_FAILURE,
-                Timestamp(Instant.now),
-                t.toString,
-                getStackTraceWithAllCauses(t),
-                operatorId,
-                workerId
+          val fatalErrors = t match {
+            case failed: WorkflowCompilationFailed => failed.operatorErrors.values
+            case _ =>
+              List(
+                WorkflowFatalError(
+                  EXECUTION_FAILURE,
+                  Timestamp(Instant.now),
+                  t.toString,
+                  getStackTraceWithAllCauses(t),
+                  operatorId,
+                  workerId
+                )
               )
-            )
+          }
+          executionStateStore.metadataStore.updateState { metadataStore =>
+            updateWorkflowState(FAILED, metadataStore).addAllFatalErrors(fatalErrors)
           }
         }
       }

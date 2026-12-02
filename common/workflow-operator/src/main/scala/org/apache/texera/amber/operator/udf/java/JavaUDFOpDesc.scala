@@ -39,8 +39,6 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
   ): String =
     JavaUdfUiParameterInjector.inject(code, parameters)
 
-  override protected def uiParameterLanguage: String = "java"
-
   @JsonProperty(
     required = true,
     defaultValue =
@@ -116,7 +114,6 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
     }
 
     val opExec = OpExecWithCode(injectUiParameters(code), "java")
-    val binding = executionBinding(code)
     if (workers > 1)
       PhysicalOp
         .oneToOnePhysicalOp(
@@ -133,7 +130,7 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
         .withParallelizable(true)
         .withSuggestedWorkerNum(workers)
         .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
-        .withExecutionTimeBinding(binding)
+        .withRepositoryMounts(repositoryMounts)
     else
       PhysicalOp
         .manyToOnePhysicalOp(
@@ -149,7 +146,7 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
         .withIsOneToManyOp(true)
         .withParallelizable(false)
         .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
-        .withExecutionTimeBinding(binding)
+        .withRepositoryMounts(repositoryMounts)
   }
 
   override def operatorInfo: OperatorInfo = {

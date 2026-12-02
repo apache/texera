@@ -23,13 +23,11 @@ import org.apache.texera.amber.operator.udf.UiUDFParameter
 
 import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
 
-/** Python code injection for the shared UDF UI-parameter and resource-binding contract. */
+/** Python code injection for the shared UDF UI-parameter contract. */
 trait PythonUdfUiParameterSupport extends UdfUiParameterSupport {
   override protected def injectParameterValues(
       code: String,
       parameters: List[UiUDFParameter]
   ): String =
     PythonUdfUiParameterInjector.inject(code, parameters)
-
-  override protected def uiParameterLanguage: String = "python"
 }

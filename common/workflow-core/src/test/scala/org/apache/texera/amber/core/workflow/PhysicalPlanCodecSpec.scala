@@ -117,6 +117,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
         PartitionRule.Fixed(new RangePartition(List("Key"), Long.MinValue, Long.MaxValue)),
       isOneToManyOp = true,
       suggestedWorkerNum = Some(3),
+      repositoryMounts = Some(RepositoryMounts(Set("model-1:m0d3l", "dataset-1:d4t4"))),
       pveName = "my-env"
     ),
     inputs = Seq(
@@ -178,8 +179,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     )
     val hint = "A plan's text has no field for it, or the plan of this spec does not set it."
     assert(
-      fieldsAtDefault(bareOp, fullPlan.plan.operators) ==
-        Set("propagateSchema", "executionTimeBinding"),
+      fieldsAtDefault(bareOp, fullPlan.plan.operators) == Set("propagateSchema"),
       hint
     )
     assert(
@@ -385,14 +385,6 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
           "Operator op-main lacks an attribute to partition on."
       )
     )
-    val binding = new ExecutionTimeBinding {
-      override def opExecInitInfo: OpExecInitInfo = fail("writing a plan must not bind anything")
-      override def mountLocators: Set[String] = fail("writing a plan must not bind anything")
-    }
-    assert(
-      writeRefusal(operator("op").withExecutionTimeBinding(Some(binding)))
-        .contains("op-main names datasets or models that were not looked up")
-    )
   }
 
   it should "not write an operator of another execution" in {
@@ -483,6 +475,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
   it should "not read a value that the format does not have" in {
     assert(refusalWith(""""MATERIALIZED"""", """"TURBO"""").contains("Invalid enum value"))
     assert(refusalWith(""""MATERIALIZED"""", "9").contains("no execution mode"))
+    assert(refusalWith("model-1:m0d3l", "../model-1:m0d3l").contains("Invalid mount locator"))
     assert(
       refusalWith(""""PREFER_COORDINATOR"""", "9").contains(
         "scan-main has no known location preference"
