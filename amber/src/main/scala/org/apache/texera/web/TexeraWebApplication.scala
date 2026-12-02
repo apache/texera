@@ -27,9 +27,10 @@ import io.dropwizard.configuration.{EnvironmentVariableSubstitutor, Substituting
 import io.dropwizard.setup.{Bootstrap, Environment}
 import io.dropwizard.websockets.WebsocketBundle
 import org.apache.texera.common.config.StorageConfig
+import org.apache.texera.amber.core.storage.CatalogSignIn
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.util.ObjectMapperUtils
-import org.apache.texera.auth.SessionUser
+import org.apache.texera.auth.{CatalogTokenIssuer, SessionUser}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.web.auth.JwtAuth.setupJwtAuth
 import org.apache.texera.web.resource._
@@ -132,6 +133,13 @@ class TexeraWebApplication
     environment.jersey.register(classOf[SystemMetadataResource])
 
     environment.jersey.register(classOf[HealthCheckResource])
+
+    // Where an execution can only use its own namespace, the clients of the catalog sign in with
+    // tokens that this service makes, for itself too.
+    CatalogTokenIssuer.configured.foreach { issuer =>
+      CatalogSignIn.asService(issuer, "dashboard-service")
+      environment.jersey.register(new CatalogAuthResource(issuer))
+    }
 
     setupJwtAuth(environment)
 

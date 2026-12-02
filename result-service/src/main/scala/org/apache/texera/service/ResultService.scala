@@ -24,7 +24,13 @@ import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.configuration.{EnvironmentVariableSubstitutor, SubstitutingSourceProvider}
 import io.dropwizard.core.Application
 import io.dropwizard.core.setup.{Bootstrap, Environment}
-import org.apache.texera.auth.{AuthFeatures, RequestLoggingFilter, RoleAnnotationEnforcer}
+import org.apache.texera.amber.core.storage.CatalogSignIn
+import org.apache.texera.auth.{
+  AuthFeatures,
+  CatalogTokenIssuer,
+  RequestLoggingFilter,
+  RoleAnnotationEnforcer
+}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.service.resource.{HealthCheckResource, ResultResource}
@@ -60,6 +66,9 @@ class ResultService extends Application[ResultServiceConfiguration] with LazyLog
       StorageConfig.jdbcUsername,
       StorageConfig.jdbcPassword
     )
+
+    // Where the clients of the catalog sign in, this service does so as itself, to read every result.
+    CatalogTokenIssuer.configured.foreach(CatalogSignIn.asService(_, "result-service"))
 
     environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)

@@ -82,11 +82,22 @@ class InMemoryApi(mapper: ObjectMapper, resources: AnyRef*) {
     postWith(user.map(authorizationOf), path, body)
 
   /** As `post`, with another `Authorization` header than that of a user. */
-  def postWith(authorization: Option[String], path: String, body: String): (Int, JsonNode) = {
+  def postWith(authorization: Option[String], path: String, body: String): (Int, JsonNode) =
+    send("POST", path, authorization, body)
+
+  /** As `post`, for a GET without a login. */
+  def get(path: String): (Int, JsonNode) = send("GET", path, authorization = None, body = "")
+
+  private def send(
+      method: String,
+      path: String,
+      authorization: Option[String],
+      body: String
+  ): (Int, JsonNode) = {
     val request = new ContainerRequest(
       URI.create("http://texera.example.com:8080/api/"),
       URI.create(s"http://texera.example.com:8080/api$path"),
-      "POST",
+      method,
       anonymous,
       new MapPropertiesDelegate()
     )
