@@ -85,7 +85,11 @@ object GmailResource {
     "mail.smtp.port" -> "465",
     "mail.smtp.auth" -> "true",
     "mail.smtp.socketFactory.port" -> "465",
-    "mail.smtp.socketFactory.class" -> "javax.net.ssl.SSLSocketFactory"
+    "mail.smtp.socketFactory.class" -> "javax.net.ssl.SSLSocketFactory",
+    // Without these, a mail server that does not answer is waited for without end.
+    "mail.smtp.connectiontimeout" -> "30000",
+    "mail.smtp.timeout" -> "30000",
+    "mail.smtp.writetimeout" -> "30000"
   )
 
   private def createSession(): Session = {

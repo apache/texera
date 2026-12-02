@@ -102,13 +102,15 @@ object ExecutionClosingJob {
   * ends no execution.
   *
   * Several Dashboard Services can run this job at the same time. Each change of a status is made by one
-  * of them, which also tells the user about it by e-mail, if they asked for that.
+  * of them, which also tells the user about it by e-mail, if they asked for that, and deletes the
+  * results of the executions that this one has replaced.
   *
   * @param intervalSeconds   how often the logs are read.
   * @param lostAfterSeconds  after how long without a sign of life an execution is lost.
   * @param log               where the logs are.
   * @param tablesOf          the tables that an execution has now.
   * @param sendEmail         tells a user about the status that an execution has since a time.
+  * @param clearResults      deletes the results of an execution.
   * @param clock             the time now, in epoch milliseconds.
   * @param warehousesEnabled whether executions write into the warehouses of their users.
   */
@@ -120,6 +122,7 @@ class ExecutionClosingJob(
       ExecutionTables.of(execution.workflowId, execution.executionId, execution.warehouse),
     sendEmail: (ExecutionRecord, StatusEmail, WorkflowAggregatedState, Long) => Unit =
       sendStatusEmail,
+    clearResults: ExecutionIdentity => Unit = ExecutionStorage.clearResults,
     clock: () => Long = () => System.currentTimeMillis(),
     warehousesEnabled: Boolean = StorageConfig.warehouseEnabled
 ) extends Managed
@@ -141,9 +144,11 @@ class ExecutionClosingJob(
     Executors.newSingleThreadScheduledExecutor(daemon("execution-closing"))
   private val readers: ExecutorService =
     Executors.newFixedThreadPool(Concurrency, daemon("execution-closing-reader"))
-  // E-mails have a thread of their own, since a mail server can take its time.
+  // What follows a change of a status has threads of its own, since it can take its time.
   private val mailer: ExecutorService =
     Executors.newSingleThreadExecutor(daemon("execution-closing-mailer"))
+  private val cleaner: ExecutorService =
+    Executors.newSingleThreadExecutor(daemon("execution-closing-cleaner"))
 
   override def start(): Unit = {
     val task: Runnable = () =>
@@ -161,6 +166,7 @@ class ExecutionClosingJob(
     scheduler.shutdownNow()
     readers.shutdownNow()
     mailer.shutdown()
+    cleaner.shutdown()
   }
 
   /** Looks once at each execution that has not ended, or may have been taken for lost by mistake. */
@@ -183,7 +189,10 @@ class ExecutionClosingJob(
       )
       // First the tables, so that they are complete for whoever finds that the execution has ended.
       if (head.isDefined && (seen.silentLooks == 0 || change.isDefined)) recordTables(execution)
-      change.foreach(recordStatus(execution, _))
+      change.foreach { current =>
+        // An execution that has a log has started, so it has replaced the ones before it.
+        if (recordStatus(execution, current) && head.isDefined) clearReplaced(execution)
+      }
     } catch {
       case NonFatal(failure) =>
         // Without the stack trace: a storage that is away says the same of every execution.
@@ -240,10 +249,13 @@ class ExecutionClosingJob(
         logger.warn(s"The tables of ${nameOf(execution)} could not be recorded.", failure)
     }
 
-  private def recordStatus(execution: ExecutionRecord, current: CurrentStatus): Unit = {
+  /** @return whether this call changed the status. */
+  private def recordStatus(execution: ExecutionRecord, current: CurrentStatus): Boolean = {
     // The time is from the clock of the computing unit, which may be wrong.
     val sinceMs = current.sinceMs.min(clock()).max(execution.startedAtMs)
-    if (ExecutionRecords.updateStatus(execution, maptoStatusCode(current.state), sinceMs)) {
+    val changed =
+      ExecutionRecords.updateStatus(execution, maptoStatusCode(current.state), sinceMs)
+    if (changed) {
       logger.info(s"The status of ${nameOf(execution)} is ${current.state.name}.")
       if (WorkflowEmailNotifier.shouldSendEmail(current.state)) {
         execution.email.foreach { email =>
@@ -257,7 +269,21 @@ class ExecutionClosingJob(
         }
       }
     }
+    changed
   }
+
+  private def clearReplaced(execution: ExecutionRecord): Unit =
+    cleaner.execute { () =>
+      try ExecutionRecords.replacedBy(execution).foreach { replaced =>
+        logger.info(
+          s"The results of execution ${replaced.id} are deleted, as ${nameOf(execution)} has replaced it."
+        )
+        clearResults(replaced)
+      } catch {
+        case NonFatal(failure) =>
+          logger.warn(s"The results before ${nameOf(execution)} could not be deleted.", failure)
+      }
+    }
 
   private def nameOf(execution: ExecutionRecord): String =
     s"execution ${execution.executionId.id} of workflow ${execution.workflowId.id}"

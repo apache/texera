@@ -25,6 +25,7 @@ import org.apache.texera.amber.core.storage.{
   ExecutionLogHead,
   ExecutionLogStore,
   ExecutionTable,
+  VFSResourceType,
   VFSURIFactory
 }
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -34,6 +35,7 @@ import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
 import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables.{
   OPERATOR_EXECUTIONS,
+  OPERATOR_PORT_EXECUTIONS,
   USER,
   USER_WAREHOUSE,
   WORKFLOW
@@ -114,7 +116,8 @@ class ExecutionClosingJobSpec
       status: WorkflowAggregatedState = RUNNING,
       updatedAtSecond: Option[Int] = None,
       whid: Option[Integer] = None,
-      emailLinkBase: Option[String] = None
+      emailLinkBase: Option[String] = None,
+      cuid: Option[Int] = None
   ): Int = {
     val execution = new WorkflowExecutions
     execution.setVid(vid)
@@ -125,6 +128,7 @@ class ExecutionClosingJobSpec
     updatedAtSecond.foreach(second => execution.setLastUpdateTime(new Timestamp(atSecond(second))))
     whid.foreach(execution.setWhid)
     emailLinkBase.foreach(execution.setEmailLinkBase)
+    cuid.foreach(id => execution.setCuid(id))
     workflowExecutionsDao.insert(execution)
     execution.getEid
   }
@@ -146,7 +150,8 @@ class ExecutionClosingJobSpec
       nowSecond: => Int = 1000,
       tablesOf: ExecutionRecord => Seq[ExecutionTable] = _ => Nil,
       sendEmail: (ExecutionRecord, StatusEmail, WorkflowAggregatedState, Long) => Unit =
-        (_, email, state, sinceMs) => emails.add((email.address, email.linkBase, state, sinceMs))
+        (_, email, state, sinceMs) => emails.add((email.address, email.linkBase, state, sinceMs)),
+      clearResults: ExecutionIdentity => Unit = _ => ()
   ): ExecutionClosingJob =
     new ExecutionClosingJob(
       intervalSeconds = 60,
@@ -154,6 +159,7 @@ class ExecutionClosingJobSpec
       log = logs,
       tablesOf = tablesOf,
       sendEmail = sendEmail,
+      clearResults = clearResults,
       clock = () => atSecond(nowSecond)
     )
 
@@ -452,6 +458,63 @@ class ExecutionClosingJobSpec
     job.runOnce()
     eids.map(statusOf(_)._1).distinct shouldBe Seq(COMPLETED)
     mailServerAnswers.countDown()
+  }
+
+  "The results of an execution" should "be deleted when another one has replaced it" in {
+    val logs = new Logs
+    val cleared = new ConcurrentLinkedQueue[Int]()
+    val job = jobOn(
+      logs,
+      clearResults = replaced => {
+        cleared.add(replaced.id.toInt)
+        ExecutionStorage.clearResults(replaced)
+      }
+    )
+    val unit: Int = insertComputingUnit(uid, "unit").getCuid
+    def executionWithResult(status: WorkflowAggregatedState): Int = {
+      val eid = execution(status, cuid = Some(unit))
+      ExecutionRecords.recordTables(
+        ExecutionIdentity(eid.toLong),
+        Seq(ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 0))
+      )
+      eid
+    }
+    val (first, second) = (executionWithResult(COMPLETED), executionWithResult(READY))
+
+    // It is created, but not started yet.
+    job.runOnce()
+    Thread.sleep(50)
+    cleared.asScala.toSeq shouldBe empty
+
+    logs.says(second, RUNNING, 1)
+    job.runOnce()
+    eventually(cleared.asScala.toSeq shouldBe Seq(first))
+
+    // The third replaces the second while that is running. The database shows the end later.
+    val third = executionWithResult(READY)
+    logs.says(third, RUNNING, 2)
+    job.runOnce()
+    logs.says(second, KILLED, 2)
+    job.runOnce()
+    Thread.sleep(50)
+    cleared.asScala.toSeq shouldBe Seq(first)
+
+    logs.says(third, COMPLETED, 3)
+    job.runOnce()
+    eventually(cleared.asScala.toSeq shouldBe Seq(first, second))
+  }
+
+  it should "be deleted, but not its statistics" in {
+    val tables = new ExecutionTablesFixture(wid, execution(COMPLETED)).create()
+    try {
+      ExecutionStorage.clearResults(ExecutionIdentity(tables.eid.toLong))
+
+      tables.kinds shouldBe Set(VFSResourceType.RUNTIME_STATISTICS)
+      Seq(OPERATOR_PORT_EXECUTIONS, OPERATOR_EXECUTIONS).foreach { records =>
+        getDSLContext.fetchCount(records) shouldBe 0
+      }
+      workflowExecutionsDao.fetchOneByEid(tables.eid).getRuntimeStatsUri should not be empty
+    } finally tables.cleanUp()
   }
 
   "A started job" should "run until it is stopped" in {

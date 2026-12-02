@@ -39,7 +39,8 @@ import org.apache.texera.dao.jooq.generated.Tables.{
   WORKFLOW_VERSION
 }
 import org.apache.texera.dao.jooq.generated.enums.OutputModeEnum
-import org.jooq.DSLContext
+import org.jooq.impl.DSL
+import org.jooq.{Condition, DSLContext, Field, Table}
 
 import java.net.URI
 import java.sql.Timestamp
@@ -55,14 +56,17 @@ private[execution] final case class StatusEmail(address: String, linkBase: URI)
 /**
   * An execution as the database has it.
   *
-  * @param warehouse   the warehouse it writes into; None for the shared one.
-  * @param status      its status, as a code of `Utils.maptoStatusCode`.
-  * @param updatedAtMs since when it has this status; None if it has the one that it was created with.
-  * @param email       None if the user did not ask for e-mails.
+  * @param computingUnitId None for an execution from before that was recorded.
+  * @param warehouse       the warehouse it writes into; None for the shared one.
+  * @param status          its status, as a code of `Utils.maptoStatusCode`.
+  * @param updatedAtMs     since when it has this status; None if it has the one that it was created
+  *                        with.
+  * @param email           None if the user did not ask for e-mails.
   */
 private[execution] final case class ExecutionRecord(
     executionId: ExecutionIdentity,
     workflowId: WorkflowIdentity,
+    computingUnitId: Option[Int],
     warehouse: Option[String],
     status: Short,
     startedAtMs: Long,
@@ -87,6 +91,7 @@ private[execution] object ExecutionRecords {
       .select(
         WORKFLOW_EXECUTIONS.EID,
         WORKFLOW_VERSION.WID,
+        WORKFLOW_EXECUTIONS.CUID,
         USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME,
         WORKFLOW_EXECUTIONS.STATUS,
         WORKFLOW_EXECUTIONS.STARTING_TIME,
@@ -118,6 +123,7 @@ private[execution] object ExecutionRecords {
         ExecutionRecord(
           ExecutionIdentity(row.get(WORKFLOW_EXECUTIONS.EID).longValue),
           WorkflowIdentity(row.get(WORKFLOW_VERSION.WID).longValue),
+          Option(row.get(WORKFLOW_EXECUTIONS.CUID)).map(_.intValue),
           Option(row.get(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME)),
           row.get(WORKFLOW_EXECUTIONS.STATUS),
           row.get(WORKFLOW_EXECUTIONS.STARTING_TIME).getTime,
@@ -142,6 +148,35 @@ private[execution] object ExecutionRecords {
       .where(WORKFLOW_EXECUTIONS.EID.eq(execution.executionId.id.toInt))
       .and(WORKFLOW_EXECUTIONS.STATUS.eq(execution.status))
       .execute() == 1
+
+  /**
+    * The executions that `execution` has replaced: earlier ones of its workflow on its computing unit,
+    * which have ended. Only those are answered whose results are still recorded.
+    */
+  def replacedBy(execution: ExecutionRecord): List[ExecutionIdentity] =
+    execution.computingUnitId.toList.flatMap { computingUnitId =>
+      def recordedIn(table: Table[_], executionId: Field[Integer]): Condition =
+        DSL.exists(
+          DSL.selectOne().from(table).where(executionId.eq(WORKFLOW_EXECUTIONS.EID))
+        )
+      context
+        .select(WORKFLOW_EXECUTIONS.EID)
+        .from(WORKFLOW_EXECUTIONS)
+        .join(WORKFLOW_VERSION)
+        .on(WORKFLOW_VERSION.VID.eq(WORKFLOW_EXECUTIONS.VID))
+        .where(WORKFLOW_VERSION.WID.eq(execution.workflowId.id.toInt))
+        .and(WORKFLOW_EXECUTIONS.CUID.eq(computingUnitId))
+        .and(WORKFLOW_EXECUTIONS.EID.lt(execution.executionId.id.toInt))
+        .and(WORKFLOW_EXECUTIONS.STATUS.in(TerminalWorkflowExecutionStatus.dbStatuses: _*))
+        .and(
+          recordedIn(OPERATOR_PORT_EXECUTIONS, OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID)
+            .or(recordedIn(OPERATOR_EXECUTIONS, OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID))
+        )
+        .fetch(WORKFLOW_EXECUTIONS.EID)
+        .asScala
+        .toList
+        .map(eid => ExecutionIdentity(eid.longValue))
+    }
 
   /**
     * Records where an execution is going to keep the results that its workflow keeps. The plan says

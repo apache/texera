@@ -38,6 +38,7 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
   private val statistics = new URI("vfs:///wid/1/eid/42/runtimestatistics")
 
   private val binaries = "large binaries of 42"
+  private val snapshots = s"snapshots of $statistics"
 
   /**
     * What is deleted, in order, when `action` is run on the storage of execution 42.
@@ -48,7 +49,8 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
       hasNamespace: => Boolean = true,
       warehouse: Option[String] = None,
       warehousesEnabled: Boolean = true,
-      uris: Seq[URI] = Seq(result, console)
+      uris: Seq[URI] = Seq(result, console),
+      statistics: URI = statistics
   )(action: ExecutionStorage => Unit): Seq[String] = {
     val log = mutable.Buffer[String]()
     val namespaces = new ExecutionNamespaces {
@@ -73,6 +75,7 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
         namespaces,
         warehousesEnabled,
         clearDocument = log += _.toString,
+        expireSnapshots = uri => log += s"snapshots of $uri",
         deleteLargeBinaries = id => log += s"large binaries of $id"
       )
     )
@@ -91,23 +94,25 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
   }
 
   "deleteResults" should "keep the namespace and the statistics of the execution" in {
-    deleted()(_.deleteResults()) shouldBe Seq("results of 42 in the default", binaries)
+    deleted()(_.deleteResults()) shouldBe Seq("results of 42 in the default", binaries, snapshots)
     deleted(hasNamespace = false)(_.deleteResults()) shouldBe
-      Seq(result, console).map(_.toString) :+ binaries
+      Seq(result, console).map(_.toString) ++ Seq(binaries, snapshots)
   }
 
   // #6930: turning per-user warehouses off must not delete what is in them.
   "an execution in a per-user warehouse" should "keep its tables while those are disabled" in {
+    val result = new URI("vfs:///wh/user-1-2/wid/1/eid/42/globalportid/p/result")
+    val statistics = new URI("vfs:///wh/user-1-2/wid/1/eid/42/runtimestatistics")
     val actions = Seq[ExecutionStorage => Unit](_.delete(), _.deleteResults())
-    actions.foreach { action =>
-      deleted(warehouse = Some("user-1-2"), warehousesEnabled = false)(action) shouldBe
-        Seq(binaries)
-
-      // The warehouse of an execution is no longer known once it is deleted, but is in its URIs.
-      val inWarehouse = new URI("vfs:///wh/user-1-2/wid/1/eid/42/globalportid/p/result")
-      deleted(hasNamespace = false, warehousesEnabled = false, uris = Seq(inWarehouse, console))(
-        action
-      ) should not contain inWarehouse.toString
+    // The warehouse of an execution is no longer known once it is deleted, but is in its URIs.
+    for (action <- actions; warehouse <- Seq(Some("user-1-2"), None)) {
+      deleted(
+        hasNamespace = false,
+        warehouse,
+        warehousesEnabled = false,
+        Seq(result),
+        statistics
+      )(action) shouldBe Seq(binaries)
     }
     deleted(warehousesEnabled = false)(_.delete()) shouldBe
       Seq("namespace of 42 in the default", binaries)
@@ -116,7 +121,7 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
   "a failure" should "neither be thrown nor keep the large binaries" in {
     def noCatalog: Boolean = throw new RuntimeException("no answer")
     deleted(hasNamespace = noCatalog)(_.delete()) shouldBe Seq(binaries)
-    deleted(hasNamespace = noCatalog)(_.deleteResults()) shouldBe Seq(binaries)
+    deleted(hasNamespace = noCatalog)(_.deleteResults()) shouldBe Seq(binaries, snapshots)
 
     // A URI that cannot be read, such as one of another version, only keeps its own table.
     deleted(

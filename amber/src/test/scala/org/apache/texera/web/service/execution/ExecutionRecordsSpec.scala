@@ -30,6 +30,9 @@ import org.apache.texera.amber.core.virtualidentity.{
 }
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.core.workflow._
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
+import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables._
@@ -44,11 +47,12 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
 
   private val uid = 98322
   private val wid = WorkflowIdentity(98322)
+  private val otherWid = 98323
   private var eid: ExecutionIdentity = _
   private var otherEid: ExecutionIdentity = _
 
   override protected def cleanup(): Unit = {
-    getDSLContext.deleteFrom(WORKFLOW).where(WORKFLOW.WID.eq(wid.id.toInt)).execute()
+    getDSLContext.deleteFrom(WORKFLOW).where(WORKFLOW.WID.in(wid.id.toInt, otherWid)).execute()
     getDSLContext.deleteFrom(USER).where(USER.UID.eq(uid)).execute()
   }
 
@@ -230,6 +234,67 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
     resultsOf(otherEid) shouldBe empty
     consolesOf(otherEid) shouldBe empty
     statisticsOf(otherEid)._1 shouldBe null
+  }
+
+  "The executions that an execution has replaced" should "be those of its workflow on its unit that ended before, and still have results" in {
+    val unit: Int = insertComputingUnit(uid, "unit").getCuid
+    val otherUnit: Int = insertComputingUnit(uid, "other unit").getCuid
+    insertWorkflow(otherWid, "other workflow")
+    val vid: Int = insertWorkflowVersion(wid.id.toInt).getVid
+    // A later version is still the same workflow.
+    val laterVid: Int = insertWorkflowVersion(wid.id.toInt).getVid
+    val otherVid: Int = insertWorkflowVersion(otherWid).getVid
+
+    def execution(
+        status: WorkflowAggregatedState = COMPLETED,
+        vid: Int = vid,
+        cuid: Option[Int] = Some(unit),
+        records: ExecutionIdentity => Unit = recordResult
+    ): ExecutionIdentity = {
+      val row = insertWorkflowExecution(
+        vid,
+        uid,
+        cuidOpt = cuid,
+        status = maptoStatusCode(status)
+      )
+      val executionId = ExecutionIdentity(row.getEid.longValue)
+      records(executionId)
+      executionId
+    }
+    def recordResult(executionId: ExecutionIdentity): Unit =
+      ExecutionRecords.recordTables(
+        executionId,
+        Seq(ExecutionTable(RESULT, portOf("op").serializeAsString, resultUriOf(portOf("op")), 1, 1))
+      )
+    def recordConsole(executionId: ExecutionIdentity): Unit =
+      ExecutionRecords.recordTables(
+        executionId,
+        Seq(ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 1))
+      )
+
+    val replaced = Seq(
+      execution(COMPLETED),
+      execution(FAILED, laterVid),
+      execution(KILLED, records = recordConsole)
+    )
+    execution(RUNNING)
+    execution(records = _ => ())
+    execution(cuid = Some(otherUnit))
+    execution(cuid = None)
+    execution(vid = otherVid)
+    val now = execution(RUNNING)
+    execution(COMPLETED)
+
+    def replacedBy(executionId: ExecutionIdentity): List[ExecutionIdentity] =
+      ExecutionRecords.replacedBy(
+        ExecutionRecords
+          .notEndedOrFailedSince(0)
+          .find(_.executionId == executionId)
+          .getOrElse(fail(s"$executionId is not there"))
+      )
+    replacedBy(now) should contain theSameElementsAs replaced
+    // One from before the units of executions were recorded.
+    replacedBy(execution(RUNNING, cuid = None)) shouldBe empty
   }
 
   "An execution that was deleted" should "get no records of its tables" in {

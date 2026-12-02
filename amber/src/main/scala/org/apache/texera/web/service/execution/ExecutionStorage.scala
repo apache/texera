@@ -20,7 +20,10 @@
 package org.apache.texera.web.service.execution
 
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.texera.amber.core.storage.result.iceberg.OnIceberg
 import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  DocumentNotFoundException,
   ExecutionNamespaces,
   ExecutionResultUris,
   IcebergExecutionNamespaces,
@@ -35,7 +38,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutions
 import java.net.URI
 import scala.util.control.NonFatal
 
-object ExecutionStorage {
+object ExecutionStorage extends LazyLogging {
 
   /** Reads where an execution keeps its data. The rows of the execution say it, so they must be there. */
   def of(executionId: ExecutionIdentity): ExecutionStorage =
@@ -49,6 +52,25 @@ object ExecutionStorage {
         WorkflowExecutionsResource.getConsoleMessagesUriByExecutionId(executionId),
       WorkflowExecutionsResource.getRuntimeStatsUriByExecutionId(executionId)
     )
+
+  /**
+    * Deletes the results of an execution that has ended, and the records of them. The execution and its
+    * statistics stay.
+    */
+  def clearResults(executionId: ExecutionIdentity): Unit = {
+    // The records go last, so that this is tried again if it does not get that far.
+    of(executionId).deleteResults()
+    WorkflowExecutionsResource.deleteConsoleMessageAndExecutionResultUris(executionId)
+  }
+
+  private def expireSnapshots(uri: URI): Unit =
+    try DocumentFactory.openDocument(uri)._1 match {
+      case iceberg: OnIceberg => iceberg.expireSnapshots()
+      case _                  =>
+    } catch {
+      case _: DocumentNotFoundException =>
+      case NonFatal(e)                  => logger.warn(s"Could not expire the snapshots of $uri", e)
+    }
 }
 
 /**
@@ -73,6 +95,7 @@ class ExecutionStorage(
     namespaces: ExecutionNamespaces = new IcebergExecutionNamespaces(),
     warehousesEnabled: Boolean = StorageConfig.warehouseEnabled,
     clearDocument: URI => Unit = WorkflowExecutionsResource.clearDocument(_),
+    expireSnapshots: URI => Unit = ExecutionStorage.expireSnapshots,
     deleteLargeBinaries: Long => Unit = LargeBinaryManager.deleteByExecution(_: Long)
 ) extends LazyLogging {
 
@@ -82,10 +105,13 @@ class ExecutionStorage(
     deleteLargeBinaries(executionId.id)
   }
 
-  /** Deletes what the execution produced, and keeps its statistics. */
+  /** Deletes what the execution produced. Its statistics stay, without their earlier snapshots. */
   def deleteResults(): Unit = {
     dropTables(namespaces.dropResults, producedUris)
     deleteLargeBinaries(executionId.id)
+    statisticsUri
+      .filterNot(WarehouseReadGuard.skipWhileDisabled(_, warehousesEnabled))
+      .foreach(expireSnapshots)
   }
 
   private def dropTables(
