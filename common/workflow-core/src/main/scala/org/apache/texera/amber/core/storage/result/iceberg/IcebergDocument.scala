@@ -147,6 +147,12 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     )
   }
 
+  /** The table's schema, narrowed to the attributes `columns` names if any. */
+  private def projection(columns: Option[Seq[String]]): org.apache.iceberg.Schema =
+    columns.fold(tableSchema)(cols =>
+      tableSchema.select(cols.map(IcebergUtil.toIcebergFieldName(tableSchema, _)).asJava)
+    )
+
   /**
     * Util iterator to get T in certain range
     *
@@ -283,10 +289,7 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
 
           while (!currentRecordIterator.hasNext && usableFileIterator.hasNext) {
             val nextFile = usableFileIterator.next()
-            val schemaToUse = columns match {
-              case Some(cols) => tableSchema.select(cols.asJava)
-              case None       => tableSchema
-            }
+            val schemaToUse = projection(columns)
             // Release the prior file's reader before opening the next.
             currentRecordIteratorCloser.close()
             val nextIter = IcebergUtil.readDataFileAsIterator(
@@ -319,10 +322,7 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
 
           val record = currentRecordIterator.next()
           numOfReturnedRecords += 1
-          val schemaToUse = columns match {
-            case Some(cols) => tableSchema.select(cols.asJava)
-            case None       => tableSchema
-          }
+          val schemaToUse = projection(columns)
           deserde(schemaToUse, record)
         }
       }
@@ -349,8 +349,12 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     val schema = table.schema()
 
     // Extract field names, IDs, and types from the schema
-    val fieldTypes =
-      schema.columns().asScala.map(col => col.name() -> (col.fieldId(), col.`type`())).toMap
+    // Keyed by attribute name: a LARGE_BINARY attribute is stored under a suffixed name.
+    val fieldTypes = schema
+      .columns()
+      .asScala
+      .map(col => IcebergUtil.toAttributeName(col.name()) -> (col.fieldId(), col.`type`()))
+      .toMap
     val fieldStats = mutable.Map[String, mutable.Map[String, Any]]()
     val dateFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 

@@ -23,7 +23,7 @@ import org.apache.texera.amber.config.StorageConfig
 import org.apache.texera.amber.core.state.State
 import org.apache.texera.amber.core.storage.model.{VirtualDocument, VirtualDocumentSpec}
 import org.apache.texera.amber.core.storage.{DocumentFactory, IcebergCatalogInstance, VFSURIFactory}
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, LargeBinary, Schema, Tuple}
 import org.apache.iceberg.Table
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -280,6 +280,49 @@ class IcebergDocumentSpec extends VirtualDocumentSpec[Tuple] with BeforeAndAfter
         .values("nested")
         .asInstanceOf[Map[String, Any]]("values") == List(3L, 4L)
     )
+  }
+
+  /** A document over a new table of an `id` and a LARGE_BINARY `image`, holding `ids`. */
+  private def documentWithImages(ids: Seq[Int]): VirtualDocument[Tuple] = {
+    val schema = Schema().add("id", AttributeType.INTEGER).add("image", AttributeType.LARGE_BINARY)
+    val imageUri = VFSURIFactory.resultURI(
+      VFSURIFactory.createPortBaseURI(
+        WorkflowIdentity(0),
+        ExecutionIdentity(0),
+        GlobalPortIdentity(
+          PhysicalOpIdentity(
+            logicalOpId =
+              OperatorIdentity(s"test-table-${UUID.randomUUID().toString.replace("-", "")}"),
+            layerName = "main"
+          ),
+          PortIdentity()
+        )
+      )
+    )
+    DocumentFactory.createDocument(imageUri, schema)
+    val doc = DocumentFactory.openDocument(imageUri)._1.asInstanceOf[VirtualDocument[Tuple]]
+    val writer = doc.writer(UUID.randomUUID().toString)
+    writer.open()
+    ids.foreach(id =>
+      writer.putOne(
+        Tuple
+          .builder(schema)
+          .addSequentially(Array(Int.box(id), new LargeBinary(s"s3://bucket/image-$id.png")))
+          .build()
+      )
+    )
+    writer.close()
+    doc
+  }
+
+  it should "page a LARGE_BINARY column by its attribute name" in {
+    val page = documentWithImages(1 to 2).getRange(0, 2, Some(Seq("id", "image"))).toList
+    assert(page.map(_.getSchema.getAttributeNames) == List.fill(2)(List("id", "image")))
+    assert(page.head.getField[LargeBinary]("image").getUri == "s3://bucket/image-1.png")
+  }
+
+  it should "key a LARGE_BINARY column's statistics by its attribute name" in {
+    assert(documentWithImages(1 to 2).getTableStatistics.keySet == Set("id", "image"))
   }
 
   it should "expose written rows as a non-empty ZIP via asInputStream" in {
