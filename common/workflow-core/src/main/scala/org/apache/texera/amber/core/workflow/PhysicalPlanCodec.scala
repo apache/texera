@@ -35,6 +35,7 @@ import org.jgrapht.traverse.TopologicalOrderIterator
 import org.json4s.jackson.JsonMethods
 import org.json4s.{JInt, JObject, JValue}
 import scalapb.json4s.{JsonFormat, JsonFormatException}
+import scalapb.{GeneratedMessage, GeneratedMessageCompanion}
 
 import java.net.{URI, URISyntaxException}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -83,38 +84,49 @@ object PhysicalPlanCodec {
   // How the messages of the JSON parser quote a value: as (JString(secret)), or after a colon.
   private val quotedValue = raw"(?s)\(?J[A-Z]\w+\(.*\)|(?<=(int\d\d|numeric) value: ).*".r
 
-  def toJson(stored: StoredPhysicalPlan): String = {
+  def toJson(stored: StoredPhysicalPlan): String = write("plan", stored)
+
+  def fromJson(json: String): StoredPhysicalPlan = read[StoredPhysicalPlan]("plan", json)
+
+  /** @param what what errors call the message */
+  private[workflow] def write(what: String, stored: GeneratedMessage): String = {
     val json = JsonFormat.toJsonString(stored)
     val bytes = json.getBytes(UTF_8).length
     if (bytes > MaxPlanBytes) {
-      refuse(s"The plan has $bytes bytes, but a plan can have at most $MaxPlanBytes.")
+      refuse(s"The $what has $bytes bytes, but a $what can have at most $MaxPlanBytes.")
     }
     json
   }
 
-  def fromJson(json: String): StoredPhysicalPlan = {
+  /** @param what what errors call the message */
+  private[workflow] def read[A <: GeneratedMessage: GeneratedMessageCompanion](
+      what: String,
+      json: String
+  ): A = {
     val value =
       try jsonReader.readValue[JValue](json)
       catch {
-        case e: JsonProcessingException => refuse(s"The plan is not JSON: ${e.getMessage}", e)
+        case e: JsonProcessingException => refuse(s"The $what is not JSON: ${e.getMessage}", e)
       }
     val fields = value match {
       case JObject(fields) => fields.toMap
-      case _               => refuse("The plan is not a JSON object.")
+      case _               => refuse(s"The $what is not a JSON object.")
     }
     // First, so that a plan in another version is refused for its version, not for a field of it.
     fields.get("formatVersion") match {
       case Some(JInt(version)) if version == FormatVersion =>
       case Some(JInt(version)) =>
-        refuse(s"The plan is in format version $version, but only version $FormatVersion is read.")
-      case _ => refuse("The plan does not say which format version it is in.")
+        refuse(
+          s"The $what is in format version $version, but only version $FormatVersion is read."
+        )
+      case _ => refuse(s"The $what does not say which format version it is in.")
     }
-    try JsonFormat.fromJson[StoredPhysicalPlan](value)
+    try JsonFormat.fromJson[A](value)
     catch {
       // Without the exception as the cause, because its message can quote a value of the plan.
       case e: JsonFormatException =>
         val reason = quotedValue.replaceAllIn(e.getMessage, "...")
-        refuse(s"The plan is not in the format of version $FormatVersion: $reason")
+        refuse(s"The $what is not in the format of version $FormatVersion: $reason")
     }
   }
 

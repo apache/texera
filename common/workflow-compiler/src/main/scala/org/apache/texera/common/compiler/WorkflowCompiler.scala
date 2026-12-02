@@ -39,6 +39,7 @@ import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
   ExecutionPlan,
   GlobalPortIdentity,
+  OperatorUpdate,
   PhysicalLink,
   PhysicalPlan,
   PortIdentity,
@@ -46,6 +47,7 @@ import org.apache.texera.amber.core.workflow.{
 }
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
 import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.StackTraceUtils.getStackTraceWithAllCauses
@@ -392,4 +394,41 @@ class WorkflowCompiler(context: WorkflowContext, purpose: CompileFor) extends La
       )
     )
   }
+
+  /**
+    * Compiles an operator that was changed while the execution of `context` is paused. Few operators
+    * can be changed then ([[LogicalOp.runtimeReconfiguration]]).
+    *
+    * @param logicalPlanPojo the workflow with the change
+    * @return what the operator executes from then on, or why it cannot be changed like this
+    */
+  def compileUpdate(
+      logicalPlanPojo: LogicalPlanPojo,
+      operatorId: OperatorIdentity
+  ): Try[OperatorUpdate] =
+    Try {
+      val logicalPlan = LogicalPlan(logicalPlanPojo)
+      val operator = logicalPlan.operators.find(_.operatorIdentifier == operatorId).getOrElse {
+        throw new IllegalArgumentException(s"The workflow has no operator ${operatorId.id}.")
+      }
+      normalizeStateReferences(operator, logicalPlan)
+      if (operator.stateReferences.nonEmpty) {
+        // The loop state has written the variables into the executor that is replaced.
+        throw new IllegalArgumentException(
+          s"${operator.operatorInfo.userFriendlyName} refers to loop variables, so it can't be " +
+            "changed during an execution."
+        )
+      }
+      (operator, purpose) match {
+        case (udf: UdfUiParameterSupport, CompileFor.Execution(_, repositories)) =>
+          udf.lookUpResources(repositories)
+        case _ =>
+      }
+      operator
+        .runtimeReconfiguration(context.workflowId, context.executionId, operator, operator)
+        .map {
+          case (op, _) =>
+            OperatorUpdate(context.executionId, op.id, op.opExecInitInfo, op.repositoryMounts)
+        }
+    }.flatten
 }

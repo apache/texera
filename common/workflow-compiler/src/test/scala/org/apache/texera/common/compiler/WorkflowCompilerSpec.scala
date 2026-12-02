@@ -25,10 +25,15 @@ import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName}
 import org.apache.texera.amber.core.state.State
 import org.apache.texera.amber.core.storage.{RepositoryVersionResolver, ScanFileResolver}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
+import org.apache.texera.amber.core.virtualidentity.{
+  ExecutionIdentity,
+  PhysicalOpIdentity,
+  WorkflowIdentity
+}
 import org.apache.texera.amber.core.workflow.{
   ExecutionMode,
   GlobalPortIdentity,
+  OperatorUpdate,
   OutputPort,
   PhysicalPlanRoundTrip,
   PortIdentity,
@@ -1595,5 +1600,73 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(
       onlyErrorOf(result, limit).contains("but its input port 0 is fed from outside the loop block")
     )
+  }
+
+  // -------------------- an operator that is changed while the execution is paused --------------------
+
+  /** What `changed` executes once the execution goes on, or why it cannot be changed like this. */
+  private def update(
+      changed: LogicalOp,
+      workflow: LogicalOp => LogicalPlanPojo = op => pojo(List(op), List.empty),
+      repositories: RepositoryVersionResolver = _ => fail("no operator names a dataset or model")
+  ): Either[String, OperatorUpdate] = {
+    val context = new WorkflowContext(WorkflowIdentity(7), ExecutionIdentity(42))
+    compilerForExecution(repositories, context)
+      .compileUpdate(workflow(changed), changed.operatorIdentifier)
+      .toEither
+      .left
+      .map(_.getMessage)
+  }
+
+  private def limitIn(update: Either[String, OperatorUpdate]): Int =
+    update.map(_.opExecInitInfo) match {
+      case Right(OpExecWithClassName(_, descString)) =>
+        objectMapper.readTree(descString).get("limit").asInt()
+      case other => fail(s"unexpected update: $other")
+    }
+
+  "WorkflowCompiler for a changed operator" should "answer its new executor for the execution" in {
+    val limit = limitOp(7)
+
+    val changed = update(limit)
+
+    assert(limitIn(changed) == 7)
+    assert(changed.map(_.executionId).contains(ExecutionIdentity(42)))
+    assert(changed.map(_.opId).contains(PhysicalOpIdentity(limit.operatorIdentifier, "main")))
+    assert(changed.map(_.repositoryMounts).contains(None))
+  }
+
+  it should "look up the datasets and models that it names" in {
+    val changed = update(udfReading(datasetPath), repositories = _ => ("dataset-1", "d4t4"))
+    assert(changed.map(_.repositoryMounts).contains(Some(RepositoryMounts(Set("dataset-1:d4t4")))))
+
+    val missing =
+      update(udfReading(datasetPath), repositories = path => throw new FileNotFoundException(path))
+    assert(missing.left.exists(_.contains(datasetPath)))
+  }
+
+  it should "refuse an operator that cannot be changed, or that the workflow does not have" in {
+    assert(
+      update(textInputOp("0")) ==
+        Left("operator TextInputSourceOpDesc does not support reconfiguration")
+    )
+    assert(
+      update(limitOp(7), workflow = _ => pojo(List(limitOp(3)), List.empty)).left
+        .exists(_.startsWith("The workflow has no operator "))
+    )
+  }
+
+  it should "refuse an operator that refers to a loop variable, whose value would never reach it" in {
+    val refused =
+      Left("Limit refers to loop variables, so it can't be changed during an execution.")
+    val typed = parsed("""{"limit":"$n","operatorType":"Limit"}""")
+    assert(update(typed, insideLoopBlock) == refused)
+    assert(update(typed) == refused)
+
+    def literal = filterOp(new FilterPredicate("line", ComparisonType.EQUAL_TO, "$x"))
+    assert(update(literal, insideLoopBlock).left.exists(_.startsWith("Filter refers to loop")))
+    // outside of every loop block, "$x" is only a text
+    assert(update(literal).isRight)
+    assert(limitIn(update(limitOp(7), insideLoopBlock)) == 7)
   }
 }
