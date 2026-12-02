@@ -20,7 +20,7 @@
 package org.apache.texera.amber.core.storage
 
 import org.apache.texera.amber.core.storage.VFSResourceType._
-import org.apache.texera.amber.core.storage.model.BufferedItemWriter
+import org.apache.texera.amber.core.storage.model.{BufferedItemWriter, VirtualDocument}
 import org.apache.texera.amber.core.storage.result.ResultSchema
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.virtualidentity.{
@@ -29,6 +29,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   PhysicalOpIdentity,
   WorkflowIdentity
 }
+import org.apache.texera.amber.core.workflow.OutputPort.OutputMode.SET_DELTA
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.scalatest.BeforeAndAfterAll
@@ -55,12 +56,18 @@ class ExecutionTablesSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
       input = false
     )
 
-  private def baseUriOf(eid: ExecutionIdentity, port: GlobalPortIdentity, wh: Option[String] = None) =
+  private def baseUriOf(
+      eid: ExecutionIdentity,
+      port: GlobalPortIdentity,
+      wh: Option[String] = None
+  ) =
     VFSURIFactory.createPortBaseURI(wid, eid, port, wh)
 
   /** Makes the table at `uri`, with one commit for each of `commits`, of that many rows. */
-  private def tableWith(uri: URI, schema: Schema, commits: Int*): Unit = {
-    val document = DocumentFactory.createDocument(uri, schema)
+  private def tableWith(uri: URI, schema: Schema, commits: Int*): Unit =
+    fill(DocumentFactory.createDocument(uri, schema), schema, commits)
+
+  private def fill(document: VirtualDocument[_], schema: Schema, commits: Seq[Int]): Unit = {
     val values =
       schema.getAttributes.map(_.getType match {
         case AttributeType.STRING    => "a value"
@@ -88,7 +95,12 @@ class ExecutionTablesSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     val statistics = VFSURIFactory.createRuntimeStatisticsURI(wid, eid)
     val console =
       VFSURIFactory.createConsoleMessagesURI(wid, eid, OperatorIdentity("Python_UDF-operator_1"))
-    tableWith(resultOfFirst, schema, 3, 4)
+    fill(
+      DocumentFactory
+        .createDocument(resultOfFirst, schema, ExecutionTables.resultProperties(SET_DELTA)),
+      schema,
+      Seq(3, 4)
+    )
     tableWith(resultOfSecond, schema)
     tableWith(statistics, ResultSchema.runtimeStatisticsSchema, 2)
     tableWith(console, ResultSchema.consoleMessagesSchema, 5)
@@ -97,7 +109,14 @@ class ExecutionTablesSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     ExecutionLogStore.create(VFSURIFactory.createExecutionLogURI(wid, eid))
 
     ExecutionTables.of(wid, eid, None) should contain theSameElementsAs Seq(
-      ExecutionTable(RESULT, first.serializeAsString, resultOfFirst, 7, bytesOf(resultOfFirst)),
+      ExecutionTable(
+        RESULT,
+        first.serializeAsString,
+        resultOfFirst,
+        7,
+        bytesOf(resultOfFirst),
+        Some(SET_DELTA)
+      ),
       // A table that nothing was written to is there, too.
       ExecutionTable(RESULT, second.serializeAsString, resultOfSecond, 0, 0),
       ExecutionTable(RUNTIME_STATISTICS, "", statistics, 2, bytesOf(statistics)),

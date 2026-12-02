@@ -140,9 +140,14 @@ object DocumentFactory {
     * This document is suitable for storing structural data, i.e. the schema is required to create such document.
     * @param uri the location of the document
     * @param schema the schema of the data stored in the document
+    * @param properties what is stored with the document besides its data
     * @return the created document
     */
-  def createDocument(uri: URI, schema: Schema): VirtualDocument[_] = {
+  def createDocument(
+      uri: URI,
+      schema: Schema,
+      properties: Map[String, String] = Map.empty
+  ): VirtualDocument[_] = {
     uri.getScheme match {
       case VFS_FILE_URI_SCHEME =>
         val IcebergLocation(warehouse, namespace, _, storageKey) = resolveIcebergLocation(uri)
@@ -153,7 +158,8 @@ object DocumentFactory {
           namespace,
           storageKey,
           icebergSchema,
-          overrideIfExists = true
+          overrideIfExists = true,
+          properties
         )
         new IcebergDocument[Tuple](
           namespace,
@@ -213,7 +219,7 @@ object DocumentFactory {
       reuseExisting: Boolean,
       exists: URI => Boolean = documentExists,
       open: URI => VirtualDocument[_] = (u: URI) => openDocument(u)._1,
-      create: (URI, Schema) => VirtualDocument[_] = createDocument
+      create: (URI, Schema) => VirtualDocument[_] = createDocument(_, _)
   ): VirtualDocument[_] =
     if (reuseExisting && exists(uri)) open(uri) else create(uri, schema)
 

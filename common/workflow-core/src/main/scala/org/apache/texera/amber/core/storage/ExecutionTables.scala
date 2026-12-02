@@ -28,6 +28,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
+import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde
 
 import java.net.URI
@@ -36,20 +37,28 @@ import scala.jdk.CollectionConverters._
 /**
   * A table of an execution, and how much it holds now.
   *
-  * @param kind  a result, console messages or statistics.
-  * @param owner what the table belongs to in the execution: the port of a result, as
-  *              `GlobalPortIdentitySerde` writes it, the operator of console messages, and nothing for
-  *              statistics.
+  * @param kind       a result, console messages or statistics.
+  * @param owner      what the table belongs to in the execution: the port of a result, as
+  *                   `GlobalPortIdentitySerde` writes it, the operator of console messages, and
+  *                   nothing for statistics.
+  * @param outputMode how the port of a result puts it out, if the engine said so.
   */
 final case class ExecutionTable(
     kind: VFSResourceType.Value,
     owner: String,
     uri: URI,
     rowCount: Long,
-    bytes: Long
+    bytes: Long,
+    outputMode: Option[OutputMode] = None
 )
 
 object ExecutionTables {
+
+  private val OutputModeProperty = "texera.result.output-mode"
+
+  /** What the table of a result says about the port, for those who do not have the plan. */
+  def resultProperties(outputMode: OutputMode): Map[String, String] =
+    Map(OutputModeProperty -> outputMode.name)
 
   /**
     * The results, console messages and statistics that an execution has stored, as they are now. They
@@ -114,7 +123,8 @@ object ExecutionTables {
         owner,
         uri,
         rowCount = total(table, TOTAL_RECORDS_PROP),
-        bytes = total(table, TOTAL_FILE_SIZE_PROP)
+        bytes = total(table, TOTAL_FILE_SIZE_PROP),
+        outputMode = Option(table.properties().get(OutputModeProperty)).flatMap(OutputMode.fromName)
       )
     }
 

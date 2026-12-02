@@ -22,8 +22,20 @@ package org.apache.texera.amber.engine.architecture.scheduling
 import com.twitter.util.{Future, JavaTimer, Time, Timer}
 import org.apache.pekko.actor.{ActorSystem, Props}
 import org.apache.pekko.testkit.TestKit
-import org.apache.texera.amber.core.storage.VFSURIFactory
-import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
+import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  ExecutionTables,
+  IcebergExecutionNamespaces,
+  VFSResourceType,
+  VFSURIFactory
+}
+import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.core.virtualidentity.{
+  ActorVirtualIdentity,
+  ChannelIdentity,
+  ExecutionIdentity
+}
+import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.core.workflow.{
   GlobalPortIdentity,
   OutputPort,
@@ -49,7 +61,7 @@ import org.apache.texera.amber.engine.architecture.scheduling.config.{
 import org.apache.texera.amber.engine.architecture.worker.statistics.WorkerState
 import org.apache.texera.amber.engine.common.{AmberRuntime, RecordingInlineTimer}
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
-import org.scalatest.BeforeAndAfterAll
+import org.scalatest.{BeforeAndAfterAll, LoneElement}
 import org.scalatest.flatspec.AnyFlatSpecLike
 
 import java.util.concurrent.{CountDownLatch, TimeUnit}
@@ -73,6 +85,7 @@ class RegionExecutionManagerSpec
     extends TestKit(ActorSystem("RegionExecutionManagerSpec", AmberRuntime.pekkoConfig))
     with AnyFlatSpecLike
     with BeforeAndAfterAll
+    with LoneElement
     with RegionExecutionManagerTestSupport {
 
   override def afterAll(): Unit = {
@@ -465,7 +478,7 @@ class RegionExecutionManagerSpec
     // schema is stored as a `Left(cause)`. The manager must surface that real cause rather
     // than discarding it behind a generic "Schema is missing" message.
     val cause = new RuntimeException("User texera1 has no access to dataset 'iris'")
-    val manager = managerWithUnresolvedOutputSchema(cause)
+    val manager = managerWithOutputStorage(Left(cause))
 
     val thrown = intercept[IllegalStateException] {
       await(manager.syncStatusAndTransitionRegionExecutionPhase())
@@ -479,7 +492,7 @@ class RegionExecutionManagerSpec
     // not read "...: null".
     val cause = new NullPointerException()
     assert(cause.getMessage == null)
-    val manager = managerWithUnresolvedOutputSchema(cause)
+    val manager = managerWithOutputStorage(Left(cause))
 
     val thrown = intercept[IllegalStateException] {
       await(manager.syncStatusAndTransitionRegionExecutionPhase())
@@ -489,24 +502,39 @@ class RegionExecutionManagerSpec
     assert(!thrown.getMessage.endsWith("null"))
   }
 
+  it should "create the table of a result with the output mode of its port" in {
+    val executionId = ExecutionIdentity(983205)
+    val schema = Schema().add("text", AttributeType.STRING)
+    new IcebergExecutionNamespaces().create(executionId, None)
+    val manager =
+      managerWithOutputStorage(Right(schema), OutputMode.SINGLE_SNAPSHOT, executionId)
+
+    launchRegion(manager)
+
+    val result = ExecutionTables.of(DEFAULT_WORKFLOW_ID, executionId, None).loneElement
+    assert(result.kind == VFSResourceType.RESULT)
+    assert(result.outputMode.contains(OutputMode.SINGLE_SNAPSHOT))
+    assert(DocumentFactory.openDocument(result.uri)._2.contains(schema))
+  }
+
   /**
-    * Builds a manager for a single-source region whose only output port has an unresolved
-    * schema (`Left(cause)`) and a configured output storage, so that the non-dependee phase
-    * reaches `createOutputPortStorageObjects` and attempts to read that schema.
+    * Builds a manager for a single-source region whose only output port has the given schema and a
+    * configured output storage, so that the non-dependee phase reaches
+    * `createOutputPortStorageObjects` and attempts to read that schema.
     */
-  private def managerWithUnresolvedOutputSchema(
-      cause: Throwable
+  private def managerWithOutputStorage(
+      schema: Either[Throwable, Schema],
+      mode: OutputMode = OutputMode.SET_SNAPSHOT,
+      executionId: ExecutionIdentity = DEFAULT_EXECUTION_ID
   ): RegionExecutionManager = {
     val portId = PortIdentity(0)
-    val baseOp = createSourceOp("schema-missing-op").withOutputPorts(List(OutputPort(portId)))
-    val (outPort, links, _) = baseOp.outputPorts(portId)
-    val physicalOp =
-      baseOp.copy(outputPorts = baseOp.outputPorts.updated(portId, (outPort, links, Left(cause))))
+    val physicalOp = createSourceOp("stored-output-op")
+      .copy(outputPorts = Map(portId -> ((OutputPort(portId, mode = mode), List.empty, schema))))
 
     val workerId = createWorkerId(physicalOp)
     val globalPortId = GlobalPortIdentity(physicalOp.id, portId)
     val storageBase =
-      VFSURIFactory.createPortBaseURI(DEFAULT_WORKFLOW_ID, DEFAULT_EXECUTION_ID, globalPortId)
+      VFSURIFactory.createPortBaseURI(DEFAULT_WORKFLOW_ID, executionId, globalPortId)
     val region = Region(
       RegionIdentity(1),
       physicalOps = Set(physicalOp),

@@ -211,6 +211,7 @@ object IcebergUtil {
     * @param tableName the name of the table.
     * @param tableSchema the schema of the table.
     * @param overrideIfExists whether to drop and recreate the table if it exists.
+    * @param properties further properties of the table.
     * @return the created Iceberg table.
     */
   def createTable(
@@ -218,10 +219,11 @@ object IcebergUtil {
       tableNamespace: String,
       tableName: String,
       tableSchema: IcebergSchema,
-      overrideIfExists: Boolean
+      overrideIfExists: Boolean,
+      properties: Map[String, String] = Map.empty
   ): Table = {
 
-    val tableProperties = Map(
+    val tableProperties = properties ++ Map(
       TableProperties.COMMIT_NUM_RETRIES -> StorageConfig.icebergTableCommitNumRetries.toString,
       TableProperties.COMMIT_MAX_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMaxRetryWaitMs.toString,
       TableProperties.COMMIT_MIN_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMinRetryWaitMs.toString
