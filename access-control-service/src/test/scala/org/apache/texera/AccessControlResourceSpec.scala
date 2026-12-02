@@ -55,7 +55,7 @@ class AccessControlResourceSpec
     with MockTexeraDB {
 
   private val testURI: String = "http://localhost:8080/"
-  private val testPath: String = "/api/executions/1/stats/1"
+  private val testPath: String = "/wsapi/workflow-websocket"
 
   // The host:port the managing service records for a computing unit when it
   // creates the pod. The access-control-service routes to this recorded URI.
@@ -407,10 +407,11 @@ class AccessControlResourceSpec
     assertOkHost(response)
   }
 
-  it should "authorize the /api/executions/result/export route" in {
-    val response = mockRequest("/api/executions/result/export", Some(testCU.getCuid.toString)).get()
-
-    response.getStatus shouldBe Response.Status.OK.getStatusCode
+  it should "not route the statistics and results of executions to a computing unit" in {
+    // The Dashboard Service reads them.
+    Seq("/api/executions/1/stats/1", "/api/executions/result/export/local").foreach { path =>
+      assertForbidden(mockRequest(path, Some(testCU.getCuid.toString)).get())
+    }
   }
 
   it should "ignore an empty access-token query parameter and fall back to the Authorization header" in {

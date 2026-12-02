@@ -155,6 +155,17 @@ spec:
       backendRefs:
         - name: webserver-svc
           port: 8080
+    # An export streams a whole result, so Envoy's 15s default would cut it off mid-body. "0s" also
+    # drops the stream idle timeout, as for a version zip above.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/executions/result/export
+      timeouts:
+        request: "0s"
+      backendRefs:
+        - name: webserver-svc
+          port: 8080
     - matches:
         - path:
             type: PathPrefix
@@ -183,12 +194,6 @@ spec:
         - path:
             type: PathPrefix
             value: /wsapi
-        - path:
-            type: RegularExpression
-            value: "^/api/executions/\\d+/stats/\\d+$"
-        - path:
-            type: PathPrefix
-            value: /api/executions/result/export
         - path:
             type: PathPrefix
             value: /api/pve

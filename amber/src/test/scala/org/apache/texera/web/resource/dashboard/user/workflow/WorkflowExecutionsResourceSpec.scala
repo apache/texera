@@ -240,9 +240,9 @@ class WorkflowExecutionsResourceSpec
 
   // ─── helpers ──────────────────────────────────────────────────────────────
 
-  private def insertComputingUnit(): WorkflowComputingUnit = {
+  private def insertComputingUnit(ownerUid: Integer = testUser.getUid): WorkflowComputingUnit = {
     val unit = new WorkflowComputingUnit
-    unit.setUid(testUser.getUid)
+    unit.setUid(ownerUid)
     unit.setName("test-unit-" + UUID.randomUUID().toString.substring(0, 8))
     unit.setCreationTime(new Timestamp(System.currentTimeMillis()))
     unit.setType(WorkflowComputingUnitTypeEnum.local)
@@ -1270,7 +1270,7 @@ class WorkflowExecutionsResourceSpec
 
   private val foreignOwnerEmail = "owner2@example.com"
 
-  private def seedForeignDatasetOwner(): Integer = {
+  private def seedOtherUser(): Integer = {
     val ownerUid = Integer.valueOf(testUserId + 2)
     getDSLContext.deleteFrom(USER).where(USER.UID.eq(ownerUid)).execute()
     val owner = new User
@@ -1310,7 +1310,7 @@ class WorkflowExecutionsResourceSpec
   // per-operator union observable, since one restricted source cannot tell a merge from
   // an overwrite.
   private def seedRestrictedWorkflow(): Unit = {
-    val ownerUid = seedForeignDatasetOwner()
+    val ownerUid = seedOtherUser()
     seedForeignDataset(ownerUid, "LockedDS", downloadable = false)
     seedForeignDataset(ownerUid, "LockedDS2", downloadable = false)
     seedForeignDataset(ownerUid, "OpenDS", downloadable = true)
@@ -1368,7 +1368,7 @@ class WorkflowExecutionsResourceSpec
   // fails on timeout instead of hanging the suite.
   it should "terminate on a workflow whose links form a cycle" in {
     grantReadAccess()
-    val ownerUid = seedForeignDatasetOwner()
+    val ownerUid = seedOtherUser()
     seedForeignDataset(ownerUid, "CycleDS", downloadable = false)
     testWorkflow.setContent(
       s"""{
@@ -1522,8 +1522,11 @@ class WorkflowExecutionsResourceSpec
     // One operator takes the streaming branch instead, whose "no execution" outcome is
     // reported through the JSON error body rather than as an escaping exception.
     grantReadAccess()
+    val unit = insertComputingUnit()
     val response = resource.exportResultToLocal(
-      Json.stringify(Json.toJson(exportRequest(List(OperatorExportInfo("op-1", "csv")), 0))),
+      Json.stringify(
+        Json.toJson(exportRequest(List(OperatorExportInfo("op-1", "csv")), unit.getCuid))
+      ),
       tokenFor(UserRoleEnum.REGULAR)
     )
     assert(response.getStatus == 500)
@@ -1551,8 +1554,27 @@ class WorkflowExecutionsResourceSpec
   it should "deny an export request from a user without workflow read access" in {
     // No operators are needed: before the fix this returns a spurious 200 success
     // without consulting workflow access at all.
-    val response = resource.exportResultToDataset(exportRequest(Nil, 0), session(testUser))
+    val unit = insertComputingUnit()
+    val response =
+      resource.exportResultToDataset(exportRequest(Nil, unit.getCuid), session(testUser))
     assert(response.getStatus == Response.Status.UNAUTHORIZED.getStatusCode)
+  }
+
+  "An export" should "be denied to a user who cannot use the computing unit" in {
+    grantReadAccess()
+    val unit = insertComputingUnit(ownerUid = seedOtherUser())
+    insertExecution(cuid = unit.getCuid)
+    val request = exportRequest(List(OperatorExportInfo("op-1", "csv")), unit.getCuid)
+
+    Seq(
+      resource.exportResultToDataset(request, session(testUser)),
+      resource.exportResultToLocal(
+        Json.stringify(Json.toJson(request)),
+        tokenFor(UserRoleEnum.REGULAR)
+      )
+    ).foreach { response =>
+      assert(response.getStatus == Response.Status.UNAUTHORIZED.getStatusCode)
+    }
   }
 
 }

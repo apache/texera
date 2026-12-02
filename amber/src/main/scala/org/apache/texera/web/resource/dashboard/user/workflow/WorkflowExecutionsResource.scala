@@ -34,12 +34,12 @@ import org.apache.texera.amber.engine.architecture.logreplay.{ReplayDestination,
 import org.apache.texera.amber.engine.common.Utils.{maptoStatusCode, stringToAggregatedState}
 import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.auth.util.WorkflowAccess
+import org.apache.texera.auth.util.{ComputingUnitAccess, WorkflowAccess}
 import org.apache.texera.auth.{JwtParser, SessionUser}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.SqlServer.withTransaction
 import org.apache.texera.dao.jooq.generated.Tables._
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
+import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.WorkflowExecutionsDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.{WorkflowExecutions, User => UserPojo}
 import org.apache.texera.web.model.http.request.result.ResultExportRequest
@@ -729,11 +729,16 @@ class WorkflowExecutionsResource {
     Response.ok(restrictionMap).build()
   }
 
+  /** The results are those of the last execution on a computing unit, so the user has to be able to use it. */
+  private def mayExport(request: ResultExportRequest, uid: Integer): Boolean =
+    WorkflowAccess.hasReadAccess(request.workflowId, uid) &&
+      ComputingUnitAccess.getComputingUnitAccess(request.computingUnitId, uid) != PrivilegeEnum.NONE
+
   @POST
   @Path("/result/export/dataset")
   @RolesAllowed(Array("REGULAR", "ADMIN"))
   def exportResultToDataset(request: ResultExportRequest, @Auth user: SessionUser): Response = {
-    if (!WorkflowAccess.hasReadAccess(request.workflowId, user.getUser.getUid)) {
+    if (!mayExport(request, user.getUser.getUid)) {
       workflowAccessDeniedResponse
     } else {
       try {
@@ -773,7 +778,7 @@ class WorkflowExecutionsResource {
       }
 
       val request = Json.parse(requestJson).as[ResultExportRequest]
-      if (!WorkflowAccess.hasReadAccess(request.workflowId, user.getUser.getUid)) {
+      if (!mayExport(request, user.getUser.getUid)) {
         workflowAccessDeniedResponse
       } else {
         val resultExportService =
