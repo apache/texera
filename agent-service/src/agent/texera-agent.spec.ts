@@ -19,6 +19,7 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { TexeraAgent } from "./texera-agent";
+import { buildSystemPrompt } from "./prompts";
 import { AgentState, INITIAL_STEP_ID, type ReActStep } from "../types/agent";
 import { MockLanguageModelV4 } from "ai/test";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
@@ -286,15 +287,6 @@ describe("TexeraAgent", () => {
       expect(enabled.get_workflow).toBe(true);
       expect(enabled.get_operator_result).toBe(true);
     });
-
-    test("restricting the allowed operator types rewrites the system prompt", () => {
-      const before = agent.getSystemInfo().systemPrompt;
-
-      agent.updateSettings({ allowedOperatorTypes: ["CSVFileScan"] });
-
-      expect(agent.getSystemInfo().systemPrompt).not.toBe(before);
-      expect(agent.getSettings().allowedOperatorTypes).toEqual(["CSVFileScan"]);
-    });
   });
 
   describe("clients", () => {
@@ -557,6 +549,29 @@ afterEach(() => {
   fetchSpy.mockRestore();
 });
 
+describe("initialize", () => {
+  let saved: unknown;
+
+  beforeEach(() => {
+    // An operator metadata store that has not loaded yet, so initialize() fetches it.
+    saved = (WorkflowSystemMetadata as any).instance;
+    (WorkflowSystemMetadata as any).instance = undefined;
+  });
+
+  afterEach(() => {
+    (WorkflowSystemMetadata as any).instance = saved;
+  });
+
+  test("sets the system prompt even when the operator metadata cannot be fetched", async () => {
+    // The fetch tripwire makes the metadata request fail, as when the backend is briefly down.
+    const agent = makeAgent();
+    await agent.initialize();
+    expect(WorkflowSystemMetadata.getInstance().isInitialized()).toBe(false);
+    expect(agent.getSystemInfo().systemPrompt).toBe(buildSystemPrompt());
+    expect(agent.getSettings().systemPrompt).toBe(buildSystemPrompt());
+  });
+});
+
 /**
  * sendMessage was the largest untested region in the file. Everything it needs is in-process:
  * `ai/test` supplies a model that never reaches the network, so the ReAct loop, its usage
@@ -610,6 +625,8 @@ describe("sendMessage", () => {
     expect(call.tools.map((t: any) => t.name)).toEqual([
       "get_workflow",
       "get_operator_result",
+      "list_operator_types",
+      "get_operator_schema",
       "deleteOperator",
       "addOperator",
       "modifyOperator",
@@ -919,12 +936,16 @@ describe("sendMessage", () => {
     expect(call.tools.map((t: any) => t.name)).toEqual([
       "get_workflow",
       "get_operator_result",
+      "list_operator_types",
+      "get_operator_schema",
       "deleteOperator",
       "addOperator",
     ]);
     expect(agent.getSystemInfo().tools.map(t => [t.name, t.enabled])).toEqual([
       ["get_workflow", true],
       ["get_operator_result", true],
+      ["list_operator_types", true],
+      ["get_operator_schema", true],
       ["deleteOperator", true],
       ["addOperator", true],
       ["modifyOperator", false],
@@ -1123,6 +1144,123 @@ describe("sendMessage", () => {
       const prompt = promptOf((model as any).doGenerateCalls[2]);
       expect(prompt.slice(-2)).toEqual([{ assistant: [notice("2 steps")] }, { user: "continue" }]);
       expect(JSON.stringify(prompt).split(notice("2 steps")).length).toBe(2);
+    });
+  });
+
+  test("the two operator tools cannot be switched off", async () => {
+    // The prompt sends the model to them, and nothing else describes an operator type.
+    const model = textModel("ok");
+    const agent = makeAgentWith(model);
+    agent.updateSettings({ disabledTools: new Set(["list_operator_types", "get_operator_schema", "addOperator"]) });
+    await agent.sendMessage("go");
+    const call = (model as any).doGenerateCalls[0];
+    expect(call.tools.map((t: any) => t.name)).toEqual([
+      "get_workflow",
+      "get_operator_result",
+      "list_operator_types",
+      "get_operator_schema",
+      "deleteOperator",
+      "modifyOperator",
+    ]);
+    expect(
+      agent
+        .getSystemInfo()
+        .tools.filter(t => !t.enabled)
+        .map(t => t.name)
+    ).toEqual(["addOperator"]);
+  });
+
+  describe("operator types", () => {
+    const op = (operatorType: string, description: string) => ({
+      operatorType,
+      jsonSchema: { type: "object", properties: {} },
+      additionalMetadata: {
+        userFriendlyName: operatorType,
+        operatorDescription: description,
+        inputPorts: [],
+        outputPorts: [{}],
+      },
+    });
+    let saved: unknown;
+
+    beforeEach(() => {
+      saved = (WorkflowSystemMetadata as any).instance;
+      (WorkflowSystemMetadata as any).instance = undefined;
+      WorkflowSystemMetadata.getInstance().loadFromMetadata({
+        operators: [op("Split", "Split data to two different ports"), op("CSVFileScan", "Read a CSV file")],
+      } as any);
+    });
+
+    afterEach(() => {
+      (WorkflowSystemMetadata as any).instance = saved;
+    });
+
+    test("an agent with default settings lists the types, then looks up and adds any of them", async () => {
+      // No list of allowed types stands between the agent and the metadata.
+      const agent = makeAgentWith(
+        scriptedModel([
+          { call: "list_operator_types", input: {} },
+          { call: "get_operator_schema", input: { operatorTypes: ["Split"] } },
+          { call: "addOperator", input: { operatorId: "op1", operatorType: "Split", properties: {}, summary: "s" } },
+          "done",
+        ])
+      );
+      compileOk();
+      await agent.sendMessage("split the data");
+      const [listed, lookedUp, added] = agent.getAllSteps().slice(1, 4);
+      expect(listed.toolResults?.[0]?.output).toBe(
+        "CSVFileScan: Read a CSV file\nSplit: Split data to two different ports"
+      );
+      expect(JSON.parse(String(lookedUp.toolResults?.[0]?.output))).toEqual({
+        Split: { description: "Split data to two different ports", properties: {}, required: [] },
+      });
+      expect(added.toolResults?.[0]?.isError).toBeFalsy();
+      expect(
+        agent
+          .getWorkflowState()
+          .getAllOperators()
+          .map(o => o.operatorType)
+      ).toEqual(["Split"]);
+    });
+
+    test("the lookup and the add tool refuse a type that does not exist", async () => {
+      const agent = makeAgentWith(
+        scriptedModel([
+          { call: "get_operator_schema", input: { operatorTypes: ["Pivot"] } },
+          { call: "addOperator", input: { operatorId: "op1", operatorType: "Pivot", properties: {}, summary: "s" } },
+          "done",
+        ])
+      );
+      await agent.sendMessage("pivot the data");
+      const [lookedUp, added] = agent.getAllSteps().slice(1, 3);
+      // Both answer in the same shape, as every tool does.
+      expect(lookedUp.toolResults?.[0]).toMatchObject({
+        isError: true,
+        output: "[ERROR] No such operator types: Pivot. list_operator_types names the types that exist.",
+      });
+      expect(added.toolResults?.[0]?.isError).toBe(true);
+      expect(String(added.toolResults?.[0]?.output)).toStartWith(
+        '[ERROR] Unknown operator type: "Pivot". list_operator_types names the types that exist.'
+      );
+      expect(agent.getWorkflowState().getAllOperators()).toEqual([]);
+    });
+
+    test("a lookup of more than 20 types is refused with a hint to ask again", async () => {
+      const model = scriptedModel([
+        { call: "get_operator_schema", input: { operatorTypes: Array.from({ length: 21 }, () => "Split") } },
+        "done",
+      ]);
+      const agent = makeAgentWith(model);
+      await agent.sendMessage("look up everything");
+      const lookedUp = agent.getAllSteps()[1];
+      expect(lookedUp.toolResults?.[0]?.isError).toBe(true);
+      expect(String(lookedUp.toolResults?.[0]?.output)).toContain(
+        "Ask for at most 20 operator types in one call, then call again for the rest."
+      );
+      // The model reads the hint in the next call, and no schema came back.
+      const nextPrompt = JSON.stringify(promptOf((model as any).doGenerateCalls[1]));
+      expect(nextPrompt).toContain("Ask for at most 20 operator types in one call, then call again for the rest.");
+      expect(nextPrompt).not.toContain("Split data to two different ports");
     });
   });
 
