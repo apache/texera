@@ -27,6 +27,10 @@ tags: [external-api]
 
 [Home](../../) > [External Api](../)
 
+{{< alert color="warning" title="Note" >}}
+This operator can no longer run. Apache Texera removed its Twitter client library in 1.1.0-incubating for licensing reasons, so running it fails with "Twitter source operator is no longer executable in Apache Texera." The operator is kept only so that workflows created with earlier versions still open.
+{{< /alert >}}
+
 ### Input Properties
 
 | Property | Requirement | Type | Default | Description |
