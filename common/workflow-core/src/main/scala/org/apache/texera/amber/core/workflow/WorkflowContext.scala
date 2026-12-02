@@ -38,5 +38,8 @@ class WorkflowContext(
     var cuid: Option[Int] = None,
     // The Lakekeeper catalog name this execution writes into; becomes the `/wh/<name>`
     // URI segment. None routes to the shared default warehouse.
-    var warehouse: Option[String] = None
+    var warehouse: Option[String] = None,
+    // How many seconds each logical operator took in the last successful execution of the workflow,
+    // by its id, for the scheduler. Empty when that is not known.
+    var costHints: Map[String, Double] = Map.empty
 )

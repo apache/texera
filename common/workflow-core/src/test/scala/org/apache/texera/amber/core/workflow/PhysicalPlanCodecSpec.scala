@@ -38,6 +38,7 @@ import org.apache.texera.amber.core.workflow.PhysicalPlanRoundTrip.{assertRoundT
 import org.json4s.jackson.JsonMethods.{parse, pretty}
 import org.scalatest.flatspec.AnyFlatSpec
 
+import java.net.URI
 import java.nio.charset.StandardCharsets.UTF_8
 
 class PhysicalPlanCodecSpec extends AnyFlatSpec {
@@ -91,9 +92,16 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
 
   private def context(
       settings: WorkflowSettings = WorkflowSettings(400, ExecutionMode.PIPELINED),
-      warehouse: Option[String] = None
+      warehouse: Option[String] = None,
+      costHints: Map[String, Double] = Map.empty
   ): WorkflowContext =
-    new WorkflowContext(workflowId, executionId, settings, warehouse = warehouse)
+    new WorkflowContext(
+      workflowId,
+      executionId,
+      settings,
+      warehouse = warehouse,
+      costHints = costHints
+    )
 
   private def planOf(operators: PhysicalOp*): ExecutionPlan =
     ExecutionPlan(context(), PhysicalPlan(operators.toSet, Set.empty))
@@ -155,9 +163,12 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
         ExecutionMode.MATERIALIZED,
         Set(GlobalPortIdentity(udf.id, port0), GlobalPortIdentity(globalAgg.id, port0))
       ),
-      warehouse = Some("my-warehouse")
+      warehouse = Some("my-warehouse"),
+      costHints = Map("udf" -> 12.5, "agg" -> 0.0, "an operator of before" -> 1e-9)
     ),
-    linked(Seq(scan, udf, localAgg, globalAgg), links)
+    linked(Seq(scan, udf, localAgg, globalAgg), links),
+    replay = Some(ReplaySource(new URI("file:///logs/7/41/"), "Replay_1")),
+    replayLog = Some(new URI("file:///logs/7/42/"))
   )
   private val fullJson = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(fullPlan))
 
@@ -195,6 +206,15 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
         .map(_.getName)
         .toSet == Set("cuid"),
       hint
+    )
+  }
+
+  it should "know every field of the plan" in {
+    val bare = ExecutionPlan(context(), PhysicalPlan(Set.empty, Set.empty))
+    assert(
+      fullPlan.productIterator.zip(bare.productIterator).forall {
+        case (full, empty) => full != empty
+      }
     )
   }
 
@@ -358,10 +378,16 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
   it should "write a link once that a port lists twice" in {
     val link = links.head
     val twice = fullPlan.plan.setOperator(fullPlan.plan.getOperator(udf.id).addInputLink(link))
-    val read = PhysicalPlanCodec.decode(
-      PhysicalPlanCodec.encode(ExecutionPlan(fullPlan.context, twice))
-    )
+    val read = PhysicalPlanCodec.decode(PhysicalPlanCodec.encode(fullPlan.copy(plan = twice)))
     assertSame(fullPlan, read)
+  }
+
+  it should "write the cost hints of many operators in the same order" in {
+    val hints = ('a' to 'z').map(name => name.toString -> name.toDouble)
+    val texts = Seq(hints, hints.reverse).map(hints =>
+      assertRoundTrips(planOf().copy(context = context(costHints = hints.toMap)))
+    )
+    assert(texts.distinct.size == 1)
   }
 
   // ----- a plan that was read back -----
@@ -395,6 +421,19 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       assert(
         writeRefusal(operator("op").withPartitionRequirement(List(Some(partition)))) ==
           "Operator op-main lacks an attribute to partition on."
+      )
+    )
+  }
+
+  it should "not write where a replay log is when that is not an absolute URI" in {
+    val relative = new URI("logs/7/42/")
+    Seq(
+      planOf().copy(replayLog = Some(relative)),
+      planOf().copy(replay = Some(ReplaySource(relative, "Replay_1")))
+    ).foreach(plan =>
+      assert(
+        refusal(PhysicalPlanCodec.encode(plan)) ==
+          "The replay log location 'logs/7/42/' of the plan is not an absolute URI."
       )
     )
   }
@@ -525,6 +564,13 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
         "no type of the attribute Ünïcode LARGE_BINARY"
       )
     )
+  }
+
+  it should "not read where a replay log is when that is not an absolute URI" in {
+    Seq("file:///logs/7/41/", "file:///logs/7/42/").foreach { location =>
+      assert(refusalWith(location, "logs").contains("'logs' of the plan is not an absolute URI"))
+      assert(refusalWith(location, "a log").contains("'a log' of the plan is not a URI"))
+    }
   }
 
   private val stored = PhysicalPlanCodec.encode(fullPlan)

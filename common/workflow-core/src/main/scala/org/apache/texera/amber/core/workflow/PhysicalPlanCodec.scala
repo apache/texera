@@ -36,7 +36,9 @@ import org.json4s.jackson.JsonMethods
 import org.json4s.{JInt, JObject, JValue}
 import scalapb.json4s.{JsonFormat, JsonFormatException}
 
+import java.net.{URI, URISyntaxException}
 import java.nio.charset.StandardCharsets.UTF_8
+import scala.collection.immutable.TreeMap
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.IteratorHasAsScala
 
@@ -123,7 +125,7 @@ object PhysicalPlanCodec {
     *                                  operator lacks an attribute to partition on
     */
   def encode(execution: ExecutionPlan): StoredPhysicalPlan = {
-    val ExecutionPlan(context, plan) = execution
+    val ExecutionPlan(context, plan, replay, replayLog) = execution
     val schemas = mutable.LinkedHashMap.empty[StoredSchema, Int]
     val operators = plan.operators.toSeq
       .sortBy(_.id.toProtoString)
@@ -136,7 +138,12 @@ object PhysicalPlanCodec {
       warehouse = context.warehouse,
       schemas = schemas.keys.toSeq,
       operators = operators,
-      links = linksInPortOrder(plan)
+      links = linksInPortOrder(plan),
+      replay = replay.map(replay =>
+        StoredReplaySource(absolute(replay.logLocation).toString, replay.interaction)
+      ),
+      replayLogLocation = replayLog.map(absolute(_).toString),
+      costHints = TreeMap.from(context.costHints)
     )
   }
 
@@ -250,7 +257,8 @@ object PhysicalPlanCodec {
       workflowId = needed(stored.workflowId, "id of its workflow"),
       executionId = needed(stored.executionId, "id of its execution"),
       workflowSettings = decodeSettings(needed(stored.settings, "settings")),
-      warehouse = stored.warehouse
+      warehouse = stored.warehouse,
+      costHints = stored.costHints
     )
     if (stored.operators.isEmpty) refuse("The plan has no operators.")
     val schemas = stored.schemas.map(decodeSchema)
@@ -263,8 +271,22 @@ object PhysicalPlanCodec {
     catch {
       case e: IllegalArgumentException => refuse("The links of the plan form a cycle.", e)
     }
-    ExecutionPlan(context, plan)
+    ExecutionPlan(
+      context,
+      plan,
+      stored.replay.map(replay =>
+        ReplaySource(decodeLocation(replay.logLocation), replay.interaction)
+      ),
+      stored.replayLogLocation.map(decodeLocation)
+    )
   }
+
+  private def decodeLocation(stored: String): URI =
+    try absolute(new URI(stored))
+    catch {
+      case e: URISyntaxException =>
+        refuse(s"The replay log location '$stored' of the plan is not a URI.", e)
+    }
 
   private def decodeSettings(stored: StoredWorkflowSettings): WorkflowSettings = {
     if (stored.dataTransferBatchSize < 1) {
@@ -415,6 +437,10 @@ object PhysicalPlanCodec {
       .diff(items.distinct)
       .headOption
       .foreach(item => refuse(s"The plan has the ${show(item)} twice."))
+
+  private def absolute(replayLog: URI): URI =
+    if (replayLog.isAbsolute) replayLog
+    else refuse(s"The replay log location '$replayLog' of the plan is not an absolute URI.")
 
   private def needed[A](part: Option[A], what: String): A =
     part.getOrElse(refuse(s"The plan has no $what."))

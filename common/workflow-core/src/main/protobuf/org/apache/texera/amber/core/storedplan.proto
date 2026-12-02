@@ -56,6 +56,22 @@ message StoredPhysicalPlan {
   repeated StoredPhysicalOp operators = 6;
   // Every link once. A port lists the links that join it in this order.
   repeated PhysicalLink links = 7;
+  // What to replay of an earlier execution. Absent: nothing.
+  StoredReplaySource replay = 8;
+  // Where the execution writes its replay log, an absolute URI. Absent: it writes none.
+  optional string replayLogLocation = 9;
+  // How many seconds each logical operator took in the last successful execution of the workflow, by
+  // its id. The workflow can have changed since, so an operator can be missing, and one can be named
+  // that the plan does not have.
+  map<string, double> costHints = 10;
+}
+
+// The replay log of an earlier execution, up to one interaction.
+message StoredReplaySource {
+  // Where the log is, an absolute URI.
+  string logLocation = 1;
+  // The id of the embedded control message to replay up to.
+  string interaction = 2;
 }
 
 message StoredWorkflowSettings {

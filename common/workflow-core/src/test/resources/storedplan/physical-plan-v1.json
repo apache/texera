@@ -329,5 +329,15 @@
         "layerName": "localAgg"
       }
     }
-  ]
+  ],
+  "replay": {
+    "logLocation": "file:///logs/7/41/",
+    "interaction": "Replay_1"
+  },
+  "replayLogLocation": "file:///logs/7/42/",
+  "costHints": {
+    "agg": 0.0,
+    "an operator of before": 1.0E-9,
+    "udf": 12.5
+  }
 }
