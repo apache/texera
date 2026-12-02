@@ -76,6 +76,13 @@ always did. To exercise the real flow, fill in the `USER_SYS_GOOGLE_SMTP_*` cred
 and `export USER_SYS_EMAIL_VERIFICATION=true` — an explicit export always wins over the
 default set here.
 
+To let an execution use only its own namespace of the Iceberg catalog, as a deployment can,
+`export STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED=true` before the first `up`, and before every
+one after that. `up` then also starts OpenFGA, and Lakekeeper once `texera-web` answers. A
+Lakekeeper that already has data does not take this up by itself and cannot drop it, so
+switching needs a fresh start: `docker compose -p texera-local-dev down -v`, which deletes all
+local data.
+
 ## Layout
 
 ```
@@ -84,6 +91,8 @@ bin/local-dev/
 ├── tui.py                        Textual dashboard surfaced by `bin/local-dev.sh -i`
 ├── docker-compose.override.yml   overlay on top of bin/single-node/docker-compose.yml
 │                                 (host-LAN-IP RustFS endpoint, Lakekeeper warehouse, etc.)
+├── docker-compose.catalog-auth.yml
+│                                 the same for bin/single-node/docker-compose.catalog-auth.yml
 └── tests/
     ├── test_local_dev_sh.sh      bash smoke: license header, syntax, version, --help,
     │                             error-on-bad-input, regression guards
