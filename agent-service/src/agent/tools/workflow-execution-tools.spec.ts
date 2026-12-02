@@ -822,25 +822,39 @@ describe("executeOperatorAndFormat - request construction", () => {
 });
 
 describe("executeOperatorAndFormat - abort and callback failures", () => {
-  test("re-throws AbortError raised by the HTTP layer", async () => {
+  test("ends at once when it is aborted, but still waits for the execution that is being created", async () => {
     const { state, target } = makeLinearState();
-    const abortErr = new Error("aborted");
-    abortErr.name = "AbortError";
-    setFetchRejecting(abortErr);
+    const controller = new AbortController();
+    const creation = Promise.withResolvers<Response>();
+    fetchSpy.mockImplementation((async (url: string) => {
+      if (url === CREATE_URL) {
+        controller.abort();
+        return creation.promise;
+      }
+      return legacyJsonResponse({ success: true, state: "Completed", operators: {} });
+    }) as typeof fetch);
 
     await expect(
-      executeOperatorAndFormat(state, makeConfig(), target, { abortSignal: new AbortController().signal })
-    ).rejects.toThrow("aborted");
+      executeOperatorAndFormat(state, makeConfig(), target, { abortSignal: controller.signal })
+    ).rejects.toHaveProperty("name", "AbortError");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // The computing unit ends an execution after its time limit only while somebody waits for it.
+    creation.resolve(new Response(JSON.stringify({ eid: EXECUTION_ID }), { status: 201 }));
+    await Bun.sleep(0);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(requestBody(1).executionId).toBe(EXECUTION_ID);
   });
 
-  test("passes the abort signal to both requests", async () => {
+  test("creates nothing when it was aborted before", async () => {
     const { state, target } = makeLinearState();
-    const { signal } = new AbortController();
     setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
 
-    await executeOperatorAndFormat(state, makeConfig(), target, { abortSignal: signal });
+    await expect(
+      executeOperatorAndFormat(state, makeConfig(), target, { abortSignal: AbortSignal.abort() })
+    ).rejects.toHaveProperty("name", "AbortError");
 
-    expect(fetchSpy.mock.calls.map(([, init]: [string, RequestInit]) => init.signal)).toEqual([signal, signal]);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   test("wraps a throwing onResult callback into an error result", async () => {

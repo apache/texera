@@ -255,13 +255,34 @@ function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string
 }
 
 /**
+ * What `work` comes to, unless the signal aborts before. The work goes on then, so it is not started when the
+ * signal has aborted already.
+ */
+async function untilAborted<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return work();
+  }
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([work(), aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/**
  * Executes a workflow as the user: the Dashboard Service creates the execution and has the computing unit start
  * it, and the unit answers with the results once it has ended.
+ *
+ * The unit ends the execution after the time limit, but only while this waits for it there. So nothing here is
+ * aborted halfway.
  */
 async function executeWorkflowHttp(
   config: ExecutionConfig,
-  logicalPlan: LogicalPlan,
-  options: { abortSignal?: AbortSignal } = {}
+  logicalPlan: LogicalPlan
 ): Promise<WorkflowExecutionSummary> {
   const backendConfig = getBackendConfig();
 
@@ -285,7 +306,6 @@ async function executeWorkflowHttp(
         Authorization: `Bearer ${config.userToken}`,
       },
       body: JSON.stringify(body),
-      signal: options.abortSignal,
     });
 
   try {
@@ -327,9 +347,6 @@ async function executeWorkflowHttp(
 
     return adaptLegacySyncExecutionResult(await response.json());
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw error;
-    }
     log.error({ err: error }, "execution failed");
     return {
       state: WorkflowExecutionState.ERROR,
@@ -419,9 +436,10 @@ export async function executeOperatorAndFormat(
       }
     }
 
-    const result: WorkflowExecutionSummary = await executeWorkflowHttp(config, logicalPlan, {
-      abortSignal: options.abortSignal,
-    });
+    const result: WorkflowExecutionSummary = await untilAborted(
+      () => executeWorkflowHttp(config, logicalPlan),
+      options.abortSignal
+    );
 
     if (result.state !== WorkflowExecutionState.COMPLETED) {
       const operatorErrors =
