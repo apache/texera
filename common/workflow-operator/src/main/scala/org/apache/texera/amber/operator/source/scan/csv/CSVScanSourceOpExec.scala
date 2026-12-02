@@ -146,17 +146,23 @@ object CSVScanSourceOpExec {
     }
   }
 
+  /**
+    * The parser overflows when it stores the first value over the limit, whose index is the limit.
+    * The JVM leaves out the message of an exception that compiled code has thrown often, and with
+    * it the index; then the number of values that the parser has counted in the row tells.
+    */
   private[csv] def isColumnOverflow(e: TextParsingException, maxColumns: Int): Boolean =
     Option(e.getCause)
       .collect { case aioobe: ArrayIndexOutOfBoundsException => aioobe }
-      .exists(aioobe => aioobeIndex(aioobe).exists(_ == maxColumns))
+      .exists { aioobe =>
+        if (aioobe.getMessage == null) e.getColumnIndex > maxColumns
+        else aioobeIndex(aioobe.getMessage).contains(maxColumns)
+      }
 
-  private def aioobeIndex(aioobe: ArrayIndexOutOfBoundsException): Option[Int] = {
-    val msg = Option(aioobe.getMessage).getOrElse("")
-    Try(msg.trim.toInt).toOption.orElse {
-      raw"Index (\d+) out of bounds".r.findFirstMatchIn(msg).map(_.group(1).toInt)
+  private def aioobeIndex(message: String): Option[Int] =
+    Try(message.trim.toInt).toOption.orElse {
+      raw"Index (\d+) out of bounds".r.findFirstMatchIn(message).map(_.group(1).toInt)
     }
-  }
 
   private[csv] def columnOverflowMessage(maxColumns: Int): String =
     s"Max columns of $maxColumns exceeded."
