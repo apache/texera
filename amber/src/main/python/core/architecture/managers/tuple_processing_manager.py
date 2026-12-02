@@ -28,6 +28,8 @@ class TupleProcessingManager:
         self.current_input_port_id: Optional[PortIdentity] = None
         self.current_input_tuple_iter: Optional[Iterator[Tuple]] = None
         self.current_output_tuple: Optional[Tuple] = None
+        # The (external) output port index current_output_tuple targets.
+        self.current_output_port: int = 0
         self.current_internal_marker: Optional[InternalMarker] = None
         self.context_switch_condition: Condition = Condition()
         self.finished_current: Event = Event()
@@ -42,6 +44,15 @@ class TupleProcessingManager:
 
     def get_output_tuple(self) -> Optional[Tuple]:
         ret, self.current_output_tuple = self.current_output_tuple, None
+        return ret
+
+    def get_output_tuple_and_port(self) -> Tuple[Optional[Tuple], int]:
+        """
+        Consume the current output tuple together with the output port it
+        targets; the port falls back to 0 for the next output.
+        """
+        ret = self.current_output_tuple, self.current_output_port
+        self.current_output_tuple, self.current_output_port = None, 0
         return ret
 
     def get_input_port_id(self) -> int:

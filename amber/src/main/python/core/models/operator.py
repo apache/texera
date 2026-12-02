@@ -33,6 +33,7 @@ from typing import (
 )
 
 from . import Table, TableLike, Tuple, TupleLike, Batch, BatchLike, Schema
+from .port_output import PortOutput
 from .state import State
 from .table import all_output_to_tuple
 
@@ -42,12 +43,15 @@ import base64
 def require_yielded(result, method_name: str):
     """
     Catch the common case of a user method such as process_table using
-    `return` instead of `yield`: it rejects a returned None, Tuple, dict or
-    DataFrame, which would otherwise fail later with a confusing error.
+    `return` instead of `yield`: it rejects a returned None, Tuple, dict,
+    DataFrame or PortOutput, which would otherwise fail later with a confusing
+    error.
     Other values (e.g. a list, or a pandas Series) are passed through
     unchecked.
     """
-    if result is None or isinstance(result, (Tuple, dict, pandas.DataFrame)):
+    if result is None or isinstance(
+        result, (Tuple, dict, pandas.DataFrame, PortOutput)
+    ):
         raise TypeError(
             f"{method_name} must `yield` results, not `return` them. "
             "Replace `return x` with `yield x`."
@@ -290,24 +294,28 @@ class TupleOperatorV2(Operator):
     """
 
     @abstractmethod
-    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+    def process_tuple(
+        self, tuple_: Tuple, port: int
+    ) -> Iterator[Optional[Union[TupleLike, PortOutput]]]:
         """
         Process an input Tuple from the given link.
 
         :param tuple_: Tuple, a Tuple from an input port to be processed.
         :param port: int, input port index of the current Tuple.
         :return: Iterator[Optional[TupleLike]], producing one TupleLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
         """
         yield
 
-    def on_finish(self, port: int) -> Iterator[Optional[TupleLike]]:
+    def on_finish(self, port: int) -> Iterator[Optional[Union[TupleLike, PortOutput]]]:
         """
         Callback when one input port is exhausted.
 
         :param port: int, input port index of the current exhausted port.
         :return: Iterator[Optional[TupleLike]], producing one TupleLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
         """
         yield
 
@@ -316,20 +324,26 @@ class SourceOperator(TupleOperatorV2):
     _Operator__internal_is_source = True
 
     @abstractmethod
-    def produce(self) -> Iterator[Union[TupleLike, TableLike, None]]:
+    def produce(self) -> Iterator[Union[TupleLike, TableLike, PortOutput, None]]:
         """
         Produce Tuples or Tables. Used by the source operator only.
 
         :return: Iterator[Union[TupleLike, TableLike, None]], producing
             one TupleLike object, one TableLike object, or None, at a time.
+            A source has one output port, port 0; a PortOutput must name
+            port 0.
         """
         yield
 
     @overrides.final
-    def on_finish(self, port: int) -> Iterator[Optional[TupleLike]]:
+    def on_finish(self, port: int) -> Iterator[Optional[Union[TupleLike, PortOutput]]]:
         # TODO: change on_finish to output Iterator[Union[TupleLike, TableLike, None]]
         for i in require_yielded(self.produce(), "produce"):
-            yield from all_output_to_tuple(i)
+            if isinstance(i, PortOutput):
+                # Keep the target port; DataProcessor unwraps it.
+                yield i
+            else:
+                yield from all_output_to_tuple(i)
 
     @overrides.final
     def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
@@ -367,14 +381,18 @@ class BatchOperator(TupleOperatorV2):
         return self.__batch_data
 
     @overrides.final
-    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+    def process_tuple(
+        self, tuple_: Tuple, port: int
+    ) -> Iterator[Optional[Union[TupleLike, PortOutput]]]:
         batch_data = self._get_batch_data()
         batch_data[port].append(tuple_)
         if self.BATCH_SIZE is not None and len(batch_data[port]) >= self.BATCH_SIZE:
             yield from self._process_batch(port)
 
     @overrides.final
-    def _process_batch(self, port: int) -> Iterator[Optional[BatchLike]]:
+    def _process_batch(
+        self, port: int
+    ) -> Iterator[Optional[Union[BatchLike, PortOutput]]]:
         batch_data = self._get_batch_data()
         batch = Batch(
             pandas.DataFrame(
@@ -398,12 +416,14 @@ class BatchOperator(TupleOperatorV2):
                     yield output_batch
 
     @overrides.final
-    def on_finish(self, port: int) -> Iterator[Optional[BatchLike]]:
+    def on_finish(self, port: int) -> Iterator[Optional[Union[BatchLike, PortOutput]]]:
         while len(self._get_batch_data()[port]) != 0:
             yield from self._process_batch(port)
 
     @abstractmethod
-    def process_batch(self, batch: Batch, port: int) -> Iterator[Optional[BatchLike]]:
+    def process_batch(
+        self, batch: Batch, port: int
+    ) -> Iterator[Optional[Union[BatchLike, PortOutput]]]:
         """
         Process an input Batch from the given link. The Batch is represented as a
         pandas.DataFrame.
@@ -411,7 +431,8 @@ class BatchOperator(TupleOperatorV2):
         :param batch: Batch, a batch to be processed.
         :param port: int, input port index of the current Batch.
         :return: Iterator[Optional[BatchLike]], producing one BatchLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
         """
         yield
 
@@ -438,7 +459,7 @@ class TableOperator(TupleOperatorV2):
         self._get_table_data()[port].append(tuple_)
         yield
 
-    def on_finish(self, port: int) -> Iterator[Optional[TableLike]]:
+    def on_finish(self, port: int) -> Iterator[Optional[Union[TableLike, PortOutput]]]:
         rows = self._get_table_data()[port]
         schema = self.input_schemas.get(port)
         # A port that carried no rows has no tuples to read column names off,
@@ -447,7 +468,9 @@ class TableOperator(TupleOperatorV2):
         yield from require_yielded(self.process_table(table, port), "process_table")
 
     @abstractmethod
-    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
+    def process_table(
+        self, table: Table, port: int
+    ) -> Iterator[Optional[Union[TableLike, PortOutput]]]:
         """
         Process an input Table from the given link. The Table is represented as a
         pandas.DataFrame.
@@ -455,7 +478,8 @@ class TableOperator(TupleOperatorV2):
         :param table: Table, a table to be processed.
         :param port: int, input port index of the current Tuple.
         :return: Iterator[Optional[TableLike]], producing one TableLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
         """
         yield
 

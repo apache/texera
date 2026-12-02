@@ -377,17 +377,20 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 self.context.tuple_processing_manager.current_input_tuple.in_mem_size(),
             )
 
-        for output_tuple in self.process_tuple_with_udf():
+        for output_tuple, output_port in self.process_tuple_with_udf():
             self._check_and_process_control()
             if output_tuple is not None:
+                # Each tuple goes to the output port it targets only: its
+                # PortOutput's port, or port 0 on a one-port operator.
+                port_id = PortIdentity(output_port)
                 self.context.statistics_manager.increase_output_statistics(
-                    PortIdentity(0), output_tuple.in_mem_size()
+                    port_id, output_tuple.in_mem_size()
                 )
                 self._emit_batches(
-                    self.context.output_manager.tuple_to_batch(output_tuple)
+                    self.context.output_manager.tuple_to_batch(output_tuple, port_id)
                 )
                 self.context.output_manager.save_tuple_to_storage_if_needed(
-                    output_tuple
+                    output_tuple, port_id
                 )
 
     def process_input_state(
@@ -449,13 +452,15 @@ class MainLoop(StoppableQueueBlockingRunnable):
             self.context.report_exception(err)
             self._check_exception()
 
-    def process_tuple_with_udf(self) -> Iterator[Optional[Tuple]]:
+    def process_tuple_with_udf(
+        self,
+    ) -> Iterator[typing.Tuple[Optional[Tuple], int]]:
         """
         Process the Tuple/InputExhausted with the current link.
 
         This is a wrapper to invoke processing of the executor.
 
-        :return: Iterator[Tuple], iterator of result Tuple(s).
+        :return: Iterator of (result Tuple or None, output port index) pairs.
         """
         finished_current = self.context.tuple_processing_manager.finished_current
         finished_current.clear()
@@ -463,7 +468,7 @@ class MainLoop(StoppableQueueBlockingRunnable):
         while not finished_current.is_set():
             self._check_and_process_control()
             self._switch_context()
-            yield self.context.tuple_processing_manager.get_output_tuple()
+            yield self.context.tuple_processing_manager.get_output_tuple_and_port()
 
     def _process_dcm(self, dcm_element: DCMElement) -> None:
         """

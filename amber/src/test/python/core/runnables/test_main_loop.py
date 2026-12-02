@@ -4165,3 +4165,144 @@ class TestMainLoop:
         error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
         assert len(error_msgs) == 1
         assert "statistics backend unavailable" in error_msgs[0].title
+
+
+class TestProcessInputTupleRoutesByPort:
+    """MainLoop credits statistics, emits batches, and writes storage for the
+    output port each produced tuple targets -- and only that port."""
+
+    _SCHEMA_0 = Schema(raw_schema={"k": "INTEGER"})
+    _SCHEMA_1 = Schema(raw_schema={"html": "STRING"})
+
+    @pytest.fixture
+    def main_loop(self, monkeypatch):
+        main_loop = MainLoop("dummy_worker_id", InternalQueue(), InternalQueue())
+        # No control messages are involved; skip the control-queue polling,
+        # which would block on a queue no test feeds.
+        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
+        yield main_loop
+        main_loop.stop()
+
+    @pytest.fixture
+    def two_port_main_loop(self, main_loop, monkeypatch):
+        om = main_loop.context.output_manager
+        for port, schema, receiver in (
+            (0, self._SCHEMA_0, "downstream-0"),
+            (1, self._SCHEMA_1, "downstream-1"),
+        ):
+            port_id = PortIdentity(port, internal=False)
+            om.add_output_port(port_id, schema)
+            om.add_partitioning(
+                PhysicalLink(from_port_id=port_id, to_port_id=PortIdentity(0)),
+                set_one_of(
+                    Partitioning,
+                    OneToOnePartitioning(
+                        batch_size=1,
+                        channels=[
+                            ChannelIdentity(
+                                ActorVirtualIdentity("dummy_worker_id"),
+                                ActorVirtualIdentity(receiver),
+                                False,
+                            )
+                        ],
+                    ),
+                ),
+            )
+        self.storage = {}
+        for port in (0, 1):
+            put_calls = []
+            self.storage[port] = put_calls
+
+            class _Queue:
+                def __init__(self, calls):
+                    self._calls = calls
+
+                def put(self, element):
+                    self._calls.append(element.data_tuple)
+
+            om._port_storage_writers[PortIdentity(port, internal=False)] = (
+                _Queue(put_calls),
+                None,
+                None,
+            )
+        self.emitted = []
+        monkeypatch.setattr(
+            main_loop,
+            "_emit_batches",
+            lambda batches: self.emitted.extend(
+                (to.name, frame) for to, frame in batches
+            ),
+        )
+        return main_loop
+
+    def _run(self, main_loop, monkeypatch, outputs):
+        monkeypatch.setattr(main_loop, "process_tuple_with_udf", lambda: iter(outputs))
+        main_loop.process_input_tuple()
+
+    @staticmethod
+    def _output_counts(main_loop):
+        stats = main_loop.context.statistics_manager.get_statistics()
+        return {m.port_id.id: m.tuple_metrics.count for m in stats.output_tuple_metrics}
+
+    def test_tuple_for_port_1_goes_only_to_port_1(
+        self, two_port_main_loop, monkeypatch
+    ):
+        row = Tuple({"html": "<p/>"})
+        self._run(two_port_main_loop, monkeypatch, [(row, 1)])
+
+        assert self._output_counts(two_port_main_loop) == {1: 1}
+        assert [to for to, _ in self.emitted] == ["downstream-1"]
+        assert self.emitted[0][1].frame.schema == self._SCHEMA_1.as_arrow_schema()
+        assert self.storage == {0: [], 1: [row]}
+
+    def test_a_port_0_tuple_on_a_two_port_worker_goes_only_to_port_0(
+        self, two_port_main_loop, monkeypatch
+    ):
+        # Behavior change of this feature: every output used to be written to
+        # every output port's storage; a tuple for port 0 now goes there only.
+        row = Tuple({"k": 1})
+        self._run(two_port_main_loop, monkeypatch, [(row, 0)])
+
+        assert self._output_counts(two_port_main_loop) == {0: 1}
+        assert [to for to, _ in self.emitted] == ["downstream-0"]
+        assert self.emitted[0][1].frame.schema == self._SCHEMA_0.as_arrow_schema()
+        assert self.storage == {0: [row], 1: []}
+
+    def test_interleaved_outputs_are_credited_per_port(
+        self, two_port_main_loop, monkeypatch
+    ):
+        rows = [
+            (Tuple({"k": 1}), 0),
+            (Tuple({"html": "a"}), 1),
+            (None, 1),
+            (Tuple({"html": "b"}), 1),
+        ]
+        self._run(two_port_main_loop, monkeypatch, rows)
+
+        assert self._output_counts(two_port_main_loop) == {0: 1, 1: 2}
+        # One metrics entry per port: the port key must not be split by
+        # anything materializing its default fields (repr-based hashing).
+        stats = two_port_main_loop.context.statistics_manager.get_statistics()
+        assert len(stats.output_tuple_metrics) == 2
+        assert [to for to, _ in self.emitted] == [
+            "downstream-0",
+            "downstream-1",
+            "downstream-1",
+        ]
+        assert len(self.storage[0]) == 1 and len(self.storage[1]) == 2
+
+    def test_process_tuple_with_udf_yields_the_tuple_with_its_port(
+        self, main_loop, monkeypatch
+    ):
+        tpm = main_loop.context.tuple_processing_manager
+        row = Tuple({"html": "x"})
+
+        def fake_switch():
+            tpm.current_output_tuple = row
+            tpm.current_output_port = 1
+            tpm.finished_current.set()
+
+        monkeypatch.setattr(main_loop, "_switch_context", fake_switch)
+
+        assert list(main_loop.process_tuple_with_udf()) == [(row, 1)]
+        assert tpm.current_output_port == 0

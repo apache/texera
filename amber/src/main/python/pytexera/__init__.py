@@ -38,6 +38,7 @@ __all__ = [
     "State",
     "Tuple",
     "TupleLike",
+    "PortOutput",
     "UDFOperatorV2",
     "Table",
     "TableLike",

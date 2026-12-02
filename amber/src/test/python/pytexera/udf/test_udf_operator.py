@@ -533,3 +533,143 @@ class TestBaseOperatorHooks:
         # The default body exists for super() delegation only -- a user
         # operator must still implement the hook.
         assert hook_name in operator_class.__abstractmethods__
+
+
+class TestPortOutputInUdfs:
+    """Each UDF flavor can yield `PortOutput(value, port)` to address an
+    output port; the operator wrappers pass it through untouched so the
+    engine can route it. A bare yield maps to port 0 here; DataProcessor
+    rejects it on an operator with two or more output ports."""
+
+    @staticmethod
+    def _routed(outputs):
+        from core.models.table import all_output_to_port_tuples
+
+        return [
+            (None if t is None else t.as_dict(), port)
+            for output in outputs
+            for t, port in all_output_to_port_tuples(output)
+        ]
+
+    def test_existing_and_widened_annotations_both_pass_overrides(self):
+        from pytexera import (
+            Batch,
+            BatchLike,
+            PortOutput,
+            Table,
+            TableLike,
+            Union,
+            overrides,
+        )
+
+        # Old annotations keep working for existing user code...
+        class OldTuple(UDFOperatorV2):
+            @overrides
+            def process_tuple(
+                self, tuple_: Tuple, port: int
+            ) -> Iterator[Optional[TupleLike]]:
+                yield tuple_
+
+        class OldTable(UDFTableOperator):
+            @overrides
+            def process_table(
+                self, table: Table, port: int
+            ) -> Iterator[Optional[TableLike]]:
+                yield table
+
+        # ...and new code may say it yields PortOutput.
+        class NewTable(UDFTableOperator):
+            @overrides
+            def process_table(
+                self, table: Table, port: int
+            ) -> Iterator[Optional[Union[TableLike, PortOutput]]]:
+                yield PortOutput(table, port=1)
+
+        class NewBatch(UDFBatchOperator):
+            @overrides
+            def process_batch(
+                self, batch: Batch, port: int
+            ) -> Iterator[Optional[Union[BatchLike, PortOutput]]]:
+                yield PortOutput(batch, port=1)
+
+        class NewTuple(UDFOperatorV2):
+            @overrides
+            def process_tuple(
+                self, tuple_: Tuple, port: int
+            ) -> Iterator[Optional[Union[TupleLike, PortOutput]]]:
+                yield PortOutput(tuple_, port=1)
+
+        class NewSource(UDFSourceOperator):
+            @overrides
+            def produce(
+                self,
+            ) -> Iterator[Optional[Union[TupleLike, TableLike, PortOutput]]]:
+                yield PortOutput({"a": 1}, port=1)
+
+        for cls in (OldTuple, OldTable, NewTable, NewBatch, NewTuple, NewSource):
+            cls()
+
+    def test_table_udf_routes_the_table_to_port_0_and_html_to_port_1(self):
+        from pytexera import PortOutput, Table, TableLike
+
+        class ProcessTableOperator(UDFTableOperator):
+            def process_table(
+                self, table: Table, port: int
+            ) -> Iterator[Optional[TableLike]]:
+                yield table
+                yield PortOutput({"html-content": "<html/>"}, port=1)
+
+        op = ProcessTableOperator()
+        list(op.process_tuple(Tuple({"x": 1}), 0))
+        list(op.process_tuple(Tuple({"x": 2}), 0))
+
+        assert self._routed(op.on_finish(0)) == [
+            ({"x": 1}, 0),
+            ({"x": 2}, 0),
+            ({"html-content": "<html/>"}, 1),
+        ]
+
+    def test_tuple_udf_routes_per_yield(self):
+        from pytexera import PortOutput
+
+        class Splitter(UDFOperatorV2):
+            def process_tuple(self, tuple_, port):
+                if tuple_["x"] % 2:
+                    yield PortOutput(tuple_, port=1)
+                else:
+                    yield tuple_
+
+        op = Splitter()
+        outputs = [o for x in (1, 2) for o in op.process_tuple(Tuple({"x": x}), 0)]
+
+        assert self._routed(outputs) == [({"x": 1}, 1), ({"x": 2}, 0)]
+
+    def test_batch_udf_passes_a_port_output_through(self):
+        from pytexera import PortOutput
+
+        class Batcher(UDFBatchOperator):
+            BATCH_SIZE = 2
+
+            def process_batch(self, batch, port):
+                yield PortOutput(batch, port=1)
+
+        op = Batcher()
+        outputs = [o for x in (1, 2) for o in op.process_tuple(Tuple({"x": x}), 0)]
+
+        assert self._routed(outputs) == [({"x": 1}, 1), ({"x": 2}, 1)]
+
+    def test_source_udf_keeps_the_port_of_a_produced_port_output(self):
+        from pytexera import PortOutput
+
+        class Source(UDFSourceOperator):
+            def produce(self):
+                yield {"a": 1}
+                yield PortOutput([{"b": 1}, {"b": 2}], port=1)
+                yield None
+
+        assert self._routed(Source().on_finish(0)) == [
+            ({"a": 1}, 0),
+            ({"b": 1}, 1),
+            ({"b": 2}, 1),
+            (None, 0),
+        ]
