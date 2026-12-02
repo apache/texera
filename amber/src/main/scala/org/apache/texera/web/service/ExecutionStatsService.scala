@@ -62,7 +62,6 @@ import org.apache.texera.web.model.websocket.event.{
   OperatorStatisticsUpdateEvent,
   WorkerAssignmentUpdateEvent
 }
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
@@ -87,11 +86,6 @@ class ExecutionStatsService(
       .createDocument(uri, ResultSchema.runtimeStatisticsSchema)
       .writer("runtime_statistics")
       .asInstanceOf[BufferedItemWriter[Tuple]]
-    WorkflowExecutionsResource.updateRuntimeStatsUri(
-      workflowContext.workflowId.id,
-      workflowContext.executionId.id,
-      uri
-    )
     writer.open()
     (thread, writer)
   }

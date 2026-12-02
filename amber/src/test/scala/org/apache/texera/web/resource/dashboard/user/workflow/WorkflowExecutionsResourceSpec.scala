@@ -44,7 +44,6 @@ import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.{JwtAuth, SessionUser}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.dao.jooq.generated.enums.UserWarehouseFlavorEnum
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.{
@@ -70,14 +69,12 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowUserAccess,
   WorkflowVersion
 }
-import org.apache.texera.amber.engine.architecture.coordinator.OperatorPortResultUriAvailable
 import org.apache.texera.amber.engine.architecture.logreplay.{ReplayDestination, ReplayLogRecord}
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.storage.VFSRecordStorage
 import org.apache.texera.dao.jooq.generated.tables.records.UserWarehouseRecord
 import org.apache.texera.web.model.http.request.result.{OperatorExportInfo, ResultExportRequest}
 import org.apache.texera.web.model.http.response.result.ResultExportResponse
-import org.apache.texera.web.service.ExecutionResultService
 import org.apache.texera.web.service.execution.ExecutionTablesFixture
 import org.jose4j.jwt.JwtClaims
 import org.scalatest.flatspec.AnyFlatSpec
@@ -366,18 +363,25 @@ class WorkflowExecutionsResourceSpec
     ()
   }
 
-  // Local convenience over the production callback: fixture rows the
-  // lookup specs below need go through the same insert prod uses, so a
-  // regression in the column list shows up here too.
   private def insertOperatorPortResult(
       eid: ExecutionIdentity,
       globalPortId: GlobalPortIdentity,
       uri: URI
   ): Unit =
-    ExecutionResultService.persistOperatorPortResultUri(
-      eid,
-      OperatorPortResultUriAvailable(globalPortId, uri, OutputMode.SET_SNAPSHOT)
-    )
+    getDSLContext
+      .insertInto(OPERATOR_PORT_EXECUTIONS)
+      .set(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID, Integer.valueOf(eid.id.toInt))
+      .set(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID, globalPortId.serializeAsString)
+      .set(OPERATOR_PORT_EXECUTIONS.RESULT_URI, uri.toString)
+      .execute()
+
+  private def insertConsoleMessages(eid: Integer, operatorId: String, uri: String): Unit =
+    getDSLContext
+      .insertInto(OPERATOR_EXECUTIONS)
+      .set(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID, eid)
+      .set(OPERATOR_EXECUTIONS.OPERATOR_ID, operatorId)
+      .set(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI, uri)
+      .execute()
 
   // ─── existing tests (preserved) ───────────────────────────────────────────
 
@@ -414,9 +418,6 @@ class WorkflowExecutionsResourceSpec
       "All inserted execution IDs should be returned"
     )
   }
-
-  // (The production callback body that writes operator_port_executions is
-  // covered by `ExecutionResultServiceSpec.persistOperatorPortResultUri`.)
 
   // ─── new: status-filtered execution listing ───────────────────────────────
 
@@ -500,85 +501,16 @@ class WorkflowExecutionsResourceSpec
     assert(matched.map(_.getEid).toSet.contains(expired.getEid))
   }
 
-  // ─── new: insertOperatorExecutions ────────────────────────────────────────
-
-  "insertOperatorExecutions" should "insert one OPERATOR_EXECUTIONS row" in {
-    val execution = insertExecution()
-    val uri = URI.create("vfs:///console-msg")
-
-    WorkflowExecutionsResource.insertOperatorExecutions(
-      execution.getEid.longValue(),
-      "op-A",
-      uri
-    )
-
-    val rows = getDSLContext
-      .selectFrom(OPERATOR_EXECUTIONS)
-      .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(execution.getEid))
-      .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq("op-A"))
-      .fetch()
-
-    assert(rows.size() == 1)
-    assert(rows.get(0).getConsoleMessagesUri == uri.toString)
-  }
-
-  // ─── new: updateRuntimeStatsUri ───────────────────────────────────────────
-
-  "updateRuntimeStatsUri" should "set the runtime_stats_uri on the matching execution" in {
-    val execution = insertExecution()
-    val uri = URI.create("vfs:///runtime-stats")
-
-    WorkflowExecutionsResource.updateRuntimeStatsUri(
-      testWorkflowWid.longValue(),
-      execution.getEid.longValue(),
-      uri
-    )
-
-    val refreshed = workflowExecutionsDao.fetchOneByEid(execution.getEid)
-    assert(refreshed.getRuntimeStatsUri == uri.toString)
-  }
-
-  it should "leave executions belonging to other workflows untouched" in {
-    val execution = insertExecution()
-    val uri = URI.create("vfs:///runtime-stats")
-
-    // wid that does not match the execution's WORKFLOW_VERSION row → no-op.
-    WorkflowExecutionsResource.updateRuntimeStatsUri(
-      (testWorkflowWid + 100000).longValue(),
-      execution.getEid.longValue(),
-      uri
-    )
-
-    val refreshed = workflowExecutionsDao.fetchOneByEid(execution.getEid)
-    assert(refreshed.getRuntimeStatsUri == null)
-  }
-
   // ─── new: URI fetchers ────────────────────────────────────────────────────
 
   "getConsoleMessagesUriByExecutionId" should "return inserted URIs and filter empty entries" in {
     val execution = insertExecution()
     val eid = ExecutionIdentity(execution.getEid.longValue())
 
-    WorkflowExecutionsResource.insertOperatorExecutions(
-      execution.getEid.longValue(),
-      "op-A",
-      URI.create("vfs:///console-A")
-    )
-    WorkflowExecutionsResource.insertOperatorExecutions(
-      execution.getEid.longValue(),
-      "op-B",
-      URI.create("vfs:///console-B")
-    )
+    insertConsoleMessages(execution.getEid, "op-A", "vfs:///console-A")
+    insertConsoleMessages(execution.getEid, "op-B", "vfs:///console-B")
     // Empty-URI row — must be filtered.
-    getDSLContext
-      .insertInto(OPERATOR_EXECUTIONS)
-      .columns(
-        OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID,
-        OPERATOR_EXECUTIONS.OPERATOR_ID,
-        OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI
-      )
-      .values(execution.getEid, "op-C", "")
-      .execute()
+    insertConsoleMessages(execution.getEid, "op-C", "")
 
     val uris = WorkflowExecutionsResource.getConsoleMessagesUriByExecutionId(eid)
     assert(uris.toSet == Set(URI.create("vfs:///console-A"), URI.create("vfs:///console-B")))
@@ -624,11 +556,7 @@ class WorkflowExecutionsResourceSpec
       globalPortId,
       URI.create("vfs:///r")
     )
-    WorkflowExecutionsResource.insertOperatorExecutions(
-      execution.getEid.longValue(),
-      "op-purge",
-      URI.create("vfs:///c")
-    )
+    insertConsoleMessages(execution.getEid, "op-purge", "vfs:///c")
 
     WorkflowExecutionsResource.deleteConsoleMessageAndExecutionResultUris(eid)
 
@@ -823,159 +751,6 @@ class WorkflowExecutionsResourceSpec
         .execute()
       getDSLContext.deleteFrom(USER).where(USER.UID.eq(readUid)).execute()
     }
-  }
-
-  // ─── new: updateResultSizeAndCount ────────────────────────────────────────
-
-  "updateResultSizeAndCount" should "set RESULT_SIZE and RESULT_COUNT on the matching (eid, globalPortId) row" in {
-    val execution = insertExecution()
-    val eid = ExecutionIdentity(execution.getEid.longValue())
-    val globalPortId = GlobalPortIdentity(
-      PhysicalOpIdentity(OperatorIdentity("op-size"), "main"),
-      PortIdentity(),
-      input = false
-    )
-    insertOperatorPortResult(
-      eid,
-      globalPortId,
-      URI.create("vfs:///r")
-    )
-
-    WorkflowExecutionsResource.updateResultSizeAndCount(eid, globalPortId, 4096L, 25L)
-
-    val row = getDSLContext
-      .selectFrom(OPERATOR_PORT_EXECUTIONS)
-      .where(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(execution.getEid))
-      .and(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID.eq(globalPortId.serializeAsString))
-      .fetchOne()
-    assert(row.getResultSize == 4096)
-    assert(row.getResultCount == 25L)
-  }
-
-  it should "store a >2GiB size without truncation (#6978)" in {
-    val execution = insertExecution()
-    val eid = ExecutionIdentity(execution.getEid.longValue())
-    val globalPortId = GlobalPortIdentity(
-      PhysicalOpIdentity(OperatorIdentity("op-big-size"), "main"),
-      PortIdentity(),
-      input = false
-    )
-    insertOperatorPortResult(eid, globalPortId, URI.create("vfs:///big"))
-
-    // 3 GiB exceeds Int.MaxValue; a Long->Int narrowing would wrap it negative.
-    val threeGiB = 3L * 1024 * 1024 * 1024
-    WorkflowExecutionsResource.updateResultSizeAndCount(eid, globalPortId, threeGiB, 0L)
-
-    val row = getDSLContext
-      .selectFrom(OPERATOR_PORT_EXECUTIONS)
-      .where(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(execution.getEid))
-      .and(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID.eq(globalPortId.serializeAsString))
-      .fetchOne()
-    assert(row.getResultSize.longValue() == threeGiB)
-  }
-
-  // ─── new: updateRuntimeStatsSize / updateConsoleMessageSize ───────────────
-
-  "updateRuntimeStatsSize" should "store a >2GiB size on the matching execution" in {
-    val execution = insertExecution()
-    val eid = ExecutionIdentity(execution.getEid.longValue())
-    val threeGiB = 3L * 1024 * 1024 * 1024
-
-    WorkflowExecutionsResource.updateRuntimeStatsSize(eid, threeGiB)
-
-    val row = getDSLContext
-      .selectFrom(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(execution.getEid))
-      .fetchOne()
-    assert(row.getRuntimeStatsSize.longValue() == threeGiB)
-  }
-
-  it should "leave the size untouched when the execution has no runtime stats URI" in {
-    val execution = insertExecution(runtimeStatsUri = null)
-
-    WorkflowExecutionsResource.updateRuntimeStatsSize(
-      ExecutionIdentity(execution.getEid.longValue())
-    )
-
-    val row = getDSLContext
-      .selectFrom(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(execution.getEid))
-      .fetchOne()
-    // The fixture never set a size, so a no-op leaves the column as inserted.
-    assert(row.getRuntimeStatsSize == null)
-  }
-
-  it should "open the stored document for measuring when a runtime stats URI is present" in {
-    // A URI is present, so the method must reach the document-open call. No
-    // document backend exists in this unit environment, so the open fails on
-    // the unsupported scheme — proving the branch executed and that the
-    // failure propagates instead of degrading into a silent no-op.
-    val execution = insertExecution(runtimeStatsUri = "mock:///runtime-stats")
-
-    val ex = intercept[UnsupportedOperationException] {
-      WorkflowExecutionsResource.updateRuntimeStatsSize(
-        ExecutionIdentity(execution.getEid.longValue())
-      )
-    }
-    assert(ex.getMessage.contains("mock"))
-  }
-
-  "updateConsoleMessageSize" should "store a >2GiB size on the matching (eid, opId) row" in {
-    val execution = insertExecution()
-    val eid = ExecutionIdentity(execution.getEid.longValue())
-    val opId = OperatorIdentity("op-console-size")
-    WorkflowExecutionsResource.insertOperatorExecutions(
-      execution.getEid.longValue(),
-      opId.id,
-      URI.create("vfs:///console-big")
-    )
-
-    val threeGiB = 3L * 1024 * 1024 * 1024
-    WorkflowExecutionsResource.updateConsoleMessageSize(eid, opId, threeGiB)
-
-    val row = getDSLContext
-      .selectFrom(OPERATOR_EXECUTIONS)
-      .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(execution.getEid))
-      .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-      .fetchOne()
-    assert(row.getConsoleMessagesSize.longValue() == threeGiB)
-  }
-
-  it should "leave the size untouched when the operator has no console messages URI" in {
-    val execution = insertExecution()
-    val opId = OperatorIdentity("op-no-console-uri")
-
-    WorkflowExecutionsResource.updateConsoleMessageSize(
-      ExecutionIdentity(execution.getEid.longValue()),
-      opId
-    )
-
-    val row = getDSLContext
-      .selectFrom(OPERATOR_EXECUTIONS)
-      .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(execution.getEid))
-      .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-      .fetchOne()
-    assert(row == null)
-  }
-
-  it should "open the stored document for measuring when a console messages URI is present" in {
-    // Same shape as the runtime-stats case above: the stored URI forces the
-    // document-open call, whose unsupported-scheme failure propagates.
-    val execution = insertExecution()
-    val opId = OperatorIdentity("op-console-uri")
-    WorkflowExecutionsResource.insertOperatorExecutions(
-      execution.getEid.longValue(),
-      opId.id,
-      URI.create("mock:///console")
-    )
-
-    val ex = intercept[UnsupportedOperationException] {
-      WorkflowExecutionsResource.updateConsoleMessageSize(
-        ExecutionIdentity(execution.getEid.longValue()),
-        opId
-      )
-    }
-    assert(ex.getMessage.contains("mock"))
   }
 
   // ─── new: getNonDownloadableOperatorMap (private — via PrivateMethodTester) ─
@@ -1435,9 +1210,8 @@ class WorkflowExecutionsResourceSpec
     )
   }
 
-  // `updateRuntimeStatsUri` already refuses to write across workflows; the read path
-  // needs the same, or read access on any workflow would expose every other workflow's
-  // operator ids, tuple counts and timings by execution id alone.
+  // Or read access on any workflow would expose every other workflow's operator ids,
+  // tuple counts and timings by execution id alone.
   it should "refuse an execution id that belongs to a different workflow" in {
     grantReadAccess()
     val foreign = insertForeignExecution(runtimeStatsUri = "mock:///stats")

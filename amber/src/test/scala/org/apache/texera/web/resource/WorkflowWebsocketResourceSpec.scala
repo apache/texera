@@ -212,7 +212,7 @@ class WorkflowWebsocketResourceSpec
     * `AmberRuntime.scheduleCallThroughActorSystem`, whose actor system is null in a unit JVM.
     */
   private class TestWorkflowService(id: Long) extends WorkflowService(WorkflowIdentity(id), 1, 10) {
-    val results = new StubResultService(workflowId, computingUnitId, stateStore)
+    val results = new StubResultService(workflowId, stateStore)
     override val resultService: ExecutionResultService = results
 
     override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = Disposable.empty()
@@ -232,11 +232,8 @@ class WorkflowWebsocketResourceSpec
     * on those three fields anyway. These two payload fields are the only ones that can only have
     * come from the returned event.
     */
-  private class StubResultService(
-      workflowId: WorkflowIdentity,
-      computingUnitId: Int,
-      stateStore: WorkflowStateStore
-  ) extends ExecutionResultService(workflowId, computingUnitId, stateStore) {
+  private class StubResultService(workflowId: WorkflowIdentity, stateStore: WorkflowStateStore)
+      extends ExecutionResultService(workflowId, stateStore) {
     var captured: Option[ResultPaginationRequest] = None
     var failure: Option[String] = None
 

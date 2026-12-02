@@ -162,7 +162,6 @@ class WorkflowExecutionService(
 
     logger.info("Starting the workflow execution.")
     resultService.attachToExecution(
-      workflow.context.executionId,
       executionStateStore,
       workflow.physicalPlan,
       client

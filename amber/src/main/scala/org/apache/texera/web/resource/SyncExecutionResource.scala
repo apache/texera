@@ -24,14 +24,14 @@ import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.auth.Auth
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
-  ExecutionResultUris,
+  VFSURIFactory,
   WarehouseReadGuard,
   WarehouseUnavailableException
 }
 import org.apache.texera.amber.core.tuple.{Tuple, TupleUtils}
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, OperatorIdentity}
-import org.apache.texera.amber.core.workflow.{PhysicalPlan, PortIdentity}
+import org.apache.texera.amber.core.workflow.{PhysicalPlan, PortIdentity, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ConsoleMessage,
   ConsoleMessageType
@@ -45,11 +45,10 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
 }
 import io.reactivex.rxjava3.core.Observable
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
 import org.apache.texera.web.service.WorkflowService
 import org.apache.texera.web.service.execution.ExecutionAccess
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
+import org.apache.texera.web.storage.ResultUris
 
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -278,7 +277,6 @@ class SyncExecutionResource extends LazyLogging {
       }
 
       val operatorInfos = collectOperatorInfos(
-        executionId,
         executionService,
         request.targetOperatorIds,
         maxOperatorResultCharLimit,
@@ -369,7 +367,6 @@ class SyncExecutionResource extends LazyLogging {
   }
 
   private def collectOperatorInfos(
-      executionId: ExecutionIdentity,
       executionService: org.apache.texera.web.service.WorkflowExecutionService,
       targetOperatorIds: List[String],
       maxOperatorResultCharLimit: Int,
@@ -417,16 +414,16 @@ class SyncExecutionResource extends LazyLogging {
 
       val (resultMode, result, totalRowCount, displayedRows, truncated) =
         collectOperatorResult(
-          executionId,
+          executionService.executionStateStore.resultUris,
           opId,
           maxOperatorResultCharLimit,
           maxOperatorResultCellCharLimit
         )
 
-      // DB is authoritative once written; fall back to in-memory state for in-flight runs
-      // where the console row hasn't been persisted yet.
-      val dbConsoleLogs = collectConsoleLogs(executionId, opId)
-      val consoleLogs = dbConsoleLogs.orElse {
+      // The stored messages are complete once written; fall back to in-memory state for in-flight
+      // runs whose messages haven't been persisted yet.
+      val storedConsoleLogs = collectConsoleLogs(executionService.workflowContext, opId)
+      val consoleLogs = storedConsoleLogs.orElse {
         inMemoryConsoleState.flatMap { consoleState =>
           consoleState.operatorConsole
             .get(opId)
@@ -482,7 +479,7 @@ class SyncExecutionResource extends LazyLogging {
     * serialization to table/toon format happens in agent-service.
     */
   private def collectOperatorResult(
-      executionId: ExecutionIdentity,
+      resultUris: ResultUris,
       opId: String,
       maxOperatorResultCharLimit: Int,
       maxOperatorResultCellCharLimit: Int
@@ -490,13 +487,7 @@ class SyncExecutionResource extends LazyLogging {
     import com.fasterxml.jackson.databind.node.ObjectNode
 
     try {
-      val storageUriOption = ExecutionResultUris.getResultUriByLogicalPortId(
-        executionId,
-        OperatorIdentity(opId),
-        PortIdentity()
-      )
-
-      storageUriOption match {
+      resultUris.of(OperatorIdentity(opId), PortIdentity()) match {
         case Some(storageUri) =>
           // Refuse to read a per-user-warehouse result while the feature is off (#6930).
           WarehouseReadGuard.assertReadable(storageUri)
@@ -730,60 +721,47 @@ class SyncExecutionResource extends LazyLogging {
   }
 
   private def collectConsoleLogs(
-      executionId: ExecutionIdentity,
+      context: WorkflowContext,
       opId: String
   ): Option[List[ConsoleMessageInfo]] = {
     try {
-      val uriOption = getConsoleMessageUri(executionId, OperatorIdentity(opId))
+      val uri = VFSURIFactory.createConsoleMessagesURI(
+        context.workflowId,
+        context.executionId,
+        OperatorIdentity(opId),
+        context.warehouse
+      )
+      // Refuse to read per-user-warehouse console messages while the feature is off (#6930).
+      WarehouseReadGuard.assertReadable(uri)
+      val document = DocumentFactory
+        .openDocument(uri)
+        ._1
+        .asInstanceOf[VirtualDocument[Tuple]]
 
-      uriOption.flatMap { uri =>
-        // Refuse to read per-user-warehouse console messages while the feature is off (#6930).
-        WarehouseReadGuard.assertReadable(uri)
-        val document = DocumentFactory
-          .openDocument(uri)
-          ._1
-          .asInstanceOf[VirtualDocument[Tuple]]
-
-        val messages = document.get().toList.flatMap { tuple =>
-          try {
-            val protoString = tuple.getField[String](0)
-            val msg = ConsoleMessage.fromAscii(protoString)
-            Some(
-              ConsoleMessageInfo(
-                msgType = msg.msgType.name,
-                title = msg.title,
-                message = msg.message
-              )
+      val messages = document.get().toList.flatMap { tuple =>
+        try {
+          val protoString = tuple.getField[String](0)
+          val msg = ConsoleMessage.fromAscii(protoString)
+          Some(
+            ConsoleMessageInfo(
+              msgType = msg.msgType.name,
+              title = msg.title,
+              message = msg.message
             )
-          } catch {
-            case _: Exception => None
-          }
+          )
+        } catch {
+          case _: Exception => None
         }
-
-        if (messages.nonEmpty) Some(messages) else None
       }
+
+      if (messages.nonEmpty) Some(messages) else None
     } catch {
       // A kill-switch refusal must reach the caller instead of degrading into an
-      // empty result (#6930); every other failure keeps the existing behavior.
+      // empty result (#6930); every other failure keeps the existing behavior. An
+      // operator that logged nothing has no messages to open.
       case e: WarehouseUnavailableException => throw e
       case _: Exception                     => None
     }
-  }
-
-  private def getConsoleMessageUri(
-      eid: ExecutionIdentity,
-      opId: OperatorIdentity
-  ): Option[URI] = {
-    val context = SqlServer.getInstance().createDSLContext()
-    Option(
-      context
-        .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI)
-        .from(OPERATOR_EXECUTIONS)
-        .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-        .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-        .fetchOneInto(classOf[String])
-    ).filter(uri => uri != null && uri.nonEmpty)
-      .map(s => URI.create(s))
   }
 
   private def isTerminalState(state: WorkflowAggregatedState): Boolean = {

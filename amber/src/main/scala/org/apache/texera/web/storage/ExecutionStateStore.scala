@@ -60,6 +60,8 @@ class ExecutionStateStore {
   val breakpointStore = new StateStore(ExecutionBreakpointStore())
   val reconfigurationStore = new StateStore(ExecutionReconfigurationStore())
 
+  val resultUris = new ResultUris
+
   def getAllStores: Iterable[StateStore[_]] = {
     Iterable(statsStore, consoleStore, breakpointStore, metadataStore, reconfigurationStore)
   }

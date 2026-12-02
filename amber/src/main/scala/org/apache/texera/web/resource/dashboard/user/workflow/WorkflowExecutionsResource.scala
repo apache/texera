@@ -30,12 +30,10 @@ import org.apache.texera.amber.core.storage.{
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity._
-import org.apache.texera.amber.core.workflow.GlobalPortIdentity
 import org.apache.texera.amber.engine.architecture.logreplay.{ReplayDestination, ReplayLogRecord}
 import org.apache.texera.amber.engine.common.Utils.{maptoStatusCode, stringToAggregatedState}
 import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.util.WorkflowAccess
 import org.apache.texera.auth.{JwtParser, SessionUser}
 import org.apache.texera.dao.SqlServer
@@ -268,41 +266,6 @@ object WorkflowExecutionsResource {
     restrictionMap.toMap
   }
 
-  def insertOperatorExecutions(
-      eid: Long,
-      opId: String,
-      uri: URI
-  ): Unit = {
-    context
-      .insertInto(OPERATOR_EXECUTIONS)
-      .columns(
-        OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID,
-        OPERATOR_EXECUTIONS.OPERATOR_ID,
-        OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI
-      )
-      .values(eid.toInt, opId, uri.toString)
-      .execute()
-  }
-
-  def updateRuntimeStatsUri(wid: Long, eid: Long, uri: URI): Unit = {
-    context
-      .update(WORKFLOW_EXECUTIONS)
-      .set(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI, uri.toString)
-      .where(
-        WORKFLOW_EXECUTIONS.EID
-          .eq(eid.toInt)
-          .and(
-            WORKFLOW_EXECUTIONS.VID.in(
-              context
-                .select(WORKFLOW_VERSION.VID)
-                .from(WORKFLOW_VERSION)
-                .where(WORKFLOW_VERSION.WID.eq(wid.toInt))
-            )
-          )
-      )
-      .execute()
-  }
-
   def getConsoleMessagesUriByExecutionId(eid: ExecutionIdentity): List[URI] =
     context
       .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI)
@@ -422,104 +385,6 @@ object WorkflowExecutionsResource {
       case _: DocumentNotFoundException =>
       case NonFatal(e)                  => logger.warn(s"Could not clear the document at $uri", e)
     }
-
-  /**
-    * Updates the size and row count stored for this port's result in operator_port_executions.
-    *
-    * @param eid          Execution ID associated with the result.
-    * @param globalPortId Global port identifier for the operator output.
-    * @param size         Size of the result in bytes.
-    * @param count        Number of rows in the result.
-    */
-  def updateResultSizeAndCount(
-      eid: ExecutionIdentity,
-      globalPortId: GlobalPortIdentity,
-      size: Long,
-      count: Long
-  ): Unit = {
-    context
-      .update(OPERATOR_PORT_EXECUTIONS)
-      .set(OPERATOR_PORT_EXECUTIONS.RESULT_SIZE, java.lang.Long.valueOf(size))
-      .set(OPERATOR_PORT_EXECUTIONS.RESULT_COUNT, java.lang.Long.valueOf(count))
-      .where(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-      .and(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID.eq(globalPortId.serializeAsString))
-      .execute()
-  }
-
-  /**
-    * Updates the size of the runtime statistics stored via Iceberg document.
-    *
-    * @param eid Execution ID associated with the runtime statistics document.
-    */
-  def updateRuntimeStatsSize(eid: ExecutionIdentity): Unit = {
-    val statsUriOpt = context
-      .select(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI)
-      .from(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(eid.id.toInt))
-      .fetchOptionalInto(classOf[String])
-      .map(URI.create)
-
-    if (statsUriOpt.isPresent) {
-      updateRuntimeStatsSize(
-        eid,
-        DocumentFactory.openDocument(statsUriOpt.get)._1.getTotalFileSize
-      )
-    }
-  }
-
-  /**
-    * Stores an already-measured runtime statistics size, mirroring updateResultSizeAndCount.
-    *
-    * @param eid  Execution ID associated with the runtime statistics document.
-    * @param size Size of the runtime statistics in bytes.
-    */
-  def updateRuntimeStatsSize(eid: ExecutionIdentity, size: Long): Unit = {
-    context
-      .update(WORKFLOW_EXECUTIONS)
-      .set(WORKFLOW_EXECUTIONS.RUNTIME_STATS_SIZE, java.lang.Long.valueOf(size))
-      .where(WORKFLOW_EXECUTIONS.EID.eq(eid.id.toInt))
-      .execute()
-  }
-
-  /**
-    * Updates the size of the console message stored via Iceberg document.
-    *
-    * @param eid  Execution ID associated with the console message.
-    * @param opId Operator ID of the corresponding operator.
-    */
-  def updateConsoleMessageSize(eid: ExecutionIdentity, opId: OperatorIdentity): Unit = {
-    val uriOpt = context
-      .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI)
-      .from(OPERATOR_EXECUTIONS)
-      .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-      .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-      .fetchOptionalInto(classOf[String])
-      .map(URI.create)
-
-    if (uriOpt.isPresent) {
-      updateConsoleMessageSize(
-        eid,
-        opId,
-        DocumentFactory.openDocument(uriOpt.get)._1.getTotalFileSize
-      )
-    }
-  }
-
-  /**
-    * Stores an already-measured console message size, mirroring updateResultSizeAndCount.
-    *
-    * @param eid  Execution ID associated with the console message.
-    * @param opId Operator ID of the corresponding operator.
-    * @param size Size of the console messages in bytes.
-    */
-  def updateConsoleMessageSize(eid: ExecutionIdentity, opId: OperatorIdentity, size: Long): Unit = {
-    context
-      .update(OPERATOR_EXECUTIONS)
-      .set(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE, java.lang.Long.valueOf(size))
-      .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-      .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-      .execute()
-  }
 
   case class WorkflowExecutionEntry(
       eId: Integer,

@@ -53,20 +53,6 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   OperatorMetrics,
   OperatorStatistics
 }
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW_EXECUTIONS
-import org.apache.texera.dao.jooq.generated.tables.daos.{
-  UserDao,
-  WorkflowDao,
-  WorkflowExecutionsDao,
-  WorkflowVersionDao
-}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  Workflow,
-  WorkflowExecutions,
-  WorkflowVersion
-}
 import org.apache.texera.web.model.websocket.event.{
   ExecutionDurationUpdateEvent,
   OperatorAggregatedMetrics,
@@ -81,7 +67,6 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
-import java.sql.Timestamp
 import java.util.concurrent.{ExecutorService, TimeUnit}
 
 /**
@@ -107,62 +92,21 @@ class ExecutionStatsServiceSpec
     extends TestKit(ActorSystem("ExecutionStatsServiceSpec"))
     with AnyFlatSpecLike
     with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+    with BeforeAndAfterAll {
 
-  private val testUid: Integer = 9107
-  private val testWid: Integer = 9107
-  private val testEid: Integer = 9108
+  private val context = new WorkflowContext(WorkflowIdentity(9107), ExecutionIdentity(9108))
 
-  private val statsUri: URI = VFSURIFactory.createRuntimeStatisticsURI(
-    WorkflowIdentity(testWid.longValue()),
-    ExecutionIdentity(testEid.longValue())
-  )
+  private val statsUri: URI =
+    VFSURIFactory.createRuntimeStatisticsURI(context.workflowId, context.executionId)
 
   override protected def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
-
-    val user = new User
-    user.setUid(testUid)
-    user.setName("execution-stats-test-user")
-    user.setEmail(s"u$testUid@example.com")
-    new UserDao(getDSLContext.configuration()).insert(user)
-
-    val workflow = new Workflow
-    workflow.setWid(testWid)
-    workflow.setName(s"execution-stats-test-$testWid")
-    workflow.setContent("{}")
-    workflow.setDescription("")
-    workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowDao(getDSLContext.configuration()).insert(workflow)
-
-    val version = new WorkflowVersion
-    version.setWid(testWid)
-    version.setContent("{}")
-    version.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowVersionDao(getDSLContext.configuration()).insert(version)
-
-    // The execution row is what the constructor stamps the statistics URI onto; it has to be
-    // reachable from testWid through workflow_version, which is how the update is scoped.
-    val execution = new WorkflowExecutions
-    execution.setEid(testEid)
-    execution.setVid(version.getVid)
-    execution.setUid(testUid)
-    execution.setStatus(0.toByte)
-    execution.setStartingTime(new Timestamp(System.currentTimeMillis()))
-    execution.setBookmarked(false)
-    execution.setName("execution-stats-test-execution")
-    execution.setEnvironmentVersion("test-env")
-    new WorkflowExecutionsDao(getDSLContext.configuration()).insert(execution)
-    new IcebergExecutionNamespaces().create(ExecutionIdentity(testEid.longValue()), None)
+    super.beforeAll()
+    new IcebergExecutionNamespaces().create(context.executionId, None)
   }
 
   override protected def afterAll(): Unit = {
-    try {
-      TestKit.shutdownActorSystem(system)
-      closeConnectionPool()
-    } finally super.afterAll()
+    try TestKit.shutdownActorSystem(system)
+    finally super.afterAll()
   }
 
   private final class Fixture(
@@ -179,14 +123,7 @@ class ExecutionStatsServiceSpec
   private def withService(body: Fixture => Unit): Unit = {
     val client = new RecordingExecutionClient(system)
     val stateStore = new ExecutionStateStore
-    val service = new ExecutionStatsService(
-      client,
-      stateStore,
-      new WorkflowContext(
-        workflowId = WorkflowIdentity(testWid.longValue()),
-        executionId = ExecutionIdentity(testEid.longValue())
-      )
-    )
+    val service = new ExecutionStatsService(client, stateStore, context)
     val fixture = new Fixture(client, stateStore, service)
     try body(fixture)
     finally fixture.close()
@@ -477,25 +414,6 @@ class ExecutionStatsServiceSpec
       errors.head.workerId shouldBe "Worker:WF1-udf1-main-0"
       errors.head.message shouldBe cause.toString
       errors.head.details should include("stats-service-boom")
-    }
-  }
-
-  "the service constructor" should "stamp the runtime statistics URI onto the execution row" in {
-    // Spelled out rather than rebuilt from VFSURIFactory: the URI is what the dashboard later
-    // opens, so a wid/eid mix-up has to show up as a different string here.
-    getDSLContext
-      .update(WORKFLOW_EXECUTIONS)
-      .setNull(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(testEid))
-      .execute()
-
-    withService { _ =>
-      getDSLContext
-        .select(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI)
-        .from(WORKFLOW_EXECUTIONS)
-        .where(WORKFLOW_EXECUTIONS.EID.eq(testEid))
-        .fetchOne(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI) shouldBe
-        s"vfs:///wid/$testWid/eid/$testEid/runtimestatistics"
     }
   }
 

@@ -75,8 +75,8 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   Workflow => WorkflowPojo
 }
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
-import org.apache.texera.amber.core.storage.ExecutionResultUris.getResultUriByLogicalPortId
-import org.apache.texera.web.service.{ExecutionResultService, WorkflowExecutionService}
+import org.apache.texera.web.service.WorkflowExecutionService
+import org.apache.texera.web.storage.ResultUris
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
 
@@ -124,19 +124,19 @@ object TestUtils {
     workflow.context.workflowSettings.outputPortsNeedingStorage.map(_.opId.logicalOpId)
 
   /**
-    * Resolve and read each operator's external RESULT document at `executionId`,
+    * Resolve and read each operator's external RESULT document among `resultUris`,
     * applying `extract` to the opened document. Operators with no external
     * RESULT uri (e.g. one whose output wasn't materialized) are omitted. Shared
     * by the e2e specs so the lookup-open-extract block doesn't drift between
     * copies.
     */
   def readMaterializedResults[T](
-      executionId: ExecutionIdentity,
+      resultUris: ResultUris,
       operatorIds: Iterable[OperatorIdentity],
       extract: VirtualDocument[Tuple] => T
   ): Map[OperatorIdentity, T] =
     operatorIds.flatMap { opId =>
-      getResultUriByLogicalPortId(executionId, opId, PortIdentity()).map { uri =>
+      resultUris.of(opId, PortIdentity()).map { uri =>
         opId -> extract(
           DocumentFactory.openDocument(uri)._1.asInstanceOf[VirtualDocument[Tuple]]
         )
@@ -147,9 +147,12 @@ object TestUtils {
     * Convenience over `readMaterializedResults` for the common case: read each
     * terminal operator's result of `workflow` as a `List[Tuple]`.
     */
-  def readMaterializedResults(workflow: Workflow): Map[OperatorIdentity, List[Tuple]] =
+  def readMaterializedResults(
+      resultUris: ResultUris,
+      workflow: Workflow
+  ): Map[OperatorIdentity, List[Tuple]] =
     readMaterializedResults(
-      workflow.context.executionId,
+      resultUris,
       terminalOperatorIds(workflow),
       _.get().toList
     )
@@ -186,19 +189,10 @@ object TestUtils {
     )
     try {
       client.registerCallback[FatalError](evt => completion.updateIfEmpty(Throw(evt.e)))
-      // The engine emits `OperatorPortResultUriAvailable` for each
-      // materialized output port; production wires this to a DB insert in
-      // `ExecutionResultService.persistOperatorPortResultUri`. The e2e
-      // harness doesn't construct an `ExecutionResultService` (it builds an
-      // `AmberClient` directly), so register the same callback here so the
-      // post-completion `readMaterializedResults` lookup via
-      // `getResultUriByLogicalPortId` finds the rows.
-      registerResultUriPersistence(client, workflow.context.executionId)
+      val resultUris = resultUrisOf(client)
       client.registerCallback[ExecutionStateUpdate](evt => {
         if (evt.state == COMPLETED) {
-          completion.updateIfEmpty(
-            Try(readMaterializedResults(workflow.context.executionId, operatorIds, extract))
-          )
+          completion.updateIfEmpty(Try(readMaterializedResults(resultUris, operatorIds, extract)))
         }
       })
       Await.result(client.coordinatorInterface.startWorkflow(EmptyRequest(), ()))
@@ -209,16 +203,17 @@ object TestUtils {
   }
 
   /**
-    * Mirror the production `OperatorPortResultUriAvailable` → DB write that
-    * `ExecutionResultService.persistOperatorPortResultUri` does, but driven
-    * from a test-owned `AmberClient`. Specs that build their own client
-    * (the harness above, or `shouldReconfigure` for the pause/resume flow)
-    * call this so subsequent `getResultUriByLogicalPortId` lookups succeed.
+    * Where the results of the execution of `client` are, as its engine reports them. Production keeps
+    * them in the same way (`ExecutionResultService.attachToExecution`). Has to be called before the
+    * workflow starts.
     */
-  def registerResultUriPersistence(client: AmberClient, executionId: ExecutionIdentity): Unit =
+  def resultUrisOf(client: AmberClient): ResultUris = {
+    val resultUris = new ResultUris
     client.registerCallback[OperatorPortResultUriAvailable](evt =>
-      ExecutionResultService.persistOperatorPortResultUri(executionId, evt)
+      resultUris.add(evt.globalPortId, evt.uri)
     )
+    resultUris
+  }
 
   /**
     * Convenience over `runWorkflowAndReadResults` for the common case: run
@@ -358,12 +353,12 @@ object TestUtils {
     )
     // Timeout for control-command acks (start/pause/reconfigure/resume).
     val commandTimeout = Duration.fromSeconds(30)
-    registerResultUriPersistence(client, workflow.context.executionId)
+    val resultUris = resultUrisOf(client)
     val completion = Promise[Unit]()
     var result: Map[OperatorIdentity, List[Tuple]] = null
     client.registerCallback[ExecutionStateUpdate](evt => {
       if (evt.state == COMPLETED) {
-        result = readMaterializedResults(workflow)
+        result = readMaterializedResults(resultUris, workflow)
         completion.setDone()
       }
     })
