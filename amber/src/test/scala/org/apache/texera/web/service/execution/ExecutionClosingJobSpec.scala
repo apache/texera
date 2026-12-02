@@ -148,6 +148,13 @@ class ExecutionClosingJobSpec
   /** The e-mails that were sent: to whom, with which link, about which status since when. */
   private val emails = new ConcurrentLinkedQueue[(String, URI, WorkflowAggregatedState, Long)]()
 
+  private def emailsAreAbout(states: WorkflowAggregatedState*): Unit = {
+    def about = emails.asScala.map(_._3).toSeq
+    eventually(about shouldBe states)
+    Thread.sleep(50)
+    about shouldBe states
+  }
+
   /** A job that takes an execution for lost after three looks in a row without a sign of life. */
   private def jobOn(
       logs: Logs,
@@ -330,8 +337,7 @@ class ExecutionClosingJobSpec
         statusOf(eid)._1 shouldBe FAILED
       }
     }
-    Thread.sleep(50)
-    emails.asScala.map(_._3).toList shouldBe List(FAILED)
+    emailsAreAbout(FAILED)
   }
 
   it should "get the end that its log shows later" in {
@@ -517,8 +523,24 @@ class ExecutionClosingJobSpec
     logs.says(eid, COMPLETED, 5)
 
     jobs.map(job => new Thread(() => job.runOnce())).tapEach(_.start()).foreach(_.join())
-    Thread.sleep(50)
-    emails.asScala.map(_._3).toList shouldBe List(COMPLETED)
+    emailsAreAbout(COMPLETED)
+  }
+
+  it should "still be sent when the job is stopped" in {
+    val logs = new Logs
+    val job = jobOn(
+      logs,
+      sendEmail = (_, email, state, sinceMs) => {
+        Thread.sleep(50)
+        emails.add((email.address, email.linkBase, state, sinceMs))
+      }
+    )
+    (1 to 3).foreach { _ =>
+      logs.says(execution(emailLinkBase = Some("https://texera.example.com/")), COMPLETED, 5)
+    }
+    job.runOnce()
+    job.stop()
+    emails should have size 3
   }
 
   it should "not hold up the statuses when it cannot be sent" in {

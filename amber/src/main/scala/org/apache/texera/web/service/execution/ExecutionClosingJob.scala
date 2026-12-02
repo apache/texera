@@ -60,6 +60,9 @@ object ExecutionClosingJob {
     */
   private val ReconsideredFor: FiniteDuration = 1.hour
 
+  /** How long the job may take to stop. */
+  private val StopTimeout: FiniteDuration = 5.seconds
+
   /**
     * What the job saw when it last looked at an execution.
     *
@@ -171,11 +174,19 @@ class ExecutionClosingJob(
     scheduler.scheduleWithFixedDelay(task, 0, intervalSeconds, TimeUnit.SECONDS)
   }
 
+  /**
+    * Finishes what it has begun, as nobody looks at an execution again that has ended. It does not wait
+    * long for that.
+    */
   override def stop(): Unit = {
-    scheduler.shutdownNow()
-    readers.shutdownNow()
-    mailer.shutdown()
-    cleaner.shutdown()
+    val deadline = StopTimeout.fromNow
+    // Each of them can still give the ones after it something to do.
+    Seq(scheduler, readers, mailer, cleaner).foreach { threads =>
+      threads.shutdown()
+      if (!threads.awaitTermination(deadline.timeLeft.toMillis, TimeUnit.MILLISECONDS)) {
+        threads.shutdownNow()
+      }
+    }
   }
 
   /** Looks once at each execution that has not ended, or may have been taken for lost by mistake. */
