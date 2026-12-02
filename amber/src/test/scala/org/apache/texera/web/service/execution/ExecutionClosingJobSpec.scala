@@ -1,0 +1,344 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.texera.web.service.execution
+
+import org.apache.texera.amber.core.storage.{
+  ExecutionLogEntry,
+  ExecutionLogHead,
+  ExecutionLogStore,
+  VFSURIFactory
+}
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
+import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
+import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.jooq.generated.Tables.{USER, USER_WAREHOUSE, WORKFLOW}
+import org.apache.texera.dao.jooq.generated.enums.UserWarehouseFlavorEnum
+import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
+import org.apache.texera.web.ExecutionDatabaseTestSupport
+import org.scalatest.concurrent.Eventually
+import org.scalatest.time.{Millis, Seconds, Span}
+
+import java.net.URI
+import java.sql.Timestamp
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+class ExecutionClosingJobSpec
+    extends DatabaseFlatSpec
+    with ExecutionDatabaseTestSupport
+    with Eventually {
+
+  implicit override val patienceConfig: PatienceConfig =
+    PatienceConfig(timeout = Span(10, Seconds), interval = Span(20, Millis))
+
+  private val uid = 98320
+  private val wid = 98320
+  private val startedAtMs = 1796000000000L
+  private var vid: Int = _
+
+  /** The logs of executions, by their URIs, as the engine would have written them. */
+  private class Logs extends ExecutionLogStore {
+    private val heads = new ConcurrentHashMap[URI, ExecutionLogHead]()
+    @volatile var away = false
+    val reads = new AtomicInteger()
+
+    override def head(uri: URI): Option[ExecutionLogHead] = {
+      reads.incrementAndGet()
+      if (away) throw new RuntimeException("the storage is away")
+      Option(heads.get(uri))
+    }
+
+    /** The log of `eid` says that it has `status` since then, and that its engine lived after that. */
+    def says(
+        eid: Int,
+        status: WorkflowAggregatedState,
+        sinceSecond: Int,
+        aliveAtSecond: Option[Int] = None
+    ): Unit =
+      heads.put(
+        uriOf(eid),
+        ExecutionLogHead(
+          Some(ExecutionLogEntry(atSecond(sinceSecond), status.name)),
+          atSecond(aliveAtSecond.getOrElse(sinceSecond))
+        )
+      )
+  }
+
+  private def uriOf(eid: Int, warehouse: Option[String] = None): URI =
+    VFSURIFactory
+      .createExecutionLogURI(WorkflowIdentity(wid), ExecutionIdentity(eid.toLong), warehouse)
+
+  private def atSecond(second: Int): Long = startedAtMs + second * 1000L
+
+  override protected def cleanup(): Unit = {
+    getDSLContext.deleteFrom(WORKFLOW).where(WORKFLOW.WID.eq(wid)).execute()
+    getDSLContext.deleteFrom(USER).where(USER.UID.eq(uid)).execute()
+  }
+
+  override protected def onBeforeEach(): Unit = {
+    insertUser(uid, "closing_job_user", "closing.job@example.com")
+    insertWorkflow(wid, "closing_job_workflow")
+    vid = insertWorkflowVersion(wid).getVid
+  }
+
+  /** An execution that was created at [[startedAtMs]], as the database has it then. */
+  private def execution(
+      status: WorkflowAggregatedState = RUNNING,
+      updatedAtSecond: Option[Int] = None,
+      whid: Option[Integer] = None
+  ): Int = {
+    val execution = new WorkflowExecutions
+    execution.setVid(vid)
+    execution.setUid(uid)
+    execution.setStatus(maptoStatusCode(status).toShort)
+    execution.setEnvironmentVersion("test")
+    execution.setStartingTime(new Timestamp(startedAtMs))
+    updatedAtSecond.foreach(second => execution.setLastUpdateTime(new Timestamp(atSecond(second))))
+    whid.foreach(execution.setWhid)
+    workflowExecutionsDao.insert(execution)
+    execution.getEid
+  }
+
+  private def statusOf(eid: Int): (WorkflowAggregatedState, Option[Long]) = {
+    val row = workflowExecutionsDao.fetchOneByEid(eid)
+    val state = Seq(UNKNOWN, READY, RUNNING, PAUSED, COMPLETED, FAILED, KILLED)
+      .find(state => maptoStatusCode(state) == row.getStatus.byteValue())
+      .getOrElse(fail(s"no state has the code ${row.getStatus}"))
+    (state, Option(row.getLastUpdateTime).map(_.getTime))
+  }
+
+  /** A job that takes an execution for lost after three looks in a row without a sign of life. */
+  private def jobOn(logs: Logs, nowSecond: => Int = 1000): ExecutionClosingJob =
+    new ExecutionClosingJob(
+      intervalSeconds = 60,
+      lostAfterSeconds = 180,
+      log = logs,
+      clock = () => atSecond(nowSecond)
+    )
+
+  "The closing job" should "record each status that the log of an execution shows" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val eid = execution()
+
+    Seq(READY -> 1, RUNNING -> 2, PAUSED -> 30, RUNNING -> 40, COMPLETED -> 50).foreach {
+      case (status, second) =>
+        logs.says(eid, status, second)
+        job.runOnce()
+        withClue(s"$status: ") { statusOf(eid) shouldBe ((status, Some(atSecond(second)))) }
+    }
+  }
+
+  it should "record how an execution ended, and not look at it any more" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val ends = Seq(COMPLETED, KILLED).map(end => (end, execution()))
+    ends.foreach { case (end, eid) => logs.says(eid, end, 10) }
+
+    job.runOnce()
+    ends.foreach { case (end, eid) => statusOf(eid) shouldBe ((end, Some(atSecond(10)))) }
+
+    logs.reads.set(0)
+    job.runOnce()
+    logs.reads.get shouldBe 0
+  }
+
+  it should "look in the warehouse that an execution writes into" in {
+    val logs = new Logs {
+      override def head(uri: URI): Option[ExecutionLogHead] = {
+        uri.getPath should startWith("/wh/closing-job-wh/")
+        Some(ExecutionLogHead(Some(ExecutionLogEntry(atSecond(5), COMPLETED.name)), atSecond(5)))
+      }
+    }
+    val warehouse = getDSLContext
+      .insertInto(USER_WAREHOUSE)
+      .set(USER_WAREHOUSE.UID, Integer.valueOf(uid))
+      .set(USER_WAREHOUSE.NAME, "mine")
+      .set(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME, "closing-job-wh")
+      .set(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_ID, java.util.UUID.randomUUID())
+      .set(USER_WAREHOUSE.FLAVOR, UserWarehouseFlavorEnum.local)
+      .returning(USER_WAREHOUSE.WHID)
+      .fetchOne()
+      .getWhid
+    val eid = execution(whid = Some(warehouse))
+
+    new ExecutionClosingJob(60, 180, logs, () => atSecond(1000), warehousesEnabled = true).runOnce()
+    statusOf(eid)._1 shouldBe COMPLETED
+  }
+
+  "An execution without a sign of life" should "be recorded as failed, as of the last one" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val eid = execution()
+    logs.says(eid, RUNNING, 2, aliveAtSecond = Some(100))
+
+    // The first look only shows where the execution stands.
+    (1 to 3).foreach { _ =>
+      job.runOnce()
+      statusOf(eid)._1 shouldBe RUNNING
+    }
+    job.runOnce()
+    statusOf(eid) shouldBe ((FAILED, Some(atSecond(100))))
+  }
+
+  it should "be recorded as failed when its unit never wrote a log" in {
+    val job = jobOn(new Logs)
+    val created = execution()
+    // One from before executions had logs, whose end its unit could not record.
+    val stuck = execution(status = PAUSED, updatedAtSecond = Some(70))
+
+    (1 to 3).foreach(_ => job.runOnce())
+    statusOf(created)._1 shouldBe RUNNING
+    statusOf(stuck)._1 shouldBe PAUSED
+
+    job.runOnce()
+    statusOf(created) shouldBe ((FAILED, Some(startedAtMs)))
+    statusOf(stuck) shouldBe ((FAILED, Some(atSecond(70))))
+  }
+
+  it should "not be taken for lost while signs of life keep coming, whatever the clocks say" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val eid = execution()
+    // The clock of the unit stands a year behind.
+    (1 to 20).foreach { look =>
+      logs.says(eid, PAUSED, 2, aliveAtSecond = Some(look - 31536000))
+      job.runOnce()
+      job.runOnce()
+    }
+    statusOf(eid)._1 shouldBe PAUSED
+  }
+
+  it should "not be taken for lost because the storage cannot be read" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val eid = execution()
+    logs.says(eid, RUNNING, 2)
+    job.runOnce()
+
+    logs.away = true
+    (1 to 20).foreach(_ => job.runOnce())
+    statusOf(eid)._1 shouldBe RUNNING
+
+    logs.away = false
+    (1 to 2).foreach(_ => job.runOnce())
+    statusOf(eid)._1 shouldBe RUNNING
+    job.runOnce()
+    statusOf(eid)._1 shouldBe FAILED
+  }
+
+  "An execution that was taken for lost" should "go on when it shows life again" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val eid = execution()
+    logs.says(eid, RUNNING, 2, aliveAtSecond = Some(100))
+    (1 to 4).foreach(_ => job.runOnce())
+    statusOf(eid)._1 shouldBe FAILED
+
+    logs.says(eid, RUNNING, 2, aliveAtSecond = Some(500))
+    job.runOnce()
+    statusOf(eid) shouldBe ((RUNNING, Some(atSecond(2))))
+  }
+
+  it should "get the end that its log shows later" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val eid = execution()
+    (1 to 4).foreach(_ => job.runOnce())
+    statusOf(eid)._1 shouldBe FAILED
+
+    logs.says(eid, COMPLETED, 800)
+    // Also when the Dashboard Service was restarted in between.
+    jobOn(logs).runOnce()
+    statusOf(eid) shouldBe ((COMPLETED, Some(atSecond(800))))
+  }
+
+  it should "stay failed while it shows no life, also when the Dashboard Service was restarted" in {
+    val logs = new Logs
+    val eid = execution(status = FAILED, updatedAtSecond = Some(100))
+    logs.says(eid, RUNNING, 2, aliveAtSecond = Some(100))
+    val job = jobOn(logs)
+    (1 to 10).foreach { _ =>
+      job.runOnce()
+      statusOf(eid) shouldBe ((FAILED, Some(atSecond(100))))
+    }
+  }
+
+  it should "be left alone after an hour" in {
+    val logs = new Logs
+    execution(status = FAILED, updatedAtSecond = Some(100))
+    jobOn(logs, nowSecond = 100 + 3599).runOnce()
+    logs.reads.get shouldBe 1
+    jobOn(logs, nowSecond = 100 + 3601).runOnce()
+    logs.reads.get shouldBe 1
+  }
+
+  "The end of an execution" should "not be before its start, or after now" in {
+    val logs = new Logs
+    val job = jobOn(logs, nowSecond = 60)
+    val (early, late) = (execution(), execution())
+    logs.says(early, COMPLETED, sinceSecond = -500)
+    logs.says(late, COMPLETED, sinceSecond = 500)
+
+    job.runOnce()
+    statusOf(early) shouldBe ((COMPLETED, Some(startedAtMs)))
+    statusOf(late) shouldBe ((COMPLETED, Some(atSecond(60))))
+  }
+
+  "A log that cannot be read" should "not keep the others from being read" in {
+    val broken = execution()
+    val logs = new Logs {
+      override def head(uri: URI): Option[ExecutionLogHead] =
+        if (uri == uriOf(broken)) throw new RuntimeException("broken") else super.head(uri)
+    }
+    val others = (1 to 30).map(_ => execution())
+    others.foreach(logs.says(_, COMPLETED, 5))
+
+    jobOn(logs).runOnce()
+    statusOf(broken)._1 shouldBe RUNNING
+    others.map(statusOf(_)._1).distinct shouldBe Seq(COMPLETED)
+  }
+
+  "A started job" should "run until it is stopped" in {
+    val logs = new Logs
+    val eid = execution()
+    logs.says(eid, RUNNING, 1)
+    val job = new ExecutionClosingJob(
+      intervalSeconds = 1,
+      lostAfterSeconds = 180,
+      log = logs,
+      clock = () => atSecond(1000)
+    )
+    job.start()
+    try {
+      eventually(statusOf(eid) shouldBe ((RUNNING, Some(atSecond(1)))))
+      logs.says(eid, COMPLETED, 2)
+      eventually(statusOf(eid)._1 shouldBe COMPLETED)
+    } finally job.stop()
+  }
+
+  "The settings" should "leave a computing unit enough time to show a sign of life" in {
+    an[IllegalArgumentException] should be thrownBy new ExecutionClosingJob(0, 180)
+    an[IllegalArgumentException] should be thrownBy new ExecutionClosingJob(10, 60)
+    noException should be thrownBy new ExecutionClosingJob()
+  }
+}

@@ -96,6 +96,12 @@ object ApplicationConfig {
   val sinkStorageCleanUpCheckIntervalInSecs: Int =
     getConfSource.getInt("result-cleanup.collection-check-interval-in-seconds")
 
+  // Status of executions
+  val executionClosingIntervalInSecs: Int =
+    getConfSource.getInt("execution-closing.interval-seconds")
+  val executionClosingLostAfterInSecs: Int =
+    getConfSource.getInt("execution-closing.lost-after-seconds")
+
   // Web server
   val operatorConsoleBufferSize: Int = getConfSource.getInt("web-server.python-console-buffer-size")
   val consoleMessageDisplayLength: Int =

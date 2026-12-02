@@ -117,6 +117,15 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  "ApplicationConfig execution closing" should "load execution-closing defaults" in {
+    ifUnset("EXECUTION_CLOSING_INTERVAL_SECONDS")(
+      ApplicationConfig.executionClosingIntervalInSecs shouldBe 10
+    )
+    ifUnset("EXECUTION_CLOSING_LOST_AFTER_SECONDS")(
+      ApplicationConfig.executionClosingLostAfterInSecs shouldBe 180
+    )
+  }
+
   "ApplicationConfig web server" should "load web-server defaults" in {
     ifUnset("WEB_SERVER_PYTHON_CONSOLE_BUFFER_SIZE")(
       ApplicationConfig.operatorConsoleBufferSize shouldBe 100

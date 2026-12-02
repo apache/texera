@@ -27,6 +27,7 @@ import com.github.dirkraft.dropwizard.fileassets.FileAssetServlet
 import io.dropwizard.auth.{AuthDynamicFeature, AuthValueFactoryProvider}
 import io.dropwizard.jackson.Jackson
 import io.dropwizard.jersey.validation.Validators
+import io.dropwizard.lifecycle.JettyManaged
 import io.dropwizard.setup.{Bootstrap, Environment}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.SqlServer
@@ -46,6 +47,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowResource,
   WorkflowVersionResource
 }
+import org.apache.texera.web.service.execution.ExecutionClosingJob
 import org.eclipse.jetty.server.Server
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder, FilterMapping}
@@ -287,6 +289,17 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[HuggingFaceModelResource],
       classOf[WarehouseResource]
     )
+  }
+
+  it should "keep the status of executions up to date while the server runs" in {
+    assume(
+      databaseReachable,
+      "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
+    )
+    ranEnvironment.lifecycle().getManagedObjects.asScala.count {
+      case managed: JettyManaged => managed.getManaged.isInstanceOf[ExecutionClosingJob]
+      case _                     => false
+    } shouldBe 1
   }
 
   it should "install the JWT auth stack and role enforcement" in {
