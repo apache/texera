@@ -81,6 +81,11 @@ class ExecutionClosingJobSpec
     override def requireWritable(uri: URI, nowMs: Long): Unit =
       if (away || readOnly) throw new RuntimeException("the storage is away")
 
+    def comeBack(): Unit = {
+      away = false
+      readOnly = false
+    }
+
     /** The log of `eid` says that it has `status` since then, and that its engine lived after that. */
     def says(
         eid: Int,
@@ -267,40 +272,67 @@ class ExecutionClosingJobSpec
     statusOf(eid)._1 shouldBe PAUSED
   }
 
-  it should "not be taken for lost because the storage cannot be read" in {
-    val logs = new Logs
-    val job = jobOn(logs)
-    val eid = execution()
-    logs.says(eid, RUNNING, 2)
-    job.runOnce()
+  // The catalog can still answer what is in a log when no unit can show a sign of life in it.
+  private val outOfReach =
+    Seq[(String, Logs => Unit)]("read" -> (_.away = true), "written" -> (_.readOnly = true))
 
-    logs.away = true
-    (1 to 20).foreach(_ => job.runOnce())
-    statusOf(eid)._1 shouldBe RUNNING
+  it should "not be taken for lost because its log cannot be read or written" in {
+    outOfReach.foreach {
+      case (use, take) =>
+        withClue(s"cannot be $use: ") {
+          val logs = new Logs
+          val job = jobOn(logs)
+          val eid = execution()
+          logs.says(eid, RUNNING, 2)
+          job.runOnce()
 
-    logs.away = false
-    (1 to 2).foreach(_ => job.runOnce())
-    statusOf(eid)._1 shouldBe RUNNING
-    job.runOnce()
-    statusOf(eid)._1 shouldBe FAILED
+          take(logs)
+          (1 to 20).foreach(_ => job.runOnce())
+          statusOf(eid)._1 shouldBe RUNNING
+
+          // From then on, its engine has as much time as ever.
+          logs.comeBack()
+          (1 to 2).foreach(_ => job.runOnce())
+          statusOf(eid)._1 shouldBe RUNNING
+          job.runOnce()
+          statusOf(eid) shouldBe ((FAILED, Some(atSecond(2))))
+        }
+    }
   }
 
-  it should "not be taken for lost because its log cannot be written" in {
+  it should "be given up, as of then, when its log stays out of reach for an hour" in {
+    outOfReach.foreach {
+      case (use, take) =>
+        withClue(s"cannot be $use: ") {
+          val logs = new Logs
+          val job = jobOn(logs)
+          val eid = execution()
+          logs.says(eid, RUNNING, 2)
+          job.runOnce()
+
+          take(logs)
+          // 60 looks are an hour, and 3 are what any execution has.
+          (1 to 62).foreach(_ => job.runOnce())
+          statusOf(eid)._1 shouldBe RUNNING
+          job.runOnce()
+          statusOf(eid) shouldBe ((FAILED, Some(atSecond(1000))))
+
+          logs.comeBack()
+          (1 to 5).foreach(_ => job.runOnce())
+          statusOf(eid)._1 shouldBe FAILED
+          logs.says(eid, RUNNING, 2, aliveAtSecond = Some(9000))
+          job.runOnce()
+          statusOf(eid)._1 shouldBe RUNNING
+        }
+    }
+  }
+
+  it should "be given up, too, when its log was out of reach from the start" in {
     val logs = new Logs
+    logs.away = true
     val job = jobOn(logs)
     val eid = execution()
-    logs.says(eid, RUNNING, 2)
-    job.runOnce()
-
-    // The catalog still answers what is in the log, but no unit can show a sign of life.
-    logs.readOnly = true
-    (1 to 20).foreach(_ => job.runOnce())
-    statusOf(eid)._1 shouldBe RUNNING
-
-    logs.readOnly = false
-    job.runOnce()
-    logs.says(eid, RUNNING, 2, aliveAtSecond = Some(1500))
-    (1 to 3).foreach(_ => job.runOnce())
+    (1 to 63).foreach(_ => job.runOnce())
     statusOf(eid)._1 shouldBe RUNNING
     job.runOnce()
     statusOf(eid)._1 shouldBe FAILED
@@ -354,13 +386,18 @@ class ExecutionClosingJobSpec
   }
 
   it should "stay failed while it shows no life, also when the Dashboard Service was restarted" in {
-    val logs = new Logs
-    val eid = execution(status = FAILED, updatedAtSecond = Some(100))
-    logs.says(eid, RUNNING, 2, aliveAtSecond = Some(100))
-    val job = jobOn(logs)
-    (1 to 10).foreach { _ =>
-      job.runOnce()
-      statusOf(eid) shouldBe ((FAILED, Some(atSecond(100))))
+    Seq(false, true).foreach { isAwayAtFirst =>
+      val logs = new Logs
+      val eid = execution(status = FAILED, updatedAtSecond = Some(100))
+      logs.says(eid, RUNNING, 2, aliveAtSecond = Some(100))
+      val job = jobOn(logs)
+      logs.away = isAwayAtFirst
+      (1 to 2).foreach(_ => job.runOnce())
+      logs.comeBack()
+      (1 to 10).foreach { _ =>
+        job.runOnce()
+        statusOf(eid) shouldBe ((FAILED, Some(atSecond(100))))
+      }
     }
   }
 
@@ -399,6 +436,8 @@ class ExecutionClosingJobSpec
     others.map(statusOf(_)._1).distinct shouldBe Seq(COMPLETED)
   }
 
+  private val console = ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 70)
+
   private def consoleSizeOf(eid: Int): Option[Long] =
     Option(
       getDSLContext
@@ -412,7 +451,6 @@ class ExecutionClosingJobSpec
     val logs = new Logs
     var looks = 0
     val eid = execution()
-    val console = ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 0)
     val job = jobOn(
       logs,
       tablesOf = record => {
@@ -458,43 +496,56 @@ class ExecutionClosingJobSpec
     looks shouldBe 2
   }
 
-  it should "be waited for when the execution has ended, since nobody looks at them later" in {
-    val logs = new Logs
-    val eid = execution()
-    var canBeRead = false
-    val console = ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 70)
-    val job = jobOn(
-      logs,
-      tablesOf = _ => if (canBeRead) Seq(console) else throw new RuntimeException("no tables")
-    )
+  it should "be waited for at the end, since nobody looks at them later" in {
+    // It completes, or it is lost, as the third look in a row without a sign of life shows.
+    Seq(COMPLETED -> 40, FAILED -> 30).foreach {
+      case (end, endSecond) =>
+        val logs = new Logs
+        val eid = execution()
+        var canBeRead = false
+        val job = jobOn(
+          logs,
+          tablesOf = _ => if (canBeRead) Seq(console) else throw new RuntimeException("no tables")
+        )
 
-    // Nobody waits for them before that.
-    logs.says(eid, PAUSED, 30)
-    job.runOnce()
-    statusOf(eid)._1 shouldBe PAUSED
+        // Nobody waits for them before that.
+        logs.says(eid, PAUSED, 30)
+        job.runOnce()
+        statusOf(eid)._1 shouldBe PAUSED
 
-    logs.says(eid, COMPLETED, 40)
-    (1 to 2).foreach { _ =>
-      job.runOnce()
-      statusOf(eid)._1 shouldBe PAUSED
+        if (end == COMPLETED) logs.says(eid, COMPLETED, endSecond)
+        (1 to 5).foreach { _ =>
+          job.runOnce()
+          statusOf(eid)._1 shouldBe PAUSED
+        }
+        canBeRead = true
+        job.runOnce()
+        statusOf(eid) shouldBe ((end, Some(atSecond(endSecond))))
+        consoleSizeOf(eid) shouldBe Some(70)
     }
-    canBeRead = true
-    job.runOnce()
-    statusOf(eid) shouldBe ((COMPLETED, Some(atSecond(40))))
-    consoleSizeOf(eid) shouldBe Some(70)
   }
 
-  it should "not be waited for longer than for an execution that is silent" in {
-    val logs = new Logs
-    val eid = execution()
-    logs.says(eid, COMPLETED, 40)
-    val job = jobOn(logs, tablesOf = _ => throw new RuntimeException("no tables"))
-    (1 to 3).foreach { _ =>
+  it should "not hold up the end for ever when they cannot be read, or not be recorded" in {
+    val tooLongForTheDatabase = console.copy(owner = "x" * 101)
+    Seq[() => Seq[ExecutionTable]](
+      () => throw new RuntimeException("no tables"),
+      () => Seq(tooLongForTheDatabase)
+    ).foreach { tables =>
+      val logs = new Logs
+      val eid = execution()
+      val job = jobOn(logs, tablesOf = _ => tables())
+      logs.says(eid, PAUSED, 30)
       job.runOnce()
-      statusOf(eid)._1 shouldBe RUNNING
+      statusOf(eid)._1 shouldBe PAUSED
+
+      logs.says(eid, COMPLETED, 40)
+      (1 to 6).foreach { _ =>
+        job.runOnce()
+        statusOf(eid)._1 shouldBe PAUSED
+      }
+      job.runOnce()
+      statusOf(eid) shouldBe ((COMPLETED, Some(atSecond(40))))
     }
-    job.runOnce()
-    statusOf(eid) shouldBe ((COMPLETED, Some(atSecond(40))))
   }
 
   "An e-mail" should "be sent for each status that the user is told about, to one who asked for it" in {
@@ -564,7 +615,7 @@ class ExecutionClosingJobSpec
     val eid = execution(status, cuid = Some(cuid))
     ExecutionRecords.recordTables(
       ExecutionIdentity(eid.toLong),
-      Seq(ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 0))
+      Seq(console)
     )
     eid
   }

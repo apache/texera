@@ -36,6 +36,7 @@ import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
 import org.apache.texera.web.service.WorkflowEmailNotifier
 import org.apache.texera.web.service.execution.ExecutionClosingJob._
 
+import java.net.URI
 import java.time.Instant
 import java.util.concurrent.{
   ConcurrentHashMap,
@@ -60,20 +61,29 @@ object ExecutionClosingJob {
     */
   private val ReconsideredFor: FiniteDuration = 1.hour
 
+  /**
+    * How much longer an execution is waited for while its log is out of reach. Then it is given up, since
+    * the fault can be one that stays, such as a bucket that was deleted.
+    */
+  private val GivenUpAfter: FiniteDuration = 1.hour
+
   /** How long the job may take to stop. */
   private val StopTimeout: FiniteDuration = 5.seconds
 
   /**
     * What the job saw when it last looked at an execution.
     *
-    * @param signOfLifeMs the last sign of life in its log; 0 if there is none.
-    * @param silentLooks  how often in a row the job had seen this sign of life before.
+    * @param signOfLifeMs the last sign of life in its log; 0 if there is none, and None if the log was out
+    *                     of reach since the job started.
+    * @param silentLooks  how often in a row the job had seen no other sign of life before.
+    * @param countedLooks how often in a row, up to this look, the engine could have shown another one.
     * @param status       the status that the database had.
     * @param showsLife    whether there was a new sign of life while the database had this status.
     */
   private final case class Seen(
-      signOfLifeMs: Long,
+      signOfLifeMs: Option[Long],
       silentLooks: Int,
+      countedLooks: Int,
       status: Short,
       showsLife: Boolean
   )
@@ -107,8 +117,8 @@ object ExecutionClosingJob {
   *
   * An execution whose log shows no sign of life for a while has lost its computing unit, and is
   * recorded as failed. The job never compares the clock of a unit with its own: it counts how often it
-  * has seen the same sign of life. It only counts while the log can be written, so a storage that is away
-  * ends no execution.
+  * has seen the same sign of life. It only counts while the log can be read and written, so a storage that
+  * is away ends no execution, unless it stays away for more than an hour.
   *
   * Several Dashboard Services can run this job at the same time. Each change of a status is made by one
   * of them, which also tells the user about it by e-mail, if they asked for that, and deletes the
@@ -149,6 +159,7 @@ class ExecutionClosingJob(
   private val lostAfterLooks = looksIn(lostAfterSeconds)
   // Two signs of life are missing, so this is not because one came a little late.
   private val overdueAfterLooks = looksIn(2 * ExecutionRecorder.SignOfLifeInterval.toSeconds)
+  private val givenUpAfterLooks = lostAfterLooks + looksIn(GivenUpAfter.toSeconds)
 
   private val lastSeen = new ConcurrentHashMap[ExecutionIdentity, Seen]()
 
@@ -201,52 +212,75 @@ class ExecutionClosingJob(
 
   private def lookAt(execution: ExecutionRecord): Unit =
     try {
-      val head = if (isReadable(execution)) log.head(execution.logUri) else None
-      val seen = see(execution, head)
+      val read = readLogOf(execution)
+      val head = read.flatten
+      val seen = see(execution, read)
       val change = currentStatus(execution, head, seen).filter(current =>
         maptoStatusCode(current.state).toShort != execution.status ||
           execution.updatedAtMs.isEmpty
       )
       val hasNews = head.isDefined && (seen.silentLooks == 0 || change.isDefined)
-      val tables =
-        if (hasNews) attempt(s"read the tables of ${nameOf(execution)}")(tablesOf(execution))
-        else None
-      // The last look has to find how much the tables hold. So an end waits for them, but not for ever.
-      val canEnd = !hasNews || tables.isDefined || seen.silentLooks >= lostAfterLooks
-      val recorded = change.filter(current => canEnd || !ExecutionRecorder.isEnd(current.state))
-      if (tables.isDefined || recorded.isDefined) record(execution, tables, recorded)
+      val hasRecorded = hasNews && attempt(s"record the tables of ${nameOf(execution)}") {
+        record(execution, Some(tablesOf(execution)), change)
+      }.isDefined
+      // Nobody looks at the tables after the end. So the end waits for them, but not for ever.
+      val waits =
+        hasNews && change.exists(current => ExecutionRecorder.isEnd(current.state)) && canWait(seen)
+      if (change.isDefined && !hasRecorded && !waits) record(execution, tables = None, change)
     } catch {
       case NonFatal(failure) =>
-        // Without the stack trace: a storage that is away says the same of every execution.
-        logger.warn(s"The status of ${nameOf(execution)} could not be updated: ${failure.toString}")
+        logger.warn(s"The status of ${nameOf(execution)} could not be updated.", failure)
     }
 
   /**
-    * While warehouses of users are disabled, nothing is read from them. So an execution in one shows no
-    * sign of life.
+    * What its log says: None if it is out of reach, and Some(None) if there is no log. While warehouses of
+    * users are disabled, nothing is read from them. So an execution in one has no log.
     */
-  private def isReadable(execution: ExecutionRecord): Boolean =
-    warehousesEnabled || execution.warehouse.isEmpty
+  private def readLogOf(execution: ExecutionRecord): Option[Option[ExecutionLogHead]] =
+    if (warehousesEnabled || execution.warehouse.isEmpty) reach(execution)(log.head) else Some(None)
 
-  private def see(execution: ExecutionRecord, head: Option[ExecutionLogHead]): Seen = {
-    val signOfLifeMs = head.fold(0L)(_.signOfLifeMs)
+  /** What `use` makes of the log of `execution`; None if the log is out of reach. */
+  private def reach[T](execution: ExecutionRecord)(use: URI => T): Option[T] =
+    try Some(use(execution.logUri))
+    catch {
+      case NonFatal(failure) =>
+        // Without the stack trace: a storage that is away says the same of every execution.
+        logger.warn(s"The log of ${nameOf(execution)} is out of reach: ${failure.toString}")
+        None
+    }
+
+  private def see(execution: ExecutionRecord, read: Option[Option[ExecutionLogHead]]): Seen = {
     val before = Option(lastSeen.get(execution.executionId))
-    val isSilent = before.exists(_.signOfLifeMs == signOfLifeMs)
+    val signOfLifeMs =
+      read.map(_.fold(0L)(_.signOfLifeMs)).orElse(before.flatMap(_.signOfLifeMs))
+    val isSilent = before.exists(seen => seen.signOfLifeMs.forall(signOfLifeMs.contains))
+    val silentLooks = if (isSilent) before.fold(0)(_.silentLooks + 1) else 0
+    // An engine that cannot write to its log is silent as well. That is only checked when a silence is long.
+    def canBeWritten =
+      read.flatten.isEmpty || execution.hasFailed || silentLooks < overdueAfterLooks ||
+        reach(execution)(log.requireWritable(_, clock())).isDefined
+    val counts = isSilent && read.isDefined && canBeWritten
     val seen = Seen(
       signOfLifeMs,
-      silentLooks = if (isSilent) before.fold(0)(_.silentLooks + 1) else 0,
+      silentLooks,
+      countedLooks = if (counts) before.fold(0)(_.countedLooks + 1) else 0,
       execution.status,
       showsLife = before
         .filter(_.status == execution.status)
         .exists(before => before.showsLife || !isSilent)
     )
-    // An engine that cannot write its log is silent as well. This fails then, and the look does not count.
-    if (head.isDefined && !execution.hasFailed && seen.silentLooks >= overdueAfterLooks) {
-      log.requireWritable(execution.logUri, clock())
-    }
     lastSeen.put(execution.executionId, seen)
     seen
   }
+
+  private def isLost(seen: Seen): Boolean = seen.countedLooks >= lostAfterLooks
+
+  private def isGivenUp(seen: Seen): Boolean =
+    seen.countedLooks == 0 && seen.silentLooks >= givenUpAfterLooks
+
+  /** An execution that is lost gets as many looks again. */
+  private def canWait(seen: Seen): Boolean =
+    seen.countedLooks < 2 * lostAfterLooks && !isGivenUp(seen)
 
   /** The status that an execution has now, as far as its log and its signs of life tell. */
   private def currentStatus(
@@ -260,9 +294,10 @@ class ExecutionClosingJob(
     } yield CurrentStatus(state, entry.timeMs)
 
     if (logged.exists(status => ExecutionRecorder.isEnd(status.state))) logged
-    else if (seen.silentLooks >= lostAfterLooks) {
-      Some(CurrentStatus(FAILED, lastActive(execution, head)))
-    } else if (execution.hasFailed && !seen.showsLife) None
+    else if (isLost(seen)) Some(CurrentStatus(FAILED, lastActive(execution, head)))
+    // Nobody knows until when it was active, and it can still turn out that it is.
+    else if (isGivenUp(seen)) Some(CurrentStatus(FAILED, clock()))
+    else if (execution.hasFailed && !seen.showsLife) None
     else logged
   }
 
