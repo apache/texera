@@ -1,0 +1,51 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+{{- if .Values.catalogAuth.enabled }}
+{{- $help := "catalogAuth.signingKey is required when catalogAuth is enabled: it signs the tokens of everybody who uses Lakekeeper, so generate one per deployment, e.g. openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out key.pem, and pass it with --set-file catalogAuth.signingKey=key.pem" }}
+# The key that signs the tokens of the catalog's clients. Who holds it can be anybody in Lakekeeper, so
+# only the services that make tokens mount it, and never a computing unit.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-catalog-auth
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+  signing-key.pem: {{ required $help .Values.catalogAuth.signingKey | b64enc | quote }}
+---
+# Signs the commands of the lakekeeper-init job in.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-catalog-auth-setup
+  namespace: {{ .Release.Namespace }}
+data:
+  catalog-auth-setup.sh: |
+{{ .Files.Get "files/catalog-auth-setup.sh" | indent 4 }}
+---
+# The key with which Lakekeeper, and nobody else, uses OpenFGA: who does that can change what everybody
+# may do. It is made of the key above, so it is the same after an upgrade.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-openfga-key
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+  keys: {{ printf "OpenFGA %s" .Values.catalogAuth.signingKey | sha256sum | b64enc | quote }}
+{{- end }}

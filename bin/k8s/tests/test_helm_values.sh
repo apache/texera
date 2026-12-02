@@ -62,6 +62,9 @@ ALLOWED_ABSENT = {
     "webserver.service.nodePort",
     "workflowCompilingService.service.nodePort",
     "workflowComputingUnitManager.service.nodePort",
+    # Read only when catalogAuth is enabled, which takes values-catalog-auth.yaml. That file sets it,
+    # and Lakekeeper reads it too, so both always use the same address.
+    "lakekeeper.auth.oauth2.providerUri",
 }
 
 # Helm renders everything under templates/ that .helmignore does not drop, so scan by

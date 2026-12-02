@@ -77,6 +77,7 @@ spec:
               value: {{ .Values.lakekeeperInit.warehouse.region | quote }}
             - name: STORAGE_ICEBERG_CATALOG_REST_S3_BUCKET
               value: {{ .Values.lakekeeperInit.warehouse.s3Bucket | quote }}
+          {{- include "texera.catalogAuth.env" . | nindent 12 }}
             # Compiles the workflow of each execution that the webserver creates
             - name: WORKFLOW_COMPILING_SERVICE_ENDPOINT
               value: http://{{ .Values.workflowCompilingService.name }}-svc:{{ .Values.workflowCompilingService.service.port }}
@@ -110,3 +111,9 @@ spec:
               value: "{{ .value }}"
           {{- end }}
           {{- include "texera.observability.env" . | nindent 12 }}
+          {{- if .Values.catalogAuth.enabled }}
+          volumeMounts:
+            {{- include "texera.catalogAuth.volumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "texera.catalogAuth.volumes" . | nindent 8 }}
+          {{- end }}

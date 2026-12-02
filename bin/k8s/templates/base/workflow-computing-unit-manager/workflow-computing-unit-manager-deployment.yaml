@@ -50,10 +50,15 @@ spec:
               until curl -s -f "${LAKEKEEPER_BASE_URI}/health" > /dev/null 2>&1; do
                 sleep 1
               done
+              {{- if .Values.catalogAuth.enabled }}
+              # Who does not sign in cannot see the warehouses, and this service has no reason to. The
+              # Dashboard Service needs the warehouse before a unit does, to start an execution.
+              {{- else }}
               echo "Waiting for warehouse '${WAREHOUSE_NAME}' to exist..."
               until curl -s "${LAKEKEEPER_BASE_URI}/management/v1/warehouse" | grep -q "\"name\"[[:space:]]*:[[:space:]]*\"${WAREHOUSE_NAME}\""; do
                 sleep 1
               done
+              {{- end }}
               echo "Lakekeeper warehouse is ready."
       containers:
         - name: {{ .Values.workflowComputingUnitManager.name }}

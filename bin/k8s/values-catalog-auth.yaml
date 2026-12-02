@@ -1,0 +1,83 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# ---------------------------------------------------------------------------
+# Overlay that lets an execution use only its own namespace of the Iceberg
+# catalog. Everybody who uses Lakekeeper then signs in with a token. The
+# Dashboard Service makes the tokens, and OpenFGA knows who may do what.
+#
+#   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out key.pem
+#   helm install texera bin/k8s -f bin/k8s/values-catalog-auth.yaml \
+#     --set-file catalogAuth.signingKey=key.pem
+#
+# Decide before the first install, and then always use this file with the same
+# key. A Lakekeeper that has data does not take this up by itself and cannot
+# drop it, and an execution loses its access when the key changes.
+# ---------------------------------------------------------------------------
+
+catalogAuth:
+  enabled: true
+
+lakekeeper:
+  # Lakekeeper reads who is asking from a token, which it checks with the
+  # documents that the Dashboard Service publishes. It restarts until it can
+  # read them.
+  auth:
+    oauth2:
+      providerUri: http://webserver-svc:8080/api/catalog-auth
+      audience: lakekeeper
+  catalog:
+    # From 0.13.7 on, Lakekeeper signs a request for a file only if all of it
+    # stays inside the table that it is for.
+    image:
+      tag: v0.13.9
+    config:
+      LAKEKEEPER__OPENID_SUBJECT_CLAIM: sub
+      LAKEKEEPER__ENABLE_KUBERNETES_AUTHENTICATION: "false"
+    extraEnv:
+      - name: LAKEKEEPER__OPENFGA__API_KEY
+        valueFrom:
+          secretKeyRef:
+            name: texera-openfga-key
+            key: keys
+
+  authz:
+    backend: openfga
+  internalOpenFGA: true
+  openfga:
+    replicaCount: 1
+    authn:
+      method: preshared
+      preshared:
+        keysSecret: texera-openfga-key
+    # Uses the Postgres of this chart. Like lakefs.secrets.databaseConnectionString,
+    # this needs the password of postgresql.auth.
+    postgresql:
+      enabled: false
+    datastore:
+      engine: postgres
+      uriSecret: null
+      uri: postgres://postgres:root_password@texera-postgresql:5432/texera_openfga?sslmode=disable
+    playground:
+      enabled: false
+    # The Lakekeeper chart turns these caches on. With them, an execution could
+    # still use its namespace for up to 20 seconds after its access has ended.
+    extraEnvVars:
+      - name: OPENFGA_CHECK_QUERY_CACHE_ENABLED
+        value: "false"
+      - name: OPENFGA_CHECK_ITERATOR_CACHE_ENABLED
+        value: "false"
