@@ -39,7 +39,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext, WorkflowSettings}
 import org.apache.texera.amber.engine.common.AmberSerdeTestSupport
 import org.apache.texera.amber.engine.e2e.TestUtils
 import org.apache.texera.amber.operator.LogicalOp
@@ -132,6 +132,15 @@ trait ComputingUnitFixture
     )
   }
 
+  /**
+    * Does what an execution needs before it starts, as the Dashboard Service does, and answers the token
+    * with which it signs in to the catalog. None where nobody signs in.
+    */
+  protected def prepare(context: WorkflowContext): Option[String] = {
+    new IcebergExecutionNamespaces().create(context.executionId, warehouse = None)
+    None
+  }
+
   /** The workspace of the user, who has the workflow `id` open. */
   protected class Workspace(id: Int) {
     private val received = new ConcurrentLinkedQueue[JsonNode]
@@ -172,14 +181,16 @@ trait ComputingUnitFixture
     def execute(
         executionId: Int,
         operators: List[LogicalOp],
-        links: List[LogicalLink] = List()
+        links: List[LogicalLink] = List(),
+        settings: WorkflowSettings = WorkflowSettings()
     ): Execution = {
-      val context = new WorkflowContext(WorkflowIdentity(id), ExecutionIdentity(executionId))
-      new IcebergExecutionNamespaces().create(context.executionId, warehouse = None)
+      val context =
+        new WorkflowContext(WorkflowIdentity(id), ExecutionIdentity(executionId), settings)
       val request = objectMapper
         .createObjectNode()
         .put("plan", TestUtils.planOf(operators, links, context))
         .put("computingUnitId", cuid)
+      prepare(context).foreach(request.put("catalogToken", _))
       val dashboardService = ComputingUnitToken.of(authorizationOf(user), cuid)
       unit.postWith(Some(dashboardService), "/execution/start", request.toString)._1 shouldBe 204
       new Execution(context)
