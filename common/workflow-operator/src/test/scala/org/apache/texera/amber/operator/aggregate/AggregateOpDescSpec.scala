@@ -94,11 +94,21 @@ class AggregateOpDescSpec extends AnyFlatSpec with Matchers {
     }
     val input = Schema().add("v", AttributeType.DOUBLE)
     val partial = Schema().add("avg", AttributeType.BINARY)
-    val partials = Seq(Seq(1.0, 2.0, 3.0), Seq(10.0)).flatMap(rows =>
-      run("localAgg", rows.map(v => Tuple(input, Array[Any](v))))
+    val cases: Seq[(Seq[Seq[Any]], List[List[Any]])] = Seq(
+      (Seq(Seq(1.0, 2.0, 3.0), Seq(10.0)), List(List(4.0))),
+      (Seq(Seq(1.0, null, null), Seq(9.0, 11.0)), List(List(7.0))),
+      (Seq(Seq(null), Seq(10.0)), List(List(10.0))),
+      (Seq(Seq(null), Seq(null)), List(List(null))),
+      (Seq(Seq.empty, Seq(10.0)), List(List(10.0))),
+      (Seq(Seq.empty, Seq.empty), List.empty)
     )
-    val result = run("globalAgg", partials.map(t => Tuple(partial, t.getFields)))
-    result.map(_.getFields.toList) shouldBe List(List(4.0))
+    cases.foreach { case (workers, expected) =>
+      val partials = workers.flatMap(rows =>
+        run("localAgg", rows.map(v => Tuple(input, Array[Any](v))))
+      )
+      val result = run("globalAgg", partials.map(t => Tuple(partial, t.getFields)))
+      result.map(_.getFields.toList) shouldBe expected
+    }
   }
 
   // The export compiles a plan and then reads the same operators.
