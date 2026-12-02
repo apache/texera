@@ -24,15 +24,9 @@ import com.typesafe.scalalogging.LazyLogging
 import io.opentelemetry.api.trace.StatusCode
 import io.reactivex.rxjava3.disposables.{CompositeDisposable, Disposable}
 import io.reactivex.rxjava3.subjects.BehaviorSubject
-import org.apache.texera.amber.core.storage.{
-  DocumentFactory,
-  DocumentNotFoundException,
-  WarehouseReadGuard
-}
 import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
 import org.apache.texera.amber.core.WorkflowRuntimeException
-import org.apache.texera.amber.core.storage.result.iceberg.OnIceberg
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.ExecutionPlan
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
@@ -45,9 +39,7 @@ import org.apache.texera.amber.error.ErrorUtils.{
 }
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.observability.WorkflowMetricsRecorder
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
-import org.apache.texera.web.service.execution.ExecutionStorage
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.apache.texera.web.{SubscriptionManager, WorkflowLifecycleManager}
 
@@ -55,7 +47,6 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.IterableHasAsScala
-import scala.util.control.NonFatal
 
 object WorkflowService {
 
@@ -144,12 +135,6 @@ class WorkflowService(
     s"workflowId=$workflowId",
     cleanUpTimeout,
     () => {
-      // clear the storage resources associated with the latest execution
-      WorkflowExecutionService
-        .getLatestExecutionId(workflowId, computingUnitId)
-        .foreach(eid => {
-          clearExecutionResources(eid)
-        })
       WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
       unsubscribeAll()
     }
@@ -189,8 +174,7 @@ class WorkflowService(
   }
 
   /**
-    * Starts an execution of this workflow. It takes the place of the one that this service holds, whose
-    * results are deleted.
+    * Starts an execution of this workflow. It takes the place of the one that this service holds.
     *
     * An execution that cannot be set up takes the place too, so that everybody who has the workflow
     * open sees why it failed. It is also thrown.
@@ -220,15 +204,11 @@ class WorkflowService(
         }
         previous.foreach(_.unsubscribeAll())
 
-        // clean up results from previous run
-        WorkflowExecutionService
-          .getLatestExecutionId(workflowId, cuid)
-          .foreach(clearExecutionResources) // TODO: change this behavior after enabling cache.
-
         // A run has started: record the start counter and stamp its start time.
         WorkflowMetricsRecorder.onStart(executionId)
 
-        val executionStateStore = new ExecutionStateStore(ExecutionRecorder.start(execution.context))
+        val executionStateStore =
+          new ExecutionStateStore(ExecutionRecorder.start(execution.context))
         executionStateStore.metadataStore.updateState(_.withExecutionId(executionId))
         val errorHandler = recordFailureIn(executionStateStore)
         // WorkflowExecutionService construction does no external work and cannot
@@ -294,38 +274,5 @@ class WorkflowService(
     super.unsubscribeAll()
     Option(executionService.getValue).foreach(_.unsubscribeAll())
     resultService.unsubscribeAll()
-  }
-
-  /**
-    * Deletes the results of an execution: its result, state and console message tables, its large
-    * binaries, and the records of them. The execution and its statistics stay.
-    *
-    * @param eid The execution identity to clean up resources for
-    */
-  private def clearExecutionResources(eid: ExecutionIdentity): Unit = {
-    // The records say where the results are, so this is read before they are deleted
-    val storage = ExecutionStorage.of(eid)
-    WorkflowExecutionsResource.deleteConsoleMessageAndExecutionResultUris(eid)
-    storage.deleteResults()
-
-    // Expire any Iceberg snapshots for runtime statistics
-    WorkflowExecutionsResource.getRuntimeStatsUriByExecutionId(eid).foreach { uri =>
-      if (WarehouseReadGuard.skipWhileDisabled(uri)) {
-        logger.info(s"skipping snapshot expiry of $uri: per-user warehouses are disabled")
-      } else
-        try {
-          DocumentFactory.openDocument(uri)._1 match {
-            case iceberg: OnIceberg => iceberg.expireSnapshots()
-            case other =>
-              logger.error(
-                s"Cannot expire snapshots: document from URI [$uri] is of type ${other.getClass.getName}. " +
-                  s"Expected an instance of ${classOf[OnIceberg].getName}."
-              )
-          }
-        } catch {
-          case _: DocumentNotFoundException =>
-          case NonFatal(e)                  => logger.warn(s"Could not expire the snapshots of $uri", e)
-        }
-    }
   }
 }

@@ -45,7 +45,6 @@ import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
-  FAILED,
   KILLED,
   RUNNING
 }
@@ -54,8 +53,7 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
   StateRestoreConfig
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.web.{ExecutionDatabaseTestSupport, WebsocketInput}
+import org.apache.texera.web.WebsocketInput
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
@@ -82,13 +80,10 @@ import scala.collection.mutable
   * that dereferences it during construction would fail here.
   *
   * The suite also owns `unsubscribeAll`, the session-teardown contract. This is what
-  * makes the suite carry a TestKit `ActorSystem` and `MockTexeraDB`: the method walks
-  * the four runtime services, and `ExecutionStatsService`'s constructor creates its
-  * iceberg runtime-statistics table and stamps the URI onto a `workflow_executions`
-  * row, so a non-null value for that field cannot be had more cheaply. There is no
-  * second home for the test -- one spec file per source class -- and stubbing the
-  * services out would leave the four teardown calls unobserved, which is the entire
-  * content of the method.
+  * makes the suite carry a TestKit `ActorSystem`: the method walks the four runtime
+  * services. There is no second home for the test -- one spec file per source class --
+  * and stubbing the services out would leave the four teardown calls unobserved, which
+  * is the entire content of the method.
   *
   * The runtime half of `executeWorkflow` (everything from `createAmberRuntime` on) is
   * out of reach here: it builds an `AmberClient` on `AmberRuntime.actorSystem`, which
@@ -113,75 +108,28 @@ class WorkflowExecutionServiceSpec
     extends TestKit(ActorSystem("WorkflowExecutionServiceSpec"))
     with AnyFlatSpecLike
     with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB
-    with ExecutionDatabaseTestSupport {
+    with BeforeAndAfterAll {
 
   // Distinct from every other suite's ids: the statistics URI is derived from wid/eid and
   // `createDocument` truncates whatever table already sits at it (ExecutionStatsServiceSpec
   // owns 9107/9108).
-  private val testUid: Integer = 9207
-  private val testWid: Integer = 9207
-  private val testEid: Integer = 9208
-
-  /**
-    * The computing unit the fixture execution ran on. A different literal from `testWid` on
-    * purpose: `getLatestExecutionID(wid, cuid)` binds two bare `Integer`s into one predicate, so a
-    * fixture that reused one number for both would make a transposition of the two arguments
-    * produce byte-identical SQL.
-    */
-  private val testCuid: Integer = 9209
-
-  /** A computing unit with no executions, so the cuid leg of the predicate is not vacuous. */
-  private val otherCuid: Integer = 9210
+  private val testWid = 9207L
+  private val testEid = 9208L
+  private val testCuid = 9209
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
-    initializeDBAndReplaceDSLContext()
-
-    insertUser(testUid, "workflow-execution-test-user", s"u$testUid@example.com")
-    insertWorkflow(testWid, s"workflow-execution-test-$testWid")
-    val version = insertWorkflowVersion(testWid)
-
-    List(testCuid -> "workflow-execution-test-unit", otherCuid -> "workflow-execution-idle-unit")
-      .foreach {
-        case (cuid, name) => insertComputingUnit(testUid, name, cuidOpt = Some(cuid))
-      }
-
-    // `ExecutionStatsService`'s constructor stamps the runtime-statistics URI onto this row,
-    // reaching it from the workflow through workflow_version. `cuid` is set because
-    // `getLatestExecutionID` matches on it and a NULL cuid matches no value at all.
-    insertWorkflowExecution(
-      vid = version.getVid,
-      uid = testUid,
-      eidOpt = Some(testEid),
-      cuidOpt = Some(testCuid),
-      name = "workflow-execution-test-execution",
-      runtimeStatsUri = Some(s"vfs:///wid/$testWid/eid/$testEid/runtimestatistics")
-    )
-    // The unit has not started this one, or could not.
-    insertWorkflowExecution(
-      vid = version.getVid,
-      uid = testUid,
-      eidOpt = Some(testEid + 1),
-      cuidOpt = Some(testCuid),
-      name = "workflow-execution-test-not-started"
-    )
-    new IcebergExecutionNamespaces().create(ExecutionIdentity(testEid.longValue()), None)
+    new IcebergExecutionNamespaces().create(ExecutionIdentity(testEid), None)
   }
 
   override protected def afterAll(): Unit = {
-    try {
-      TestKit.shutdownActorSystem(system)
-    } finally {
-      closeConnectionPool()
-      super.afterAll()
-    }
+    try TestKit.shutdownActorSystem(system)
+    finally super.afterAll()
   }
 
   private def emptyPlan: ExecutionPlan =
     ExecutionPlan(
-      new WorkflowContext(executionId = ExecutionIdentity(testEid.longValue())),
+      new WorkflowContext(executionId = ExecutionIdentity(testEid)),
       PhysicalPlan(Set.empty, Set.empty)
     )
 
@@ -263,9 +211,9 @@ class WorkflowExecutionServiceSpec
 
     events.collect { case e: WorkflowStateEvent => e } shouldBe
       Seq(
-        WorkflowStateEvent("Running", Some(testEid.longValue())),
-        WorkflowStateEvent("Recovering", Some(testEid.longValue())),
-        WorkflowStateEvent("Running", Some(testEid.longValue()))
+        WorkflowStateEvent("Running", Some(testEid)),
+        WorkflowStateEvent("Recovering", Some(testEid)),
+        WorkflowStateEvent("Running", Some(testEid))
       )
   }
 
@@ -286,7 +234,7 @@ class WorkflowExecutionServiceSpec
     store.metadataStore.updateState(_.withState(COMPLETED).withIsRecovering(true))
 
     events.collect { case e: WorkflowStateEvent => e } shouldBe
-      Seq(WorkflowStateEvent("Completed", Some(testEid.longValue())))
+      Seq(WorkflowStateEvent("Completed", Some(testEid)))
   }
 
   it should "set the engine up with the replay and the replay log of the plan" in {
@@ -369,8 +317,8 @@ class WorkflowExecutionServiceSpec
       client,
       store,
       new WorkflowContext(
-        workflowId = WorkflowIdentity(testWid.longValue()),
-        executionId = ExecutionIdentity(testEid.longValue())
+        workflowId = WorkflowIdentity(testWid),
+        executionId = ExecutionIdentity(testEid)
       )
     )
     val runtimeService = new ExecutionRuntimeService(
@@ -449,28 +397,5 @@ class WorkflowExecutionServiceSpec
       store.metadataStore.getState.state shouldBe KILLED
       events shouldBe empty
     }
-  }
-
-  // The companion's one expression, exercised directly rather than only through the two result
-  // services that call it. Transposing its two arguments -- both bare `Integer`s bound into one
-  // predicate -- does reach those siblings, and hard (30 of their tests fail on it), so this is not
-  // a hole in the module's coverage. It is the class that owns the method stating its own contract,
-  // and failing first and by name when that contract breaks.
-  "WorkflowExecutionService.getLatestExecutionId" should
-    "resolve the newest execution of a workflow that a given computing unit has started" in {
-    WorkflowExecutionService.getLatestExecutionId(
-      WorkflowIdentity(testWid.longValue()),
-      testCuid.intValue()
-    ) shouldBe Some(ExecutionIdentity(testEid.longValue()))
-  }
-
-  it should "find no execution for a computing unit the workflow has not run on" in {
-    // Same workflow row as the case above, so only the cuid leg can produce this None -- which is
-    // what keeps that leg from being vacuous. The transposition of the two arguments dies in the
-    // case above, where the swapped pair selects no row at all.
-    WorkflowExecutionService.getLatestExecutionId(
-      WorkflowIdentity(testWid.longValue()),
-      otherCuid.intValue()
-    ) shouldBe None
   }
 }

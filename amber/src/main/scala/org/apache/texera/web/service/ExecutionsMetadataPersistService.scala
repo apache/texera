@@ -133,7 +133,7 @@ object ExecutionsMetadataPersistService extends LazyLogging {
 
   /**
     * Records that an execution has failed before it started. An execution that a computing unit has
-    * started is left alone: the unit records its status.
+    * started is left alone: its log has the status.
     */
   def markFailedToStart(executionId: ExecutionIdentity): Unit =
     context
@@ -171,17 +171,4 @@ object ExecutionsMetadataPersistService extends LazyLogging {
         .where(WORKFLOW_EXECUTIONS.EID.cast(classOf[java.lang.Long]).eq(executionId.id))
         .fetchOne()
     ).map(row => (row.value1(), row.value2()))
-
-  def tryUpdateExistingExecution(
-      executionId: ExecutionIdentity
-  )(updateFunc: WorkflowExecutions => Unit): Unit = {
-    try {
-      val execution = workflowExecutionsDao.fetchOneByEid(executionId.id.toInt)
-      updateFunc(execution)
-      workflowExecutionsDao.update(execution)
-    } catch {
-      case t: Throwable =>
-        logger.info("Unable to update execution. Error = " + t.getMessage)
-    }
-  }
 }

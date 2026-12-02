@@ -49,7 +49,6 @@ import org.apache.texera.web.service.WorkflowService
 import org.apache.texera.web.service.execution.ExecutionAccess
 import org.apache.texera.web.storage.ResultUris
 
-import java.net.URI
 import java.util.concurrent.TimeUnit
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._

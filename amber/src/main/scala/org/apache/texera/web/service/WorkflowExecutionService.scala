@@ -20,11 +20,7 @@
 package org.apache.texera.web.service
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.virtualidentity.{
-  EmbeddedControlMessageIdentity,
-  ExecutionIdentity,
-  WorkflowIdentity
-}
+import org.apache.texera.amber.core.virtualidentity.EmbeddedControlMessageIdentity
 import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanCodec, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
@@ -42,21 +38,12 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, WebsocketInput}
 
 import scala.collection.mutable
 
 object WorkflowExecutionService {
-  def getLatestExecutionId(
-      workflowId: WorkflowIdentity,
-      computingUnitId: Int
-  ): Option[ExecutionIdentity] = {
-    WorkflowExecutionsResource
-      .getLatestExecutionID(workflowId.id.toInt, computingUnitId)
-      .map(eid => new ExecutionIdentity(eid.longValue()))
-  }
 
   /**
     * The execution that the text of a plan describes, as this computing unit executes it. The plan

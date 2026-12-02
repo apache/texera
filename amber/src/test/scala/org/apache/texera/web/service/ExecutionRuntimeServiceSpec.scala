@@ -49,7 +49,6 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
-import java.util.concurrent.{LinkedBlockingQueue, TimeUnit}
 import scala.collection.mutable.ListBuffer
 
 class ExecutionRuntimeServiceSpec

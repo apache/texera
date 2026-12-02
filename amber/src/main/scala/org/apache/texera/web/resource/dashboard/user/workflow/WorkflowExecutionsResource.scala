@@ -52,7 +52,6 @@ import play.api.libs.json.Json
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.TimeUnit
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.{MediaType, Response}
@@ -97,25 +96,6 @@ object WorkflowExecutionsResource {
         throw new ForbiddenException("No sufficient access privilege.")
       }
     }
-  }
-
-  def getExpiredExecutionsWithResultOrLog(timeToLive: Int): List[WorkflowExecutions] = {
-    val deadline = new Timestamp(
-      System.currentTimeMillis() - TimeUnit.SECONDS.toMillis(timeToLive)
-    )
-    context
-      .selectFrom(WORKFLOW_EXECUTIONS)
-      .where(
-        WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME.isNull
-          .and(WORKFLOW_EXECUTIONS.STARTING_TIME.lt(deadline))
-          .or(WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME.lt(deadline))
-      )
-      .and(
-        WORKFLOW_EXECUTIONS.RESULT.ne("").or(WORKFLOW_EXECUTIONS.LOG_LOCATION.ne(""))
-      )
-      .fetchInto(classOf[WorkflowExecutions])
-      .asScala
-      .toList
   }
 
   /**

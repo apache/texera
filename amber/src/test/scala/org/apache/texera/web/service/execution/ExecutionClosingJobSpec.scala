@@ -505,16 +505,24 @@ class ExecutionClosingJobSpec
   }
 
   it should "be deleted, but not its statistics" in {
-    val tables = new ExecutionTablesFixture(wid, execution(COMPLETED)).create()
-    try {
-      ExecutionStorage.clearResults(ExecutionIdentity(tables.eid.toLong))
+    // One has its tables in its namespace, and the other where they were before there were any. Only
+    // its records say where that is.
+    Seq(
+      new ExecutionTablesFixture(wid, execution(COMPLETED)).create(),
+      new ExecutionTablesFixture(wid, execution(COMPLETED)).createShared()
+    ).foreach { tables =>
+      try {
+        tables.kinds shouldBe tables.uris.keySet
+        ExecutionStorage.clearResults(ExecutionIdentity(tables.eid.toLong))
 
-      tables.kinds shouldBe Set(VFSResourceType.RUNTIME_STATISTICS)
-      Seq(OPERATOR_PORT_EXECUTIONS, OPERATOR_EXECUTIONS).foreach { records =>
-        getDSLContext.fetchCount(records) shouldBe 0
-      }
-      workflowExecutionsDao.fetchOneByEid(tables.eid).getRuntimeStatsUri should not be empty
-    } finally tables.cleanUp()
+        tables.kinds shouldBe Set(VFSResourceType.RUNTIME_STATISTICS)
+        Seq(
+          OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID,
+          OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID
+        ).foreach(id => getDSLContext.fetchCount(id.getTable, id.eq(tables.eid)) shouldBe 0)
+        workflowExecutionsDao.fetchOneByEid(tables.eid).getRuntimeStatsUri should not be empty
+      } finally tables.cleanUp()
+    }
   }
 
   "A started job" should "run until it is stopped" in {

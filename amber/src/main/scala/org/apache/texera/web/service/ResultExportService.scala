@@ -28,7 +28,11 @@ import org.apache.texera.amber.core.storage.{
 import org.apache.texera.common.config.EnvironmentalVariable
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.tuple.Tuple
-import org.apache.texera.amber.core.virtualidentity.{OperatorIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.virtualidentity.{
+  ExecutionIdentity,
+  OperatorIdentity,
+  WorkflowIdentity
+}
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.util.ArrowUtils
 import org.apache.arrow.memory.RootAllocator
@@ -41,8 +45,10 @@ import org.apache.texera.auth.JwtAuth.jwtClaims
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.model.http.request.result.{OperatorExportInfo, ResultExportRequest}
 import org.apache.texera.web.model.http.response.result.ResultExportResponse
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowVersionResource
-import org.apache.texera.web.service.WorkflowExecutionService.getLatestExecutionId
+import org.apache.texera.web.resource.dashboard.user.workflow.{
+  WorkflowExecutionsResource,
+  WorkflowVersionResource
+}
 
 import java.io.{FilterOutputStream, IOException, OutputStream}
 import java.net.{HttpURLConnection, URL, URLEncoder}
@@ -88,6 +94,12 @@ object ResultExportService {
 class ResultExportService(workflowIdentity: WorkflowIdentity, computingUnitId: Int) {
 
   import ResultExportService._
+
+  /** The execution whose results are exported. */
+  private def latestExecutionId: Option[ExecutionIdentity] =
+    WorkflowExecutionsResource
+      .getLatestExecutionID(workflowIdentity.id.toInt, computingUnitId)
+      .map(eid => ExecutionIdentity(eid.longValue))
 
   /**
     * Export operator results to a dataset and return the result.
@@ -156,7 +168,7 @@ class ResultExportService(workflowIdentity: WorkflowIdentity, computingUnitId: I
       operatorRequest: OperatorExportInfo
   ): (Option[String], Option[String]) = {
 
-    val execIdOpt = getLatestExecutionId(workflowIdentity, computingUnitId)
+    val execIdOpt = latestExecutionId
     if (execIdOpt.isEmpty) {
       return (None, Some(s"Workflow ${request.workflowId} has no execution result"))
     }
@@ -192,7 +204,7 @@ class ResultExportService(workflowIdentity: WorkflowIdentity, computingUnitId: I
       request: ResultExportRequest,
       operatorRequest: OperatorExportInfo
   ): Option[(StreamingOutput, String)] = {
-    val execIdOpt = getLatestExecutionId(workflowIdentity, computingUnitId)
+    val execIdOpt = latestExecutionId
     if (execIdOpt.isEmpty) {
       return None
     }
@@ -237,7 +249,7 @@ class ResultExportService(workflowIdentity: WorkflowIdentity, computingUnitId: I
       .format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
     val zipFileName = s"${request.workflowName}-$timestamp.zip"
 
-    val execIdOpt = getLatestExecutionId(workflowIdentity, computingUnitId)
+    val execIdOpt = latestExecutionId
     if (execIdOpt.isEmpty) {
       throw new WebApplicationException(
         s"No execution result for workflow ${request.workflowId}"
@@ -461,7 +473,7 @@ class ResultExportService(workflowIdentity: WorkflowIdentity, computingUnitId: I
     // By now the workflow should finish running
     // Only supports external port 0 for now. TODO: support multiple ports
     val storageUri = ExecutionResultUris.getResultUriByLogicalPortId(
-      getLatestExecutionId(workflowIdentity, computingUnitId).get,
+      latestExecutionId.get,
       OperatorIdentity(operatorId),
       PortIdentity()
     )

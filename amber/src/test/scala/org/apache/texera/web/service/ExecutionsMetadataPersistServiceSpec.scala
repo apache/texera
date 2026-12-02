@@ -239,32 +239,4 @@ class ExecutionsMetadataPersistServiceSpec
       workflowId
     ) shouldBe None
   }
-
-  // -- tryUpdateExistingExecution ---------------------------------------------
-
-  "tryUpdateExistingExecution" should "apply the update function to the stored row" in {
-    val eid = seedExecution(status = 0)
-    ExecutionsMetadataPersistService.tryUpdateExistingExecution(
-      ExecutionIdentity(eid.longValue())
-    ) { exec =>
-      exec.setStatus(2.toByte) // PAUSED
-      exec.setName("renamed via update")
-    }
-    val after = workflowExecutionsDao.fetchOneByEid(eid)
-    after.getStatus shouldBe 2.toByte
-    after.getName shouldBe "renamed via update"
-  }
-
-  it should "swallow the update error for an unknown eid and leave existing rows untouched" in {
-    // Pin the silent-failure contract: fetchOneByEid returns null, the
-    // update closure NPEs on it, the catch logs "Unable to update execution"
-    // and continues. The seeded row stays untouched.
-    val eid = seedExecution(status = 1)
-    noException should be thrownBy
-      ExecutionsMetadataPersistService.tryUpdateExistingExecution(
-        ExecutionIdentity(-1L)
-      ) { exec => exec.setStatus(9.toByte) }
-    val after = workflowExecutionsDao.fetchOneByEid(eid)
-    after.getStatus shouldBe 1.toByte
-  }
 }

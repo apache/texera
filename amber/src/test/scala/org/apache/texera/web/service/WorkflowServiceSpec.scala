@@ -24,7 +24,6 @@ import io.reactivex.rxjava3.subjects.BehaviorSubject
 import org.apache.texera.amber.core.storage.{
   ExecutionLogStore,
   IcebergExecutionNamespaces,
-  VFSResourceType,
   VFSURIFactory
 }
 import org.apache.texera.amber.core.storage.result.{OperatorResultMetadata, WorkflowResultStore}
@@ -44,28 +43,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
   PAUSED,
   RUNNING
 }
-import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.Tables.{
-  OPERATOR_EXECUTIONS,
-  OPERATOR_PORT_EXECUTIONS,
-  WORKFLOW_EXECUTIONS,
-  WORKFLOW_VERSION
-}
-import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.{
-  UserDao,
-  WorkflowComputingUnitDao,
-  WorkflowDao,
-  WorkflowVersionDao
-}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  Workflow,
-  WorkflowComputingUnit,
-  WorkflowVersion
-}
 import org.apache.texera.web.model.websocket.event.ExecutionDurationUpdateEvent
 import org.apache.texera.web.WorkflowLifecycleManager
 import org.apache.texera.web.model.websocket.event.{
@@ -74,14 +52,10 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.web.service.execution.ExecutionTablesFixture
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
-import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.sql.Timestamp
-import java.util.UUID
 import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.duration.DurationInt
 
@@ -94,11 +68,10 @@ import scala.concurrent.duration.DurationInt
   * untestable rather than merely inconvenient:
   *
   *   - `lifeCycleManager`. The real one schedules the clean-up through `AmberRuntime`'s global
-  *     actor system, which no unit test starts, and its callback reads `workflow_executions` from
-  *     the database and shuts down the execution's Amber client. Stubbing it also makes the two
-  *     things `WorkflowService` actually contributes here observable: that `connect` registers a
-  *     user, and that `disconnect` reports the *current execution's* state (the value that decides
-  *     whether clean-up is postponed).
+  *     actor system, which no unit test starts. Stubbing it also makes the two things
+  *     `WorkflowService` actually contributes here observable: that `connect` registers a user, and
+  *     that `disconnect` reports the *current execution's* state (the value that decides whether
+  *     clean-up is postponed).
   *   - `resultService`, so that the third line of `unsubscribeAll` is pinned. A real
   *     `ExecutionResultService` holds no subscriptions until `attachToExecution` gives it a live
   *     Amber client, so "unsubscribed" would be indistinguishable from "never called".
@@ -107,34 +80,10 @@ import scala.concurrent.duration.DurationInt
   * (the pattern `WorkflowExecutionServiceSpec` establishes: construction does no external work), so
   * the events observed here travel through the production diff handler.
   *
-  * `startExecution` runs against `MockTexeraDB`, for the previous-run clean-up it performs. The
-  * executions it makes have no engine to start (`NoEngine`), so it ends with the failure of the setup.
-  *
-  * `clearExecutionResources` reaches real storage. Pinned here: which execution it selects (workflow
-  * *and* computing unit, newest only), that it deletes exactly that execution's registry rows, that it
-  * reads the registered URIs *before* deleting the rows that hold them, and that of the tables only the
-  * statistics stay. Admitted survivors, listed so the coverage numbers are not mistaken for behaviour:
-  *   - the large binaries, which `ExecutionStorageSpec` pins. `ExecutionStorage` issues a REAL S3
-  *     delete for them against the configured endpoint on every run of this suite
-  *     (`http://localhost:9000` by default). That is why the fixtures below pin explicit eids in the
-  *     941100 range: `objects/1/` is the prefix `LargeBinaryManager` shares with its
-  *     DEFAULT_EXECUTION_ID sentinel — a developer with `bin/local-dev.sh up` running would have that
-  *     prefix recursively deleted for real.
-  *   - the expiry of the statistics' snapshots, except that a failure in it does not stop the run:
-  *     `previousEid` names a document that is not there, and the statistics of the others have no
-  *     snapshot to expire.
-  *   - which arm of `WarehouseReadGuard.skipWhileDisabled` that expiry takes.
-  *
-  * Not a contract, and deliberately not pinned as one: for the statistics,
-  * `WarehouseReadGuard.skipWhileDisabled` sits *outside* the catch, so a statistics URI that does not
-  * decode keeps every later execution of that workflow from starting. Best-effort clean-up should
-  * survive it; this is a robustness gap worth fixing.
+  * The executions that `startExecution` makes here have no engine to start (`NoEngine`), so it ends
+  * with the failure of the setup.
   */
-class WorkflowServiceSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
 
   /** Long enough that a stray clean-up deadline could never fire inside a test run. */
   private val cleanUpTimeoutSecs = 3600
@@ -204,216 +153,6 @@ class WorkflowServiceSpec
     val results = new RecordingResultService(workflowId, stateStore)
     override val resultService: ExecutionResultService = results
   }
-
-  // ---------------------------------------------------------------------------
-  // Fixtures for the previous-run clean-up case. They need the whole user / workflow /
-  // workflow_version / workflow_computing_unit chain: workflow_executions.uid, .vid and .cuid are
-  // all foreign keys.
-  // ---------------------------------------------------------------------------
-
-  // Four id domains, four different literals. `getLatestExecutionID(wid, cuid)` binds two bare
-  // `Integer`s into one predicate, so a fixture that reused one number for all of them would make a
-  // transposition of those arguments produce byte-identical SQL.
-  private val testWid = 9411
-
-  /** A second workflow that shares `testCuid`, so the WID leg of the predicate is not vacuous. */
-  private val otherWid = 9412
-  private val testUid = 9413
-
-  /** The computing unit the run under test executes on. */
-  private val testCuid = 9414
-
-  /** A second computing unit of the same workflow, so the clean-up's scope is not vacuous. */
-  private val otherCuid = 9415
-
-  /** The units that the cases on the tables run on, kept apart from every other case's rows. */
-  private val namespaceCuid = 9416
-  private val sharedNamespacesCuid = 9417
-
-  // Executions carry explicit eids rather than the SERIAL's: see the header on
-  // LargeBinaryManager. The relative order is load-bearing and is stated here rather than
-  // inherited from insertion order.
-
-  /** An older, superseded execution of (`testWid`, `testCuid`). Must survive untouched. */
-  private val olderEid = 941100
-
-  /** The newest execution of (`testWid`, `testCuid`): the run whose registry must be cleared. */
-  private val previousEid = 941101
-
-  /**
-    * A LATER execution of the same workflow on a different computing unit. Its eid is larger than
-    * `previousEid` on purpose: `getLatestExecutionID` picks the maximum eid *among the rows of
-    * the requested computing unit*, so without the CUID leg this row would be chosen instead.
-    */
-  private val otherUnitEid = 941102
-
-  /**
-    * A LATER execution of a *different* workflow on the SAME computing unit. `workflow_computing_unit`
-    * is keyed by uid and carries no wid, so one unit legitimately runs many workflows; without the
-    * WID leg this row is what `getLatestExecutionID` returns, and a new run of `testWid` would
-    * wipe an unrelated workflow's registry.
-    */
-  private val otherWorkflowEid = 941103
-
-  /** The executions with tables: in a namespace of its own, and from before executions had one. */
-  private val namespaceEid = 941104
-  private val sharedNamespacesEid = 941107
-
-  /** A later execution of (`testWid`, `testCuid`) that was created, but that the unit did not start. */
-  private val neverStartedEid = 941105
-
-  /** The execution that a case starts. The Dashboard Service has created it. */
-  private val newEid = 941106
-
-  /** The same of the cases on the tables. */
-  private val afterNamespaceEid = 941108
-  private val afterSharedNamespacesEid = 941109
-
-  override protected def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
-    val cfg = getDSLContext.configuration()
-
-    val user = new User
-    user.setUid(testUid)
-    user.setName("workflow_service_spec_user")
-    user.setEmail(s"workflow-service-${UUID.randomUUID()}@example.com")
-    new UserDao(cfg).insert(user)
-
-    val workflowDao = new WorkflowDao(cfg)
-    val versionDao = new WorkflowVersionDao(cfg)
-    List(testWid -> "workflow_service_spec_workflow", otherWid -> "workflow_service_spec_other")
-      .foreach {
-        case (wid, name) =>
-          val workflow = new Workflow
-          workflow.setWid(wid)
-          workflow.setName(name)
-          workflow.setContent("{}")
-          workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-          workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-          workflowDao.insert(workflow)
-
-          val version = new WorkflowVersion
-          version.setWid(wid)
-          version.setContent("{}")
-          version.setCreationTime(new Timestamp(System.currentTimeMillis()))
-          versionDao.insert(version)
-      }
-
-    val unitDao = new WorkflowComputingUnitDao(cfg)
-    List(
-      testCuid -> "workflow_service_spec_unit",
-      otherCuid -> "workflow_service_spec_other_unit",
-      namespaceCuid -> "workflow_service_spec_namespace_unit",
-      sharedNamespacesCuid -> "workflow_service_spec_shared_namespaces_unit"
-    ).foreach {
-      case (cuid, name) =>
-        val unit = new WorkflowComputingUnit
-        unit.setCuid(cuid)
-        unit.setUid(testUid)
-        unit.setName(name)
-        unit.setType(WorkflowComputingUnitTypeEnum.local)
-        unit.setCreationTime(new Timestamp(System.currentTimeMillis()))
-        unitDao.insert(unit)
-    }
-
-    insertExecution(olderEid, testWid, testCuid, started = true)
-    insertExecution(previousEid, testWid, testCuid, started = true)
-    insertExecution(otherUnitEid, testWid, otherCuid, started = true)
-    insertExecution(otherWorkflowEid, otherWid, testCuid, started = true)
-    insertExecution(namespaceEid, testWid, namespaceCuid, started = true)
-    insertExecution(sharedNamespacesEid, testWid, sharedNamespacesCuid, started = true)
-    insertExecution(neverStartedEid, testWid, testCuid, started = false)
-    insertExecution(newEid, testWid, testCuid, started = false)
-    insertExecution(afterNamespaceEid, testWid, namespaceCuid, started = false)
-    insertExecution(afterSharedNamespacesEid, testWid, sharedNamespacesCuid, started = false)
-
-    // A different row count per execution, so a clean-up that took the wrong one cannot be
-    // mistaken for one that took the right one.
-    (0 until 3).foreach { i =>
-      registerOperator(olderEid, s"older-op-$i")
-      registerPort(olderEid, s"older-port-$i")
-    }
-    (0 until 2).foreach { i =>
-      registerOperator(previousEid, s"prev-op-$i")
-      registerPort(previousEid, s"prev-port-$i")
-    }
-    registerOperator(otherUnitEid, "other-op")
-    registerPort(otherUnitEid, "other-port")
-    (0 until 4).foreach { i =>
-      registerOperator(otherWorkflowEid, s"other-wf-op-$i")
-      registerPort(otherWorkflowEid, s"other-wf-port-$i")
-    }
-  }
-
-  override protected def afterAll(): Unit = closeConnectionPool()
-
-  private def versionIdOf(wid: Int): Integer =
-    getDSLContext
-      .select(WORKFLOW_VERSION.VID)
-      .from(WORKFLOW_VERSION)
-      .where(WORKFLOW_VERSION.WID.eq(wid))
-      .fetchOneInto(classOf[Integer])
-
-  /** @param started whether the unit started it, so that it has a table of statistics */
-  private def insertExecution(eid: Int, wid: Int, cuid: Int, started: Boolean): Unit =
-    getDSLContext
-      .insertInto(WORKFLOW_EXECUTIONS)
-      .set(WORKFLOW_EXECUTIONS.EID, Integer.valueOf(eid))
-      .set(WORKFLOW_EXECUTIONS.VID, versionIdOf(wid))
-      .set(WORKFLOW_EXECUTIONS.UID, Integer.valueOf(testUid))
-      .set(WORKFLOW_EXECUTIONS.CUID, Integer.valueOf(cuid))
-      // Spelled out rather than left to the DDL's default, which is RUNNING: what this suite
-      // pins is a *finished* previous run being cleared. Whether a still-live execution's
-      // registry may be wiped while `ExecutionResultService` is still serving from it is a
-      // separate question production leaves open ("TODO: change this behavior after enabling
-      // cache."), and nothing here should decide it.
-      .set(
-        WORKFLOW_EXECUTIONS.STATUS,
-        java.lang.Short.valueOf(Utils.maptoStatusCode(COMPLETED).toShort)
-      )
-      .set(WORKFLOW_EXECUTIONS.NAME, s"execution-$eid")
-      .set(WORKFLOW_EXECUTIONS.ENVIRONMENT_VERSION, "test")
-      .set(
-        WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI,
-        // There is no such table, so that the clean-up finds nothing to expire in it.
-        if (started)
-          VFSURIFactory
-            .createRuntimeStatisticsURI(WorkflowIdentity(wid), ExecutionIdentity(eid))
-            .toString
-        else null
-      )
-      .execute()
-
-  /** A console-message registry row that names no table. */
-  private def registerOperator(eid: Int, operatorId: String): Unit =
-    getDSLContext
-      .insertInto(OPERATOR_EXECUTIONS)
-      .set(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID, Integer.valueOf(eid))
-      .set(OPERATOR_EXECUTIONS.OPERATOR_ID, operatorId)
-      .execute()
-
-  /** A result registry row that names no table. */
-  private def registerPort(eid: Int, globalPortId: String): Unit =
-    getDSLContext
-      .insertInto(OPERATOR_PORT_EXECUTIONS)
-      .set(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID, Integer.valueOf(eid))
-      .set(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID, globalPortId)
-      .execute()
-
-  private def operatorRowCount(eid: Int): Int =
-    getDSLContext.fetchCount(
-      OPERATOR_EXECUTIONS,
-      OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid)
-    )
-
-  private def portRowCount(eid: Int): Int =
-    getDSLContext.fetchCount(
-      OPERATOR_PORT_EXECUTIONS,
-      OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid)
-    )
-
-  private def executionRowCount(eid: Int): Int =
-    getDSLContext.fetchCount(WORKFLOW_EXECUTIONS, WORKFLOW_EXECUTIONS.EID.eq(eid))
 
   private def planOf(wid: Int, eid: Int, cuid: Int): ExecutionPlan =
     ExecutionPlan(
@@ -565,81 +304,9 @@ class WorkflowServiceSpec
     events shouldBe empty
   }
 
-  it should "clear the previous run's storage registry, on its computing unit only, before starting a new execution" in {
-    // Registered result and console documents outlive the run that produced them; starting a new
-    // execution is what drops them (there is no cache yet), so if the registry rows survive here
-    // every re-run leaks a result table and a console-message document with no owner left to
-    // delete them.
-    //
-    // The service is built on `otherCuid` while the execution is for `testCuid`, and the latter is
-    // what counts. The two really do diverge in the field: `getOrCreate` keys its registry on the
-    // workflow id alone, so a second opener's computing unit is dropped and the cached service's
-    // field goes stale (#7676). Collapsing them into one value would make the scoping this test is
-    // named for unobservable.
-    val service = new TestWorkflowService(testWid.toLong, otherCuid)
-
-    operatorRowCount(previousEid) shouldBe 2
-    portRowCount(previousEid) shouldBe 2
-
-    a[NoEngine] should be thrownBy service.startExecution(planOf(testWid, newEid, testCuid))
-
-    // Neither the new execution nor the one that never started is "the previous run", although both
-    // are newer and on the same unit: neither has anything to clear.
-    operatorRowCount(previousEid) shouldBe 0
-    portRowCount(previousEid) shouldBe 0
-    // The execution record itself stays. Both registry tables cascade on workflow_executions, so
-    // deleting the row would empty them too -- while also erasing the run from the user's history.
-    executionRowCount(previousEid) shouldBe 1
-
-    // Scoped to the computing unit of the execution. `otherUnitEid` is a newer execution of the same
-    // workflow on another unit, so a clean-up that ignored the unit -- or that followed the service's
-    // stale field instead -- would take these rows and leave the previous run's.
-    operatorRowCount(otherUnitEid) shouldBe 1
-    portRowCount(otherUnitEid) shouldBe 1
-
-    // Scoped to this workflow too. `otherWorkflowEid` is the newest execution on `testCuid`, so
-    // dropping the workflow leg of the predicate destroys an unrelated workflow's registry
-    // instead -- a unit hosts many workflows, it is keyed by user, not by workflow.
-    operatorRowCount(otherWorkflowEid) shouldBe 4
-    portRowCount(otherWorkflowEid) shouldBe 4
-
-    // Only the newest run of this (workflow, unit) is cleared, and only that one: `olderEid` is
-    // superseded, and its rows witness both halves -- selecting the oldest instead of the newest
-    // would strand `previousEid`'s documents, and widening the delete from "this execution" to
-    // "up to this execution" would take every earlier run's registry with it.
-    operatorRowCount(olderEid) shouldBe 3
-    portRowCount(olderEid) shouldBe 3
-  }
-
-  it should "drop the tables of the previous run's results, and keep its statistics" in {
-    // An execution from before executions had namespaces has its tables in shared ones, where only
-    // the URIs in its registry rows lead to them. So for that one, this is also what places the read
-    // of those rows before their deletion: reversed, every table would be stranded.
-    val inNamespace = new ExecutionTablesFixture(testWid, namespaceEid).create()
-    val inShared = new ExecutionTablesFixture(testWid, sharedNamespacesEid).createShared()
-    Seq(
-      (inNamespace, namespaceCuid, afterNamespaceEid),
-      (inShared, sharedNamespacesCuid, afterSharedNamespacesEid)
-    ).foreach {
-      case (previous, cuid, newEid) =>
-        withClue(s"execution ${previous.eid}: ") {
-          try {
-            previous.kinds shouldBe previous.uris.keySet
-            portRowCount(previous.eid) shouldBe 1
-
-            val service = new TestWorkflowService(testWid.toLong, cuid)
-            a[NoEngine] should be thrownBy service.startExecution(planOf(testWid, newEid, cuid))
-
-            previous.kinds shouldBe Set(VFSResourceType.RUNTIME_STATISTICS)
-            portRowCount(previous.eid) shouldBe 0
-            operatorRowCount(previous.eid) shouldBe 0
-          } finally previous.cleanUp()
-        }
-    }
-  }
-
   it should "put a new execution in the place of the one before, also when it cannot be set up" in {
-    val service = new TestWorkflowService(testWid.toLong, otherCuid)
+    val (wid, eid, cuid) = (9411, 941106, 9414)
+    val service = new TestWorkflowService(wid.toLong, cuid)
     val events = ArrayBuffer.empty[TexeraWebSocketEvent]
     service.connectToExecution(events += _)
     val previous = newExecution()
@@ -648,10 +315,10 @@ class WorkflowServiceSpec
 
     previous.executionStateStore.transitionTo(RUNNING)
     Seq(events, previousEvents).foreach(_.clear())
-    new IcebergExecutionNamespaces().create(ExecutionIdentity(newEid), None)
+    new IcebergExecutionNamespaces().create(ExecutionIdentity(eid), None)
 
     // The caller is told, as it has to answer why the execution did not start.
-    a[NoEngine] should be thrownBy service.startExecution(planOf(testWid, newEid, testCuid))
+    a[NoEngine] should be thrownBy service.startExecution(planOf(wid, eid, cuid))
 
     // Nobody can use the one before any more. Those who watch are told about the new one instead.
     previous.executionStateStore.metadataStore.getState.state shouldBe KILLED
@@ -659,9 +326,9 @@ class WorkflowServiceSpec
 
     // So is everybody who has the workflow open ...
     val execution = service.executionService.getValue
-    execution.workflowContext.executionId shouldBe ExecutionIdentity(newEid)
+    execution.workflowContext.executionId shouldBe ExecutionIdentity(eid)
     events.collect { case e: WorkflowStateEvent => e } shouldBe
-      Seq(WorkflowStateEvent("Failed", Some(newEid.toLong)))
+      Seq(WorkflowStateEvent("Failed", Some(eid.toLong)))
     val Seq(error) = execution.executionStateStore.metadataStore.getState.fatalErrors: @unchecked
     events.collect { case e: WorkflowErrorEvent => e } shouldBe Seq(WorkflowErrorEvent(Seq(error)))
     error.`type` shouldBe EXECUTION_FAILURE
@@ -670,7 +337,7 @@ class WorkflowServiceSpec
     // ... and the log of the execution says so.
     execution.executionStateStore.recorder.awaitEnd(30.seconds) shouldBe true
     ExecutionLogStore
-      .head(VFSURIFactory.createExecutionLogURI(WorkflowIdentity(testWid), ExecutionIdentity(newEid)))
+      .head(VFSURIFactory.createExecutionLogURI(WorkflowIdentity(wid), ExecutionIdentity(eid)))
       .flatMap(_.latest)
       .map(_.status) shouldBe Some(FAILED.name)
 
@@ -705,8 +372,8 @@ class WorkflowServiceSpec
   }
 
   "WorkflowService.getOrCreate" should "reuse one service per workflow and publish it in the registry" in {
-    // The services created here stay in the JVM-wide registry (nothing but the DB-backed clean-up
-    // callback removes them). That is safe as long as no execution is published into them:
+    // The services created here stay in the JVM-wide registry (nothing but the clean-up callback
+    // removes them). That is safe as long as no execution is published into them:
     // ClusterListener's node-failure recovery skips services whose executionService has no value.
     val workflowId = WorkflowIdentity(8L)
     val service = WorkflowService.getOrCreate(workflowId, computingUnitId = 2, cleanUpTimeoutSecs)

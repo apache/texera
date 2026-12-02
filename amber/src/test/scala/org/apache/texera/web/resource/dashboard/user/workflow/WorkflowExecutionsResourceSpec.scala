@@ -461,46 +461,6 @@ class WorkflowExecutionsResourceSpec
     assert(result.get == math.max(a.getEid, b.getEid))
   }
 
-  // ─── new: getExpiredExecutionsWithResultOrLog ─────────────────────────────
-
-  "getExpiredExecutionsWithResultOrLog" should "match rows that are stale by starting_time and have a result" in {
-    // Stale-by-starting-time + has result → match.
-    val expired = insertExecution(
-      name = "expired-with-result",
-      result = "some-result",
-      startOffsetMillis = TimeUnit.SECONDS.toMillis(120)
-    )
-    // Fresh starting_time → must not match.
-    insertExecution(name = "fresh", result = "some-result")
-    // Stale but empty result+log → must not match.
-    insertExecution(
-      name = "stale-but-empty",
-      startOffsetMillis = TimeUnit.SECONDS.toMillis(120)
-    )
-
-    val matched = WorkflowExecutionsResource.getExpiredExecutionsWithResultOrLog(60)
-
-    val eids = matched.map(_.getEid).toSet
-    assert(eids.contains(expired.getEid))
-    assert(matched.forall(e => e.getResult.nonEmpty || Option(e.getLogLocation).exists(_.nonEmpty)))
-  }
-
-  it should "match rows that are stale by last_update_time and have a log_location" in {
-    val expired = insertExecution(
-      name = "log-stale",
-      logLocation = "file:///tmp/log",
-      lastUpdateOffsetMillis = Some(TimeUnit.SECONDS.toMillis(120))
-    )
-    insertExecution(
-      name = "log-fresh",
-      logLocation = "file:///tmp/log-2",
-      lastUpdateOffsetMillis = Some(0L)
-    )
-
-    val matched = WorkflowExecutionsResource.getExpiredExecutionsWithResultOrLog(60)
-    assert(matched.map(_.getEid).toSet.contains(expired.getEid))
-  }
-
   // ─── new: URI fetchers ────────────────────────────────────────────────────
 
   "getConsoleMessagesUriByExecutionId" should "return inserted URIs and filter empty entries" in {
