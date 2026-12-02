@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796130505646,
+  "lastUpdate": 1796216807372,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -25070,6 +25070,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 551.509081959295,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Suryaa Charan",
+            "username": "sshiv012",
+            "email": "122703005+sshiv012@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "a803ff7b403c0593d7896c3a1a610fcef1798c0f",
+          "message": "feat(frontend): anchor comment boxes to operators (#9278)\n\n### What changes were proposed in this PR?\n\nComments on the canvas can now be anchored to an operator, the way a\nGoogle Docs comment is tied to its text. An anchored comment moves with\nits operator, whether you drag the operator or run auto-layout. Comments\nthat aren't anchored still float freely, as before.\n\n```\nfloating:  operator moves  ->  comment stays where it was\nanchored:  operator moves  ->  comment moves with it, same offset\n```\n\n| How | What happens |\n|---|---|\n| Right-click an operator, then **add comment** | A comment is created\nabove the operator's top-right corner, clear of its buttons and of\ncomments already there, already anchored to it |\n| Select comments and one operator, right-click, then **anchor to\noperator** | The comments anchor to that operator. Offered only when\nevery selected comment is within 160px of it |\n| Select anchored comments, right-click, then **detach from operator** |\nThey float again |\n| Drag a comment onto an operator | The operator is outlined while you\ndrag, and the comment anchors on drop if it is within 40px. An anchored\ncomment keeps its operator while that one is still within 40px, even if\nanother is nearer |\n| Drag an anchored comment more than 160px away | It detaches and\nfloats. A comment that was already farther away (left there by a group\ndrag, for example) keeps its anchor on a drop; use **detach from\noperator** |\n\n- An anchored comment has a dashed blue outline and a dashed line to its\noperator.\n- Auto-layout keeps each anchored comment beside its operator, evenly\nspaced.\n- The agent's auto-layout, which runs after it adds an operator, also\nmoves anchored comments with their operators\n(`agent-service/src/agent/util/auto-layout.ts`). Deleting an operator in\nthe agent detaches its comments, as in the frontend.\n- Auto-layout makes room only for anchored comments within 160px of\ntheir operator; a farther one keeps its offset without spreading the\noperators apart.\n- Drags read anchors straight from the shared model once per move, so\nlarge workflows don't rebuild every comment box on each pointer move.\n- Copy/paste keeps the anchor when the operator is copied too. A comment\ncopied without its operator pastes as floating.\n- Dragging several selected comments anchors or detaches each one by\nwhere it lands, in one undo step.\n- Anchors stay in sync between co-editors, and anchor changes (including\nundo and redo) are autosaved.\n- Undoing an operator drag also puts its anchored comments back.\n- Fixes an upstream bug where a comment's first move did not reach\nco-editors: the first move enters the shared position map as an `add`,\nwhich was ignored.\n- Fixes `calculateTopLeftOperatorPosition` leaving joint-command\nlistening switched off on an empty workflow: it now returns before\nturning listening off.\n\n**Screenshots** (before = `main`, after = this PR)\n\n| | Before | After |\n|---|---|---|\n| Drag an operator | <img width=\"400\" alt=\"before-1-drag-operator\"\nsrc=\"https://github.com/user-attachments/assets/c71bb42e-7aef-4bc1-8c80-f8c1126fe953\"\n/> | <img width=\"400\" alt=\"after-1-drag-operator\"\nsrc=\"https://github.com/user-attachments/assets/011f59e9-a51a-4fdb-a1b4-534a45643196\"\n/> |\n| Auto-layout | <img width=\"400\" alt=\"before-2-auto-layout\"\nsrc=\"https://github.com/user-attachments/assets/502d3184-ae3e-4279-9c9d-4e16c8c611a6\"\n/> | <img width=\"400\" alt=\"after-2-auto-layout\"\nsrc=\"https://github.com/user-attachments/assets/fde13749-e52f-485b-b69e-4265ffd5cb03\"\n/> |\n| Right-click an operator | <img width=\"400\" alt=\"before-context-menu\"\nsrc=\"https://github.com/user-attachments/assets/a5208531-14f3-4aa3-8dd0-78f547c46a00\"\n/> | <img width=\"400\" alt=\"after-context-menu\"\nsrc=\"https://github.com/user-attachments/assets/8739b502-8382-4a89-af8b-ed7107b7367b\"\n/> |\n\n**Compatibility.** The anchor is a single optional field,\n`anchoredOperatorID`, on each comment box in the workflow content. The\nonly other reader is the agent service: its `CommentBox` type now\nmatches the saved shape (it was a stale `x`/`y` one), and its layout\nmoves anchored comments. No migration is needed.\n\n| Case | Result |\n|---|---|\n| A workflow saved before this PR | Loads with every comment floating,\nunchanged |\n| This PR's workflow opened in an older build | Comments float. The\nolder build keeps the field when it saves, so the anchor comes back\nafter upgrading |\n| An anchor whose operator is gone (for example, deleted by an older\nclient) | Drawn and treated as floating |\n\nExport/import round trip between this branch and `main`:\n\n<img width=\"2050\" height=\"1394\" alt=\"migration-round-trip\"\nsrc=\"https://github.com/user-attachments/assets/7802cb37-aafd-44fc-b5da-b978af958ab1\"\n/>\n\n### Any related issues, documentation, discussions?\n\nCloses #9274\n\n### How was this PR tested?\n\nUnit tests, written before each change:\n- `workflow-action.service.spec.ts`:\n  - anchoring, detaching and undo;\n  - auto-layout spacing;\n  - reload;\n  - the connector line;\n  - the snap and detach limits (40/41px and 160/161px);\n  - tie-breaks between equally near operators;\n  - anchors to a missing operator;\n- a live second editor whose Y.js document is linked to the first,\nchecking that both converge.\n- `workflow-editor.component.spec.ts`: drags driven by the paper's real\npointer events, covering a single comment, several selected comments,\ndragging with an operator selected, a click that doesn't move, a\nshift-drag that deselects the comment, and a nudge of a comment already\nout of reach.\n- `operator-menu.service.spec.ts`: paste with and without the anchored\noperator.\n- `agent-service` `auto-layout.spec.ts`: anchored comments move with\ntheir operator and keep their offset; floating ones, and ones anchored\nto a missing operator, stay put.\n- Context menu: the \"add comment\", \"anchor to operator\" and \"detach from\noperator\" items, including when each is offered.\n\nAll frontend and agent-service tests pass, and type-check, prettier and\neslint are clean.\n\nManual check in Chrome, on a local dev stack:\n1. Right-click an operator, choose **add comment**, and confirm the\ncomment appears with an outline and a line to the operator.\n2. Drag the operator and confirm the comment follows. Run auto-layout\nand confirm it stays beside the operator.\n3. Drag the comment far away and confirm it detaches. Drag it back onto\nthe operator and confirm it re-anchors.\n4. Shift-select two anchored comments and drag them away: both detach.\n5. Shift-select a comment and an operator, right-click, choose **anchor\nto operator**; then select the comment alone, right-click, choose\n**detach from operator**.\n6. Drag an operator with an anchored comment, then press Ctrl+Z: both\nreturn.\n7. Export the workflow and upload it into a `main` build (it loads, with\ncomments floating). Edit it there, export it again, and upload it back\ninto this branch: the anchor returns.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (Claude Opus 5.5)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-02T07:49:45Z",
+          "url": "https://github.com/apache/texera/commit/a803ff7b403c0593d7896c3a1a610fcef1798c0f"
+        },
+        "date": 1796216806761,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 602.3689496202886,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1140.1631021514631,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1225.3016494235533,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 823.7303005907684,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1161.1641134656693,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1235.5347391622106,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 784.253249723033,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1194.0249002121047,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1231.3177606603078,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 702.6131513144078,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 932.6947275441157,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 986.3922883351073,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 725.6500855479408,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 956.365576644552,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 985.7352262110511,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 715.7549608539726,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 944.9326761600349,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 964.7615874446748,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 455.84516317553346,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 535.764307401466,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 541.2805394646264,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 455.31906606035005,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 531.855138150436,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 542.8511273444273,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 416.31479462681614,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 517.8191209867592,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 511.5475269178272,
             "unit": "tuples/sec"
           }
         ]
