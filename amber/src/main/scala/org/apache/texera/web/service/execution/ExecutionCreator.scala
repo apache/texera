@@ -119,7 +119,8 @@ class ExecutionCreator(
     val replayLog = replayLogRoot.map(_.resolve(s"${request.wid}/${executionId.id}/"))
     val compiled = compile(request, executionId, warehouse, authorization)
 
-    // 3. Record
+    // 3. Record. From then on, what is in its namespace is taken for what the execution has written.
+    dropNamespaceFromBefore(executionId, warehouse)
     ExecutionsMetadataPersistService.insertNewExecution(
       executionId,
       workflowId,
@@ -237,6 +238,26 @@ class ExecutionCreator(
           .getOrElse(JsonNodeFactory.instance.objectNode())
         throw new WorkflowNotCompiled(refused.getMessage, operatorErrors)
       case NonFatal(failure) => throw ServiceClient.answerTo(failure)
+    }
+
+  /**
+    * A namespace that is there already is of an execution with the same id in an earlier database. A failure
+    * to drop it is only logged: a catalog that does not answer fails the next step, and the user is told.
+    */
+  private def dropNamespaceFromBefore(
+      executionId: ExecutionIdentity,
+      warehouse: Option[String]
+  ): Unit =
+    try {
+      if (namespaces.drop(executionId, warehouse)) {
+        logger.info(s"Dropped what an earlier database had for execution ${executionId.id}.")
+      }
+    } catch {
+      case NonFatal(failure) =>
+        logger.warn(
+          s"Could not drop what an earlier database had for execution ${executionId.id}.",
+          failure
+        )
     }
 
   /**

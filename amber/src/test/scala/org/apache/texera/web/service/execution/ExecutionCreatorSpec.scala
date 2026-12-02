@@ -110,6 +110,7 @@ class ExecutionCreatorSpec
       whenMounting: => Unit = (),
       whenStarting: => Unit = (),
       whenCreatingNamespace: => Unit = (),
+      whenDroppingNamespace: => Unit = (),
       operators: Set[PhysicalOp] = Set(operator),
       portsToKeep: Set[GlobalPortIdentity] = Set.empty,
       warehousesEnabled: Boolean = false,
@@ -118,6 +119,7 @@ class ExecutionCreatorSpec
     val steps: mutable.Buffer[String] = mutable.Buffer()
     val compiled: mutable.Buffer[(PlanRequest, String)] = mutable.Buffer()
     val createdNamespaces: mutable.Buffer[(Long, Option[String])] = mutable.Buffer()
+    val droppedNamespaces: mutable.Buffer[(Long, Option[String])] = mutable.Buffer()
     val mounted: mutable.Buffer[(Set[RepositoryMounts], Integer, String)] = mutable.Buffer()
     val started: mutable.Buffer[(WorkflowComputingUnit, StartExecutionRequest, String)] =
       mutable.Buffer()
@@ -168,8 +170,12 @@ class ExecutionCreatorSpec
         whenCreatingNamespace
         s"execution-${executionId.id}"
       }
-      override def drop(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
-        fail("The namespace stays until the execution is deleted.")
+      override def drop(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean = {
+        did("drop what was there")
+        droppedNamespaces += ((executionId.id, warehouse))
+        whenDroppingNamespace
+        true
+      }
       override def dropResults(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
         fail("The execution has no results yet.")
     }
@@ -264,6 +270,7 @@ class ExecutionCreatorSpec
 
     deployment.steps.toList shouldBe List(
       "compile (not recorded)",
+      "drop what was there (not recorded)",
       "link (recorded)",
       "mount (recorded)",
       "namespace (recorded)",
@@ -310,6 +317,7 @@ class ExecutionCreatorSpec
     plan.replayLog shouldBe None
     plan.namespace shouldBe Some(s"execution-$eid")
     deployment.createdNamespaces.loneElement shouldBe ((eid, None))
+    deployment.droppedNamespaces shouldBe deployment.createdNamespaces
   }
 
   it should "start the operators with links to their files" in {
@@ -452,6 +460,7 @@ class ExecutionCreatorSpec
     val warehouse = Some(s"user-$owner-mine")
     deployment.compiled.loneElement._1.warehouse shouldBe warehouse
     deployment.createdNamespaces.loneElement._2 shouldBe warehouse
+    deployment.droppedNamespaces.loneElement._2 shouldBe warehouse
     executions.loneElement.getWhid.intValue() shouldBe whid
   }
 
@@ -601,7 +610,7 @@ class ExecutionCreatorSpec
 
     deployment.refusalOf(request) shouldBe (500, "The file is gone.")
 
-    deployment.steps.toList shouldBe List("compile (not recorded)", "link (recorded)")
+    deployment.steps.last shouldBe "link (recorded)"
     executions.loneElement.getStatus.intValue() shouldBe 4
   }
 
@@ -615,6 +624,15 @@ class ExecutionCreatorSpec
 
     deployment.steps.last shouldBe "mount (recorded)"
     executions.loneElement.getStatus.intValue() shouldBe 4
+  }
+
+  it should "start an execution all the same when what was there before cannot be dropped" in {
+    val deployment =
+      new Deployment(whenDroppingNamespace = throw new IllegalStateException("One is left."))
+
+    deployment.create(request)
+
+    deployment.started should have size 1
   }
 
   it should "record the execution as failed and not start it when it gets no namespace" in {
