@@ -83,6 +83,8 @@ class ExecutionTablesFixture(wid: Int, val eid: Int, warehouse: Option[String] =
 
   /** Makes the tables where they were made before executions had namespaces. */
   def createShared(): this.type = {
+    // The ids start again with the database of each spec, so another one can have left a namespace.
+    new IcebergExecutionNamespaces().drop(execution, warehouse)
     val namespaces = Map(
       RESULT -> StorageConfig.icebergTableResultNamespace,
       STATE -> StorageConfig.icebergTableStateNamespace,
