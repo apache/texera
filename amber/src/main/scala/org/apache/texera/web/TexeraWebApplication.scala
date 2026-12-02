@@ -53,6 +53,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowResource,
   WorkflowVersionResource
 }
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.apache.texera.web.service.execution.{ExecutionClosingJob, ReplayLogCleanUpJob}
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder}
@@ -160,6 +161,10 @@ class TexeraWebApplication
     environment.jersey.register(classOf[AIAssistantResource])
     environment.jersey.register(classOf[HuggingFaceModelResource])
     environment.jersey.register(classOf[WarehouseResource])
+    // The account's saved Python environments. Served here and not by a computing unit: on
+    // Kubernetes a request routed to a unit has to name one to pass the gateway's authorization,
+    // and the Environments page has no unit to name (#9767).
+    environment.jersey.register(classOf[UserPveResource])
 
     environment.lifecycle().manage(new ExecutionClosingJob())
     environment.lifecycle().manage(new ReplayLogCleanUpJob())

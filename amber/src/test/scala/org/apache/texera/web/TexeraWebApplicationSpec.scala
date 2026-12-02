@@ -40,6 +40,7 @@ import org.apache.texera.web.resource.dashboard.hub.HubResource
 import org.apache.texera.web.resource.dashboard.user.UserResource
 import org.apache.texera.web.resource.dashboard.user.quota.UserQuotaResource
 import org.apache.texera.web.resource.dashboard.user.warehouse.WarehouseResource
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.apache.texera.web.resource.dashboard.user.workflow.{
   ExecutionResource,
   WorkflowAccessResource,
@@ -287,7 +288,10 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[UserQuotaResource],
       classOf[AIAssistantResource],
       classOf[HuggingFaceModelResource],
-      classOf[WarehouseResource]
+      classOf[WarehouseResource],
+      // The account's saved Python environments: here, where the gateway's /api catch-all
+      // reaches them without a computing-unit id (#9767), not on the computing-unit master.
+      classOf[UserPveResource]
     )
   }
 

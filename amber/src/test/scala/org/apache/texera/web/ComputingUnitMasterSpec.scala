@@ -44,7 +44,11 @@ import org.apache.texera.amber.operator.TestOperators
 import org.apache.texera.amber.util.VirtualIdentityUtils
 import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.dao.{MockTexeraDB, SqlServer}
-import org.apache.texera.web.resource.pythonvirtualenvironment.{PveResource, PveWebsocketResource}
+import org.apache.texera.web.resource.pythonvirtualenvironment.{
+  PveResource,
+  PveWebsocketResource,
+  UserPveResource
+}
 import org.apache.texera.web.resource.{
   PlanExecutionResource,
   SyncExecutionResource,
@@ -529,6 +533,15 @@ class ComputingUnitMasterSpec
       classOf[SessionHandler],
       classOf[RolesAllowedDynamicFeature]
     )
+  }
+
+  it should "leave the account's saved Python environments to the web application" in {
+    // On Kubernetes every request routed to a unit has to name one to pass the gateway's
+    // authorization, and the Environments page has no unit to name: served from here, the
+    // saved environments were unreachable (#9767). They are the web application's.
+    ranEnvironment.jersey.getResourceConfig.getClasses.asScala should not contain classOf[
+      UserPveResource
+    ]
   }
 
   it should "install the JWT auth feature and the session-user value factory" in {
