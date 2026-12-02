@@ -40,6 +40,8 @@ import {
   MinusOutline,
   PlusOutline,
   UpOutline,
+  FullscreenOutline,
+  FullscreenExitOutline,
 } from "@ant-design/icons-angular/icons";
 import { EMPTY, of, Subject } from "rxjs";
 
@@ -208,7 +210,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             }),
             resolveFields: () => [],
             readValue: () => undefined,
-            writeValue: vi.fn(),
+            // What a card's write-back calls; a rendered test that edits a card lands here.
+            writeProperties: vi.fn(),
             // Author-mode writes the rendered controls reach.
             updateConfig: vi.fn(),
             toggleShownResult: vi.fn(),
@@ -290,6 +293,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             MinusOutline,
             PlusOutline,
             UpOutline,
+            FullscreenOutline,
+            FullscreenExitOutline,
           ],
         },
         DatePipe,
@@ -344,6 +349,44 @@ describe("WorkflowFormComponent (rendered template)", () => {
     input.dispatchEvent(new Event("change"));
 
     expect(spy).toHaveBeenCalled();
+  });
+
+  // Closing an nz-select leaves the focus in its search box, so no focusout fires inside the page:
+  // a rebuild held while the list was open is flushed by the click itself (Copilot on #8839). The
+  // host binding is what makes that true, so it is exercised through a real event on the host.
+  it("flushes a held rebuild when a click reaches the page, not only on focusout", async () => {
+    fixture.detectChanges();
+    finishLoad();
+    const spy = vi.spyOn(fixture.componentInstance, "onInteraction");
+
+    fixture.nativeElement.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    fixture.nativeElement.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  // The options of a dropdown are drawn in the CDK's overlay container, outside this page, so the
+  // click that picks one never bubbles through the host. Picking the option already chosen changes
+  // no value and moves no focus either, so nothing else would end the hold (Copilot on #8839).
+  it("flushes a held rebuild when the click lands in a dropdown's overlay, outside the page", async () => {
+    fixture.detectChanges();
+    finishLoad();
+    const spy = vi.spyOn(fixture.componentInstance, "onInteraction");
+
+    const overlay = document.createElement("div");
+    overlay.className = "cdk-overlay-container";
+    const option = document.createElement("div");
+    option.className = "ant-select-item-option";
+    overlay.appendChild(option);
+    document.body.appendChild(overlay);
+    try {
+      expect(fixture.nativeElement.contains(option)).toBe(false);
+      option.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    } finally {
+      overlay.remove();
+    }
+
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it("switches to the operator canvas when the Canvas control is clicked", () => {
@@ -852,6 +895,47 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".results-empty")).toBeNull();
     expect(el(".result .result-head")).not.toBeNull();
     expect(el(".result .result-body")).not.toBeNull();
+  });
+
+  it("offers a drawn result full screen, on its own card, only where the browser can", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+    const wrs: any = TestBed.inject(WorkflowResultService);
+    wrs.hasNonEmptyResult = () => true;
+    wrs.getResultService = () => ({ getCurrentResultSnapshot: () => [{ "html-content": "<div></div>" }] });
+    const toggle = vi.spyOn(c, "toggleFullScreen").mockImplementation(() => {});
+    const fullScreenButton = () => el('.result-zoom button[aria-label="Full screen"]');
+    c.shownResultIds = ["op-1"];
+    try {
+      // No full screen to give (as on an iPhone): the zoom controls show, a dead button does not.
+      // Set explicitly rather than left to jsdom, so this checks the page and not the environment.
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false });
+      fixture.detectChanges();
+      expect(el(".result-zoom")).not.toBeNull();
+      expect(fullScreenButton()).toBeNull();
+
+      // With one, the button sends its own card, the element that carries the step's id.
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+      fixture.detectChanges();
+      const card = el(".result")!;
+      expect(card.dataset.resultId).toBe("op-1");
+      fullScreenButton()!.click();
+      expect(toggle).toHaveBeenCalledWith(card);
+
+      // Once that card is full screen, the same button offers the way back.
+      vi.spyOn(c as any, "fitVisualisations").mockImplementation(() => {});
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, value: card });
+      c.onFullScreenChange();
+      fixture.detectChanges();
+      expect(fullScreenButton()).toBeNull();
+      const exitButton = el('.result-zoom button[aria-label="Exit full screen"]');
+      expect(exitButton).not.toBeNull();
+      expect(exitButton!.querySelector("i")!.classList).toContain("anticon-fullscreen-exit");
+    } finally {
+      delete (document as any).fullscreenEnabled;
+      delete (document as any).fullscreenElement;
+    }
   });
 
   it("keeps the picker between the preview and the results", () => {
