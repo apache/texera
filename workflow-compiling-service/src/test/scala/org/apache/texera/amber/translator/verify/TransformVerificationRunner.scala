@@ -1157,7 +1157,8 @@ object TransformVerificationRunner {
     * one-shot subprocess and the pooled worker end stderr with that line.
     */
   private[verify] def scriptNeverRan(stderr: String): Option[String] = {
-    val notStarted = Set("ModuleNotFoundError", "ImportError", "SyntaxError")
+    val notStarted =
+      Set("ModuleNotFoundError", "ImportError", "SyntaxError", "IndentationError", "TabError")
     stderr.linesIterator
       .map(_.trim)
       .filter(_.nonEmpty)

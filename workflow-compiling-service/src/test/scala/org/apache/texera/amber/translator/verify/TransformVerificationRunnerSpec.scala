@@ -169,6 +169,10 @@ class TransformVerificationRunnerSpec extends AnyFlatSpec with Matchers {
     scriptNeverRan(missingPandas) shouldBe Some("ModuleNotFoundError: No module named 'pandas'")
     scriptNeverRan("  File \"script.py\", line 9\nSyntaxError: invalid syntax") shouldBe
       Some("SyntaxError: invalid syntax")
+    scriptNeverRan("  File \"script.py\", line 9\nIndentationError: unexpected indent") shouldBe
+      Some("IndentationError: unexpected indent")
+    scriptNeverRan("  File \"script.py\", line 9\nTabError: inconsistent use of tabs") shouldBe
+      Some("TabError: inconsistent use of tabs")
   }
 
   it should "let through a script that raised on the input itself" in {
