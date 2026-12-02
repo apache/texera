@@ -178,7 +178,7 @@ export class DownloadService {
     rowIndex: number,
     columnIndex: number,
     filename: string,
-    unit: DashboardWorkflowComputingUnit // computing unit for cluster setting
+    unit: DashboardWorkflowComputingUnit // the results are those of the last execution on it
   ): Observable<HttpResponse<Blob> | HttpResponse<ExportWorkflowJsonResponse>> {
     const computingUnitId = unit.computingUnit.cuid;
     const requestBody = {
@@ -193,10 +193,7 @@ export class DownloadService {
       computingUnitId,
     };
 
-    const urlPath =
-      unit && unit.computingUnit.type == "kubernetes" && unit.computingUnit?.cuid
-        ? `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/dataset?cuid=${unit.computingUnit.cuid}`
-        : `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/dataset`;
+    const urlPath = `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/dataset`;
 
     return this.http.post<ExportWorkflowJsonResponse>(urlPath, requestBody, {
       responseType: "json",
@@ -222,7 +219,7 @@ export class DownloadService {
     rowIndex: number,
     columnIndex: number,
     filename: string,
-    unit: DashboardWorkflowComputingUnit // computing unit for cluster setting
+    unit: DashboardWorkflowComputingUnit // the results are those of the last execution on it
   ): void {
     const computingUnitId = unit.computingUnit.cuid;
     const datasetIds: number[] = [];
@@ -239,10 +236,7 @@ export class DownloadService {
     };
     const token = localStorage.getItem(TOKEN_KEY) ?? "";
 
-    const urlPath =
-      unit && unit.computingUnit.type == "kubernetes" && unit.computingUnit?.cuid
-        ? `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local?cuid=${unit.computingUnit.cuid}`
-        : `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local`;
+    const urlPath = `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local`;
 
     const iframe = document.createElement("iframe");
     iframe.name = "download-iframe";

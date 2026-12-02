@@ -560,26 +560,6 @@ describe("DownloadService", () => {
     expect(res.body).toEqual({ status: "ok", message: "done" });
   });
 
-  it("appends the cuid query param for a kubernetes computing unit", () => {
-    downloadService
-      .exportWorkflowResultToDataset(
-        "csv",
-        1,
-        "WF",
-        EXPORT_OPERATORS,
-        [7],
-        0,
-        0,
-        "out.csv",
-        computingUnit("kubernetes", 9)
-      )
-      .subscribe();
-
-    const req = httpMock.expectOne(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/dataset?cuid=9`);
-    expect(req.request.method).toBe("POST");
-    req.flush({ status: "ok", message: "done" });
-  });
-
   // ─── exportWorkflowResultToLocal ──────────────────────────────────────────
 
   describe("exportWorkflowResultToLocal", () => {
@@ -672,22 +652,6 @@ describe("DownloadService", () => {
 
       const form = document.querySelector('form[target="download-iframe"]') as HTMLFormElement;
       expect((form.querySelector('input[name="token"]') as HTMLInputElement).value).toBe("");
-    });
-
-    it("targets the cuid-scoped endpoint for a kubernetes computing unit", () => {
-      downloadService.exportWorkflowResultToLocal(
-        "csv",
-        1,
-        "WF",
-        EXPORT_OPERATORS,
-        0,
-        0,
-        "out.csv",
-        computingUnit("kubernetes", 9)
-      );
-
-      const form = document.querySelector('form[target="download-iframe"]') as HTMLFormElement;
-      expect(form.getAttribute("action")).toBe(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local?cuid=9`);
     });
   });
 });

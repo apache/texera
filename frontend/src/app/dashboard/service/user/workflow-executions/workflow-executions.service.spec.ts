@@ -123,13 +123,12 @@ describe("WorkflowExecutionsService", () => {
     req.flush({});
   });
 
-  it("retrieveWorkflowRuntimeStatistics issues GET with the cuid param", () => {
+  it("retrieveWorkflowRuntimeStatistics issues GET for the statistics of the execution", () => {
     let result: WorkflowRuntimeStatistics[] | undefined;
-    service.retrieveWorkflowRuntimeStatistics(1, 10, 5).subscribe(res => (result = res));
+    service.retrieveWorkflowRuntimeStatistics(1, 10).subscribe(res => (result = res));
 
-    const req = httpMock.expectOne(r => r.url === `${WORKFLOW_EXECUTIONS_API_BASE_URL}/1/stats/10`);
+    const req = httpMock.expectOne(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/1/stats/10`);
     expect(req.request.method).toBe("GET");
-    expect(req.request.params.get("cuid")).toBe("5");
     const stats: WorkflowRuntimeStatistics[] = [];
     req.flush(stats);
     expect(result).toEqual(stats);
