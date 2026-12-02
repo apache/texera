@@ -107,7 +107,7 @@ class ExecutionStorage(
   /**
     * Deletes what the execution produced. Its statistics stay, without their earlier snapshots.
     *
-    * @return whether the tables could be dropped: the catalog has answered, and may be used.
+    * @return false if a table is left, since the catalog could not drop it, or may not be used.
     */
   def deleteResults(): Boolean = {
     val dropped = dropTables(namespaces.dropResults, producedUris)

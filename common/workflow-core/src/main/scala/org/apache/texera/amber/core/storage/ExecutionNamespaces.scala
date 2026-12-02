@@ -52,8 +52,8 @@ trait ExecutionNamespaces {
 
   /**
     * Drops what an execution produced: its results, the state of its operators and its console
-    * messages. Its statistics stay, and so does its namespace. A table that cannot be dropped is
-    * logged, and left.
+    * messages. Its statistics stay, and so does its namespace. As `drop`, it drops what it can, and
+    * fails if a table is left.
     *
     * @return whether the execution has a namespace, see `drop`.
     */
@@ -91,31 +91,46 @@ class IcebergExecutionNamespaces(
       onRetry = attempt => logger.warn(attempt.message),
       shouldRetry = _.isInstanceOf[NamespaceNotEmptyException]
     ) {
-      val existed = dropTables(catalog, namespace)(_ => true)
+      val existed = dropTables(catalog, namespace)(_ => true).isDefined
       if (existed) IcebergUtil.namespacesOf(catalog).dropNamespace(namespace)
       existed
     }
   }
 
-  override def dropResults(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
-    dropTables(catalogOf(warehouse), Namespace.of(ExecutionNamespace.nameOf(executionId)))(table =>
+  override def dropResults(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean = {
+    val namespace = Namespace.of(ExecutionNamespace.nameOf(executionId))
+    val left = dropTables(catalogOf(warehouse), namespace)(table =>
       IcebergExecutionNamespaces.ResultKinds.exists(kind =>
         table.name().endsWith(s"_${kind.toString.toLowerCase}")
       )
     )
+    if (left.exists(_.nonEmpty)) {
+      throw new IllegalStateException(s"Could not drop ${left.get.mkString(", ")}")
+    }
+    left.isDefined
+  }
 
-  /** Drops the tables that `which` selects, and answers whether there is such a namespace. */
+  /**
+    * Drops the tables that `which` selects.
+    *
+    * @return those that could not be dropped; None if there is no such namespace.
+    */
   private def dropTables(catalog: Catalog, namespace: Namespace)(
       which: TableIdentifier => Boolean
-  ): Boolean =
+  ): Option[Seq[TableIdentifier]] =
     try {
-      catalog.listTables(namespace).asScala.filter(which).foreach { table =>
-        try catalog.dropTable(table, true)
-        catch { case NonFatal(e) => logger.warn(s"Could not drop the table $table", e) }
-      }
-      true
+      Some(catalog.listTables(namespace).asScala.toSeq.filter(which).filterNot { table =>
+        try {
+          catalog.dropTable(table, true)
+          true
+        } catch {
+          case NonFatal(e) =>
+            logger.warn(s"Could not drop the table $table", e)
+            false
+        }
+      })
     } catch {
-      case _: NoSuchNamespaceException => false
+      case _: NoSuchNamespaceException => None
     }
 }
 

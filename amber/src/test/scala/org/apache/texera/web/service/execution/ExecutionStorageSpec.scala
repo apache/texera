@@ -113,7 +113,7 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
     }
     canDrop() shouldBe true
     canDrop(hasNamespace = false) shouldBe true
-    canDrop(hasNamespace = throw new RuntimeException("no answer")) shouldBe false
+    canDrop(hasNamespace = throw new RuntimeException("a table is left")) shouldBe false
     canDrop(warehouse = Some("user-1-2"), warehousesEnabled = false) shouldBe false
   }
 

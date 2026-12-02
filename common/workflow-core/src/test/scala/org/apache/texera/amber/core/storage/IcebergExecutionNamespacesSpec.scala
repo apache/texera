@@ -198,14 +198,16 @@ class IcebergExecutionNamespacesSpec extends AnyFlatSpec with Matchers {
     catalog.namespaces shouldBe empty
   }
 
-  it should "drop the other tables when one cannot be dropped" in withCatalog {
+  it should "drop what it can, and fail, when a table cannot be dropped" in withCatalog {
     (catalog, namespaces) =>
       val names = tableNames(42)
       names.values.foreach(createTable(catalog, 42, _))
       catalog.failToDrop = Set(names(VFSResourceType.STATE))
 
-      namespaces.dropResults(ExecutionIdentity(42), None) shouldBe true
+      val failure =
+        intercept[IllegalStateException](namespaces.dropResults(ExecutionIdentity(42), None))
 
+      failure.getMessage should include(names(VFSResourceType.STATE))
       catalog.tables(42) shouldBe
         Set(names(VFSResourceType.STATE), names(VFSResourceType.RUNTIME_STATISTICS))
   }
