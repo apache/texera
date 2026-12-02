@@ -33,8 +33,12 @@ import scala.concurrent.duration.{DurationInt, FiniteDuration}
 
 object ComputingUnitClient {
 
-  /** How long a unit may take to answer. It answers a start once the engine is set up. */
-  val Timeout: FiniteDuration = 30.seconds
+  /**
+    * How long a unit may take to answer. It answers a start once it has deleted the results of the
+    * execution before, and has set the engine up. Together with the compilation, this is less than
+    * the 120 seconds that the gateways wait for a new execution.
+    */
+  val Timeout: FiniteDuration = 50.seconds
 
   /**
     * How a computing unit is shown that a request comes from the Dashboard Service: with the token
