@@ -28,7 +28,6 @@ import org.apache.texera.amber.core.workflow.{
   ExecutionPlan,
   PhysicalPlanCodec,
   ReplaySource,
-  WorkflowContext,
   WorkflowSettings
 }
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
@@ -68,11 +67,11 @@ object ExecutionCreator {
   *  1. '''Check''': the user may read the workflow, and execute workflows on the computing unit.
   *  1. '''Plan''': the Workflow Compiling Service makes the physical plan, with the access of the
   *     user. A workflow with errors stops here, so it creates no execution.
-  *  1. '''Record''': the execution is inserted into the database, with the places where it is going to
-  *     keep its results.
+  *  1. '''Record''': the execution is inserted into the database.
   *  1. '''Complete''': what the engine would otherwise have to look up is added to the plan, and the
   *     datasets and models that its UDFs read as directories are mounted.
-  *  1. '''Start''': the plan is sent to the computing unit, which executes it.
+  *  1. '''Start''': the plan is sent to the computing unit, which executes it. Then the database gets the
+  *     places where the execution keeps its results.
   *
   * An execution that fails after it was inserted is recorded as failed, and the user sees why. The plan
   * holds links to the input files, and it can hold a password, for example of a SQL source. So it only
@@ -138,8 +137,6 @@ class ExecutionCreator(
     )
 
     try {
-      ExecutionRecords.recordPlannedResults(compiled)
-
       // 4. Complete
       compiled.context.costHints = costHints(workflowId)
       val linked = linker.link(compiled.plan, user)
@@ -167,7 +164,7 @@ class ExecutionCreator(
         recordFailure(executionId)
         throw ServiceClient.answerTo(failure)
     }
-    recordStart(compiled.context)
+    recordStart(compiled)
     executionId
   }
 
@@ -264,11 +261,12 @@ class ExecutionCreator(
     * The closing job records this as well, but the user may ask for a result before it comes by. So a
     * failure to do so is only logged.
     */
-  private def recordStart(started: WorkflowContext): Unit =
+  private def recordStart(started: ExecutionPlan): Unit =
     try ExecutionRecords.recordStart(started)
     catch {
       case NonFatal(failure) =>
-        logger.warn(s"Could not record that execution ${started.executionId.id} started.", failure)
+        val executionId = started.context.executionId.id
+        logger.warn(s"Could not record that execution $executionId started.", failure)
     }
 
   /** A failure to record the failure is only logged: the user is owed the reason of the first one. */

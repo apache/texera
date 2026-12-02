@@ -341,32 +341,30 @@ class ExecutionCreatorSpec
     deployment.mounted.loneElement shouldBe ((Set(named), unit.getCuid, token))
   }
 
-  it should "record where the results of the execution are going to be, before it starts" in {
+  it should "record where the results and the statistics are, once the unit has started the execution" in {
     val port = GlobalPortIdentity(operator.id, PortIdentity())
-    var recordedByTheStart = 0
-    val deployment = new Deployment(
-      whenStarting = recordedByTheStart = getDSLContext.fetchCount(OPERATOR_PORT_EXECUTIONS),
-      operators = Set(
-        operator.copy(outputPorts =
-          Map(port.portId -> ((OutputPort(port.portId), List(), Right(Schema()))))
-        )
-      ),
+    val source = operator.copy(outputPorts =
+      Map(port.portId -> ((OutputPort(port.portId), List(), Right(Schema()))))
+    )
+    def results = getDSLContext.selectFrom(OPERATOR_PORT_EXECUTIONS).fetch().asScala.toSeq
+
+    val refused = new Deployment(
+      whenStarting = throw new ServiceClient.Refused(500, "No memory.", objectMapper.missingNode()),
+      operators = Set(source),
       portsToKeep = Set(port)
     )
+    refused.refusalOf(request) shouldBe (502, "No memory.")
+    results shouldBe empty
+    executions.loneElement.getRuntimeStatsUri shouldBe null
 
+    val deployment = new Deployment(
+      whenStarting = results shouldBe empty,
+      operators = Set(source),
+      portsToKeep = Set(port)
+    )
     val eid = deployment.create(request)
-
-    recordedByTheStart shouldBe 1
-    val result = getDSLContext.selectFrom(OPERATOR_PORT_EXECUTIONS).fetchOne()
-    result.getWorkflowExecutionId shouldBe eid
-    result.getResultUri should startWith(s"vfs:///wid/$wid/eid/$eid/globalportid/")
-  }
-
-  it should "record where the statistics of the execution are, once the unit has started it" in {
-    val eid = new Deployment(
-      whenStarting = executions.loneElement.getRuntimeStatsUri shouldBe null
-    ).create(request)
-
+    results.loneElement.getWorkflowExecutionId shouldBe eid
+    results.loneElement.getResultUri should startWith(s"vfs:///wid/$wid/eid/$eid/globalportid/")
     workflowExecutionsDao.fetchOneByEid(eid.toInt).getRuntimeStatsUri shouldBe
       s"vfs:///wid/$wid/eid/$eid/runtimestatistics"
   }

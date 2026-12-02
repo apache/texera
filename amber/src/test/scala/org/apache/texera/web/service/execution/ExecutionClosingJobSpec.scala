@@ -393,6 +393,15 @@ class ExecutionClosingJobSpec
     others.map(statusOf(_)._1).distinct shouldBe Seq(COMPLETED)
   }
 
+  private def consoleSizeOf(eid: Int): Option[Long] =
+    Option(
+      getDSLContext
+        .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE)
+        .from(OPERATOR_EXECUTIONS)
+        .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid))
+        .fetchOne(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE)
+    ).map(_.longValue)
+
   "The tables of an execution" should "be recorded when its engine has written since the last look" in {
     val logs = new Logs
     var looks = 0
@@ -406,29 +415,20 @@ class ExecutionClosingJobSpec
         Seq(console.copy(bytes = looks * 10L))
       }
     )
-    def recorded: Option[Long] =
-      Option(
-        getDSLContext
-          .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE)
-          .from(OPERATOR_EXECUTIONS)
-          .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid))
-          .fetchOne(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE)
-      ).map(_.longValue)
-
     job.runOnce()
-    recorded shouldBe None // The engine has not started yet.
+    consoleSizeOf(eid) shouldBe None // The engine has not started yet.
 
     logs.says(eid, RUNNING, 1)
     (1 to 2).foreach(_ => job.runOnce())
-    recorded shouldBe Some(10)
+    consoleSizeOf(eid) shouldBe Some(10)
 
     logs.says(eid, RUNNING, 1, aliveAtSecond = Some(31))
     (1 to 2).foreach(_ => job.runOnce())
-    recorded shouldBe Some(20)
+    consoleSizeOf(eid) shouldBe Some(20)
 
     logs.says(eid, COMPLETED, 40)
     (1 to 2).foreach(_ => job.runOnce())
-    recorded shouldBe Some(30)
+    consoleSizeOf(eid) shouldBe Some(30)
   }
 
   it should "be recorded by the time the database shows the end" in {
@@ -452,12 +452,43 @@ class ExecutionClosingJobSpec
     looks shouldBe 2
   }
 
-  it should "not hold up the status when they cannot be read" in {
+  it should "be waited for when the execution has ended, since nobody looks at them later" in {
+    val logs = new Logs
+    val eid = execution()
+    var canBeRead = false
+    val console = ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 70)
+    val job = jobOn(
+      logs,
+      tablesOf = _ => if (canBeRead) Seq(console) else throw new RuntimeException("no tables")
+    )
+
+    // Nobody waits for them before that.
+    logs.says(eid, PAUSED, 30)
+    job.runOnce()
+    statusOf(eid)._1 shouldBe PAUSED
+
+    logs.says(eid, COMPLETED, 40)
+    (1 to 2).foreach { _ =>
+      job.runOnce()
+      statusOf(eid)._1 shouldBe PAUSED
+    }
+    canBeRead = true
+    job.runOnce()
+    statusOf(eid) shouldBe ((COMPLETED, Some(atSecond(40))))
+    consoleSizeOf(eid) shouldBe Some(70)
+  }
+
+  it should "not be waited for longer than for an execution that is silent" in {
     val logs = new Logs
     val eid = execution()
     logs.says(eid, COMPLETED, 40)
-    jobOn(logs, tablesOf = _ => throw new RuntimeException("no tables")).runOnce()
-    statusOf(eid)._1 shouldBe COMPLETED
+    val job = jobOn(logs, tablesOf = _ => throw new RuntimeException("no tables"))
+    (1 to 3).foreach { _ =>
+      job.runOnce()
+      statusOf(eid)._1 shouldBe RUNNING
+    }
+    job.runOnce()
+    statusOf(eid) shouldBe ((COMPLETED, Some(atSecond(40))))
   }
 
   "An e-mail" should "be sent for each status that the user is told about, to one who asked for it" in {

@@ -50,7 +50,7 @@ trait ExecutionRecorder {
 
   /**
     * Has `commit` done before the end of the execution is recorded. So when the log shows the end, the
-    * other tables of the execution are complete.
+    * other tables of the execution are complete. Only a commit that fails is not tried again.
     */
   def beforeEnd(commit: () => Unit): Unit
 

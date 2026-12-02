@@ -196,9 +196,14 @@ class ExecutionClosingJob(
         maptoStatusCode(current.state).toShort != execution.status ||
           execution.updatedAtMs.isEmpty
       )
-      // First the tables, so that they are complete for whoever finds that the execution has ended.
-      if (head.isDefined && (seen.silentLooks == 0 || change.isDefined)) recordTables(execution)
-      change.foreach(recordStatus(execution, _))
+      val hasNews = head.isDefined && (seen.silentLooks == 0 || change.isDefined)
+      val tables =
+        if (hasNews) attempt(s"read the tables of ${nameOf(execution)}")(tablesOf(execution))
+        else None
+      // The last look has to find how much the tables hold. So an end waits for them, but not for ever.
+      val canEnd = !hasNews || tables.isDefined || seen.silentLooks >= lostAfterLooks
+      val recorded = change.filter(current => canEnd || !ExecutionRecorder.isEnd(current.state))
+      if (tables.isDefined || recorded.isDefined) record(execution, tables, recorded)
     } catch {
       case NonFatal(failure) =>
         // Without the stack trace: a storage that is away says the same of every execution.
@@ -256,16 +261,21 @@ class ExecutionClosingJob(
       .orElse(execution.updatedAtMs)
       .getOrElse(execution.startedAtMs)
 
-  /** A status is recorded all the same when the tables cannot be read. */
-  private def recordTables(execution: ExecutionRecord): Unit =
-    attempt(s"record the tables of ${nameOf(execution)}") {
-      ExecutionRecords.recordTables(execution.executionId, tablesOf(execution))
-    }
-
-  private def recordStatus(execution: ExecutionRecord, current: CurrentStatus): Unit = {
+  private def record(
+      execution: ExecutionRecord,
+      tables: Option[Seq[ExecutionTable]],
+      change: Option[CurrentStatus]
+  ): Unit = {
     // The time is from the clock of the computing unit, which may be wrong.
-    val status = current.copy(sinceMs = current.sinceMs.min(clock()).max(execution.startedAtMs))
-    if (ExecutionRecords.updateStatus(execution, maptoStatusCode(status.state), status.sinceMs)) {
+    val current = change.map(status =>
+      status.copy(sinceMs = status.sinceMs.min(clock()).max(execution.startedAtMs))
+    )
+    val changed = ExecutionRecords.record(
+      execution,
+      tables,
+      current.map(status => (maptoStatusCode(status.state).toShort, status.sinceMs))
+    )
+    current.filter(_ => changed).foreach { status =>
       logger.info(s"The status of ${nameOf(execution)} is ${status.state.name}.")
       tellUser(execution, status)
       clearReplaced(execution)

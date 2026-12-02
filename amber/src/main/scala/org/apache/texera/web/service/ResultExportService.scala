@@ -22,6 +22,7 @@ package org.apache.texera.web.service
 import com.github.tototoshi.csv.CSVWriter
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
+  DocumentNotFoundException,
   ExecutionResultUris,
   WarehouseReadGuard
 }
@@ -479,10 +480,12 @@ class ResultExportService(workflowIdentity: WorkflowIdentity, computingUnitId: I
     )
 
     storageUri
-      .map(uri => {
+      .flatMap(uri => {
         // Refuse to export a per-user-warehouse result while the feature is off (#6930).
         WarehouseReadGuard.assertReadable(uri)
-        DocumentFactory.openDocument(uri)._1.asInstanceOf[VirtualDocument[Tuple]]
+        try Some(DocumentFactory.openDocument(uri)._1.asInstanceOf[VirtualDocument[Tuple]])
+        // The execution has not got to this result yet.
+        catch { case _: DocumentNotFoundException => None }
       })
       .orNull
   }

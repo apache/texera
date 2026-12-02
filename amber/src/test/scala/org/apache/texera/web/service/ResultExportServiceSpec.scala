@@ -400,7 +400,7 @@ class ResultExportServiceSpec
     cleanupExecutionsForVersion(testVersion.getVid, includePortExecutions = true)
 
   // The service under test, bound to the seeded workflow and computing unit so
-  // that getLatestExecutionId resolves against the rows this spec inserts.
+  // that the latest execution is one of the rows this spec inserts.
   private def exportService: ResultExportService =
     new ResultExportService(
       WorkflowIdentity(testWorkflowWid.longValue()),
@@ -496,6 +496,15 @@ class ResultExportServiceSpec
     insertResultUri(execution.getEid, resultUriOf(execution.getEid, "other-op"))
 
     val op = OperatorExportInfo("op-1", "csv")
+    exportService.exportOperatorResultAsStream(dbRequestWith(List(op)), op) shouldBe None
+  }
+
+  it should "yield no stream when the execution has not got to the operator yet" in {
+    // Where its result is going to be is recorded at the start, and the table is made later.
+    val execution = insertExecution()
+    insertResultUri(execution.getEid, resultUriOf(execution.getEid, "rexs-planned"))
+
+    val op = OperatorExportInfo("rexs-planned", "csv")
     exportService.exportOperatorResultAsStream(dbRequestWith(List(op)), op) shouldBe None
   }
 
@@ -625,8 +634,8 @@ class ResultExportServiceSpec
   }
 
   it should "fail loudly when the execution exists but the operator stored no result" in {
-    // An execution row exists, so `getLatestExecutionId` returns a value and the first
-    // guard is out of play; the operator simply never registered a result URI.
+    // There is a latest execution, so the first guard is out of play; the operator simply
+    // never registered a result URI.
     insertExecution()
     val request = dbRequestWith(List(OperatorExportInfo("op-1", "csv")))
 
@@ -798,21 +807,25 @@ class ResultExportServiceSpec
     // A result table that exists but holds no rows: the zero-row half of the
     // guard, distinct from rexs-missing's null-document half.
     storeResult(execution.getEid, "rexs-zero", Seq.empty)
+    // A result that is recorded, but whose table the execution has not made yet.
+    insertResultUri(execution.getEid, resultUriOf(execution.getEid, "rexs-planned"))
 
     val request = dbRequestWith(
       List(
         OperatorExportInfo("rexs-before", "csv"),
         OperatorExportInfo("rexs-missing", "csv"),
         OperatorExportInfo("rexs-after", "csv"),
-        OperatorExportInfo("rexs-zero", "csv")
+        OperatorExportInfo("rexs-zero", "csv"),
+        OperatorExportInfo("rexs-planned", "csv")
       )
     )
 
     val entries = readZipEntries(writeZipBody(request))
 
-    entries should have size 4
+    entries should have size 5
     entries(1) shouldBe ("rexs-missing-empty.txt" -> "Operator rexs-missing has no results")
     entries(3) shouldBe ("rexs-zero-empty.txt" -> "Operator rexs-zero has no results")
+    entries(4) shouldBe ("rexs-planned-empty.txt" -> "Operator rexs-planned has no results")
     // The operators on both sides of the placeholder keep their real entries.
     entries.head._2.linesIterator.toList shouldBe List("name,count", "a,1")
     entries(2)._2.linesIterator.toList shouldBe List("name,count", "b,2")
@@ -936,6 +949,21 @@ class ResultExportServiceSpec
     response.getEntity shouldBe ResultExportResponse(
       "error",
       "No results to export for operator OperatorExportInfo(rexs-ds-zero,csv)"
+    )
+  }
+
+  it should "report a result that the execution has not got to as having nothing to export" in {
+    val execution = insertExecution()
+    insertResultUri(execution.getEid, resultUriOf(execution.getEid, "rexs-ds-planned"))
+
+    val response = exportService.exportToDataset(
+      testUser,
+      dbRequestWith(List(OperatorExportInfo("rexs-ds-planned", "csv")))
+    )
+
+    response.getEntity shouldBe ResultExportResponse(
+      "error",
+      "No results to export for operator OperatorExportInfo(rexs-ds-planned,csv)"
     )
   }
 

@@ -38,7 +38,6 @@ import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.OutputModeEnum
 import org.apache.texera.web.ExecutionDatabaseTestSupport
-import org.jooq.exception.DataAccessException
 
 import java.net.URI
 import scala.jdk.CollectionConverters._
@@ -132,43 +131,64 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
     (row.getRuntimeStatsUri, Option(row.getRuntimeStatsSize).map(_.longValue))
   }
 
-  "The planned results of an execution" should "be those that its workflow keeps" in {
+  "An execution that has started" should "have the location of its statistics, and of the results that its workflow keeps" in {
     val (filter, split) = (portOf("filter"), portOf("split", port = 1))
     val chart = portOf("chart")
-    ExecutionRecords.recordPlannedResults(
-      planWith(
-        Set(
-          operator("scan", 0 -> OutputMode.SET_SNAPSHOT),
-          operator("filter", 0 -> OutputMode.SET_SNAPSHOT),
-          operator("split", 0 -> OutputMode.SET_SNAPSHOT, 1 -> OutputMode.SET_DELTA),
-          operator("chart", 0 -> OutputMode.SINGLE_SNAPSHOT)
-        ),
-        kept = Set(filter, split, chart),
-        warehouse = Some("user-1")
+    val plan = planWith(
+      Set(
+        operator("scan", 0 -> OutputMode.SET_SNAPSHOT),
+        operator("filter", 0 -> OutputMode.SET_SNAPSHOT),
+        operator("split", 0 -> OutputMode.SET_SNAPSHOT, 1 -> OutputMode.SET_DELTA),
+        operator("chart", 0 -> OutputMode.SINGLE_SNAPSHOT)
+      ),
+      kept = Set(filter, split, chart),
+      warehouse = Some("user-1")
+    )
+    // The closing job can have found one of them by then.
+    ExecutionRecords.recordTables(
+      eid,
+      Seq(
+        ExecutionTable(
+          RESULT,
+          filter.serializeAsString,
+          resultUriOf(filter, Some("user-1")),
+          rowCount = 5,
+          bytes = 50,
+          Some(OutputMode.SET_SNAPSHOT)
+        )
       )
     )
 
-    def planned(port: GlobalPortIdentity, mode: OutputModeEnum) =
+    ExecutionRecords.recordStart(plan)
+
+    def result(port: GlobalPortIdentity, mode: OutputModeEnum, bytes: Long, rows: Option[Long]) =
       (
         port.serializeAsString,
         resultUriOf(port, Some("user-1")).toString,
         Some(mode),
-        Some(0L),
-        None
+        Some(bytes),
+        rows
       )
     resultsOf(eid) shouldBe Set(
-      planned(filter, OutputModeEnum.SET_SNAPSHOT),
-      planned(split, OutputModeEnum.SET_DELTA),
-      planned(chart, OutputModeEnum.SINGLE_SNAPSHOT)
+      result(filter, OutputModeEnum.SET_SNAPSHOT, 50, Some(5)),
+      result(split, OutputModeEnum.SET_DELTA, 0, None),
+      result(chart, OutputModeEnum.SINGLE_SNAPSHOT, 0, None)
     )
+    statisticsOf(eid)._1 shouldBe s"vfs:///wh/user-1/wid/${wid.id}/eid/${eid.id}/runtimestatistics"
     resultsOf(otherEid) shouldBe empty
-    statisticsOf(eid)._1 shouldBe null
+    statisticsOf(otherEid)._1 shouldBe null
   }
 
-  "An execution that has started" should "have the location of its statistics" in {
-    ExecutionRecords.recordStart(new WorkflowContext(wid, eid, warehouse = Some("user-1")))
-    statisticsOf(eid)._1 shouldBe s"vfs:///wh/user-1/wid/${wid.id}/eid/${eid.id}/runtimestatistics"
-    statisticsOf(otherEid)._1 shouldBe null
+  it should "get no results to come when it has ended or was deleted by then" in {
+    val plan = planWith(Set(operator("op", 0 -> OutputMode.SET_SNAPSHOT)), Set(portOf("op")))
+    setStatus(eid, COMPLETED)
+    ExecutionRecords.recordStart(plan)
+    resultsOf(eid) shouldBe empty
+    statisticsOf(eid)._1 should not be null
+
+    workflowExecutionsDao.deleteById(eid.id.toInt)
+    ExecutionRecords.recordStart(plan)
+    resultsOf(eid) shouldBe empty
   }
 
   "An output mode" should "be stored by its name" in {
@@ -186,7 +206,7 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
     val (filter, scan) = (portOf("filter"), portOf("scan"))
     val statistics = VFSURIFactory.createRuntimeStatisticsURI(wid, eid)
     val console = VFSURIFactory.createConsoleMessagesURI(wid, eid, OperatorIdentity("udf"))
-    ExecutionRecords.recordPlannedResults(
+    ExecutionRecords.recordStart(
       planWith(Set(operator("filter", 0 -> OutputMode.SET_DELTA)), kept = Set(filter))
     )
 
@@ -242,6 +262,12 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
     workflowExecutionsDao.update(row)
   }
 
+  private def recordOf(executionId: ExecutionIdentity): ExecutionRecord =
+    ExecutionRecords
+      .notEndedOrFailedSince(0)
+      .find(_.executionId == executionId)
+      .getOrElse(fail(s"$executionId is not there"))
+
   private def resultTable(operator: String, rows: Long): ExecutionTable =
     ExecutionTable(
       RESULT,
@@ -250,6 +276,59 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
       rows,
       bytes = rows * 10
     )
+
+  private def statusAndRowsOf(eid: ExecutionIdentity): (Short, Map[String, Option[Long]]) =
+    (
+      workflowExecutionsDao.fetchOneByEid(eid.id.toInt).getStatus,
+      resultsOf(eid).map { case (port, _, _, _, rows) => port -> rows }.toMap
+    )
+
+  "What was found of an execution" should "be recorded as a whole, or not at all if somebody looked later" in {
+    setStatus(eid, RUNNING)
+    val (early, late) = (recordOf(eid), recordOf(eid))
+    val port = portOf("op").serializeAsString
+
+    ExecutionRecords.record(late, Some(Seq(resultTable("op", 7))), Some((3, 1000))) shouldBe true
+    statusAndRowsOf(eid) shouldBe ((3, Map(port -> Some(7L))))
+
+    // Another Dashboard Service has read less, before that, and is slower.
+    ExecutionRecords.record(early, Some(Seq(resultTable("op", 2))), Some((1, 900))) shouldBe false
+    ExecutionRecords.record(early, Some(Seq(resultTable("op", 2))), None) shouldBe false
+    statusAndRowsOf(eid) shouldBe ((3, Map(port -> Some(7L))))
+  }
+
+  it should "leave out the planned results that the execution did not get to, when it has ended" in {
+    setStatus(eid, RUNNING)
+    val (reached, missed) =
+      (portOf("reached").serializeAsString, portOf("missed").serializeAsString)
+    ExecutionRecords.recordStart(
+      planWith(
+        Set("reached", "missed").map(operator(_, 0 -> OutputMode.SET_SNAPSHOT)),
+        kept = Set(portOf("reached"), portOf("missed"))
+      )
+    )
+    val found = Some(Seq(resultTable("reached", 3)))
+
+    ExecutionRecords.record(recordOf(eid), found, Some((2, 1000))) shouldBe true
+    statusAndRowsOf(eid) shouldBe ((2, Map(reached -> Some(3L), missed -> None)))
+
+    ExecutionRecords.record(recordOf(eid), found, Some((5, 2000))) shouldBe true
+    statusAndRowsOf(eid) shouldBe ((5, Map(reached -> Some(3L))))
+  }
+
+  it should "keep the results that could not be looked at" in {
+    setStatus(eid, RUNNING)
+    ExecutionRecords.recordTables(eid, Seq(resultTable("op", 3)))
+    ExecutionRecords.record(recordOf(eid), tables = None, Some((4, 1000))) shouldBe true
+    statusAndRowsOf(eid) shouldBe ((4, Map(portOf("op").serializeAsString -> Some(3L))))
+  }
+
+  it should "not be recorded any more when the execution was deleted" in {
+    val record = recordOf(eid)
+    workflowExecutionsDao.deleteById(eid.id.toInt)
+    ExecutionRecords.record(record, Some(Seq(resultTable("op", 1))), Some((3, 1000))) shouldBe false
+    resultsOf(eid) shouldBe empty
+  }
 
   "The executions that were replaced" should "be those of a workflow on a unit before the last one that has started" in {
     val unit: Int = insertComputingUnit(uid, "unit").getCuid
@@ -312,15 +391,5 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
     // It does not matter who ends first.
     setStatus(running, KILLED)
     replaced should contain theSameElementsAs before :+ running
-  }
-
-  "An execution that was deleted" should "get no records of its tables" in {
-    workflowExecutionsDao.deleteById(eid.id.toInt)
-    val console = VFSURIFactory.createConsoleMessagesURI(wid, eid, OperatorIdentity("udf"))
-
-    a[DataAccessException] should be thrownBy
-      ExecutionRecords
-        .recordTables(eid, Seq(ExecutionTable(CONSOLE_MESSAGES, "udf", console, 1, 1)))
-    consolesOf(eid) shouldBe empty
   }
 }
