@@ -40,7 +40,7 @@ import java.time.Duration
 
 /** The engine reads the files of datasets as its plan says, and asks nobody where they are. */
 class DatasetFilesSpec
-    extends RetryingDatabaseE2ESpec("DatasetFilesSpec", specId = 7)
+    extends RetryingE2ESpec("DatasetFilesSpec", specId = 7)
     with DatasetFilesFixture {
 
   private val sales = "2024/country sales.csv"

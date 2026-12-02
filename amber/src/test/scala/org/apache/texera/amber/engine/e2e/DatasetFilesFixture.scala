@@ -25,6 +25,7 @@ import org.apache.texera.amber.core.storage.InputLink
 import org.apache.texera.amber.engine.architecture.coordinator.Workflow
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.common.config.StorageConfig
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.service.util.ObjectStorePresigner
 import org.apache.texera.web.service.execution.LakeFSInputLinker
 import org.scalatest.{BeforeAndAfterAll, Suite}
@@ -65,7 +66,7 @@ trait DatasetFilesFixture extends BeforeAndAfterAll { this: Suite =>
       presigner(lifetime),
       _ => LinksByName(s"$endpoint/api/input-link", tokenOfUser)
     )
-    workflow.copy(physicalPlan = linker.link(workflow.physicalPlan, TestUtils.testUser(1)))
+    workflow.copy(physicalPlan = linker.link(workflow.physicalPlan, new User))
   }
 
   /** Where the object store has a file. As in LakeFS, its key says nothing about its path. */

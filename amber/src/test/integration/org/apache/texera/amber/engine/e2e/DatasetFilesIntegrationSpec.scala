@@ -33,7 +33,7 @@ import org.apache.texera.amber.tags.IntegrationTest
 /** The code of a Python UDF reads files of datasets by their names, with `DatasetFileDocument`. */
 @IntegrationTest
 class DatasetFilesIntegrationSpec
-    extends RetryingDatabaseE2ESpec("DatasetFilesIntegrationSpec", specId = 8)
+    extends RetryingE2ESpec("DatasetFilesIntegrationSpec", specId = 8)
     with DatasetFilesFixture {
 
   private val logger = Logger("DatasetFilesIntegrationSpecLogger")
