@@ -20,6 +20,7 @@
 package org.apache.texera.web.service.execution
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{
@@ -54,7 +55,8 @@ object ExecutionCreator {
     * The workflow has errors, so there is no execution of it (400).
     *
     * @param operatorErrors the error of each operator that has one, by the operator's id, as the
-    *                       Workflow Compiling Service answers them
+    *                       Workflow Compiling Service answers them; empty when the workflow as a whole
+    *                       has an error
     */
   final class WorkflowNotCompiled(message: String, val operatorErrors: JsonNode)
       extends BadRequestException(message)
@@ -260,7 +262,10 @@ class ExecutionCreator(
       PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(plan))
     } catch {
       case refused: ServiceClient.Refused if refused.status == Status.BAD_REQUEST.getStatusCode =>
-        throw new WorkflowNotCompiled(refused.getMessage, refused.answer.path("operatorErrors"))
+        val operatorErrors = Option(refused.answer.get("operatorErrors"))
+          .filter(_.isObject)
+          .getOrElse(JsonNodeFactory.instance.objectNode())
+        throw new WorkflowNotCompiled(refused.getMessage, operatorErrors)
       case NonFatal(failure) => throw answerTo(failure)
     }
 

@@ -423,6 +423,16 @@ class ExecutionCreatorSpec
     executions shouldBe empty
   }
 
+  it should "create no execution of a workflow that has an error, but no operator with one" in {
+    val error = objectMapper.createObjectNode().put("message", "The links form a cycle.")
+    val deployment =
+      new Deployment(whenCompiling = throw new ServiceClient.Refused(400, "a cycle", error))
+
+    intercept[WorkflowNotCompiled](deployment.create(request)).operatorErrors shouldBe
+      objectMapper.createObjectNode()
+    executions shouldBe empty
+  }
+
   it should "create no execution when the workflow could not be compiled for another reason" in {
     val noAnswer = objectMapper.missingNode()
     def statusWhen(failure: => Nothing): Int = {

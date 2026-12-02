@@ -40,6 +40,7 @@ import org.apache.texera.web.resource.dashboard.user.UserResource
 import org.apache.texera.web.resource.dashboard.user.quota.UserQuotaResource
 import org.apache.texera.web.resource.dashboard.user.warehouse.WarehouseResource
 import org.apache.texera.web.resource.dashboard.user.workflow.{
+  ExecutionResource,
   WorkflowAccessResource,
   WorkflowExecutionsResource,
   WorkflowResource,
@@ -276,6 +277,7 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[HubResource],
       classOf[UserResource],
       classOf[WorkflowVersionResource],
+      classOf[ExecutionResource],
       classOf[WorkflowExecutionsResource],
       classOf[DashboardResource],
       classOf[GmailResource],
