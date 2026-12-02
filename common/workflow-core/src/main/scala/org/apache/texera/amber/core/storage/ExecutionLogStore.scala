@@ -54,11 +54,8 @@ final case class ExecutionLogHead(latest: Option[ExecutionLogEntry], signOfLifeM
   * reads. A change of the status is one commit that adds the row and changes the head, and a sign
   * of life only changes the head, so it adds no file to the table.
   */
-object ExecutionLogStore {
-
-  private val StatusProperty = "texera.execution.status"
-  private val StatusTimeProperty = "texera.execution.status-time-ms"
-  private val SignOfLifeProperty = "texera.execution.sign-of-life-ms"
+trait ExecutionLogStore {
+  import ExecutionLogStore._
 
   /**
     * Creates an empty log, in place of any table that has the same URI.
@@ -129,4 +126,10 @@ object ExecutionLogStore {
 
   private def toRow(entry: ExecutionLogEntry): Tuple =
     Tuple(executionLogSchema, Array(Long.box(entry.timeMs), entry.status))
+}
+
+object ExecutionLogStore extends ExecutionLogStore {
+  private val StatusProperty = "texera.execution.status"
+  private val StatusTimeProperty = "texera.execution.status-time-ms"
+  private val SignOfLifeProperty = "texera.execution.sign-of-life-ms"
 }
