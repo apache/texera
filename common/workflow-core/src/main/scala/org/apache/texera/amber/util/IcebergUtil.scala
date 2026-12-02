@@ -171,6 +171,8 @@ object IcebergUtil {
         ), //warehouse path is C:/xxx/xxx in Windows, but PyArrow on the Python side cannot parse it. The acceptable format for PyArrow is C/xxx/xxx.
         CatalogProperties.FILE_IO_IMPL -> classOf[HadoopFileIO].getName,
         CatalogProperties.URI -> s"jdbc:postgresql://${StorageConfig.icebergPostgresCatalogUriWithoutScheme}",
+        // Without it, this catalog alone creates a table in a namespace that does not exist.
+        JdbcCatalog.PROPERTY_PREFIX + "strict-mode" -> "true",
         JdbcCatalog.PROPERTY_PREFIX + "user" -> StorageConfig.icebergPostgresCatalogUsername,
         JdbcCatalog.PROPERTY_PREFIX + "password" -> StorageConfig.icebergPostgresCatalogPassword
       ).asJava
@@ -200,8 +202,11 @@ object IcebergUtil {
     * - Drops the existing table if `overrideIfExists` is true and the table already exists.
     * - Creates an unpartitioned table with custom commit retry properties.
     *
+    * It does not create the namespace. An execution that is deleted while it runs loses its namespace,
+    * and must not get it back with its next table.
+    *
     * @param catalog the Iceberg catalog to manage the table.
-    * @param tableNamespace the namespace of the table.
+    * @param tableNamespace the namespace of the table, which must exist.
     * @param tableName the name of the table.
     * @param tableSchema the schema of the table.
     * @param overrideIfExists whether to drop and recreate the table if it exists.
@@ -220,8 +225,6 @@ object IcebergUtil {
       TableProperties.COMMIT_MAX_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMaxRetryWaitMs.toString,
       TableProperties.COMMIT_MIN_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMinRetryWaitMs.toString
     )
-
-    createNamespace(catalog, tableNamespace)
 
     val identifier = TableIdentifier.of(tableNamespace, tableName)
     if (catalog.tableExists(identifier) && overrideIfExists) {

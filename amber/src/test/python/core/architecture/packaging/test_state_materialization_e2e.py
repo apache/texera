@@ -46,6 +46,7 @@ from core.architecture.packaging.output_manager import OutputManager
 from core.models import State, StateFrame
 from core.models.internal_queue import DataElement, InternalQueue
 from core.storage.document_factory import DocumentFactory
+from core.storage.execution_namespace import ExecutionNamespace
 from core.storage.iceberg.iceberg_catalog_instance import IcebergCatalogInstance
 from core.storage.runnables.input_port_materialization_reader_runnable import (
     InputPortMaterializationReaderRunnable,
@@ -122,6 +123,8 @@ def sqlite_iceberg_catalog():
             "warehouse": f"file://{_WAREHOUSE_DIR}",
         },
     )
+    # Of the execution that _fresh_base_uri names.
+    catalog.create_namespace(ExecutionNamespace.name_of(ExecutionIdentity(id=0)))
     IcebergCatalogInstance.replace_instance(catalog)
     try:
         yield catalog

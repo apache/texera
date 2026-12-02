@@ -62,6 +62,7 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   OperatorMetrics,
   OperatorStatistics
 }
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
@@ -325,8 +326,8 @@ class SyncExecutionResourceSpec
     */
   private def storeResult(opId: String, tuples: Seq[Tuple], schema: Schema = rowSchema): Unit = {
     val uri = resultUriOf(opId)
-    val writer = DocumentFactory
-      .createDocument(uri, schema)
+    val writer = ExecutionDocuments
+      .create(uri, schema)
       .writer(opId)
       .asInstanceOf[BufferedItemWriter[Tuple]]
     writer.open()

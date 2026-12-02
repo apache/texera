@@ -261,8 +261,11 @@ def create_table(
     exists.
     - Creates an unpartitioned table with custom commit retry properties.
 
+    It does not create the namespace. An execution that is deleted while it runs loses
+    its namespace, and must not get it back with its next table.
+
     :param catalog: The Iceberg catalog to manage the table.
-    :param table_namespace: The namespace of the table.
+    :param table_namespace: The namespace of the table, which must exist.
     :param table_name: The name of the table.
     :param table_schema: The schema of the table.
     :param override_if_exists: Whether to drop and recreate the table if it exists.
@@ -270,8 +273,6 @@ def create_table(
     """
 
     identifier = f"{table_namespace}.{table_name}"
-
-    catalog.create_namespace_if_not_exists(table_namespace)
 
     if catalog.table_exists(identifier) and override_if_exists:
         catalog.drop_table(identifier)

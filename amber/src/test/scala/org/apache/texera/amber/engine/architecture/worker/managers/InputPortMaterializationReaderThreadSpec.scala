@@ -53,6 +53,7 @@ import org.apache.texera.amber.engine.common.ambermessage.{
   StateFrame,
   WorkflowFIFOMessage
 }
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.VirtualIdentityUtils.getFromActorIdForInputPortStorage
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -112,8 +113,8 @@ class InputPortMaterializationReaderThreadSpec extends AnyFlatSpec {
     )
 
   private def write(uri: URI, docSchema: Schema, rows: Seq[Tuple]): Unit = {
-    val writer = DocumentFactory
-      .createDocument(uri, docSchema)
+    val writer = ExecutionDocuments
+      .create(uri, docSchema)
       .writer(s"ipmrt-${uri.getPath}")
       .asInstanceOf[BufferedItemWriter[Tuple]]
     writer.open()

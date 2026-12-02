@@ -43,6 +43,7 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
 import org.apache.texera.amber.engine.architecture.coordinator.OperatorPortResultUriAvailable
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.IcebergUtil
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
@@ -76,7 +77,7 @@ class ExecutionTablesFixture(wid: Int, val eid: Int, warehouse: Option[String] =
 
   /** Makes the tables where they are made now, in the namespace of the execution. */
   def create(): this.type = {
-    uris.values.foreach(DocumentFactory.createDocument(_, schema))
+    uris.values.foreach(ExecutionDocuments.create(_, schema))
     record()
   }
 
@@ -88,10 +89,12 @@ class ExecutionTablesFixture(wid: Int, val eid: Int, warehouse: Option[String] =
       CONSOLE_MESSAGES -> StorageConfig.icebergTableConsoleMessagesNamespace,
       RUNTIME_STATISTICS -> StorageConfig.icebergTableRuntimeStatisticsNamespace
     )
+    val catalog = IcebergCatalogInstance.getInstance(warehouse)
     uris.foreach {
       case (kind, uri) =>
+        IcebergUtil.createNamespace(catalog, namespaces(kind))
         IcebergUtil.createTable(
-          IcebergCatalogInstance.getInstance(warehouse),
+          catalog,
           namespaces(kind),
           uri.getPath.replaceFirst("^/(wh/[^/]+/)?", "").replace("/", "_"),
           IcebergUtil.toIcebergSchema(schema),

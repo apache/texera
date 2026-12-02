@@ -383,13 +383,7 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
     val catalog = mock[Catalog]
 
     val exception = intercept[IllegalArgumentException] {
-      IcebergUtil.createTable(
-        catalog,
-        "test_namespace",
-        "test_table",
-        icebergSchema,
-        overrideIfExists = true
-      )
+      IcebergUtil.createNamespace(catalog, "test_namespace")
     }
 
     assert(

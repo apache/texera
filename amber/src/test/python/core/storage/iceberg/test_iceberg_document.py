@@ -31,7 +31,9 @@ from pyiceberg.schema import Schema as IcebergSchema
 from core.models import Schema, Tuple
 from core.models.state import State
 from core.storage.document_factory import DocumentFactory
+from core.storage.execution_namespace import ExecutionNamespace
 from core.storage.iceberg import iceberg_document
+from core.storage.iceberg.iceberg_catalog_instance import IcebergCatalogInstance
 from core.storage.iceberg.iceberg_document import IcebergDocument
 from core.storage.iceberg.iceberg_utils import (
     amber_tuples_to_arrow_table,
@@ -108,6 +110,9 @@ class TestIcebergDocument:
                     input=False,
                 ),
             )
+        )
+        IcebergCatalogInstance.get_instance().create_namespace_if_not_exists(
+            ExecutionNamespace.name_of(ExecutionIdentity(id=0))
         )
         DocumentFactory.create_document(uri, amber_schema)
         document, _ = DocumentFactory.open_document(uri)

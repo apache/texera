@@ -24,6 +24,7 @@ import org.apache.texera.amber.core.storage.result.ResultSchema
 import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
 import org.apache.texera.amber.core.tuple.{Schema, Tuple}
 import org.apache.texera.amber.core.virtualidentity._
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.tags.IntegrationTest
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -47,7 +48,7 @@ class IcebergDocumentConsoleMessagesSpec
       ExecutionIdentity(0),
       OperatorIdentity("test_operator")
     )
-    DocumentFactory.createDocument(uri, amberSchema)
+    ExecutionDocuments.create(uri, amberSchema)
     super.beforeEach()
   }
 
