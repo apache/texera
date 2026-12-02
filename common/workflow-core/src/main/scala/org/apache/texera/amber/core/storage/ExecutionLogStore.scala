@@ -77,17 +77,13 @@ trait ExecutionLogStore {
   def append(uri: URI, entries: Seq[ExecutionLogEntry], nowMs: Long): Unit = {
     require(entries.nonEmpty, "an append to the log of an execution needs an entry")
     val table = requireTable(uri)
+    val file = IcebergUtil.writeDataFile(
+      table,
+      s"log_${UUID.randomUUID()}",
+      entries.map(entry => IcebergUtil.toGenericRecord(table.schema(), toRow(entry)))
+    )
     val transaction = table.newTransaction()
-    transaction
-      .newFastAppend()
-      .appendFile(
-        IcebergUtil.writeDataFile(
-          table,
-          s"log_${UUID.randomUUID()}",
-          entries.map(entry => IcebergUtil.toGenericRecord(table.schema(), toRow(entry)))
-        )
-      )
-      .commit()
+    IcebergUtil.appendOnCallingThread(table, transaction.newFastAppend(), file).commit()
     setSignOfLife(transaction.updateProperties(), nowMs)
       .set(StatusProperty, entries.last.status)
       .set(StatusTimeProperty, entries.last.timeMs.toString)

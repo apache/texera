@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.util
 
+import com.google.common.util.concurrent.MoreExecutors
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, LargeBinary, Schema, Tuple}
 import org.apache.hadoop.conf.Configuration
@@ -35,8 +36,11 @@ import org.apache.iceberg.rest.RESTCatalog
 import org.apache.iceberg.types.Type.PrimitiveType
 import org.apache.iceberg.types.Types
 import org.apache.iceberg.{
+  AppendFiles,
   CatalogProperties,
   DataFile,
+  HasTableOperations,
+  ManifestFiles,
   PartitionSpec,
   Table,
   TableProperties,
@@ -54,6 +58,7 @@ import java.nio.ByteBuffer
 import java.nio.file.Path
 import java.sql.Timestamp
 import java.time.LocalDateTime
+import java.util.UUID
 import scala.jdk.CollectionConverters._
 
 /**
@@ -489,6 +494,27 @@ object IcebergUtil {
     try records.foreach(writer.write)
     finally writer.close()
     writer.toDataFile
+  }
+
+  /**
+    * Adds `file` to `table` with `append`, all on the calling thread. Iceberg does it on threads that all
+    * tables share. These are gone when the process is asked to exit, which is also when a computing unit
+    * records how its executions end.
+    */
+  def appendOnCallingThread(table: Table, append: AppendFiles, file: DataFile): AppendFiles = {
+    val operations = table.asInstanceOf[HasTableOperations].operations()
+    // Iceberg only writes the manifest of a file on the shared threads, so it gets one that is written.
+    val manifest = ManifestFiles.write(
+      operations.current().formatVersion(),
+      table.spec(),
+      table.io().newOutputFile(operations.metadataFileLocation(s"${UUID.randomUUID()}-m0.avro")),
+      null
+    )
+    try manifest.add(file)
+    finally manifest.close()
+    append
+      .scanManifestsWith(MoreExecutors.newDirectExecutorService())
+      .appendManifest(manifest.toManifestFile)
   }
 
   /**

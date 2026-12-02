@@ -72,6 +72,7 @@ import org.apache.texera.web.resource.{
   SyncExecutionResource,
   WorkflowWebsocketResource
 }
+import org.apache.texera.web.service.{EndExecutionsOnStop, WorkflowService}
 import org.scalatest.concurrent.Eventually
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -178,7 +179,7 @@ class ComputingUnitWithoutDatabaseSpec
     /** The states that the user has seen an execution in. */
     def statesOf(execution: Execution): List[String] =
       receivedOf("WorkflowStateEvent")
-        .filter(_.path("executionId").asLong() == execution.id)
+        .filter(_.path("executionId").asLong() == execution.identity.id)
         .map(_.path("state").asText())
 
     /** Has the unit execute the workflow, as the Dashboard Service does when the user asks for it. */
@@ -202,11 +203,11 @@ class ComputingUnitWithoutDatabaseSpec
   }
 
   private class Execution(context: WorkflowContext) {
-    val id: Long = context.executionId.id
+    val identity: ExecutionIdentity = context.executionId
 
     /** What the agent of the user is answered, once the execution has ended. */
     def awaitAsAgent(): JsonNode = {
-      val request = SyncExecutionRequest(id, List(), timeoutSeconds = 60, 10000, 1000)
+      val request = SyncExecutionRequest(identity.id, List(), timeoutSeconds = 60, 10000, 1000)
       val (status, answer) = unit.post(
         s"/execution/${context.workflowId.id}/$cuid/run",
         objectMapper.writeValueAsString(request),
@@ -331,7 +332,9 @@ class ComputingUnitWithoutDatabaseSpec
       second.awaitAsAgent().path("state").asText() shouldBe "Completed"
       second.loggedStatuses.last shouldBe "COMPLETED"
       workspace.send(ResultPaginationRequest("page", "source", pageIndex = 1, pageSize = 5))
-      workspace.receivedOf("PaginatedResultEvent").map(_.path("totalTuples").asInt()) shouldBe List(2)
+      workspace.receivedOf("PaginatedResultEvent").map(_.path("totalTuples").asInt()) shouldBe List(
+        2
+      )
 
       // Nobody can use the first one any more. What it left is for the Dashboard Service to delete.
       eventually(first.loggedStatuses.last shouldBe "KILLED")
@@ -350,6 +353,21 @@ class ComputingUnitWithoutDatabaseSpec
       answer.path("errors").get(0).asText() should include("Error at line")
       workspace.statesOf(execution).last shouldBe "Failed"
       execution.loggedStatuses.last shouldBe "FAILED"
+    }
+
+  it should "record the end of an execution when it is stopped itself" in
+    inWorkspace(983256) { workspace =>
+      val execution =
+        workspace.execute(9832561, List(linesSource(120), sleep(1)), linkTo(sleep(1)))
+      eventually(workspace.statesOf(execution).last shouldBe "Running")
+
+      new EndExecutionsOnStop(() => WorkflowService.findExecution(execution.identity, cuid)).stop()
+
+      execution.loggedStatuses.last shouldBe "FAILED"
+      workspace.statesOf(execution).last shouldBe "Failed"
+      workspace.receivedOf("WorkflowErrorEvent").last.toString should include(
+        "The computing unit was stopped."
+      )
     }
 
   it should "keep what an operator says about a row that it cannot process" in

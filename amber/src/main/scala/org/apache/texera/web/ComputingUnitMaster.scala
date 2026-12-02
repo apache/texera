@@ -41,6 +41,7 @@ import org.apache.texera.web.resource.{
   WebsocketPayloadSizeTuner,
   WorkflowWebsocketResource
 }
+import org.apache.texera.web.service.EndExecutionsOnStop
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
@@ -175,6 +176,8 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
 
     environment.jersey.register(classOf[PlanExecutionResource])
     environment.jersey.register(classOf[SyncExecutionResource])
+
+    environment.lifecycle.manage(new EndExecutionsOnStop)
 
     // Route request logs through SLF4J, controlled by TEXERA_SERVICE_LOG_LEVEL.
     // TODO: replace with RequestLoggingFilter.register() from common/auth once Dropwizard is upgraded to 4.x

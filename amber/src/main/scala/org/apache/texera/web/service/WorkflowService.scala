@@ -81,20 +81,19 @@ object WorkflowService {
     }
   }
 
-  /**
-    * An execution that a computing unit has: the last one of its workflow, until it is cleaned up.
-    * Locally, this process serves all units.
-    */
+  /** The executions that this process has: the last one of each workflow, until it is cleaned up. */
+  def executions: Iterable[WorkflowExecutionService] =
+    getAllWorkflowServices.flatMap(service => Option(service.executionService.getValue))
+
+  /** An execution that a computing unit has. Locally, this process serves all units. */
   def findExecution(
       executionId: ExecutionIdentity,
       computingUnitId: Int
   ): Option[WorkflowExecutionService] =
-    getAllWorkflowServices
-      .flatMap(service => Option(service.executionService.getValue))
-      .find { execution =>
-        val context = execution.workflowContext
-        context.executionId == executionId && context.cuid.contains(computingUnitId)
-      }
+    executions.find { execution =>
+      val context = execution.workflowContext
+      context.executionId == executionId && context.cuid.contains(computingUnitId)
+    }
 
   def mkWorkflowStateId(workflowId: WorkflowIdentity): String = {
     workflowId.toString

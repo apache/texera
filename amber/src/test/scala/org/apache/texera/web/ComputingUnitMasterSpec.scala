@@ -28,6 +28,7 @@ import io.dropwizard.Configuration
 import io.dropwizard.auth.{AuthDynamicFeature, AuthValueFactoryProvider}
 import io.dropwizard.configuration.SubstitutingSourceProvider
 import io.dropwizard.jersey.validation.Validators
+import io.dropwizard.lifecycle.JettyManaged
 import io.dropwizard.setup.{Bootstrap, Environment}
 import io.dropwizard.websockets.WebsocketBundle
 import org.apache.commons.jcs3.access.exception.InvalidArgumentException
@@ -55,6 +56,7 @@ import org.apache.texera.web.resource.{
   WebsocketPayloadSizeTuner,
   WorkflowWebsocketResource
 }
+import org.apache.texera.web.service.EndExecutionsOnStop
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
@@ -524,6 +526,13 @@ class ComputingUnitMasterSpec
     ranEnvironment.jersey.getResourceConfig.getClasses.asScala should not contain classOf[
       UserPveResource
     ]
+  }
+
+  it should "end its executions when it is stopped" in {
+    val managed = ranEnvironment.lifecycle().getManagedObjects.asScala.collect {
+      case jetty: JettyManaged => jetty.getManaged
+    }
+    managed.count(_.isInstanceOf[EndExecutionsOnStop]) shouldBe 1
   }
 
   it should "install the JWT auth feature and the session-user value factory" in {

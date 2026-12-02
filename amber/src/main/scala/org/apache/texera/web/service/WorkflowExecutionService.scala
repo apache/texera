@@ -29,7 +29,7 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
   FaultToleranceConfig,
   StateRestoreConfig
 }
-import org.apache.texera.amber.engine.common.Utils
+import org.apache.texera.amber.engine.common.{ExecutionRecorder, Utils}
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.amber.operator.udf.UdfRepositoryDirectories
@@ -171,6 +171,12 @@ class WorkflowExecutionService(
       config,
       errorHandler
     )
+
+  /** Ends the execution as failed, unless it has ended. */
+  def fail(cause: Throwable): Unit =
+    if (!ExecutionRecorder.isEnd(executionStateStore.metadataStore.getState.state)) {
+      errorHandler(cause)
+    }
 
   /**
     * Lets go of the execution. If it has not ended, it is killed, since nobody could use it any more.
