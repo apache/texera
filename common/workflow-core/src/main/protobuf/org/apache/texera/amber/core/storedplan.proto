@@ -48,6 +48,9 @@ message StoredPhysicalPlan {
   StoredWorkflowSettings settings = 4;
   // The warehouse that the execution writes to. Absent: the shared default one.
   optional string warehouse = 5;
+  // Every schema that a port has, once. A port names its schema by the position in this list, since
+  // many ports have the same one, and a table can have thousands of columns.
+  repeated StoredSchema schemas = 12;
   // Every operator once, in the order of their ids. They all belong to the plan's workflow and
   // execution.
   repeated StoredPhysicalOp operators = 6;
@@ -135,12 +138,14 @@ message StoredPartitionRule {
 
 message StoredInputPort {
   InputPort port = 1;
-  StoredSchema schema = 2;
+  // The position of its schema in StoredPhysicalPlan.schemas.
+  optional int32 schema = 2;
 }
 
 message StoredOutputPort {
   OutputPort port = 1;
-  StoredSchema schema = 2;
+  // The position of its schema in StoredPhysicalPlan.schemas.
+  optional int32 schema = 2;
 }
 
 message StoredSchema {
