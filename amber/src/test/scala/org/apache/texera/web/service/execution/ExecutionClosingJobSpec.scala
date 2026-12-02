@@ -69,6 +69,7 @@ class ExecutionClosingJobSpec
   private class Logs extends ExecutionLogStore {
     private val heads = new ConcurrentHashMap[URI, ExecutionLogHead]()
     @volatile var away = false
+    @volatile var readOnly = false
     val reads = new AtomicInteger()
 
     override def head(uri: URI): Option[ExecutionLogHead] = {
@@ -76,6 +77,9 @@ class ExecutionClosingJobSpec
       if (away) throw new RuntimeException("the storage is away")
       Option(heads.get(uri))
     }
+
+    override def requireWritable(uri: URI, nowMs: Long): Unit =
+      if (away || readOnly) throw new RuntimeException("the storage is away")
 
     /** The log of `eid` says that it has `status` since then, and that its engine lived after that. */
     def says(
@@ -274,17 +278,60 @@ class ExecutionClosingJobSpec
     statusOf(eid)._1 shouldBe FAILED
   }
 
+  it should "not be taken for lost because its log cannot be written" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val eid = execution()
+    logs.says(eid, RUNNING, 2)
+    job.runOnce()
+
+    // The catalog still answers what is in the log, but no unit can show a sign of life.
+    logs.readOnly = true
+    (1 to 20).foreach(_ => job.runOnce())
+    statusOf(eid)._1 shouldBe RUNNING
+
+    logs.readOnly = false
+    job.runOnce()
+    logs.says(eid, RUNNING, 2, aliveAtSecond = Some(1500))
+    (1 to 3).foreach(_ => job.runOnce())
+    statusOf(eid)._1 shouldBe RUNNING
+    job.runOnce()
+    statusOf(eid)._1 shouldBe FAILED
+  }
+
   "An execution that was taken for lost" should "go on when it shows life again" in {
     val logs = new Logs
     val job = jobOn(logs)
     val eid = execution()
     logs.says(eid, RUNNING, 2, aliveAtSecond = Some(100))
-    (1 to 4).foreach(_ => job.runOnce())
+    (1 to 5).foreach(_ => job.runOnce())
     statusOf(eid)._1 shouldBe FAILED
 
     logs.says(eid, RUNNING, 2, aliveAtSecond = Some(500))
     job.runOnce()
     statusOf(eid) shouldBe ((RUNNING, Some(atSecond(2))))
+  }
+
+  it should "not be brought back by another Dashboard Service that is behind" in {
+    val logs = new Logs
+    val (ahead, behind) = (jobOn(logs), jobOn(logs))
+    val eid = execution(emailLinkBase = Some("https://texera.example.com/"))
+    // Both have seen it alive.
+    Seq(50, 100).foreach { second =>
+      logs.says(eid, RUNNING, 2, aliveAtSecond = Some(second))
+      Seq(ahead, behind).foreach(_.runOnce())
+    }
+    (1 to 3).foreach(_ => ahead.runOnce())
+    statusOf(eid)._1 shouldBe FAILED
+
+    (1 to 5).foreach { _ =>
+      Seq(behind, ahead).foreach { job =>
+        job.runOnce()
+        statusOf(eid)._1 shouldBe FAILED
+      }
+    }
+    Thread.sleep(50)
+    emails.asScala.map(_._3).toList shouldBe List(FAILED)
   }
 
   it should "get the end that its log shows later" in {

@@ -29,6 +29,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
+import java.nio.file.{Files, Path}
 import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters._
 
@@ -133,6 +134,30 @@ class ExecutionLogStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
     snapshotCount(uri) shouldBe 1
   }
 
+  "A check whether the log can be written" should "not change what it says" in {
+    val uri = createdLog()
+    ExecutionLogStore.append(uri, Seq(running), nowMs = 2000)
+    val commitsBefore = commitCount(uri)
+
+    ExecutionLogStore.requireWritable(uri, nowMs = 90000)
+
+    commitCount(uri) shouldBe commitsBefore + 1
+    ExecutionLogStore.head(uri) shouldBe Some(ExecutionLogHead(Some(running), 2000))
+    rowsOf(uri) shouldBe List(running)
+  }
+
+  it should "fail when the files of the log cannot be written, although it can be read" in {
+    val uri = createdLog()
+    ExecutionLogStore.append(uri, Seq(running), nowMs = 2000)
+    val metadata = metadataOf(uri).toFile
+    assume(metadata.setWritable(false))
+    try {
+      assume(!Files.isWritable(metadata.toPath), "this user may write everywhere")
+      a[RuntimeException] should be thrownBy ExecutionLogStore.requireWritable(uri, nowMs = 90000)
+      ExecutionLogStore.head(uri) shouldBe Some(ExecutionLogHead(Some(running), 2000))
+    } finally metadata.setWritable(true)
+  }
+
   "A log in a user's warehouse" should "be written and read there" in {
     val uri = createdLog(Some(warehouse))
     uri.toString should startWith(s"vfs:///wh/$warehouse/wid/9832/eid/")
@@ -165,10 +190,13 @@ class ExecutionLogStoreSpec extends AnyFlatSpec with Matchers with BeforeAndAfte
       have message "catalog unavailable"
   }
 
+  /** The folder with the metadata of the table, which each commit writes to. */
+  private def metadataOf(uri: URI): Path =
+    Path.of(URI.create(tableOf(uri).location()).getPath, "metadata")
+
   /** How many versions of its metadata the table had: each commit makes one. */
   private def commitCount(uri: URI): Int = {
-    val metadata = java.nio.file.Paths.get(URI.create(tableOf(uri).location()).getPath, "metadata")
-    val files = java.nio.file.Files.list(metadata)
+    val files = Files.list(metadataOf(uri))
     try files.iterator().asScala.count(_.getFileName.toString.matches("v\\d+\\.metadata\\.json"))
     finally files.close()
   }

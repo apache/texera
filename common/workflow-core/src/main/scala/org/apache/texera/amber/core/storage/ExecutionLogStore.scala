@@ -99,6 +99,13 @@ trait ExecutionLogStore {
   def signOfLife(uri: URI, nowMs: Long): Unit =
     setSignOfLife(requireTable(uri).updateProperties(), nowMs).commit()
 
+  /**
+    * Fails if nothing can be written to the log now, for whatever reason. It does not change what the log
+    * says. So it tells whether an engine that shows no sign of life could have shown one.
+    */
+  def requireWritable(uri: URI, nowMs: Long): Unit =
+    requireTable(uri).updateProperties().set(CheckedProperty, nowMs.toString).commit()
+
   private def setSignOfLife(update: UpdateProperties, nowMs: Long): UpdateProperties =
     update.set(SignOfLifeProperty, nowMs.toString)
 
@@ -128,4 +135,5 @@ object ExecutionLogStore extends ExecutionLogStore {
   private val StatusProperty = "texera.execution.status"
   private val StatusTimeProperty = "texera.execution.status-time-ms"
   private val SignOfLifeProperty = "texera.execution.sign-of-life-ms"
+  private val CheckedProperty = "texera.execution.checked-ms"
 }

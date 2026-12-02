@@ -65,9 +65,15 @@ object ExecutionClosingJob {
     *
     * @param signOfLifeMs the last sign of life in its log; 0 if there is none.
     * @param silentLooks  how often in a row the job had seen this sign of life before.
-    * @param showsLife    whether the job had seen another one before that.
+    * @param status       the status that the database had.
+    * @param showsLife    whether there was a new sign of life while the database had this status.
     */
-  private final case class Seen(signOfLifeMs: Long, silentLooks: Int, showsLife: Boolean)
+  private final case class Seen(
+      signOfLifeMs: Long,
+      silentLooks: Int,
+      status: Short,
+      showsLife: Boolean
+  )
 
   /** @param sinceMs since when an execution has this status, on the clock of its computing unit. */
   private final case class CurrentStatus(state: WorkflowAggregatedState, sinceMs: Long)
@@ -98,7 +104,7 @@ object ExecutionClosingJob {
   *
   * An execution whose log shows no sign of life for a while has lost its computing unit, and is
   * recorded as failed. The job never compares the clock of a unit with its own: it counts how often it
-  * has seen the same sign of life. A log that it cannot read says nothing, so a storage that is away
+  * has seen the same sign of life. It only counts while the log can be written, so a storage that is away
   * ends no execution.
   *
   * Several Dashboard Services can run this job at the same time. Each change of a status is made by one
@@ -136,7 +142,10 @@ class ExecutionClosingJob(
       s"of life every ${ExecutionRecorder.SignOfLifeInterval}"
   )
 
-  private val lostAfterLooks = math.ceil(lostAfterSeconds.toDouble / intervalSeconds).toInt
+  private def looksIn(seconds: Long): Int = math.ceil(seconds.toDouble / intervalSeconds).toInt
+  private val lostAfterLooks = looksIn(lostAfterSeconds)
+  // Two signs of life are missing, so this is not because one came a little late.
+  private val overdueAfterLooks = looksIn(2 * ExecutionRecorder.SignOfLifeInterval.toSeconds)
 
   private val lastSeen = new ConcurrentHashMap[ExecutionIdentity, Seen]()
 
@@ -208,10 +217,19 @@ class ExecutionClosingJob(
 
   private def see(execution: ExecutionRecord, head: Option[ExecutionLogHead]): Seen = {
     val signOfLifeMs = head.fold(0L)(_.signOfLifeMs)
-    val seen = Option(lastSeen.get(execution.executionId)) match {
-      case Some(before) if before.signOfLifeMs == signOfLifeMs =>
-        before.copy(silentLooks = before.silentLooks + 1)
-      case before => Seen(signOfLifeMs, silentLooks = 0, showsLife = before.isDefined)
+    val before = Option(lastSeen.get(execution.executionId))
+    val isSilent = before.exists(_.signOfLifeMs == signOfLifeMs)
+    val seen = Seen(
+      signOfLifeMs,
+      silentLooks = if (isSilent) before.fold(0)(_.silentLooks + 1) else 0,
+      execution.status,
+      showsLife = before
+        .filter(_.status == execution.status)
+        .exists(before => before.showsLife || !isSilent)
+    )
+    // An engine that cannot write its log is silent as well. This fails then, and the look does not count.
+    if (head.isDefined && !execution.hasFailed && seen.silentLooks >= overdueAfterLooks) {
+      log.requireWritable(execution.logUri, clock())
     }
     lastSeen.put(execution.executionId, seen)
     seen
