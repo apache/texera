@@ -274,7 +274,12 @@ Python packages:
   - pyyaml==6.0.3
   - readerwriterlock==1.0.9
   - rich==14.3.4
+<<<<<<< HEAD
   - scramp==1.5.0
+=======
+  - scramp==1.4.15
+  - setuptools==84.2.1
+>>>>>>> f83ee3e41 (fix(amber): declare setuptools in LICENSE-binary-python (#9829))
   - six==1.17.0
   - sqlalchemy==2.0.51
   - strictyaml==1.7.3
