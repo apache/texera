@@ -620,9 +620,10 @@ object StandaloneRunner extends LazyLogging {
     // An exported script hands every operator drawn from one port the same
     // frame, so a body that writes to its input changes what the others read.
     // The check compares values rather than reading the body, so it also sees a
-    // write through an alias or an augmented assignment.
+    // write through an alias or an augmented assignment. The copy goes through
+    // pickle because `copy(deep=True)` shares a list or model held in a cell.
     val inputNames = inputs.keys.toSeq.sorted.map(n => s"in${n}df")
-    inputNames.foreach(v => sb.append(s"_texera_${v}_before = $v.copy(deep=True)\n"))
+    inputNames.foreach(v => sb.append(s"_texera_${v}_before = pickle.loads(pickle.dumps($v))\n"))
 
     sb.append("# ── operator body ──\n")
     sb.append(body)

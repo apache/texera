@@ -166,19 +166,25 @@ class HarnessSpec extends AnyFlatSpec with Matchers {
       """out1df = pd.DataFrame({"text": [str(_v) for _v in in1df["x"]]})"""
   }
 
-  // A fitted DecisionTreeClassifier behind the marker the cast writes, pickled
+  // A fitted DecisionTreeClassifier behind the marker the cast writes.
+  private def fittedTreeCell(): Array[Byte] =
+    pickledCell(
+      """from sklearn.tree import DecisionTreeClassifier
+        |value = DecisionTreeClassifier(random_state=0).fit([[0.0], [1.0]], [0, 1])
+        |""".stripMargin
+    )
+
+  // The `value` that `setup` binds, behind the marker the cast writes, pickled
   // by the interpreter the script runs so the two share a sklearn. The script
   // goes through a file because Windows drops the quotes from a `-c` argument.
-  private def fittedTreeCell(): Array[Byte] = {
+  private def pickledCell(setup: String): Array[Byte] = {
     val script = Files.createTempFile("harness-model-", ".py")
     script.toFile.deleteOnExit()
     Files.writeString(
       script,
-      """import base64, pickle, sys
-        |from sklearn.tree import DecisionTreeClassifier
-        |model = DecisionTreeClassifier(random_state=0).fit([[0.0], [1.0]], [0, 1])
-        |sys.stdout.write(base64.b64encode(b"pickle    " + pickle.dumps(model)).decode("ascii"))
-        |""".stripMargin
+      "import base64, pickle, sys\n" + setup +
+        """sys.stdout.write(base64.b64encode(b"pickle    " + pickle.dumps(value)).decode("ascii"))
+          |""".stripMargin
     )
     val encoded = Process(Seq(PyOpExecHarness.resolvePython(), script.toString)).!!
     Base64.getDecoder.decode(encoded.trim)
@@ -385,6 +391,19 @@ class HarnessSpec extends AnyFlatSpec with Matchers {
     val body = "alias = in1df\nalias[\"id\"] += 10\nout1df = alias"
     val e = the[StandaloneExecutionException] thrownBy
       runStandalone("harness-spec-write-", schema, rows, new BodyOp(body))
+    e.stderr should include("the operator changed in1df")
+  }
+
+  it should "stop an operator that appends to a list in its input" taggedAs NeedsPython in {
+    val blobOnly = new Schema(new Attribute("blob", AttributeType.BINARY))
+    val body = "in1df.at[0, \"blob\"].append(3)\nout1df = in1df"
+    val e = the[StandaloneExecutionException] thrownBy
+      runStandalone(
+        "harness-spec-list-",
+        blobOnly,
+        Seq(rowOf(blobOnly)("blob" -> pickledCell("value = [1, 2]\n"))),
+        new BodyOp(body)
+      )
     e.stderr should include("the operator changed in1df")
   }
 }
