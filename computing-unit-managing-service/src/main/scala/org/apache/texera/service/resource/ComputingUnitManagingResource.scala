@@ -409,7 +409,9 @@ object ComputingUnitManagingResource {
       EnvironmentalVariable.ENV_S3_ENDPOINT -> StorageConfig.s3Endpoint,
       EnvironmentalVariable.ENV_S3_REGION -> StorageConfig.s3Region,
       EnvironmentalVariable.ENV_S3_AUTH_USERNAME -> StorageConfig.s3Username,
-      EnvironmentalVariable.ENV_S3_AUTH_PASSWORD -> StorageConfig.s3Password
+      EnvironmentalVariable.ENV_S3_AUTH_PASSWORD -> StorageConfig.s3Password,
+      // The only address that a CU reads the input files of a plan from
+      EnvironmentalVariable.ENV_INPUT_LINKS_ENDPOINT -> StorageConfig.inputLinksEndpoint
     ) ++ requiredComputingUnitEnv(EnvironmentalVariable.get) ++
       optionalComputingUnitEnv(EnvironmentalVariable.get)
 

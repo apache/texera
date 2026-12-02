@@ -21,26 +21,28 @@ package org.apache.texera.amber.operator.source.scan.csv
 
 import com.univocity.parsers.common.TextParsingException
 import com.univocity.parsers.csv.{CsvFormat, CsvParser, CsvParserSettings}
-import org.apache.texera.amber.core.executor.SourceOperatorExecutor
-import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.executor.{ExecutorInputs, SourceOperatorExecutor}
 import org.apache.texera.amber.core.tuple.{AttributeTypeUtils, Schema, TupleLike}
 import org.apache.texera.amber.operator.source.scan.{ScanRowParseError, SkippedRowReporter}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.dao.SiteSettings
 
 import java.io.InputStreamReader
-import java.net.URI
 import scala.collection.immutable.ArraySeq
 import scala.util.Try
 
-class CSVScanSourceOpExec private[csv] (descString: String) extends SourceOperatorExecutor {
+class CSVScanSourceOpExec private[csv] (
+    descString: String,
+    inputs: ExecutorInputs = ExecutorInputs.none
+) extends SourceOperatorExecutor {
   val desc: CSVScanSourceOpDesc = objectMapper.readValue(descString, classOf[CSVScanSourceOpDesc])
+  private val file = inputs.open(desc.fileName.get)
   var inputReader: InputStreamReader = _
   var parser: CsvParser = _
   var nextRow: Array[String] = _
   var numRowGenerated = 0
-  private var maxColumns: Int = CSVScanSourceOpExec.DEFAULT_MAX_COLUMNS
-  private val schema: Schema = desc.sourceSchema()
+  private val maxColumns: Int =
+    inputs.csvParserMaxColumns.getOrElse(CSVScanSourceOpDesc.DefaultMaxColumns)
+  private val schema: Schema = desc.inferSchema(file, maxColumns)
   private val skippedRows = new SkippedRowReporter()
 
   override def getWarnings: Seq[String] = skippedRows.warnings
@@ -92,10 +94,7 @@ class CSVScanSourceOpExec private[csv] (descString: String) extends SourceOperat
   }
 
   override def open(): Unit = {
-    inputReader = new InputStreamReader(
-      DocumentFactory.openReadonlyDocument(new URI(desc.fileName.get)).asInputStream(),
-      desc.fileEncoding.getCharset
-    )
+    inputReader = new InputStreamReader(file.asInputStream(), desc.fileEncoding.getCharset)
 
     val csvFormat = new CsvFormat()
     csvFormat.setDelimiter(desc.customDelimiter.get.charAt(0))
@@ -105,7 +104,6 @@ class CSVScanSourceOpExec private[csv] (descString: String) extends SourceOperat
     ) // disable skipping lines starting with # (default comment character)
     val csvSetting = new CsvParserSettings()
     csvSetting.setMaxCharsPerColumn(-1)
-    maxColumns = CSVScanSourceOpExec.getMaxColumns
     csvSetting.setMaxColumns(maxColumns)
     csvSetting.setFormat(csvFormat)
     csvSetting.setHeaderExtractionEnabled(desc.hasHeader)
@@ -121,14 +119,11 @@ class CSVScanSourceOpExec private[csv] (descString: String) extends SourceOperat
     if (inputReader != null) {
       inputReader.close()
     }
+    file.close()
   }
 }
 
 object CSVScanSourceOpExec {
-  val DEFAULT_MAX_COLUMNS = 512
-
-  def getMaxColumns: Int =
-    SiteSettings.getInt("csv_parser_max_columns", DEFAULT_MAX_COLUMNS)
 
   /**
     * Wraps `parser.parseNext()` so a column-count overflow is reported to the user

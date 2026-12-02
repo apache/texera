@@ -35,29 +35,30 @@ import org.apache.parquet.schema.LogicalTypeAnnotation.{
 }
 import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
 import org.apache.parquet.schema.{MessageType, PrimitiveType}
-import org.apache.texera.amber.core.executor.SourceOperatorExecutor
-import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.executor.{ExecutorInputs, SourceOperatorExecutor}
 import org.apache.texera.amber.core.tuple.TupleLike
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
-import java.net.URI
 import java.sql.Timestamp
 import java.time.{Instant, LocalDate, LocalDateTime, ZoneOffset}
 import java.time.temporal.ChronoUnit
 import scala.jdk.CollectionConverters._
 
-class ParquetScanSourceOpExec(descString: String) extends SourceOperatorExecutor {
+class ParquetScanSourceOpExec(
+    descString: String,
+    inputs: ExecutorInputs = ExecutorInputs.none
+) extends SourceOperatorExecutor {
 
   /** The Julian day 1970-01-01 falls on, which an INT96 counts its days from. */
   private val UnixEpochJulianDay = 2440588L
 
   private val desc: ParquetScanSourceOpDesc =
     objectMapper.readValue(descString, classOf[ParquetScanSourceOpDesc])
+  private val input = inputs.open(desc.fileName.get)
   private var reader: Option[ParquetFileReader] = None
 
   override def open(): Unit = {
-    val file = DocumentFactory.openReadonlyDocument(new URI(desc.fileName.get)).asFile()
-    reader = Some(ParquetFileReader.open(new LocalInputFile(file.toPath)))
+    reader = Some(ParquetFileReader.open(new LocalInputFile(input.asFile().toPath)))
   }
 
   override def produceTuple(): Iterator[TupleLike] = {
@@ -180,5 +181,8 @@ class ParquetScanSourceOpExec(descString: String) extends SourceOperatorExecutor
       case TimeUnit.NANOS  => Instant.EPOCH.plusNanos(value)
     }
 
-  override def close(): Unit = reader.foreach(_.close())
+  override def close(): Unit = {
+    reader.foreach(_.close())
+    input.close()
+  }
 }

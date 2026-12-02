@@ -22,7 +22,7 @@ package org.apache.texera.amber.operator.source.scan.file
 import org.apache.commons.compress.archivers.ArchiveStreamFactory
 import org.apache.commons.compress.archivers.zip.ZipArchiveInputStream
 
-import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.storage.model.ReadonlyVirtualDocument
 import org.apache.texera.amber.core.tuple.AttributeTypeUtils.parseField
 import org.apache.texera.amber.core.tuple.LargeBinary
 import org.apache.texera.amber.core.tuple.TupleLike
@@ -34,7 +34,6 @@ import org.apache.texera.amber.operator.source.scan.{
 import org.apache.texera.service.util.LargeBinaryOutputStream
 
 import java.io._
-import java.net.URI
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.IteratorHasAsScala
 
@@ -67,8 +66,12 @@ private[file] object FileScanUtils {
         )
     }
   }
+
+  /**
+    * @param displayFileName the name of the file in the tuples, if they contain it
+    */
   def createTuplesFromFile(
-      fileName: String,
+      file: ReadonlyVirtualDocument[_],
       displayFileName: String,
       attributeType: FileAttributeType,
       fileEncoding: FileDecodingMethod,
@@ -77,7 +80,7 @@ private[file] object FileScanUtils {
       fileScanOffset: Option[Int],
       fileScanLimit: Option[Int]
   ): Iterator[TupleLike] = {
-    val inputStream = DocumentFactory.openReadonlyDocument(new URI(fileName)).asInputStream()
+    val inputStream = file.asInputStream()
 
     val closeables = mutable.ArrayBuffer.empty[AutoCloseable]
     var zipIn: ZipArchiveInputStream = null
@@ -163,26 +166,5 @@ private[file] object FileScanUtils {
       }
 
     new AutoClosingIterator(rawIterator, () => closeables.foreach(_.close()))
-  }
-
-  def createTuplesFromFile(
-      fileName: String,
-      attributeType: FileAttributeType,
-      fileEncoding: FileDecodingMethod,
-      extract: Boolean,
-      outputFileName: Boolean,
-      fileScanOffset: Option[Int],
-      fileScanLimit: Option[Int]
-  ): Iterator[TupleLike] = {
-    createTuplesFromFile(
-      fileName = fileName,
-      displayFileName = fileName,
-      attributeType = attributeType,
-      fileEncoding = fileEncoding,
-      extract = extract,
-      outputFileName = outputFileName,
-      fileScanOffset = fileScanOffset,
-      fileScanLimit = fileScanLimit
-    )
   }
 }

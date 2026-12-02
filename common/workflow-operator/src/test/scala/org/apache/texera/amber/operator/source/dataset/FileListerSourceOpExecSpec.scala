@@ -19,93 +19,62 @@
 
 package org.apache.texera.amber.operator.source.dataset
 
+import org.apache.texera.amber.core.executor.{
+  ExecFactory,
+  ExecutorInputs,
+  FileListing,
+  OpExecWithClassName,
+  OperatorInputs,
+  SourceOperatorExecutor
+}
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.workflow.PhysicalOp
 import org.scalatest.flatspec.AnyFlatSpec
 
 class FileListerSourceOpExecSpec extends AnyFlatSpec {
 
-  "parseDatasetVersionPath" should "extract components from a dataset-prefixed path" in {
-    val (prefix, owner, name, version) =
-      FileListerSourceOpExec.parseDatasetVersionPath("/dataset/bob@texera.com/twitterDataset/v1")
-    assert(prefix == "dataset")
-    assert(owner == "bob@texera.com")
-    assert(name == "twitterDataset")
-    assert(version == "v1")
+  private def physicalOp(datasetVersionPath: String): PhysicalOp = {
+    val desc = new FileListerSourceOpDesc
+    desc.datasetVersionPath = datasetVersionPath
+    desc.getPhysicalOp(WorkflowIdentity(1), ExecutionIdentity(1))
   }
 
-  it should "work when the owner segment is a username without an '@'" in {
-    val (prefix, owner, name, version) =
-      FileListerSourceOpExec.parseDatasetVersionPath("/dataset/texera/test-ds/v1")
-    assert(owner == "texera")
-    assert(name == "test-ds")
-    assert(version == "v1")
+  /** The file names that the executor of a File Lister outputs when its plan has `listing`. */
+  private def output(listing: FileListing): Seq[Seq[Any]] = {
+    val OpExecWithClassName(className, descString) =
+      physicalOp(listing.versionPath).opExecInitInfo: @unchecked
+    ExecFactory
+      .newExecFromJavaClassName(
+        className,
+        descString,
+        inputs = new ExecutorInputs(OperatorInputs(listing = Some(listing)))
+      )
+      .asInstanceOf[SourceOperatorExecutor]
+      .produceTuple()
+      .map(_.getFields.toSeq)
+      .toSeq
   }
 
-  it should "ignore trailing slashes and extra segments" in {
-    val (prefix, owner, name, version) =
-      FileListerSourceOpExec.parseDatasetVersionPath("/dataset/alice/ds/v2/extra/")
-    assert(prefix == "dataset")
-    assert(owner == "alice")
-    assert(name == "ds")
-    assert(version == "v2")
-  }
-
-  "canonicalVersionPath" should "rebuild the prefixed version path from its components" in {
+  "FileListerSourceOpDesc" should "say which dataset version it lists" in {
     assert(
-      FileListerSourceOpExec.canonicalVersionPath(
-        "dataset",
-        "bob@texera.com",
-        "twitterDataset",
-        "v1"
-      ) == "/dataset/bob@texera.com/twitterDataset/v1"
+      physicalOp("/dataset/ada@texera.io/letters/v1").inputs ==
+        OperatorInputs(listing = Some(FileListing("/dataset/ada@texera.io/letters/v1")))
+    )
+    // Not selected yet, which is an error only when the workflow is executed.
+    assert(physicalOp(null).inputs == OperatorInputs(listing = Some(FileListing(""))))
+  }
+
+  "FileListerSourceOpExec" should "output the files that the plan has, in their order" in {
+    val listing = FileListing("/dataset/ada@texera.io/letters/v1", Seq("2024/b c.txt", "a.txt"))
+    assert(
+      output(listing) == Seq(
+        Seq("/dataset/ada@texera.io/letters/v1/2024/b c.txt"),
+        Seq("/dataset/ada@texera.io/letters/v1/a.txt")
+      )
     )
   }
 
-  it should "drop extra segments so emitted file paths stay canonical" in {
-    // Emitted paths must be rooted at the parsed components, not the raw configured path:
-    // a stray "extra" segment would otherwise leak into every emitted file path.
-    val (prefix, owner, name, version) =
-      FileListerSourceOpExec.parseDatasetVersionPath("/dataset/alice/ds/v2/extra/")
-    assert(
-      FileListerSourceOpExec.canonicalVersionPath(prefix, owner, name, version)
-        == "/dataset/alice/ds/v2"
-    )
-  }
-
-  it should "still accept a legacy unprefixed path" in {
-    val (prefix, owner, name, version) =
-      FileListerSourceOpExec.parseDatasetVersionPath("/alice/ds/v1")
-    assert(prefix == "dataset")
-    assert(owner == "alice")
-    assert(name == "ds")
-    assert(version == "v1")
-  }
-
-  it should "normalize a legacy unprefixed path to the canonical prefixed form" in {
-    val (prefix, owner, name, version) =
-      FileListerSourceOpExec.parseDatasetVersionPath("/alice/ds/v1")
-    assert(
-      FileListerSourceOpExec.canonicalVersionPath(prefix, owner, name, version)
-        == "/dataset/alice/ds/v1"
-    )
-  }
-
-  it should "read an unknown leading segment as a legacy owner" in {
-    val (_, owner, name, version) =
-      FileListerSourceOpExec.parseDatasetVersionPath("/notAResourceType/alice/ds")
-    assert(owner == "notAResourceType")
-    assert(name == "alice")
-    assert(version == "ds")
-  }
-
-  it should "reject a prefixed path with too few segments" in {
-    assertThrows[IllegalArgumentException] {
-      FileListerSourceOpExec.parseDatasetVersionPath("/dataset/alice/ds")
-    }
-  }
-
-  it should "reject a legacy path with too few segments" in {
-    assertThrows[IllegalArgumentException] {
-      FileListerSourceOpExec.parseDatasetVersionPath("/alice/ds")
-    }
+  it should "output nothing for a version without files" in {
+    assert(output(FileListing("/dataset/ada@texera.io/empty/v1")).isEmpty)
   }
 }

@@ -99,6 +99,9 @@ object EnvironmentalVariable {
   // LakeFS
   val ENV_LAKEFS_ENDPOINT = "STORAGE_LAKEFS_ENDPOINT"
 
+  // Links to input files
+  val ENV_INPUT_LINKS_ENDPOINT = "STORAGE_INPUT_LINKS_ENDPOINT"
+
   // S3
   val ENV_S3_ENDPOINT = "STORAGE_S3_ENDPOINT"
   val ENV_S3_REGION = "STORAGE_S3_REGION"
