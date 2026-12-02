@@ -90,7 +90,7 @@ spec:
             - name: TEXERA_MOUNT_IN_POD_ROOT
               value: "{{ .Values.mounter.podMountRoot }}"
             {{- end }}
-            # TexeraDB Access
+            # TexeraDB Access, which the computing units do not get
             - name: STORAGE_JDBC_URL
               value: jdbc:postgresql://{{ .Release.Name }}-postgresql:5432/texera_db?currentSchema=texera_db,public
             - name: STORAGE_JDBC_PASSWORD
@@ -98,9 +98,6 @@ spec:
                 secretKeyRef:
                   name: {{ .Release.Name }}-postgresql
                   key: postgres-password
-            # FileService Access
-            - name: FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT
-              value: http://{{ .Values.fileService.name }}-svc:9092/api/dataset/did/upload
             # S3 Access, where the computing units read input files, and for R UDF large binary support
             - name: STORAGE_S3_ENDPOINT
               value: {{ include "texera.s3.endpoint" . }}

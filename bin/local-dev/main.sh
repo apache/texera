@@ -2186,6 +2186,16 @@ stop_one() {
     tui_ok "$svc: stopped"
 }
 
+# launch_jvm <service> <directory> <launcher> <log>
+launch_jvm() {
+    local without=()
+    # A computing unit works without the database, here as in the other deployments.
+    if [[ "$1" == "computing-unit-master" ]]; then
+        without=(env -u STORAGE_JDBC_URL -u STORAGE_JDBC_USERNAME -u STORAGE_JDBC_PASSWORD)
+    fi
+    ( cd "$2" && nohup ${without[@]+"${without[@]}"} "./$3" >"$4" 2>&1 </dev/null & )
+}
+
 start_one() {
     local svc="$1"
     local type=""
@@ -2233,7 +2243,7 @@ start_one() {
                 tui_err "$svc: launcher missing at $cwd/$launcher -- run \`bin/local-dev.sh up\` to build first"
                 return 1
             fi
-            ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & )
+            launch_jvm "$svc" "$cwd" "$launcher" "$log"
             ;;
         bun)
             if ! command -v bun >/dev/null 2>&1; then
@@ -2951,7 +2961,7 @@ cmd_up() {
                     tui_err "$svc: launcher missing at $cwd/$launcher"
                     continue
                 fi
-                ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & ) ;;
+                launch_jvm "$svc" "$cwd" "$launcher" "$log" ;;
             bun)  ( cd "$cwd" && nohup bun run dev >"$log" 2>&1 </dev/null & ) ;;
             yarn) ( cd "$cwd" && nohup yarn start  >"$log" 2>&1 </dev/null & ) ;;
         esac

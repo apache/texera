@@ -416,6 +416,11 @@ services:
         condition: service_completed_successfully
     env_file:
       - .env
+    # It works without the database, so it does not get these from .env.
+    environment:
+      STORAGE_JDBC_URL: ""
+      STORAGE_JDBC_USERNAME: ""
+      STORAGE_JDBC_PASSWORD: ""
     volumes:
       - workflow_result_data:/amber/user-resources
 

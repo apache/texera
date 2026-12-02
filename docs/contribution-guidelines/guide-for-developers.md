@@ -195,7 +195,7 @@ Currently we have couple of micro services for different purposes. If one micros
 | **Component** | **File Path** | **Purpose / Functionality** |
 |---|---|---|
 | **ConfigService** | `config-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`ConfigService.scala` | Hosts the system configurations to allow the frontend to retrieve configuration data. |
-| **TexeraWebApplication** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`TexeraWebApplication.scala` | Provides user login, community resource read/write operations, and loads metadata for available operators. Creates the executions of workflows and starts them on computing units. |
+| **TexeraWebApplication** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`TexeraWebApplication.scala` | Provides user login, community resource read/write operations, and loads metadata for available operators. Creates the executions of workflows, starts them on computing units, and keeps track of them in the database. |
 | **FileService** | `file-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`FileService.scala` | Provides dataset-related endpoints including dataset management, access control, and read/write operations across datasets. |
 | **ResultService** | `result-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`ResultService.scala` | Serves the results of executions, so they can be read without a computing unit. |
 | **WorkflowCompilingService** | `workflow-compiling-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`WorkflowCompilingService.scala` | Propagates schema and checks for static errors during workflow construction, and makes the physical plan of each execution. |

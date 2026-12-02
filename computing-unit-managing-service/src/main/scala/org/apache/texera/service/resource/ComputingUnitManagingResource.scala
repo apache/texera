@@ -295,12 +295,10 @@ object ComputingUnitManagingResource {
     }
   }
 
-  // Required: the endpoint defaults to localhost:9092 (ResultExportService) and the secret to
-  // a published literal (auth.conf), neither of which suits a real deployment. Forwarded raw --
-  // the endpoint is trimmed by its own reader, and trimming the secret would leave the unit and
-  // this service verifying the token against different keys, since AuthConfig does not trim.
+  // Required: the secret defaults to a published literal (auth.conf), which does not suit a real
+  // deployment. Forwarded raw -- trimming the secret would leave the unit and this service
+  // verifying the token against different keys, since AuthConfig does not trim.
   private val requiredComputingUnitEnvNames: Seq[String] = Seq(
-    EnvironmentalVariable.ENV_FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT,
     EnvironmentalVariable.ENV_AUTH_JWT_SECRET
   )
 
@@ -389,13 +387,12 @@ object ComputingUnitManagingResource {
     }
   }
 
-  // Environment variables passed to the created computing unit(pod)
-  private lazy val computingUnitEnvironmentVariables: Map[String, Any] =
+  /**
+    * The environment variables of a created computing unit (pod), with what this service itself is
+    * started with. A unit works without the database, so it gets neither its address nor a login.
+    */
+  private[resource] def computingUnitEnv(lookup: String => Option[String]): Map[String, Any] =
     icebergEnvironmentVariables ++ Map(
-      // Variables for saving the metadata of the results, i.e. URIs of results/stats
-      EnvironmentalVariable.ENV_JDBC_URL -> StorageConfig.jdbcUrl,
-      EnvironmentalVariable.ENV_JDBC_USERNAME -> StorageConfig.jdbcUsername,
-      EnvironmentalVariable.ENV_JDBC_PASSWORD -> StorageConfig.jdbcPassword,
       // S3 variables are passed to CU for R UDF large binary support
       EnvironmentalVariable.ENV_S3_ENDPOINT -> StorageConfig.s3Endpoint,
       EnvironmentalVariable.ENV_S3_REGION -> StorageConfig.s3Region,
@@ -403,8 +400,7 @@ object ComputingUnitManagingResource {
       EnvironmentalVariable.ENV_S3_AUTH_PASSWORD -> StorageConfig.s3Password,
       // The only address that a CU reads the input files of a plan from
       EnvironmentalVariable.ENV_INPUT_LINKS_ENDPOINT -> StorageConfig.inputLinksEndpoint
-    ) ++ requiredComputingUnitEnv(EnvironmentalVariable.get) ++
-      optionalComputingUnitEnv(EnvironmentalVariable.get)
+    ) ++ requiredComputingUnitEnv(lookup) ++ optionalComputingUnitEnv(lookup)
 
   case class TerminatedComputingUnitInfo(
       cuid: Integer,
@@ -734,7 +730,7 @@ class ComputingUnitManagingResource(
             param.cpuLimit,
             param.memoryLimit,
             param.gpuLimit,
-            computingUnitEnvironmentVariables ++ Map(
+            computingUnitEnv(EnvironmentalVariable.get) ++ Map(
               EnvironmentalVariable.ENV_JAVA_OPTS -> s"-Xmx${param.jvmMemorySize}"
             ) ++ observabilityComputingUnitEnv(cuid, EnvironmentalVariable.get),
             Some(param.shmSize),
