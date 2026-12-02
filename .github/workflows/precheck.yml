@@ -32,6 +32,8 @@ on:
     outputs:
       run_frontend:
         value: ${{ jobs.decide.outputs.run_frontend }}
+      run_frontend_react:
+        value: ${{ jobs.decide.outputs.run_frontend_react }}
       run_amber:
         value: ${{ jobs.decide.outputs.run_amber }}
       run_amber_integration:
@@ -66,6 +68,7 @@ jobs:
     runs-on: ubuntu-slim
     outputs:
       run_frontend: ${{ steps.decide.outputs.run_frontend }}
+      run_frontend_react: ${{ steps.decide.outputs.run_frontend_react }}
       run_amber: ${{ steps.decide.outputs.run_amber }}
       run_amber_integration: ${{ steps.decide.outputs.run_amber_integration }}
       run_platform: ${{ steps.decide.outputs.run_platform }}
@@ -221,9 +224,10 @@ jobs:
             // pyright-language-service/package.json, kept honest by the
             // `pyright-language-service` component label below.
             //
-            // `infra` and `pyright-language-service` are 1:1 self-mapping
-            // labels (each fires only its own like-named stack); they are
-            // omitted from the illustrative table below to keep it narrow.
+            // `frontend-react`, `infra` and `pyright-language-service` are 1:1
+            // self-mapping labels (each fires only its own like-named stack);
+            // they are omitted from the illustrative table below to keep it
+            // narrow.
             //
             // `platform-integration` mirrors `amber-integration`: a dedicated
             // `platform-integration` label fires only the integration stack
@@ -271,6 +275,7 @@ jobs:
             // the protobuf the runtime imports (`workflow-to-python`).
             const LABEL_STACKS = {
               frontend: ["frontend"],
+              "frontend-react": ["frontend-react"],
               pyamber: ["amber-integration", "pyamber", "platform-integration", "workflow-to-python"],
               engine: ["amber", "amber-integration"],
               "amber-integration": ["amber-integration"],
@@ -282,10 +287,11 @@ jobs:
               common: ["amber", "amber-integration", "platform", "platform-integration", "workflow-to-python"],
               "ddl-change": ["amber", "amber-integration", "platform", "platform-integration"],
               infra: ["infra"],
-              ci: ["frontend", "amber", "amber-integration", "platform", "platform-integration", "workflow-to-python", "pyamber", "agent-service", "infra", "pyright-language-service"],
+              ci: ["frontend", "frontend-react", "amber", "amber-integration", "platform", "platform-integration", "workflow-to-python", "pyamber", "agent-service", "infra", "pyright-language-service"],
             };
 
             let runFrontend = true;
+            let runFrontendReact = true;
             let runAmber = true;
             let runAmberIntegration = true;
             let runPlatform = true;
@@ -304,6 +310,7 @@ jobs:
                 }
               }
               runFrontend = stacks.has("frontend");
+              runFrontendReact = stacks.has("frontend-react");
               runAmber = stacks.has("amber");
               runAmberIntegration = stacks.has("amber-integration");
               runPlatform = stacks.has("platform");
@@ -320,6 +327,7 @@ jobs:
 
             if (mergeGroupAlreadyValidated) {
               runFrontend = false;
+              runFrontendReact = false;
               runAmber = false;
               runAmberIntegration = false;
               runPlatform = false;
@@ -332,6 +340,7 @@ jobs:
             }
 
             core.setOutput("run_frontend", runFrontend ? "true" : "false");
+            core.setOutput("run_frontend_react", runFrontendReact ? "true" : "false");
             core.setOutput("run_amber", runAmber ? "true" : "false");
             core.setOutput("run_amber_integration", runAmberIntegration ? "true" : "false");
             core.setOutput("run_platform", runPlatform ? "true" : "false");

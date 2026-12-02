@@ -14,9 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Codecov configuration for apache/texera. CI uploads 12 flags: frontend,
-# amber, amber-integration, pyamber, agent-service, and the seven platform
-# services (config-service, access-control-service, file-service,
+# Codecov configuration for apache/texera. CI uploads 13 flags: frontend,
+# frontend-react, amber, amber-integration, pyamber, agent-service, and the
+# seven platform services (config-service, access-control-service, file-service,
 # computing-unit-managing-service, workflow-compiling-service,
 # notebook-migration-service, result-service). Without an explicit config,
 # defaults bite us in three places that this file fixes:
@@ -46,9 +46,15 @@ ignore:
   - "**/target/**"
   - "frontend/dist/**"
   - "frontend/.angular/**"
+  - "frontend-react/dist/**"
+  - "frontend-react/src/routeTree.gen.ts"
   # Test files don't count toward source coverage.
   - "**/test_*.py"
   - "**/*.spec.ts"
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+  - "frontend-react/src/testing/**"
+  - "frontend-react/e2e/**"
   - "**/src/test/**"             # sbt test source roots
   # Third-party vendored sources. These mirror the corresponding entries
   # in .licenserc.yaml — we don't maintain them, so their coverage figure
