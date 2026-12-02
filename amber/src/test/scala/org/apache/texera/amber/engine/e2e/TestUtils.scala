@@ -31,7 +31,12 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflow.{
+  PhysicalPlanCodec,
+  PortIdentity,
+  WorkflowContext,
+  WorkflowSettings
+}
 import org.apache.texera.amber.engine.architecture.coordinator.{
   CoordinatorConfig,
   ExecutionStateUpdate,
@@ -67,7 +72,7 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
 }
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.amber.core.storage.ExecutionResultUris.getResultUriByLogicalPortId
-import org.apache.texera.web.service.ExecutionResultService
+import org.apache.texera.web.service.{ExecutionResultService, WorkflowExecutionService}
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
 
@@ -101,7 +106,9 @@ object TestUtils {
     )
     val compiled = new WorkflowCompiler(context, purpose)
       .compile(LogicalPlanPojo(operators, links, List(), List()))
-    val execution = compiled.executionPlanOrThrow
+    // As on a computing unit, what the tests execute was written as text and read back.
+    val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
+    val execution = WorkflowExecutionService.readPlan(plan, context.cuid)
     Workflow(execution.context, compiled.logicalPlan, execution.plan)
   }
 

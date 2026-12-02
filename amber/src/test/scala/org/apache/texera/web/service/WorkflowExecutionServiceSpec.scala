@@ -24,7 +24,7 @@ import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext, WorkflowSettings}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
@@ -32,7 +32,10 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
   FAILED,
   RUNNING
 }
+import org.apache.texera.amber.engine.common.client.AmberClient
+import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
+import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.web.{ExecutionDatabaseTestSupport, WebsocketInput}
 import org.apache.texera.web.model.websocket.event.{
@@ -40,7 +43,7 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.common.compiler.model.LogicalPlanPojo
+import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
@@ -367,7 +370,80 @@ class WorkflowExecutionServiceSpec
     service.client shouldBe null
   }
 
-  it should "shut the client down and unsubscribe every runtime service on teardown" in {
+  it should "execute the plan that it reads back from the text, on its own computing unit" in {
+    class EngineNotStarted extends RuntimeException
+    val text = new TextInputSourceOpDesc()
+    text.textInput = "a\nb"
+    val limit = new LimitOpDesc()
+    limit.limit = 1
+    val context = new WorkflowContext(
+      WorkflowIdentity(testWid.longValue()),
+      ExecutionIdentity(testEid.longValue()),
+      cuid = Some(testCuid),
+      warehouse = Some("my-warehouse")
+    )
+    val request = WorkflowExecuteRequest(
+      executionName = "test",
+      engineVersion = "test",
+      logicalPlan = LogicalPlanPojo(
+        List(text, limit),
+        List(
+          LogicalLink(
+            text.operatorIdentifier,
+            PortIdentity(),
+            limit.operatorIdentifier,
+            PortIdentity()
+          )
+        ),
+        List.empty,
+        List.empty
+      ),
+      replayFromExecution = None,
+      workflowSettings = WorkflowSettings(dataTransferBatchSize = 137),
+      emailNotificationEnabled = false,
+      computingUnitId = testCuid,
+      warehouseId = None
+    )
+    val service = new WorkflowExecutionService(
+      null,
+      context,
+      null,
+      request,
+      new ExecutionStateStore(),
+      err => fail(err),
+      testUid,
+      None,
+      new URI("vfs:///test")
+    ) {
+      override protected def createAmberRuntime(): AmberClient = throw new EngineNotStarted
+    }
+    an[EngineNotStarted] should be thrownBy service.executeWorkflow()
+
+    val workflow = service.workflow
+    // Only an operator that was read back refuses to derive its schemas again.
+    workflow.physicalPlan.operators should have size 2
+    workflow.physicalPlan.operators.foreach { op =>
+      an[UnsupportedOperationException] should be thrownBy op.propagateSchema.func(Map.empty)
+    }
+    workflow.context.workflowId shouldBe context.workflowId
+    workflow.context.executionId shouldBe context.executionId
+    workflow.context.warehouse shouldBe context.warehouse
+    workflow.context.cuid shouldBe context.cuid
+    workflow.context.workflowSettings.dataTransferBatchSize shouldBe 137
+    workflow.context.workflowSettings.outputPortsNeedingStorage
+      .map(_.opId.logicalOpId) shouldBe Set(limit.operatorIdentifier)
+  }
+
+  "WorkflowExecutionService.readPlan" should "refuse a text that is not a plan" in {
+    the[IllegalArgumentException] thrownBy
+      WorkflowExecutionService.readPlan("{}", None) should have message
+      "The plan does not say which format version it is in."
+    the[IllegalArgumentException] thrownBy
+      WorkflowExecutionService.readPlan("""{"formatVersion": 2}""", None) should have message
+      "The plan is in format version 2, but only version 1 is read."
+  }
+
+  "WorkflowExecutionService" should "shut the client down and unsubscribe every runtime service on teardown" in {
     // The end of a websocket session. Everything the execution owns has to be let go here:
     // the engine client, and the four services that hold callbacks on it and diff handlers on
     // the shared state store. A survivor keeps publishing into a store nobody reads.
