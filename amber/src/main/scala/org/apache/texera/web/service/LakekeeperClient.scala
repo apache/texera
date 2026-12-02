@@ -19,9 +19,12 @@
 
 package org.apache.texera.web.service
 
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import com.typesafe.scalalogging.LazyLogging
-import kong.unirest.Unirest
+import kong.unirest.{HttpRequest, HttpResponse, Unirest}
+import org.apache.texera.amber.core.storage.CatalogSignIn
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.util.RetryUtil
 import org.apache.texera.web.service.LakekeeperClient.PurgeWaitPolicy
@@ -52,21 +55,23 @@ object LakekeeperClient {
 }
 
 /**
-  * Client for the Lakekeeper APIs used to manage per-user warehouses (#6870).
+  * Client for the Lakekeeper APIs used to manage per-user warehouses (#6870), and what an execution
+  * may use (#9833).
   *
   * Two API families are involved: the **management** API (`/management/v1/...`) creates and
-  * deletes warehouse entities, and the **catalog** API (`/catalog/v1/{lakekeeperWarehouseId}/...`) lists
-  * and drops the namespaces/tables inside one. The channel is unauthenticated today;
-  * catalog-side authentication is Phase 2 (#6040).
+  * deletes warehouse entities and manages who may do what, and the **catalog** API
+  * (`/catalog/v1/{lakekeeperWarehouseId}/...`) lists and drops the namespaces/tables inside one.
   *
   * @param catalogUri the Iceberg REST catalog uri (ends with `/catalog`), from which the
   *                   management base is derived. Overridable for tests.
   * @param purgeWait how long the final warehouse delete waits out Lakekeeper's asynchronous
   *                  purge of the dropped tables' data files (#7742).
+  * @param token     what this client signs in with; none where nobody signs in.
   */
 class LakekeeperClient(
     catalogUri: String = StorageConfig.icebergRESTCatalogUri,
-    purgeWait: PurgeWaitPolicy = PurgeWaitPolicy()
+    purgeWait: PurgeWaitPolicy = PurgeWaitPolicy(),
+    token: () => Option[CatalogToken] = () => CatalogSignIn.tokenFor(None)
 ) extends LazyLogging {
 
   // Lakekeeper's default project; single-project deployments (ours) use the nil UUID.
@@ -79,6 +84,10 @@ class LakekeeperClient(
 
   private def urlEncode(segment: String): String =
     URLEncoder.encode(segment, StandardCharsets.UTF_8)
+
+  /** Says who is asking, which every request does where Lakekeeper wants to know. */
+  private def signedIn[R <: HttpRequest[R]](request: R): R =
+    token().fold(request)(token => request.header("Authorization", s"Bearer ${token.value}"))
 
   private def failOn(status: Int, body: String, action: String): Unit =
     if (status < 200 || status >= 300) {
@@ -115,11 +124,7 @@ class LakekeeperClient(
     credential.put("aws-access-key-id", StorageConfig.s3Username)
     credential.put("aws-secret-access-key", StorageConfig.s3Password)
 
-    val response = Unirest
-      .post(s"$managementBase/warehouse")
-      .header("Content-Type", "application/json")
-      .body(payload.toString)
-      .asString()
+    val response = postManagement("warehouse", payload)
     failOn(response.getStatus, response.getBody, s"create warehouse '$warehouseName'")
     UUID.fromString(mapper.readTree(response.getBody).get("warehouse-id").asText())
   }
@@ -136,19 +141,18 @@ class LakekeeperClient(
     // delete failing after the Lakekeeper delete succeeded) heals instead of wedging.
     listNamespaces(lakekeeperWarehouseId).foreach { namespace =>
       listTables(lakekeeperWarehouseId, namespace).foreach { table =>
-        val response = Unirest
-          .delete(
+        val response = signedIn(
+          Unirest.delete(
             s"$catalogBase/$lakekeeperWarehouseId/namespaces/${urlEncode(namespace)}/tables/${urlEncode(table)}"
           )
-          .queryString("purgeRequested", "true")
-          .asString()
+        ).queryString("purgeRequested", "true").asString()
         if (response.getStatus != 404) {
           failOn(response.getStatus, response.getBody, s"drop table '$namespace.$table'")
         }
       }
-      val response = Unirest
-        .delete(s"$catalogBase/$lakekeeperWarehouseId/namespaces/${urlEncode(namespace)}")
-        .asString()
+      val response = signedIn(
+        Unirest.delete(s"$catalogBase/$lakekeeperWarehouseId/namespaces/${urlEncode(namespace)}")
+      ).asString()
       if (response.getStatus != 404) {
         failOn(response.getStatus, response.getBody, s"drop namespace '$namespace'")
       }
@@ -168,10 +172,12 @@ class LakekeeperClient(
       maxDelayMillis = purgeWait.maxDelayMillis,
       shouldRetry = _.isInstanceOf[UnfinishedTasksConflictException]
     ) {
-      val response = Unirest.delete(s"$managementBase/warehouse/$lakekeeperWarehouseId").asString()
+      val response =
+        signedIn(Unirest.delete(s"$managementBase/warehouse/$lakekeeperWarehouseId")).asString()
       response.getStatus match {
         case 404 => // already gone — the idempotent goal state
-        case 409 if isUnfinishedTasksBody(response.getBody) =>
+        // The purge queue is still draining: the only error that is retried.
+        case 409 if errorTypeOf(response.getBody) == "WarehouseHasUnfinishedTasks" =>
           throw new UnfinishedTasksConflictException(response.getBody)
         case status => failOn(status, response.getBody, DeleteWarehouseAction)
       }
@@ -180,16 +186,71 @@ class LakekeeperClient(
 
   private val DeleteWarehouseAction = "delete warehouse"
 
+  /** Who `subject`, the name in its token, is to Lakekeeper. */
+  private def userId(subject: String): String = s"oidc~$subject"
+
+  /**
+    * Lets `subject` use one namespace: create tables in it, do anything with those, and read the others.
+    * Safe to repeat.
+    */
+  def grantNamespace(subject: String, namespaceId: UUID): Unit = {
+    def post(path: String, payload: ObjectNode): Unit = {
+      val response = postManagement(path, payload)
+      // What was granted before is refused, and is there.
+      if (errorTypeOf(response.getBody) != "TupleAlreadyExistsError") {
+        failOn(response.getStatus, response.getBody, s"grant '$subject' namespace $namespaceId")
+      }
+    }
+
+    // The user comes first, because revokeAll only takes away what a user has that Lakekeeper knows.
+    val user = mapper
+      .createObjectNode()
+      .put("id", userId(subject))
+      .put("name", subject)
+      .put("user-type", "application")
+      .put("update-if-exists", true)
+    post("user", user)
+
+    // Whoever creates a table owns it. In managed access, an owner cannot give others access to it.
+    post(
+      s"permissions/namespace/$namespaceId/managed-access",
+      mapper.createObjectNode().put("managed-access", true)
+    )
+
+    val assignments = mapper.createObjectNode()
+    val writes = assignments.putArray("writes")
+    Seq("create", "select").foreach(relation =>
+      writes.addObject().put("type", relation).put("user", userId(subject))
+    )
+    post(s"permissions/namespace/$namespaceId/assignments", assignments)
+  }
+
+  /**
+    * Takes away everything that `subject` was granted, and the tables it owns. They stay where they are.
+    * Safe to repeat.
+    */
+  def revokeAll(subject: String): Unit = {
+    val response = signedIn(Unirest.delete(s"$managementBase/user/${userId(subject)}")).asString()
+    if (response.getStatus != 404) {
+      failOn(response.getStatus, response.getBody, s"revoke the access of '$subject'")
+    }
+  }
+
+  private def postManagement(path: String, payload: ObjectNode): HttpResponse[String] =
+    signedIn(Unirest.post(s"$managementBase/$path"))
+      .header("Content-Type", "application/json")
+      .body(payload.toString)
+      .asString()
+
   /** Tags the one retryable delete failure so the backoff predicate can single it out. */
   private class UnfinishedTasksConflictException(body: String)
       extends RuntimeException(s"Lakekeeper $DeleteWarehouseAction failed (HTTP 409): $body")
 
-  /** Lakekeeper's "purge queue still draining" 409 body — the only retried error. */
-  private def isUnfinishedTasksBody(body: String): Boolean =
-    try {
-      mapper.readTree(body).path("error").path("type").asText() == "WarehouseHasUnfinishedTasks"
-    } catch {
-      case _: Exception => false
+  /** What kind of error Lakekeeper answered; empty for an answer that does not say it. */
+  private def errorTypeOf(body: String): String =
+    try mapper.readTree(body).path("error").path("type").asText()
+    catch {
+      case _: Exception => ""
     }
 
   /** Top-level namespaces in the warehouse. Texera's execution namespaces are single-level. */
@@ -219,7 +280,7 @@ class LakekeeperClient(
     val results = ListBuffer[String]()
     var pageToken: Option[String] = None
     do {
-      val request = Unirest.get(url)
+      val request = signedIn(Unirest.get(url))
       pageToken.foreach(request.queryString("pageToken", _))
       val response = request.asString()
       if (response.getStatus == 404) {

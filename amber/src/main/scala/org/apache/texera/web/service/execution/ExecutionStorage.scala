@@ -95,11 +95,15 @@ class ExecutionStorage(
     warehousesEnabled: Boolean = StorageConfig.warehouseEnabled,
     clearDocument: URI => Unit = WorkflowExecutionsResource.clearDocument(_),
     expireSnapshots: URI => Unit = ExecutionStorage.expireSnapshots,
-    deleteLargeBinaries: Long => Unit = LargeBinaryManager.deleteByExecution(_: Long)
+    deleteLargeBinaries: Long => Unit = LargeBinaryManager.deleteByExecution(_: Long),
+    access: CatalogAccess = CatalogAccess.configured
 ) extends LazyLogging {
+
+  // The access of the execution ends first, so that one that still runs makes no more tables.
 
   /** Deletes everything. */
   def delete(): Unit = {
+    access.revoke(executionId)
     dropTables(namespaces.drop, producedUris ++ statisticsUri)
     deleteLargeBinaries(executionId.id)
   }
@@ -110,6 +114,7 @@ class ExecutionStorage(
     * @return false if a table is left, since the catalog could not drop it, or may not be used.
     */
   def deleteResults(): Boolean = {
+    access.revoke(executionId)
     val dropped = dropTables(namespaces.dropResults, producedUris)
     deleteLargeBinaries(executionId.id)
     statisticsUri

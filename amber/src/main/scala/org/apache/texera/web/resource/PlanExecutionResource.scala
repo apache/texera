@@ -20,8 +20,9 @@
 package org.apache.texera.web.resource
 
 import io.dropwizard.auth.Auth
+import org.apache.texera.amber.core.storage.{CatalogSignIn, ExecutionNamespace, ExecutionSignIn}
 import org.apache.texera.amber.core.workflow.{ExecutionPlan, OperatorUpdate}
-import org.apache.texera.auth.SessionUser
+import org.apache.texera.auth.{CatalogToken, SessionUser}
 import org.apache.texera.web.auth.ComputingUnitToken
 import org.apache.texera.web.model.http.request.execution.{
   StartExecutionRequest,
@@ -100,6 +101,15 @@ class PlanExecutionResource(startExecution: (ExecutionPlan, Int) => Unit) {
         Status.CONFLICT
       )
     }
+    // From here on, the engine signs in to the catalog as this execution.
+    request.catalogToken.foreach(token =>
+      CatalogSignIn.asExecution(
+        ExecutionSignIn(
+          ExecutionNamespace.nameOf(execution.context.executionId),
+          CatalogToken(token)
+        )
+      )
+    )
     try startExecution(execution, user.getUid)
     catch {
       case late: WorkflowService.AlreadyReplaced =>

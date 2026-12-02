@@ -123,6 +123,7 @@ class ExecutionCreatorSpec
     val mounted: mutable.Buffer[(Set[RepositoryMounts], Integer, String)] = mutable.Buffer()
     val started: mutable.Buffer[(WorkflowComputingUnit, StartExecutionRequest, String)] =
       mutable.Buffer()
+    val revoked: mutable.Buffer[Long] = mutable.Buffer()
 
     private def did(step: String): Unit = {
       val recorded = if (executions.isEmpty) "not recorded" else "recorded"
@@ -194,7 +195,13 @@ class ExecutionCreatorSpec
         whenMounting
       },
       namespaces,
-      access = _ => { did("access"); Some("token-of-the-execution") },
+      access = new CatalogAccess {
+        override def grant(plan: ExecutionPlan): Option[String] = {
+          did("access")
+          Some("token-of-the-execution")
+        }
+        override def revoke(executionId: ExecutionIdentity): Unit = revoked += executionId.id
+      },
       units,
       warehousesEnabled,
       replayLogRoot
@@ -579,7 +586,10 @@ class ExecutionCreatorSpec
   it should "record the execution as failed and say why when the unit does not start it" in {
     val noAnswer = objectMapper.missingNode()
     def refusalWhen(failure: => Nothing): (Int, String) = {
-      val refusal = new Deployment(whenStarting = failure).refusalOf(request)
+      val deployment = new Deployment(whenStarting = failure)
+      val refusal = deployment.refusalOf(request)
+      // A unit that only answered too late may have started it, and says so in its log.
+      deployment.revoked shouldBe empty
       val failed = executions.loneElement
       failed.getStatus.intValue() shouldBe 4
       failed.getLastUpdateTime should not be null

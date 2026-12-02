@@ -21,6 +21,7 @@ package org.apache.texera.web.service.execution
 
 import org.apache.texera.amber.core.storage.ExecutionNamespaces
 import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
+import org.apache.texera.amber.core.workflow.ExecutionPlan
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -43,14 +44,16 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
   /**
     * What is deleted, in order, when `action` is run on the storage of execution 42.
     *
-    * @param hasNamespace false for an execution that was made before executions had namespaces.
+    * @param hasNamespace  false for an execution that was made before executions had namespaces.
+    * @param limitedAccess whether an execution needs access to its namespace.
     */
   private def deleted(
       hasNamespace: => Boolean = true,
       warehouse: Option[String] = None,
       warehousesEnabled: Boolean = true,
       uris: Seq[URI] = Seq(result, console),
-      statistics: URI = statistics
+      statistics: URI = statistics,
+      limitedAccess: Boolean = false
   )(action: ExecutionStorage => Unit): Seq[String] = {
     val log = mutable.Buffer[String]()
     val namespaces = new ExecutionNamespaces {
@@ -66,6 +69,11 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
         had
       }
     }
+    val access = new CatalogAccess {
+      override def grant(plan: ExecutionPlan): Option[String] = fail("nothing is granted here")
+      override def revoke(executionId: ExecutionIdentity): Unit =
+        log += s"access of ${executionId.id}"
+    }
     action(
       new ExecutionStorage(
         ExecutionIdentity(42),
@@ -76,7 +84,8 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
         warehousesEnabled,
         clearDocument = log += _.toString,
         expireSnapshots = uri => log += s"snapshots of $uri",
-        deleteLargeBinaries = id => log += s"large binaries of $id"
+        deleteLargeBinaries = id => log += s"large binaries of $id",
+        access = if (limitedAccess) access else CatalogAccess.None
       )
     )
     log.toSeq
@@ -115,6 +124,20 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
     canDrop(hasNamespace = false) shouldBe true
     canDrop(hasNamespace = throw new RuntimeException("a table is left")) shouldBe false
     canDrop(warehouse = Some("user-1-2"), warehousesEnabled = false) shouldBe false
+  }
+
+  // Otherwise an execution that still runs could make another table while its tables are dropped.
+  "the access of the execution" should "end first" in {
+    deleted(limitedAccess = true)(_.delete()) shouldBe
+      Seq("access of 42", "namespace of 42 in the default", binaries)
+    deleted(limitedAccess = true)(_.deleteResults()) shouldBe
+      Seq("access of 42", "results of 42 in the default", binaries, snapshots)
+  }
+
+  it should "end in a per-user warehouse while those are disabled, too" in {
+    deleted(warehouse = Some("user-1-2"), warehousesEnabled = false, limitedAccess = true)(
+      _.delete()
+    ) shouldBe Seq("access of 42", binaries)
   }
 
   // #6930: turning per-user warehouses off must not delete what is in them.

@@ -80,7 +80,7 @@ object ExecutionCreator {
   * @param linker     adds a link to each input file to the plan
   * @param mounts     has the datasets and models mounted that the plan names
   * @param namespaces creates the namespace the execution writes its tables into
-  * @param access     gives the execution access to its namespace (#9833)
+  * @param access     gives the execution access to its namespace
   */
 class ExecutionCreator(
     compiler: WorkflowCompilingClient = new HttpWorkflowCompilingClient(),
@@ -88,7 +88,7 @@ class ExecutionCreator(
     linker: InputLinker = LakeFSInputLinker.forDeployment,
     mounts: RepositoryMountClient = new HttpRepositoryMountClient(),
     namespaces: ExecutionNamespaces = new IcebergExecutionNamespaces(),
-    access: CatalogAccess = CatalogAccess.None,
+    access: CatalogAccess = CatalogAccess.configured,
     units: ComputingUnitClient = new HttpComputingUnitClient(),
     warehousesEnabled: Boolean = StorageConfig.warehouseEnabled,
     replayLogRoot: Option[URI] = ApplicationConfig.faultToleranceLogRootFolder

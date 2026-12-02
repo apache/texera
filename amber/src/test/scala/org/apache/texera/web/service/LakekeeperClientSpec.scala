@@ -19,8 +19,9 @@
 
 package org.apache.texera.web.service
 
-import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.web.service.LakekeeperClient.PurgeWaitPolicy
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -47,6 +48,8 @@ class LakekeeperClientSpec
 
   // Every request in arrival order, as "METHOD path?query" plus the body for POSTs.
   private val requests = mutable.Buffer[String]()
+  // The header that says who is calling, of every request.
+  private val callers = mutable.Buffer[Option[String]]()
   @volatile private var lastCreateBody: String = ""
 
   private val server: HttpServer = HttpServer.create(new InetSocketAddress(0), 0)
@@ -54,7 +57,10 @@ class LakekeeperClientSpec
   private def record(exchange: HttpExchange): String = {
     val query = Option(exchange.getRequestURI.getQuery).map("?" + _).getOrElse("")
     val line = s"${exchange.getRequestMethod} ${exchange.getRequestURI.getPath}$query"
-    requests.synchronized { requests += line }
+    requests.synchronized {
+      requests += line
+      callers += Option(exchange.getRequestHeaders.getFirst("Authorization"))
+    }
     line
   }
 
@@ -149,6 +155,44 @@ class LakekeeperClientSpec
       respond(exchange, 500, """{"error": "internal"}""")
     }
   )
+
+  // Users and what they may do. A grant that is there already is refused as a whole.
+  private val namespaceId = UUID.randomUUID()
+  private val grantedNamespaceId = UUID.randomUUID()
+  private val refusingNamespaceId = UUID.randomUUID()
+  private val bodies = mutable.Buffer[JsonNode]()
+  private def recordBody(exchange: HttpExchange): Unit = {
+    val body = exchange.getRequestBody.readAllBytes()
+    if (body.nonEmpty) requests.synchronized { bodies += mapper.readTree(body) }
+  }
+  private def error(kind: String, code: Int): String =
+    s"""{"error": {"message": "no", "type": "$kind", "code": $code}}"""
+  server.createContext(
+    "/management/v1/user",
+    (exchange: HttpExchange) => {
+      recordBody(exchange)
+      record(exchange) match {
+        case "DELETE /management/v1/user/oidc~unknown" =>
+          respond(exchange, 404, error("UserNotFound", 404))
+        case "DELETE /management/v1/user/oidc~stuck" =>
+          respond(exchange, 500, error("Internal", 500))
+        case line if line.startsWith("DELETE") => respond(exchange, 204, "")
+        case _                                 => respond(exchange, 201, "{}")
+      }
+    }
+  )
+  server.createContext(
+    "/management/v1/permissions/namespace",
+    (exchange: HttpExchange) => {
+      recordBody(exchange)
+      val line = record(exchange)
+      if (line.contains(refusingNamespaceId.toString))
+        respond(exchange, 403, error("ActionForbidden", 403))
+      else if (line.endsWith(s"$grantedNamespaceId/assignments"))
+        respond(exchange, 409, error("TupleAlreadyExistsError", 409))
+      else respond(exchange, 200, "")
+    }
+  )
   server.start()
 
   private val stubCatalogUri = s"http://localhost:${server.getAddress.getPort}/catalog"
@@ -163,7 +207,11 @@ class LakekeeperClientSpec
   )
 
   override protected def beforeEach(): Unit = {
-    requests.synchronized { requests.clear() }
+    requests.synchronized {
+      requests.clear()
+      callers.clear()
+      bodies.clear()
+    }
     lastCreateBody = ""
   }
 
@@ -245,5 +293,70 @@ class LakekeeperClientSpec
 
   it should "fail immediately on a 409 that is not WarehouseHasUnfinishedTasks" in {
     assertFailsWithoutRetry(otherConflictWarehouseId)
+  }
+
+  "grantNamespace" should "let a user create and read tables there, and nothing it could pass on" in {
+    client.grantNamespace("execution-42", namespaceId)
+
+    requests.toList shouldBe List(
+      "POST /management/v1/user",
+      s"POST /management/v1/permissions/namespace/$namespaceId/managed-access",
+      s"POST /management/v1/permissions/namespace/$namespaceId/assignments"
+    )
+    bodies.toList shouldBe List(
+      """{"id": "oidc~execution-42", "name": "execution-42", "user-type": "application",
+        | "update-if-exists": true}""".stripMargin,
+      """{"managed-access": true}""",
+      """{"writes": [{"type": "create", "user": "oidc~execution-42"},
+        |            {"type": "select", "user": "oidc~execution-42"}]}""".stripMargin
+    ).map(mapper.readTree)
+  }
+
+  it should "be safe to repeat" in {
+    noException should be thrownBy client.grantNamespace("execution-42", grantedNamespaceId)
+  }
+
+  it should "grant nothing when the user could pass it on" in {
+    val failure = intercept[RuntimeException](
+      client.grantNamespace("execution-42", refusingNamespaceId)
+    )
+
+    failure.getMessage should include("403")
+    requests.filter(_.endsWith("assignments")) shouldBe empty
+  }
+
+  "revokeAll" should "delete the user, which takes everything from it" in {
+    client.revokeAll("execution-42")
+
+    requests.toList shouldBe List("DELETE /management/v1/user/oidc~execution-42")
+  }
+
+  it should "be safe for a user that is not there" in {
+    noException should be thrownBy client.revokeAll("unknown")
+  }
+
+  it should "say so when it fails" in {
+    intercept[RuntimeException](client.revokeAll("stuck")).getMessage should include("500")
+  }
+
+  "a client" should "say who is calling with every request, with the token of that moment" in {
+    val tokens = Iterator.from(1).map(i => CatalogToken(s"token-$i"))
+    val signedIn = new LakekeeperClient(stubCatalogUri, token = () => Some(tokens.next()))
+
+    signedIn.createWarehouse("user-7-mybucket")
+    signedIn.deleteWarehouseEmptyFirst(lakekeeperWarehouseId)
+    signedIn.grantNamespace("execution-42", namespaceId)
+    signedIn.revokeAll("execution-42")
+
+    requests should have size 12
+    callers.toList shouldBe (1 to 12).map(i => Some(s"Bearer token-$i")).toList
+  }
+
+  it should "not sign in without a token" in {
+    client.createWarehouse("user-7-mybucket")
+    client.deleteWarehouseEmptyFirst(lakekeeperWarehouseId)
+
+    requests should not be empty
+    callers.distinct.toList shouldBe List(None)
   }
 }

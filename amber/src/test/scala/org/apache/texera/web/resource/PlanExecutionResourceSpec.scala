@@ -24,6 +24,7 @@ import io.dropwizard.Configuration
 import io.dropwizard.setup.Bootstrap
 import io.reactivex.rxjava3.subjects.BehaviorSubject
 import org.apache.texera.amber.core.executor.{OpExecWithClassName, OpExecWithCode}
+import org.apache.texera.amber.core.storage.{CatalogSignIn, ExecutionSignIn}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
@@ -40,6 +41,7 @@ import org.apache.texera.amber.core.workflow.{
   WorkflowContext
 }
 import org.apache.texera.amber.util.JSONUtils.objectMapper
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.InMemoryApi.authorizationOf
@@ -178,6 +180,34 @@ class PlanExecutionResourceSpec extends AnyFlatSpec with Matchers {
 
     val silent = new Routes(throw new NullPointerException())
     silent.start(planOf(newExecutionId())) shouldBe ((500, "java.lang.NullPointerException"))
+  }
+
+  it should "have the engine sign in to the catalog as the execution, with the token that came first" in {
+    val Seq(signedIn, withoutToken, refused) = Seq.fill(3)(newExecutionId())
+    def statusOf(
+        executionId: Long,
+        token: String,
+        authorization: String = dashboardServiceFor(cuid)
+    ): Int = {
+      val request = objectMapper
+        .createObjectNode()
+        .put("plan", planOf(executionId))
+        .put("catalogToken", token)
+      new Routes().post("/execution/start", request, Some(authorization))._1
+    }
+    def signInOf(executionId: Long): Option[ExecutionSignIn] =
+      CatalogSignIn.ofExecution(s"execution-$executionId")
+
+    statusOf(signedIn, "the token") shouldBe 204
+    statusOf(signedIn, "another token") shouldBe 409
+    signInOf(signedIn) shouldBe
+      Some(ExecutionSignIn(s"execution-$signedIn", CatalogToken("the token")))
+
+    new Routes().start(planOf(withoutToken))._1 shouldBe 204
+    signInOf(withoutToken) shouldBe None
+
+    statusOf(refused, "a token", authorizationOf(user)) shouldBe 403
+    signInOf(refused) shouldBe None
   }
 
   it should "refuse what this version cannot execute" in {
