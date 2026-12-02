@@ -63,10 +63,10 @@ object WorkflowExecutionService {
     * @throws IllegalArgumentException if the text is not a plan that this version can execute
     */
   def readPlan(text: String, computingUnitId: Option[Int]): ExecutionPlan = {
-    val ExecutionPlan(context, plan) = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(text))
-    context.cuid = computingUnitId
-    val operators = plan.operators.map(UdfRepositoryDirectories.putInto(_))
-    ExecutionPlan(context, plan.copy(operators = operators))
+    val execution = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(text))
+    execution.context.cuid = computingUnitId
+    val operators = execution.plan.operators.map(UdfRepositoryDirectories.putInto(_))
+    execution.copy(plan = execution.plan.copy(operators = operators))
   }
 }
 
@@ -139,7 +139,7 @@ class WorkflowExecutionService(
       ).compile(request.logicalPlan)
       val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
       // What is executed is the plan that the text holds, and not the one that was compiled. So
-      // the services can make the plan and send it here (apache/texera#5012).
+      // the services can make the plan and send it here (#5012).
       val execution = WorkflowExecutionService.readPlan(plan, workflowContext.cuid)
       workflow = Workflow(execution.context, compiled.logicalPlan, execution.plan)
     } catch {
