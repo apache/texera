@@ -22,7 +22,7 @@ package org.apache.texera.web.service
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{ExecutionPlan, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanCodec, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
@@ -53,6 +53,20 @@ object WorkflowExecutionService {
     WorkflowExecutionsResource
       .getLatestExecutionID(workflowId.id.toInt, computingUnitId)
       .map(eid => new ExecutionIdentity(eid.longValue()))
+  }
+
+  /**
+    * The execution that the text of a plan describes, as this computing unit executes it. The plan
+    * is not made for a particular unit, so the unit adds its own id, which its Python environments
+    * are found by, and the directories that it mounts datasets and models at.
+    *
+    * @throws IllegalArgumentException if the text is not a plan that this version can execute
+    */
+  def readPlan(text: String, computingUnitId: Option[Int]): ExecutionPlan = {
+    val ExecutionPlan(context, plan) = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(text))
+    context.cuid = computingUnitId
+    val operators = plan.operators.map(UdfRepositoryDirectories.putInto(_))
+    ExecutionPlan(context, plan.copy(operators = operators))
   }
 }
 
@@ -123,9 +137,11 @@ class WorkflowExecutionService(
         workflowContext,
         CompileFor.Execution(FileResolver.forUser(uid), repositories)
       ).compile(request.logicalPlan)
-      val ExecutionPlan(context, plan) = compiled.executionPlanOrThrow
-      val operators = plan.operators.map(UdfRepositoryDirectories.putInto(_))
-      workflow = Workflow(context, compiled.logicalPlan, plan.copy(operators = operators))
+      val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
+      // What is executed is the plan that the text holds, and not the one that was compiled. So
+      // the services can make the plan and send it here (apache/texera#5012).
+      val execution = WorkflowExecutionService.readPlan(plan, workflowContext.cuid)
+      workflow = Workflow(execution.context, compiled.logicalPlan, execution.plan)
     } catch {
       case err: Throwable =>
         // stop here: `workflow` is still null, so falling through would NPE
@@ -134,12 +150,7 @@ class WorkflowExecutionService(
         return Some(err)
     }
 
-    client = ComputingUnitMaster.createAmberRuntime(
-      workflow.context,
-      workflow.physicalPlan,
-      coordinatorConfig,
-      errorHandler
-    )
+    client = createAmberRuntime()
     executionReconfigurationService =
       new ExecutionReconfigurationService(client, executionStateStore, workflow, repositories)
     executionStatsService = new ExecutionStatsService(client, executionStateStore, workflow.context)
@@ -187,6 +198,15 @@ class WorkflowExecutionService(
       )
     None
   }
+
+  // Seam for unit testing without an engine to start.
+  protected def createAmberRuntime(): AmberClient =
+    ComputingUnitMaster.createAmberRuntime(
+      workflow.context,
+      workflow.physicalPlan,
+      coordinatorConfig,
+      errorHandler
+    )
 
   override def unsubscribeAll(): Unit = {
     super.unsubscribeAll()
