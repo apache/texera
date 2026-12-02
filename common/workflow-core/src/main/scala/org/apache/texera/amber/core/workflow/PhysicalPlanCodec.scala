@@ -58,9 +58,9 @@ object PhysicalPlanCodec {
   val FormatVersion: Int = 1
 
   /**
-    * The most bytes that a plan can have. What is written can also be read and executed: a JSON
-    * reader takes strings of up to 20 million characters, and the nodes of a computing unit send
-    * each other messages of up to 30 MiB.
+    * The most bytes that a plan can have. It travels as one string in a JSON request, and a JSON
+    * reader takes strings of up to 20 million characters. This is room for about 250,000 attributes
+    * in the schemas of its ports.
     */
   val MaxPlanBytes: Int = 16 * 1024 * 1024
 

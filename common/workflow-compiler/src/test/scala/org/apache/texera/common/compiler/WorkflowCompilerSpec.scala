@@ -1061,9 +1061,6 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   ): WorkflowCompiler =
     newCompiler(CompileFor.Execution(TestOperators.fixtureFileResolver, repositories), context)
 
-  private def link(from: LogicalOp, to: LogicalOp): LogicalLink =
-    LogicalLink(from.operatorIdentifier, PortIdentity(0), to.operatorIdentifier, PortIdentity(0))
-
   private def udfReading(versionPath: String): PythonUDFOpDescV2 = {
     val dataset = new UiUDFParameter
     dataset.attribute = new Attribute("DATA", AttributeType.STRING)
@@ -1089,7 +1086,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     )
 
     val plan = compilerForExecution(context = context)
-      .compile(pojo(List(csv, proj), List(link(csv, proj))))
+      .compile(pojo(List(csv, proj), List(linked(csv, proj))))
       .executionPlanOrThrow
 
     assert(plan.context eq context)
@@ -1106,7 +1103,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "name the repositories of the datasets and models that a UDF reads" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val udf = udfReading(datasetPath)
-    val workflow = pojo(List(csv, udf), List(link(csv, udf)))
+    val workflow = pojo(List(csv, udf), List(linked(csv, udf)))
     def mountsIn(result: WorkflowCompilationResult): Option[RepositoryMounts] =
       result.physicalPlan.get
         .getPhysicalOpsOfLogicalOp(udf.operatorIdentifier)
@@ -1128,7 +1125,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val udf = udfReading(datasetPath)
 
     val result = compilerForExecution(path => throw new FileNotFoundException(path))
-      .compile(pojo(List(csv, udf), List(link(csv, udf))))
+      .compile(pojo(List(csv, udf), List(linked(csv, udf))))
 
     assert(result.operatorIdToError.keySet == Set(udf.operatorIdentifier))
     assert(result.operatorIdToError(udf.operatorIdentifier).message.contains(datasetPath))
@@ -1146,20 +1143,19 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val udf = udfReading(datasetPath)
     val sort = sortOp()
     val projection = projectOp(List("DoesNotExist"))
-    val chain = noFile :: filters
+    val failing = noFile :: filters
 
     val result = compilerForExecution(path => throw new FileNotFoundException(path)).compile(
       pojo(
         // listed in another order than they run
-        chain.reverse ++ List(projection, sort, udf, csv),
-        chain.zip(chain.tail).map { case (from, to) => link(from, to) } ++
-          List(link(csv, udf), link(csv, sort), link(csv, projection))
+        failing.reverse ++ List(projection, sort, udf, csv),
+        chain(failing: _*) ++ List(udf, sort, projection).map(linked(csv, _))
       )
     )
 
     assert(
-      result.operatorIdToError.keys.toList.filter(chain.map(_.operatorIdentifier).contains) ==
-        chain.map(_.operatorIdentifier)
+      result.operatorIdToError.keys.toList.filter(failing.map(_.operatorIdentifier).contains) ==
+        failing.map(_.operatorIdentifier)
     )
     Map[LogicalOp, String](
       noFile -> "No file selected",
@@ -1172,7 +1168,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
         assert(error.`type` == COMPILATION_ERROR)
         assert(error.message.contains(message))
     }
-    assert(result.operatorIdToError.size == chain.size + 3)
+    assert(result.operatorIdToError.size == failing.size + 3)
 
     val failure = intercept[WorkflowCompilationFailed](result.executionPlanOrThrow)
     assert(failure.operatorErrors == result.operatorIdToError)
@@ -1186,7 +1182,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "make a plan with a Python operator that is configured" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val sort = sortOp("Region" -> SortPreference.DESC)
-    val result = compilerForExecution().compile(pojo(List(csv, sort), List(link(csv, sort))))
+    val result = compilerForExecution().compile(pojo(List(csv, sort), List(linked(csv, sort))))
     assert(result.operatorIdToError.isEmpty)
     assert(result.executionPlan.isDefined)
   }

@@ -158,6 +158,8 @@ object PhysicalOp {
   }
 }
 
+// The engine gets an operator from PhysicalPlanCodec, which has to write every field. Jackson only
+// shows some of them to the frontend.
 // In Scala case classes, @JsonIgnore on constructor parameters is not recognized by Jackson.
 // Use @JsonIgnoreProperties at the class level instead.
 @JsonIgnoreProperties(
