@@ -157,7 +157,7 @@ class PhysicalOpSpec extends AnyFlatSpec {
   // ----- with-builders -----
 
   "PhysicalOp with-builders" should
-    "copy the partition requirement, output partition rule, one-to-many flag, and pve name" in {
+    "copy the partition requirement, output partition rule, one-to-many flag, pve name, and mounts" in {
     val required = List(Some(HashPartition(List("k"))), None)
     assert(newOp("a").withPartitionRequirement(required).partitionRequirement == required)
     val rule = PartitionRule.Fixed(HashPartition(List("x")))
@@ -170,26 +170,9 @@ class PhysicalOpSpec extends AnyFlatSpec {
     assert(!newOp("a").isOneToManyOp)
     assert(newOp("a").pveName == "")
     assert(newOp("a").withPveName("my-pve").pveName == "my-pve")
-  }
-
-  "PhysicalOp.executableOpExecInitInfo" should
-    "be the compile-time info when the operator deferred nothing" in {
-    val op = newOp("a")
-    assert(op.executionTimeBinding.isEmpty)
-    assert(op.executableOpExecInitInfo == op.opExecInitInfo)
-    assert(op.mountLocators.isEmpty)
-  }
-
-  it should "come from the execution-time binding when there is one" in {
-    val bound = OpExecWithCode("bound", "python")
-    val binding = new ExecutionTimeBinding {
-      override def opExecInitInfo: OpExecInitInfo = bound
-      override def mountLocators: Set[String] = Set("dataset-1:abc123")
-    }
-    val op = newOp("a").withExecutionTimeBinding(Some(binding))
-    assert(op.opExecInitInfo == OpExecInitInfo.Empty)
-    assert(op.executableOpExecInitInfo == bound)
-    assert(op.mountLocators == Set("dataset-1:abc123"))
+    val mounts = Some(RepositoryMounts(Set("dataset-1:abc123")))
+    assert(newOp("a").repositoryMounts.isEmpty)
+    assert(newOp("a").withRepositoryMounts(mounts).repositoryMounts == mounts)
   }
 
   // ----- propagateSchema -----

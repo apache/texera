@@ -384,7 +384,8 @@ class WorkflowExecutionServiceSpec
     val wsInput = new WebsocketInput(_ => ())
     // `workflow` is only dereferenced by the reconfiguration diff handler when a
     // reconfiguration actually completes, which is not what this test drives.
-    val reconfigurationService = new ExecutionReconfigurationService(client, store, workflow = null)
+    val reconfigurationService =
+      new ExecutionReconfigurationService(client, store, workflow = null, repositories = null)
     val statsService = new ExecutionStatsService(
       client,
       store,
