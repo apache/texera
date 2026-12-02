@@ -27,10 +27,11 @@ import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.model.http.request.execution.{
   CreateExecutionRequest,
-  ReplayExecutionInfo
+  ReplayExecutionInfo,
+  UpdateOperatorRequest
 }
-import org.apache.texera.web.service.execution.ExecutionCreator
 import org.apache.texera.web.service.execution.ExecutionCreator.WorkflowNotCompiled
+import org.apache.texera.web.service.execution.{ExecutionCreator, OperatorUpdates}
 import org.apache.texera.web.{InMemoryApi, TexeraWebApplication, TexeraWebConfiguration}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -39,7 +40,10 @@ import java.net.URI
 import javax.ws.rs.{ForbiddenException, WebApplicationException}
 import scala.collection.mutable
 
-/** What `POST /api/executions` reads and answers. What it does is the business of ExecutionCreatorSpec. */
+/**
+  * What the routes read and answer. What they do is the business of ExecutionCreatorSpec and
+  * OperatorUpdatesSpec.
+  */
 class ExecutionResourceSpec extends AnyFlatSpec with Matchers {
 
   private val user = new User
@@ -55,9 +59,17 @@ class ExecutionResourceSpec extends AnyFlatSpec with Matchers {
       requestUri: URI
   )
 
-  /** The route, with a creator that notes what it is asked for, and then does `creating`. */
-  private class Route(creating: => Long) {
+  private case class Changed(
+      executionId: ExecutionIdentity,
+      request: UpdateOperatorRequest,
+      user: User,
+      authorization: String
+  )
+
+  /** The routes, with services that note what they are asked for, and then do what is given. */
+  private class Route(creating: => Long = fail(), changing: => Unit = fail()) {
     val created: mutable.Buffer[Created] = mutable.Buffer()
+    val changed: mutable.Buffer[Changed] = mutable.Buffer()
 
     private val creator = new ExecutionCreator() {
       override def create(
@@ -70,16 +82,36 @@ class ExecutionResourceSpec extends AnyFlatSpec with Matchers {
         ExecutionIdentity(creating)
       }
     }
+    private val updates = new OperatorUpdates() {
+      override def change(
+          executionId: ExecutionIdentity,
+          request: UpdateOperatorRequest,
+          user: User,
+          authorization: String
+      ): Unit = {
+        changed += Changed(executionId, request, user, authorization)
+        changing
+      }
+    }
     private val mapper = {
       val application = new TexeraWebApplication
       val bootstrap = new Bootstrap[TexeraWebConfiguration](application)
       application.initialize(bootstrap)
       bootstrap.getObjectMapper
     }
-    private val api = new InMemoryApi(mapper, new ExecutionResource(creator))
+    // Both are about executions, and have the same path.
+    private val api = new InMemoryApi(
+      mapper,
+      new ExecutionResource(creator, updates),
+      new WorkflowExecutionsResource()
+    )
 
-    def post(body: String, as: Option[User] = Some(user)): (Int, String) = {
-      val (status, answer) = api.post("/executions", body, as)
+    def post(
+        body: String,
+        as: Option[User] = Some(user),
+        path: String = "/executions"
+    ): (Int, String) = {
+      val (status, answer) = api.post(path, body, as)
       (status, answer.toString)
     }
   }
@@ -177,5 +209,33 @@ class ExecutionResourceSpec extends AnyFlatSpec with Matchers {
     }
 
     route.created shouldBe empty
+  }
+
+  "POST /api/executions/{eid}/updates" should "change an operator of the execution" in {
+    val route = new Route(changing = ())
+
+    route.post(
+      s"""{"operatorId": "limit-1", "logicalPlan": $logicalPlan}""",
+      path = "/executions/42/updates"
+    ) shouldBe ((204, ""))
+
+    val Seq(Changed(executionId, request, as, authorization)) = route.changed.toSeq: @unchecked
+    executionId shouldBe ExecutionIdentity(42)
+    request shouldBe UpdateOperatorRequest("limit-1", objectMapper.readTree(logicalPlan))
+    as.getUid shouldBe user.getUid
+    authorization should startWith("Bearer ")
+  }
+
+  it should "answer why the operator cannot be changed" in {
+    val route =
+      new Route(changing = throw new WebApplicationException("The execution is not paused.", 409))
+    route.post("{}", path = "/executions/42/updates") shouldBe
+      ((409, """{"code":409,"message":"The execution is not paused."}"""))
+  }
+
+  it should "only be there for users who are logged in" in {
+    val route = new Route(changing = ())
+    route.post("{}", as = None, path = "/executions/42/updates")._1 shouldBe 401
+    route.changed shouldBe empty
   }
 }

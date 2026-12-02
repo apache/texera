@@ -20,23 +20,28 @@
 package org.apache.texera.web.resource.dashboard.user.workflow
 
 import io.dropwizard.auth.Auth
+import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.web.model.http.request.execution.CreateExecutionRequest
+import org.apache.texera.web.model.http.request.execution.{
+  CreateExecutionRequest,
+  UpdateOperatorRequest
+}
 import org.apache.texera.web.model.http.response.execution.{
   CreateExecutionResponse,
   WorkflowErrorsResponse
 }
-import org.apache.texera.web.service.execution.ExecutionCreator
 import org.apache.texera.web.service.execution.ExecutionCreator.WorkflowNotCompiled
+import org.apache.texera.web.service.execution.{ExecutionCreator, OperatorUpdates}
 
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs.core.{Context, HttpHeaders, MediaType, Response, UriInfo}
-import javax.ws.rs.{Consumes, HeaderParam, POST, Path, Produces}
+import javax.ws.rs.{Consumes, HeaderParam, POST, Path, PathParam, Produces}
 
 object ExecutionResource {
 
-  /** Jersey makes a resource for each request; they share this. */
+  // Jersey makes a resource for each request; they share these.
   private lazy val creator = new ExecutionCreator()
+  private lazy val updates = new OperatorUpdates()
 }
 
 /**
@@ -47,10 +52,10 @@ object ExecutionResource {
 @Consumes(Array(MediaType.APPLICATION_JSON))
 @Produces(Array(MediaType.APPLICATION_JSON))
 @RolesAllowed(Array("REGULAR", "ADMIN"))
-class ExecutionResource(creator: ExecutionCreator) {
+class ExecutionResource(creator: ExecutionCreator, updates: OperatorUpdates) {
 
   // No-arg constructor for Jersey.
-  def this() = this(ExecutionResource.creator)
+  def this() = this(ExecutionResource.creator, ExecutionResource.updates)
 
   /**
     * Creates an execution of a workflow and starts it on a computing unit (see [[ExecutionCreator]]).
@@ -85,4 +90,25 @@ class ExecutionResource(creator: ExecutionCreator) {
           .entity(WorkflowErrorsResponse(status, errors.getMessage, errors.operatorErrors))
           .build()
     }
+
+  /**
+    * Changes an operator of a paused execution, for when the execution is resumed (see
+    * [[OperatorUpdates]]).
+    *
+    * @return 204. Otherwise `{"code", "message"}`:
+    *          - 400 when the operator cannot be changed like this
+    *          - 403 when the user may not use the workflow or the computing unit, and 404 when there is
+    *            no such execution
+    *          - 409 when the execution is not paused, or the computing unit does not have it any more
+    *          - 502, 503 or 504 as for a new execution
+    */
+  @POST
+  @Path("/{eid}/updates")
+  def update(
+      @PathParam("eid") executionId: Long,
+      request: UpdateOperatorRequest,
+      @Auth user: SessionUser,
+      @HeaderParam(HttpHeaders.AUTHORIZATION) authorization: String
+  ): Unit =
+    updates.change(ExecutionIdentity(executionId), request, user.getUser, authorization)
 }

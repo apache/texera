@@ -156,6 +156,18 @@ object ExecutionsMetadataPersistService extends LazyLogging {
         .fetchOneInto(classOf[String])
     ).filter(_.nonEmpty)
 
+  /** The workflow and the computing unit of an execution; None when there is no such execution. */
+  def whereExecuted(executionId: ExecutionIdentity): Option[(Integer, Integer)] =
+    Option(
+      context
+        .select(WORKFLOW_VERSION.WID, WORKFLOW_EXECUTIONS.CUID)
+        .from(WORKFLOW_EXECUTIONS)
+        .join(WORKFLOW_VERSION)
+        .on(WORKFLOW_VERSION.VID.eq(WORKFLOW_EXECUTIONS.VID))
+        .where(WORKFLOW_EXECUTIONS.EID.cast(classOf[java.lang.Long]).eq(executionId.id))
+        .fetchOne()
+    ).map(row => (row.value1(), row.value2()))
+
   def tryUpdateExistingExecution(
       executionId: ExecutionIdentity
   )(updateFunc: WorkflowExecutions => Unit): Unit = {

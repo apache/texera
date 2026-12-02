@@ -23,7 +23,10 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
-import org.apache.texera.web.model.http.request.execution.StartExecutionRequest
+import org.apache.texera.web.model.http.request.execution.{
+  StartExecutionRequest,
+  UpdateExecutionRequest
+}
 import org.apache.texera.web.service.execution.StubService.{Answer, Request}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -83,6 +86,28 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
           .createObjectNode()
           .put("plan", """{"formatVersion":1}""")
           .put("computingUnitId", 3)
+    }
+  }
+
+  it should "change an operator of an execution on a unit, with the token of the user" in {
+    Using.resource(new StubService(_ => Answer(204))) { service =>
+      new HttpComputingUnitClient().update(
+        kubernetes(service.endpoint.getAuthority),
+        UpdateExecutionRequest("""{"formatVersion":1}""", computingUnitId = 3),
+        token
+      )
+
+      service.requests shouldBe List(
+        Request(
+          "POST",
+          "/api/execution/update",
+          token,
+          objectMapper
+            .createObjectNode()
+            .put("update", """{"formatVersion":1}""")
+            .put("computingUnitId", 3)
+        )
+      )
     }
   }
 

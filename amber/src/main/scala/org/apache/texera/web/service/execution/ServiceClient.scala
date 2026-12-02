@@ -27,6 +27,8 @@ import java.net.http.{HttpClient, HttpConnectTimeoutException, HttpRequest, Http
 import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import javax.ws.rs.WebApplicationException
+import javax.ws.rs.core.Response.Status
 import scala.concurrent.duration.{DurationInt, FiniteDuration}
 import scala.util.Try
 
@@ -51,6 +53,28 @@ object ServiceClient {
     */
   final class Unanswered(val timedOut: Boolean, message: String, cause: Throwable)
       extends RuntimeException(message, cause)
+
+  /** What the user is answered when another service did not do what it was asked for. */
+  def answerTo(failure: Throwable): WebApplicationException =
+    failure match {
+      case answer: WebApplicationException => answer
+      case refused: Refused =>
+        new WebApplicationException(refused.getMessage, refused, Status.BAD_GATEWAY)
+      case late: Unanswered if late.timedOut =>
+        new WebApplicationException(late.getMessage, late, Status.GATEWAY_TIMEOUT)
+      case unreachable: Unanswered =>
+        new WebApplicationException(
+          unreachable.getMessage,
+          unreachable,
+          Status.SERVICE_UNAVAILABLE
+        )
+      case other =>
+        new WebApplicationException(
+          Option(other.getMessage).getOrElse(other.toString),
+          other,
+          Status.INTERNAL_SERVER_ERROR
+        )
+    }
 }
 
 /**

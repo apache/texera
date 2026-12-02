@@ -42,7 +42,7 @@ import org.apache.texera.web.service.execution.WorkflowCompilingClient.PlanReque
 
 import java.net.URI
 import javax.ws.rs.core.Response.Status
-import javax.ws.rs.{BadRequestException, WebApplicationException}
+import javax.ws.rs.BadRequestException
 import scala.util.control.NonFatal
 
 object ExecutionCreator {
@@ -56,28 +56,6 @@ object ExecutionCreator {
     */
   final class WorkflowNotCompiled(message: String, val operatorErrors: JsonNode)
       extends BadRequestException(message)
-
-  /** What the user is answered when another service did not do what it was asked for. */
-  private def answerTo(failure: Throwable): WebApplicationException =
-    failure match {
-      case answer: WebApplicationException => answer
-      case refused: ServiceClient.Refused =>
-        new WebApplicationException(refused.getMessage, refused, Status.BAD_GATEWAY)
-      case late: ServiceClient.Unanswered if late.timedOut =>
-        new WebApplicationException(late.getMessage, late, Status.GATEWAY_TIMEOUT)
-      case unreachable: ServiceClient.Unanswered =>
-        new WebApplicationException(
-          unreachable.getMessage,
-          unreachable,
-          Status.SERVICE_UNAVAILABLE
-        )
-      case other =>
-        new WebApplicationException(
-          Option(other.getMessage).getOrElse(other.toString),
-          other,
-          Status.INTERNAL_SERVER_ERROR
-        )
-    }
 }
 
 /**
@@ -171,7 +149,7 @@ class ExecutionCreator(
     } catch {
       case NonFatal(failure) =>
         recordFailure(executionId)
-        throw answerTo(failure)
+        throw ServiceClient.answerTo(failure)
     }
     executionId
   }
@@ -238,7 +216,7 @@ class ExecutionCreator(
           .filter(_.isObject)
           .getOrElse(JsonNodeFactory.instance.objectNode())
         throw new WorkflowNotCompiled(refused.getMessage, operatorErrors)
-      case NonFatal(failure) => throw answerTo(failure)
+      case NonFatal(failure) => throw ServiceClient.answerTo(failure)
     }
 
   /** A failure to record the failure is only logged: the user is owed the reason of the first one. */

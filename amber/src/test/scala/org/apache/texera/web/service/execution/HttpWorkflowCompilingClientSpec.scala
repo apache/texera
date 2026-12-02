@@ -22,7 +22,7 @@ package org.apache.texera.web.service.execution
 import org.apache.texera.amber.core.workflow.{ExecutionMode, WorkflowSettings}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.web.service.execution.StubService.{Answer, Request}
-import org.apache.texera.web.service.execution.WorkflowCompilingClient.PlanRequest
+import org.apache.texera.web.service.execution.WorkflowCompilingClient.{PlanRequest, UpdateRequest}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -78,6 +78,29 @@ class HttpWorkflowCompilingClientSpec extends AnyFlatSpec with Matchers {
           new HttpWorkflowCompilingClient(service.endpoint).planFor(request, token)
         }.getMessage shouldBe "The Workflow Compiling Service answered without a plan."
       }
+    }
+  }
+
+  it should "ask what a changed operator executes, with the token of the user" in {
+    Using.resource(new StubService(_ => Answer(200, """{"update": "{\"formatVersion\":1}"}"""))) {
+      service =>
+        new HttpWorkflowCompilingClient(service.endpoint)
+          .updateFor(UpdateRequest(7, 42, "limit-1", request.logicalPlan), token) shouldBe
+          """{"formatVersion":1}"""
+
+        service.requests shouldBe List(
+          Request(
+            "POST",
+            "/api/compile/update",
+            token,
+            objectMapper.readTree("""{
+              "workflowId": 7,
+              "executionId": 42,
+              "operatorId": "limit-1",
+              "logicalPlan": {"operators": [{"operatorID": "limit-1", "limit": "$k"}]}
+            }""")
+          )
+        )
     }
   }
 

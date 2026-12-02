@@ -23,14 +23,17 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
-import org.apache.texera.web.model.http.request.execution.StartExecutionRequest
+import org.apache.texera.web.model.http.request.execution.{
+  StartExecutionRequest,
+  UpdateExecutionRequest
+}
 
 import java.net.URI
 import scala.concurrent.duration.{DurationInt, FiniteDuration}
 
 object ComputingUnitClient {
 
-  /** How long a unit may take to start an execution. It answers once the engine is set up. */
+  /** How long a unit may take to answer. It answers a start once the engine is set up. */
   val Timeout: FiniteDuration = 30.seconds
 
   /**
@@ -55,6 +58,20 @@ trait ComputingUnitClient {
   def start(
       unit: WorkflowComputingUnit,
       request: StartExecutionRequest,
+      authorization: String
+  ): Unit
+
+  /**
+    * Changes an operator of a paused execution on `unit`, for when the execution is resumed.
+    *
+    * @param authorization the `Authorization` header of the user who changed the operator
+    * @throws ServiceClient.Refused    if the operator cannot be changed now (409), with why, or the unit
+    *                                  has a problem
+    * @throws ServiceClient.Unanswered if the unit cannot be reached, or takes too long
+    */
+  def update(
+      unit: WorkflowComputingUnit,
+      request: UpdateExecutionRequest,
       authorization: String
   ): Unit
 }
@@ -83,6 +100,22 @@ class HttpComputingUnitClient(
     request.emailLinkBase.foreach(body.put("emailLinkBase", _))
     service.post(
       endpointOf(unit).resolve("/api/execution/start"),
+      body,
+      credential(authorization),
+      Timeout
+    )
+  }
+
+  override def update(
+      unit: WorkflowComputingUnit,
+      request: UpdateExecutionRequest,
+      authorization: String
+  ): Unit = {
+    val body = mapper.createObjectNode()
+    body.put("update", request.update)
+    body.put("computingUnitId", request.computingUnitId)
+    service.post(
+      endpointOf(unit).resolve("/api/execution/update"),
       body,
       credential(authorization),
       Timeout

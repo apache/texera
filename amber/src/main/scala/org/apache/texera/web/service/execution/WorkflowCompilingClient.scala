@@ -43,6 +43,18 @@ object WorkflowCompilingClient {
       settings: WorkflowSettings,
       logicalPlan: JsonNode
   )
+
+  /**
+    * An operator that was changed while the execution is paused.
+    *
+    * @param logicalPlan the workflow with the change
+    */
+  final case class UpdateRequest(
+      workflowId: Long,
+      executionId: Long,
+      operatorId: String,
+      logicalPlan: JsonNode
+  )
 }
 
 /**
@@ -58,6 +70,15 @@ trait WorkflowCompilingClient {
     * @throws ServiceClient.Unanswered if the service cannot be reached, or takes too long
     */
   def planFor(request: PlanRequest, authorization: String): String
+
+  /**
+    * @param authorization the `Authorization` header of the user who changed the operator
+    * @return what the operator executes from then on, as the text of an `OperatorUpdate`
+    * @throws ServiceClient.Refused    if the operator cannot be changed like this (400), or the service
+    *                                  has a problem
+    * @throws ServiceClient.Unanswered if the service cannot be reached, or takes too long
+    */
+  def updateFor(request: UpdateRequest, authorization: String): String
 }
 
 /** @param endpoint where the service is, e.g. `http://localhost:9090` */
@@ -78,14 +99,30 @@ class HttpWorkflowCompilingClient(
       .put("dataTransferBatchSize", request.settings.dataTransferBatchSize)
       .put("executionMode", request.settings.executionMode.name())
     body.set[JsonNode]("logicalPlan", request.logicalPlan)
-    val answer = service.post(
-      endpoint.resolve("/api/compile/run"),
+    textOf("plan", ask("/api/compile/run", body, authorization))
+  }
+
+  override def updateFor(request: UpdateRequest, authorization: String): String = {
+    val body = mapper.createObjectNode()
+    body.put("workflowId", request.workflowId)
+    body.put("executionId", request.executionId)
+    body.put("operatorId", request.operatorId)
+    body.set[JsonNode]("logicalPlan", request.logicalPlan)
+    textOf("update", ask("/api/compile/update", body, authorization))
+  }
+
+  private def ask(path: String, body: JsonNode, authorization: String): JsonNode =
+    service.post(
+      endpoint.resolve(path),
       body,
       Map("Authorization" -> authorization),
       Timeout
     )
-    Option(answer.get("plan")).filter(_.isTextual).map(_.asText()).getOrElse {
-      throw new IllegalStateException("The Workflow Compiling Service answered without a plan.")
+
+  private def textOf(field: String, answer: JsonNode): String =
+    Option(answer.get(field)).filter(_.isTextual).map(_.asText()).getOrElse {
+      throw new IllegalStateException(
+        s"The Workflow Compiling Service answered without a $field."
+      )
     }
-  }
 }

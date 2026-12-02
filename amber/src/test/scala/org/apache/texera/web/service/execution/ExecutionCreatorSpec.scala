@@ -40,10 +40,11 @@ import org.apache.texera.web.ExecutionDatabaseTestSupport
 import org.apache.texera.web.model.http.request.execution.{
   CreateExecutionRequest,
   ReplayExecutionInfo,
-  StartExecutionRequest
+  StartExecutionRequest,
+  UpdateExecutionRequest
 }
 import org.apache.texera.web.service.execution.ExecutionCreator.WorkflowNotCompiled
-import org.apache.texera.web.service.execution.WorkflowCompilingClient.PlanRequest
+import org.apache.texera.web.service.execution.WorkflowCompilingClient.{PlanRequest, UpdateRequest}
 import org.scalatest.LoneElement
 
 import java.net.URI
@@ -126,6 +127,7 @@ class ExecutionCreatorSpec
           PhysicalPlanCodec.encode(ExecutionPlan(context, PhysicalPlan(Set.empty, Set.empty)))
         )
       }
+      override def updateFor(request: UpdateRequest, authorization: String): String = fail()
     }
     private val units = new ComputingUnitClient {
       override def start(
@@ -137,6 +139,11 @@ class ExecutionCreatorSpec
         started += ((unit, request, authorization))
         whenStarting
       }
+      override def update(
+          unit: WorkflowComputingUnit,
+          request: UpdateExecutionRequest,
+          authorization: String
+      ): Unit = fail()
     }
 
     private val creator = new ExecutionCreator(
