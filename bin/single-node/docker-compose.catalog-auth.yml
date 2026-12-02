@@ -1,0 +1,176 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Lets an execution use only its own namespace of the Iceberg catalog. Off
+# unless this file is given as well (Docker Compose 2.24.4 or later):
+#
+#   docker compose -f docker-compose.yml -f docker-compose.catalog-auth.yml up
+#
+# Everybody who uses Lakekeeper then signs in with a token. The Dashboard
+# Service makes the tokens, and OpenFGA knows who may do what.
+#
+# Decide before the first start, and then always give both files: a Lakekeeper
+# that has data does not take this up by itself, and cannot drop it.
+name: texera-single-node
+
+# From 0.13.7 on, Lakekeeper signs a request for a file only if all of it stays
+# inside the table that it is for.
+x-lakekeeper-image: &lakekeeper-image vakamo/lakekeeper:v0.13.9
+
+# Lakekeeper reads who is asking from a token, which it checks with the
+# documents that the Dashboard Service publishes.
+x-lakekeeper-auth: &lakekeeper-auth
+  LAKEKEEPER__OPENID_PROVIDER_URI: &issuer http://dashboard-service:8080/api/catalog-auth
+  LAKEKEEPER__OPENID_AUDIENCE: lakekeeper
+  LAKEKEEPER__OPENID_SUBJECT_CLAIM: sub
+  LAKEKEEPER__ENABLE_KUBERNETES_AUTHENTICATION: "false"
+  LAKEKEEPER__AUTHZ_BACKEND: openfga
+  LAKEKEEPER__OPENFGA__ENDPOINT: http://openfga:8081
+
+# Who holds the key can be anybody in Lakekeeper, so only these services get it:
+# not a computing unit, which executes the code of users.
+x-signing-key: &signing-key
+  STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED: "true"
+  STORAGE_ICEBERG_CATALOG_REST_AUTH_ISSUER: *issuer
+  STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE: /catalog-auth/signing-key.pem
+
+x-openfga: &openfga
+  image: openfga/openfga:v1.11.2
+  # Anybody who reaches OpenFGA can change what everybody may do. So only
+  # Lakekeeper and Postgres share a network with it.
+  networks: [catalog-auth]
+  environment:
+    OPENFGA_DATASTORE_ENGINE: postgres
+    OPENFGA_DATASTORE_URI: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/texera_openfga?sslmode=disable
+    OPENFGA_PLAYGROUND_ENABLED: "false"
+    OPENFGA_LOG_LEVEL: warn
+    # With the cache, an execution could still use its namespace for up to 20
+    # seconds after its access has ended.
+    OPENFGA_CHECK_QUERY_CACHE_ENABLED: "false"
+
+services:
+  # Makes what is missing: the key that signs the tokens, and OpenFGA's database.
+  catalog-auth-init:
+    image: groonga/pgroonga:4.0.1-debian-15
+    container_name: texera-catalog-auth-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGHOST: postgres
+      PGDATABASE: postgres
+    volumes:
+      - catalog_auth:/catalog-auth
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until pg_isready -q; do sleep 1; done
+        key=/catalog-auth/signing-key.pem
+        if [ ! -f $$key ]; then
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out $$key.new
+          # The services run as a user of their own.
+          chmod 444 $$key.new
+          mv $$key.new $$key
+          echo "Made the key that signs the catalog's tokens."
+        fi
+        if [ -z "$$(psql -Atc "SELECT 1 FROM pg_database WHERE datname = 'texera_openfga'")" ]; then
+          psql -qc "CREATE DATABASE texera_openfga"
+          echo "Made OpenFGA's database."
+        fi
+
+  openfga-migrate:
+    <<: *openfga
+    container_name: texera-openfga-migrate
+    command: migrate
+    depends_on:
+      catalog-auth-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  openfga:
+    <<: *openfga
+    container_name: texera-openfga
+    command: run
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=localhost:8081"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgres:
+    networks: [default, catalog-auth]
+
+  lakekeeper-migrate:
+    image: *lakekeeper-image
+    environment: *lakekeeper-auth
+    networks: [default, catalog-auth]
+    depends_on:
+      openfga:
+        condition: service_healthy
+
+  # Lakekeeper does not start before it has read the first document of the
+  # Dashboard Service.
+  lakekeeper:
+    image: *lakekeeper-image
+    environment: *lakekeeper-auth
+    networks: [default, catalog-auth]
+    depends_on:
+      openfga:
+        condition: service_healthy
+      dashboard-service:
+        condition: service_healthy
+
+  lakekeeper-init:
+    environment: *signing-key
+    volumes:
+      - catalog_auth:/catalog-auth:ro
+      - ./catalog-auth-setup.sh:/catalog-auth-setup.sh:ro
+    # Takes the commands of docker-compose.yml as its argument.
+    entrypoint: ["/bin/sh", "/catalog-auth-setup.sh"]
+
+  # So the Dashboard Service starts before Lakekeeper, and does not wait for the
+  # computing unit, which waits for Lakekeeper.
+  dashboard-service:
+    environment: *signing-key
+    volumes:
+      - catalog_auth:/catalog-auth:ro
+    depends_on: !override
+      catalog-auth-init:
+        condition: service_completed_successfully
+      workflow-compiling-service:
+        condition: service_healthy
+      file-service:
+        condition: service_healthy
+
+  result-service:
+    environment: *signing-key
+    volumes:
+      - catalog_auth:/catalog-auth:ro
+
+networks:
+  catalog-auth:
+    internal: true
+
+volumes:
+  catalog_auth:

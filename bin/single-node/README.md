@@ -200,6 +200,15 @@ $ docker compose up
 y // answer y to this prompt
 ```
 
+### Let an execution use only its own results
+Texera stores the results of each execution of a workflow in a namespace of their own, in its Iceberg catalog. You can have the catalog check that an execution uses no other namespace than its own. This adds one service to Texera, [OpenFGA](https://openfga.dev), which knows who may use what.
+
+Decide this before you launch Texera for the first time. To turn it on or off later, you have to [remove all data](#uninstall). It needs Docker Compose 2.24.4 or later. To turn it on, add these lines to the `.env` file:
+```
+COMPOSE_PATH_SEPARATOR=:
+COMPOSE_FILE=docker-compose.yml:docker-compose.catalog-auth.yml
+```
+
 ### Add more LLMs or providers
 Only Claude Haiku 4.5 is enabled by default. To add more LLMs, open `litellm-config.yaml` in the installation folder and append entries under `model_list`. Each entry follows this shape:
 ```diff
