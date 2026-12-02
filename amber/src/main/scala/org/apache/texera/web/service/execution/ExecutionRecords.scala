@@ -24,6 +24,7 @@ import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, Workflow
 import org.apache.texera.amber.core.workflow.TerminalWorkflowExecutionStatus
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.{
+  USER,
   USER_WAREHOUSE,
   WORKFLOW_EXECUTIONS,
   WORKFLOW_VERSION
@@ -35,11 +36,19 @@ import java.sql.Timestamp
 import scala.jdk.CollectionConverters._
 
 /**
+  * How a user is told about the status of an execution.
+  *
+  * @param linkBase where the user works with Texera.
+  */
+private[execution] final case class StatusEmail(address: String, linkBase: URI)
+
+/**
   * An execution as the database has it.
   *
   * @param warehouse   the warehouse it writes into; None for the shared one.
   * @param status      its status, as a code of `Utils.maptoStatusCode`.
   * @param updatedAtMs since when it has this status; None if it has the one that it was created with.
+  * @param email       None if the user did not ask for e-mails.
   */
 private[execution] final case class ExecutionRecord(
     executionId: ExecutionIdentity,
@@ -47,7 +56,8 @@ private[execution] final case class ExecutionRecord(
     warehouse: Option[String],
     status: Short,
     startedAtMs: Long,
-    updatedAtMs: Option[Long]
+    updatedAtMs: Option[Long],
+    email: Option[StatusEmail]
 ) {
   val logUri: URI = VFSURIFactory.createExecutionLogURI(workflowId, executionId, warehouse)
 
@@ -70,11 +80,15 @@ private[execution] object ExecutionRecords {
         USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME,
         WORKFLOW_EXECUTIONS.STATUS,
         WORKFLOW_EXECUTIONS.STARTING_TIME,
-        WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME
+        WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME,
+        WORKFLOW_EXECUTIONS.EMAIL_LINK_BASE,
+        USER.EMAIL
       )
       .from(WORKFLOW_EXECUTIONS)
       .join(WORKFLOW_VERSION)
       .on(WORKFLOW_VERSION.VID.eq(WORKFLOW_EXECUTIONS.VID))
+      .join(USER)
+      .on(USER.UID.eq(WORKFLOW_EXECUTIONS.UID))
       .leftJoin(USER_WAREHOUSE)
       .on(USER_WAREHOUSE.WHID.eq(WORKFLOW_EXECUTIONS.WHID))
       .where(
@@ -97,7 +111,11 @@ private[execution] object ExecutionRecords {
           Option(row.get(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME)),
           row.get(WORKFLOW_EXECUTIONS.STATUS),
           row.get(WORKFLOW_EXECUTIONS.STARTING_TIME).getTime,
-          Option(row.get(WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME)).map(_.getTime)
+          Option(row.get(WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME)).map(_.getTime),
+          for {
+            linkBase <- Option(row.get(WORKFLOW_EXECUTIONS.EMAIL_LINK_BASE))
+            address <- Option(row.get(USER.EMAIL))
+          } yield StatusEmail(address, URI.create(linkBase))
         )
       )
 

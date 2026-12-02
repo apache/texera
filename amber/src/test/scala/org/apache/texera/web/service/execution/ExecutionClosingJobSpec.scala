@@ -39,8 +39,9 @@ import org.scalatest.time.{Millis, Seconds, Span}
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{ConcurrentHashMap, ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
+import scala.jdk.CollectionConverters._
 
 class ExecutionClosingJobSpec
     extends DatabaseFlatSpec
@@ -95,6 +96,7 @@ class ExecutionClosingJobSpec
   }
 
   override protected def onBeforeEach(): Unit = {
+    emails.clear()
     insertUser(uid, "closing_job_user", "closing.job@example.com")
     insertWorkflow(wid, "closing_job_workflow")
     vid = insertWorkflowVersion(wid).getVid
@@ -104,7 +106,8 @@ class ExecutionClosingJobSpec
   private def execution(
       status: WorkflowAggregatedState = RUNNING,
       updatedAtSecond: Option[Int] = None,
-      whid: Option[Integer] = None
+      whid: Option[Integer] = None,
+      emailLinkBase: Option[String] = None
   ): Int = {
     val execution = new WorkflowExecutions
     execution.setVid(vid)
@@ -114,6 +117,7 @@ class ExecutionClosingJobSpec
     execution.setStartingTime(new Timestamp(startedAtMs))
     updatedAtSecond.foreach(second => execution.setLastUpdateTime(new Timestamp(atSecond(second))))
     whid.foreach(execution.setWhid)
+    emailLinkBase.foreach(execution.setEmailLinkBase)
     workflowExecutionsDao.insert(execution)
     execution.getEid
   }
@@ -126,12 +130,21 @@ class ExecutionClosingJobSpec
     (state, Option(row.getLastUpdateTime).map(_.getTime))
   }
 
+  /** The e-mails that were sent: to whom, with which link, about which status since when. */
+  private val emails = new ConcurrentLinkedQueue[(String, URI, WorkflowAggregatedState, Long)]()
+
   /** A job that takes an execution for lost after three looks in a row without a sign of life. */
-  private def jobOn(logs: Logs, nowSecond: => Int = 1000): ExecutionClosingJob =
+  private def jobOn(
+      logs: Logs,
+      nowSecond: => Int = 1000,
+      sendEmail: (ExecutionRecord, StatusEmail, WorkflowAggregatedState, Long) => Unit =
+        (_, email, state, sinceMs) => emails.add((email.address, email.linkBase, state, sinceMs))
+  ): ExecutionClosingJob =
     new ExecutionClosingJob(
       intervalSeconds = 60,
       lostAfterSeconds = 180,
       log = logs,
+      sendEmail = sendEmail,
       clock = () => atSecond(nowSecond)
     )
 
@@ -181,7 +194,7 @@ class ExecutionClosingJobSpec
       .getWhid
     val eid = execution(whid = Some(warehouse))
 
-    new ExecutionClosingJob(60, 180, logs, () => atSecond(1000), warehousesEnabled = true).runOnce()
+    new ExecutionClosingJob(60, 180, logs, warehousesEnabled = true).runOnce()
     statusOf(eid)._1 shouldBe COMPLETED
   }
 
@@ -316,6 +329,53 @@ class ExecutionClosingJobSpec
     jobOn(logs).runOnce()
     statusOf(broken)._1 shouldBe RUNNING
     others.map(statusOf(_)._1).distinct shouldBe Seq(COMPLETED)
+  }
+
+  "An e-mail" should "be sent for each status that the user is told about, to one who asked for it" in {
+    val logs = new Logs
+    val job = jobOn(logs)
+    val asked = execution(emailLinkBase = Some("https://texera.example.com/"))
+    val didNotAsk = execution()
+
+    Seq(READY -> 1, RUNNING -> 2, PAUSED -> 3, RUNNING -> 4, FAILED -> 5).foreach {
+      case (status, second) =>
+        Seq(asked, didNotAsk).foreach(logs.says(_, status, second))
+        job.runOnce()
+        job.runOnce()
+    }
+    val to = ("closing.job@example.com", URI.create("https://texera.example.com/"))
+    eventually {
+      emails.asScala.toList shouldBe
+        List((to._1, to._2, PAUSED, atSecond(3)), (to._1, to._2, FAILED, atSecond(5)))
+    }
+  }
+
+  it should "be sent once, however many Dashboard Services look at the execution" in {
+    val logs = new Logs
+    val jobs = (1 to 6).map(_ => jobOn(logs))
+    val eid = execution(emailLinkBase = Some("https://texera.example.com/"))
+    logs.says(eid, COMPLETED, 5)
+
+    jobs.map(job => new Thread(() => job.runOnce())).tapEach(_.start()).foreach(_.join())
+    Thread.sleep(50)
+    emails.asScala.map(_._3).toList shouldBe List(COMPLETED)
+  }
+
+  it should "not hold up the statuses when it cannot be sent" in {
+    val logs = new Logs
+    val mailServerAnswers = new CountDownLatch(1)
+    val job = jobOn(
+      logs,
+      sendEmail = (_, _, _, _) => {
+        mailServerAnswers.await(30, TimeUnit.SECONDS)
+        throw new RuntimeException("no mail server")
+      }
+    )
+    val eids = (1 to 3).map(_ => execution(emailLinkBase = Some("https://texera.example.com/")))
+    eids.foreach(logs.says(_, COMPLETED, 5))
+    job.runOnce()
+    eids.map(statusOf(_)._1).distinct shouldBe Seq(COMPLETED)
+    mailServerAnswers.countDown()
   }
 
   "A started job" should "run until it is stopped" in {

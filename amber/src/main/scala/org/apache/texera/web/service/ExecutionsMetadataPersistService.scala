@@ -81,6 +81,8 @@ object ExecutionsMetadataPersistService extends LazyLogging {
     * @param uid           user id that initiated the execution
     * @param engineVersion the version of Texera the workflow is executed with
     * @param logLocation   where the execution writes its replay log, if it writes one
+    * @param emailLinkBase where the user works with Texera, if they want e-mails about the status, see
+    *                      [[org.apache.texera.web.service.execution.ExecutionClosingJob]]
     */
   def insertNewExecution(
       executionId: ExecutionIdentity,
@@ -90,7 +92,8 @@ object ExecutionsMetadataPersistService extends LazyLogging {
       engineVersion: String,
       computingUnitId: Integer,
       warehouseId: Option[Int] = None,
-      logLocation: Option[URI] = None
+      logLocation: Option[URI] = None,
+      emailLinkBase: Option[URI] = None
   ): Unit = {
     // first retrieve the latest version of this workflow
     val vid = getLatestVersion(workflowId.id.toInt)
@@ -112,6 +115,7 @@ object ExecutionsMetadataPersistService extends LazyLogging {
     // The warehouse this run writes into (#6870); null = the shared default warehouse.
     warehouseId.foreach(id => newExecution.setWhid(id))
     logLocation.foreach(location => newExecution.setLogLocation(location.toString))
+    emailLinkBase.foreach(base => newExecution.setEmailLinkBase(base.toString))
 
     try {
       workflowExecutionsDao.insert(newExecution)

@@ -28,8 +28,10 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
 import org.apache.texera.amber.engine.common.ExecutionRecorder
 import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
+import org.apache.texera.web.service.WorkflowEmailNotifier
 import org.apache.texera.web.service.execution.ExecutionClosingJob._
 
+import java.time.Instant
 import java.util.concurrent.{
   ConcurrentHashMap,
   ExecutorService,
@@ -63,6 +65,17 @@ object ExecutionClosingJob {
   /** @param sinceMs since when an execution has this status, on the clock of its computing unit. */
   private final case class CurrentStatus(state: WorkflowAggregatedState, sinceMs: Long)
 
+  private def sendStatusEmail(
+      execution: ExecutionRecord,
+      email: StatusEmail,
+      state: WorkflowAggregatedState,
+      sinceMs: Long
+  ): Unit = {
+    val notifier =
+      new WorkflowEmailNotifier(execution.workflowId.id, email.address, email.linkBase)
+    notifier.sendStatusEmail(state, Instant.ofEpochMilli(sinceMs))
+  }
+
   private def daemon(name: String): ThreadFactory =
     (task: Runnable) => {
       val thread = new Thread(task, name)
@@ -81,11 +94,12 @@ object ExecutionClosingJob {
   * ends no execution.
   *
   * Several Dashboard Services can run this job at the same time. Each change of a status is made by one
-  * of them.
+  * of them, which also tells the user about it by e-mail, if they asked for that.
   *
   * @param intervalSeconds   how often the logs are read.
   * @param lostAfterSeconds  after how long without a sign of life an execution is lost.
   * @param log               where the logs are.
+  * @param sendEmail         tells a user about the status that an execution has since a time.
   * @param clock             the time now, in epoch milliseconds.
   * @param warehousesEnabled whether executions write into the warehouses of their users.
   */
@@ -93,6 +107,8 @@ class ExecutionClosingJob(
     intervalSeconds: Int = ApplicationConfig.executionClosingIntervalInSecs,
     lostAfterSeconds: Int = ApplicationConfig.executionClosingLostAfterInSecs,
     log: ExecutionLogStore = ExecutionLogStore,
+    sendEmail: (ExecutionRecord, StatusEmail, WorkflowAggregatedState, Long) => Unit =
+      sendStatusEmail,
     clock: () => Long = () => System.currentTimeMillis(),
     warehousesEnabled: Boolean = StorageConfig.warehouseEnabled
 ) extends Managed
@@ -114,6 +130,9 @@ class ExecutionClosingJob(
     Executors.newSingleThreadScheduledExecutor(daemon("execution-closing"))
   private val readers: ExecutorService =
     Executors.newFixedThreadPool(Concurrency, daemon("execution-closing-reader"))
+  // E-mails have a thread of their own, since a mail server can take its time.
+  private val mailer: ExecutorService =
+    Executors.newSingleThreadExecutor(daemon("execution-closing-mailer"))
 
   override def start(): Unit = {
     val task: Runnable = () =>
@@ -130,6 +149,7 @@ class ExecutionClosingJob(
   override def stop(): Unit = {
     scheduler.shutdownNow()
     readers.shutdownNow()
+    mailer.shutdown()
   }
 
   /** Looks once at each execution that has not ended, or may have been taken for lost by mistake. */
@@ -197,6 +217,17 @@ class ExecutionClosingJob(
     val sinceMs = current.sinceMs.min(clock()).max(execution.startedAtMs)
     if (ExecutionRecords.updateStatus(execution, maptoStatusCode(current.state), sinceMs)) {
       logger.info(s"The status of ${nameOf(execution)} is ${current.state.name}.")
+      if (WorkflowEmailNotifier.shouldSendEmail(current.state)) {
+        execution.email.foreach { email =>
+          mailer.execute { () =>
+            try sendEmail(execution, email, current.state, sinceMs)
+            catch {
+              case NonFatal(failure) =>
+                logger.warn(s"No e-mail was sent about ${nameOf(execution)}.", failure)
+            }
+          }
+        }
+      }
     }
   }
 

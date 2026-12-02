@@ -125,9 +125,9 @@ class WorkflowEmailNotifierSpec
     assert(subject == s"[Texera] Workflow $testWorkflowName ($testWid) Status: ${COMPLETED.name}")
   }
 
-  "createEmailContent" should "list the database-resolved name, the id, the state and the link" in {
+  "createEmailContent" should "list the database-resolved name, the id, the state, its time and the link" in {
     val content = notifierFor("http://texera.example.com:8080/dashboard") invokePrivate
-      createEmailContent(FAILED)
+      createEmailContent(FAILED, Instant.parse("2024-03-05T14:07:09Z"))
 
     // stripMargin + trim: a broken margin would leave the "|" prefixes and leading blank line.
     assert(content.startsWith("Hello,"))
@@ -138,12 +138,7 @@ class WorkflowEmailNotifierSpec
       content.contains(s"visiting: http://texera.example.com:8080/user/workspace/$testWid"),
       s"dashboard link missing from content:\n$content"
     )
-    assert(
-      content.linesIterator.exists(line =>
-        line.startsWith("- Timestamp: ") && line.endsWith("(UTC)")
-      ),
-      s"no UTC timestamp line in content:\n$content"
-    )
+    assert(content.contains("- Timestamp: March 5, 2024, 2:07:09"), content)
   }
 
   // ─── formatTimestamp ───────────────────────────────────────────────────────
@@ -214,7 +209,7 @@ class WorkflowEmailNotifierSpec
 
   "createEmailMessage" should "address the recipient and carry the subject and content for the state" in {
     val notifier = notifierFor("http://texera.example.com:8080/dashboard")
-    val message = notifier invokePrivate createEmailMessage(KILLED)
+    val message = notifier invokePrivate createEmailMessage(KILLED, Instant.now())
 
     assert(message.receiver == userEmail)
     // the assembled subject must match what the dedicated builder produces for the same state

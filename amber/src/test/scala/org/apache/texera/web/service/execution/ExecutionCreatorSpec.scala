@@ -299,7 +299,6 @@ class ExecutionCreatorSpec
     startedOn.getCuid shouldBe unit.getCuid
     start.computingUnitId shouldBe unit.getCuid
     start.catalogToken shouldBe Some("token-of-the-execution")
-    start.emailLinkBase shouldBe None
     authorization shouldBe token
     val plan = deployment.startedPlan
     plan.context.workflowId.id shouldBe wid
@@ -332,12 +331,13 @@ class ExecutionCreatorSpec
     deployment.mounted.loneElement shouldBe ((Set(named), unit.getCuid, token))
   }
 
-  it should "tell the unit where e-mails link to only when the user wants them" in {
-    val deployment = new Deployment()
+  it should "keep where e-mails link to only when the user wants them" in {
+    new Deployment().create(request)
+    executions.loneElement.getEmailLinkBase shouldBe null
 
-    deployment.create(request.copy(emailNotificationEnabled = true))
-
-    deployment.started.loneElement._2.emailLinkBase shouldBe Some("http://texera.example.com:8080/")
+    val eid = new Deployment().create(request.copy(emailNotificationEnabled = true))
+    workflowExecutionsDao.fetchOneByEid(eid.toInt).getEmailLinkBase shouldBe
+      "http://texera.example.com:8080/"
   }
 
   it should "give an execution without a name the name of the database" in {

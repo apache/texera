@@ -127,7 +127,8 @@ class ExecutionCreator(
       request.engineVersion,
       unit.getCuid,
       request.warehouseId,
-      replayLog
+      replayLog,
+      Option.when(request.emailNotificationEnabled)(requestUri.resolve("/"))
     )
     logger.info(
       s"Created execution ${executionId.id} of workflow ${request.wid} on computing unit " +
@@ -153,8 +154,7 @@ class ExecutionCreator(
         StartExecutionRequest(
           PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(plan)),
           unit.getCuid,
-          catalogToken,
-          Option.when(request.emailNotificationEnabled)(requestUri.resolve("/").toString)
+          catalogToken
         ),
         authorization
       )

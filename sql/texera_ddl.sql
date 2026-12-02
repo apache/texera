@@ -332,6 +332,9 @@ CREATE TABLE IF NOT EXISTS workflow_executions
     runtime_stats_uri   TEXT,
     runtime_stats_size  BIGINT DEFAULT 0,
     whid                INT,
+    -- Where the user works with Texera, for the link in the e-mails about the status of the execution.
+    -- Without it, no e-mail is sent.
+    email_link_base     TEXT,
     FOREIGN KEY (vid) REFERENCES workflow_version(vid) ON DELETE CASCADE,
     FOREIGN KEY (uid) REFERENCES "user"(uid) ON DELETE CASCADE,
     FOREIGN KEY (cuid) REFERENCES workflow_computing_unit(cuid) ON DELETE CASCADE,
