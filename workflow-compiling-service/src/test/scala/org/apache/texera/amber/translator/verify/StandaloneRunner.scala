@@ -620,10 +620,19 @@ object StandaloneRunner extends LazyLogging {
     // An exported script hands every operator drawn from one port the same
     // frame, so a body that writes to its input changes what the others read.
     // The check compares values rather than reading the body, so it also sees a
-    // write through an alias or an augmented assignment. The copy goes through
-    // pickle because `copy(deep=True)` shares a list or model held in a cell.
+    // write through an alias or an augmented assignment. A list or model in a
+    // cell is compared by its pickle: `copy(deep=True)` shares the object, and a
+    // model unpickled into a new object never equals the one it came from.
     val inputNames = inputs.keys.toSeq.sorted.map(n => s"in${n}df")
-    inputNames.foreach(v => sb.append(s"_texera_${v}_before = pickle.loads(pickle.dumps($v))\n"))
+    if (inputNames.nonEmpty) {
+      sb.append("def _texera_snapshot(df):\n")
+      sb.append("    _s = df.copy(deep=True)\n")
+      sb.append("    for _i in range(_s.shape[1]):\n")
+      sb.append("        if _s.dtypes.iloc[_i] == object:\n")
+      sb.append("            _s.isetitem(_i, df.iloc[:, _i].map(pickle.dumps))\n")
+      sb.append("    return _s\n")
+    }
+    inputNames.foreach(v => sb.append(s"_texera_${v}_before = _texera_snapshot($v)\n"))
 
     sb.append("# ── operator body ──\n")
     sb.append(body)
@@ -632,7 +641,7 @@ object StandaloneRunner extends LazyLogging {
 
     inputNames.foreach { v =>
       val message = py(s"the operator changed $v, which other branches also read")
-      sb.append(s"if not $v.equals(_texera_${v}_before):\n")
+      sb.append(s"if not _texera_snapshot($v).equals(_texera_${v}_before):\n")
       sb.append(s"    raise RuntimeError($message)\n")
     }
 
