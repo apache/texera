@@ -30,6 +30,7 @@ import org.apache.texera.amber.core.workflow.{
   WorkflowSettings
 }
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
+import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW_EXECUTIONS
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.model.http.request.execution.{
   CreateExecutionRequest,
@@ -117,7 +118,7 @@ class ExecutionCreator(
       executionId,
       workflowId,
       uid,
-      request.executionName,
+      Option(request.executionName).getOrElse(""),
       request.engineVersion,
       unit.getCuid,
       request.warehouseId,
@@ -159,6 +160,10 @@ class ExecutionCreator(
     if (request == null) refuse("The request has no body.")
     if (request.logicalPlan == null || !request.logicalPlan.isObject) {
       refuse("The request names no workflow to execute.")
+    }
+    val longestName = WORKFLOW_EXECUTIONS.NAME.getDataType.length()
+    if (Option(request.executionName).exists(_.length > longestName)) {
+      refuse(s"The name of an execution can have at most $longestName characters.")
     }
     request.replayFromExecution.foreach { replay =>
       if (Option(replay.interaction).forall(_.isBlank)) {

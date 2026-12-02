@@ -361,6 +361,17 @@ class ExecutionCreatorSpec
     executions shouldBe empty
   }
 
+  it should "refuse a name that the database does not take, before it compiles" in {
+    val deployment = new Deployment()
+
+    deployment.refusalOf(request.copy(executionName = "x" * 129)) shouldBe
+      (400, "The name of an execution can have at most 128 characters.")
+    deployment.steps shouldBe empty
+
+    deployment.create(request.copy(executionName = "x" * 128))
+    executions.loneElement.getName should have length 128
+  }
+
   // ---- replay ----
 
   it should "say in the row and in the plan where the replay log goes, when logs are kept" in {
