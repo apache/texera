@@ -385,7 +385,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
   it should "write the cost hints of many operators in the same order" in {
     val hints = ('a' to 'z').map(name => name.toString -> name.toDouble)
     val texts = Seq(hints, hints.reverse).map(hints =>
-      assertRoundTrips(planOf().copy(context = context(costHints = hints.toMap)))
+      assertRoundTrips(planOf(operator("op")).copy(context = context(costHints = hints.toMap)))
     )
     assert(texts.distinct.size == 1)
   }

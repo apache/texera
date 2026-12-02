@@ -97,8 +97,10 @@ class RunCompilationResource {
     val compiler =
       compilerFor(request.workflowId, request.executionId, user, settings, request.warehouse)
     try {
-      val plan = compiler.compile(workflow).executionPlanOrThrow
-      Response.ok(PlanResponse(PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(plan)))).build()
+      val plan = PhysicalPlanCodec.encode(compiler.compile(workflow).executionPlanOrThrow)
+      // Refuses a plan that cannot be executed, for example one without operators.
+      PhysicalPlanCodec.decode(plan)
+      Response.ok(PlanResponse(PhysicalPlanCodec.toJson(plan))).build()
     } catch {
       case failed: WorkflowCompilationFailed =>
         val status = Response.Status.BAD_REQUEST

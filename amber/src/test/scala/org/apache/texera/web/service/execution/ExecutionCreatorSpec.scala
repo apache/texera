@@ -20,7 +20,13 @@
 package org.apache.texera.web.service.execution
 
 import com.fasterxml.jackson.databind.node.ObjectNode
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.virtualidentity.{
+  ExecutionIdentity,
+  OperatorIdentity,
+  PhysicalOpIdentity,
+  WorkflowIdentity
+}
 import org.apache.texera.amber.core.workflow._
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.dao.DatabaseFlatSpec
@@ -123,8 +129,14 @@ class ExecutionCreatorSpec
           request.settings,
           warehouse = request.warehouse
         )
+        val limit = PhysicalOp(
+          PhysicalOpIdentity(OperatorIdentity("limit-1"), "main"),
+          context.workflowId,
+          context.executionId,
+          OpExecWithClassName("org.example.LimitOpExec", "")
+        )
         PhysicalPlanCodec.toJson(
-          PhysicalPlanCodec.encode(ExecutionPlan(context, PhysicalPlan(Set.empty, Set.empty)))
+          PhysicalPlanCodec.encode(ExecutionPlan(context, PhysicalPlan(Set(limit), Set.empty)))
         )
       }
       override def updateFor(request: UpdateRequest, authorization: String): String = fail()

@@ -23,13 +23,17 @@ import com.google.protobuf.timestamp.Timestamp
 import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
+import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{
   EmbeddedControlMessageIdentity,
   ExecutionIdentity,
+  OperatorIdentity,
+  PhysicalOpIdentity,
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{
   ExecutionPlan,
+  PhysicalOp,
   PhysicalPlan,
   PhysicalPlanCodec,
   ReplaySource,
@@ -335,7 +339,14 @@ class WorkflowExecutionServiceSpec
 
   "WorkflowExecutionService.readPlan" should
     "read the execution of a plan, as one of this computing unit" in {
+    val limit = PhysicalOp(
+      PhysicalOpIdentity(OperatorIdentity("limit"), "main"),
+      emptyPlan.context.workflowId,
+      emptyPlan.context.executionId,
+      OpExecWithClassName("org.example.LimitOpExec", "")
+    )
     val sent = emptyPlan.copy(
+      plan = PhysicalPlan(Set(limit), Set.empty),
       replay = Some(ReplaySource(new URI("file:///logs/7/41/"), "Replay_1")),
       replayLog = Some(new URI("file:///logs/7/42/"))
     )

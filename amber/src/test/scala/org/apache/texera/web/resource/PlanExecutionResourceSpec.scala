@@ -124,15 +124,23 @@ class PlanExecutionResourceSpec
       post("/execution/start", objectMapper.createObjectNode().put("plan", plan), as)
   }
 
-  private def planOf(executionId: Long, operators: PhysicalOp*): String =
+  /** The plan of one Python UDF, which reads the datasets of `mounts`. */
+  private def planOf(executionId: Long, mounts: String*): String = {
+    val udf = PhysicalOp(
+      PhysicalOpIdentity(OperatorIdentity("udf"), "main"),
+      WorkflowIdentity(wid),
+      ExecutionIdentity(executionId),
+      OpExecWithCode("# the code", "python")
+    ).withRepositoryMounts(Option.when(mounts.nonEmpty)(RepositoryMounts(mounts.toSet)))
     PhysicalPlanCodec.toJson(
       PhysicalPlanCodec.encode(
         ExecutionPlan(
           new WorkflowContext(WorkflowIdentity(wid), ExecutionIdentity(executionId)),
-          PhysicalPlan(operators.toSet, Set.empty)
+          PhysicalPlan(Set(udf), Set.empty)
         )
       )
     )
+  }
 
   "POST /api/execution/start" should "start the execution of the plan, as one of this unit" in {
     val routes = new Routes
@@ -167,16 +175,9 @@ class PlanExecutionResourceSpec
   }
 
   it should "answer why it cannot execute a plan that names a dataset" in {
-    val executionId = newExecutionId()
-    val udf = PhysicalOp(
-      PhysicalOpIdentity(OperatorIdentity("udf"), "main"),
-      WorkflowIdentity(wid),
-      ExecutionIdentity(executionId),
-      OpExecWithCode("print('dataset-1:abc')", "python")
-    ).withRepositoryMounts(Some(RepositoryMounts(Set("dataset-1:abc"))))
     // Nothing is mounted here, and neither is it on a local unit.
     val routes = new Routes()
-    routes.start(planOf(executionId, udf)) shouldBe
+    routes.start(planOf(newExecutionId(), "dataset-1:abc")) shouldBe
       ((500, "TEXERA_MOUNT_IN_POD_ROOT is not set in this computing unit."))
     routes.started shouldBe empty
   }

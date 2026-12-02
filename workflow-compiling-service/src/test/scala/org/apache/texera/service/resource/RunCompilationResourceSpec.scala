@@ -236,6 +236,21 @@ class RunCompilationResourceSpec
     answer.has("operatorErrors") shouldBe false
   }
 
+  it should "refuse a workflow that compiles, but cannot be executed" in {
+    val withoutOperators = planRequest(chain())
+    val withEmptyBatches = planRequest(chain(textOp("north")))
+    withEmptyBatches.withObject("/settings").put("dataTransferBatchSize", 0)
+
+    Seq(
+      withoutOperators -> "The plan has no operators.",
+      withEmptyBatches -> "The plan has a batch size of 0, but needs at least 1."
+    ).foreach {
+      case (request, message) =>
+        val (status, answer) = post("/compile/run", request, owner)
+        (status, answer.get("message").asText()) shouldBe ((400, message))
+    }
+  }
+
   it should "refuse a request without a workflow, or without settings" in {
     Seq("logicalPlan", "settings").foreach { field =>
       val request = planRequest(chain(textOp("north")))
