@@ -742,7 +742,9 @@ describe("ExecuteWorkflowService", () => {
       expect(service.getErrorMessages()[0].message).toContain("504 Gateway Timeout");
     }));
 
-    it("keeps what the computing unit said about an execution that it could not start", fakeAsync(() => {
+    it("keeps what the computing unit has reported since, and says why the request failed", fakeAsync(() => {
+      // It reports on the execution that it could not start, or on one that somebody else started meanwhile.
+      const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
       const error = operatorError("udf");
       emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Completed, executionId: 1 });
       service.executeWorkflow("exec");
@@ -752,6 +754,7 @@ describe("ExecuteWorkflowService", () => {
       request.flush({ message: "udf has no input" }, { status: 502, statusText: "Bad Gateway" });
 
       expect(service.getErrorMessages()).toEqual([error]);
+      expect(errorSpy).toHaveBeenCalledWith("udf has no input");
     }));
 
     it("still fails when the computing unit only repeats the state of the execution before", fakeAsync(() => {
@@ -990,6 +993,36 @@ describe("ExecuteWorkflowService", () => {
 
       expect(errorSpy).toHaveBeenCalledWith("Limit refers to loop variables.");
       expect(infoSpy).not.toHaveBeenCalled();
+    });
+
+    // Resuming goes straight to the computing unit. It would get there before the change, which is compiled first.
+    describe("that is on its way when the execution is resumed", () => {
+      let wsSendSpy: ReturnType<typeof vi.spyOn>;
+
+      beforeEach(() => {
+        wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
+        emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Paused, executionId: 12 });
+        service.modifyOperatorLogic("1");
+        service.resumeWorkflow();
+        service.resumeWorkflow();
+        expect(wsSendSpy).not.toHaveBeenCalled();
+      });
+
+      it("is made first", () => {
+        changeRequest().flush(null);
+        expect(wsSendSpy.mock.calls).toEqual([["WorkflowResumeRequest", {}]]);
+      });
+
+      it("does not keep the execution paused when it is refused", () => {
+        changeRequest().flush({ message: "no" }, { status: 400, statusText: "Bad Request" });
+        expect(wsSendSpy.mock.calls).toEqual([["WorkflowResumeRequest", {}]]);
+      });
+
+      it("resumes nothing that is not paused any more", () => {
+        emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Killed, executionId: 12 });
+        changeRequest().flush(null);
+        expect(wsSendSpy).not.toHaveBeenCalled();
+      });
     });
 
     it("requires a paused execution", () => {

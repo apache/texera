@@ -22,6 +22,8 @@ import { HttpErrorResponse } from "@angular/common/http";
 import {
   BehaviorSubject,
   combineLatest,
+  finalize,
+  first,
   interval,
   Observable,
   Subject,
@@ -153,6 +155,9 @@ export class ExecuteWorkflowService {
   private startRequest = Subscription.EMPTY;
   /** Whether the execution is to be killed as soon as it has started. */
   private killOnceStarted = false;
+  /** How many changes of operators are not answered yet. */
+  private readonly pendingChanges = new BehaviorSubject(0);
+  private resumeRequest = Subscription.EMPTY;
 
   constructor(
     private workflowActionService: WorkflowActionService,
@@ -411,9 +416,12 @@ export class ExecuteWorkflowService {
           }
         },
         error: (failure: unknown) => {
-          // A computing unit that got as far as to report on the execution knows more about the failure.
           if ((this.executionId ?? 0) <= executionBefore) {
             this.updateExecutionState({ state: ExecutionState.Failed, errorMessages: errorsOf(failure) });
+          } else {
+            // The computing unit has reported on this execution, and knows more about the failure. Or somebody
+            // else has started one meanwhile.
+            this.notificationService.error(reasonOf(failure));
           }
         },
       });
@@ -493,7 +501,13 @@ export class ExecuteWorkflowService {
     if (this.currentState.state !== ExecutionState.Paused) {
       throw new Error("cannot resume workflow, the current execution state is " + this.currentState.state);
     }
-    this.workflowWebsocketService.send("WorkflowResumeRequest", {});
+    // A change goes through the Dashboard Service, and is refused once the execution goes on.
+    this.resumeRequest.unsubscribe();
+    this.resumeRequest = this.pendingChanges.pipe(first(pending => pending === 0)).subscribe(() => {
+      if (this.currentState.state === ExecutionState.Paused) {
+        this.workflowWebsocketService.send("WorkflowResumeRequest", {});
+      }
+    });
   }
 
   public skipTuples(workers: ReadonlyArray<string>): void {
@@ -518,10 +532,14 @@ export class ExecuteWorkflowService {
       throw new Error("cannot modify logic, the paused execution is not known");
     }
     const workflow = ExecuteWorkflowService.getLogicalPlanRequest(this.workflowActionService.getTexeraGraph());
-    this.workflowExecutionsService.changeOperator(this.executionId, operatorID, workflow).subscribe({
-      next: () => this.notificationService.info("reconfiguration registered"),
-      error: (failure: unknown) => this.notificationService.error(reasonOf(failure)),
-    });
+    this.pendingChanges.next(this.pendingChanges.value + 1);
+    this.workflowExecutionsService
+      .changeOperator(this.executionId, operatorID, workflow)
+      .pipe(finalize(() => this.pendingChanges.next(this.pendingChanges.value - 1)))
+      .subscribe({
+        next: () => this.notificationService.info("reconfiguration registered"),
+        error: (failure: unknown) => this.notificationService.error(reasonOf(failure)),
+      });
   }
 
   public getExecutionStateStream(): Observable<{
@@ -555,6 +573,7 @@ export class ExecuteWorkflowService {
   public resetExecutionAndWorkers(): void {
     // What becomes of a request that is still open is no longer of interest here.
     this.startRequest.unsubscribe();
+    this.resumeRequest.unsubscribe();
     this.executionId = undefined;
     this.updateExecutionState({ state: ExecutionState.Uninitialized });
     this.assignedWorkerIds.clear();
