@@ -47,7 +47,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowResource,
   WorkflowVersionResource
 }
-import org.apache.texera.web.service.execution.ExecutionClosingJob
+import org.apache.texera.web.service.execution.{ExecutionClosingJob, ReplayLogCleanUpJob}
 import org.eclipse.jetty.server.Server
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder, FilterMapping}
@@ -296,10 +296,9 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       databaseReachable,
       "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
     )
-    ranEnvironment.lifecycle().getManagedObjects.asScala.count {
-      case managed: JettyManaged => managed.getManaged.isInstanceOf[ExecutionClosingJob]
-      case _                     => false
-    } shouldBe 1
+    ranEnvironment.lifecycle().getManagedObjects.asScala.collect {
+      case managed: JettyManaged => managed.getManaged.getClass
+    } should contain allOf (classOf[ExecutionClosingJob], classOf[ReplayLogCleanUpJob])
   }
 
   it should "install the JWT auth stack and role enforcement" in {

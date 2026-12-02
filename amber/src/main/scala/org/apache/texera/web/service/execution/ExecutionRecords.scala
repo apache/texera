@@ -178,6 +178,26 @@ private[execution] object ExecutionRecords {
         .map(eid => ExecutionIdentity(eid.longValue))
     }
 
+  /** Where the replay logs are of the executions that ended before `endedBeforeMs`. */
+  def replayLogsOfThoseEndedBefore(endedBeforeMs: Long): List[(ExecutionIdentity, String)] =
+    context
+      .select(WORKFLOW_EXECUTIONS.EID, WORKFLOW_EXECUTIONS.LOG_LOCATION)
+      .from(WORKFLOW_EXECUTIONS)
+      .where(WORKFLOW_EXECUTIONS.LOG_LOCATION.ne(""))
+      .and(WORKFLOW_EXECUTIONS.STATUS.in(TerminalWorkflowExecutionStatus.dbStatuses: _*))
+      .and(WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME.lt(new Timestamp(endedBeforeMs)))
+      .fetch()
+      .asScala
+      .toList
+      .map(row => (ExecutionIdentity(row.value1.longValue), row.value2))
+
+  def forgetReplayLog(executionId: ExecutionIdentity): Unit =
+    context
+      .update(WORKFLOW_EXECUTIONS)
+      .setNull(WORKFLOW_EXECUTIONS.LOG_LOCATION)
+      .where(WORKFLOW_EXECUTIONS.EID.eq(executionId.id.toInt))
+      .execute()
+
   /**
     * Records where an execution is going to keep the results that its workflow keeps. The plan says
     * which ones these are, so they can be listed as soon as it starts.

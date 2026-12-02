@@ -53,7 +53,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowResource,
   WorkflowVersionResource
 }
-import org.apache.texera.web.service.execution.ExecutionClosingJob
+import org.apache.texera.web.service.execution.{ExecutionClosingJob, ReplayLogCleanUpJob}
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder}
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
@@ -162,6 +162,7 @@ class TexeraWebApplication
     environment.jersey.register(classOf[WarehouseResource])
 
     environment.lifecycle().manage(new ExecutionClosingJob())
+    environment.lifecycle().manage(new ReplayLogCleanUpJob())
 
     AuthResource.createAdminUser()
 
