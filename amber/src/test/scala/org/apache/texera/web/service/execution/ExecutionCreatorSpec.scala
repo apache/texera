@@ -20,11 +20,10 @@
 package org.apache.texera.web.service.execution
 
 import com.fasterxml.jackson.databind.node.ObjectNode
-import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.executor.{InputFile, OpExecWithCode, OperatorInputs}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
-  PhysicalOpIdentity,
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow._
@@ -100,11 +99,14 @@ class ExecutionCreatorSpec
   /**
     * A creator whose steps note that they were done, and whether the execution was recorded by then.
     * The first three parameters are what happens in a step besides, such as a failure.
+    *
+    * @param operators the plan that the workflow is compiled to
     */
   private class Deployment(
       whenCompiling: => Unit = (),
       whenLinking: => Unit = (),
       whenStarting: => Unit = (),
+      operators: Set[PhysicalOp] = Set(operator),
       warehousesEnabled: Boolean = false,
       replayLogRoot: Option[URI] = None
   ) {
@@ -129,15 +131,9 @@ class ExecutionCreatorSpec
           request.settings,
           warehouse = request.warehouse
         )
-        val limit = PhysicalOp(
-          PhysicalOpIdentity(OperatorIdentity("limit-1"), "main"),
-          context.workflowId,
-          context.executionId,
-          OpExecWithClassName("org.example.LimitOpExec", "")
-        )
-        PhysicalPlanCodec.toJson(
-          PhysicalPlanCodec.encode(ExecutionPlan(context, PhysicalPlan(Set(limit), Set.empty)))
-        )
+        val plan =
+          PhysicalPlan(operators.map(_.copy(executionId = context.executionId)), Set.empty)
+        PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(ExecutionPlan(context, plan)))
       }
       override def updateFor(request: UpdateRequest, authorization: String): String = fail()
     }
@@ -161,13 +157,20 @@ class ExecutionCreatorSpec
     private val creator = new ExecutionCreator(
       compiler,
       costHints = workflowId => Map(s"operator of ${workflowId.id}" -> 1.5),
-      linker = (plan, _) => { did("link"); whenLinking; plan },
+      linker = (plan, user) => {
+        did("link")
+        whenLinking
+        plan.copy(operators = plan.operators.map(op => op.withInputs(linkedFor(user, op.inputs))))
+      },
       namespaces = plan => { did("namespace"); plan },
       access = _ => { did("access"); Some("token-of-the-execution") },
       units,
       warehousesEnabled,
       replayLogRoot
     )
+
+    private def linkedFor(user: User, inputs: OperatorInputs): OperatorInputs =
+      inputs.copy(files = inputs.files.map(_.copy(url = s"link of ${user.getUid}")))
 
     def create(request: CreateExecutionRequest, as: User = user): Long =
       creator.create(request, as, token, requestUri).id
@@ -181,6 +184,14 @@ class ExecutionCreatorSpec
     def startedPlan: ExecutionPlan =
       PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(started.last._2.plan))
   }
+
+  private def operator: PhysicalOp =
+    PhysicalOp.oneToOnePhysicalOp(
+      WorkflowIdentity(wid),
+      ExecutionIdentity(1),
+      OperatorIdentity("udf"),
+      OpExecWithCode("code", "python")
+    )
 
   private def logicalPlan: ObjectNode = {
     val plan = objectMapper.createObjectNode()
@@ -272,6 +283,17 @@ class ExecutionCreatorSpec
     plan.context.costHints shouldBe Map(s"operator of $wid" -> 1.5)
     plan.replay shouldBe None
     plan.replayLog shouldBe None
+  }
+
+  it should "start the operators with links to their files" in {
+    val file = InputFile("dataset:///dataset-1/d4t4/a.csv", "s3://texera-dataset/data/1")
+    val scan = operator.withInputs(OperatorInputs(files = Seq(file)))
+    val deployment = new Deployment(operators = Set(scan))
+
+    deployment.create(request)
+
+    deployment.startedPlan.plan.operators.loneElement.inputs.files.loneElement shouldBe
+      file.copy(url = s"link of $owner")
   }
 
   it should "tell the unit where e-mails link to only when the user wants them" in {

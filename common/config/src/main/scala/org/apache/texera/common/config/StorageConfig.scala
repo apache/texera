@@ -118,6 +118,7 @@ object StorageConfig {
   var inputLinksEndpoint: String = conf.getString("storage.input-links.endpoint")
   val inputLinksLifetimeSeconds: Long =
     requireLinkLifetime(conf.getLong("storage.input-links.lifetime-seconds"))
+  val inputLinksByNameEndpoint: String = conf.getString("storage.input-links.by-name-endpoint")
 
   // Staged file cleanup specifics
   val cleanupEnabled: Boolean = conf.getBoolean("storage.cleanup.enabled")

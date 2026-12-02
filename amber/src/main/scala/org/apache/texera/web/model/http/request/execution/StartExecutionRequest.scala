@@ -23,8 +23,9 @@ package org.apache.texera.web.model.http.request.execution
   * The body of `POST /api/execution/start` on a computing unit: an execution that the Dashboard
   * Service created, for the unit to start.
   *
-  * @param plan            the physical plan, as the text `PhysicalPlanCodec` writes. It can hold a
-  *                        password, for example of a SQL source, so it is never logged or stored.
+  * @param plan            the physical plan, as the text `PhysicalPlanCodec` writes. It holds links to
+  *                        the input files, and can hold a password, for example of a SQL source, so it
+  *                        is never logged or stored.
   * @param computingUnitId the unit the execution was created for: locally, one process serves all of
   *                        them
   * @param catalogToken    what the execution uses the Iceberg catalog with (#9833)

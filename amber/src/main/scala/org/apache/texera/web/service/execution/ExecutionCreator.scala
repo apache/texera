@@ -71,17 +71,18 @@ object ExecutionCreator {
   *  1. '''Start''': the plan is sent to the computing unit, which executes it.
   *
   * An execution that fails in one of the last two steps is recorded as failed, and the user sees
-  * why. The plan can hold a password, for example of a SQL source, so it only goes to the computing
-  * unit: it is not answered to the user, not stored and not logged.
+  * why. The plan holds links to the input files, and it can hold a password, for example of a SQL
+  * source. So it only goes to the computing unit: it is not answered to the user, not stored and not
+  * logged.
   *
-  * @param linker     adds a link to each input file to the plan (#5013)
+  * @param linker     adds a link to each input file to the plan
   * @param namespaces creates the namespace the execution writes into (#9831)
   * @param access     gives the execution access to its namespace (#9833)
   */
 class ExecutionCreator(
     compiler: WorkflowCompilingClient = new HttpWorkflowCompilingClient(),
     costHints: WorkflowIdentity => Map[String, Double] = CostHints.load,
-    linker: InputLinker = InputLinker.None,
+    linker: InputLinker = LakeFSInputLinker.forDeployment,
     namespaces: ExecutionNamespaces = ExecutionNamespaces.None,
     access: CatalogAccess = CatalogAccess.None,
     units: ComputingUnitClient = new HttpComputingUnitClient(),
@@ -132,8 +133,9 @@ class ExecutionCreator(
     try {
       // 4. Complete
       compiled.context.costHints = costHints(workflowId)
-      val linked = linker.link(compiled.copy(replay = replay, replayLog = replayLog), uid)
-      val plan = namespaces.create(linked)
+      val linked = linker.link(compiled.plan, user)
+      val plan =
+        namespaces.create(compiled.copy(plan = linked, replay = replay, replayLog = replayLog))
       val catalogToken = access.grant(plan)
 
       // 5. Start
