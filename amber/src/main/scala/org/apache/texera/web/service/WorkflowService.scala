@@ -63,6 +63,7 @@ import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
+import org.apache.texera.web.service.execution.CostHints
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.apache.texera.web.{SubscriptionManager, WorkflowLifecycleManager}
@@ -246,6 +247,7 @@ class WorkflowService(
 
       val workflowContext: WorkflowContext = createWorkflowContext()
       workflowContext.warehouse = warehouseName
+      workflowContext.costHints = CostHints.load(workflowId)
       var coordinatorConf = CoordinatorConfig.default
 
       // clean up results from previous run
