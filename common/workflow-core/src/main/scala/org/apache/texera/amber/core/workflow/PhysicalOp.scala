@@ -21,7 +21,7 @@ package org.apache.texera.amber.core.workflow
 
 import com.fasterxml.jackson.annotation.{JsonIgnore, JsonIgnoreProperties}
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithCode}
+import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithCode, OperatorInputs}
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -171,7 +171,8 @@ object PhysicalOp {
     "propagateSchema", // function type, so ignore it
     "locationPreference", // ignore it for the deserialization
     "partitionRequirement", // ignore it for deserialization
-    "repositoryMounts" // only a plan made for an execution has them
+    "repositoryMounts", // only a plan made for an execution has them
+    "inputs" // may contain links, which are secrets
   )
 )
 case class PhysicalOp(
@@ -220,7 +221,9 @@ case class PhysicalOp(
     // name of the PVE to execute within
     pveName: String = "",
     // the datasets and models that the code reads (see RepositoryMounts)
-    repositoryMounts: Option[RepositoryMounts] = None
+    repositoryMounts: Option[RepositoryMounts] = None,
+    // what the operator reads from outside the execution
+    inputs: OperatorInputs = OperatorInputs()
 ) extends LazyLogging {
 
   // all the "dependee" links are also blocking
@@ -401,6 +404,13 @@ case class PhysicalOp(
 
   def withRepositoryMounts(mounts: Option[RepositoryMounts]): PhysicalOp = {
     this.copy(repositoryMounts = mounts)
+  }
+
+  /**
+    * creates a copy that reads the given inputs from outside the execution
+    */
+  def withInputs(inputs: OperatorInputs): PhysicalOp = {
+    this.copy(inputs = inputs)
   }
 
   /**

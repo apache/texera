@@ -112,6 +112,8 @@ message StoredPhysicalOp {
   // as "<repositoryName>:<commitHash>". The code names them the same way, and the computing unit
   // puts its own directories there (UdfRepositoryDirectories).
   repeated string repositoryMounts = 13;
+  // Absent: the operator reads nothing from outside the execution.
+  OperatorInputs inputs = 15;
   // The name of the Python virtual environment on the computing unit that the operator's workers
   // run in. Empty: the engine's own environment.
   string pveName = 16;

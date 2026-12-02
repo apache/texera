@@ -184,7 +184,29 @@
           },
           "schema": 1
         }
-      ]
+      ],
+      "inputs": {
+        "files": [
+          {
+            "name": "dataset:///dataset-12/97fd4c2a/r%C3%A9sum%C3%A9.csv",
+            "address": "s3://texera-dataset/dataset-12/data/c8a",
+            "url": "http://texera-rustfs:9000/texera-dataset/dataset-12/data/c8a?X-Amz-Signature=0a1b",
+            "expiresAtMs": "1767225600000"
+          }
+        ],
+        "listing": {
+          "versionPath": "/dataset/ada@texera.io/letters/v1",
+          "files": [
+            "2024/é.txt",
+            "a.txt"
+          ]
+        },
+        "csvParserMaxColumns": 512,
+        "linksByName": {
+          "endpoint": "http://file-service:9092/api/input-link",
+          "token": "token"
+        }
+      }
     },
     {
       "id": {

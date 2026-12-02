@@ -19,7 +19,15 @@
 
 package org.apache.texera.amber.core.workflow
 
-import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName, OpExecWithCode}
+import org.apache.texera.amber.core.executor.{
+  FileListing,
+  InputFile,
+  LinksByName,
+  OpExecInitInfo,
+  OpExecWithClassName,
+  OpExecWithCode,
+  OperatorInputs
+}
 import org.apache.texera.amber.core.storedplan.StoredWorkflowSettings.{ExecutionMode => StoredMode}
 import org.apache.texera.amber.core.storedplan.{
   StoredAttribute,
@@ -112,7 +120,21 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     operator("scan").copy(
       opExecInitInfo = OpExecWithClassName("org.example.ScanOpExec", """{"file":"résumé.csv"}"""),
       parallelizable = false,
-      locationPreference = Some(PreferCoordinator)
+      locationPreference = Some(PreferCoordinator),
+      inputs = OperatorInputs(
+        files = Seq(
+          InputFile(
+            "dataset:///dataset-12/97fd4c2a/r%C3%A9sum%C3%A9.csv",
+            "s3://texera-dataset/dataset-12/data/c8a",
+            "http://texera-rustfs:9000/texera-dataset/dataset-12/data/c8a?X-Amz-Signature=0a1b",
+            1767225600000L
+          )
+        ),
+        listing =
+          Some(FileListing("/dataset/ada@texera.io/letters/v1", Seq("2024/é.txt", "a.txt"))),
+        csvParserMaxColumns = Some(512),
+        linksByName = Some(LinksByName("http://file-service:9092/api/input-link", "token"))
+      )
     ),
     outputs = Seq(OutputPort(port0, "rows") -> everyType)
   )
@@ -270,6 +292,16 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       assertRoundTrips(planOf(operator("op").copy(suggestedWorkerNum = workers)))
     )
     Seq("", "my env").foreach(name => assertRoundTrips(planOf(operator("op").withPveName(name))))
+  }
+
+  it should "keep every input, also one that is there but empty" in {
+    Seq(
+      OperatorInputs(),
+      OperatorInputs(files = Seq(InputFile("a"), InputFile("b", "s3://x/b", "http://x/b", 1L))),
+      OperatorInputs(listing = Some(FileListing())),
+      OperatorInputs(csvParserMaxColumns = Some(0)),
+      OperatorInputs(linksByName = Some(LinksByName()))
+    ).foreach(inputs => assertRoundTrips(planOf(operator("op").withInputs(inputs))))
   }
 
   it should "keep every output mode, execution mode and warehouse, and the largest ids" in {

@@ -30,7 +30,7 @@ import org.apache.texera.dao.jooq.generated.tables.User.USER
 import org.apache.texera.service.resource.{ResourceAccess, ResourceTables}
 import org.jooq.{DSLContext, Record}
 
-import java.net.{URI, URLEncoder}
+import java.net.{URI, URLDecoder, URLEncoder}
 import java.nio.charset.StandardCharsets
 import java.nio.file.Paths
 import scala.jdk.CollectionConverters.IteratorHasAsScala
@@ -195,6 +195,18 @@ object FileResolver {
         throw new FileNotFoundException(s"Versioned-resource file $fileName not found.")
     }
   }
+
+  /**
+    * What a message calls a file that was resolved: its path in the version of the dataset or model,
+    * which is all that the URI has of the name that the user knows.
+    *   dataset:///dataset-15/adeq233td/dir/f.csv -> dir/f.csv
+    */
+  def pathInVersion(file: URI): String =
+    file.getPath
+      .split('/')
+      .drop(3) // the empty string before the first slash, the repository and the version
+      .map(URLDecoder.decode(_, StandardCharsets.UTF_8))
+      .mkString("/")
 
   /** Whether `reader` may read the resource; no reader means the caller decides access itself. */
   private def readableBy[R <: Record, A <: Record](

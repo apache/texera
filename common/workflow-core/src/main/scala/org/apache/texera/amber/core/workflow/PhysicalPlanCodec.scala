@@ -22,6 +22,7 @@ package org.apache.texera.amber.core.workflow
 import com.fasterxml.jackson.core.{JsonProcessingException, StreamReadFeature}
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.google.protobuf.empty.Empty
+import org.apache.texera.amber.core.executor.OperatorInputs
 import org.apache.texera.amber.core.storedplan.StoredPartitionInfo.Kind
 import org.apache.texera.amber.core.storedplan.StoredPartitionRule.Rule
 import org.apache.texera.amber.core.storedplan.StoredPhysicalOp.{
@@ -47,7 +48,8 @@ import scala.jdk.CollectionConverters.IteratorHasAsScala
   * Writes the plan of an execution as text, and reads it back as the same plan.
   *
   * The text is JSON in the format of storedplan.proto, and a plan is always written as the same
-  * text. It can hold a password, for example of a SQL source, so it must not be logged.
+  * text. It can hold secrets, such as the password of a SQL source and the links to the input files,
+  * so it must not be logged.
   *
   * Reading is strict, because the plan can come from another version of Texera. A plan in another
   * version of the format, one with a field that the format does not have, and one that lacks
@@ -208,6 +210,7 @@ object PhysicalPlanCodec {
       isLoopStart = op.isLoopStart,
       suggestedWorkerNum = op.suggestedWorkerNum,
       repositoryMounts = op.repositoryMounts.toSeq.flatMap(_.locators).sorted,
+      inputs = Option.when(op.inputs != OperatorInputs())(op.inputs),
       pveName = op.pveName
     )
   }
@@ -380,7 +383,8 @@ object PhysicalPlanCodec {
       repositoryMounts = Option.when(stored.repositoryMounts.nonEmpty)(
         RepositoryMounts(stored.repositoryMounts.toSet)
       ),
-      pveName = stored.pveName
+      pveName = stored.pveName,
+      inputs = stored.inputs.getOrElse(OperatorInputs())
     )
   }
 
