@@ -146,7 +146,11 @@ object IcebergUtil {
     val properties = Map(
       "warehouse" -> warehouse,
       CatalogProperties.URI -> StorageConfig.icebergRESTCatalogUri,
-      CatalogProperties.FILE_IO_IMPL -> classOf[S3FileIO].getName
+      CatalogProperties.FILE_IO_IMPL -> classOf[S3FileIO].getName,
+      // The client waits three minutes for each by default. An engine that waits that long for a lost
+      // connection shows no sign of life meanwhile, and its execution is taken for lost.
+      "rest.client.connection-timeout-ms" -> "10000",
+      "rest.client.socket-timeout-ms" -> "60000"
     )
 
     catalog.initialize(catalogName, properties.asJava)
