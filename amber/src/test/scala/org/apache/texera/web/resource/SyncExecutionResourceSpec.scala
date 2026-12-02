@@ -22,11 +22,7 @@ package org.apache.texera.web.resource
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.storage.model.BufferedItemWriter
-import org.apache.texera.amber.core.storage.{
-  DocumentFactory,
-  VFSURIFactory,
-  WarehouseUnavailableException
-}
+import org.apache.texera.amber.core.storage.{VFSURIFactory, WarehouseUnavailableException}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{
@@ -62,6 +58,7 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   OperatorMetrics,
   OperatorStatistics
 }
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
@@ -325,8 +322,8 @@ class SyncExecutionResourceSpec
     */
   private def storeResult(opId: String, tuples: Seq[Tuple], schema: Schema = rowSchema): Unit = {
     val uri = resultUriOf(opId)
-    val writer = DocumentFactory
-      .createDocument(uri, schema)
+    val writer = ExecutionDocuments
+      .create(uri, schema)
       .writer(opId)
       .asInstanceOf[BufferedItemWriter[Tuple]]
     writer.open()

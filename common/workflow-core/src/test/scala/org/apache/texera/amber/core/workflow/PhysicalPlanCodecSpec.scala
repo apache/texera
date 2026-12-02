@@ -190,7 +190,8 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     ),
     linked(Seq(scan, udf, localAgg, globalAgg), links),
     replay = Some(ReplaySource(new URI("file:///logs/7/41/"), "Replay_1")),
-    replayLog = Some(new URI("file:///logs/7/42/"))
+    replayLog = Some(new URI("file:///logs/7/42/")),
+    namespace = Some("execution-42")
   )
   private val fullJson = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(fullPlan))
 
@@ -603,6 +604,13 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       assert(refusalWith(location, "logs").contains("'logs' of the plan is not an absolute URI"))
       assert(refusalWith(location, "a log").contains("'a log' of the plan is not a URI"))
     }
+  }
+
+  it should "not read a plan that writes into the namespace of another execution" in {
+    assert(
+      refusalWith("execution-42", "execution-43") ==
+        "The plan is of execution 42, but names the namespace 'execution-43'."
+    )
   }
 
   private val stored = PhysicalPlanCodec.encode(fullPlan)

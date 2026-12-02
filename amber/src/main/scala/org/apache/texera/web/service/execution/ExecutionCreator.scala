@@ -22,6 +22,7 @@ package org.apache.texera.web.service.execution
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.texera.amber.core.storage.{ExecutionNamespaces, IcebergExecutionNamespaces}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{
   ExecutionPlan,
@@ -78,7 +79,7 @@ object ExecutionCreator {
   *
   * @param linker     adds a link to each input file to the plan
   * @param mounts     has the datasets and models mounted that the plan names
-  * @param namespaces creates the namespace the execution writes into (#9831)
+  * @param namespaces creates the namespace the execution writes its tables into
   * @param access     gives the execution access to its namespace (#9833)
   */
 class ExecutionCreator(
@@ -86,7 +87,7 @@ class ExecutionCreator(
     costHints: WorkflowIdentity => Map[String, Double] = CostHints.load,
     linker: InputLinker = LakeFSInputLinker.forDeployment,
     mounts: RepositoryMountClient = new HttpRepositoryMountClient(),
-    namespaces: ExecutionNamespaces = ExecutionNamespaces.None,
+    namespaces: ExecutionNamespaces = new IcebergExecutionNamespaces(),
     access: CatalogAccess = CatalogAccess.None,
     units: ComputingUnitClient = new HttpComputingUnitClient(),
     warehousesEnabled: Boolean = StorageConfig.warehouseEnabled,
@@ -138,8 +139,12 @@ class ExecutionCreator(
       compiled.context.costHints = costHints(workflowId)
       val linked = linker.link(compiled.plan, user)
       mounts.mount(linked.operators.flatMap(_.repositoryMounts), unit.getCuid, authorization)
-      val plan =
-        namespaces.create(compiled.copy(plan = linked, replay = replay, replayLog = replayLog))
+      val plan = compiled.copy(
+        plan = linked,
+        replay = replay,
+        replayLog = replayLog,
+        namespace = Some(namespaces.create(executionId, warehouse))
+      )
       val catalogToken = access.grant(plan)
 
       // 5. Start

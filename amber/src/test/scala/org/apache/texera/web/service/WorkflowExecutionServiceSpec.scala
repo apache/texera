@@ -24,6 +24,7 @@ import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.storage.IcebergExecutionNamespaces
 import org.apache.texera.amber.core.virtualidentity.{
   EmbeddedControlMessageIdentity,
   ExecutionIdentity,
@@ -166,6 +167,7 @@ class WorkflowExecutionServiceSpec
       cuidOpt = Some(testCuid),
       name = "workflow-execution-test-not-started"
     )
+    new IcebergExecutionNamespaces().create(ExecutionIdentity(testEid.longValue()), None)
   }
 
   override protected def afterAll(): Unit = {

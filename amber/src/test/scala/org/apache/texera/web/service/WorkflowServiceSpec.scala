@@ -21,7 +21,7 @@ package org.apache.texera.web.service
 
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.subjects.BehaviorSubject
-import org.apache.texera.amber.core.storage.VFSURIFactory
+import org.apache.texera.amber.core.storage.{VFSResourceType, VFSURIFactory}
 import org.apache.texera.amber.core.storage.result.{OperatorResultMetadata, WorkflowResultStore}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -68,6 +68,7 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
+import org.apache.texera.web.service.execution.ExecutionTablesFixture
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
@@ -102,34 +103,25 @@ import scala.collection.mutable.ArrayBuffer
   * `startExecution` runs against `MockTexeraDB`, for the previous-run clean-up it performs. The
   * executions it makes have no engine to start (`NoEngine`), so it ends with the failure of the setup.
   *
-  * `clearExecutionResources` reaches real storage, so only part of it is observable in process.
-  * Pinned here: which execution it selects (workflow *and* computing unit, newest only), that it
-  * deletes exactly that execution's registry rows, and that it reads the registered URIs *before*
-  * deleting the rows that hold them. Admitted survivors, listed so the coverage numbers are not
-  * mistaken for behaviour:
-  *   - `LargeBinaryManager.deleteByExecution` (the last line). Its injectable overload is
-  *     `private[util]` and the call site uses the one-arg one, so deleting the line, or handing
-  *     it a different execution id, is invisible here. It also issues a REAL S3 delete against
-  *     the configured endpoint on every run of this suite (`http://localhost:9000` by default).
-  *     That is why the fixtures below pin explicit eids in the 941100 range instead of taking the
-  *     `SERIAL`: a fresh `MockTexeraDB` database hands out eid 1, and `objects/1/` is the prefix
-  *     `LargeBinaryManager` shares with its DEFAULT_EXECUTION_ID sentinel — a developer with
-  *     `bin/local-dev.sh up` running would have that prefix recursively deleted for real.
-  *   - the runtime-statistics block, except that a failure in it does not stop the run:
-  *     `previousEid` names a document that is not there, so no snapshot is ever expired.
-  *   - which arm of `WarehouseReadGuard.skipWhileDisabled` either loop takes: both arms end in
-  *     `DocumentFactory`, which needs a live Iceberg/LakeFS backend, and no failure there leaves
-  *     the loop body.
-  *   - swapping the two URI reads with each other. That is an equivalent mutant, not a gap: the
-  *     two lists are concatenated and every element is treated identically.
+  * `clearExecutionResources` reaches real storage. Pinned here: which execution it selects (workflow
+  * *and* computing unit, newest only), that it deletes exactly that execution's registry rows, that it
+  * reads the registered URIs *before* deleting the rows that hold them, and that of the tables only the
+  * statistics stay. Admitted survivors, listed so the coverage numbers are not mistaken for behaviour:
+  *   - the large binaries, which `ExecutionStorageSpec` pins. `ExecutionStorage` issues a REAL S3
+  *     delete for them against the configured endpoint on every run of this suite
+  *     (`http://localhost:9000` by default). That is why the fixtures below pin explicit eids in the
+  *     941100 range: `objects/1/` is the prefix `LargeBinaryManager` shares with its
+  *     DEFAULT_EXECUTION_ID sentinel — a developer with `bin/local-dev.sh up` running would have that
+  *     prefix recursively deleted for real.
+  *   - the expiry of the statistics' snapshots, except that a failure in it does not stop the run:
+  *     `previousEid` names a document that is not there, and the statistics of the others have no
+  *     snapshot to expire.
+  *   - which arm of `WarehouseReadGuard.skipWhileDisabled` that expiry takes.
   *
-  * Not a contract, and deliberately not pinned as one: `WarehouseReadGuard.skipWhileDisabled` and
-  * `WorkflowExecutionsResource`'s `URI.create` both sit *outside* the per-URI catch, so a single
-  * registry row whose URI does not decode keeps every later execution of that workflow from
-  * starting. Best-effort clean-up should survive an undecodable row; this is a robustness gap worth
-  * fixing. The read-order case below uses it only as the one in-process witness that the reads happen
-  * while the rows still exist. If the gap is ever closed, re-point that case at whatever new
-  * evidence shows the read happened — do not delete it, the ordering it pins is real.
+  * Not a contract, and deliberately not pinned as one: for the statistics,
+  * `WarehouseReadGuard.skipWhileDisabled` sits *outside* the catch, so a statistics URI that does not
+  * decode keeps every later execution of that workflow from starting. Best-effort clean-up should
+  * survive it; this is a robustness gap worth fixing.
   */
 class WorkflowServiceSpec
     extends AnyFlatSpec
@@ -229,8 +221,9 @@ class WorkflowServiceSpec
   /** A second computing unit of the same workflow, so the clean-up's scope is not vacuous. */
   private val otherCuid = 9415
 
-  /** The unit the read-before-delete case runs on, kept apart from every other case's rows. */
-  private val probeCuid = 9416
+  /** The units that the cases on the tables run on, kept apart from every other case's rows. */
+  private val namespaceCuid = 9416
+  private val sharedNamespacesCuid = 9417
 
   // Executions carry explicit eids rather than the SERIAL's: see the header on
   // LargeBinaryManager. The relative order is load-bearing and is stated here rather than
@@ -257,8 +250,9 @@ class WorkflowServiceSpec
     */
   private val otherWorkflowEid = 941103
 
-  /** The read-before-delete case's execution; the only fixture with a registry URI. */
-  private val probeEid = 941104
+  /** The executions with tables: in a namespace of its own, and from before executions had one. */
+  private val namespaceEid = 941104
+  private val sharedNamespacesEid = 941107
 
   /** A later execution of (`testWid`, `testCuid`) that was created, but that the unit did not start. */
   private val neverStartedEid = 941105
@@ -266,8 +260,9 @@ class WorkflowServiceSpec
   /** The execution that a case starts. The Dashboard Service has created it. */
   private val newEid = 941106
 
-  /** The same of the read-before-delete case. */
-  private val newProbeEid = 941107
+  /** The same of the cases on the tables. */
+  private val afterNamespaceEid = 941108
+  private val afterSharedNamespacesEid = 941109
 
   override protected def beforeAll(): Unit = {
     initializeDBAndReplaceDSLContext()
@@ -303,7 +298,8 @@ class WorkflowServiceSpec
     List(
       testCuid -> "workflow_service_spec_unit",
       otherCuid -> "workflow_service_spec_other_unit",
-      probeCuid -> "workflow_service_spec_probe_unit"
+      namespaceCuid -> "workflow_service_spec_namespace_unit",
+      sharedNamespacesCuid -> "workflow_service_spec_shared_namespaces_unit"
     ).foreach {
       case (cuid, name) =>
         val unit = new WorkflowComputingUnit
@@ -319,10 +315,12 @@ class WorkflowServiceSpec
     insertExecution(previousEid, testWid, testCuid, started = true)
     insertExecution(otherUnitEid, testWid, otherCuid, started = true)
     insertExecution(otherWorkflowEid, otherWid, testCuid, started = true)
-    insertExecution(probeEid, testWid, probeCuid, started = true)
+    insertExecution(namespaceEid, testWid, namespaceCuid, started = true)
+    insertExecution(sharedNamespacesEid, testWid, sharedNamespacesCuid, started = true)
     insertExecution(neverStartedEid, testWid, testCuid, started = false)
     insertExecution(newEid, testWid, testCuid, started = false)
-    insertExecution(newProbeEid, testWid, probeCuid, started = false)
+    insertExecution(afterNamespaceEid, testWid, namespaceCuid, started = false)
+    insertExecution(afterSharedNamespacesEid, testWid, sharedNamespacesCuid, started = false)
 
     // A different row count per execution, so a clean-up that took the wrong one cannot be
     // mistaken for one that took the right one.
@@ -340,11 +338,6 @@ class WorkflowServiceSpec
       registerOperator(otherWorkflowEid, s"other-wf-op-$i")
       registerPort(otherWorkflowEid, s"other-wf-port-$i")
     }
-    registerOperator(probeEid, "probe-op")
-    // The one registry URI in the fixture: syntactically a URI, but not a `vfs` one, so
-    // `VFSURIFactory.decodeURI` rejects it. See the header -- this is the witness that the
-    // registry was read, not an assertion that malformed rows ought to be fatal.
-    registerPort(probeEid, "probe-port", resultUri = "bogus:///stranded")
   }
 
   override protected def afterAll(): Unit = closeConnectionPool()
@@ -386,7 +379,7 @@ class WorkflowServiceSpec
       )
       .execute()
 
-  /** A console-message registry row. The URI column stays NULL: see the header comment. */
+  /** A console-message registry row that names no table. */
   private def registerOperator(eid: Int, operatorId: String): Unit =
     getDSLContext
       .insertInto(OPERATOR_EXECUTIONS)
@@ -394,13 +387,12 @@ class WorkflowServiceSpec
       .set(OPERATOR_EXECUTIONS.OPERATOR_ID, operatorId)
       .execute()
 
-  /** A result registry row. The URI column stays NULL unless a case needs otherwise. */
-  private def registerPort(eid: Int, globalPortId: String, resultUri: String = null): Unit =
+  /** A result registry row that names no table. */
+  private def registerPort(eid: Int, globalPortId: String): Unit =
     getDSLContext
       .insertInto(OPERATOR_PORT_EXECUTIONS)
       .set(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID, Integer.valueOf(eid))
       .set(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID, globalPortId)
-      .set(OPERATOR_PORT_EXECUTIONS.RESULT_URI, resultUri)
       .execute()
 
   private def operatorRowCount(eid: Int): Int =
@@ -614,29 +606,31 @@ class WorkflowServiceSpec
     portRowCount(olderEid) shouldBe 3
   }
 
-  it should "read the previous run's registered URIs before it deletes the rows that hold them" in {
-    // `clearExecutionResources` collects the result and console URIs and only then drops the
-    // registry rows. Reversed, the collection comes back empty and every document the previous
-    // run wrote is stranded with nothing left pointing at it -- and no assertion on row counts
-    // can tell the two orders apart, because the rows are gone either way.
-    //
-    // The witness is `probeEid`'s registry row, whose URI the decoder rejects: reaching it at all
-    // proves the read happened while the row still existed. That the rejection escapes the whole
-    // method is a robustness gap in production, not a contract -- see the header.
-    val service = new TestWorkflowService(testWid.toLong, probeCuid)
+  it should "drop the tables of the previous run's results, and keep its statistics" in {
+    // An execution from before executions had namespaces has its tables in shared ones, where only
+    // the URIs in its registry rows lead to them. So for that one, this is also what places the read
+    // of those rows before their deletion: reversed, every table would be stranded.
+    val inNamespace = new ExecutionTablesFixture(testWid, namespaceEid).create()
+    val inShared = new ExecutionTablesFixture(testWid, sharedNamespacesEid).createShared()
+    Seq(
+      (inNamespace, namespaceCuid, afterNamespaceEid),
+      (inShared, sharedNamespacesCuid, afterSharedNamespacesEid)
+    ).foreach {
+      case (previous, cuid, newEid) =>
+        withClue(s"execution ${previous.eid}: ") {
+          try {
+            previous.kinds shouldBe previous.uris.keySet
+            portRowCount(previous.eid) shouldBe 1
 
-    portRowCount(probeEid) shouldBe 1
-    operatorRowCount(probeEid) shouldBe 1
+            val service = new TestWorkflowService(testWid.toLong, cuid)
+            a[NoEngine] should be thrownBy service.startExecution(planOf(testWid, newEid, cuid))
 
-    val error = intercept[IllegalArgumentException] {
-      service.startExecution(planOf(testWid, newProbeEid, probeCuid))
+            previous.kinds shouldBe Set(VFSResourceType.RUNTIME_STATISTICS)
+            portRowCount(previous.eid) shouldBe 0
+            operatorRowCount(previous.eid) shouldBe 0
+          } finally previous.cleanUp()
+        }
     }
-    error.getMessage should include("Invalid URI scheme")
-
-    // ...and the registry rows are already gone by then, which is what places the read before the
-    // delete rather than merely somewhere in the same method.
-    portRowCount(probeEid) shouldBe 0
-    operatorRowCount(probeEid) shouldBe 0
   }
 
   it should "put a new execution in the place of the one before, also when it cannot be set up" in {

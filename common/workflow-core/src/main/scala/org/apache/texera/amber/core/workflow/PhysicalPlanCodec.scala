@@ -23,6 +23,7 @@ import com.fasterxml.jackson.core.{JsonProcessingException, StreamReadFeature}
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.google.protobuf.empty.Empty
 import org.apache.texera.amber.core.executor.OperatorInputs
+import org.apache.texera.amber.core.storage.ExecutionNamespace
 import org.apache.texera.amber.core.storedplan.StoredPartitionInfo.Kind
 import org.apache.texera.amber.core.storedplan.StoredPartitionRule.Rule
 import org.apache.texera.amber.core.storedplan.StoredPhysicalOp.{
@@ -30,7 +31,7 @@ import org.apache.texera.amber.core.storedplan.StoredPhysicalOp.{
 }
 import org.apache.texera.amber.core.storedplan._
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.PhysicalOpIdentity
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, PhysicalOpIdentity}
 import org.jgrapht.graph.{DefaultEdge, DirectedAcyclicGraph}
 import org.jgrapht.traverse.TopologicalOrderIterator
 import org.json4s.jackson.JsonMethods
@@ -139,7 +140,7 @@ object PhysicalPlanCodec {
     *                                  operator lacks an attribute to partition on
     */
   def encode(execution: ExecutionPlan): StoredPhysicalPlan = {
-    val ExecutionPlan(context, plan, replay, replayLog) = execution
+    val ExecutionPlan(context, plan, replay, replayLog, namespace) = execution
     val schemas = mutable.LinkedHashMap.empty[StoredSchema, Int]
     val operators = plan.operators.toSeq
       .sortBy(_.id.toProtoString)
@@ -157,7 +158,8 @@ object PhysicalPlanCodec {
         StoredReplaySource(absolute(replay.logLocation).toString, replay.interaction)
       ),
       replayLogLocation = replayLog.map(absolute(_).toString),
-      costHints = TreeMap.from(context.costHints)
+      costHints = TreeMap.from(context.costHints),
+      namespace = namespace
     )
   }
 
@@ -292,9 +294,15 @@ object PhysicalPlanCodec {
       stored.replay.map(replay =>
         ReplaySource(decodeLocation(replay.logLocation), replay.interaction)
       ),
-      stored.replayLogLocation.map(decodeLocation)
+      stored.replayLogLocation.map(decodeLocation),
+      stored.namespace.map(decodeNamespace(context.executionId))
     )
   }
+
+  /** The engine creates its tables in the namespace of its execution, so a plan can name no other. */
+  private def decodeNamespace(executionId: ExecutionIdentity)(stored: String): String =
+    if (stored == ExecutionNamespace.nameOf(executionId)) stored
+    else refuse(s"The plan is of execution ${executionId.id}, but names the namespace '$stored'.")
 
   private def decodeLocation(stored: String): URI =
     try absolute(new URI(stored))

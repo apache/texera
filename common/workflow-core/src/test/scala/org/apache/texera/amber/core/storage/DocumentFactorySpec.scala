@@ -34,6 +34,11 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
+import org.apache.texera.amber.util.IcebergUtil
+import org.apache.texera.common.config.StorageConfig
+import org.apache.iceberg.Table
+import org.apache.iceberg.catalog.{Catalog, Namespace, SupportsNamespaces, TableIdentifier}
+import org.scalamock.scalatest.MockFactory
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -41,6 +46,7 @@ import org.scalatest.matchers.should.Matchers
 import java.net.URI
 import java.nio.file.{Files, Paths}
 import java.util.UUID
+import scala.jdk.CollectionConverters._
 
 /**
   * Unit tests for `DocumentFactory`.
@@ -55,7 +61,11 @@ import java.util.UUID
   * vfs create/open/exists happy paths against a local Hadoop-backed Iceberg
   * catalog installed via [[LocalHadoopIcebergCatalog]].
   */
-class DocumentFactorySpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
+class DocumentFactorySpec
+    extends AnyFlatSpec
+    with Matchers
+    with MockFactory
+    with BeforeAndAfterAll {
 
   private val uri = new URI("vfs:///wf/result/loop-end")
   private val schema = Schema()
@@ -328,5 +338,141 @@ class DocumentFactorySpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
         thrown shouldBe an[IllegalArgumentException]
       }
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // vfs scheme -- the namespace of a table
+  // ---------------------------------------------------------------------------
+
+  private def catalog: Catalog with SupportsNamespaces =
+    IcebergCatalogInstance.getInstance().asInstanceOf[Catalog with SupportsNamespaces]
+
+  private def tablesIn(namespace: String): Set[String] =
+    catalog.listTables(Namespace.of(namespace)).asScala.map(_.name()).toSet
+
+  /** The URI of one table of each kind that the execution may have. */
+  private def urisOfEachKind(eid: Long): Map[VFSResourceType.Value, URI] = {
+    val (workflow, execution) = (WorkflowIdentity(7), ExecutionIdentity(eid))
+    val operator = OperatorIdentity("op")
+    val portBase = VFSURIFactory.createPortBaseURI(
+      workflow,
+      execution,
+      GlobalPortIdentity(PhysicalOpIdentity(operator, "main"), PortIdentity())
+    )
+    Map(
+      VFSResourceType.RESULT -> VFSURIFactory.resultURI(portBase),
+      VFSResourceType.STATE -> VFSURIFactory.stateURI(portBase),
+      VFSResourceType.CONSOLE_MESSAGES ->
+        VFSURIFactory.createConsoleMessagesURI(workflow, execution, operator),
+      VFSResourceType.RUNTIME_STATISTICS ->
+        VFSURIFactory.createRuntimeStatisticsURI(workflow, execution)
+    )
+  }
+
+  /**
+    * Makes the table at `uri` as it was made before executions had namespaces of their own: with the
+    * same name, in the namespace that all executions shared for tables of this kind.
+    */
+  private def createSharedTable(uri: URI, schema: Schema = vfsSchema): TableIdentifier = {
+    val namespace = VFSURIFactory.decodeURI(uri).resourceType match {
+      case VFSResourceType.RESULT           => StorageConfig.icebergTableResultNamespace
+      case VFSResourceType.STATE            => StorageConfig.icebergTableStateNamespace
+      case VFSResourceType.CONSOLE_MESSAGES => StorageConfig.icebergTableConsoleMessagesNamespace
+      case VFSResourceType.RUNTIME_STATISTICS =>
+        StorageConfig.icebergTableRuntimeStatisticsNamespace
+    }
+    val name = uri.getPath.stripPrefix("/").replace("/", "_")
+    IcebergUtil.createTable(
+      catalog,
+      namespace,
+      name,
+      IcebergUtil.toIcebergSchema(schema),
+      overrideIfExists = true
+    )
+    TableIdentifier.of(namespace, name)
+  }
+
+  "createDocument" should "create every table of an execution in the namespace of the execution" in {
+    val uris = urisOfEachKind(983101)
+
+    uris.values.foreach(DocumentFactory.createDocument(_, vfsSchema))
+
+    // All of them, each under the name its URI gives it, and no table besides.
+    tablesIn("execution-983101") shouldBe
+      uris.values.map(_.getPath.stripPrefix("/").replace("/", "_")).toSet
+  }
+
+  it should "keep the tables of two executions of one workflow apart" in {
+    val (first, second) = (urisOfEachKind(983102), urisOfEachKind(983103))
+
+    DocumentFactory.createDocument(first(VFSResourceType.RESULT), vfsSchema)
+    DocumentFactory.createDocument(second(VFSResourceType.RESULT), vfsSchema)
+
+    tablesIn("execution-983102") should have size 1
+    tablesIn("execution-983103") should have size 1
+    tablesIn("execution-983102").intersect(tablesIn("execution-983103")) shouldBe empty
+  }
+
+  "openDocument" should "find the tables of an execution made before executions had namespaces" in {
+    urisOfEachKind(983104).foreach {
+      case (kind, uri) =>
+        withClue(s"$kind: ") {
+          val table = createSharedTable(uri)
+
+          val (document, schema) = DocumentFactory.openDocument(uri)
+          schema shouldBe Some(vfsSchema)
+
+          // The document is the table where it was found, not one in a namespace it never had.
+          document.clear()
+          catalog.tableExists(table) shouldBe false
+          a[DocumentNotFoundException] should be thrownBy DocumentFactory.openDocument(uri)
+        }
+    }
+    catalog.namespaceExists(Namespace.of("execution-983104")) shouldBe false
+  }
+
+  it should "look for a table in the namespace of its execution first" in {
+    val uri = urisOfEachKind(983105)(VFSResourceType.RESULT)
+    createSharedTable(uri, Schema().add("shared", AttributeType.INTEGER))
+    DocumentFactory.createDocument(uri, vfsSchema)
+
+    DocumentFactory.openDocument(uri)._2 shouldBe Some(vfsSchema)
+  }
+
+  // It is for an execution that makes its tables, and those are only ever in its own namespace.
+  "documentExists" should "only look in the namespace of the execution" in {
+    val uri = urisOfEachKind(983108)(VFSResourceType.RESULT)
+    createSharedTable(uri)
+    DocumentFactory.documentExists(uri) shouldBe false
+
+    DocumentFactory.createDocument(uri, vfsSchema)
+    DocumentFactory.documentExists(uri) shouldBe true
+  }
+
+  "findTable" should "ask the catalog once for a table in the namespace of its execution" in {
+    val location =
+      DocumentFactory.resolveIcebergLocation(urisOfEachKind(983106)(VFSResourceType.RESULT))
+    val table = mock[Table]
+    // The mock fails the test on any call but these.
+    val newExecution = mock[Catalog]
+    (newExecution.loadTable _)
+      .expects(TableIdentifier.of("execution-983106", location.storageKey))
+      .returning(table)
+      .once()
+
+    DocumentFactory.findTable(newExecution, location) shouldBe Some(("execution-983106", table))
+  }
+
+  it should "not take a catalog that cannot answer for a table that is not there" in {
+    val location =
+      DocumentFactory.resolveIcebergLocation(urisOfEachKind(983107)(VFSResourceType.RESULT))
+    val unreachable = mock[Catalog]
+    (unreachable.loadTable _).expects(*).throwing(new RuntimeException("no answer")).once()
+
+    // Otherwise a table in the shared namespace would be opened in place of the execution's own.
+    intercept[RuntimeException](
+      DocumentFactory.findTable(unreachable, location)
+    ).getMessage shouldBe
+      "no answer"
   }
 }

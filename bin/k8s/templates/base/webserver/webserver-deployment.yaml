@@ -77,7 +77,8 @@ spec:
             # Compiles the workflow of each execution that the webserver creates
             - name: WORKFLOW_COMPILING_SERVICE_ENDPOINT
               value: http://{{ .Values.workflowCompilingService.name }}-svc:{{ .Values.workflowCompilingService.service.port }}
-            # Makes the links that an execution reads its input files through
+            # Makes the links that an execution reads its input files through, and deletes its large
+            # binaries
             - name: STORAGE_S3_ENDPOINT
               value: {{ include "texera.s3.endpoint" . }}
             {{- if .Values.storage.s3.endpoint }}

@@ -31,7 +31,9 @@ from pyiceberg.schema import Schema as IcebergSchema
 from core.models import Schema, Tuple
 from core.models.state import State
 from core.storage.document_factory import DocumentFactory
+from core.storage.execution_namespace import ExecutionNamespace
 from core.storage.iceberg import iceberg_document
+from core.storage.iceberg.iceberg_catalog_instance import IcebergCatalogInstance
 from core.storage.iceberg.iceberg_document import IcebergDocument
 from core.storage.iceberg.iceberg_utils import (
     amber_tuples_to_arrow_table,
@@ -60,8 +62,6 @@ StorageConfig.initialize(
     postgres_password="password",
     rest_catalog_uri="http://localhost:8181/catalog/",
     rest_catalog_warehouse_name="texera",
-    table_result_namespace="operator-port-result",
-    table_state_namespace="operator-port-state",
     directory_path=tempfile.mkdtemp(prefix="texera-iceberg-warehouse-"),
     commit_batch_size=4096,
     s3_endpoint="http://localhost:9000",
@@ -110,6 +110,9 @@ class TestIcebergDocument:
                     input=False,
                 ),
             )
+        )
+        IcebergCatalogInstance.get_instance().create_namespace_if_not_exists(
+            ExecutionNamespace.name_of(ExecutionIdentity(id=0))
         )
         DocumentFactory.create_document(uri, amber_schema)
         document, _ = DocumentFactory.open_document(uri)

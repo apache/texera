@@ -21,9 +21,10 @@ package org.apache.texera.web.service.execution
 
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.storage.result.ResultSchema
-import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
+import org.apache.texera.amber.core.storage.{IcebergExecutionNamespaces, VFSURIFactory}
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.web.ExecutionDatabaseTestSupport
 
@@ -40,7 +41,8 @@ class CostHintsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSupport {
   private val completed = 3.toByte
   private val failed = 4.toByte
 
-  private val documents: mutable.Buffer[VirtualDocument[Tuple]] = mutable.Buffer()
+  private val namespaces = new IcebergExecutionNamespaces()
+  private val withStatistics: mutable.Buffer[ExecutionIdentity] = mutable.Buffer()
 
   override protected def onBeforeEach(): Unit = {
     insertUser(uid, "cost_hints_spec", "cost_hints_spec@example.com")
@@ -48,8 +50,8 @@ class CostHintsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSupport {
   }
 
   override protected def cleanup(): Unit = {
-    documents.foreach(_.clear())
-    documents.clear()
+    withStatistics.foreach(namespaces.drop(_, warehouse = None))
+    withStatistics.clear()
     cleanupWorkflowRecords(Seq(wid, otherWid), uids = Seq(uid))
   }
 
@@ -59,11 +61,11 @@ class CostHintsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSupport {
     val execution = ExecutionIdentity(UUID.randomUUID().getMostSignificantBits & Int.MaxValue)
     val uri =
       VFSURIFactory.createRuntimeStatisticsURI(WorkflowIdentity(wid.toLong), execution)
-    val document = DocumentFactory
-      .createDocument(uri, ResultSchema.runtimeStatisticsSchema)
+    withStatistics += execution
+    val writer = ExecutionDocuments
+      .create(uri, ResultSchema.runtimeStatisticsSchema)
       .asInstanceOf[VirtualDocument[Tuple]]
-    documents += document
-    val writer = document.writer("statistics")
+      .writer("statistics")
     writer.open()
     rows.foreach {
       case (operatorId, data, control) =>

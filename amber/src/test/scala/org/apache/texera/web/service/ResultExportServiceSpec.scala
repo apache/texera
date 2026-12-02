@@ -24,11 +24,7 @@ import com.sun.net.httpserver.{HttpExchange, HttpHandler, HttpServer}
 import org.apache.arrow.memory.RootAllocator
 import org.apache.arrow.vector.ipc.ArrowFileReader
 import org.apache.arrow.vector.util.ByteArrayReadableSeekableByteChannel
-import org.apache.texera.amber.core.storage.{
-  DocumentFactory,
-  VFSURIFactory,
-  WarehouseUnavailableException
-}
+import org.apache.texera.amber.core.storage.{VFSURIFactory, WarehouseUnavailableException}
 import org.apache.texera.amber.core.storage.model.{BufferedItemWriter, VirtualDocument}
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.virtualidentity.{
@@ -38,6 +34,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.ArrowUtils
 import org.apache.texera.auth.JwtAuth
 import org.apache.texera.dao.DatabaseFlatSpec
@@ -472,8 +469,8 @@ class ResultExportServiceSpec
   /** Creates a real Iceberg result table holding `rows`, and records its URI for `eid`. */
   private def storeResult(eid: Integer, operatorId: String, rows: Seq[Tuple]): Unit = {
     val uri = resultUriOf(eid, operatorId)
-    val writer = DocumentFactory
-      .createDocument(new URI(uri), schema)
+    val writer = ExecutionDocuments
+      .create(new URI(uri), schema)
       .writer("rexs")
       .asInstanceOf[BufferedItemWriter[Tuple]]
     writer.open()

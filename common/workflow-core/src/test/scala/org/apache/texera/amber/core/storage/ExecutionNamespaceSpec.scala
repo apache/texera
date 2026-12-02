@@ -17,19 +17,18 @@
  * under the License.
  */
 
-package org.apache.texera.web.service.execution
+package org.apache.texera.amber.core.storage
 
-import org.apache.texera.amber.core.workflow.ExecutionPlan
+import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
 
-/** The namespaces that executions write their tables into. None are created yet (#9831). */
-trait ExecutionNamespaces {
+class ExecutionNamespaceSpec extends AnyFlatSpec with Matchers {
 
-  /** Creates the namespace of the plan's execution. Answers `plan`, which then names it. */
-  def create(plan: ExecutionPlan): ExecutionPlan
-}
-
-object ExecutionNamespaces {
-
-  /** Creates nothing: the engine still writes into the namespaces that executions share. */
-  val None: ExecutionNamespaces = plan => plan
+  // The name is shared with the Python workers, and with every namespace that exists already.
+  "nameOf" should "name the namespace after the id of the execution" in {
+    ExecutionNamespace.nameOf(ExecutionIdentity(42)) shouldBe "execution-42"
+    ExecutionNamespace.nameOf(ExecutionIdentity(Long.MaxValue)) shouldBe
+      "execution-9223372036854775807"
+  }
 }

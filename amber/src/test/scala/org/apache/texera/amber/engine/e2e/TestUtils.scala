@@ -23,7 +23,11 @@ import com.twitter.util.{Await, Duration, Promise, Return, Throw, Try}
 import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.pekko.actor.ActorSystem
 import org.apache.texera.amber.core.executor.OpExecInitInfo
-import org.apache.texera.amber.core.storage.{DatasetVersionLister, DocumentFactory}
+import org.apache.texera.amber.core.storage.{
+  DatasetVersionLister,
+  DocumentFactory,
+  IcebergExecutionNamespaces
+}
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{
@@ -296,6 +300,7 @@ object TestUtils {
   }
 
   def setUpWorkflowExecutionData(id: Int): Unit = {
+    new IcebergExecutionNamespaces().create(ExecutionIdentity(id.toLong), warehouse = None)
     val dslConfig = SqlServer.getInstance().context.configuration()
     val userDao = new UserDao(dslConfig)
     val workflowDao = new WorkflowDao(dslConfig)

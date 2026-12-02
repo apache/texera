@@ -23,7 +23,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import io.reactivex.rxjava3.subjects.BehaviorSubject
 import org.apache.pekko.actor.Props
 import org.apache.texera.amber.clustering.SingleNodeListener
-import org.apache.texera.amber.core.storage.ExecutionResultUris
+import org.apache.texera.amber.core.storage.{ExecutionResultUris, IcebergExecutionNamespaces}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{PhysicalPlanCodec, PortIdentity, WorkflowContext}
 import org.apache.texera.amber.engine.common.AmberSerdeTestSupport
@@ -70,6 +70,7 @@ class PlanExecutionSpec
   private val user: User = new User
   user.setUid(uid)
   private lazy val service = WorkflowService.getOrCreate(WorkflowIdentity(wid), cuid)
+  private val namespaces = new IcebergExecutionNamespaces()
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
@@ -89,6 +90,7 @@ class PlanExecutionSpec
   override protected def afterAll(): Unit = {
     service.unsubscribeAll()
     service.executionService = BehaviorSubject.create()
+    Seq(firstEid, secondEid).foreach(eid => namespaces.drop(ExecutionIdentity(eid), None))
     try closeConnectionPool()
     finally super.afterAll()
   }
@@ -118,7 +120,9 @@ class PlanExecutionSpec
         List.empty
       )
     ).executionPlanOrThrow
-    val sent = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(plan))
+    val namespace = namespaces.create(plan.context.executionId, plan.context.warehouse)
+    val sent =
+      PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(plan.copy(namespace = Some(namespace))))
 
     new PlanExecutionResource().start(StartExecutionRequest(sent, cuid), new SessionUser(user))
 

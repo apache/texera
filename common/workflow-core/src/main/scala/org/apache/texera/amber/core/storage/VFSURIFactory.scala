@@ -172,6 +172,12 @@ object VFSURIFactory {
 
   def stateURI(baseURI: URI): URI = appendResource(baseURI, VFSResourceType.STATE)
 
+  /** The state URI of the port that has this result URI. */
+  def stateURIBeside(resultURI: URI): URI =
+    stateURI(
+      new URI(resultURI.toString.stripSuffix(s"/${VFSResourceType.RESULT.toString.toLowerCase}"))
+    )
+
   private def appendResource(baseURI: URI, resourceType: VFSResourceType.Value): URI =
     new URI(s"$baseURI/${resourceType.toString.toLowerCase}")
 

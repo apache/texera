@@ -21,6 +21,7 @@ package org.apache.texera.web.service.execution
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.executor.{InputFile, OpExecWithCode, OperatorInputs}
+import org.apache.texera.amber.core.storage.ExecutionNamespaces
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
@@ -98,7 +99,7 @@ class ExecutionCreatorSpec
 
   /**
     * A creator whose steps note that they were done, and whether the execution was recorded by then.
-    * The first four parameters are what happens in a step besides, such as a failure.
+    * The parameters that start with "when" are what happens in a step besides, such as a failure.
     *
     * @param operators the plan that the workflow is compiled to
     */
@@ -107,12 +108,14 @@ class ExecutionCreatorSpec
       whenLinking: => Unit = (),
       whenMounting: => Unit = (),
       whenStarting: => Unit = (),
+      whenCreatingNamespace: => Unit = (),
       operators: Set[PhysicalOp] = Set(operator),
       warehousesEnabled: Boolean = false,
       replayLogRoot: Option[URI] = None
   ) {
     val steps: mutable.Buffer[String] = mutable.Buffer()
     val compiled: mutable.Buffer[(PlanRequest, String)] = mutable.Buffer()
+    val createdNamespaces: mutable.Buffer[(Long, Option[String])] = mutable.Buffer()
     val mounted: mutable.Buffer[(Set[RepositoryMounts], Integer, String)] = mutable.Buffer()
     val started: mutable.Buffer[(WorkflowComputingUnit, StartExecutionRequest, String)] =
       mutable.Buffer()
@@ -156,6 +159,19 @@ class ExecutionCreatorSpec
       ): Unit = fail()
     }
 
+    private val namespaces = new ExecutionNamespaces {
+      override def create(executionId: ExecutionIdentity, warehouse: Option[String]): String = {
+        did("namespace")
+        createdNamespaces += ((executionId.id, warehouse))
+        whenCreatingNamespace
+        s"execution-${executionId.id}"
+      }
+      override def drop(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
+        fail("The namespace stays until the execution is deleted.")
+      override def dropResults(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
+        fail("The execution has no results yet.")
+    }
+
     private val creator = new ExecutionCreator(
       compiler,
       costHints = workflowId => Map(s"operator of ${workflowId.id}" -> 1.5),
@@ -169,7 +185,7 @@ class ExecutionCreatorSpec
         mounted += ((repositories.toSet, cuid, authorization))
         whenMounting
       },
-      namespaces = plan => { did("namespace"); plan },
+      namespaces,
       access = _ => { did("access"); Some("token-of-the-execution") },
       units,
       warehousesEnabled,
@@ -193,7 +209,7 @@ class ExecutionCreatorSpec
   }
 
   private def operator: PhysicalOp =
-    PhysicalOp.oneToOnePhysicalOp(
+    PhysicalOp.sourcePhysicalOp(
       WorkflowIdentity(wid),
       ExecutionIdentity(1),
       OperatorIdentity("udf"),
@@ -291,6 +307,8 @@ class ExecutionCreatorSpec
     plan.context.costHints shouldBe Map(s"operator of $wid" -> 1.5)
     plan.replay shouldBe None
     plan.replayLog shouldBe None
+    plan.namespace shouldBe Some(s"execution-$eid")
+    deployment.createdNamespaces.loneElement shouldBe ((eid, None))
   }
 
   it should "start the operators with links to their files" in {
@@ -399,7 +417,9 @@ class ExecutionCreatorSpec
 
     deployment.create(request.copy(warehouseId = Some(whid)))
 
-    deployment.compiled.loneElement._1.warehouse shouldBe Some(s"user-$owner-mine")
+    val warehouse = Some(s"user-$owner-mine")
+    deployment.compiled.loneElement._1.warehouse shouldBe warehouse
+    deployment.createdNamespaces.loneElement._2 shouldBe warehouse
     executions.loneElement.getWhid.intValue() shouldBe whid
   }
 
@@ -561,6 +581,16 @@ class ExecutionCreatorSpec
     deployment.refusalOf(request) shouldBe (502, "Mounting is not enabled.")
 
     deployment.steps.last shouldBe "mount (recorded)"
+    executions.loneElement.getStatus.intValue() shouldBe 4
+  }
+
+  it should "record the execution as failed and not start it when it gets no namespace" in {
+    val deployment =
+      new Deployment(whenCreatingNamespace = throw new IllegalStateException("No catalog."))
+
+    deployment.refusalOf(request) shouldBe (500, "No catalog.")
+
+    deployment.started shouldBe empty
     executions.loneElement.getStatus.intValue() shouldBe 4
   }
 

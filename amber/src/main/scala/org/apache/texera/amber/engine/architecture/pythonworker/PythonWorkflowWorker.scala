@@ -142,8 +142,6 @@ object PythonWorkflowWorker {
       "icebergRestCatalogUri" -> (if (isRest) StorageConfig.icebergRESTCatalogUri else ""),
       "icebergRestCatalogWarehouseName" ->
         (if (isRest) StorageConfig.icebergRESTCatalogWarehouseName else ""),
-      "icebergTableNamespace" -> StorageConfig.icebergTableResultNamespace,
-      "icebergTableStateNamespace" -> StorageConfig.icebergTableStateNamespace,
       "icebergFileStorageDirectoryPath" -> StorageConfig.fileStorageDirectoryPath.toString,
       "icebergTableCommitBatchSize" -> StorageConfig.icebergTableCommitBatchSize.toString,
       "s3Endpoint" -> StorageConfig.s3Endpoint,

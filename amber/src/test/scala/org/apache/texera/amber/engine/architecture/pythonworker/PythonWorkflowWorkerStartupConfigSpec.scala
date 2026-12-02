@@ -68,8 +68,6 @@ class PythonWorkflowWorkerStartupConfigSpec extends AnyFlatSpec {
     "icebergPostgresCatalogPassword",
     "icebergRestCatalogUri",
     "icebergRestCatalogWarehouseName",
-    "icebergTableNamespace",
-    "icebergTableStateNamespace",
     "icebergFileStorageDirectoryPath",
     "icebergTableCommitBatchSize",
     "s3Endpoint",

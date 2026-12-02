@@ -171,6 +171,8 @@ object IcebergUtil {
         ), //warehouse path is C:/xxx/xxx in Windows, but PyArrow on the Python side cannot parse it. The acceptable format for PyArrow is C/xxx/xxx.
         CatalogProperties.FILE_IO_IMPL -> classOf[HadoopFileIO].getName,
         CatalogProperties.URI -> s"jdbc:postgresql://${StorageConfig.icebergPostgresCatalogUriWithoutScheme}",
+        // Refuse a table in a namespace that does not exist, as Lakekeeper does.
+        JdbcCatalog.PROPERTY_PREFIX + "strict-mode" -> "true",
         JdbcCatalog.PROPERTY_PREFIX + "user" -> StorageConfig.icebergPostgresCatalogUsername,
         JdbcCatalog.PROPERTY_PREFIX + "password" -> StorageConfig.icebergPostgresCatalogPassword
       ).asJava
@@ -178,13 +180,33 @@ object IcebergUtil {
     catalog
   }
 
+  /** The namespaces of a catalog. */
+  def namespacesOf(catalog: Catalog): SupportsNamespaces =
+    catalog match {
+      case namespaces: SupportsNamespaces => namespaces
+      case _ =>
+        throw new IllegalArgumentException(
+          s"Catalog ${catalog.getClass.getName} does not support namespaces"
+        )
+    }
+
+  /** Creates a namespace, unless it is already there. */
+  def createNamespace(catalog: Catalog, namespace: String): Unit =
+    try namespacesOf(catalog).createNamespace(Namespace.of(namespace))
+    catch {
+      case _: AlreadyExistsException => ()
+    }
+
   /**
     * Creates a new Iceberg table with the specified schema and properties.
     * - Drops the existing table if `overrideIfExists` is true and the table already exists.
     * - Creates an unpartitioned table with custom commit retry properties.
     *
+    * It does not create the namespace. An execution that is deleted while it runs loses its namespace,
+    * and must not get it back with its next table.
+    *
     * @param catalog the Iceberg catalog to manage the table.
-    * @param tableNamespace the namespace of the table.
+    * @param tableNamespace the namespace of the table, which must exist.
     * @param tableName the name of the table.
     * @param tableSchema the schema of the table.
     * @param overrideIfExists whether to drop and recreate the table if it exists.
@@ -203,20 +225,6 @@ object IcebergUtil {
       TableProperties.COMMIT_MAX_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMaxRetryWaitMs.toString,
       TableProperties.COMMIT_MIN_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMinRetryWaitMs.toString
     )
-
-    val namespace = Namespace.of(tableNamespace)
-
-    catalog match {
-      case nsCatalog: SupportsNamespaces =>
-        try nsCatalog.createNamespace(namespace, Map.empty[String, String].asJava)
-        catch {
-          case _: AlreadyExistsException => ()
-        }
-      case _ =>
-        throw new IllegalArgumentException(
-          s"Catalog ${catalog.getClass.getName} does not support namespaces"
-        )
-    }
 
     val identifier = TableIdentifier.of(tableNamespace, tableName)
     if (catalog.tableExists(identifier) && overrideIfExists) {

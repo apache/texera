@@ -54,6 +54,7 @@ import org.apache.texera.amber.engine.architecture.coordinator.{
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.common.client.AmberClient
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.dao.MockTexeraDB
@@ -1143,7 +1144,7 @@ class ExecutionResultServiceSpec
       port: PortIdentity = PortIdentity()
   ): URI = {
     val uri = resultUriOf(executionId, operatorId, port = port)
-    val document = DocumentFactory.createDocument(uri, schema)
+    val document = ExecutionDocuments.create(uri, schema)
     val writer = document.writer("erss").asInstanceOf[BufferedItemWriter[Tuple]]
     writer.open()
     tuples.foreach(writer.putOne)

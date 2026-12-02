@@ -22,7 +22,11 @@ package org.apache.texera.web.service
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.storage.model.VirtualDocument
-import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
+import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  IcebergExecutionNamespaces,
+  VFSURIFactory
+}
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
@@ -151,6 +155,7 @@ class ExecutionStatsServiceSpec
     execution.setName("execution-stats-test-execution")
     execution.setEnvironmentVersion("test-env")
     new WorkflowExecutionsDao(getDSLContext.configuration()).insert(execution)
+    new IcebergExecutionNamespaces().create(ExecutionIdentity(testEid.longValue()), None)
   }
 
   override protected def afterAll(): Unit = {
