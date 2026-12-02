@@ -19,13 +19,12 @@
 
 package org.apache.texera.web.service.execution
 
-import org.apache.texera.amber.core.storage.VFSResourceType.CONSOLE_MESSAGES
+import org.apache.texera.amber.core.storage.VFSResourceType.{CONSOLE_MESSAGES, RUNTIME_STATISTICS}
 import org.apache.texera.amber.core.storage.{
   ExecutionLogEntry,
   ExecutionLogHead,
   ExecutionLogStore,
   ExecutionTable,
-  VFSResourceType,
   VFSURIFactory
 }
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -43,6 +42,7 @@ import org.apache.texera.dao.jooq.generated.Tables.{
 import org.apache.texera.dao.jooq.generated.enums.UserWarehouseFlavorEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
 import org.apache.texera.web.ExecutionDatabaseTestSupport
+import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.scalatest.concurrent.Eventually
 import org.scalatest.time.{Millis, Seconds, Span}
 
@@ -507,48 +507,91 @@ class ExecutionClosingJobSpec
     mailServerAnswers.countDown()
   }
 
-  "The results of an execution" should "be deleted when another one has replaced it" in {
+  private def executionWithResult(cuid: Int, status: WorkflowAggregatedState): Int = {
+    val eid = execution(status, cuid = Some(cuid))
+    ExecutionRecords.recordTables(
+      ExecutionIdentity(eid.toLong),
+      Seq(ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 0))
+    )
+    eid
+  }
+
+  /** Records that a computing unit has started `eid`. */
+  private def start(eid: Int): Unit =
+    ExecutionRecords.recordTables(
+      ExecutionIdentity(eid.toLong),
+      Seq(ExecutionTable(RUNTIME_STATISTICS, "", URI.create("vfs:///statistics"), 1, 0))
+    )
+
+  "The results of an execution" should "be deleted when another one has replaced it, whoever ends first" in {
     val logs = new Logs
     val cleared = new ConcurrentLinkedQueue[Int]()
     val job = jobOn(
       logs,
       clearResults = replaced => {
         cleared.add(replaced.id.toInt)
-        ExecutionStorage.clearResults(replaced)
+        WorkflowExecutionsResource.deleteConsoleMessageAndExecutionResultUris(replaced)
       }
     )
     val unit: Int = insertComputingUnit(uid, "unit").getCuid
-    def executionWithResult(status: WorkflowAggregatedState): Int = {
-      val eid = execution(status, cuid = Some(unit))
-      ExecutionRecords.recordTables(
-        ExecutionIdentity(eid.toLong),
-        Seq(ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 0))
-      )
-      eid
+    def clearedAre(eids: Int*): Unit = {
+      eventually(cleared.asScala.toSeq shouldBe eids)
+      Thread.sleep(50)
+      cleared.asScala.toSeq shouldBe eids
     }
-    val (first, second) = (executionWithResult(COMPLETED), executionWithResult(READY))
 
-    // It is created, but not started yet.
+    val (first, second) = (executionWithResult(unit, COMPLETED), executionWithResult(unit, READY))
+    logs.says(second, READY, 1)
     job.runOnce()
-    Thread.sleep(50)
-    cleared.asScala.toSeq shouldBe empty
+    clearedAre() // The second has not started yet, and may not.
 
+    start(second)
     logs.says(second, RUNNING, 1)
     job.runOnce()
-    eventually(cleared.asScala.toSeq shouldBe Seq(first))
+    clearedAre(first)
 
-    // The third replaces the second while that is running. The database shows the end later.
-    val third = executionWithResult(READY)
-    logs.says(third, RUNNING, 2)
+    // The third one replaces the second one while that still goes on, and ends before it.
+    val third = executionWithResult(unit, READY)
+    start(third)
+    logs.says(third, COMPLETED, 2)
     job.runOnce()
+    clearedAre(first)
     logs.says(second, KILLED, 2)
     job.runOnce()
-    Thread.sleep(50)
-    cleared.asScala.toSeq shouldBe Seq(first)
+    clearedAre(first, second)
 
-    logs.says(third, COMPLETED, 3)
+    // The end of the fourth and that of the fifth are seen at once.
+    val (fourth, fifth) = (executionWithResult(unit, RUNNING), executionWithResult(unit, READY))
+    Seq(fourth, fifth).foreach(start)
+    logs.says(fourth, KILLED, 3)
+    logs.says(fifth, COMPLETED, 4)
     job.runOnce()
-    eventually(cleared.asScala.toSeq shouldBe Seq(first, second))
+    eventually(cleared.asScala.toSet shouldBe Set(first, second, third, fourth))
+  }
+
+  it should "be deleted, too, when those of another execution cannot be" in {
+    val logs = new Logs
+    val tried = new ConcurrentLinkedQueue[Int]()
+    val job = jobOn(
+      logs,
+      clearResults = replaced => {
+        tried.add(replaced.id.toInt)
+        throw new RuntimeException("no storage")
+      }
+    )
+    val unit: Int = insertComputingUnit(uid, "unit").getCuid
+    val replaced = Seq(FAILED, COMPLETED).map(executionWithResult(unit, _))
+    val last = executionWithResult(unit, RUNNING)
+    start(last)
+
+    logs.says(last, PAUSED, 1)
+    job.runOnce()
+    eventually(tried.asScala.toSeq should contain theSameElementsAs replaced)
+
+    // What could not be deleted is tried again.
+    logs.says(last, COMPLETED, 2)
+    job.runOnce()
+    eventually(tried.asScala.toSeq should contain theSameElementsAs replaced ++ replaced)
   }
 
   it should "be deleted, but not its statistics" in {
@@ -562,7 +605,7 @@ class ExecutionClosingJobSpec
         tables.kinds shouldBe tables.uris.keySet
         ExecutionStorage.clearResults(ExecutionIdentity(tables.eid.toLong))
 
-        tables.kinds shouldBe Set(VFSResourceType.RUNTIME_STATISTICS)
+        tables.kinds shouldBe Set(RUNTIME_STATISTICS)
         Seq(
           OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID,
           OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID

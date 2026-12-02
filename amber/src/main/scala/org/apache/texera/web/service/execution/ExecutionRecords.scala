@@ -39,6 +39,7 @@ import org.apache.texera.dao.jooq.generated.Tables.{
   WORKFLOW_VERSION
 }
 import org.apache.texera.dao.jooq.generated.enums.OutputModeEnum
+import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.jooq.impl.DSL
 import org.jooq.{Condition, DSLContext, Field, Table}
 
@@ -150,33 +151,36 @@ private[execution] object ExecutionRecords {
       .execute() == 1
 
   /**
-    * The executions that `execution` has replaced: earlier ones of its workflow on its computing unit,
-    * which have ended. Only those are answered whose results are still recorded.
+    * The executions of a workflow on a computing unit that a later one has replaced, since it has started
+    * there. Only those are answered that have ended, and whose results are still recorded.
     */
-  def replacedBy(execution: ExecutionRecord): List[ExecutionIdentity] =
-    execution.computingUnitId.toList.flatMap { computingUnitId =>
-      def recordedIn(table: Table[_], executionId: Field[Integer]): Condition =
-        DSL.exists(
-          DSL.selectOne().from(table).where(executionId.eq(WORKFLOW_EXECUTIONS.EID))
-        )
-      context
-        .select(WORKFLOW_EXECUTIONS.EID)
-        .from(WORKFLOW_EXECUTIONS)
-        .join(WORKFLOW_VERSION)
-        .on(WORKFLOW_VERSION.VID.eq(WORKFLOW_EXECUTIONS.VID))
-        .where(WORKFLOW_VERSION.WID.eq(execution.workflowId.id.toInt))
-        .and(WORKFLOW_EXECUTIONS.CUID.eq(computingUnitId))
-        .and(WORKFLOW_EXECUTIONS.EID.lt(execution.executionId.id.toInt))
-        .and(WORKFLOW_EXECUTIONS.STATUS.in(TerminalWorkflowExecutionStatus.dbStatuses: _*))
-        .and(
-          recordedIn(OPERATOR_PORT_EXECUTIONS, OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID)
-            .or(recordedIn(OPERATOR_EXECUTIONS, OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID))
-        )
-        .fetch(WORKFLOW_EXECUTIONS.EID)
-        .asScala
-        .toList
-        .map(eid => ExecutionIdentity(eid.longValue))
-    }
+  def replaced(workflowId: WorkflowIdentity, computingUnitId: Int): List[ExecutionIdentity] = {
+    def recordedIn(table: Table[_], executionId: Field[Integer]): Condition =
+      DSL.exists(
+        DSL.selectOne().from(table).where(executionId.eq(WORKFLOW_EXECUTIONS.EID))
+      )
+    WorkflowExecutionsResource
+      .getLatestExecutionID(workflowId.id.toInt, computingUnitId)
+      .toList
+      .flatMap { latestStarted =>
+        context
+          .select(WORKFLOW_EXECUTIONS.EID)
+          .from(WORKFLOW_EXECUTIONS)
+          .join(WORKFLOW_VERSION)
+          .on(WORKFLOW_VERSION.VID.eq(WORKFLOW_EXECUTIONS.VID))
+          .where(WORKFLOW_VERSION.WID.eq(workflowId.id.toInt))
+          .and(WORKFLOW_EXECUTIONS.CUID.eq(computingUnitId))
+          .and(WORKFLOW_EXECUTIONS.EID.lt(latestStarted))
+          .and(WORKFLOW_EXECUTIONS.STATUS.in(TerminalWorkflowExecutionStatus.dbStatuses: _*))
+          .and(
+            recordedIn(OPERATOR_PORT_EXECUTIONS, OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID)
+              .or(recordedIn(OPERATOR_EXECUTIONS, OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID))
+          )
+          .fetch(WORKFLOW_EXECUTIONS.EID)
+          .asScala
+          .map(eid => ExecutionIdentity(eid.longValue))
+      }
+  }
 
   /** Where the replay logs are of the executions that ended before `endedBeforeMs`. */
   def replayLogsOfThoseEndedBefore(endedBeforeMs: Long): List[(ExecutionIdentity, String)] =

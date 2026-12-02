@@ -109,7 +109,7 @@ object ExecutionClosingJob {
   *
   * Several Dashboard Services can run this job at the same time. Each change of a status is made by one
   * of them, which also tells the user about it by e-mail, if they asked for that, and deletes the
-  * results of the executions that this one has replaced.
+  * results of the executions that were replaced.
   *
   * @param intervalSeconds   how often the logs are read.
   * @param lostAfterSeconds  after how long without a sign of life an execution is lost.
@@ -198,10 +198,7 @@ class ExecutionClosingJob(
       )
       // First the tables, so that they are complete for whoever finds that the execution has ended.
       if (head.isDefined && (seen.silentLooks == 0 || change.isDefined)) recordTables(execution)
-      change.foreach { current =>
-        // An execution that has a log has started, so it has replaced the ones before it.
-        if (recordStatus(execution, current) && head.isDefined) clearReplaced(execution)
-      }
+      change.foreach(recordStatus(execution, _))
     } catch {
       case NonFatal(failure) =>
         // Without the stack trace: a storage that is away says the same of every execution.
@@ -261,46 +258,51 @@ class ExecutionClosingJob(
 
   /** A status is recorded all the same when the tables cannot be read. */
   private def recordTables(execution: ExecutionRecord): Unit =
-    try ExecutionRecords.recordTables(execution.executionId, tablesOf(execution))
-    catch {
-      case NonFatal(failure) =>
-        logger.warn(s"The tables of ${nameOf(execution)} could not be recorded.", failure)
+    attempt(s"record the tables of ${nameOf(execution)}") {
+      ExecutionRecords.recordTables(execution.executionId, tablesOf(execution))
     }
 
-  /** @return whether this call changed the status. */
-  private def recordStatus(execution: ExecutionRecord, current: CurrentStatus): Boolean = {
+  private def recordStatus(execution: ExecutionRecord, current: CurrentStatus): Unit = {
     // The time is from the clock of the computing unit, which may be wrong.
-    val sinceMs = current.sinceMs.min(clock()).max(execution.startedAtMs)
-    val changed =
-      ExecutionRecords.updateStatus(execution, maptoStatusCode(current.state), sinceMs)
-    if (changed) {
-      logger.info(s"The status of ${nameOf(execution)} is ${current.state.name}.")
-      if (WorkflowEmailNotifier.shouldSendEmail(current.state)) {
-        execution.email.foreach { email =>
-          mailer.execute { () =>
-            try sendEmail(execution, email, current.state, sinceMs)
-            catch {
-              case NonFatal(failure) =>
-                logger.warn(s"No e-mail was sent about ${nameOf(execution)}.", failure)
-            }
+    val status = current.copy(sinceMs = current.sinceMs.min(clock()).max(execution.startedAtMs))
+    if (ExecutionRecords.updateStatus(execution, maptoStatusCode(status.state), status.sinceMs)) {
+      logger.info(s"The status of ${nameOf(execution)} is ${status.state.name}.")
+      tellUser(execution, status)
+      clearReplaced(execution)
+    }
+  }
+
+  private def tellUser(execution: ExecutionRecord, status: CurrentStatus): Unit =
+    if (WorkflowEmailNotifier.shouldSendEmail(status.state)) {
+      execution.email.foreach { email =>
+        mailer.execute { () =>
+          attempt(s"send an e-mail about ${nameOf(execution)}") {
+            sendEmail(execution, email, status.state, status.sinceMs)
           }
         }
       }
     }
-    changed
-  }
 
+  /** A change of `execution` can be what was missing: that it has ended, or that it has started. */
   private def clearReplaced(execution: ExecutionRecord): Unit =
-    cleaner.execute { () =>
-      try ExecutionRecords.replacedBy(execution).foreach { replaced =>
-        logger.info(
-          s"The results of execution ${replaced.id} are deleted, as ${nameOf(execution)} has replaced it."
-        )
-        clearResults(replaced)
-      } catch {
-        case NonFatal(failure) =>
-          logger.warn(s"The results before ${nameOf(execution)} could not be deleted.", failure)
+    execution.computingUnitId.foreach { computingUnitId =>
+      cleaner.execute { () =>
+        attempt(s"find the replaced executions of workflow ${execution.workflowId.id}") {
+          ExecutionRecords.replaced(execution.workflowId, computingUnitId)
+        }.foreach(_.foreach { replaced =>
+          logger.info(s"Execution ${replaced.id} was replaced, so its results are deleted.")
+          attempt(s"delete the results of execution ${replaced.id}")(clearResults(replaced))
+        })
       }
+    }
+
+  /** What `task` comes to; None if it fails, which is only logged. */
+  private def attempt[T](what: String)(task: => T): Option[T] =
+    try Some(task)
+    catch {
+      case NonFatal(failure) =>
+        logger.warn(s"Could not $what.", failure)
+        None
     }
 
   private def nameOf(execution: ExecutionRecord): String =

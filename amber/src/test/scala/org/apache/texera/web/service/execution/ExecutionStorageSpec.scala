@@ -99,6 +99,24 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
       Seq(result, console).map(_.toString) ++ Seq(binaries, snapshots)
   }
 
+  it should "say whether the tables could be dropped" in {
+    def canDrop(
+        hasNamespace: => Boolean = true,
+        warehouse: Option[String] = None,
+        warehousesEnabled: Boolean = true
+    ): Boolean = {
+      var answer = false
+      deleted(hasNamespace, warehouse, warehousesEnabled)(storage =>
+        answer = storage.deleteResults()
+      )
+      answer
+    }
+    canDrop() shouldBe true
+    canDrop(hasNamespace = false) shouldBe true
+    canDrop(hasNamespace = throw new RuntimeException("no answer")) shouldBe false
+    canDrop(warehouse = Some("user-1-2"), warehousesEnabled = false) shouldBe false
+  }
+
   // #6930: turning per-user warehouses off must not delete what is in them.
   "an execution in a per-user warehouse" should "keep its tables while those are disabled" in {
     val result = new URI("vfs:///wh/user-1-2/wid/1/eid/42/globalportid/p/result")

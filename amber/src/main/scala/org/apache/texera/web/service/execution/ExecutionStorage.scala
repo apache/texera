@@ -55,13 +55,12 @@ object ExecutionStorage extends LazyLogging {
 
   /**
     * Deletes the results of an execution that has ended, and the records of them. The execution and its
-    * statistics stay.
+    * statistics stay. If the tables cannot be dropped now, the records stay as well, and say where they are.
     */
-  def clearResults(executionId: ExecutionIdentity): Unit = {
-    // The records go last, so that this is tried again if it does not get that far.
-    of(executionId).deleteResults()
-    WorkflowExecutionsResource.deleteConsoleMessageAndExecutionResultUris(executionId)
-  }
+  def clearResults(executionId: ExecutionIdentity): Unit =
+    if (of(executionId).deleteResults()) {
+      WorkflowExecutionsResource.deleteConsoleMessageAndExecutionResultUris(executionId)
+    }
 
   private def expireSnapshots(uri: URI): Unit =
     try DocumentFactory.openDocument(uri)._1 match {
@@ -105,31 +104,39 @@ class ExecutionStorage(
     deleteLargeBinaries(executionId.id)
   }
 
-  /** Deletes what the execution produced. Its statistics stay, without their earlier snapshots. */
-  def deleteResults(): Unit = {
-    dropTables(namespaces.dropResults, producedUris)
+  /**
+    * Deletes what the execution produced. Its statistics stay, without their earlier snapshots.
+    *
+    * @return whether the tables could be dropped: the catalog has answered, and may be used.
+    */
+  def deleteResults(): Boolean = {
+    val dropped = dropTables(namespaces.dropResults, producedUris)
     deleteLargeBinaries(executionId.id)
     statisticsUri
       .filterNot(WarehouseReadGuard.skipWhileDisabled(_, warehousesEnabled))
       .foreach(expireSnapshots)
+    dropped
   }
 
   private def dropTables(
       dropInNamespace: (ExecutionIdentity, Option[String]) => Boolean,
       uris: Seq[URI]
-  ): Unit =
+  ): Boolean =
     // While per-user warehouses are disabled, cleanup must not reach into them (#6930).
     if (warehouse.isDefined && !warehousesEnabled) {
       logger.info(
         s"keeping the tables of execution ${executionId.id}: per-user warehouses are disabled"
       )
+      false
     } else {
       try {
         val hasNamespace = dropInNamespace(executionId, warehouse)
         if (!hasNamespace) uris.foreach(dropTable)
+        true
       } catch {
         case NonFatal(e) =>
           logger.warn(s"Could not drop the tables of execution ${executionId.id}", e)
+          false
       }
     }
 

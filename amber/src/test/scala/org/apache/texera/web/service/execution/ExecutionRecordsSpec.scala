@@ -236,7 +236,22 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
     statisticsOf(otherEid)._1 shouldBe null
   }
 
-  "The executions that an execution has replaced" should "be those of its workflow on its unit that ended before, and still have results" in {
+  private def setStatus(executionId: ExecutionIdentity, status: WorkflowAggregatedState): Unit = {
+    val row = workflowExecutionsDao.fetchOneByEid(executionId.id.toInt)
+    row.setStatus(maptoStatusCode(status).toShort)
+    workflowExecutionsDao.update(row)
+  }
+
+  private def resultTable(operator: String, rows: Long): ExecutionTable =
+    ExecutionTable(
+      RESULT,
+      portOf(operator).serializeAsString,
+      resultUriOf(portOf(operator)),
+      rows,
+      bytes = rows * 10
+    )
+
+  "The executions that were replaced" should "be those of a workflow on a unit before the last one that has started" in {
     val unit: Int = insertComputingUnit(uid, "unit").getCuid
     val otherUnit: Int = insertComputingUnit(uid, "other unit").getCuid
     insertWorkflow(otherWid, "other workflow")
@@ -249,6 +264,7 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
         status: WorkflowAggregatedState = COMPLETED,
         vid: Int = vid,
         cuid: Option[Int] = Some(unit),
+        hasStarted: Boolean = true,
         records: ExecutionIdentity => Unit = recordResult
     ): ExecutionIdentity = {
       val row = insertWorkflowExecution(
@@ -259,42 +275,43 @@ class ExecutionRecordsSpec extends DatabaseFlatSpec with ExecutionDatabaseTestSu
       )
       val executionId = ExecutionIdentity(row.getEid.longValue)
       records(executionId)
+      if (hasStarted) {
+        val statistics = VFSURIFactory.createRuntimeStatisticsURI(wid, executionId)
+        ExecutionRecords
+          .recordTables(executionId, Seq(ExecutionTable(RUNTIME_STATISTICS, "", statistics, 1, 1)))
+      }
       executionId
     }
     def recordResult(executionId: ExecutionIdentity): Unit =
-      ExecutionRecords.recordTables(
-        executionId,
-        Seq(ExecutionTable(RESULT, portOf("op").serializeAsString, resultUriOf(portOf("op")), 1, 1))
-      )
+      ExecutionRecords.recordTables(executionId, Seq(resultTable("op", 1)))
     def recordConsole(executionId: ExecutionIdentity): Unit =
       ExecutionRecords.recordTables(
         executionId,
         Seq(ExecutionTable(CONSOLE_MESSAGES, "udf", URI.create("vfs:///console"), 1, 1))
       )
+    def replaced: List[ExecutionIdentity] = ExecutionRecords.replaced(wid, unit)
 
-    val replaced = Seq(
-      execution(COMPLETED),
+    val first = execution(COMPLETED)
+    replaced shouldBe empty
+    val before = Seq(
+      first,
       execution(FAILED, laterVid),
       execution(KILLED, records = recordConsole)
     )
-    execution(RUNNING)
+    val running = execution(RUNNING)
     execution(records = _ => ())
     execution(cuid = Some(otherUnit))
     execution(cuid = None)
     execution(vid = otherVid)
-    val now = execution(RUNNING)
-    execution(COMPLETED)
+    execution(RUNNING)
+    // These have not started, so they have not replaced anything.
+    execution(READY, hasStarted = false)
+    execution(FAILED, hasStarted = false)
+    replaced should contain theSameElementsAs before
 
-    def replacedBy(executionId: ExecutionIdentity): List[ExecutionIdentity] =
-      ExecutionRecords.replacedBy(
-        ExecutionRecords
-          .notEndedOrFailedSince(0)
-          .find(_.executionId == executionId)
-          .getOrElse(fail(s"$executionId is not there"))
-      )
-    replacedBy(now) should contain theSameElementsAs replaced
-    // One from before the units of executions were recorded.
-    replacedBy(execution(RUNNING, cuid = None)) shouldBe empty
+    // It does not matter who ends first.
+    setStatus(running, KILLED)
+    replaced should contain theSameElementsAs before :+ running
   }
 
   "An execution that was deleted" should "get no records of its tables" in {
