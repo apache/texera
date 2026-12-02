@@ -23,7 +23,13 @@ import { createErrorResult, formatOperatorOutput, getOperatorErrorText } from ".
 import type { WorkflowState } from "../workflow-state";
 import { getBackendConfig } from "../../api/backend-api";
 import { env } from "../../config/env";
-import { adaptLegacySyncExecutionResult, type LogicalPlan, type LogicalLink } from "../../api/execution-api";
+import {
+  adaptExecutionNotCreated,
+  adaptLegacySyncExecutionResult,
+  parseExecutionCreated,
+  type LogicalPlan,
+  type LogicalLink,
+} from "../../api/execution-api";
 import {
   OperatorState,
   WorkflowFatalErrorType,
@@ -248,6 +254,10 @@ function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string
   };
 }
 
+/**
+ * Executes a workflow as the user: the Dashboard Service creates the execution and has the computing unit start
+ * it, and the unit answers with the results once it has ended.
+ */
 async function executeWorkflowHttp(
   config: ExecutionConfig,
   logicalPlan: LogicalPlan,
@@ -263,47 +273,52 @@ async function executeWorkflowHttp(
     ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(computingUnitId))
     : backendConfig.executionEndpoint;
 
-  const url = `${executionEndpoint}/api/execution/${workflowId}/${computingUnitId}/run`;
-
   const timeoutSeconds = config.executionTimeoutMs
     ? Math.ceil(config.executionTimeoutMs / 1000)
     : Math.ceil(DEFAULT_AGENT_SETTINGS.executionTimeoutMs / 1000);
 
-  const request = {
-    executionName: "agent-execution",
-    logicalPlan: {
-      operators: logicalPlan.operators,
-      links: logicalPlan.links,
-      opsToViewResult: logicalPlan.opsToViewResult || [],
-      opsToReuseResult: [],
-    },
-    targetOperatorIds: logicalPlan.opsToViewResult || [],
-    timeoutSeconds,
-    maxOperatorResultCharLimit: config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,
-    maxOperatorResultCellCharLimit:
-      config.maxOperatorResultCellCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCellCharLimit,
-    ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
-  };
-
-  log.debug(
-    {
-      url,
-      maxOperatorResultCharLimit: request.maxOperatorResultCharLimit,
-      maxOperatorResultCellCharLimit: request.maxOperatorResultCellCharLimit,
-    },
-    "executing workflow"
-  );
-
-  try {
-    const response = await fetch(url, {
+  const post = (url: string, body: object): Promise<Response> =>
+    fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${config.userToken}`,
       },
-      body: JSON.stringify(request),
+      body: JSON.stringify(body),
       signal: options.abortSignal,
     });
+
+  try {
+    log.debug({ workflowId, computingUnitId }, "creating execution");
+    const creation = await post(`${backendConfig.apiEndpoint}/api/executions`, {
+      wid: workflowId,
+      computingUnitId,
+      logicalPlan: {
+        operators: logicalPlan.operators,
+        links: logicalPlan.links,
+        opsToViewResult: logicalPlan.opsToViewResult || [],
+        opsToReuseResult: [],
+      },
+      engineVersion: "1.0",
+      executionName: "agent-execution",
+      ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
+    });
+    if (!creation.ok) {
+      return adaptExecutionNotCreated(creation.status, await creation.text());
+    }
+
+    const url = `${executionEndpoint}/api/execution/${workflowId}/${computingUnitId}/run`;
+    const request = {
+      executionId: parseExecutionCreated(await creation.json()),
+      targetOperatorIds: logicalPlan.opsToViewResult || [],
+      timeoutSeconds,
+      maxOperatorResultCharLimit:
+        config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,
+      maxOperatorResultCellCharLimit:
+        config.maxOperatorResultCellCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCellCharLimit,
+    };
+    log.debug({ url, ...request }, "waiting for execution");
+    const response = await post(url, request);
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -338,7 +353,7 @@ function formatExecutionError(
   if (compilationErrors.length > 0) {
     lines.push("Compilation error:");
     for (const error of compilationErrors) {
-      lines.push(`  ${error.message}`);
+      lines.push(`  ${error.operatorId}: ${error.message}`);
     }
   }
 

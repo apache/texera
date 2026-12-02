@@ -32,6 +32,7 @@ import {
   type WorkflowFatalError,
 } from "../../types/execution";
 import type { OperatorLink, OperatorPredicate } from "../../types/workflow";
+import { DEFAULT_AGENT_SETTINGS } from "../../types/agent";
 
 // --- fixtures -------------------------------------------------------------
 
@@ -99,19 +100,27 @@ function makeFatal(message: string): WorkflowFatalError {
 
 // --- fetch / metadata stubbing -------------------------------------------
 
+const CREATE_URL = "http://localhost:8080/api/executions";
+const EXECUTION_ID = 12;
+
 let fetchSpy: ReturnType<typeof spyOn>;
 let validateSpy: ReturnType<typeof spyOn>;
 
-function setFetchResolving(value: Response): void {
-  fetchSpy.mockResolvedValue(value);
+// The Dashboard Service creates the execution, and the computing unit answers `value`.
+function setFetchResolving(
+  value: Response,
+  creation = new Response(JSON.stringify({ eid: EXECUTION_ID }), { status: 201 })
+): void {
+  fetchSpy.mockImplementation((async (url: string) => (url === CREATE_URL ? creation : value)) as typeof fetch);
 }
 
 function setFetchRejecting(error: Error): void {
   fetchSpy.mockRejectedValue(error);
 }
 
-// The JSON body of the nth fetch the code under test issued.
-function requestBody(callIndex = 0): any {
+// The JSON body of the nth fetch the code under test issued: the first creates the execution, the second
+// waits for it.
+function requestBody(callIndex: 0 | 1): any {
   return JSON.parse((fetchSpy.mock.calls[callIndex][1] as RequestInit).body as string);
 }
 
@@ -551,39 +560,44 @@ describe("executeOperatorAndFormat - execution failures", () => {
     expect(info.errorMessages[0].message).toContain("kaboom");
   });
 
-  test("formats compilation errors under their own heading when the run state is CompilationFailed", async () => {
-    const state = makeState(makeOperator("op1"));
+  test("names the operators of a workflow with errors, and does not ask the computing unit", async () => {
+    const { state, source, target } = makeLinearState();
+    const errors = { [source]: { message: "no file selected" }, [target]: { message: "no input" } };
     setFetchResolving(
-      legacyJsonResponse({
-        success: false,
-        state: "CompilationFailed",
-        operators: {},
-        compilationErrors: { op1: "type mismatch" },
-      })
+      new Response("unexpected"),
+      new Response(JSON.stringify({ code: 400, message: "2 errors", operatorErrors: errors }), { status: 400 })
     );
 
-    const out = await executeOperatorAndFormat(state, makeConfig(), "op1");
-
-    expect(out).toBe("[ERROR] Execution failed due to the following error:\nCompilation error:\n  type mismatch");
-  });
-
-  test("keeps compilation errors apart from other workflow-level errors", async () => {
-    const state = makeState(makeOperator("op1"));
-    setFetchResolving(
-      legacyJsonResponse({
-        success: false,
-        state: "Failed",
-        operators: {},
-        compilationErrors: { op1: "type mismatch" },
-        errors: ["type mismatch", "worker crashed"],
-      })
-    );
-
-    const out = await executeOperatorAndFormat(state, makeConfig(), "op1");
+    const out = await executeOperatorAndFormat(state, makeConfig(), target);
 
     expect(out).toBe(
-      "[ERROR] Execution failed due to the following error:\nCompilation error:\n  type mismatch\nError:\n  worker crashed"
+      "[ERROR] Execution failed due to the following error:\nCompilation error:\n" +
+        `  ${source}: no file selected\n  ${target}: no input`
     );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("says why the Dashboard Service did not create the execution, and does not ask the unit", async () => {
+    const { state, target } = makeLinearState();
+    const refusal = { code: 403, message: "You have no write access to computing unit 0." };
+    setFetchResolving(new Response("unexpected"), new Response(JSON.stringify(refusal), { status: 403 }));
+
+    const out = await executeOperatorAndFormat(state, makeConfig(), target);
+
+    expect(out).toBe(
+      "[ERROR] Execution failed due to the following error:\nError:\n  You have no write access to computing unit 0."
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not ask the unit when the Dashboard Service names no execution", async () => {
+    const { state, target } = makeLinearState();
+    setFetchResolving(new Response("unexpected"), new Response("{}", { status: 201 }));
+
+    const out = await executeOperatorAndFormat(state, makeConfig(), target);
+
+    expect(out).toContain("Invalid create-execution response");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   test("reports a timeout when the workflow was KILLED, ignoring any accompanying errors", async () => {
@@ -694,15 +708,31 @@ describe("executeOperatorAndFormat - request construction", () => {
       "dst"
     );
 
-    expect(String(fetchSpy.mock.calls[0][0])).toBe("http://localhost:8085/api/execution/7/3/run");
-    expect((fetchSpy.mock.calls[0][1] as RequestInit).headers).toMatchObject({ Authorization: "Bearer tok" });
+    expect(fetchSpy.mock.calls.map(([url]: [string]) => url)).toEqual([
+      CREATE_URL,
+      "http://localhost:8085/api/execution/7/3/run",
+    ]);
+    for (const [, init] of fetchSpy.mock.calls as [string, RequestInit][]) {
+      expect(init.method).toBe("POST");
+      expect(init.headers).toMatchObject({ Authorization: "Bearer tok" });
+    }
+    expect(requestBody(1)).toEqual({
+      executionId: EXECUTION_ID,
+      targetOperatorIds: ["dst"],
+      // 4200 rather than a round 4500: with 4500 the assertion holds for ceil, round *and*
+      // floor-plus-one, so it would not notice the rounding being changed. 4200 separates them.
+      timeoutSeconds: 5,
+      maxOperatorResultCharLimit: DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,
+      maxOperatorResultCellCharLimit: DEFAULT_AGENT_SETTINGS.maxOperatorResultCellCharLimit,
+    });
 
-    const body = requestBody();
-    expect(body.executionName).toBe("agent-execution");
-    // 4200 rather than a round 4500: with 4500 the assertion holds for ceil, round *and*
-    // floor-plus-one, so it would not notice the rounding being changed. 4200 separates them.
-    expect(body.timeoutSeconds).toBe(5);
-    expect(body.targetOperatorIds).toEqual(["dst"]);
+    const body = requestBody(0);
+    expect(body).toMatchObject({
+      wid: 7,
+      computingUnitId: 3,
+      executionName: "agent-execution",
+      engineVersion: "1.0",
+    });
     expect(body.logicalPlan.opsToViewResult).toEqual(["dst"]);
     expect(body.logicalPlan.links).toEqual([
       {
@@ -724,7 +754,7 @@ describe("executeOperatorAndFormat - request construction", () => {
     );
   });
 
-  test("the execute request carries the picked warehouse, and omits it when none is picked", async () => {
+  test("the creation carries the picked warehouse, and omits it when none is picked", async () => {
     // The last hop of the chain: the id has travelled request -> agent ->
     // delegate config -> here, and the backend refuses a run without it while
     // the feature is enabled (#7751).
@@ -732,13 +762,13 @@ describe("executeOperatorAndFormat - request construction", () => {
     setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
 
     await executeOperatorAndFormat(state, makeConfig({ workflowId: 7, computingUnitId: 3, warehouseId: 42 }), "dst");
-    expect(requestBody().warehouseId).toBe(42);
+    expect(requestBody(0).warehouseId).toBe(42);
 
     fetchSpy.mockClear();
     setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
 
     await executeOperatorAndFormat(state, makeConfig({ workflowId: 7, computingUnitId: 3 }), "dst");
-    expect("warehouseId" in requestBody()).toBe(false);
+    expect("warehouseId" in requestBody(0)).toBe(false);
   });
 
   test("sends the whole workflow, not an upstream slice, when the operator id is empty", async () => {
@@ -760,7 +790,7 @@ describe("executeOperatorAndFormat - request construction", () => {
 
     await executeOperatorAndFormat(state, makeConfig(), "");
 
-    const body = requestBody();
+    const body = requestBody(0);
     expect(body.logicalPlan.operators.map((op: { operatorID: string }) => op.operatorID).sort()).toEqual([
       // getAllEnabledOperators() does not filter on isDisabled, so `off` is sent too.
       "mid",
@@ -784,7 +814,7 @@ describe("executeOperatorAndFormat - request construction", () => {
     setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
     await executeOperatorAndFormat(state, makeConfig(), "mid");
     expect(
-      requestBody()
+      requestBody(0)
         .logicalPlan.operators.map((op: { operatorID: string }) => op.operatorID)
         .sort()
     ).toEqual(["mid", "src"]);
@@ -801,6 +831,16 @@ describe("executeOperatorAndFormat - abort and callback failures", () => {
     await expect(
       executeOperatorAndFormat(state, makeConfig(), target, { abortSignal: new AbortController().signal })
     ).rejects.toThrow("aborted");
+  });
+
+  test("passes the abort signal to both requests", async () => {
+    const { state, target } = makeLinearState();
+    const { signal } = new AbortController();
+    setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
+
+    await executeOperatorAndFormat(state, makeConfig(), target, { abortSignal: signal });
+
+    expect(fetchSpy.mock.calls.map(([, init]: [string, RequestInit]) => init.signal)).toEqual([signal, signal]);
   });
 
   test("wraps a throwing onResult callback into an error result", async () => {
@@ -867,8 +907,8 @@ describe("createExecuteOperatorTool", () => {
 
     expect(getConfig).toHaveBeenCalledTimes(2);
     expect(out).toContain(`Executed operator ${target}`);
-    expect(String(fetchSpy.mock.calls[0][0])).toContain("/api/execution/42/2/run");
-    expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/execution/43/2/run");
+    expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/execution/42/2/run");
+    expect(String(fetchSpy.mock.calls[3][0])).toContain("/api/execution/43/2/run");
     expect(onResult).toHaveBeenCalledTimes(2);
     expect(onResult).toHaveBeenCalledWith(target, expect.anything());
   });
