@@ -50,8 +50,8 @@ spec:
                 secretKeyRef:
                   name: {{ .Release.Name }}-postgresql
                   key: postgres-password
-            # Workflow Result (Lakekeeper REST catalog). Lakekeeper hands the reader the S3
-            # endpoint, region and credentials, so no S3 settings are needed here.
+            # Workflow Result (Lakekeeper REST catalog). Lakekeeper gives the reader the S3
+            # location and signs its S3 requests, so no S3 settings are needed here.
             - name: STORAGE_ICEBERG_CATALOG_TYPE
               value: rest
             - name: STORAGE_ICEBERG_CATALOG_REST_URI
@@ -63,3 +63,15 @@ spec:
               value: "{{ .value }}"
             {{- end }}
             {{- include "texera.observability.env" . | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /api/healthcheck
+              port: {{ .Values.resultService.service.port }}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /api/healthcheck
+              port: {{ .Values.resultService.service.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
