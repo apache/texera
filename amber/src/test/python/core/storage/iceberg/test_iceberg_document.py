@@ -60,8 +60,6 @@ StorageConfig.initialize(
     postgres_password="password",
     rest_catalog_uri="http://localhost:8181/catalog/",
     rest_catalog_warehouse_name="texera",
-    table_result_namespace="operator-port-result",
-    table_state_namespace="operator-port-state",
     directory_path=tempfile.mkdtemp(prefix="texera-iceberg-warehouse-"),
     commit_batch_size=4096,
     s3_endpoint="http://localhost:9000",
