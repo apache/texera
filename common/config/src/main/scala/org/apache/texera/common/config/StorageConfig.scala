@@ -104,6 +104,21 @@ object StorageConfig {
     conf.getString("storage.s3.multipart.part-size")
   )
 
+  // Input link specifics
+  // S3 refuses a link made for longer than 7 days. Fail at load time rather than at every execution.
+  private[config] def requireLinkLifetime(seconds: Long): Long = {
+    require(
+      seconds >= 1 && seconds <= 604800,
+      s"STORAGE_INPUT_LINKS_LIFETIME_SECONDS must be from 1 to 604800 (7 days), got $seconds"
+    )
+    seconds
+  }
+
+  // inputLinksEndpoint is a var because in test we need to override it to point to the test server
+  var inputLinksEndpoint: String = conf.getString("storage.input-links.endpoint")
+  val inputLinksLifetimeSeconds: Long =
+    requireLinkLifetime(conf.getLong("storage.input-links.lifetime-seconds"))
+
   // Staged file cleanup specifics
   val cleanupEnabled: Boolean = conf.getBoolean("storage.cleanup.enabled")
   val cleanupRetentionHours: Int = conf.getInt("storage.cleanup.retention-hours")
