@@ -42,6 +42,7 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.{JwtAuth, SessionUser}
+import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.dao.jooq.generated.enums.UserWarehouseFlavorEnum
@@ -73,6 +74,7 @@ import org.apache.texera.amber.engine.architecture.coordinator.OperatorPortResul
 import org.apache.texera.amber.engine.architecture.logreplay.{ReplayDestination, ReplayLogRecord}
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.storage.VFSRecordStorage
+import org.apache.texera.dao.jooq.generated.tables.records.UserWarehouseRecord
 import org.apache.texera.web.model.http.request.result.{OperatorExportInfo, ResultExportRequest}
 import org.apache.texera.web.model.http.response.result.ResultExportResponse
 import org.apache.texera.web.service.ExecutionResultService
@@ -683,7 +685,7 @@ class WorkflowExecutionsResourceSpec
     } finally (deleted ++ kept).foreach(_.cleanUp())
   }
 
-  "getWarehouseByExecutionId" should "name the warehouse of an execution as the catalog does" in {
+  private def insertWarehouse(): UserWarehouseRecord = {
     val warehouse = getDSLContext.newRecord(USER_WAREHOUSE)
     warehouse.setUid(testUser.getUid)
     warehouse.setName("storage-warehouse")
@@ -691,6 +693,24 @@ class WorkflowExecutionsResourceSpec
     warehouse.setLakekeeperWarehouseId(UUID.randomUUID())
     warehouse.setFlavor(UserWarehouseFlavorEnum.local)
     warehouse.store()
+    warehouse
+  }
+
+  // #6930: turning per-user warehouses off must not delete what is in them.
+  it should "keep the tables of an execution in a per-user warehouse while those are disabled" in {
+    assume(!StorageConfig.warehouseEnabled, "only a REST catalog has warehouses")
+    val execution = insertExecution(whid = insertWarehouse().getWhid)
+    val tables = new ExecutionTablesFixture(testWorkflowWid, execution.getEid).create()
+    try {
+      WorkflowExecutionsResource.removeAllExecutionFiles(Array(execution.getEid))
+
+      assert(workflowExecutionsDao.fetchOneByEid(execution.getEid) == null)
+      assert(tables.kinds == tables.uris.keySet)
+    } finally tables.cleanUp()
+  }
+
+  "getWarehouseByExecutionId" should "name the warehouse of an execution as the catalog does" in {
+    val warehouse = insertWarehouse()
     def warehouseOf(eid: Integer): Option[String] =
       WorkflowExecutionsResource.getWarehouseByExecutionId(ExecutionIdentity(eid.longValue()))
 

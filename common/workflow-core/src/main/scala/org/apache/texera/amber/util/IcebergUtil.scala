@@ -171,7 +171,7 @@ object IcebergUtil {
         ), //warehouse path is C:/xxx/xxx in Windows, but PyArrow on the Python side cannot parse it. The acceptable format for PyArrow is C/xxx/xxx.
         CatalogProperties.FILE_IO_IMPL -> classOf[HadoopFileIO].getName,
         CatalogProperties.URI -> s"jdbc:postgresql://${StorageConfig.icebergPostgresCatalogUriWithoutScheme}",
-        // Without it, this catalog alone creates a table in a namespace that does not exist.
+        // Refuse a table in a namespace that does not exist, as Lakekeeper does.
         JdbcCatalog.PROPERTY_PREFIX + "strict-mode" -> "true",
         JdbcCatalog.PROPERTY_PREFIX + "user" -> StorageConfig.icebergPostgresCatalogUsername,
         JdbcCatalog.PROPERTY_PREFIX + "password" -> StorageConfig.icebergPostgresCatalogPassword

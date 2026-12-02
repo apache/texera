@@ -66,7 +66,7 @@ message StoredPhysicalPlan {
   // that the plan does not have.
   map<string, double> costHints = 10;
   // The namespace of the Iceberg catalog, in the warehouse, that the execution has for its tables.
-  // Absent: it was not created yet, so the execution cannot start.
+  // Absent: none was created yet.
   optional string namespace = 11;
 }
 
