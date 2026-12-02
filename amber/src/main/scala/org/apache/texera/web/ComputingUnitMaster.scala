@@ -25,7 +25,7 @@ import io.dropwizard.Configuration
 import io.dropwizard.configuration.{EnvironmentVariableSubstitutor, SubstitutingSourceProvider}
 import io.dropwizard.setup.{Bootstrap, Environment}
 import io.dropwizard.websockets.WebsocketBundle
-import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
+import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.common.client.AmberClient
@@ -50,7 +50,19 @@ import org.apache.texera.web.resource.pythonvirtualenvironment.PveWebsocketResou
 import java.time.Duration
 import scala.annotation.tailrec
 
-object ComputingUnitMaster {
+object ComputingUnitMaster extends LazyLogging {
+
+  /**
+    * What an execution leaves behind is in its namespace in the Iceberg catalog, where the Dashboard
+    * Service reads it to keep the database up to date. So it is a mistake if something on a computing
+    * unit asks for the database. The mistake is also logged, because the one who asked may go on
+    * without an answer, as [[org.apache.texera.dao.SiteSettings]] does with a default.
+    */
+  private[web] def askedForDatabase(): RuntimeException = {
+    val mistake = new IllegalStateException("A computing unit works without the database.")
+    logger.error("Something on this computing unit asked for the database.", mistake)
+    mistake
+  }
 
   def createAmberRuntime(
       workflowContext: WorkflowContext,
@@ -129,11 +141,7 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
     org.apache.texera.web.observability.WorkflowMetricsRecorder.init()
     ObjectMapperUtils.warmupObjectMapperForOperatorsSerde()
 
-    SqlServer.initConnection(
-      StorageConfig.jdbcUrl,
-      StorageConfig.jdbcUsername,
-      StorageConfig.jdbcPassword
-    )
+    SqlServer.withoutDatabase(ComputingUnitMaster.askedForDatabase())
 
     environment.jersey.setUrlPattern("/api/*")
 

@@ -21,6 +21,7 @@ package org.apache.texera.web
 
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.commons.jcs3.access.exception.InvalidArgumentException
+import org.apache.texera.dao.SqlServer
 
 import scala.annotation.tailrec
 
@@ -46,6 +47,7 @@ object ComputingUnitWorker {
   def main(args: Array[String]): Unit = {
     val argMap = parseArgs(args)
 
+    SqlServer.withoutDatabase(ComputingUnitMaster.askedForDatabase())
     // start actor system worker node
     AmberRuntime.startActorWorker(argMap.get(Symbol("serverAddr")).asInstanceOf[Option[String]])
   }

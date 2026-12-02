@@ -728,18 +728,17 @@ jobs:
           TEXERA_SERVICE_LOG_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARN' }}
         run: .github/scripts/smoke-boot.sh "/tmp/dists/amber-*/bin/texera-web-application" 8080
       - name: Smoke-test computing-unit-master boots
-        # computing-unit-master boots on postgres only, like texera-web: main
-        # starts a LOCAL Pekko actor master (clusterMode defaults to false with
-        # no --cluster arg, so no external seed/discovery and the cluster-only
-        # checkip.amazonaws.com lookup is never reached), then run() calls
-        # SqlServer.initConnection against the postgres provisioned above. The
-        # boot-time result-store cleanup is gated on
-        # ApplicationConfig.cleanupAllExecutionResults, which defaults to false,
-        # so no iceberg / S3 access. Config resolves via Utils.amberHomePath to
+        # computing-unit-master boots on its own: main starts a LOCAL Pekko actor
+        # master (clusterMode defaults to false with no --cluster arg, so no
+        # external seed/discovery and the cluster-only checkip.amazonaws.com
+        # lookup is never reached), and run() only registers the endpoints. It
+        # works without the database, so the address here is one where nobody
+        # answers. Config resolves via Utils.amberHomePath to
         # amber/src/main/resources/computing-unit-master-config.yml (port 8085).
         # Reuses the amber dist built + unzipped above for the texera-web boot.
         if: matrix.os == 'ubuntu-latest'
         env:
+          STORAGE_JDBC_URL: jdbc:postgresql://localhost:1/texera_db
           # Quiet boot logs, same wiring as the test steps above. Safe here:
           # smoke-boot's verdict is LISTEN-based, never log-scraping (#6332).
           TEXERA_SERVICE_LOG_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARN' }}

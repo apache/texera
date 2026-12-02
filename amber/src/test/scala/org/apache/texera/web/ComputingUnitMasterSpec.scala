@@ -43,7 +43,7 @@ import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
 import org.apache.texera.amber.operator.TestOperators
 import org.apache.texera.amber.util.VirtualIdentityUtils
 import org.apache.texera.common.config.ApplicationConfig
-import org.apache.texera.dao.{MockTexeraDB, SqlServer}
+import org.apache.texera.dao.{SiteSettings, SqlServer}
 import org.apache.texera.web.resource.pythonvirtualenvironment.{
   PveResource,
   PveWebsocketResource,
@@ -80,8 +80,7 @@ class ComputingUnitMasterSpec
     extends AnyFlatSpec
     with Matchers
     with BeforeAndAfterAll
-    with Eventually
-    with MockTexeraDB {
+    with Eventually {
 
   /**
     * The coordinator the `createAmberRuntime` tests build does its scheduling on a pekko
@@ -113,10 +112,8 @@ class ComputingUnitMasterSpec
   override protected def afterAll(): Unit = {
     amberRuntimeActorSystemField.set(AmberRuntime, previousActorSystem)
     testSystem.terminate()
-    // run() repoints the JVM-wide SqlServer singleton at StorageConfig.jdbcUrl and closes the
-    // pool it replaced. Point it back at this suite's embedded database before tearing that down,
-    // so the singleton is never left aimed at production storage for whatever runs next.
-    initializeDBAndReplaceDSLContext()
+    // run() leaves the mark of a computing unit on the JVM, which logs whoever asks for the database.
+    SqlServer.withoutDatabase(new IllegalStateException("ComputingUnitMasterSpec has ended."))
     super.afterAll()
   }
 
@@ -131,29 +128,14 @@ class ComputingUnitMasterSpec
       getClass.getClassLoader
     )
 
-  /** The SqlServer singletons seen either side of the single run() call. */
-  private var sqlServerBeforeRun: AnyRef = _
-  private var sqlServerAfterRun: AnyRef = _
-
   /**
     * run() is driven exactly once against a real Dropwizard Environment (a mock would not
     * do: WebSocketUpgradeFilter.configureContext needs a live MutableServletContextHandler);
-    * every assertion below inspects the resulting wiring. Note that run() also repoints the
-    * JVM-wide SqlServer singleton at StorageConfig.jdbcUrl, so this suite requires the same
-    * reachable Postgres the amber CI job provisions; MockTexeraDB.withFixture points the
-    * singleton back at this suite's own database before each subsequent test, and afterAll points
-    * it back once more before shutting the pool down.
-    *
-    * One residual hazard is worth naming rather than hiding: initConnection CLOSES the pool it
-    * replaces, so a suite running concurrently in this JVM could lose its connection mid-test.
-    * amber sets neither `Test / fork` nor `Test / parallelExecution := false`, unlike every other
-    * module that mixes MockTexeraDB, so nothing in the build prevents that overlap.
+    * every assertion below inspects the resulting wiring.
     */
   private lazy val ranEnvironment: Environment = {
     val environment = newEnvironment("computing-unit-master-spec-run")
-    sqlServerBeforeRun = SqlServer.getInstance()
     master.run(new Configuration(), environment)
-    sqlServerAfterRun = SqlServer.getInstance()
     environment
   }
 
@@ -225,11 +207,6 @@ class ComputingUnitMasterSpec
       body
       collected()
     }
-
-  private def loggedAt[T](loggerName: String, level: Level)(body: => T): Seq[String] =
-    eventsLoggedAt(loggerName, level)(body).map(_.getFormattedMessage)
-
-  private val masterLoggerName = classOf[ComputingUnitMaster].getName
 
   "parseArgs" should "return no options when the master receives no arguments" in {
     ComputingUnitMaster.parseArgs(Array.empty[String]) shouldBe Map.empty
@@ -516,13 +493,18 @@ class ComputingUnitMasterSpec
     ranEnvironment.jersey.getUrlPattern shouldBe "/api/*"
   }
 
-  it should "open its own connection to the configured storage database" in {
+  it should "leave the database alone, and log whoever asks for it" in {
     ranEnvironment
 
-    // MockTexeraDB has already installed a singleton for this suite, and nothing else runs
-    // between the two reads, so a second instance can only come from run() itself calling
-    // SqlServer.initConnection.
-    sqlServerAfterRun should not be theSameInstanceAs(sqlServerBeforeRun)
+    an[IllegalStateException] should be thrownBy SqlServer.getInstance()
+    // A site setting has a default, so nobody would notice that the one of the site is not used.
+    val events = eventsLoggedAt(ComputingUnitMaster.getClass.getName, Level.ERROR) {
+      SiteSettings.getInt("csv_parser_max_columns", 512) shouldBe 512
+    }
+    events should have size 1
+    events.head.getThrowableProxy.getStackTraceElementProxyArray
+      .map(_.getSTEAsString)
+      .mkString("\n") should include("SiteSettings")
   }
 
   it should "register the master's Jersey resource classes" in {
