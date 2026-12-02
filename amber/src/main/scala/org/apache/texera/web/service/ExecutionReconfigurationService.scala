@@ -106,7 +106,7 @@ class ExecutionReconfigurationService(
       val reconfigurationId = UUID.randomUUID().toString
       val updateExecutorRequests = reconfigurations.map { op =>
         // An edited UDF may now name a repository, and its code already refers to the mount.
-        op.repositoryMounts.foreach(mounts => ensureMounted(mounts.locators))
+        op.repositoryMounts.foreach(mounts => awaitMounted(mounts.locators))
         UpdateExecutorRequest(op.id, op.opExecInitInfo)
       }
       dispatch(
@@ -124,8 +124,8 @@ class ExecutionReconfigurationService(
 
   // Seams for unit testing without a computing unit to mount into.
   protected def directoryOf(locator: String): Path = RepositoryMountManager.mountPointOf(locator)
-  protected def ensureMounted(locators: Set[String]): Unit =
-    RepositoryMountManager.ensureAllMounted(locators)
+  protected def awaitMounted(locators: Set[String]): Unit =
+    RepositoryMountManager.awaitMounted(locators)
 
   // Seam for unit testing the dispatch path without spinning up an AmberClient.
   protected def dispatch(request: WorkflowReconfigureRequest): Unit = {

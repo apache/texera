@@ -36,8 +36,8 @@ object ComputingUnitClient {
 
   /**
     * How long a unit may take to answer. It answers a start once it has deleted the results of the
-    * execution before, and has set the engine up. Together with the compilation, this is less than
-    * the 120 seconds that the gateways wait for a new execution.
+    * execution before, and has set the engine up. Together with the compilation and a slow mount,
+    * this is less than the 180 seconds that the gateways wait for a new execution.
     */
   val Timeout: FiniteDuration = 50.seconds
 

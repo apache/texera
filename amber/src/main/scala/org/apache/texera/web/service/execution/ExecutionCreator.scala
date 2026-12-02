@@ -67,7 +67,8 @@ object ExecutionCreator {
   *  1. '''Plan''': the Workflow Compiling Service makes the physical plan, with the access of the
   *     user. A workflow with errors stops here, so it creates no execution.
   *  1. '''Record''': the execution is inserted into the database.
-  *  1. '''Complete''': what the engine would otherwise have to look up is added to the plan.
+  *  1. '''Complete''': what the engine would otherwise have to look up is added to the plan, and the
+  *     datasets and models that its UDFs read as directories are mounted.
   *  1. '''Start''': the plan is sent to the computing unit, which executes it.
   *
   * An execution that fails in one of the last two steps is recorded as failed, and the user sees
@@ -76,6 +77,7 @@ object ExecutionCreator {
   * logged.
   *
   * @param linker     adds a link to each input file to the plan
+  * @param mounts     has the datasets and models mounted that the plan names
   * @param namespaces creates the namespace the execution writes into (#9831)
   * @param access     gives the execution access to its namespace (#9833)
   */
@@ -83,6 +85,7 @@ class ExecutionCreator(
     compiler: WorkflowCompilingClient = new HttpWorkflowCompilingClient(),
     costHints: WorkflowIdentity => Map[String, Double] = CostHints.load,
     linker: InputLinker = LakeFSInputLinker.forDeployment,
+    mounts: RepositoryMountClient = new HttpRepositoryMountClient(),
     namespaces: ExecutionNamespaces = ExecutionNamespaces.None,
     access: CatalogAccess = CatalogAccess.None,
     units: ComputingUnitClient = new HttpComputingUnitClient(),
@@ -134,6 +137,7 @@ class ExecutionCreator(
       // 4. Complete
       compiled.context.costHints = costHints(workflowId)
       val linked = linker.link(compiled.plan, user)
+      mounts.mount(linked.operators.flatMap(_.repositoryMounts), unit.getCuid, authorization)
       val plan =
         namespaces.create(compiled.copy(plan = linked, replay = replay, replayLog = replayLog))
       val catalogToken = access.grant(plan)

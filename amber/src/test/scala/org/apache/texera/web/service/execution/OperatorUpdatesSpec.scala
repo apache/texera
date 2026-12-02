@@ -82,9 +82,14 @@ class OperatorUpdatesSpec
     objectMapper.readTree("""{"operators": [{"operatorID": "udf", "code": "$k"}]}""")
   private val request = UpdateOperatorRequest("udf", workflow)
 
-  /** The two services, which note what they are asked for, and then do what the parameters say. */
-  private class Deployment(whenCompiling: => Unit = (), whenUpdating: => Unit = ()) {
+  /** The three services, which note what they are asked for, and then do what the parameters say. */
+  private class Deployment(
+      whenCompiling: => Unit = (),
+      whenMounting: => Unit = (),
+      whenUpdating: => Unit = ()
+  ) {
     val compiled: mutable.Buffer[(UpdateRequest, String)] = mutable.Buffer()
+    val mounted: mutable.Buffer[(Set[RepositoryMounts], Integer, String)] = mutable.Buffer()
     val updated: mutable.Buffer[(WorkflowComputingUnit, UpdateExecutionRequest, String)] =
       mutable.Buffer()
 
@@ -111,7 +116,12 @@ class OperatorUpdatesSpec
         whenUpdating
       }
     }
-    private val updates = new OperatorUpdates(compiler, units)
+    private val mounts: RepositoryMountClient = (repositories, cuid, authorization) => {
+      updated shouldBe empty
+      mounted += ((repositories.toSet, cuid, authorization))
+      whenMounting
+    }
+    private val updates = new OperatorUpdates(compiler, mounts, units)
 
     def change(
         as: Int = owner,
@@ -145,6 +155,16 @@ class OperatorUpdatesSpec
     authorization shouldBe token
   }
 
+  it should "have mounted what the changed operator names, before the unit gets the change" in {
+    val deployment = new Deployment()
+
+    deployment.change()
+
+    deployment.mounted.loneElement shouldBe
+      ((update.repositoryMounts.toSet, unit.getCuid, token))
+    deployment.updated should have size 1
+  }
+
   it should "refuse a user who may not execute the workflow on the unit" in {
     val deployment = new Deployment()
 
@@ -155,6 +175,7 @@ class OperatorUpdatesSpec
       ((403, s"You have no write access to computing unit ${unit.getCuid}."))
 
     deployment.compiled shouldBe empty
+    deployment.mounted shouldBe empty
     deployment.updated shouldBe empty
   }
 
@@ -184,6 +205,10 @@ class OperatorUpdatesSpec
   it should "answer that a service of the deployment has failed" in {
     val broken = new Deployment(whenCompiling = throw refused(500, "It has been logged."))
     broken.refusalOf(broken.change()) shouldBe ((502, "It has been logged."))
+
+    val without = new Deployment(whenMounting = throw refused(503, "Mounting is not enabled."))
+    without.refusalOf(without.change()) shouldBe ((502, "Mounting is not enabled."))
+    without.updated shouldBe empty
 
     def unanswered(timedOut: Boolean) =
       new ServiceClient.Unanswered(timedOut, "The computing unit is silent.", null)

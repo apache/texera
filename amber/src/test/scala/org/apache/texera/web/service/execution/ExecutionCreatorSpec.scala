@@ -98,13 +98,14 @@ class ExecutionCreatorSpec
 
   /**
     * A creator whose steps note that they were done, and whether the execution was recorded by then.
-    * The first three parameters are what happens in a step besides, such as a failure.
+    * The first four parameters are what happens in a step besides, such as a failure.
     *
     * @param operators the plan that the workflow is compiled to
     */
   private class Deployment(
       whenCompiling: => Unit = (),
       whenLinking: => Unit = (),
+      whenMounting: => Unit = (),
       whenStarting: => Unit = (),
       operators: Set[PhysicalOp] = Set(operator),
       warehousesEnabled: Boolean = false,
@@ -112,6 +113,7 @@ class ExecutionCreatorSpec
   ) {
     val steps: mutable.Buffer[String] = mutable.Buffer()
     val compiled: mutable.Buffer[(PlanRequest, String)] = mutable.Buffer()
+    val mounted: mutable.Buffer[(Set[RepositoryMounts], Integer, String)] = mutable.Buffer()
     val started: mutable.Buffer[(WorkflowComputingUnit, StartExecutionRequest, String)] =
       mutable.Buffer()
 
@@ -161,6 +163,11 @@ class ExecutionCreatorSpec
         did("link")
         whenLinking
         plan.copy(operators = plan.operators.map(op => op.withInputs(linkedFor(user, op.inputs))))
+      },
+      mounts = (repositories, cuid, authorization) => {
+        did("mount")
+        mounted += ((repositories.toSet, cuid, authorization))
+        whenMounting
       },
       namespaces = plan => { did("namespace"); plan },
       access = _ => { did("access"); Some("token-of-the-execution") },
@@ -240,6 +247,7 @@ class ExecutionCreatorSpec
     deployment.steps.toList shouldBe List(
       "compile (not recorded)",
       "link (recorded)",
+      "mount (recorded)",
       "namespace (recorded)",
       "access (recorded)",
       "start (recorded)"
@@ -294,6 +302,16 @@ class ExecutionCreatorSpec
 
     deployment.startedPlan.plan.operators.loneElement.inputs.files.loneElement shouldBe
       file.copy(url = s"link of $owner")
+  }
+
+  it should "have the datasets and models mounted that the operators name" in {
+    val named = RepositoryMounts(Set("dataset-1:d4t4", "model-1:m0d3l"))
+    val deployment =
+      new Deployment(operators = Set(operator.withRepositoryMounts(Some(named))))
+
+    deployment.create(request)
+
+    deployment.mounted.loneElement shouldBe ((Set(named), unit.getCuid, token))
   }
 
   it should "tell the unit where e-mails link to only when the user wants them" in {
@@ -531,6 +549,18 @@ class ExecutionCreatorSpec
     deployment.refusalOf(request) shouldBe (500, "The file is gone.")
 
     deployment.steps.toList shouldBe List("compile (not recorded)", "link (recorded)")
+    executions.loneElement.getStatus.intValue() shouldBe 4
+  }
+
+  it should "record the execution as failed and say why when a dataset cannot be mounted" in {
+    val noAnswer = objectMapper.missingNode()
+    val deployment = new Deployment(
+      whenMounting = throw new ServiceClient.Refused(503, "Mounting is not enabled.", noAnswer)
+    )
+
+    deployment.refusalOf(request) shouldBe (502, "Mounting is not enabled.")
+
+    deployment.steps.last shouldBe "mount (recorded)"
     executions.loneElement.getStatus.intValue() shouldBe 4
   }
 

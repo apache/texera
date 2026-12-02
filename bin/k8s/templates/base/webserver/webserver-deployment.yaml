@@ -98,6 +98,9 @@ spec:
             # execution. The address is the one that computing units use.
             - name: STORAGE_INPUT_LINKS_BY_NAME_ENDPOINT
               value: http://{{ .Values.fileService.name }}-svc:{{ .Values.fileService.service.port }}/api/input-link
+            # Mounts the datasets and models that UDFs need
+            - name: ACCESS_CONTROL_SERVICE_ENDPOINT
+              value: http://{{ .Values.accessControlService.name }}-svc:{{ .Values.accessControlService.service.port }}
           {{- range .Values.texeraEnvVars }}
             - name: {{ .name }}
               value: "{{ .value }}"

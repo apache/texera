@@ -139,6 +139,9 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     ifUnset("WORKFLOW_COMPILING_SERVICE_ENDPOINT")(
       ApplicationConfig.workflowCompilingServiceEndpoint shouldBe "http://localhost:9090"
     )
+    ifUnset("ACCESS_CONTROL_SERVICE_ENDPOINT")(
+      ApplicationConfig.accessControlServiceEndpoint shouldBe "http://localhost:9096"
+    )
   }
 
   "ApplicationConfig AI assistant" should "expose the ai-assistant-server config block" in {

@@ -143,7 +143,7 @@ class ExecutionReconfigurationServiceSpec
     val mounted: mutable.ArrayBuffer[Set[String]] = mutable.ArrayBuffer.empty
     override protected def dispatch(request: WorkflowReconfigureRequest): Unit =
       captured += request
-    override protected def ensureMounted(locators: Set[String]): Unit = mounted += locators
+    override protected def awaitMounted(locators: Set[String]): Unit = mounted += locators
     override protected def registerWorkerCompletionCallback(): Unit = ()
     override protected def registerCompletionDiffHandler(): Unit = ()
   }

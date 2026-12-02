@@ -65,20 +65,16 @@ object EnvironmentalVariable {
   val ENV_TEXERA_OTEL_ALLOWED_HOSTS = "TEXERA_OTEL_ALLOWED_HOSTS"
 
   /**
-    * Dataset-mount vars injected into the CU pod. The mount is performed by the per-node
-    * mounter and reaches the pod through mount propagation, so the pod only needs to know
-    * which computing unit it is and where the propagated mount appears.
+    * Where the mounts of datasets and models appear in a CU pod. The Dashboard Service has a mount
+    * made, the per-node mounter performs it, and it reaches the pod through mount propagation, so
+    * this is all that the pod needs to know.
     *
-    * The mounter's own address is deliberately NOT among these. Only an authenticated
-    * platform caller may request a mount (see authenticate_caller in bin/mounter/mounter.py)
-    * and a pod running untrusted user code holds no token for that audience, so the address
-    * would serve no purpose here other than to probe the node's privileged mounter. A pod
-    * that wants a mount asks the platform, which authorizes the (user, cuid) pair before
-    * forwarding -- the cuid below is a claim to be checked, not a credential.
+    * The mounter's own address is deliberately not passed to the pod. Only an authenticated platform
+    * caller may request a mount (see authenticate_caller in bin/mounter/mounter.py), and a pod that
+    * runs untrusted user code holds no token for that audience, so the address would serve no purpose
+    * there other than to probe the node's privileged mounter.
     */
-  val ENV_CU_ID = "TEXERA_CU_ID"
   val ENV_MOUNT_IN_POD_ROOT = "TEXERA_MOUNT_IN_POD_ROOT"
-  val ENV_ACCESS_CONTROL_SERVICE_URL = "ACCESS_CONTROL_SERVICE_URL"
 
   // JDBC
   val ENV_JDBC_URL = "STORAGE_JDBC_URL"

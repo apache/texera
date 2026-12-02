@@ -38,9 +38,7 @@ class KubernetesClient(
     // build a pod both ways: the mount contract below is security- and scheduling-sensitive
     // and needs asserting on, but the default must stay the PodSecurity-safe one.
     mountingEnabled: Boolean = KubernetesConfig.mounterEnabled,
-    // By-name: only a deployment that opted into mounting has to supply these.
-    accessControlServiceUrl: => String =
-      MountingEnv.required(EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL),
+    // By-name: only a deployment that opted into mounting has to supply it.
     podMountRoot: => String = MountingEnv.required(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT)
 ) {
 
@@ -163,26 +161,17 @@ class KubernetesClient(
         new EnvVarBuilder().withName(key).withValue(value.toString).build()
     }.toList
 
-    // Which CU this is, where its propagated mounts show up, and who to ask for one. The
-    // pod is deliberately not given the mounter's address: only an authenticated platform
-    // caller may request a mount, so the address would be of no use to code running here
-    // except to probe the node's privileged mounter.
+    // Where the propagated mounts show up. The pod is deliberately not given the mounter's
+    // address: only an authenticated platform caller may request a mount, so the address would
+    // be of no use to code running here except to probe the node's privileged mounter.
     lazy val inPodMountRoot = podMountRoot
     val mounterEnv =
       if (!mountingEnabled) Nil
       else
         List(
           new EnvVarBuilder()
-            .withName(EnvironmentalVariable.ENV_CU_ID)
-            .withValue(cuid.toString)
-            .build(),
-          new EnvVarBuilder()
             .withName(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT)
             .withValue(inPodMountRoot)
-            .build(),
-          new EnvVarBuilder()
-            .withName(EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL)
-            .withValue(accessControlServiceUrl)
             .build()
         )
 
@@ -324,7 +313,6 @@ object KubernetesClient
       // Passed explicitly: a companion object extending its companion class may not rely on
       // the class's default constructor arguments.
       KubernetesConfig.mounterEnabled,
-      MountingEnv.required(EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL),
       MountingEnv.required(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT)
     )
 

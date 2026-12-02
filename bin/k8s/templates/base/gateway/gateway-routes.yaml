@@ -142,16 +142,16 @@ spec:
       backendRefs:
         - name: python-language-server-svc
           port: 3000
-    # Creating an execution, and changing an operator of one, compiles the workflow before it is
-    # answered, which can take longer than Envoy's 15s default. Envoy Gateway ranks this regex
-    # above the path prefixes.
+    # Creating an execution, and changing an operator of one, compiles the workflow and mounts what
+    # its UDFs need before it is answered, which can take longer than Envoy's 15s default. Envoy
+    # Gateway ranks this regex above the path prefixes.
     - matches:
         - path:
             type: RegularExpression
             value: "^/api/executions(/\\d+/updates)?$"
           method: POST
       timeouts:
-        request: "120s"
+        request: "180s"
       backendRefs:
         - name: webserver-svc
           port: 8080

@@ -108,45 +108,45 @@ class RegionExecutionManagerSpec
 
   private val mounts = Some(RepositoryMounts(Set("dataset-1:abc123")))
 
-  it should "mount the region's repositories before initializing any executor" in {
-    // What had been sent to workers at the moment the mount was asked for.
-    val requests = mutable.ArrayBuffer[(Set[String], Seq[String])]()
+  it should "wait for the mounts of the region before initializing any executor" in {
+    // What had been sent to workers at the moment the mounts were waited for.
+    val waits = mutable.ArrayBuffer[(Set[String], Seq[String])]()
     var probe: CoordinatorRpcProbe = null
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => None,
       physicalOp = createSourceOp("test-op").withRepositoryMounts(mounts),
-      ensureMounted = locators => requests += ((locators, probe.methodTrace))
+      awaitMounted = locators => waits += ((locators, probe.methodTrace))
     )
     probe = fixture.rpcProbe
 
     launchRegion(fixture.manager)
 
-    assert(requests.map(_._1) == Seq(Set("dataset-1:abc123")))
-    assert(!requests.head._2.contains(InitializeExecutor))
+    assert(waits.map(_._1) == Seq(Set("dataset-1:abc123")))
+    assert(!waits.head._2.contains(InitializeExecutor))
     assert(fixture.rpcProbe.methodTrace.contains(InitializeExecutor))
   }
 
-  it should "fail the region without initializing any executor when a mount is refused" in {
+  it should "fail the region without initializing any executor when a mount does not appear" in {
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => None,
       physicalOp = createSourceOp("test-op").withRepositoryMounts(mounts),
-      ensureMounted = _ => throw new RuntimeException("the mount request was refused: HTTP 403")
+      awaitMounted = _ => throw new RuntimeException("dataset-1:abc123 did not appear as a mount")
     )
 
     val failure = intercept[RuntimeException](launchRegion(fixture.manager))
 
-    assert(failure.getMessage.contains("HTTP 403"))
+    assert(failure.getMessage.contains("did not appear as a mount"))
     assert(!fixture.rpcProbe.methodTrace.contains(InitializeExecutor))
   }
 
-  it should "not mount anything for a region whose operators name nothing" in {
-    val mounts = mutable.ArrayBuffer[Set[String]]()
+  it should "wait for no mount when the operators of a region name nothing" in {
+    val waits = mutable.ArrayBuffer[Set[String]]()
     val fixture =
-      createSingleRegionFixture(endWorkerResponse = _ => None, ensureMounted = mounts += _)
+      createSingleRegionFixture(endWorkerResponse = _ => None, awaitMounted = waits += _)
 
     launchRegion(fixture.manager)
 
-    assert(mounts.isEmpty)
+    assert(waits.isEmpty)
   }
 
   it should "retry EndWorker failures and delay gracefulStop until a retry succeeds" in {
@@ -555,7 +555,7 @@ class RegionExecutionManagerSpec
       killRetryTimer: Timer = new JavaTimer(true),
       terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
       physicalOp: PhysicalOp = createSourceOp("test-op"),
-      ensureMounted: Set[String] => Unit = _ => (),
+      awaitMounted: Set[String] => Unit = _ => (),
       beforeCleanup: () => Unit = () => ()
   ): SingleRegionFixture = {
     val workerId = createWorkerId(physicalOp)
@@ -587,7 +587,7 @@ class RegionExecutionManagerSpec
       killRetryBaseBackoffMs,
       killRetryTimer,
       terminationTimeoutMs = terminationTimeoutMs,
-      ensureMounted = ensureMounted
+      awaitMounted = awaitMounted
     )
 
     SingleRegionFixture(

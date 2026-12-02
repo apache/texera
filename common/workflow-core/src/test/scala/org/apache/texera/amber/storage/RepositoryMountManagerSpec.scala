@@ -32,29 +32,22 @@ class RepositoryMountManagerSpec extends AnyFlatSpec with Matchers {
   private val locator = "dataset-1:abc123"
   private val inPodPath = Paths.get("/mnt/texera-mounts/dataset-1/abc123")
 
-  private val podEnv = Map(
-    EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT -> "/mnt/texera-mounts",
-    EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL -> "http://access-control-service-svc:9096",
-    EnvironmentalVariable.ENV_CU_ID -> "7",
-    EnvironmentalVariable.ENV_USER_JWT_TOKEN -> "user-jwt"
-  )
-
+  /** A pod in which a mount appears once it was looked for `appearsAfter` times. */
   private class Fixture(
-      env: Map[String, String] = podEnv,
-      mountedAfterRequest: Boolean = true,
-      alreadyMounted: Boolean = false,
+      env: Map[String, String] = Map(
+        EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT -> "/mnt/texera-mounts"
+      ),
+      appearsAfter: Int = 0,
       timeoutMs: Long = 400
   ) {
-    val requests: mutable.Buffer[(String, String, String)] = mutable.Buffer()
-    private var mounted = alreadyMounted
+    val looks: mutable.Buffer[Path] = mutable.Buffer()
 
     val manager: RepositoryMountManager = new RepositoryMountManager(
       env.get,
-      (url, body, jwt) => {
-        requests += ((url, body, jwt))
-        if (mountedAfterRequest) mounted = true
+      path => {
+        looks += path
+        looks.count(_ == path) > appearsAfter
       },
-      (_: Path) => mounted,
       timeoutMs
     )
   }
@@ -70,55 +63,34 @@ class RepositoryMountManagerSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  "ensureMounted" should "ask the authority and return the in-pod path" in {
-    val fixture = new Fixture()
-    fixture.manager.ensureMounted(locator) shouldBe inPodPath
-
-    val (url, body, jwt) = fixture.requests.head
-    // The authority is addressed per computing unit; the pod's own cuid is a claim it checks.
-    url shouldBe "http://access-control-service-svc:9096/api/mounts/7"
-    body should include(""""repositoryName":"dataset-1"""")
-    body should include(""""commitHash":"abc123"""")
-    // The pod's user token: the authority re-checks that user, and GeeseFS presents it on
-    // every read afterwards.
-    jwt shouldBe "user-jwt"
-  }
-
-  it should "not ask again for something already mounted" in {
-    val fixture = new Fixture(alreadyMounted = true)
-    fixture.manager.ensureMounted(locator) shouldBe inPodPath
-    fixture.requests shouldBe empty
-  }
-
-  it should "ask once per distinct locator" in {
-    val fixture = new Fixture()
-    fixture.manager.ensureAllMounted(Set(locator, locator))
-    fixture.requests should have size 1
-  }
-
-  it should "give up if the mount never propagates into the pod" in {
-    val fixture = new Fixture(mountedAfterRequest = false)
-    val failure = the[RuntimeException] thrownBy fixture.manager.ensureMounted(locator)
-    failure.getMessage should include("did not appear as a mount")
-  }
-
   it should "say which variable is missing rather than fail obscurely" in {
-    Seq(
-      EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT,
-      EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL,
-      EnvironmentalVariable.ENV_CU_ID,
-      EnvironmentalVariable.ENV_USER_JWT_TOKEN
-    ).foreach { missing =>
-      val fixture = new Fixture(env = podEnv - missing)
-      val failure = the[IllegalStateException] thrownBy fixture.manager.ensureMounted(locator)
-      failure.getMessage should include(missing)
-      fixture.requests shouldBe empty
-    }
+    Seq(Map.empty[String, String], Map(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT -> " "))
+      .foreach { env =>
+        val failure =
+          the[IllegalStateException] thrownBy new Fixture(env).manager.mountPointOf(locator)
+        failure.getMessage should include(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT)
+      }
+  }
+
+  "awaitMounted" should "return once every repository is mounted" in {
+    val fixture = new Fixture(appearsAfter = 1, timeoutMs = 10000)
+
+    fixture.manager.awaitMounted(Set(locator, "model-2:def456"))
+
+    fixture.looks.toList shouldBe
+      List.fill(2)(inPodPath) ++ List.fill(2)(Paths.get("/mnt/texera-mounts/model-2/def456"))
+  }
+
+  it should "give up if a mount never propagates into the pod" in {
+    val fixture = new Fixture(appearsAfter = Int.MaxValue)
+    val failure = the[RuntimeException] thrownBy fixture.manager.awaitMounted(Set(locator))
+    failure.getMessage shouldBe s"$locator did not appear as a mount at $inPodPath within 400ms. " +
+      "Execute the workflow again to have it mounted again."
   }
 
   // A mount whose GeeseFS process died stays in /proc/mounts and can even stat, but cannot be
-  // listed. Telling it apart is what lets ensureMounted ask again instead of handing the
-  // operator an unreadable directory. A real dead FUSE mount cannot be made in a unit test, so
+  // listed. Telling it apart is what makes awaitMounted wait for its replacement instead of handing
+  // the operator an unreadable directory. A real dead FUSE mount cannot be made in a unit test, so
   // these pin the rule itself: whatever cannot be listed is not live.
   "InPodMount.responds" should "accept a directory that can be listed" in {
     val dir = Files.createTempDirectory("mount-live")

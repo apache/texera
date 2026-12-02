@@ -36,12 +36,14 @@ import scala.util.control.NonFatal
 /**
   * Changes operators of paused executions: what `POST /api/executions/{eid}/updates` on the Dashboard
   * Service does. The Workflow Compiling Service compiles the changed operator, with the access of the
-  * user, and the computing unit makes the change when the execution is resumed.
+  * user, and the computing unit makes the change when the execution is resumed. The datasets and
+  * models that the changed operator reads as directories are mounted in between.
   *
   * As a plan, a change can hold a password, so it only goes to the computing unit.
   */
 class OperatorUpdates(
     compiler: WorkflowCompilingClient = new HttpWorkflowCompilingClient(),
+    mounts: RepositoryMountClient = new HttpRepositoryMountClient(),
     units: ComputingUnitClient = new HttpComputingUnitClient()
 ) {
 
@@ -64,6 +66,7 @@ class OperatorUpdates(
 
     try {
       val update = compile(workflowId, executionId, request, authorization)
+      mounts.mount(update.repositoryMounts, unit.getCuid, authorization)
       units.update(unit, UpdateExecutionRequest(update.toJson, unit.getCuid), authorization)
     } catch { case NonFatal(failure) => throw ServiceClient.answerTo(failure) }
   }

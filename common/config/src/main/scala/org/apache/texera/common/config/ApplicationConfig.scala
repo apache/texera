@@ -110,6 +110,8 @@ object ApplicationConfig {
     getConfSource.getInt("web-server.max-workflow-websocket-request-payload-size-kb")
   val workflowCompilingServiceEndpoint: String =
     getConfSource.getString("web-server.workflow-compiling-service-endpoint")
+  val accessControlServiceEndpoint: String =
+    getConfSource.getString("web-server.access-control-service-endpoint")
 
   // AI Assistant
   val aiAssistantConfig: Option[Config] =

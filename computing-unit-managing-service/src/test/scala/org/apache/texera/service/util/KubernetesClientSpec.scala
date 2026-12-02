@@ -70,8 +70,6 @@ import scala.jdk.CollectionConverters._
 // cpu/memory resolution) is covered by ComputingUnitHelpersSpec.
 class KubernetesClientSpec extends AnyFlatSpec with Matchers {
 
-  private val testAccessControlServiceUrl =
-    "http://access-control-service-svc.texera.svc.cluster.local:9096"
   private val testPodMountRoot = "/mnt/test-mounts"
 
   private val namespace: String = KubernetesConfig.computeUnitPoolNamespace
@@ -456,12 +454,7 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     when(namespaceable.inNamespace(namespace)).thenReturn(resource)
     when(resource.create()).thenReturn(null)
 
-    new KubernetesClient(
-      client,
-      mountingEnabled = true,
-      testAccessControlServiceUrl,
-      testPodMountRoot
-    )
+    new KubernetesClient(client, mountingEnabled = true, testPodMountRoot)
       .createPod(5, "2", "4Gi", "1", Map("UID" -> 9, "MODE" -> "batch"))
 
     verify(client).resource(captor.capture())
@@ -482,16 +475,9 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     mount.get.getMountPath shouldBe testPodMountRoot
     mount.get.getMountPropagation shouldBe "HostToContainer"
 
-    // The pod is told which CU it is and where its mounts appear -- and deliberately not
-    // how to reach the mounter.
-    val env = container.getEnv.asScala.map(e => e.getName -> e.getValue).toMap
-    env should contain("TEXERA_CU_ID" -> "5")
-    env should contain("TEXERA_MOUNT_IN_POD_ROOT" -> testPodMountRoot)
-    // Who the pod asks for a mount. Without it the engine cannot request one, and the pod
-    // has no other way to reach a mounter -- which is the point.
-    env should contain(
-      "ACCESS_CONTROL_SERVICE_URL" -> testAccessControlServiceUrl
-    )
+    // The pod is told where its mounts appear, and nothing about who makes them.
+    container.getEnv.asScala.map(e => e.getName -> e.getValue).toMap shouldBe
+      Map("UID" -> "9", "MODE" -> "batch", "TEXERA_MOUNT_IN_POD_ROOT" -> testPodMountRoot)
 
     // Still unprivileged: the whole point of mounting out of pod.
     val privileged = Option(container.getSecurityContext).flatMap(c => Option(c.getPrivileged))
