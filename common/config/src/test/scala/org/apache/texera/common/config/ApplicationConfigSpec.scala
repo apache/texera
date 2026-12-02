@@ -133,6 +133,9 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     ifUnset("MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB")(
       ApplicationConfig.maxWorkflowWebsocketRequestPayloadSizeKb shouldBe 1024
     )
+    ifUnset("WORKFLOW_COMPILING_SERVICE_ENDPOINT")(
+      ApplicationConfig.workflowCompilingServiceEndpoint shouldBe "http://localhost:9090"
+    )
   }
 
   "ApplicationConfig AI assistant" should "expose the ai-assistant-server config block" in {

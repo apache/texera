@@ -195,10 +195,10 @@ Currently we have couple of micro services for different purposes. If one micros
 | **Component** | **File Path** | **Purpose / Functionality** |
 |---|---|---|
 | **ConfigService** | `config-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`ConfigService.scala` | Hosts the system configurations to allow the frontend to retrieve configuration data. |
-| **TexeraWebApplication** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`TexeraWebApplication.scala` | Provides user login, community resource read/write operations, and loads metadata for available operators. |
+| **TexeraWebApplication** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`TexeraWebApplication.scala` | Provides user login, community resource read/write operations, and loads metadata for available operators. Creates the executions of workflows and starts them on computing units. |
 | **FileService** | `file-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`FileService.scala` | Provides dataset-related endpoints including dataset management, access control, and read/write operations across datasets. |
 | **ResultService** | `result-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`ResultService.scala` | Serves the results of executions, so they can be read without a computing unit. |
-| **WorkflowCompilingService** | `workflow-compiling-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`WorkflowCompilingService.scala` | Propagates schema and checks for static errors during workflow construction. |
+| **WorkflowCompilingService** | `workflow-compiling-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`WorkflowCompilingService.scala` | Propagates schema and checks for static errors during workflow construction, and makes the physical plan of each execution. |
 | **ComputingUnitMaster** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`ComputingUnitMaster.scala` | Manages workflow execution and acts as the master node of the computing cluster.<br>**Must start before `ComputingUnitWorker`.** |
 | **ComputingUnitWorker** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`ComputingUnitWorker.scala` | A worker node in the computing cluster (not a web server). |
 | **ComputingUnitManagingService** | `computing-unit-managing-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`ComputingUnitManagingService.scala` | Manages the lifecycle of different types of computing units and their connections to users' frontends. |
