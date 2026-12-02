@@ -339,5 +339,6 @@
     "agg": 0.0,
     "an operator of before": 1.0E-9,
     "udf": 12.5
-  }
+  },
+  "namespace": "execution-42"
 }

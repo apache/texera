@@ -21,6 +21,7 @@ package org.apache.texera.web.service.execution
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.storage.ExecutionNamespaces
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
@@ -99,17 +100,19 @@ class ExecutionCreatorSpec
 
   /**
     * A creator whose steps note that they were done, and whether the execution was recorded by then.
-    * The first three parameters are what happens in a step besides, such as a failure.
+    * The parameters that start with "when" are what happens in a step besides, such as a failure.
     */
   private class Deployment(
       whenCompiling: => Unit = (),
       whenLinking: => Unit = (),
       whenStarting: => Unit = (),
+      whenCreatingNamespace: => Unit = (),
       warehousesEnabled: Boolean = false,
       replayLogRoot: Option[URI] = None
   ) {
     val steps: mutable.Buffer[String] = mutable.Buffer()
     val compiled: mutable.Buffer[(PlanRequest, String)] = mutable.Buffer()
+    val createdNamespaces: mutable.Buffer[(Long, Option[String])] = mutable.Buffer()
     val started: mutable.Buffer[(WorkflowComputingUnit, StartExecutionRequest, String)] =
       mutable.Buffer()
 
@@ -158,11 +161,24 @@ class ExecutionCreatorSpec
       ): Unit = fail()
     }
 
+    private val namespaces = new ExecutionNamespaces {
+      override def create(executionId: ExecutionIdentity, warehouse: Option[String]): String = {
+        did("namespace")
+        createdNamespaces += ((executionId.id, warehouse))
+        whenCreatingNamespace
+        s"execution-${executionId.id}"
+      }
+      override def drop(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
+        fail("The namespace stays until the execution is deleted.")
+      override def dropResults(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
+        fail("The execution has no results yet.")
+    }
+
     private val creator = new ExecutionCreator(
       compiler,
       costHints = workflowId => Map(s"operator of ${workflowId.id}" -> 1.5),
       linker = (plan, _) => { did("link"); whenLinking; plan },
-      namespaces = plan => { did("namespace"); plan },
+      namespaces,
       access = _ => { did("access"); Some("token-of-the-execution") },
       units,
       warehousesEnabled,
@@ -272,6 +288,8 @@ class ExecutionCreatorSpec
     plan.context.costHints shouldBe Map(s"operator of $wid" -> 1.5)
     plan.replay shouldBe None
     plan.replayLog shouldBe None
+    plan.namespace shouldBe Some(s"execution-$eid")
+    deployment.createdNamespaces.loneElement shouldBe ((eid, None))
   }
 
   it should "tell the unit where e-mails link to only when the user wants them" in {
@@ -359,7 +377,9 @@ class ExecutionCreatorSpec
 
     deployment.create(request.copy(warehouseId = Some(whid)))
 
-    deployment.compiled.loneElement._1.warehouse shouldBe Some(s"user-$owner-mine")
+    val warehouse = Some(s"user-$owner-mine")
+    deployment.compiled.loneElement._1.warehouse shouldBe warehouse
+    deployment.createdNamespaces.loneElement._2 shouldBe warehouse
     executions.loneElement.getWhid.intValue() shouldBe whid
   }
 
@@ -509,6 +529,16 @@ class ExecutionCreatorSpec
     deployment.refusalOf(request) shouldBe (500, "The file is gone.")
 
     deployment.steps.toList shouldBe List("compile (not recorded)", "link (recorded)")
+    executions.loneElement.getStatus.intValue() shouldBe 4
+  }
+
+  it should "record the execution as failed and not start it when it gets no namespace" in {
+    val deployment =
+      new Deployment(whenCreatingNamespace = throw new IllegalStateException("No catalog."))
+
+    deployment.refusalOf(request) shouldBe (500, "No catalog.")
+
+    deployment.started shouldBe empty
     executions.loneElement.getStatus.intValue() shouldBe 4
   }
 

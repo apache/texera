@@ -35,8 +35,12 @@ import scala.util.control.NonFatal
   */
 trait ExecutionNamespaces {
 
-  /** Creates the namespace of an execution. One that is already there is kept as it is. */
-  def create(executionId: ExecutionIdentity, warehouse: Option[String]): Unit
+  /**
+    * Creates the namespace of an execution. One that is already there is kept as it is.
+    *
+    * @return the name of the namespace.
+    */
+  def create(executionId: ExecutionIdentity, warehouse: Option[String]): String
 
   /**
     * Drops the namespace of an execution with everything in it.
@@ -69,8 +73,11 @@ class IcebergExecutionNamespaces(
 ) extends ExecutionNamespaces
     with LazyLogging {
 
-  override def create(executionId: ExecutionIdentity, warehouse: Option[String]): Unit =
-    IcebergUtil.createNamespace(catalogOf(warehouse), ExecutionNamespace.nameOf(executionId))
+  override def create(executionId: ExecutionIdentity, warehouse: Option[String]): String = {
+    val namespace = ExecutionNamespace.nameOf(executionId)
+    IcebergUtil.createNamespace(catalogOf(warehouse), namespace)
+    namespace
+  }
 
   override def drop(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean = {
     val catalog = catalogOf(warehouse)

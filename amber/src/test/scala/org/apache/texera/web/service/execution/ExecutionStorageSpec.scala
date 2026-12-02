@@ -52,7 +52,7 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
   )(action: ExecutionStorage => Unit): Seq[String] = {
     val log = mutable.Buffer[String]()
     val namespaces = new ExecutionNamespaces {
-      override def create(executionId: ExecutionIdentity, warehouse: Option[String]): Unit =
+      override def create(executionId: ExecutionIdentity, warehouse: Option[String]): String =
         fail("nothing is created here")
       override def drop(executionId: ExecutionIdentity, warehouse: Option[String]): Boolean =
         dropped("namespace", executionId, warehouse)

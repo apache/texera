@@ -28,12 +28,15 @@ import java.net.URI
   * @param replay    what to replay of an earlier execution; None for nothing
   * @param replayLog where the execution writes its replay log, an absolute URI; None when it writes
   *                  none
+  * @param namespace the Iceberg namespace that was created for the tables of the execution; None
+  *                  before that
   */
 final case class ExecutionPlan(
     context: WorkflowContext,
     plan: PhysicalPlan,
     replay: Option[ReplaySource] = None,
-    replayLog: Option[URI] = None
+    replayLog: Option[URI] = None,
+    namespace: Option[String] = None
 )
 
 /**

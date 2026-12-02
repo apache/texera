@@ -22,6 +22,7 @@ package org.apache.texera.web.service.execution
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.texera.amber.core.storage.{ExecutionNamespaces, IcebergExecutionNamespaces}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{
   ExecutionPlan,
@@ -75,14 +76,14 @@ object ExecutionCreator {
   * unit: it is not answered to the user, not stored and not logged.
   *
   * @param linker     adds a link to each input file to the plan (#5013)
-  * @param namespaces creates the namespace the execution writes into (#9831)
+  * @param namespaces creates the namespace the execution writes its tables into
   * @param access     gives the execution access to its namespace (#9833)
   */
 class ExecutionCreator(
     compiler: WorkflowCompilingClient = new HttpWorkflowCompilingClient(),
     costHints: WorkflowIdentity => Map[String, Double] = CostHints.load,
     linker: InputLinker = InputLinker.None,
-    namespaces: ExecutionNamespaces = ExecutionNamespaces.None,
+    namespaces: ExecutionNamespaces = new IcebergExecutionNamespaces(),
     access: CatalogAccess = CatalogAccess.None,
     units: ComputingUnitClient = new HttpComputingUnitClient(),
     warehousesEnabled: Boolean = StorageConfig.warehouseEnabled,
@@ -133,7 +134,7 @@ class ExecutionCreator(
       // 4. Complete
       compiled.context.costHints = costHints(workflowId)
       val linked = linker.link(compiled.copy(replay = replay, replayLog = replayLog), uid)
-      val plan = namespaces.create(linked)
+      val plan = linked.copy(namespace = Some(namespaces.create(executionId, warehouse)))
       val catalogToken = access.grant(plan)
 
       // 5. Start

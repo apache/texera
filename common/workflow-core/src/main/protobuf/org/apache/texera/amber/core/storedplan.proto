@@ -65,6 +65,9 @@ message StoredPhysicalPlan {
   // its id. The workflow can have changed since, so an operator can be missing, and one can be named
   // that the plan does not have.
   map<string, double> costHints = 10;
+  // The namespace of the Iceberg catalog, in the warehouse, that the execution has for its tables.
+  // Absent: it was not created yet, so the execution cannot start.
+  optional string namespace = 11;
 }
 
 // The replay log of an earlier execution, up to one interaction.

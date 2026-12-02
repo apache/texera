@@ -111,7 +111,7 @@ class IcebergExecutionNamespacesSpec extends AnyFlatSpec with Matchers {
 
   "create" should "make an empty namespace for the execution" in withCatalog {
     (catalog, namespaces) =>
-      namespaces.create(ExecutionIdentity(42), None)
+      namespaces.create(ExecutionIdentity(42), None) shouldBe "execution-42"
 
       catalog.namespaces shouldBe Set("execution-42")
       catalog.tables(42) shouldBe empty
