@@ -63,10 +63,12 @@ object WorkflowExecutionService {
 /**
   * One execution on this computing unit.
   *
+  * @param startedBy    the id of the user who executes the workflow
   * @param errorHandler is told what goes wrong once the execution has started
   */
 class WorkflowExecutionService(
     execution: ExecutionPlan,
+    val startedBy: Int,
     resultService: ExecutionResultService,
     val executionStateStore: ExecutionStateStore,
     errorHandler: Throwable => Unit

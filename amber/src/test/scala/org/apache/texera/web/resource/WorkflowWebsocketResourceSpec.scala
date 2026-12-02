@@ -259,6 +259,7 @@ class WorkflowWebsocketResourceSpec
   private def newExecution(): WorkflowExecutionService =
     new WorkflowExecutionService(
       ExecutionPlan(new WorkflowContext(), PhysicalPlan(Set.empty, Set.empty)),
+      startedBy = 1,
       null,
       new ExecutionStateStore(),
       (_: Throwable) => ()

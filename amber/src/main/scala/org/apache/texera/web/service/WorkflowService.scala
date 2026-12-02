@@ -181,8 +181,10 @@ class WorkflowService(
     *
     * An execution has its id before its workflow is compiled, so an earlier one can arrive after a later
     * one. It is refused then (AlreadyReplaced), and the later one stays.
+    *
+    * @param startedBy the id of the user who executes the workflow
     */
-  def startExecution(execution: ExecutionPlan): Unit =
+  def startExecution(execution: ExecutionPlan, startedBy: Int): Unit =
     synchronized {
       val executionId = execution.context.executionId
       val cuid = execution.context.cuid.getOrElse(computingUnitId)
@@ -216,7 +218,7 @@ class WorkflowService(
         // via `executionService.onNext`, any failure in `executeWorkflow()` is
         // recorded by `errorHandler` into the metadata store, whose handler emits a
         // WorkflowErrorEvent that `connectToExecution` forwards.
-        val service = newExecutionService(execution, executionStateStore, errorHandler)
+        val service = newExecutionService(execution, startedBy, executionStateStore, errorHandler)
         lifeCycleManager.registerCleanUpOnStateChange(executionStateStore)
         executionService.onNext(service)
         try service.executeWorkflow()
@@ -239,10 +241,11 @@ class WorkflowService(
   // Seam for unit testing without an engine to start.
   protected def newExecutionService(
       execution: ExecutionPlan,
+      startedBy: Int,
       stateStore: ExecutionStateStore,
       errorHandler: Throwable => Unit
   ): WorkflowExecutionService =
-    new WorkflowExecutionService(execution, resultService, stateStore, errorHandler)
+    new WorkflowExecutionService(execution, startedBy, resultService, stateStore, errorHandler)
 
   /**
     * Ends an execution as failed, with the error, in the store that the websocket sessions are sent its

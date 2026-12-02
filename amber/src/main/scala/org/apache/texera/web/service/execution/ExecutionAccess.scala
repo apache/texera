@@ -44,7 +44,9 @@ object ExecutionAccess {
     if (!WorkflowAccess.hasReadAccess(workflowId, uid)) {
       throw new ForbiddenException(s"You have no access to workflow $workflowId.")
     }
-    requireWriteAccess(computingUnitId, uid)
+    if (ComputingUnitAccess.getComputingUnitAccess(computingUnitId, uid) != PrivilegeEnum.WRITE) {
+      throw new ForbiddenException(s"You have no write access to computing unit $computingUnitId.")
+    }
     val unit = new WorkflowComputingUnitDao(
       SqlServer.getInstance().createDSLContext().configuration()
     ).fetchOneByCuid(computingUnitId)
@@ -56,14 +58,4 @@ object ExecutionAccess {
     }
     unit
   }
-
-  /**
-    * What a computing unit checks itself before it does what a request of the Dashboard Service asks
-    * for. The request has the token of the user ([[ComputingUnitClient.credential]]), so the unit only
-    * knows that it comes from somebody who may use it.
-    */
-  def requireWriteAccess(computingUnitId: Integer, uid: Integer): Unit =
-    if (ComputingUnitAccess.getComputingUnitAccess(computingUnitId, uid) != PrivilegeEnum.WRITE) {
-      throw new ForbiddenException(s"You have no write access to computing unit $computingUnitId.")
-    }
 }

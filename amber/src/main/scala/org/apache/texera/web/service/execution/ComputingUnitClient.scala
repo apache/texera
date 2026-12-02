@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
+import org.apache.texera.web.auth.ComputingUnitToken
 import org.apache.texera.web.model.http.request.execution.{
   StartExecutionRequest,
   UpdateExecutionRequest
@@ -34,20 +35,8 @@ import scala.concurrent.duration.{DurationInt, FiniteDuration}
 
 object ComputingUnitClient {
 
-  /**
-    * How long a unit may take to answer. It answers a start once it has deleted the results of the
-    * execution before, and has set the engine up. Together with the compilation and a slow mount,
-    * this is less than the 180 seconds that the gateways wait for a new execution.
-    */
-  val Timeout: FiniteDuration = 50.seconds
-
-  /**
-    * How a computing unit is shown that a request comes from the Dashboard Service: with the token
-    * of the user, as if the user had asked the unit. What to show instead is an open question of
-    * #5012, for example a key that the unit gets when it is created, or a token for services
-    * (#9486). This is the one place to change on this side.
-    */
-  def credential(authorization: String): Map[String, String] = Map("Authorization" -> authorization)
+  /** How long a unit may take to answer. It answers a start once the engine is set up. */
+  val Timeout: FiniteDuration = 30.seconds
 }
 
 /** The computing units, as the Dashboard Service asks them to execute a plan. */
@@ -121,8 +110,14 @@ class HttpComputingUnitClient(
       path: String,
       body: JsonNode,
       authorization: String
-  ): Unit =
-    try service.post(endpointOf(unit).resolve(path), body, credential(authorization), Timeout)
+  ): Unit = {
+    val credential = ComputingUnitToken.of(authorization, unit.getCuid)
+    try service.post(
+      endpointOf(unit).resolve(path),
+      body,
+      Map("Authorization" -> credential),
+      Timeout
+    )
     catch {
       // On Kubernetes, a unit outlives an upgrade of the services.
       case unknown: ServiceClient.Refused if unknown.status == Status.NOT_FOUND.getStatusCode =>
@@ -132,6 +127,7 @@ class HttpComputingUnitClient(
           unknown.answer
         )
     }
+  }
 
   /**
     * Where `unit` is. For a unit on Kubernetes, the computing unit manager recorded it as host and

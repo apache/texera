@@ -22,12 +22,12 @@ package org.apache.texera.web.resource
 import io.dropwizard.auth.Auth
 import org.apache.texera.amber.core.workflow.{ExecutionPlan, OperatorUpdate}
 import org.apache.texera.auth.SessionUser
+import org.apache.texera.web.auth.ComputingUnitToken
 import org.apache.texera.web.model.http.request.execution.{
   StartExecutionRequest,
   UpdateExecutionRequest
 }
 import org.apache.texera.web.resource.PlanExecutionResource.started
-import org.apache.texera.web.service.execution.ExecutionAccess.requireWriteAccess
 import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
 
 import java.util.concurrent.ConcurrentHashMap
@@ -37,6 +37,7 @@ import javax.ws.rs.core.Response.Status
 import javax.ws.rs.{
   BadRequestException,
   Consumes,
+  HeaderParam,
   InternalServerErrorException,
   POST,
   Path,
@@ -53,23 +54,25 @@ object PlanExecutionResource {
 
 /**
   * How the Dashboard Service has a computing unit execute a workflow. The unit gets the plan and executes
-  * it. It neither compiles a workflow nor creates an execution.
+  * it. It neither compiles a workflow nor creates an execution. Nobody else may ask for this (403), see
+  * [[ComputingUnitToken]].
   *
   * Errors are answered as `{"code", "message"}`, and the message is shown to the user.
   *
-  * @param startExecution starts an execution on the computing unit that its context names
+  * @param startExecution starts an execution on the computing unit that its context names, for the user
+  *                       with this id
   */
 @Path("/execution")
 @Consumes(Array(MediaType.APPLICATION_JSON))
 @Produces(Array(MediaType.APPLICATION_JSON))
 @RolesAllowed(Array("REGULAR", "ADMIN"))
-class PlanExecutionResource(startExecution: ExecutionPlan => Unit) {
+class PlanExecutionResource(startExecution: (ExecutionPlan, Int) => Unit) {
 
   // No-arg constructor for Jersey.
   def this() =
-    this(execution =>
+    this((execution, startedBy) =>
       WorkflowService.withService(execution.context.workflowId, execution.context.cuid.get)(
-        _.startExecution(execution)
+        _.startExecution(execution, startedBy)
       )
     )
 
@@ -82,8 +85,12 @@ class PlanExecutionResource(startExecution: ExecutionPlan => Unit) {
     */
   @POST
   @Path("/start")
-  def start(request: StartExecutionRequest, @Auth user: SessionUser): Unit = {
-    requireWriteAccess(request.computingUnitId, user.getUid)
+  def start(
+      request: StartExecutionRequest,
+      @HeaderParam("Authorization") authorization: String,
+      @Auth user: SessionUser
+  ): Unit = {
+    ComputingUnitToken.require(authorization, request.computingUnitId)
     val execution =
       readable(WorkflowExecutionService.readPlan(request.plan, Some(request.computingUnitId)))
     val executionId = execution.context.executionId.id
@@ -93,7 +100,7 @@ class PlanExecutionResource(startExecution: ExecutionPlan => Unit) {
         Status.CONFLICT
       )
     }
-    try startExecution(execution)
+    try startExecution(execution, user.getUid)
     catch {
       case late: WorkflowService.AlreadyReplaced =>
         throw new WebApplicationException(late.getMessage, Status.CONFLICT)
@@ -109,8 +116,11 @@ class PlanExecutionResource(startExecution: ExecutionPlan => Unit) {
     */
   @POST
   @Path("/update")
-  def update(request: UpdateExecutionRequest, @Auth user: SessionUser): Unit = {
-    requireWriteAccess(request.computingUnitId, user.getUid)
+  def update(
+      request: UpdateExecutionRequest,
+      @HeaderParam("Authorization") authorization: String
+  ): Unit = {
+    ComputingUnitToken.require(authorization, request.computingUnitId)
     val update = readable(OperatorUpdate.fromJson(request.update))
     def refuse(reason: String): Nothing = throw new WebApplicationException(reason, Status.CONFLICT)
     val execution = WorkflowService

@@ -46,7 +46,6 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
 import io.reactivex.rxjava3.core.Observable
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.web.service.WorkflowService
-import org.apache.texera.web.service.execution.ExecutionAccess
 import org.apache.texera.web.storage.ResultUris
 
 import java.util.concurrent.TimeUnit
@@ -127,7 +126,10 @@ class SyncExecutionResource extends LazyLogging {
   // How long to wait for the storage after an execution has ended.
   private val EndRecordedTimeout = 10.seconds
 
-  /** Answers what the execution came to, once it has ended or the targets have completed. */
+  /**
+    * Answers what an execution of the user came to, once it has ended or the targets have completed. An
+    * execution of another user is refused (403).
+    */
   @POST
   @Path("/{wid}/{cuid}/run")
   @RolesAllowed(Array("REGULAR", "ADMIN"))
@@ -137,8 +139,11 @@ class SyncExecutionResource extends LazyLogging {
       request: SyncExecutionRequest,
       @Auth user: SessionUser
   ): SyncExecutionResult = {
-    ExecutionAccess.requireWriteAccess(computingUnitId, user.getUid)
     val executionId = ExecutionIdentity(request.executionId)
+    val found = WorkflowService.findExecution(executionId, computingUnitId)
+    if (found.exists(_.startedBy != user.getUid.intValue)) {
+      throw new ForbiddenException(s"Execution ${executionId.id} belongs to another user.")
+    }
     val timeoutSeconds = request.timeoutSeconds
 
     val maxOperatorResultCharLimit =
@@ -160,12 +165,11 @@ class SyncExecutionResource extends LazyLogging {
       .startSpan()
     val scope = span.makeCurrent()
     def await(): SyncExecutionResult = {
-      val executionService =
-        WorkflowService.findExecution(executionId, computingUnitId).getOrElse {
-          return failedToWait(
-            s"The computing unit does not have execution ${executionId.id} any more."
-          )
-        }
+      val executionService = found.getOrElse {
+        return failedToWait(
+          s"The computing unit does not have execution ${executionId.id} any more."
+        )
+      }
 
       // Snapshot before subscribing — handles the race where a fast execution finishes
       // before the Observable below sees any state change.

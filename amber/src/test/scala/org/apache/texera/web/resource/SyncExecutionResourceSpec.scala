@@ -63,20 +63,7 @@ import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.StorageConfig
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.{
-  UserDao,
-  WorkflowComputingUnitDao,
-  WorkflowDao,
-  WorkflowVersionDao
-}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  Workflow,
-  WorkflowComputingUnit,
-  WorkflowVersion
-}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
 import org.apache.texera.web.storage.{ExecutionStateStore, ResultUris}
 import org.scalatest.flatspec.AnyFlatSpec
@@ -84,7 +71,6 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.{BeforeAndAfterAll, PrivateMethodTester}
 
 import java.net.URI
-import java.sql.Timestamp
 import java.time.Instant
 import java.util.concurrent.{FutureTask, TimeUnit}
 import javax.ws.rs.ForbiddenException
@@ -129,7 +115,6 @@ class SyncExecutionResourceSpec
     extends AnyFlatSpec
     with Matchers
     with BeforeAndAfterAll
-    with MockTexeraDB
     with PrivateMethodTester {
 
   /**
@@ -199,45 +184,9 @@ class SyncExecutionResourceSpec
         )
         .build()
     )
-    initializeDBAndReplaceDSLContext()
-    val cfg = getDSLContext.configuration()
-
-    List(testUid -> "sync_exec_user", strangerUid -> "sync_exec_stranger").foreach {
-      case (uid, name) =>
-        val user = new User
-        user.setUid(uid)
-        user.setName(name)
-        user.setEmail(s"$name@example.com")
-        new UserDao(cfg).insert(user)
-    }
-
-    val workflow = new Workflow
-    workflow.setWid(testWid)
-    workflow.setName("sync_exec_workflow")
-    workflow.setContent("{}")
-    workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowDao(cfg).insert(workflow)
-
-    val version = new WorkflowVersion
-    version.setWid(testWid)
-    version.setContent("{}")
-    version.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowVersionDao(cfg).insert(version)
-
-    val unit = new WorkflowComputingUnit
-    unit.setCuid(testCuid)
-    unit.setUid(testUid)
-    unit.setName("sync_exec_unit")
-    unit.setType(WorkflowComputingUnitTypeEnum.local)
-    unit.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowComputingUnitDao(cfg).insert(unit)
   }
 
-  override protected def afterAll(): Unit = {
-    try closeConnectionPool()
-    finally GlobalOpenTelemetry.resetForTest()
-  }
+  override protected def afterAll(): Unit = GlobalOpenTelemetry.resetForTest()
 
   private def globalPortIdOf(opId: String): GlobalPortIdentity =
     GlobalPortIdentity(
@@ -337,6 +286,7 @@ class SyncExecutionResourceSpec
         context,
         PhysicalPlan(operators, Set.empty)
       ),
+      startedBy = testUid,
       null,
       stateStore,
       (_: Throwable) => ()
@@ -1177,7 +1127,7 @@ class SyncExecutionResourceSpec
     await() shouldBe missing(context.executionId.id)
   }
 
-  it should "need write access to the computing unit" in {
+  it should "refuse a user who does not execute the workflow" in {
     val stateStore = stateOf(RUNNING)
     onTheUnit(stateStore) {
       a[ForbiddenException] should be thrownBy await(uid = strangerUid, timeoutSeconds = 1)

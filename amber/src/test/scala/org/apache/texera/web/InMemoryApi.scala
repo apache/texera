@@ -44,6 +44,9 @@ object InMemoryApi {
 
   def tokenOf(user: User): String = jwtToken(jwtClaims(user))
 
+  /** The `Authorization` header with the token that a user has from the login. */
+  def authorizationOf(user: User): String = s"Bearer ${tokenOf(user)}"
+
   private val anonymous: SecurityContext = new SecurityContext {
     override def getUserPrincipal: Principal = null
     override def isUserInRole(role: String): Boolean = false
@@ -75,7 +78,11 @@ class InMemoryApi(mapper: ObjectMapper, resources: AnyRef*) {
   }
 
   /** The status that a POST of `body` is answered, and the JSON; missing when there is none. */
-  def post(path: String, body: String, user: Option[User]): (Int, JsonNode) = {
+  def post(path: String, body: String, user: Option[User]): (Int, JsonNode) =
+    postWith(user.map(authorizationOf), path, body)
+
+  /** As `post`, with another `Authorization` header than that of a user. */
+  def postWith(authorization: Option[String], path: String, body: String): (Int, JsonNode) = {
     val request = new ContainerRequest(
       URI.create("http://texera.example.com:8080/api/"),
       URI.create(s"http://texera.example.com:8080/api$path"),
@@ -84,7 +91,7 @@ class InMemoryApi(mapper: ObjectMapper, resources: AnyRef*) {
       new MapPropertiesDelegate()
     )
     request.header("Content-Type", MediaType.APPLICATION_JSON)
-    user.foreach(user => request.header("Authorization", s"Bearer ${tokenOf(user)}"))
+    authorization.foreach(request.header("Authorization", _))
     request.setEntityStream(new ByteArrayInputStream(body.getBytes(UTF_8)))
     val answer = new ByteArrayOutputStream()
     val response = handler.apply(request, answer).get()

@@ -137,7 +137,7 @@ class WorkflowExecutionServiceSpec
       store: ExecutionStateStore,
       errorHandler: Throwable => Unit = (_: Throwable) => ()
   ): WorkflowExecutionService =
-    new WorkflowExecutionService(emptyPlan, null, store, errorHandler)
+    new WorkflowExecutionService(emptyPlan, startedBy = 1, null, store, errorHandler)
 
   /** Subscribe to the metadata store's websocket-event stream and collect events. */
   private def collectEvents(
@@ -241,7 +241,7 @@ class WorkflowExecutionServiceSpec
     final class EngineNotStarted(val config: CoordinatorConfig) extends RuntimeException
     def configOf(plan: ExecutionPlan): CoordinatorConfig = {
       val service =
-        new WorkflowExecutionService(plan, null, new ExecutionStateStore(), err => fail(err)) {
+        new WorkflowExecutionService(plan, 1, null, new ExecutionStateStore(), err => fail(err)) {
           override protected def createAmberRuntime(config: CoordinatorConfig): AmberClient =
             throw new EngineNotStarted(config)
         }

@@ -40,30 +40,24 @@ import org.apache.texera.amber.core.workflow.{
   WorkflowContext
 }
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
-import org.apache.texera.dao.jooq.generated.tables.daos.ComputingUnitUserAccessDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.{ComputingUnitUserAccess, User}
+import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
+import org.apache.texera.web.InMemoryApi.authorizationOf
+import org.apache.texera.web.auth.ComputingUnitToken
 import org.apache.texera.web.service.{
   ExecutionReconfigurationService,
   WorkflowExecutionService,
   WorkflowService
 }
 import org.apache.texera.web.storage.ExecutionStateStore
-import org.apache.texera.web.{ComputingUnitMaster, ExecutionDatabaseTestSupport, InMemoryApi}
-import org.scalatest.BeforeAndAfterAll
+import org.apache.texera.web.{ComputingUnitMaster, InMemoryApi}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import scala.collection.mutable
 
 /** What a computing unit does when the Dashboard Service asks it to execute a plan. */
-class PlanExecutionResourceSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB
-    with ExecutionDatabaseTestSupport {
+class PlanExecutionResourceSpec extends AnyFlatSpec with Matchers {
 
   // The unit remembers what it has started for as long as it runs, and so does this JVM. The ids are
   // those of no other suite.
@@ -75,24 +69,17 @@ class PlanExecutionResourceSpec
     nextExecutionId
   }
 
-  private lazy val owner =
-    insertUser(9503, "plan_execution_owner", "plan-owner@x.com", Some(UserRoleEnum.REGULAR))
-  private lazy val reader =
-    insertUser(9504, "plan_execution_reader", "plan-reader@x.com", Some(UserRoleEnum.REGULAR))
-
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-    initializeDBAndReplaceDSLContext()
-    insertWorkflow(wid, "Flights")
-    insertComputingUnit(owner.getUid, "plan-execution-unit", cuidOpt = Some(cuid))
-    new ComputingUnitUserAccessDao(getDSLContext.configuration())
-      .insert(new ComputingUnitUserAccess(cuid, reader.getUid, PrivilegeEnum.READ))
+  private val user = {
+    val user = new User
+    user.setUid(9503)
+    user.setName("plan_execution_user")
+    user.setEmail("plan-execution@example.com")
+    user.setRole(UserRoleEnum.REGULAR)
+    user
   }
 
-  override protected def afterAll(): Unit = {
-    try closeConnectionPool()
-    finally super.afterAll()
-  }
+  private def dashboardServiceFor(computingUnitId: Int): String =
+    ComputingUnitToken.of(authorizationOf(user), computingUnitId)
 
   private val mapper = {
     val application = new ComputingUnitMaster
@@ -103,23 +90,28 @@ class PlanExecutionResourceSpec
 
   /** The routes, which note the executions that they are to start, and then do `starting`. */
   private class Routes(starting: => Unit = ()) {
-    val started: mutable.Buffer[ExecutionPlan] = mutable.Buffer()
+    val started: mutable.Buffer[(ExecutionPlan, Int)] = mutable.Buffer()
 
     private val api = new InMemoryApi(
       mapper,
-      new PlanExecutionResource(execution => {
-        started += execution
+      new PlanExecutionResource((execution, startedBy) => {
+        started += ((execution, startedBy))
         starting
       })
     )
 
-    def post(path: String, body: ObjectNode, as: Option[User] = Some(owner)): (Int, String) = {
-      val (status, answer) = api.post(path, body.put("computingUnitId", cuid).toString, as)
+    def post(
+        path: String,
+        body: ObjectNode,
+        authorization: Option[String] = Some(dashboardServiceFor(cuid))
+    ): (Int, String) = {
+      val request = body.put("computingUnitId", cuid).toString
+      val (status, answer) = api.postWith(authorization, path, request)
       (status, answer.path("message").asText())
     }
 
-    def start(plan: String, as: Option[User] = Some(owner)): (Int, String) =
-      post("/execution/start", objectMapper.createObjectNode().put("plan", plan), as)
+    def start(plan: String): (Int, String) =
+      post("/execution/start", objectMapper.createObjectNode().put("plan", plan))
   }
 
   /** The plan of one Python UDF, which reads the datasets of `mounts`. */
@@ -146,10 +138,11 @@ class PlanExecutionResourceSpec
 
     routes.start(planOf(executionId)) shouldBe ((204, ""))
 
-    val Seq(execution) = routes.started.toSeq: @unchecked
+    val Seq((execution, startedBy)) = routes.started.toSeq: @unchecked
     execution.context.workflowId shouldBe WorkflowIdentity(wid)
     execution.context.executionId shouldBe ExecutionIdentity(executionId)
     execution.context.cuid shouldBe Some(cuid)
+    startedBy shouldBe user.getUid
   }
 
   it should "start an execution only once" in {
@@ -195,11 +188,15 @@ class PlanExecutionResourceSpec
     routes.started shouldBe empty
   }
 
-  it should "start nothing for a user who may not execute workflows on the unit" in {
+  it should "start nothing for anybody but the Dashboard Service" in {
     val routes = new Routes
-    routes.start(planOf(newExecutionId()), as = Some(reader)) shouldBe
-      ((403, s"You have no write access to computing unit $cuid."))
-    routes.start(planOf(newExecutionId()), as = None)._1 shouldBe 401
+    def statusOf(authorization: Option[String]): Int = {
+      val plan = objectMapper.createObjectNode().put("plan", planOf(newExecutionId()))
+      routes.post("/execution/start", plan, authorization)._1
+    }
+    statusOf(Some(authorizationOf(user))) shouldBe 403
+    statusOf(Some(dashboardServiceFor(cuid + 1))) shouldBe 403
+    statusOf(None) shouldBe 401
     routes.started shouldBe empty
   }
 
@@ -229,6 +226,7 @@ class PlanExecutionResourceSpec
     val stateStore = new ExecutionStateStore()
     val execution = new WorkflowExecutionService(
       ExecutionPlan(context, PhysicalPlan(Set.empty, Set.empty)),
+      startedBy = user.getUid,
       null,
       stateStore,
       _ => ()
@@ -274,11 +272,11 @@ class PlanExecutionResourceSpec
     }
   }
 
-  it should "change nothing for a user who may not execute workflows on the unit" in {
+  it should "change nothing for anybody but the Dashboard Service" in {
     val executionId = newExecutionId()
     whileExecuting(executionId)(_ => fail("the operator was changed")) {
       new Routes()
-        .post("/execution/update", updateOf(executionId), as = Some(reader))
+        .post("/execution/update", updateOf(executionId), Some(authorizationOf(user)))
         ._1 shouldBe 403
     }
   }

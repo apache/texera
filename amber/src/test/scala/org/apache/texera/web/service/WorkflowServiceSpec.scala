@@ -141,10 +141,11 @@ class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
       extends WorkflowService(WorkflowIdentity(id), computingUnitId = cuid, cleanUpTimeoutSecs) {
     override protected def newExecutionService(
         execution: ExecutionPlan,
+        startedBy: Int,
         stateStore: ExecutionStateStore,
         errorHandler: Throwable => Unit
     ): WorkflowExecutionService =
-      new WorkflowExecutionService(execution, results, stateStore, errorHandler) {
+      new WorkflowExecutionService(execution, startedBy, results, stateStore, errorHandler) {
         override protected def createAmberRuntime(config: CoordinatorConfig): AmberClient =
           throw new NoEngine
       }
@@ -167,6 +168,7 @@ class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
   private def newExecution(): WorkflowExecutionService =
     new WorkflowExecutionService(
       planOf(1, 1, 1),
+      startedBy = 1,
       null,
       new ExecutionStateStore(),
       (_: Throwable) => ()
@@ -318,7 +320,7 @@ class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
     new IcebergExecutionNamespaces().create(ExecutionIdentity(eid), None)
 
     // The caller is told, as it has to answer why the execution did not start.
-    a[NoEngine] should be thrownBy service.startExecution(planOf(wid, eid, cuid))
+    a[NoEngine] should be thrownBy service.startExecution(planOf(wid, eid, cuid), startedBy = 7)
 
     // Nobody can use the one before any more. Those who watch are told about the new one instead.
     previous.executionStateStore.metadataStore.getState.state shouldBe KILLED
@@ -327,6 +329,7 @@ class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
     // So is everybody who has the workflow open ...
     val execution = service.executionService.getValue
     execution.workflowContext.executionId shouldBe ExecutionIdentity(eid)
+    execution.startedBy shouldBe 7
     events.collect { case e: WorkflowStateEvent => e } shouldBe
       Seq(WorkflowStateEvent("Failed", Some(eid.toLong)))
     val Seq(error) = execution.executionStateStore.metadataStore.getState.fatalErrors: @unchecked
@@ -355,6 +358,7 @@ class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
     val service = new TestWorkflowService(wid.toLong, cuid)
     val later = new WorkflowExecutionService(
       planOf(wid, eid + 1, cuid),
+      startedBy = 1,
       null,
       new ExecutionStateStore(),
       _ => ()
@@ -363,7 +367,7 @@ class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
     val events = collectExecutionEvents(later)
 
     the[WorkflowService.AlreadyReplaced] thrownBy
-      service.startExecution(planOf(wid, eid, cuid)) should have message
+      service.startExecution(planOf(wid, eid, cuid), startedBy = 7) should have message
       s"Execution ${eid + 1} of this workflow was started in the meantime."
 
     service.executionService.getValue should be theSameInstanceAs later
@@ -393,7 +397,13 @@ class WorkflowServiceSpec extends AnyFlatSpec with Matchers {
     "find the execution that a workflow has on a computing unit" in {
     val service = WorkflowService.getOrCreate(WorkflowIdentity(10L), 2, cleanUpTimeoutSecs)
     val execution =
-      new WorkflowExecutionService(planOf(10, 941199, 2), null, new ExecutionStateStore(), _ => ())
+      new WorkflowExecutionService(
+        planOf(10, 941199, 2),
+        startedBy = 1,
+        null,
+        new ExecutionStateStore(),
+        _ => ()
+      )
     service.executionService.onNext(execution)
     try {
       WorkflowService.findExecution(ExecutionIdentity(941199), 2) shouldBe Some(execution)

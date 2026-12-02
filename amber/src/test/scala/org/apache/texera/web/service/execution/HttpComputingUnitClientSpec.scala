@@ -21,22 +21,32 @@ package org.apache.texera.web.service.execution
 
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.common.config.ComputingUnitConfig
-import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
-import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
+import org.apache.texera.dao.jooq.generated.enums.{UserRoleEnum, WorkflowComputingUnitTypeEnum}
+import org.apache.texera.dao.jooq.generated.tables.pojos.{User, WorkflowComputingUnit}
 import org.apache.texera.web.model.http.request.execution.{
   StartExecutionRequest,
   UpdateExecutionRequest
 }
-import org.apache.texera.web.service.execution.StubService.{Answer, Request}
+import org.apache.texera.web.InMemoryApi
+import org.apache.texera.web.auth.ComputingUnitToken
+import org.apache.texera.web.service.execution.StubService.Answer
+import org.scalatest.LoneElement
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import scala.util.Using
 
-class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
+class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers with LoneElement {
 
-  private val token = "Bearer token-of-the-user"
+  private val token = {
+    val user = new User
+    user.setUid(7)
+    user.setName("ada")
+    user.setEmail("ada@example.com")
+    user.setRole(UserRoleEnum.REGULAR)
+    InMemoryApi.authorizationOf(user)
+  }
   private val start = StartExecutionRequest("""{"formatVersion":1}""", computingUnitId = 3)
 
   private def unit(unitType: WorkflowComputingUnitTypeEnum, uri: String): WorkflowComputingUnit = {
@@ -49,7 +59,7 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
   private def local(uri: String) = unit(WorkflowComputingUnitTypeEnum.local, uri)
   private def kubernetes(uri: String) = unit(WorkflowComputingUnitTypeEnum.kubernetes, uri)
 
-  "HttpComputingUnitClient" should "start an execution on a unit, with the token of the user" in {
+  "HttpComputingUnitClient" should "start an execution on a unit" in {
     Using.resource(new StubService(_ => Answer(204))) { service =>
       new HttpComputingUnitClient().start(
         kubernetes(service.endpoint.getAuthority),
@@ -57,18 +67,14 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
         token
       )
 
-      service.requests shouldBe List(
-        Request(
-          "POST",
-          "/api/execution/start",
-          token,
-          objectMapper
-            .createObjectNode()
-            .put("plan", """{"formatVersion":1}""")
-            .put("computingUnitId", 3)
-            .put("catalogToken", "token-of-the-execution")
-        )
-      )
+      val request = service.requests.loneElement
+      (request.method, request.path) shouldBe (("POST", "/api/execution/start"))
+      request.body shouldBe objectMapper
+        .createObjectNode()
+        .put("plan", """{"formatVersion":1}""")
+        .put("computingUnitId", 3)
+        .put("catalogToken", "token-of-the-execution")
+      noException should be thrownBy ComputingUnitToken.require(request.authorization, 3)
     }
   }
 
@@ -85,7 +91,7 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "change an operator of an execution on a unit, with the token of the user" in {
+  it should "change an operator of an execution on a unit" in {
     Using.resource(new StubService(_ => Answer(204))) { service =>
       new HttpComputingUnitClient().update(
         kubernetes(service.endpoint.getAuthority),
@@ -93,17 +99,13 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
         token
       )
 
-      service.requests shouldBe List(
-        Request(
-          "POST",
-          "/api/execution/update",
-          token,
-          objectMapper
-            .createObjectNode()
-            .put("update", """{"formatVersion":1}""")
-            .put("computingUnitId", 3)
-        )
-      )
+      val request = service.requests.loneElement
+      (request.method, request.path) shouldBe (("POST", "/api/execution/update"))
+      request.body shouldBe objectMapper
+        .createObjectNode()
+        .put("update", """{"formatVersion":1}""")
+        .put("computingUnitId", 3)
+      noException should be thrownBy ComputingUnitToken.require(request.authorization, 3)
     }
   }
 
