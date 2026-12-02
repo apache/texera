@@ -52,8 +52,8 @@ object ExecutionStorage {
 }
 
 /**
-  * What an execution keeps outside of Postgres: its tables, which are in a namespace of their own, and
-  * its large binaries, which are files in a bucket that all executions share.
+  * The tables of an execution, which are in a namespace of their own, and its large binaries, which are
+  * files in a bucket that all executions share.
   *
   * An execution that was made before executions had namespaces has its tables in shared ones, where
   * they are found by their URIs.
@@ -100,14 +100,16 @@ class ExecutionStorage(
     } else {
       try {
         val hasNamespace = dropInNamespace(executionId, warehouse)
-        if (!hasNamespace) {
-          uris
-            .filterNot(WarehouseReadGuard.skipWhileDisabled(_, warehousesEnabled))
-            .foreach(clearDocument)
-        }
+        if (!hasNamespace) uris.foreach(dropTable)
       } catch {
         case NonFatal(e) =>
           logger.warn(s"Could not drop the tables of execution ${executionId.id}", e)
       }
+    }
+
+  private def dropTable(uri: URI): Unit =
+    try if (!WarehouseReadGuard.skipWhileDisabled(uri, warehousesEnabled)) clearDocument(uri)
+    catch {
+      case NonFatal(e) => logger.warn(s"Could not drop the table at $uri", e)
     }
 }

@@ -118,8 +118,11 @@ class ExecutionStorageSpec extends AnyFlatSpec with Matchers {
     deleted(hasNamespace = noCatalog)(_.delete()) shouldBe Seq(binaries)
     deleted(hasNamespace = noCatalog)(_.deleteResults()) shouldBe Seq(binaries)
 
-    // A URI that is none of ours, as from another version.
-    deleted(hasNamespace = false, uris = Seq(new URI("bogus:///stranded")))(_.delete()) should
-      contain(binaries)
+    // A URI that cannot be read, such as one of another version, only keeps its own table.
+    deleted(
+      hasNamespace = false,
+      warehousesEnabled = false,
+      uris = Seq(new URI("bogus:///stranded"), console)
+    )(_.delete()) shouldBe Seq(console, statistics).map(_.toString) :+ binaries
   }
 }

@@ -389,7 +389,7 @@ object WorkflowExecutionsResource {
   }
 
   /**
-    * Deletes executions: their records, and everything they keep outside of the database.
+    * Deletes executions: their records, their tables and their large binaries.
     *
     * @param eids Array of execution IDs to be deleted.
     */
