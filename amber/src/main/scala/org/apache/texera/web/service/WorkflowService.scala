@@ -31,10 +31,8 @@ import org.apache.texera.amber.core.storage.{
   WarehouseReadGuard
 }
 import org.apache.texera.common.compiler.WorkflowCompilationFailed
-import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
+import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
-import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.Tables.USER_WAREHOUSE
 import org.apache.texera.amber.core.WorkflowRuntimeException
 import org.apache.texera.amber.core.storage.result.iceberg.OnIceberg
 import org.apache.texera.amber.core.virtualidentity.{
@@ -63,11 +61,10 @@ import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
-import org.apache.texera.web.service.execution.CostHints
+import org.apache.texera.web.service.execution.{CostHints, ExecutionWarehouse}
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.apache.texera.web.{SubscriptionManager, WorkflowLifecycleManager}
-import play.api.libs.json.Json
 
 import java.net.URI
 import java.time.Instant
@@ -78,50 +75,6 @@ import scala.util.control.NonFatal
 object WorkflowService {
   private val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
 
-  /**
-    * Maps an execution's chosen warehouse (its user_warehouse row id) to its Lakekeeper
-    * warehouse name, checking that the requesting user owns it.
-    *
-    * With warehouses enabled a pick is **required**, the same way a computing unit is:
-    * falling back to the shared default would make "a run writes into the user's own
-    * warehouse" a UI convention rather than a system property, and would silently route
-    * any caller that forgot to pick into shared storage (#7751).
-    *
-    * With warehouses disabled, an explicit pick is refused loudly rather than silently
-    * routed into the shared warehouse, and no pick keeps the shared default (#6930).
-    */
-  def resolveLakekeeperWarehouseName(
-      warehouseId: Option[Int],
-      uid: Integer,
-      enabled: Boolean = StorageConfig.warehouseEnabled
-  ): Option[String] = {
-    if (!enabled) {
-      warehouseId.foreach(_ =>
-        throw new IllegalArgumentException(
-          "per-user warehouses are disabled in this deployment"
-        )
-      )
-      return None
-    }
-    if (warehouseId.isEmpty) {
-      throw new IllegalArgumentException(
-        "a warehouse must be selected for this execution"
-      )
-    }
-    warehouseId.map(id => {
-      val lakekeeperWarehouseName = SqlServer
-        .getInstance()
-        .createDSLContext()
-        .select(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME)
-        .from(USER_WAREHOUSE)
-        .where(USER_WAREHOUSE.WHID.eq(id).and(USER_WAREHOUSE.UID.eq(uid)))
-        .fetchOne(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME)
-      if (lakekeeperWarehouseName == null) {
-        throw new IllegalArgumentException(s"no warehouse with id $id owned by this user")
-      }
-      lakekeeperWarehouseName
-    })
-  }
   val cleanUpDeadlineInSeconds: Int = ApplicationConfig.executionStateCleanUpInSecs
 
   def getAllWorkflowServices: Iterable[WorkflowService] = workflowServiceMapping.values().asScala
@@ -239,7 +192,7 @@ class WorkflowService(
           "Cannot start execution: a user id (uid) is required but none was provided."
         )
       )
-      val warehouseName = WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, uid)
+      val warehouseName = ExecutionWarehouse.resolveLakekeeperWarehouseName(req.warehouseId, uid)
 
       if (executionService.hasValue) {
         executionService.getValue.unsubscribeAll()
@@ -257,11 +210,13 @@ class WorkflowService(
         clearExecutionResources(eid)
       }) // TODO: change this behavior after enabling cache.
 
-      workflowContext.executionId = ExecutionsMetadataPersistService.insertNewExecution(
+      workflowContext.executionId = ExecutionsMetadataPersistService.reserveExecutionId()
+      ExecutionsMetadataPersistService.insertNewExecution(
+        workflowContext.executionId,
         workflowContext.workflowId,
         uid,
         req.executionName,
-        convertToJson(req.engineVersion),
+        req.engineVersion,
         req.computingUnitId,
         req.warehouseId
       )
@@ -388,13 +343,6 @@ class WorkflowService(
       scope.close()
       span.end()
     }
-  }
-
-  def convertToJson(frontendVersion: String): String = {
-    val environmentVersionMap = Map(
-      "engine_version" -> Json.toJson(frontendVersion)
-    )
-    Json.stringify(Json.toJson(environmentVersionMap))
   }
 
   override def unsubscribeAll(): Unit = {

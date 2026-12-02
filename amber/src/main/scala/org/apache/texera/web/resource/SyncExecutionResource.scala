@@ -57,6 +57,7 @@ import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.execution.ExecutionWarehouse
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
@@ -173,7 +174,7 @@ class SyncExecutionResource extends LazyLogging {
       // execution in flight down with it. Resolved again inside the init call —
       // one indexed single-row read, against a request that already writes
       // several rows.
-      WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
+      ExecutionWarehouse.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
 
       shutdownPreviousExecution(workflowService)
 

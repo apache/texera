@@ -1,0 +1,107 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.texera.web.service.execution
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.apache.texera.common.config.ComputingUnitConfig
+import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
+import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
+import org.apache.texera.web.model.http.request.execution.StartExecutionRequest
+
+import java.net.URI
+import scala.concurrent.duration.{DurationInt, FiniteDuration}
+
+object ComputingUnitClient {
+
+  /** How long a unit may take to start an execution. It answers once the engine is set up. */
+  val Timeout: FiniteDuration = 30.seconds
+
+  /**
+    * How a computing unit is shown that a request comes from the Dashboard Service: with the token
+    * of the user, as if the user had asked the unit. What to show instead is an open question of
+    * #5012, for example a key that the unit gets when it is created, or a token for services
+    * (#9486). This is the one place to change on this side.
+    */
+  def credential(authorization: String): Map[String, String] = Map("Authorization" -> authorization)
+}
+
+/** The computing units, as the Dashboard Service asks them to execute a plan. */
+trait ComputingUnitClient {
+
+  /**
+    * Starts an execution on `unit`, which starts each execution only once.
+    *
+    * @param authorization the `Authorization` header of the user who executes the workflow
+    * @throws ServiceClient.Refused    if the unit cannot start the execution, with why
+    * @throws ServiceClient.Unanswered if the unit cannot be reached, or takes too long
+    */
+  def start(
+      unit: WorkflowComputingUnit,
+      request: StartExecutionRequest,
+      authorization: String
+  ): Unit
+}
+
+/**
+  * @param localEndpoint where the local computing unit is: all units of type "local" are this one
+  *                      process, so the address their users gave them is not used
+  */
+class HttpComputingUnitClient(
+    localEndpoint: URI = URI.create(ComputingUnitConfig.localComputingUnitEndpoint)
+) extends ComputingUnitClient {
+  import ComputingUnitClient._
+
+  private val mapper = new ObjectMapper()
+  private val service = new ServiceClient("The computing unit")
+
+  override def start(
+      unit: WorkflowComputingUnit,
+      request: StartExecutionRequest,
+      authorization: String
+  ): Unit = {
+    val body = mapper.createObjectNode()
+    body.put("plan", request.plan)
+    body.put("computingUnitId", request.computingUnitId)
+    request.emailLinkBase.foreach(body.put("emailLinkBase", _))
+    service.post(
+      endpointOf(unit).resolve("/api/execution/start"),
+      body,
+      credential(authorization),
+      Timeout
+    )
+  }
+
+  /**
+    * Where `unit` is. For a unit on Kubernetes, the computing unit manager recorded it as host and
+    * port when it created the unit.
+    */
+  private[execution] def endpointOf(unit: WorkflowComputingUnit): URI =
+    if (unit.getType == WorkflowComputingUnitTypeEnum.local) localEndpoint
+    else {
+      val recorded = Option(unit.getUri).map(_.trim).filter(_.nonEmpty).getOrElse {
+        throw new ServiceClient.Unanswered(
+          timedOut = false,
+          "The computing unit has no address yet.",
+          null
+        )
+      }
+      URI.create(if (recorded.contains("://")) recorded else s"http://$recorded")
+    }
+}
