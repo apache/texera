@@ -122,6 +122,15 @@ object DocumentFactory {
       )
       .nextOption()
 
+  /**
+    * The table at a VFS URI, for what a document does not offer. A catalog that cannot answer is
+    * thrown, and not taken for a missing table.
+    */
+  private[storage] def loadTable(uri: URI): Option[Table] = {
+    val location = resolveIcebergLocation(uri)
+    findTable(IcebergCatalogInstance.getInstance(location.warehouse), location).map(_._2)
+  }
+
   private val tupleSerde: (IcebergSchema, Tuple) => Record = IcebergUtil.toGenericRecord
   private val tupleDeserde: (IcebergSchema, Record) => Tuple = (schema, record) =>
     IcebergUtil.fromRecord(record, IcebergUtil.fromIcebergSchema(schema))

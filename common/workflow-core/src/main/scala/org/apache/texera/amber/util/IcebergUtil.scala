@@ -24,11 +24,11 @@ import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, LargeBinary
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.util.Shell
 import org.apache.iceberg.catalog.{Catalog, SupportsNamespaces, TableIdentifier}
-import org.apache.iceberg.data.parquet.GenericParquetReaders
+import org.apache.iceberg.data.parquet.{GenericParquetReaders, GenericParquetWriter}
 import org.apache.iceberg.data.{GenericRecord, Record}
 import org.apache.iceberg.aws.s3.S3FileIO
 import org.apache.iceberg.hadoop.{HadoopCatalog, HadoopFileIO}
-import org.apache.iceberg.io.{CloseableIterator, InputFile}
+import org.apache.iceberg.io.{CloseableIterator, DataWriter, InputFile}
 import org.apache.iceberg.jdbc.JdbcCatalog
 import org.apache.iceberg.parquet.{Parquet, ParquetValueReader}
 import org.apache.iceberg.rest.RESTCatalog
@@ -48,6 +48,7 @@ import org.apache.iceberg.exceptions.{
   NoSuchNamespaceException,
   NoSuchTableException
 }
+import org.apache.parquet.schema.MessageType
 
 import java.nio.ByteBuffer
 import java.nio.file.Path
@@ -462,6 +463,26 @@ object IcebergUtil {
       case _: Types.BinaryType    => AttributeType.BINARY
       case _                      => throw new IllegalArgumentException(s"Unsupported Iceberg type: $icebergType")
     }
+  }
+
+  /**
+    * Writes `records` to a new Parquet file in the location of `table`. The file only becomes part of
+    * the table when it is committed to it.
+    *
+    * @param fileName a name that no other file of the table has.
+    */
+  def writeDataFile(table: Table, fileName: String, records: Iterable[Record]): DataFile = {
+    val writer: DataWriter[Record] = Parquet
+      .writeData(table.io().newOutputFile(s"${table.location().stripSuffix("/")}/$fileName"))
+      .forTable(table)
+      .createWriterFunc((schema: IcebergSchema, messageType: MessageType) =>
+        GenericParquetWriter.create(schema, messageType)
+      )
+      .overwrite()
+      .build()
+    try records.foreach(writer.write)
+    finally writer.close()
+    writer.toDataFile
   }
 
   /**
