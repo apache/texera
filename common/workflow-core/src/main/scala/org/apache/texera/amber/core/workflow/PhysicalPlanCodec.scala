@@ -156,12 +156,12 @@ object PhysicalPlanCodec {
         case Some(RoundRobinPreference) => StoredLocation.ROUND_ROBIN
       },
       partitionRequirement = op.partitionRequirement.map(required =>
-        StoredPartitionRequirement(required.map(encodePartition))
+        StoredPartitionRequirement(required.map(encodePartition(name)))
       ),
       outputPartitionRule = Some(StoredPartitionRule(op.outputPartitionRule match {
         case PartitionRule.FirstInput       => Rule.FirstInput(Empty())
         case PartitionRule.KeepKeyedInput   => Rule.KeepKeyedInput(Empty())
-        case PartitionRule.Fixed(partition) => Rule.Fixed(encodePartition(partition))
+        case PartitionRule.Fixed(partition) => Rule.Fixed(encodePartition(name)(partition))
       })),
       inputPorts = op.inputPorts.values.toSeq.map {
         case (port, _, schema) =>
@@ -181,15 +181,21 @@ object PhysicalPlanCodec {
     )
   }
 
-  private def encodePartition(partition: PartitionInfo): StoredPartitionInfo =
+  private def encodePartition(operator: String)(partition: PartitionInfo): StoredPartitionInfo = {
+    // A key that the user did not select is null.
+    def selected(names: List[String]): List[String] =
+      if (names.contains(null)) refuse(s"Operator $operator lacks an attribute to partition on.")
+      else names
     StoredPartitionInfo(partition match {
-      case HashPartition(names)            => Kind.Hash(StoredHashPartition(names))
-      case RangePartition(names, min, max) => Kind.Range(StoredRangePartition(names, min, max))
-      case SinglePartition()               => Kind.Single(Empty())
-      case OneToOnePartition()             => Kind.OneToOne(Empty())
-      case BroadcastPartition()            => Kind.Broadcast(Empty())
-      case UnknownPartition()              => Kind.Unknown(Empty())
+      case HashPartition(names) => Kind.Hash(StoredHashPartition(selected(names)))
+      case RangePartition(names, min, max) =>
+        Kind.Range(StoredRangePartition(selected(names), min, max))
+      case SinglePartition()    => Kind.Single(Empty())
+      case OneToOnePartition()  => Kind.OneToOne(Empty())
+      case BroadcastPartition() => Kind.Broadcast(Empty())
+      case UnknownPartition()   => Kind.Unknown(Empty())
     })
+  }
 
   private def encodeSchema(port: String, schema: Either[Throwable, Schema]): StoredSchema =
     StoredSchema(
