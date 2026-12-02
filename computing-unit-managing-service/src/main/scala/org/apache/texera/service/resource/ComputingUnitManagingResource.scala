@@ -148,10 +148,8 @@ object ComputingUnitManagingResource {
     val latestStartTime = max(WORKFLOW_EXECUTIONS.STARTING_TIME)
     // Every code outside TerminalWorkflowExecutionStatus counts as in flight, so a paused or
     // resuming execution keeps its unit from looking idle and being deleted out from under its
-    // owner. A row that never reaches a terminal code (see that object) keeps its unit off this
-    // sweep permanently, and nothing else reclaims it either:
-    // `ComputingUnitHelpers.reconcileVanishedKubernetesUnits` only runs when someone calls a
-    // listing endpoint, and it keys off a vanished pod rather than a stale execution row.
+    // owner. An execution that is lost keeps its unit off this sweep only until the Dashboard
+    // Service has found out and recorded it as failed.
     val hasActiveExecution =
       boolOr(WORKFLOW_EXECUTIONS.STATUS.notIn(TerminalWorkflowExecutionStatus.dbStatuses: _*))
 

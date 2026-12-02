@@ -47,7 +47,6 @@ import io.reactivex.rxjava3.core.Observable
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.web.service.WorkflowService
 import org.apache.texera.web.service.execution.ExecutionAccess
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.storage.ResultUris
 
 import java.net.URI
@@ -56,6 +55,7 @@ import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.MediaType
 import scala.collection.mutable
+import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
@@ -124,6 +124,9 @@ class SyncExecutionResource extends LazyLogging {
   // Hard caps applied regardless of request — guard against runaway payloads.
   private val MAX_OPERATOR_RESULT_CHARS = 100000
   private val MAX_OPERATOR_RESULT_CELL_CHARS = 20000
+
+  // How long to wait for the storage after an execution has ended.
+  private val EndRecordedTimeout = 10.seconds
 
   /** Answers what the execution came to, once it has ended or the targets have completed. */
   @POST
@@ -232,7 +235,7 @@ class SyncExecutionResource extends LazyLogging {
               .blockingGet()
           } catch {
             case e: Exception if isCausedByTimeout(e) =>
-              killExecution(executionService)
+              endExecution(executionService, KILLED)
               return SyncExecutionResult(
                 success = false,
                 state = "Killed",
@@ -250,27 +253,23 @@ class SyncExecutionResource extends LazyLogging {
           case TerminalStateReached(state) =>
             (state, false, false)
           case ConsoleErrorDetected(_) =>
-            killExecution(executionService)
+            endExecution(executionService, KILLED)
             (executionService.executionStateStore.metadataStore.getState, true, false)
           case TargetResultsReady(_) =>
             // RegionExecutionManager caches upstream results asynchronously after operators
             // complete; sleep gives that caching a chance to finish before we shut down the client.
             // TODO: replace with a synchronous signal from the engine.
             Thread.sleep(500)
-            killExecution(executionService)
-            // Override to COMPLETED — we have everything we asked for, even though the engine
-            // sees this as a kill.
-            executionService.executionStateStore.metadataStore.updateState(metadataStore =>
-              updateWorkflowState(COMPLETED, metadataStore)
-            )
+            // COMPLETED — we have everything we asked for, even though the engine sees this as a kill.
+            endExecution(executionService, COMPLETED)
             (executionService.executionStateStore.metadataStore.getState, false, true)
         }
 
-      // Let the result writer flush before we read storage.
-      Thread.sleep(500)
+      // When the end is recorded, the console messages are stored.
+      executionService.executionStateStore.recorder.awaitEnd(EndRecordedTimeout)
 
-      // Console DB writes lag the in-memory store; pass the latter so error extraction
-      // can fall back when the row hasn't landed yet.
+      // The storage may be slow, so pass the in-memory console store, too, for error extraction
+      // to fall back on.
       val inMemoryConsoleState = terminationReason match {
         case ConsoleErrorDetected(consoleState) => Some(consoleState)
         case _                                  => None
@@ -347,22 +346,18 @@ class SyncExecutionResource extends LazyLogging {
       .distinct
       .size
 
-  private def killExecution(
-      executionService: org.apache.texera.web.service.WorkflowExecutionService
+  private def endExecution(
+      executionService: org.apache.texera.web.service.WorkflowExecutionService,
+      status: WorkflowAggregatedState
   ): Unit = {
     try {
       if (executionService.client != null) {
         executionService.client.shutdown()
       }
-      executionService.executionStateStore.statsStore.updateState(stats =>
-        stats.withEndTimeStamp(System.currentTimeMillis())
-      )
-      executionService.executionStateStore.metadataStore.updateState(metadataStore =>
-        updateWorkflowState(KILLED, metadataStore)
-      )
+      executionService.executionStateStore.transitionTo(status)
     } catch {
       case e: Exception =>
-        logger.warn(s"Error killing execution: ${e.getMessage}")
+        logger.warn(s"Error ending execution: ${e.getMessage}")
     }
   }
 

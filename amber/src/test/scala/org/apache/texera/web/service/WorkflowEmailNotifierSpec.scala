@@ -175,20 +175,24 @@ class WorkflowEmailNotifierSpec
   // ─── shouldSendEmail ───────────────────────────────────────────────────────
 
   "shouldSendEmail" should "accept the states that end or suspend an execution" in {
-    val notifier = notifierFor("http://texera.example.com")
     Seq(COMPLETED, PAUSED, FAILED, KILLED).foreach { state =>
-      assert(notifier.shouldSendEmail(state), s"expected $state to trigger a notification")
+      assert(
+        WorkflowEmailNotifier.shouldSendEmail(state),
+        s"expected $state to trigger a notification"
+      )
     }
   }
 
   it should "decline the states an execution merely passes through" in {
-    val notifier = notifierFor("http://texera.example.com")
     // TERMINATED / UNKNOWN are intentionally left out: whether they should notify is a product
     // question, and pinning today's answer would block a harmless change.
     val inFlight: Seq[WorkflowAggregatedState] =
       Seq(UNINITIALIZED, READY, RUNNING, PAUSING, RESUMING)
     inFlight.foreach { state =>
-      assert(!notifier.shouldSendEmail(state), s"expected $state not to trigger a notification")
+      assert(
+        !WorkflowEmailNotifier.shouldSendEmail(state),
+        s"expected $state not to trigger a notification"
+      )
     }
   }
 
@@ -232,7 +236,7 @@ class WorkflowEmailNotifierSpec
         new URI("http://texera.example.com")
       )
 
-    notifier.sendStatusEmail(COMPLETED) // must not throw and must not reach Gmail
+    notifier.sendStatusEmail(COMPLETED, Instant.now()) // must not throw and must not reach Gmail
     assert(!(notifier invokePrivate isValidEmail("not-an-email")))
   }
 }

@@ -38,6 +38,7 @@ import org.apache.texera.amber.core.workflow.ExecutionPlan
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.FAILED
+import org.apache.texera.amber.engine.common.ExecutionRecorder
 import org.apache.texera.amber.error.ErrorUtils.{
   getOperatorFromActorIdOpt,
   getStackTraceWithAllCauses
@@ -47,7 +48,6 @@ import org.apache.texera.web.observability.WorkflowMetricsRecorder
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
 import org.apache.texera.web.service.execution.ExecutionStorage
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.apache.texera.web.{SubscriptionManager, WorkflowLifecycleManager}
 
@@ -197,13 +197,8 @@ class WorkflowService(
     *
     * An execution has its id before its workflow is compiled, so an earlier one can arrive after a later
     * one. It is refused then (AlreadyReplaced), and the later one stays.
-    *
-    * @param emailNotifier tells the user about the status of the execution; None if they do not want it
     */
-  def startExecution(
-      execution: ExecutionPlan,
-      emailNotifier: Option[EmailNotifier] = None
-  ): Unit =
+  def startExecution(execution: ExecutionPlan): Unit =
     synchronized {
       val executionId = execution.context.executionId
       val cuid = execution.context.cuid.getOrElse(computingUnitId)
@@ -233,8 +228,7 @@ class WorkflowService(
         // A run has started: record the start counter and stamp its start time.
         WorkflowMetricsRecorder.onStart(executionId)
 
-        val executionStateStore = new ExecutionStateStore()
-        // assign execution id to find the execution from DB in case the setup fails.
+        val executionStateStore = new ExecutionStateStore(ExecutionRecorder.start(execution.context))
         executionStateStore.metadataStore.updateState(_.withExecutionId(executionId))
         val errorHandler = recordFailureIn(executionStateStore)
         // WorkflowExecutionService construction does no external work and cannot
@@ -242,8 +236,7 @@ class WorkflowService(
         // via `executionService.onNext`, any failure in `executeWorkflow()` is
         // recorded by `errorHandler` into the metadata store, whose handler emits a
         // WorkflowErrorEvent that `connectToExecution` forwards.
-        val service =
-          newExecutionService(execution, executionStateStore, errorHandler, emailNotifier)
+        val service = newExecutionService(execution, executionStateStore, errorHandler)
         lifeCycleManager.registerCleanUpOnStateChange(executionStateStore)
         executionService.onNext(service)
         try service.executeWorkflow()
@@ -267,10 +260,9 @@ class WorkflowService(
   protected def newExecutionService(
       execution: ExecutionPlan,
       stateStore: ExecutionStateStore,
-      errorHandler: Throwable => Unit,
-      emailNotifier: Option[EmailNotifier]
+      errorHandler: Throwable => Unit
   ): WorkflowExecutionService =
-    new WorkflowExecutionService(execution, resultService, stateStore, errorHandler, emailNotifier)
+    new WorkflowExecutionService(execution, resultService, stateStore, errorHandler)
 
   /**
     * Ends an execution as failed, with the error, in the store that the websocket sessions are sent its
@@ -283,11 +275,9 @@ class WorkflowService(
     }
     val (operatorId, workerId) = getOperatorFromActorIdOpt(fromActorOpt)
     logger.error("error during execution", t)
-    executionStateStore.statsStore.updateState(stats =>
-      stats.withEndTimeStamp(System.currentTimeMillis())
-    )
-    executionStateStore.metadataStore.updateState { metadataStore =>
-      updateWorkflowState(FAILED, metadataStore).addFatalErrors(
+    executionStateStore.transitionTo(
+      FAILED,
+      List(
         WorkflowFatalError(
           EXECUTION_FAILURE,
           Timestamp(Instant.now),
@@ -297,7 +287,7 @@ class WorkflowService(
           workerId
         )
       )
-    }
+    )
   }
 
   override def unsubscribeAll(): Unit = {

@@ -22,12 +22,10 @@ package org.apache.texera.web.service
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
-import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.USER_WAREHOUSE
 import org.apache.texera.dao.jooq.generated.enums.UserWarehouseFlavorEnum
 import org.apache.texera.web.ExecutionDatabaseTestSupport
-import org.apache.texera.web.storage.ExecutionStateStore
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
@@ -268,50 +266,5 @@ class ExecutionsMetadataPersistServiceSpec
       ) { exec => exec.setStatus(9.toByte) }
     val after = workflowExecutionsDao.fetchOneByEid(eid)
     after.getStatus shouldBe 1.toByte
-  }
-
-  // -- ExecutionStateStore.updateWorkflowState --------------------------------
-  //
-  // updateWorkflowState wraps tryUpdateExistingExecution to also bump the
-  // in-memory ExecutionMetadataStore's `state`. Exercising it here keeps the
-  // DB-backed setup (workflow/version/execution rows) in one place; the
-  // pure-logic ExecutionStateStoreSpec sibling has no DB dependency.
-
-  "ExecutionStateStore.updateWorkflowState" should "set status via maptoStatusCode and return the metadata store with new state" in {
-    val eid = seedExecution(status = 0)
-    val before = workflowExecutionsDao.fetchOneByEid(eid)
-    val beforeTs = before.getLastUpdateTime
-    val store = ExecutionMetadataStore(
-      state = WorkflowAggregatedState.UNINITIALIZED,
-      executionId = ExecutionIdentity(eid.longValue())
-    )
-    val updated =
-      ExecutionStateStore.updateWorkflowState(WorkflowAggregatedState.COMPLETED, store)
-    updated.state shouldBe WorkflowAggregatedState.COMPLETED
-
-    val after = workflowExecutionsDao.fetchOneByEid(eid)
-    after.getStatus shouldBe maptoStatusCode(WorkflowAggregatedState.COMPLETED)
-    // lastUpdateTime is set unconditionally to System.currentTimeMillis().
-    // Asserting it advanced past the seeded null/older value catches a
-    // regression that drops the setLastUpdateTime call.
-    Option(beforeTs) match {
-      case Some(t) => after.getLastUpdateTime.getTime should be >= t.getTime
-      case None    => after.getLastUpdateTime should not be null
-    }
-  }
-
-  it should "still return a metadataStore with the new state when the eid is unknown" in {
-    // updateWorkflowState first calls tryUpdateExistingExecution (which
-    // silently swallows the unknown-eid error) and then unconditionally
-    // returns metadataStore.withState(state). Document this so a future
-    // refactor that makes the failure surface (e.g. via Try / Either) has
-    // a spec to migrate.
-    val store = ExecutionMetadataStore(
-      state = WorkflowAggregatedState.UNINITIALIZED,
-      executionId = ExecutionIdentity(-1L)
-    )
-    val updated =
-      ExecutionStateStore.updateWorkflowState(WorkflowAggregatedState.FAILED, store)
-    updated.state shouldBe WorkflowAggregatedState.FAILED
   }
 }

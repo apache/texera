@@ -43,16 +43,9 @@ class WorkflowEmailNotifier(
     workflowId: Long,
     userEmail: String,
     sessionUri: URI
-) extends EmailNotifier
-    with LazyLogging {
+) extends LazyLogging {
   private val workflowName = WorkflowResource.getWorkflowName(workflowId.toInt)
   private val emailValidator = new EmailValidator()
-
-  override def shouldSendEmail(workflowState: WorkflowAggregatedState): Boolean =
-    WorkflowEmailNotifier.shouldSendEmail(workflowState)
-
-  override def sendStatusEmail(state: WorkflowAggregatedState): Unit =
-    sendStatusEmail(state, Instant.now())
 
   /** Tells the user that the workflow has been in `state` since `since`. */
   def sendStatusEmail(state: WorkflowAggregatedState, since: Instant): Unit =

@@ -102,8 +102,7 @@ class ExecutionRuntimeServiceSpec
   private def fixture(
       logConf: Option[FaultToleranceConfig] = Some(
         FaultToleranceConfig(new URI("file:///runtime-checkpoints/"))
-      ),
-      emailNotifier: Option[EmailNotifier] = None
+      )
   ): Fixture = {
     val coordinator = mock[CoordinatorServiceFs2Grpc[Future, Unit]]
     val client = new RecordingExecutionClient(system, Some(coordinator))
@@ -118,8 +117,7 @@ class ExecutionRuntimeServiceSpec
       stateStore,
       wsInput,
       reconfigurationService,
-      logConf,
-      emailNotifier
+      logConf
     )
     new Fixture(
       client,
@@ -215,26 +213,6 @@ class ExecutionRuntimeServiceSpec
 
       f.errors should have size 1
       f.errors.head.getMessage should include("Fault tolerance log folder is not established")
-    } finally f.close()
-  }
-
-  it should "have the e-mail notifier asked about each state that the engine reports" in {
-    val asked = new LinkedBlockingQueue[WorkflowAggregatedState]()
-    val sent = new LinkedBlockingQueue[WorkflowAggregatedState]()
-    val f = fixture(emailNotifier = Some(new EmailNotifier {
-      override def shouldSendEmail(state: WorkflowAggregatedState): Boolean = {
-        asked.put(state)
-        state == PAUSED
-      }
-      override def sendStatusEmail(state: WorkflowAggregatedState): Unit = sent.put(state)
-    }))
-    try {
-      f.client.fire(ExecutionStateUpdate(RUNNING))
-      f.client.fire(ExecutionStateUpdate(PAUSED))
-
-      asked.poll(10, TimeUnit.SECONDS) shouldBe RUNNING
-      asked.poll(10, TimeUnit.SECONDS) shouldBe PAUSED
-      sent.poll(10, TimeUnit.SECONDS) shouldBe PAUSED
     } finally f.close()
   }
 

@@ -181,6 +181,8 @@ private[common] class ExecutionLogRecorder(
       case _: DocumentNotFoundException =>
         logger.info(s"The log of execution $executionId is gone, so the execution was deleted.")
         synchronized { closed = true }
+        // This fails as well, but lets go of what is kept for it.
+        commitBeforeEnd()
         thread.shutdown()
       // Whatever it is: a scheduled task that throws is not run again, and an execution that shows no
       // sign of life is taken for lost.

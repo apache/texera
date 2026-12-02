@@ -53,10 +53,7 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
     Using.resource(new StubService(_ => Answer(204))) { service =>
       new HttpComputingUnitClient().start(
         kubernetes(service.endpoint.getAuthority),
-        start.copy(
-          catalogToken = Some("token-of-the-execution"),
-          emailLinkBase = Some("http://texera.example.com/")
-        ),
+        start.copy(catalogToken = Some("token-of-the-execution")),
         token
       )
 
@@ -70,7 +67,6 @@ class HttpComputingUnitClientSpec extends AnyFlatSpec with Matchers {
             .put("plan", """{"formatVersion":1}""")
             .put("computingUnitId", 3)
             .put("catalogToken", "token-of-the-execution")
-            .put("emailLinkBase", "http://texera.example.com/")
         )
       )
     }

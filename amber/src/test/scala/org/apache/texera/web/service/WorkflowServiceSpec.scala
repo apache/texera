@@ -21,7 +21,12 @@ package org.apache.texera.web.service
 
 import io.reactivex.rxjava3.disposables.Disposable
 import io.reactivex.rxjava3.subjects.BehaviorSubject
-import org.apache.texera.amber.core.storage.{VFSResourceType, VFSURIFactory}
+import org.apache.texera.amber.core.storage.{
+  ExecutionLogStore,
+  IcebergExecutionNamespaces,
+  VFSResourceType,
+  VFSURIFactory
+}
 import org.apache.texera.amber.core.storage.result.{OperatorResultMetadata, WorkflowResultStore}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -35,6 +40,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
   FAILED,
+  KILLED,
   PAUSED,
   RUNNING
 }
@@ -77,6 +83,7 @@ import org.scalatest.matchers.should.Matchers
 import java.sql.Timestamp
 import java.util.UUID
 import scala.collection.mutable.ArrayBuffer
+import scala.concurrent.duration.DurationInt
 
 /**
   * Unit tests for the per-workflow service that outlives a single execution: it owns the
@@ -186,10 +193,9 @@ class WorkflowServiceSpec
     override protected def newExecutionService(
         execution: ExecutionPlan,
         stateStore: ExecutionStateStore,
-        errorHandler: Throwable => Unit,
-        emailNotifier: Option[EmailNotifier]
+        errorHandler: Throwable => Unit
     ): WorkflowExecutionService =
-      new WorkflowExecutionService(execution, results, stateStore, errorHandler, emailNotifier) {
+      new WorkflowExecutionService(execution, results, stateStore, errorHandler) {
         override protected def createAmberRuntime(config: CoordinatorConfig): AmberClient =
           throw new NoEngine
       }
@@ -640,10 +646,15 @@ class WorkflowServiceSpec
     service.executionService.onNext(previous)
     val previousEvents = collectExecutionEvents(previous)
 
+    previous.executionStateStore.transitionTo(RUNNING)
+    Seq(events, previousEvents).foreach(_.clear())
+    new IcebergExecutionNamespaces().create(ExecutionIdentity(newEid), None)
+
     // The caller is told, as it has to answer why the execution did not start.
     a[NoEngine] should be thrownBy service.startExecution(planOf(testWid, newEid, testCuid))
 
-    previous.executionStateStore.metadataStore.updateState(_.withState(RUNNING))
+    // Nobody can use the one before any more. Those who watch are told about the new one instead.
+    previous.executionStateStore.metadataStore.getState.state shouldBe KILLED
     previousEvents shouldBe empty
 
     // So is everybody who has the workflow open ...
@@ -656,12 +667,12 @@ class WorkflowServiceSpec
     error.`type` shouldBe EXECUTION_FAILURE
     error.message should include("there is no engine here")
     error.details should include("NoEngine")
-    // ... and the list of executions says so.
-    getDSLContext
-      .select(WORKFLOW_EXECUTIONS.STATUS)
-      .from(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(newEid))
-      .fetchOneInto(classOf[Integer]) shouldBe Utils.maptoStatusCode(FAILED).toInt
+    // ... and the log of the execution says so.
+    execution.executionStateStore.recorder.awaitEnd(30.seconds) shouldBe true
+    ExecutionLogStore
+      .head(VFSURIFactory.createExecutionLogURI(WorkflowIdentity(testWid), ExecutionIdentity(newEid)))
+      .flatMap(_.latest)
+      .map(_.status) shouldBe Some(FAILED.name)
 
     // The clean-up deadline is armed, with this execution's own store. Nothing else in the method
     // touches `lifeCycleManager`, so without this the one statement that wires deferred clean-up
@@ -673,9 +684,10 @@ class WorkflowServiceSpec
 
   it should "not let an execution take the place of one that was created later" in {
     // The compilation of the later one was faster. It stays, and is the latest one in the database too.
-    val service = new TestWorkflowService(testWid.toLong, testCuid)
+    val (wid, eid, cuid) = (9411, 941107, 9414)
+    val service = new TestWorkflowService(wid.toLong, cuid)
     val later = new WorkflowExecutionService(
-      planOf(testWid, newEid + 1, testCuid),
+      planOf(wid, eid + 1, cuid),
       null,
       new ExecutionStateStore(),
       _ => ()
@@ -684,8 +696,8 @@ class WorkflowServiceSpec
     val events = collectExecutionEvents(later)
 
     the[WorkflowService.AlreadyReplaced] thrownBy
-      service.startExecution(planOf(testWid, newEid, testCuid)) should have message
-      s"Execution ${newEid + 1} of this workflow was started in the meantime."
+      service.startExecution(planOf(wid, eid, cuid)) should have message
+      s"Execution ${eid + 1} of this workflow was started in the meantime."
 
     service.executionService.getValue should be theSameInstanceAs later
     later.executionStateStore.metadataStore.updateState(_.withState(RUNNING))

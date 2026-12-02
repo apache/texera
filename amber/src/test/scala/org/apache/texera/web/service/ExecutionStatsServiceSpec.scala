@@ -36,7 +36,6 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.engine.architecture.coordinator.{
-  ExecutionStateUpdate,
   ExecutionStatsUpdate,
   FatalError,
   RuntimeStatisticsPersist,
@@ -67,7 +66,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
-import java.util.concurrent.{ExecutorService, TimeUnit}
+import java.util.concurrent.ExecutorService
 
 /**
   * The service class was entirely uncovered. It owns two independent outputs: the websocket
@@ -115,6 +114,8 @@ class ExecutionStatsServiceSpec
       val service: ExecutionStatsService
   ) {
     def close(): Unit = {
+      // The end lets the service stop its thread.
+      stateStore.transitionTo(KILLED)
       service.unsubscribeAll()
       client.dispose()
     }
@@ -438,7 +439,7 @@ class ExecutionStatsServiceSpec
       // opB is gone from the second report, as happens once an operator completes and stops
       // being polled.
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(COMPLETED))))
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
 
       val rows = persistedRows()
       rows.map(_.getField[String]("operatorId")) should
@@ -475,10 +476,10 @@ class ExecutionStatsServiceSpec
 
           // Mid-execution state changes must not commit: the writer is closed once, and closing
           // it early would strand every later statistics row in the buffer.
-          f.client.fire(ExecutionStateUpdate(RUNNING))
+          f.stateStore.transitionTo(RUNNING)
           persistedRows() shouldBe empty
 
-          f.client.fire(ExecutionStateUpdate(terminalState))
+          f.stateStore.transitionTo(terminalState)
           persistedRows() should have size 1
         }
       }
@@ -495,7 +496,7 @@ class ExecutionStatsServiceSpec
       )
 
       f.client.fire(RuntimeStatisticsPersist(Map("opMulti" -> multiPort)))
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
 
       val rows = persistedRows()
       rows should have size 1
@@ -516,7 +517,7 @@ class ExecutionStatsServiceSpec
       persistExecutor(f.service).execute(() => Thread.sleep(200))
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(COMPLETED))))
 
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
 
       persistedRows().map(_.getField[String]("operatorId")) shouldBe Seq("opA")
     }
@@ -525,38 +526,26 @@ class ExecutionStatsServiceSpec
   it should "stop the persist thread on commit and ignore what arrives after it" in {
     withService { f =>
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(RUNNING))))
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
       persistExecutor(f.service).isShutdown shouldBe true
 
       // fire passes exceptions through, so a rejected persist task would fail the test here.
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(COMPLETED))))
-      f.client.fire(ExecutionStateUpdate(KILLED))
+      f.stateStore.transitionTo(KILLED)
       persistedRows() should have size 1
     }
   }
 
-  it should "commit and stop the persist thread when the engine reports no terminal state" in {
-    // A fatal error commits right away, since the service lives on until the next run or session
-    // cleanup; a user kill commits when the service is torn down, in the background.
-    Seq[(String, Fixture => Unit)](
-      "fatal error" -> (_.client.fire(FatalError(new RuntimeException("boom"), None))),
-      "teardown" -> (_.service.unsubscribeAll())
-    ).foreach {
-      case (trigger, end) =>
-        withClue(s"$trigger: ") {
-          withService { f =>
-            f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(RUNNING))))
-            awaitPersist(f.service)
-            persistedRows() shouldBe empty
+  it should "commit and stop the persist thread when the engine reports a fatal error" in {
+    withService { f =>
+      f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(RUNNING))))
+      awaitPersist(f.service)
+      persistedRows() shouldBe empty
 
-            end(f)
+      f.client.fire(FatalError(new RuntimeException("boom"), None))
 
-            val executor = persistExecutor(f.service)
-            executor.isShutdown shouldBe true
-            executor.awaitTermination(30, TimeUnit.SECONDS) shouldBe true
-            persistedRows().map(_.getField[String]("operatorId")) shouldBe Seq("opA")
-          }
-        }
+      persistExecutor(f.service).isTerminated shouldBe true
+      persistedRows().map(_.getField[String]("operatorId")) shouldBe Seq("opA")
     }
   }
 }

@@ -28,14 +28,8 @@ import org.apache.texera.web.model.http.request.execution.{
 }
 import org.apache.texera.web.resource.PlanExecutionResource.started
 import org.apache.texera.web.service.execution.ExecutionAccess.requireWriteAccess
-import org.apache.texera.web.service.{
-  EmailNotifier,
-  WorkflowEmailNotifier,
-  WorkflowExecutionService,
-  WorkflowService
-}
+import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
 
-import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs.core.MediaType
@@ -69,13 +63,13 @@ object PlanExecutionResource {
 @Consumes(Array(MediaType.APPLICATION_JSON))
 @Produces(Array(MediaType.APPLICATION_JSON))
 @RolesAllowed(Array("REGULAR", "ADMIN"))
-class PlanExecutionResource(startExecution: (ExecutionPlan, Option[EmailNotifier]) => Unit) {
+class PlanExecutionResource(startExecution: ExecutionPlan => Unit) {
 
   // No-arg constructor for Jersey.
   def this() =
-    this((execution, emailNotifier) =>
+    this(execution =>
       WorkflowService.withService(execution.context.workflowId, execution.context.cuid.get)(
-        _.startExecution(execution, emailNotifier)
+        _.startExecution(execution)
       )
     )
 
@@ -99,17 +93,8 @@ class PlanExecutionResource(startExecution: (ExecutionPlan, Option[EmailNotifier
         Status.CONFLICT
       )
     }
-    try {
-      val emailNotifier = for {
-        link <- request.emailLinkBase
-        address <- Option(user.getUser.getEmail)
-      } yield new WorkflowEmailNotifier(
-        execution.context.workflowId.id,
-        address,
-        URI.create(link)
-      )
-      startExecution(execution, emailNotifier)
-    } catch {
+    try startExecution(execution)
+    catch {
       case late: WorkflowService.AlreadyReplaced =>
         throw new WebApplicationException(late.getMessage, Status.CONFLICT)
       case NonFatal(failure) => throw explained(failure)

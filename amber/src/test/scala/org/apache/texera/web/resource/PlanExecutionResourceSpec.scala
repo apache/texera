@@ -45,9 +45,7 @@ import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.ComputingUnitUserAccessDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.{ComputingUnitUserAccess, User}
 import org.apache.texera.web.service.{
-  EmailNotifier,
   ExecutionReconfigurationService,
-  WorkflowEmailNotifier,
   WorkflowExecutionService,
   WorkflowService
 }
@@ -105,12 +103,12 @@ class PlanExecutionResourceSpec
 
   /** The routes, which note the executions that they are to start, and then do `starting`. */
   private class Routes(starting: => Unit = ()) {
-    val started: mutable.Buffer[(ExecutionPlan, Option[EmailNotifier])] = mutable.Buffer()
+    val started: mutable.Buffer[ExecutionPlan] = mutable.Buffer()
 
     private val api = new InMemoryApi(
       mapper,
-      new PlanExecutionResource((execution, emailNotifier) => {
-        started += ((execution, emailNotifier))
+      new PlanExecutionResource(execution => {
+        started += execution
         starting
       })
     )
@@ -148,11 +146,10 @@ class PlanExecutionResourceSpec
 
     routes.start(planOf(executionId)) shouldBe ((204, ""))
 
-    val Seq((execution, emailNotifier)) = routes.started.toSeq: @unchecked
+    val Seq(execution) = routes.started.toSeq: @unchecked
     execution.context.workflowId shouldBe WorkflowIdentity(wid)
     execution.context.executionId shouldBe ExecutionIdentity(executionId)
     execution.context.cuid shouldBe Some(cuid)
-    emailNotifier shouldBe None
   }
 
   it should "start an execution only once" in {
@@ -188,18 +185,6 @@ class PlanExecutionResourceSpec
 
     val silent = new Routes(throw new NullPointerException())
     silent.start(planOf(newExecutionId())) shouldBe ((500, "java.lang.NullPointerException"))
-  }
-
-  it should "send e-mails with links to where the user works, when they want some" in {
-    val routes = new Routes
-    val request = objectMapper
-      .createObjectNode()
-      .put("plan", planOf(newExecutionId()))
-      .put("emailLinkBase", "http://texera.example.com/")
-
-    routes.post("/execution/start", request)._1 shouldBe 204
-
-    routes.started.head._2.get shouldBe a[WorkflowEmailNotifier]
   }
 
   it should "refuse what this version cannot execute" in {

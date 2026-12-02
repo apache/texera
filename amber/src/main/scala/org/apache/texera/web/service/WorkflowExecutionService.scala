@@ -44,7 +44,6 @@ import org.apache.texera.web.model.websocket.event.{
 }
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.ExecutionStateStore
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, WebsocketInput}
 
 import scala.collection.mutable
@@ -77,15 +76,13 @@ object WorkflowExecutionService {
 /**
   * One execution on this computing unit.
   *
-  * @param errorHandler  is told what goes wrong once the execution has started
-  * @param emailNotifier tells the user about the status of the execution; None if they do not want it
+  * @param errorHandler is told what goes wrong once the execution has started
   */
 class WorkflowExecutionService(
     execution: ExecutionPlan,
     resultService: ExecutionResultService,
     val executionStateStore: ExecutionStateStore,
-    errorHandler: Throwable => Unit,
-    emailNotifier: Option[EmailNotifier] = None
+    errorHandler: Throwable => Unit
 ) extends SubscriptionManager
     with LazyLogging {
 
@@ -154,8 +151,7 @@ class WorkflowExecutionService(
       executionStateStore,
       wsInput,
       executionReconfigurationService,
-      coordinatorConfig.faultToleranceConfOpt,
-      emailNotifier
+      coordinatorConfig.faultToleranceConfOpt
     )
     executionConsoleService =
       new ExecutionConsoleService(client, executionStateStore, wsInput, workflow.context)
@@ -166,10 +162,7 @@ class WorkflowExecutionService(
       workflow.physicalPlan,
       client
     )
-    executionStateStore.metadataStore.updateState(metadataStore =>
-      updateWorkflowState(READY, metadataStore)
-        .withFatalErrors(Seq.empty)
-    )
+    executionStateStore.transitionTo(READY)
     executionStateStore.statsStore.updateState(stats =>
       stats.withStartTimeStamp(System.currentTimeMillis())
     )
@@ -178,15 +171,7 @@ class WorkflowExecutionService(
       .onFailure(err => {
         errorHandler(err)
       })
-      .onSuccess(resp =>
-        executionStateStore.metadataStore.updateState(metadataStore =>
-          if (metadataStore.state != FAILED) {
-            updateWorkflowState(resp.workflowState, metadataStore)
-          } else {
-            metadataStore
-          }
-        )
-      )
+      .onSuccess(resp => executionStateStore.transitionTo(resp.workflowState))
   }
 
   // Seam for unit testing without an engine to start.
@@ -198,6 +183,10 @@ class WorkflowExecutionService(
       errorHandler
     )
 
+  /**
+    * Lets go of the execution. If it has not ended, it is killed, since nobody could use it any more.
+    * Those who watch it are not told, as they go on with the next execution or are gone.
+    */
   override def unsubscribeAll(): Unit = {
     super.unsubscribeAll()
     Option(client).foreach(_.shutdown())
@@ -208,6 +197,7 @@ class WorkflowExecutionService(
       executionStatsService,
       executionReconfigurationService
     ).flatMap(Option(_)).foreach(_.unsubscribeAll())
+    executionStateStore.transitionTo(KILLED)
   }
 
 }

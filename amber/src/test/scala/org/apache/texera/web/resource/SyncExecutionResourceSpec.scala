@@ -122,7 +122,7 @@ import org.apache.texera.observability.SpanAttrs
   * per-row size (`rowChars`) rather than round numbers, which land in a neighbouring branch.
   *
   * Deliberately NOT covered, and why:
-  *   - `killExecution`'s `client.shutdown()` line. It needs an `AmberClient`, whose constructor needs
+  *   - `endExecution`'s `client.shutdown()` line. It needs an `AmberClient`, whose constructor needs
   *     a started `AmberRuntime`.
   */
 class SyncExecutionResourceSpec
@@ -168,7 +168,7 @@ class SyncExecutionResourceSpec
   private val isVisualizationTuple = PrivateMethod[Boolean](Symbol("isVisualizationTuple"))
   private val collectOperatorInfos =
     PrivateMethod[Map[String, OperatorInfo]](Symbol("collectOperatorInfos"))
-  private val killExecution = PrivateMethod[Unit](Symbol("killExecution"))
+  private val endExecution = PrivateMethod[Unit](Symbol("endExecution"))
 
   private type CollectedResult = (String, Option[Any], Option[Int], Option[Int], Option[Boolean])
   private val collectOperatorResult =
@@ -983,13 +983,13 @@ class SyncExecutionResourceSpec
     result._5 shouldBe None
   }
 
-  "killExecution" should "stamp an end time and mark the execution killed" in {
+  "endExecution" should "stamp an end time and mark the execution killed" in {
     val stateStore = new ExecutionStateStore()
     val execution = newExecution(stateStore)
     stateStore.statsStore.getState.endTimeStamp shouldBe 0L
 
     val before = System.currentTimeMillis()
-    resource invokePrivate killExecution(execution)
+    resource invokePrivate endExecution(execution, KILLED)
     val after = System.currentTimeMillis()
 
     // Bounded on both sides: a constant, or a stamp taken from somewhere other than the wall

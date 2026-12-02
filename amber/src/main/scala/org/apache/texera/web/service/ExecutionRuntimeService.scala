@@ -31,7 +31,6 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.FaultTo
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.web.model.websocket.request._
 import org.apache.texera.web.storage.ExecutionStateStore
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.{SubscriptionManager, WebsocketInput}
 
 import java.util.UUID
@@ -41,12 +40,9 @@ class ExecutionRuntimeService(
     stateStore: ExecutionStateStore,
     wsInput: WebsocketInput,
     reconfigurationService: ExecutionReconfigurationService,
-    logConf: Option[FaultToleranceConfig],
-    emailNotifier: Option[EmailNotifier]
+    logConf: Option[FaultToleranceConfig]
 ) extends SubscriptionManager
     with LazyLogging {
-
-  private val emailNotificationService = emailNotifier.map(new EmailNotificationService(_))
 
   //Receive skip tuple
   addSubscription(wsInput.subscribe((req: SkipTupleRequest, uidOpt) => {
@@ -55,49 +51,33 @@ class ExecutionRuntimeService(
 
   // Receive execution state update from Amber
   addSubscription(client.registerCallback[ExecutionStateUpdate]((evt: ExecutionStateUpdate) => {
-    stateStore.metadataStore.updateState(metadataStore =>
-      updateWorkflowState(evt.state, metadataStore)
-    )
-
-    emailNotificationService.foreach(_.processEmailNotificationIfNeeded(evt.state))
+    stateStore.transitionTo(evt.state)
 
     if (evt.state == COMPLETED) {
       client.shutdown()
-      stateStore.statsStore.updateState(stats => stats.withEndTimeStamp(System.currentTimeMillis()))
     }
   }))
 
   // Receive Pause
   addSubscription(wsInput.subscribe((req: WorkflowPauseRequest, uidOpt) => {
-    stateStore.metadataStore.updateState(metadataStore =>
-      updateWorkflowState(PAUSING, metadataStore)
-    )
+    stateStore.transitionTo(PAUSING)
     client.coordinatorInterface.pauseWorkflow(EmptyRequest(), ())
   }))
 
   // Receive Resume
   addSubscription(wsInput.subscribe((req: WorkflowResumeRequest, uidOpt) => {
     // From here on, no operator can be changed until the next pause.
-    stateStore.metadataStore.updateState(metadataStore =>
-      updateWorkflowState(RESUMING, metadataStore)
-    )
+    stateStore.transitionTo(RESUMING)
     reconfigurationService.performReconfigurationOnResume()
     client.coordinatorInterface
       .resumeWorkflow(EmptyRequest(), ())
-      .onSuccess(_ =>
-        stateStore.metadataStore.updateState(metadataStore =>
-          updateWorkflowState(RUNNING, metadataStore)
-        )
-      )
+      .onSuccess(_ => stateStore.transitionTo(RUNNING))
   }))
 
   // Receive Kill
   addSubscription(wsInput.subscribe((req: WorkflowKillRequest, uidOpt) => {
     client.shutdown()
-    stateStore.statsStore.updateState(stats => stats.withEndTimeStamp(System.currentTimeMillis()))
-    stateStore.metadataStore.updateState(metadataStore =>
-      updateWorkflowState(KILLED, metadataStore)
-    )
+    stateStore.transitionTo(KILLED)
   }))
 
   // Receive Interaction
@@ -113,10 +93,5 @@ class ExecutionRuntimeService(
       ()
     )
   }))
-
-  override def unsubscribeAll(): Unit = {
-    super.unsubscribeAll()
-    emailNotificationService.foreach(_.shutdown())
-  }
 
 }

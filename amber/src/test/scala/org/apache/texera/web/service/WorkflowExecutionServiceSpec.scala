@@ -46,6 +46,7 @@ import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
   FAILED,
+  KILLED,
   RUNNING
 }
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
@@ -61,7 +62,6 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowStateEvent
 }
 import org.apache.texera.web.storage.ExecutionStateStore
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
@@ -229,32 +229,6 @@ class WorkflowExecutionServiceSpec
     events.collect { case e: WorkflowStateEvent => e } shouldBe empty
   }
 
-  it should "report fatal errors recorded at successive phases through the same handler" in {
-    val store = new ExecutionStateStore()
-    // Mirror WorkflowService's real errorHandler, which records into the
-    // metadata store. This same handler is invoked at every phase (runtime
-    // creation, startWorkflow failure), so invoking it repeatedly here stands
-    // in for failures arising at different phases.
-    val recordError: Throwable => Unit = t =>
-      store.metadataStore.updateState(metadataStore =>
-        updateWorkflowState(FAILED, metadataStore).addFatalErrors(
-          WorkflowFatalError(EXECUTION_FAILURE, Timestamp(Instant.now), t.toString, "", "", "")
-        )
-      )
-    buildService(store, recordError)
-    val events = collectEvents(store)
-
-    recordError(new RuntimeException("init phase"))
-    recordError(new RuntimeException("runtime phase"))
-
-    val errorEvents = events.collect { case e: WorkflowErrorEvent => e }
-    errorEvents should have size 2
-    errorEvents.last.fatalErrors.map(_.message) should contain allOf (
-      "java.lang.RuntimeException: init phase",
-      "java.lang.RuntimeException: runtime phase"
-    )
-  }
-
   it should "emit a WorkflowStateEvent when the execution state changes" in {
     val store = new ExecutionStateStore()
     buildService(store)
@@ -404,8 +378,7 @@ class WorkflowExecutionServiceSpec
       store,
       wsInput,
       reconfigurationService,
-      logConf = None,
-      emailNotifier = None
+      logConf = None
     )
     val consoleService = new ExecutionConsoleService(client, store, wsInput, new WorkflowContext())
 
@@ -426,6 +399,8 @@ class WorkflowExecutionServiceSpec
     statsService.addSubscription(statsTracker.disposable)
     runtimeService.addSubscription(runtimeTracker.disposable)
     consoleService.addSubscription(consoleTracker.disposable)
+    store.transitionTo(RUNNING)
+    events.clear()
 
     service.unsubscribeAll()
 
@@ -438,12 +413,23 @@ class WorkflowExecutionServiceSpec
       reconfigurationTracker.disposed shouldBe true
     }
 
-    // The constructor-registered diff handler is part of "its own subscriptions": after teardown
-    // the store is inert, which is what stops a closed session from still producing websocket
+    // Nobody can use the execution any more, so it has to end: otherwise its recorder would go on
+    // showing that it is alive.
+    store.metadataStore.getState.state shouldBe KILLED
+    // The constructor-registered diff handler is part of "its own subscriptions": from the teardown
+    // on the store is inert, which is what stops a closed session from still producing websocket
     // events for its (now disconnected) client.
-    events.clear()
-    store.metadataStore.updateState(_.withState(RUNNING))
     events shouldBe empty
+  }
+
+  it should "leave an execution that has ended as it is on teardown" in {
+    val store = new ExecutionStateStore()
+    val service = buildService(store)
+    store.transitionTo(COMPLETED)
+
+    service.unsubscribeAll()
+
+    store.metadataStore.getState.state shouldBe COMPLETED
   }
 
   it should "let go of what there is of an execution that could not be set up" in {
@@ -460,7 +446,7 @@ class WorkflowExecutionServiceSpec
 
       client.foreach(_.shutdownCount shouldBe 1)
       ownTracker.disposed shouldBe true
-      store.metadataStore.updateState(_.withState(RUNNING))
+      store.metadataStore.getState.state shouldBe KILLED
       events shouldBe empty
     }
   }

@@ -102,7 +102,6 @@ class HttpComputingUnitClient(
     body.put("plan", request.plan)
     body.put("computingUnitId", request.computingUnitId)
     request.catalogToken.foreach(body.put("catalogToken", _))
-    request.emailLinkBase.foreach(body.put("emailLinkBase", _))
     ask(unit, "/api/execution/start", body, authorization)
   }
 
