@@ -241,7 +241,39 @@ class ComputingUnitManagingResourceSpec
     all(result.map(_.status)) shouldBe "Running"
   }
 
-  "terminateComputingUnit" should "let an admin terminate a unit it does not own" in {
+  it should "exclude terminated owned or shared units and preserve WRITE precedence when both owned and shared" in {
+    val lister = new SessionUser(makeUser(904, "lister", UserRoleEnum.REGULAR))
+    val userDao = new UserDao(getDSLContext.configuration())
+    userDao.insert(lister.getUser)
+
+    val unitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
+    val activeOwned = localUnitOwnedBy(960, lister.getUid, "active-owned")
+    val terminatedOwned = localUnitOwnedBy(961, lister.getUid, "terminated-owned")
+    terminatedOwned.setTerminateTime(new java.sql.Timestamp(System.currentTimeMillis()))
+    val activeShared = localUnitOwnedBy(962, victimUser.getUid, "active-shared")
+    val terminatedShared = localUnitOwnedBy(963, victimUser.getUid, "terminated-shared")
+    terminatedShared.setTerminateTime(new java.sql.Timestamp(System.currentTimeMillis()))
+    unitDao.insert(activeOwned, terminatedOwned, activeShared, terminatedShared)
+    // Grant READ on both the shared unit and the caller's own unit (owned WRITE must win).
+    grantAccess(960, granteeUid = lister.getUid, PrivilegeEnum.READ)
+    grantAccess(962, granteeUid = lister.getUid, PrivilegeEnum.READ)
+    grantAccess(963, granteeUid = lister.getUid, PrivilegeEnum.READ)
+
+    val entries = resource
+      .listComputingUnits(lister)
+      .map(e => (e.computingUnit.getCuid.intValue(), e.isOwner, e.accessPrivilege))
+    entries should contain theSameElementsAs Seq(
+      (960, true, PrivilegeEnum.WRITE),
+      (962, false, PrivilegeEnum.READ)
+    )
+  }
+
+  "terminateComputingUnit" should "throw NotFoundException when terminating a missing unit" in {
+    a[NotFoundException] should be thrownBy resource.terminateComputingUnit(99999, strangerUser)
+    a[NotFoundException] should be thrownBy resource.terminateComputingUnit(99999, adminUser)
+  }
+
+  it should "let an admin terminate a unit it does not own" in {
     insertLocalUnit(cuid = 910, ownerUid = 901, name = "victim-cu")
 
     val response = resource.terminateComputingUnit(910, adminUser)
@@ -633,22 +665,63 @@ class ComputingUnitManagingResourceSpec
     requiredEnvNames.foreach(name => thrown.getMessage should include(name))
   }
 
-  "optionalComputingUnitEnv" should "forward an override that is set" in {
-    ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some("2048")) shouldBe
-      Map(payloadSize -> "2048")
+  // Spelled out rather than taken from EnvironmentalVariable, so changing the name the constant
+  // holds (the one application.conf reads) fails here.
+  private val stateCleanup = "WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS"
+
+  "optionalComputingUnitEnv" should "forward every override that is set" in {
+    val set = Map(payloadSize -> "2048", stateCleanup -> "3600")
+    ComputingUnitManagingResource.optionalComputingUnitEnv(set.get) shouldBe set
   }
 
   // HOCON refuses " 2048" as an int, and the unit then dies at startup naming nothing.
   it should "trim what it forwards" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some(" 2048\n")) shouldBe
-      Map(payloadSize -> "2048")
+      Map(payloadSize -> "2048", stateCleanup -> "2048")
   }
 
-  // application.conf already defaults this to 1024; forwarding "" would override the default
-  // with a value HOCON cannot read as an int.
+  // application.conf defaults both; forwarding "" would override a default with a value HOCON
+  // cannot read as an int.
   it should "forward nothing when unset or blank" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => None) shouldBe empty
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some("  ")) shouldBe empty
+  }
+
+  "observabilityComputingUnitEnv" should "forward collector settings and give the unit its own instance id when enabled" in {
+    val enabled = Map(
+      EnvironmentalVariable.ENV_OTEL_SDK_DISABLED -> "false",
+      EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT -> "http://texera-otel-collector:4317",
+      EnvironmentalVariable.ENV_TEXERA_OTEL_ALLOWED_HOSTS -> "texera-otel-collector",
+      EnvironmentalVariable.ENV_OTEL_METRIC_EXPORT_INTERVAL -> "30000"
+    )
+    val env = ComputingUnitManagingResource.observabilityComputingUnitEnv(7, enabled.get)
+    env(EnvironmentalVariable.ENV_OTEL_SDK_DISABLED) shouldBe "false"
+    env(EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT) shouldBe
+      "http://texera-otel-collector:4317"
+    env(EnvironmentalVariable.ENV_OTEL_RESOURCE_ATTRIBUTES) shouldBe
+      "service.instance.id=computing-unit-7"
+  }
+
+  // Each unit must be distinguishable, so a unit never inherits the manager's instance id.
+  it should "replace an inherited service.instance.id with the unit's own, keeping other attributes" in {
+    val lookup: String => Option[String] = Map(
+      EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT -> "http://texera-otel-collector:4317",
+      EnvironmentalVariable.ENV_OTEL_RESOURCE_ATTRIBUTES ->
+        "deployment.environment=staging,service.instance.id=manager,service.namespace=texera"
+    ).get
+    val attrs = ComputingUnitManagingResource
+      .observabilityComputingUnitEnv(8, lookup)(EnvironmentalVariable.ENV_OTEL_RESOURCE_ATTRIBUTES)
+    attrs should include("deployment.environment=staging")
+    attrs should include("service.namespace=texera")
+    attrs should include("service.instance.id=computing-unit-8")
+    attrs should not include "service.instance.id=manager"
+  }
+
+  // Telemetry stays opt-in: with no collector endpoint the unit is left default-off.
+  it should "forward nothing when no collector endpoint is configured" in {
+    ComputingUnitManagingResource.observabilityComputingUnitEnv(1, _ => None) shouldBe empty
+    val blankEndpoint = Map(EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT -> "   ")
+    ComputingUnitManagingResource.observabilityComputingUnitEnv(1, blankEndpoint.get) shouldBe empty
   }
 
 }

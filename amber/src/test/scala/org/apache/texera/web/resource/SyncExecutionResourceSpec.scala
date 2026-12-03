@@ -22,7 +22,11 @@ package org.apache.texera.web.resource
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.storage.model.BufferedItemWriter
-import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
+import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  VFSURIFactory,
+  WarehouseUnavailableException
+}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -74,7 +78,7 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowVersion
 }
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
-import org.apache.texera.web.service.{WarehouseUnavailableException, WorkflowExecutionService}
+import org.apache.texera.web.service.WorkflowExecutionService
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -82,15 +86,24 @@ import org.scalatest.{BeforeAndAfterAll, PrivateMethodTester}
 
 import java.net.URI
 import java.sql.Timestamp
+import java.util.concurrent.{FutureTask, TimeUnit}
 import scala.jdk.CollectionConverters._
+import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.trace.StatusCode
+import io.opentelemetry.sdk.OpenTelemetrySdk
+import io.opentelemetry.sdk.common.CompletableResultCode
+import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.`export`.{SimpleSpanProcessor, SpanExporter}
+import io.opentelemetry.sdk.trace.data.SpanData
+import org.apache.texera.observability.SpanAttrs
 
 /**
   * Unit tests for the synchronous "run this workflow and hand me the results" endpoint used by
   * agent-service.
   *
   * Two of the resource's methods are public (`executeWorkflowSync`, `healthCheck`); the other
-  * sixteen are `private def`. `executeWorkflowSync` is driven for real here — one end-to-end case
-  * that gets as far as a running engine can be taken without one — but the result-shaping helpers
+  * sixteen are `private def`. `executeWorkflowSync` is driven for real here — three end-to-end cases
+  * that get as far as a running engine can be taken without one — but the result-shaping helpers
   * it calls cannot be reached that way: every one of them only produces an observable difference
   * once the engine has populated the stats/console stores or written Iceberg results. They are
   * therefore driven through `PrivateMethodTester` over fixtures that stand in for that state, and
@@ -107,11 +120,6 @@ import scala.jdk.CollectionConverters._
   * per-row size (`rowChars`) rather than round numbers, which land in a neighbouring branch.
   *
   * Deliberately NOT covered, and why:
-  *   - `validateWorkflow` (lines 905-924). It has zero call sites: nothing in the repository, in
-  *     any language, invokes it (agent-service has a same-named TypeScript function of its own,
-  *     which is unrelated). It is reachable by reflection, but reflective reachability is not
-  *     liveness — a test here would only cement dead code and make its deletion look like a
-  *     regression. Reported as dead instead.
   *   - `shutdownPreviousExecution` (350-361) and `killExecution`'s `client.shutdown()` line (368).
   *     Both need an `AmberClient` test double; amber's test scope has no mocking library, and
   *     `AmberClient`'s constructor needs a started `AmberRuntime`. `shutdownPreviousExecution` is
@@ -120,10 +128,10 @@ import scala.jdk.CollectionConverters._
   *   - the document-reading half of `collectConsoleLogs`. Reachable by the same fixture technique
   *     (a console-messages document whose single column holds ASCII-serialized `ConsoleMessage`
   *     protos), just not done here; its database half, `getConsoleMessageUri`, is pinned below.
-  *   - the `Observable.amb` wait and its timeout/error handlers (lines 231-277), plus the
-  *     `ConsoleErrorDetected` / `TargetResultsReady` termination arms (284-298). Reaching them
-  *     needs an execution that is still non-terminal when `executeWorkflowSync` looks at it, i.e.
-  *     a live engine.
+  *   - the `Observable.amb` wait and construction of its timeout/error responses (lines 231-277),
+  *     plus the `ConsoleErrorDetected` / `TargetResultsReady` termination arms (284-298). Reaching
+  *     them needs an execution that is still non-terminal when `executeWorkflowSync` looks at it,
+  *     i.e. a live engine. Timeout cause classification is pinned independently below.
   */
 class SyncExecutionResourceSpec
     extends AnyFlatSpec
@@ -152,8 +160,21 @@ class SyncExecutionResourceSpec
 
   private val resource = new SyncExecutionResource()
 
+  // Captures the spans the resource emits so a case can assert their status and attributes.
+  private val exportedSpans =
+    java.util.Collections.synchronizedList(new java.util.ArrayList[SpanData]())
+  private object CollectingSpanExporter extends SpanExporter {
+    override def `export`(spans: java.util.Collection[SpanData]): CompletableResultCode = {
+      exportedSpans.addAll(spans)
+      CompletableResultCode.ofSuccess()
+    }
+    override def flush(): CompletableResultCode = CompletableResultCode.ofSuccess()
+    override def shutdown(): CompletableResultCode = CompletableResultCode.ofSuccess()
+  }
+
   private val stateToString = PrivateMethod[String](Symbol("stateToString"))
   private val isTerminalState = PrivateMethod[Boolean](Symbol("isTerminalState"))
+  private val isCausedByTimeout = PrivateMethod[Boolean](Symbol("isCausedByTimeout"))
   private val hasConsoleError = PrivateMethod[Boolean](Symbol("hasConsoleError"))
   private val symmetricTruncateCellValue =
     PrivateMethod[String](Symbol("symmetricTruncateCellValue"))
@@ -183,6 +204,20 @@ class SyncExecutionResourceSpec
   private var resultEid: Int = 0
 
   override protected def beforeAll(): Unit = {
+    // Install an in-memory span exporter before anything emits a span; TexeraTracer reads the
+    // tracer from GlobalOpenTelemetry, so the resource's spans land in exportedSpans.
+    GlobalOpenTelemetry.resetForTest()
+    GlobalOpenTelemetry.set(
+      OpenTelemetrySdk
+        .builder()
+        .setTracerProvider(
+          SdkTracerProvider
+            .builder()
+            .addSpanProcessor(SimpleSpanProcessor.create(CollectingSpanExporter))
+            .build()
+        )
+        .build()
+    )
     initializeDBAndReplaceDSLContext()
     val cfg = getDSLContext.configuration()
 
@@ -225,7 +260,10 @@ class SyncExecutionResourceSpec
     resultEid = insertExecution("result-fixture")
   }
 
-  override protected def afterAll(): Unit = closeConnectionPool()
+  override protected def afterAll(): Unit = {
+    try closeConnectionPool()
+    finally GlobalOpenTelemetry.resetForTest()
+  }
 
   private def insertExecution(name: String): Int = {
     import org.apache.texera.dao.jooq.generated.Tables.{WORKFLOW_EXECUTIONS, WORKFLOW_VERSION}
@@ -357,6 +395,7 @@ class SyncExecutionResourceSpec
       ),
       stateStore,
       (_: Throwable) => (),
+      Integer.valueOf(1), // uid; these tests never resolve a file
       None,
       new URI("vfs:///sync-execution-spec")
     )
@@ -403,6 +442,37 @@ class SyncExecutionResourceSpec
 
   "healthCheck" should "report ok under the key the caller polls" in {
     resource.healthCheck shouldBe Map("status" -> "ok")
+  }
+
+  "isCausedByTimeout" should "detect direct and nested timeout exceptions" in {
+    val direct = new java.util.concurrent.TimeoutException("direct")
+    val nested = new RuntimeException(
+      "outer",
+      new RuntimeException("blockingGet wrapper", new java.util.concurrent.TimeoutException("wait"))
+    )
+
+    resource invokePrivate isCausedByTimeout(direct) shouldBe true
+    resource invokePrivate isCausedByTimeout(nested) shouldBe true
+  }
+
+  it should "reject unrelated and empty cause chains" in {
+    resource invokePrivate isCausedByTimeout(new RuntimeException("other")) shouldBe false
+    resource invokePrivate isCausedByTimeout(null.asInstanceOf[Throwable]) shouldBe false
+  }
+
+  it should "reject a cyclic cause chain without hanging" in {
+    val first = new RuntimeException("first")
+    val second = new RuntimeException("second")
+    first.initCause(second)
+    second.initCause(first)
+
+    val classification =
+      new FutureTask[Boolean](() => resource invokePrivate isCausedByTimeout(first))
+    val classificationThread = new Thread(classification)
+    classificationThread.setDaemon(true)
+    classificationThread.start()
+
+    classification.get(1, TimeUnit.SECONDS) shouldBe false
   }
 
   "stateToString" should "name every aggregated state and fall back to Unknown" in {
@@ -1183,5 +1253,75 @@ class SyncExecutionResourceSpec
     result.operators.keySet shouldBe Set("scan-op")
     result.operators("scan-op").state shouldBe "Unknown"
     result.operators("scan-op").error shouldBe None
+  }
+
+  it should "mark the execution span ERROR with correlation labels on a failed run" in {
+    exportedSpans.clear()
+    val scan = new CSVScanSourceOpDesc()
+    scan.setOperatorId("scan-op")
+    val user = new User
+    user.setUid(testUid)
+    user.setEmail("sync-exec@example.com")
+
+    val result = resource.executeWorkflowSync(
+      testWid.toLong,
+      testCuid,
+      SyncExecutionRequest(
+        executionName = "sync-spec-span",
+        logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
+        workflowSettings = None,
+        targetOperatorIds = List("scan-op"),
+        timeoutSeconds = 5,
+        maxOperatorResultCharLimit = 100000,
+        maxOperatorResultCellCharLimit = 20000
+      ),
+      new SessionUser(user)
+    )
+    result.success shouldBe false
+
+    val span = exportedSpans.asScala
+      .find(_.getName == "SyncExecutionResource.executeWorkflowSync")
+      .getOrElse(fail("expected the executeWorkflowSync span to be exported"))
+    span.getStatus.getStatusCode shouldBe StatusCode.ERROR
+    span.getAttributes.get(SpanAttrs.WorkflowId) shouldBe testWid.toLong
+    span.getAttributes.get(SpanAttrs.ComputingUnitId) shouldBe testCuid.toLong
+    span.getAttributes.get(SpanAttrs.OperatorCount) shouldBe 1L
+
+    val initSpan = exportedSpans.asScala
+      .find(_.getName == "WorkflowService.initExecutionService")
+      .getOrElse(fail("expected the initExecutionService span to be exported"))
+    initSpan.getParentSpanId shouldBe span.getSpanContext.getSpanId
+  }
+
+  it should "record the exception and mark the span ERROR when the run throws" in {
+    exportedSpans.clear()
+    val scan = new CSVScanSourceOpDesc()
+    scan.setOperatorId("scan-op")
+    val user = new User
+    user.setUid(testUid)
+    user.setEmail("sync-exec@example.com")
+
+    val result = resource.executeWorkflowSync(
+      testWid.toLong,
+      testCuid,
+      SyncExecutionRequest(
+        executionName = "sync-spec-span-throw",
+        logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
+        workflowSettings = None,
+        targetOperatorIds = List("scan-op"),
+        timeoutSeconds = 5,
+        maxOperatorResultCharLimit = 100000,
+        maxOperatorResultCellCharLimit = 20000,
+        warehouseId = Some(1)
+      ),
+      new SessionUser(user)
+    )
+    result.success shouldBe false
+
+    val span = exportedSpans.asScala
+      .find(_.getName == "SyncExecutionResource.executeWorkflowSync")
+      .getOrElse(fail("expected the executeWorkflowSync span to be exported"))
+    span.getStatus.getStatusCode shouldBe StatusCode.ERROR
+    span.getEvents.asScala.exists(_.getName == "exception") shouldBe true
   }
 }

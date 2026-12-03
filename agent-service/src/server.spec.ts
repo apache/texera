@@ -20,32 +20,33 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { buildApp, start, _resetAgentStoreForTests, _getAgentForTests } from "./server";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
+import { mintTestToken } from "./api/test-token";
 import { env } from "./config/env";
+import { ConsoleMessageType, OperatorState } from "./types/execution";
 
 const API = env.API_PREFIX;
 const app = buildApp();
 
-function mintTestToken(): string {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: "tester",
-      userId: 1,
-      email: "tester@example.com",
-      role: "REGULAR",
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    })
-  ).toString("base64url");
-  return `${header}.${payload}.test-signature`;
-}
-
 const TOKEN = mintTestToken();
+const OTHER_USER_TOKEN = mintTestToken(2);
+// TOKEN's claims under a signature the dashboard service did not make.
+const FORGED_TOKEN = mintTestToken(1, "not-the-secret");
 
 function url(path: string): string {
   return `http://localhost${path}`;
 }
 
-async function postJson(path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+// Every agent route needs a user, so the helpers below act as TOKEN's user
+// unless a test names another token, or null for none.
+function bearer(token: string | null): Record<string, string> {
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function postJson(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = bearer(TOKEN)
+): Promise<Response> {
   return app.handle(
     new Request(url(path), {
       method: "POST",
@@ -56,25 +57,25 @@ async function postJson(path: string, body: unknown, headers: Record<string, str
 }
 
 async function createAgent(body: Record<string, unknown> = {}, token: string | null = TOKEN): Promise<Response> {
-  return postJson(`${API}/agents`, { modelType: "m", ...body }, token ? { Authorization: `Bearer ${token}` } : {});
+  return postJson(`${API}/agents`, { modelType: "m", ...body }, bearer(token));
 }
 
-async function patchJson(path: string, body: unknown): Promise<Response> {
+async function patchJson(path: string, body: unknown, token: string | null = TOKEN): Promise<Response> {
   return app.handle(
     new Request(url(path), {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...bearer(token) },
       body: JSON.stringify(body),
     })
   );
 }
 
-async function getJson(path: string): Promise<Response> {
-  return app.handle(new Request(url(path)));
+async function getJson(path: string, token: string | null = TOKEN): Promise<Response> {
+  return app.handle(new Request(url(path), { headers: bearer(token) }));
 }
 
-async function del(path: string): Promise<Response> {
-  return app.handle(new Request(url(path), { method: "DELETE" }));
+async function del(path: string, token: string | null = TOKEN): Promise<Response> {
+  return app.handle(new Request(url(path), { method: "DELETE", headers: bearer(token) }));
 }
 
 async function readJson<T = unknown>(res: Response): Promise<T> {
@@ -166,6 +167,79 @@ describe(`GET ${API}/agents`, () => {
     expect(body.agents).toHaveLength(2);
     expect(body.agents.map(a => a.name).sort()).toEqual(["one", "two"]);
   });
+
+  test("lists each user only their own agents", async () => {
+    await createAgent({ name: "mine" });
+    await createAgent({ name: "theirs" }, OTHER_USER_TOKEN);
+
+    const names = async (token: string) =>
+      (await readJson<{ agents: { name: string }[] }>(await getJson(`${API}/agents`, token))).agents.map(a => a.name);
+    expect(await names(TOKEN)).toEqual(["mine"]);
+    expect(await names(OTHER_USER_TOKEN)).toEqual(["theirs"]);
+  });
+
+  test("rejects a request without a token", async () => {
+    const res = await getJson(`${API}/agents`, null);
+    expect(res.status).toBe(401);
+  });
+
+  test("rejects a token the dashboard service did not sign, and lists it nothing", async () => {
+    await createAgent({ name: "mine" });
+
+    const res = await getJson(`${API}/agents`, FORGED_TOKEN);
+    expect(res.status).toBe(401);
+    expect(await readJson<unknown>(res)).toEqual({ error: "Invalid or expired token" });
+  });
+});
+
+// An agent answers only to the user who created it. For anyone else every route
+// that names it gives the answer for an agent that does not exist.
+describe("an agent created by another user", () => {
+  // Every row names its body, `undefined` for none. Given a row shorter than the test's parameter
+  // list, Bun fills the missing place with a `done` callback: the request then carries a JSON
+  // content type, and the test can time out waiting for a callback that nobody calls.
+  const ROUTES: [method: string, path: string, body: unknown][] = [
+    ["GET", "", undefined],
+    ["DELETE", "", undefined],
+    ["GET", "/react-steps", undefined],
+    ["GET", "/operator-results", undefined],
+    ["POST", "/steps-by-operators", { operatorIds: [] }],
+    ["GET", "/system-info", undefined],
+    ["POST", "/stop", {}],
+    ["POST", "/clear", {}],
+    ["GET", "/settings", undefined],
+    ["PATCH", "/settings", { maxSteps: 3 }],
+  ];
+
+  function request(method: string, path: string, body: unknown, token: string | null): Promise<Response> {
+    return app.handle(
+      new Request(url(path), {
+        method,
+        headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...bearer(token) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    );
+  }
+
+  test.each(ROUTES)("%s /:id%s is not found, and needs a signed token", async (method, path, body) => {
+    const id = (await readJson<{ id: string }>(await createAgent())).id;
+    const settingsBefore = _getAgentForTests(id)!.getSettings().maxSteps;
+
+    const asOther = await request(method, `${API}/agents/${id}${path}`, body, OTHER_USER_TOKEN);
+    expect(asOther.status).toBe(404);
+    expect((await readJson<{ error: string }>(asOther)).error).toBe("Agent not found");
+
+    const withoutToken = await request(method, `${API}/agents/${id}${path}`, body, null);
+    expect(withoutToken.status).toBe(401);
+
+    // The owner's own claims, forged: the user id in a token counts only once it is signed.
+    const forged = await request(method, `${API}/agents/${id}${path}`, body, FORGED_TOKEN);
+    expect(forged.status).toBe(401);
+
+    // None of the calls reached the agent: it is still there for its owner, unchanged.
+    expect((await getJson(`${API}/agents/${id}`)).status).toBe(200);
+    expect(_getAgentForTests(id)!.getSettings().maxSteps).toBe(settingsBefore);
+  });
 });
 
 describe(`GET ${API}/agents/:id`, () => {
@@ -207,11 +281,19 @@ describe(`DELETE ${API}/agents/:id`, () => {
 });
 
 describe("Agent control routes", () => {
-  test("POST /:id/stop returns stopping", async () => {
+  test("POST /:id/stop mid-run returns STOPPING", async () => {
+    const created = await readJson<{ id: string }>(await createAgent());
+    (_getAgentForTests(created.id)! as any).state = "GENERATING";
+    const res = await postJson(`${API}/agents/${created.id}/stop`, {});
+    expect(res.status).toBe(200);
+    expect(await readJson<unknown>(res)).toEqual({ status: "STOPPING" });
+  });
+
+  test("POST /:id/stop on an idle agent returns AVAILABLE", async () => {
     const created = await readJson<{ id: string }>(await createAgent());
     const res = await postJson(`${API}/agents/${created.id}/stop`, {});
     expect(res.status).toBe(200);
-    expect(await readJson<unknown>(res)).toEqual({ status: "stopping" });
+    expect(await readJson<unknown>(res)).toEqual({ status: "AVAILABLE" });
   });
 
   test("POST /:id/clear resets history", async () => {
@@ -249,6 +331,19 @@ describe(`PATCH ${API}/agents/:id/settings`, () => {
     expect(reread.maxSteps).toBe(7);
     expect(reread.toolTimeoutSeconds).toBe(30);
   });
+
+  test("refuses a step limit above 50, the settings dialog's maximum", async () => {
+    const created = await readJson<{ id: string }>(await createAgent());
+    const settingsPath = `${API}/agents/${created.id}/settings`;
+    const readMaxSteps = async () => (await readJson<{ maxSteps: number }>(await getJson(settingsPath))).maxSteps;
+    const before = await readMaxSteps();
+
+    expect((await patchJson(settingsPath, { maxSteps: 51 })).status).toBe(400);
+    expect(await readMaxSteps()).toBe(before);
+
+    expect((await patchJson(settingsPath, { maxSteps: 50 })).status).toBe(200);
+    expect(await readMaxSteps()).toBe(50);
+  });
 });
 
 describe("agent creation edge cases", () => {
@@ -265,6 +360,15 @@ describe("agent creation edge cases", () => {
     const body = await readJson<{ settings: { maxSteps: number; toolTimeoutSeconds: number } }>(res);
     expect(body.settings.maxSteps).toBe(9);
     expect(body.settings.toolTimeoutSeconds).toBe(12);
+  });
+
+  test("refuses an initial step limit above 50 without creating the agent", async () => {
+    expect((await createAgent({ settings: { maxSteps: 51 } })).status).toBe(400);
+    expect((await readJson<{ agents: unknown[] }>(await getJson(`${API}/agents`))).agents).toHaveLength(0);
+
+    const res = await createAgent({ settings: { maxSteps: 50 } });
+    expect(res.status).toBe(200);
+    expect((await readJson<{ settings: { maxSteps: number } }>(res)).settings.maxSteps).toBe(50);
   });
 
   test("creates the agent even when the workflow load fails (non-fatal)", async () => {
@@ -309,20 +413,19 @@ describe("agent read routes", () => {
     expect(res.status).toBe(200);
   });
 
-  test("GET /:id/operator-types returns a list", async () => {
-    const res = await getJson(`${API}/agents/${id}/operator-types`);
-    expect(res.status).toBe(200);
-    expect(Array.isArray(await readJson(res))).toBe(true);
-  });
-
   test("POST /:id/steps-by-operators returns steps", async () => {
     const res = await postJson(`${API}/agents/${id}/steps-by-operators`, { operatorIds: [] });
     expect(res.status).toBe(200);
     expect(Array.isArray((await readJson<{ steps: unknown[] }>(res)).steps)).toBe(true);
   });
 
-  test("GET /:id/operator-results maps the visible operator results", async () => {
+  test("GET /:id/operator-results returns only each visible operator's result summary", async () => {
     const agent = _getAgentForTests(id)!;
+    const resultSummary = {
+      resultMode: { type: "PaginationMode" },
+      sampleTuples: [[0, { schema: { attributes: [{ attributeName: "a", attributeType: "string" }] }, fields: [1] }]],
+      totalTuplesCount: 2,
+    };
     (agent as any).getWorkflowResultState = () => ({
       getAllVisible: () =>
         new Map([
@@ -330,27 +433,22 @@ describe("agent read routes", () => {
             "op-1",
             {
               operatorInfo: {
-                state: "COMPLETED",
-                inputTuples: 1,
-                outputTuples: 2,
-                inputPortShapes: [],
-                result: [{ a: 1 }],
-                error: undefined,
-                warnings: [],
-                consoleLogs: [],
-                totalRowCount: 2,
-                resultStatistics: {},
+                state: OperatorState.COMPLETED,
+                errorMessages: [],
+                resultSummary,
+                consoleMessages: [{ msgType: ConsoleMessageType.PRINT, title: "stack trace", message: "at ..." }],
               },
             },
           ],
+          ["op-2", { operatorInfo: { state: OperatorState.FAILED, errorMessages: [] } }],
         ]),
     });
 
-    const body = await readJson<{ results: Record<string, { outputTuples: number; outputColumns: number }> }>(
+    const body = await readJson<{ results: Record<string, unknown> }>(
       await getJson(`${API}/agents/${id}/operator-results`)
     );
-    expect(body.results["op-1"].outputTuples).toBe(2);
-    expect(body.results["op-1"].outputColumns).toBe(1);
+    // The popover reads only resultSummary, so state and console messages stay server-side.
+    expect(body.results).toEqual({ "op-1": { resultSummary }, "op-2": {} });
   });
 });
 
