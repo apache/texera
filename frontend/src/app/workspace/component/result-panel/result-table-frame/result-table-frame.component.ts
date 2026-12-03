@@ -135,6 +135,11 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
   get hasTableStats(): boolean {
     return Object.keys(this.tableStats).length > 0;
   }
+
+  /** Whether the rows shown were restored from result-service, which are not offered for export. */
+  get isRestoredResult(): boolean {
+    return this.workflowResultService.hasRestoredResults();
+  }
   widthPercent: string = "";
   isOperatorFinished: boolean = false;
 

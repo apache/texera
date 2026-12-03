@@ -29,11 +29,18 @@ import {
 } from "../../types/execute-workflow.interface";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
-import { map, Observable, of, pairwise, ReplaySubject, Subject } from "rxjs";
+import { catchError, map, Observable, of, pairwise, ReplaySubject, Subject } from "rxjs";
 import { v4 as uuid } from "uuid";
 import { IndexableObject } from "../../types/result-table.interface";
 import { isDefined } from "../../../common/util/predicate";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
+import { StoredResultPage, StoredResultPageRequest, StoredResultService } from "./stored-result.service";
+
+/** The execution restored results are of, and the service their pages are read from. */
+export interface RestoredExecution {
+  readonly executionId: number;
+  readonly storedResultService: StoredResultService;
+}
 
 /**
  * WorkflowResultService manages the result data of a workflow execution.
@@ -53,13 +60,51 @@ export class WorkflowResultService {
   private resultInitiateStream = new Subject<string>();
   // emits when clearResults() drops cached results, so the UI can drop stale frames
   private resultClearedStream = new Subject<void>();
+  // the execution the results on hand were restored from, while they are restored ones
+  private restoredFrom: RestoredExecution | undefined;
+  // whether the computing unit has pushed a result since the results were last cleared
+  private resultPushed = false;
+  private resultPushStream = new Subject<void>();
 
   constructor(private wsService: WorkflowWebsocketService) {
     this.wsService.subscribeToEvent("WebResultUpdateEvent").subscribe(event => {
+      if (Object.keys(event.updates).length > 0) {
+        this.handleResultPushed();
+      }
       this.handleResultUpdate(event.updates);
       this.handleTableStatsUpdate(event.tableStats);
     });
     this.resultTableStats.next({});
+  }
+
+  /**
+   * Shows the results of an execution read from result-service, as if the computing unit had
+   * pushed them: `updates` and `tableStats` carry what its push carries, and each table is paged
+   * from result-service. Results the computing unit pushes always win: this does nothing once it
+   * has pushed one, and the first one it pushes later replaces all of these.
+   */
+  public restoreResults(
+    restoredFrom: RestoredExecution,
+    updates: WorkflowResultUpdate,
+    tableStats: WorkflowResultTableStats
+  ): void {
+    if (this.resultPushed) {
+      return;
+    }
+    this.clearResults();
+    this.restoredFrom = restoredFrom;
+    this.handleResultUpdate(updates);
+    this.handleTableStatsUpdate(tableStats);
+  }
+
+  /** Whether the results on hand were restored from result-service rather than pushed. */
+  public hasRestoredResults(): boolean {
+    return isDefined(this.restoredFrom);
+  }
+
+  /** Emits each time the computing unit pushes a result. */
+  public getResultPushStream(): Observable<void> {
+    return this.resultPushStream.asObservable();
   }
 
   public hasAnyResult(operatorID: string): boolean {
@@ -128,7 +173,7 @@ export class WorkflowResultService {
     const key = `${operatorID}:${portIndex}`;
     let service = this.otherPortResultServices.get(key);
     if (!service) {
-      service = new OperatorPaginationResultService(operatorID, this.wsService, portIndex);
+      service = new OperatorPaginationResultService(operatorID, this.wsService, portIndex, this.restoredFrom);
       this.otherPortResultServices.set(key, service);
     }
     return service;
@@ -147,8 +192,20 @@ export class WorkflowResultService {
     this.operatorResultServices.clear();
     this.paginatedResultServices.clear();
     this.otherPortResultServices.clear();
+    this.restoredFrom = undefined;
+    this.resultPushed = false;
     this.resultTableStats.next({});
     this.resultClearedStream.next();
+  }
+
+  private handleResultPushed(): void {
+    // Restored results are of an earlier execution, and a push names only the operators whose
+    // results changed, so the first one replaces them all rather than mixing in among them.
+    if (this.hasRestoredResults()) {
+      this.clearResults();
+    }
+    this.resultPushed = true;
+    this.resultPushStream.next();
   }
 
   private handleResultUpdate(event: WorkflowResultUpdate): void {
@@ -180,7 +237,7 @@ export class WorkflowResultService {
   private getOrInitPaginatedResultService(operatorID: string): OperatorPaginationResultService {
     let service = this.getPaginatedResultService(operatorID);
     if (!service) {
-      service = new OperatorPaginationResultService(operatorID, this.wsService);
+      service = new OperatorPaginationResultService(operatorID, this.wsService, 0, this.restoredFrom);
       this.paginatedResultServices.set(operatorID, service);
       this.resultInitiateStream.next(operatorID);
     }
@@ -281,7 +338,10 @@ export class OperatorPaginationResultService {
     private workflowWebsocketService: WorkflowWebsocketService,
     // which output port it pages. The running execution reports only on the first, so any other
     // port keeps no page cache and takes its row count from each reply.
-    public readonly portIndex: number = 0
+    public readonly portIndex: number = 0,
+    // the execution of a restored result, whose pages are read from result-service rather than
+    // asked of the computing unit
+    private readonly restoredFrom?: RestoredExecution
   ) {
     this.workflowWebsocketService.subscribeToEvent("PaginatedResultEvent").subscribe(event => {
       this.handlePaginationResult(event);
@@ -328,6 +388,9 @@ export class OperatorPaginationResultService {
   ): Observable<PaginatedResultEvent> {
     // update currently selected page
     this.currentPageIndex = pageIndex;
+    if (this.restoredFrom) {
+      return this.readRestoredPage(this.restoredFrom, { pageIndex, pageSize, columnOffset, columnLimit, columnSearch });
+    }
     // first fetch from frontend result cache
     const useCache = this.portIndex === 0 && columnOffset === 0 && columnLimit === ALL_COLUMNS && columnSearch === "";
     const pageCache = useCache ? this.resultCache.get(pageIndex) : undefined;
@@ -368,6 +431,15 @@ export class OperatorPaginationResultService {
    * page's would be.
    */
   public peekFirstRows(rowCount: number): Observable<PaginatedResultEvent> {
+    if (this.restoredFrom) {
+      return this.readRestoredPage(this.restoredFrom, {
+        pageIndex: 1,
+        pageSize: rowCount,
+        columnOffset: 0,
+        columnLimit: ALL_COLUMNS,
+        columnSearch: "",
+      });
+    }
     const requestID = uuid();
     this.workflowWebsocketService.send("ResultPaginationRequest", {
       requestID,
@@ -405,6 +477,35 @@ export class OperatorPaginationResultService {
   // the first port is the server's default, so a request for it leaves the field out
   private portField(): { portIndex?: number } {
     return this.portIndex === 0 ? {} : { portIndex: this.portIndex };
+  }
+
+  /**
+   * A page of a restored result, read from result-service. A read that fails is an empty page, as
+   * the computing unit answers for a result it no longer has, so a table waiting on it stops loading.
+   */
+  private readRestoredPage(
+    restoredFrom: RestoredExecution,
+    request: StoredResultPageRequest
+  ): Observable<PaginatedResultEvent> {
+    return restoredFrom.storedResultService
+      .getPage(restoredFrom.executionId, this.operatorID, this.portIndex, request)
+      .pipe(
+        map(page => {
+          this.schema = page.schema;
+          this.currentTotalNumTuples = page.rowCount;
+          return page;
+        }),
+        catchError(() => of<StoredResultPage>({ table: [], schema: [], rowCount: this.currentTotalNumTuples })),
+        map(page => ({
+          requestID: "",
+          operatorID: this.operatorID,
+          pageIndex: request.pageIndex,
+          table: page.table,
+          schema: page.schema,
+          portIndex: this.portIndex,
+          totalTuples: page.rowCount,
+        }))
+      );
   }
 
   private handlePaginationResult(res: PaginatedResultEvent): void {
