@@ -160,12 +160,28 @@ describe("AgentRegistrationComponent", () => {
     it("passes undefined as the name when customAgentName is blank", () => {
       component.selectedModelType = "gpt";
       component.customAgentName = "   ";
-      createAgent.mockReturnValue(of({ id: "agent-2", name: "Agent 1" }));
+      createAgent.mockImplementation(() => {
+        // The service caches the new agent before next() runs, which moves the default on.
+        nextDefaultAgentName.mockReturnValue("Agent 4");
+        return of({ id: "agent-2", name: "Agent 3" });
+      });
 
       component.createAgent();
 
       expect(createAgent).toHaveBeenCalledWith("gpt", undefined, 123);
       expect(notifyInfo).not.toHaveBeenCalled();
+    });
+
+    it("says so when a blank name gets another default than the form showed", () => {
+      // Another tab created an agent this tab's list has not seen.
+      component.selectedModelType = "gpt";
+      createAgent.mockReturnValue(of({ id: "agent-2", name: "Agent 4" }));
+
+      component.createAgent();
+
+      expect(notifyInfo).toHaveBeenCalledWith(
+        'An agent named "Agent 3" already exists, so this one is named "Agent 4".'
+      );
     });
 
     it("says so when the agent service renamed a name already in use", () => {

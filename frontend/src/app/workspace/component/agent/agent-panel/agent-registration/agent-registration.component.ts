@@ -126,16 +126,18 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
     const workflowMetadata = this.workflowActionService.getWorkflowMetadata();
     const workflowId = workflowMetadata?.wid;
     const requestedName = this.customAgentName.trim();
+    // Read before the request: createAgent caches the new agent before next() runs.
+    const expectedName = requestedName || this.defaultAgentName;
 
     this.agentService
       .createAgent(this.selectedModelType!, requestedName || undefined, workflowId)
       .pipe(takeUntil(this.destroy$))
       .subscribe({
         next: agentInfo => {
-          // The agent service suffixes a name one of the user's agents already has.
-          if (requestedName && agentInfo.name !== requestedName) {
+          // The agent service picks another name when this one is already taken.
+          if (agentInfo.name !== expectedName) {
             this.notificationService.info(
-              `An agent named "${requestedName}" already exists, so this one is named "${agentInfo.name}".`
+              `An agent named "${expectedName}" already exists, so this one is named "${agentInfo.name}".`
             );
           }
           this.agentCreated.emit(agentInfo.id);
