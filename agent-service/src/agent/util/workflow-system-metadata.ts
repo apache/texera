@@ -19,12 +19,15 @@
 
 import Ajv from "ajv";
 import { fetchOperatorMetadata, type OperatorMetadata } from "../../api/backend-api";
-import type { Validation } from "../../types/workflow";
+import type { Validation, ValidationError } from "../../types/workflow";
 import { createLogger } from "../../logger";
 
 const log = createLogger("WorkflowSystemMetadata");
 
 export type { ValidationError, Validation } from "../../types/workflow";
+
+/** A successful validation carries the properties with the schema defaults filled in. */
+export type PropertiesValidation = { isValid: true; properties: Record<string, any> } | ValidationError;
 
 interface CompactOperatorSchema {
   properties: Record<string, any>;
@@ -100,17 +103,19 @@ function getCompactSchema(jsonSchema: any): CompactOperatorSchema | null {
       compactProperties[propName] = inlineRefs(propSchema, definitions);
     }
 
+    // A required property with a default is filled in by validation, so the agent may omit it.
     return {
       properties: compactProperties,
-      required: jsonSchema.required || [],
+      required: (jsonSchema.required || []).filter((key: string) => compactProperties[key]?.default === undefined),
     };
   } catch {
     return null;
   }
 }
 
-// Matches the frontend ValidationWorkflowService Ajv configuration.
-const ajv = new Ajv({ allErrors: true, strict: false });
+// Matches the frontend ValidationWorkflowService Ajv configuration, plus useDefaults: the frontend
+// property editor fills schema defaults before validation sees the properties, so this does too.
+const ajv = new Ajv({ allErrors: true, strict: false, useDefaults: true });
 
 /**
  * Process-wide singleton cache of operator metadata fetched from the backend.
@@ -200,17 +205,20 @@ export class WorkflowSystemMetadata {
     return this.schemas.size;
   }
 
-  validateOperatorProperties(operatorType: string, properties: Record<string, any>): Validation {
+  /**
+   * Validates a copy of `properties` after filling in the schema's defaults; the caller's object is
+   * left untouched. On success, the filled copy is returned as `properties`.
+   */
+  validateOperatorProperties(operatorType: string, properties: Record<string, any>): PropertiesValidation {
     const schema = this.schemas.get(operatorType);
     if (!schema) {
       return { isValid: false, messages: { error: `Unknown operator type: ${operatorType}` } };
     }
 
     try {
-      const isValid = ajv.validate(schema, properties);
-
-      if (isValid) {
-        return { isValid: true };
+      const filled = structuredClone(properties);
+      if (ajv.validate(schema, filled)) {
+        return { isValid: true, properties: filled };
       }
 
       const messages: Record<string, string> = {};

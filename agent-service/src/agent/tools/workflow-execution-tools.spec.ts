@@ -178,6 +178,7 @@ beforeEach(() => {
   // Default: every operator's schema validates, so validation never short-circuits.
   validateSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
     isValid: true,
+    properties: {},
   });
 });
 
