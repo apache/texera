@@ -55,6 +55,7 @@ import { ComputingUnitStatusService } from "../../common/service/computing-unit/
 import { ExecuteWorkflowService } from "../service/execute-workflow/execute-workflow.service";
 import { HeatmapStatsRestoreService } from "../service/heatmap/heatmap-stats-restore.service";
 import { WorkflowResultService } from "../service/workflow-result/workflow-result.service";
+import { ResultRestoreService } from "../service/workflow-result/result-restore.service";
 import { checkIfWorkflowBroken } from "../../common/util/workflow-check";
 import { WorkflowVersionService } from "../../dashboard/service/user/workflow-version/workflow-version.service";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
@@ -142,7 +143,8 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
     private executeWorkflowService: ExecuteWorkflowService,
     private workflowResultService: WorkflowResultService,
     private heatmapStatsRestoreService: HeatmapStatsRestoreService,
-    private workflowVersionService: WorkflowVersionService
+    private workflowVersionService: WorkflowVersionService,
+    private resultRestoreService: ResultRestoreService
   ) {}
 
   ngOnInit() {
@@ -314,6 +316,14 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
             .pipe(untilDestroyed(this))
             .subscribe({
               error: (err: unknown) => console.error("Failed to restore heat-map statistics:", err),
+            });
+          // Best-effort as well, and for the same reason an error here is logged: show the results
+          // of the user's latest finished run until the computing unit pushes results of its own.
+          this.resultRestoreService
+            .restoreLatestResults()
+            .pipe(untilDestroyed(this))
+            .subscribe({
+              error: (err: unknown) => console.error("Failed to restore results:", err),
             });
           // set the URL fragment to previous value
           // because reloadWorkflow will highlight/unhighlight all elements

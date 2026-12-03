@@ -90,7 +90,12 @@ describe("WorkflowResultExportService", () => {
     ewSpy.getExecutionStateStream.mockReturnValue(of({ previous: {}, current: { state: ExecutionState.Completed } }));
     ewSpy.getExecutionState.mockReturnValue({ state: ExecutionState.Completed });
 
-    const wrSpy = { hasAnyResult: vi.fn(), getResultService: vi.fn(), getPaginatedResultService: vi.fn() };
+    const wrSpy = {
+      hasAnyResult: vi.fn(),
+      getResultService: vi.fn(),
+      getPaginatedResultService: vi.fn(),
+      hasRestoredResults: vi.fn().mockReturnValue(false),
+    };
     const downloadSpy = {
       downloadOperatorsResult: vi.fn(),
       getWorkflowResultDownloadability: vi.fn(),
@@ -564,6 +569,16 @@ describe("WorkflowResultExportService", () => {
 
     it("keeps results non-exportable while a workflow is still executing", () => {
       setupAvailabilityCheck(ExecutionState.Running, true);
+
+      expect(service.hasResultToExportOnHighlightedOperators).toBe(false);
+      expect(service.hasResultToExportOnAllOperators.value).toBe(false);
+    });
+
+    // An export runs on the computing unit and reads its own latest execution, which may not be
+    // the one the results were restored from.
+    it("keeps results restored from result-service non-exportable", () => {
+      workflowResultServiceSpy.hasRestoredResults.mockReturnValue(true);
+      setupAvailabilityCheck(ExecutionState.Completed, true);
 
       expect(service.hasResultToExportOnHighlightedOperators).toBe(false);
       expect(service.hasResultToExportOnAllOperators.value).toBe(false);
