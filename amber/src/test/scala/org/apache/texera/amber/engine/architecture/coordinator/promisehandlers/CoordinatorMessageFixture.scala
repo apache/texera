@@ -91,7 +91,9 @@ trait CoordinatorMessageFixture extends BarePhysicalPlanFixture {
   /**
     * Seed one region execution owning the given operators and workers. A region execution is
     * completed exactly when all of its ports are completed, so declaring one output port per
-    * operator gives each test a switch between the running set and the completed set.
+    * operator gives each test a switch between the running set and the completed set. Every
+    * operator needs at least one worker: a port with no worker executions counts as completed,
+    * so a running region could not be seeded without one.
     */
   protected def seedOutputRegion(
       init: CoordinatorAsyncRPCHandlerInitializer,

@@ -24,7 +24,6 @@ import org.apache.texera.amber.core.virtualidentity.{
   ChannelIdentity,
   EmbeddedControlMessageIdentity
 }
-import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PhysicalLink, PortIdentity}
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorAsyncRPCHandlerInitializer
 import org.apache.texera.amber.engine.architecture.logreplay.{ReplayLogManager, ReplayLogRecord}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmbeddedControlMessageType.{
@@ -80,9 +79,8 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
   private val sourceWorker = mkWorkerId(sourceOp, 0)
   private val middleWorker = mkWorkerId(middleOp, 0)
   private val sinkWorker = mkWorkerId(sinkOp, 0)
-  private val sourceToMiddle =
-    PhysicalLink(sourceOp.id, PortIdentity(), middleOp.id, PortIdentity())
-  private val middleToSink = PhysicalLink(middleOp.id, PortIdentity(), sinkOp.id, PortIdentity())
+  private val sourceToMiddle = link("source", "middle")
+  private val middleToSink = link("middle", "sink")
 
   /** Records the ECM ids the handler marks, so completion ordering can be asserted. */
   private class RecordingLogManager extends ReplayLogManager {
@@ -127,7 +125,7 @@ class EmbeddedControlMessageHandlerSpec extends AnyFlatSpec with CoordinatorMess
       RegionIdentity(1),
       physicalOps = Set(sourceOp, middleOp, sinkOp),
       physicalLinks = Set(sourceToMiddle, middleToSink),
-      ports = Set(GlobalPortIdentity(sinkOp.id, PortIdentity(), input = true))
+      ports = Set(globalPort("sink"))
     )
     val regionExecution = init.cp.workflowExecution.initRegionExecution(region)
     regionExecution.initOperatorExecution(sourceOp.id).initWorkerExecution(sourceWorker)

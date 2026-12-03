@@ -64,8 +64,9 @@ object RpcHandlerFixture {
   }
 
   /**
-    * Emits nothing. It is neither a source nor `CheckpointSupport`, so a handler takes its
-    * non-source and skip branches for it.
+    * Emits nothing. On its own it is neither a source nor `CheckpointSupport`, so a handler
+    * takes its non-source and skip branches for it. Executors that add `CheckpointSupport`
+    * extend it only for the empty `processTuple`.
     */
   class PlainExecutor extends OperatorExecutor {
     override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
