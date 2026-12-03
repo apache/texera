@@ -51,10 +51,8 @@ ignore:
   # Test files don't count toward source coverage.
   - "**/test_*.py"
   - "**/*.spec.ts"
-  - "**/*.test.ts"
-  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
   - "frontend-react/src/testing/**"
-  - "frontend-react/e2e/**"
   - "**/src/test/**"             # sbt test source roots
   # Third-party vendored sources. These mirror the corresponding entries
   # in .licenserc.yaml — we don't maintain them, so their coverage figure

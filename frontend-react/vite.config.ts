@@ -21,7 +21,8 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-// Served under /experimental/ alongside the root UI at /.
+// Base path the app is served under. Written only here: the app reads it as import.meta.env.BASE_URL,
+// and the dev proxy and the tests below derive from it.
 const base = "/experimental/";
 
 // Upstream Texera server (defaults to the Angular dev server, which proxies API calls via frontend/proxy.config.json).
@@ -30,48 +31,56 @@ const texera = process.env.TEXERA_URL ?? "http://localhost:4200";
 export default defineConfig({
   base,
   plugins: [
-    // Must come before the React plugin.
+    // Generates src/routeTree.gen.ts from the route files in src/routes. Must come before the React plugin.
     tanstackRouter({
+      // The framework to generate routes for.
       target: "react",
+      // Exclude co-located spec files from route generation.
+      routeFileIgnorePattern: "\\.spec\\.tsx?$",
+      // Split each route's component into its own chunk, loaded when the route is opened.
       autoCodeSplitting: true,
-      // Exclude co-located test files from route generation.
-      routeFileIgnorePattern: "\\.test\\.tsx$",
       // Disable HMR wrapper in Vitest so it does not skew coverage.
       codeSplittingOptions: { addHmr: !process.env.VITEST },
     }),
+    // Enables React Fast Refresh on the dev server.
     react(),
   ],
+  // Resolve "@/..." imports using the paths in tsconfig.app.json.
   resolve: { tsconfigPaths: true },
   server: {
-    // Proxy non-/experimental/ paths so both UIs share one origin and auth session.
     proxy: {
-      "^/(?!experimental(/|$))": { target: texera, changeOrigin: true, ws: true },
-    },
-  },
-  build: {
-    // Read by the license check in CI.
-    license: { fileName: "3rdpartylicenses.json" },
-    rolldownOptions: {
-      output: {
-        // Match Angular's content-hashed asset names so StaticAssetCacheFilter caches them immutably.
-        hashCharacters: "hex",
-        entryFileNames: "assets/[name].[hash:16].js",
-        chunkFileNames: "assets/[name].[hash:16].js",
-        assetFileNames: "assets/[name].[hash:16][extname]",
+      // Proxy every path outside the base path so both UIs share one origin and auth session.
+      // Vite treats a key starting with "^" as a regular expression.
+      [`^(?!${base.slice(0, -1)}(/|$))`]: {
+        target: texera,
+        // Send the upstream's host in the Host header, which a deployment behind a gateway routes by.
+        changeOrigin: true,
+        // Proxy WebSocket connections too; the Angular UI opens them.
+        ws: true,
       },
     },
   },
+  build: {
+    // List the bundled packages in dist/3rdpartylicenses.json, read by the license check in CI.
+    license: { fileName: "3rdpartylicenses.json" },
+  },
   test: {
+    // Run specs in a simulated browser DOM.
     environment: "jsdom",
-    include: ["src/**/*.test.{ts,tsx}"],
+    // Runs before each spec file.
     setupFiles: ["src/testing/setup.ts"],
-    // Override Vitest's default "/" so import.meta.env.BASE_URL matches Vite's base.
+    // Run specs under the app's base path instead of Vitest's default "/".
     env: { BASE_URL: base },
+    // junit.xml is uploaded to Codecov as test results.
     reporters: ["default", ["junit", { outputFile: "junit.xml" }]],
     coverage: {
+      // Collect coverage with V8's built-in instrumentation.
       provider: "v8",
+      // lcov is uploaded to Codecov as coverage.
       reporter: ["text", "lcovonly"],
+      // Count every source file, including files no spec imports.
       include: ["src/**"],
+      // Generated code and test helpers are not app code.
       exclude: ["src/routeTree.gen.ts", "src/testing/**"],
     },
   },

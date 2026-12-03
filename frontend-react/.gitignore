@@ -11,5 +11,3 @@
 # test output
 /coverage
 /junit.xml
-/playwright-report
-/test-results

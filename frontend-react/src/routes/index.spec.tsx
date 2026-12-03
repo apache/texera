@@ -20,12 +20,27 @@
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { openApp } from "@/testing/open-app";
+import { signIn } from "@/testing/sign-in";
 
-describe("NotFoundPage", () => {
-  it.each(["/experimental/no-such-page", "/experimental/no/such/page"])("renders 404 message for %s", async address => {
-    openApp(address);
+describe("StartPage", () => {
+  // "" is the base path without its trailing slash.
+  it.each(["", "/"])("renders at route %j", async route => {
+    openApp(route);
 
-    expect(await screen.findByText("This page does not exist.")).toBeVisible();
-    expect(screen.getByRole("link", { name: "start page" })).toHaveAttribute("href", "/experimental/");
+    expect(await screen.findByRole("heading", { name: "Texera" })).toBeVisible();
+  });
+
+  it("shows the signed-in user's name", async () => {
+    signIn({ sub: "Ada Lovelace" });
+    openApp("/");
+
+    expect(await screen.findByText("Ada Lovelace")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+  });
+
+  it("links to /login when signed out", async () => {
+    openApp("/");
+
+    expect(await screen.findByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
   });
 });

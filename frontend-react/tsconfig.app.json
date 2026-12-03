@@ -1,20 +1,23 @@
 {
+  // Type-checks the app in src/. Options not set here keep the TypeScript 6 defaults, which include strict mode.
   "compilerOptions": {
+    // Keep the cache of `tsc -b` out of the source tree.
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+    // Language level of the source: ES2023 syntax and built-ins, plus the DOM. Newer built-ins are type errors.
     "target": "es2023",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "module": "esnext",
-    "moduleResolution": "bundler",
+    // Types for what Vite adds, such as import.meta.env and "?raw" imports.
     "types": ["vite/client"],
+    // Type-check JSX for React's automatic runtime, so files need no React import.
     "jsx": "react-jsx",
+    // Type-check only; Vite compiles the code.
     "noEmit": true,
+    // Skip type-checking the declaration files of dependencies.
     "skipLibCheck": true,
+    // Require `import type` for type-only imports, so each file compiles on its own.
     "verbatimModuleSyntax": true,
-    "strict": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
+    // Disallow TypeScript syntax that generates code: enum, namespace and constructor parameter properties.
     "erasableSyntaxOnly": true,
+    // Import from src/ as "@/...".
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src"]

@@ -24,19 +24,23 @@ import { reactRefresh } from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
 
 export default defineConfig([
-  globalIgnores(["dist", "coverage", "playwright-report", "test-results", "src/routeTree.gen.ts"]),
+  // Build output, coverage output and the generated route tree.
+  globalIgnores(["dist", "coverage", "src/routeTree.gen.ts"]),
   {
     files: ["**/*.{ts,tsx}"],
+    // ESLint's recommended rules, plus typescript-eslint's recommended rules that use type information.
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
     languageOptions: {
+      // Type information comes from the tsconfig that includes each file, found from this directory.
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
     },
   },
   {
     files: ["src/**/*.{ts,tsx}"],
     extends: [
+      // The Rules of Hooks.
       reactHooks.configs.flat.recommended,
-      // Route files export Route alongside their page component.
+      // Fast Refresh needs a file to export only components. Route files also export Route.
       reactRefresh.configs.vite({ extraHOCs: ["createFileRoute", "createRootRouteWithContext"] }),
     ],
   },

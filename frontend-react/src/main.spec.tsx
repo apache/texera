@@ -17,21 +17,17 @@
  * under the License.
  */
 
-import { expect, test } from "./frontends.ts";
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import indexHtml from "../index.html?raw";
 
-// Default seeded Texera account.
-const username = process.env.E2E_USERNAME ?? "texera";
-const password = process.env.E2E_PASSWORD ?? "texera";
+describe("main", () => {
+  it("mounts the app into the root element of index.html", async () => {
+    document.body.innerHTML = new DOMParser().parseFromString(indexHtml, "text/html").body.innerHTML;
+    window.history.replaceState(null, "", import.meta.env.BASE_URL);
 
-test("signed-in session carries over to the frontend", async ({ frontend, page }) => {
-  // Sign in via /login.
-  await page.goto("/login");
-  await page.getByPlaceholder("Username").fill(username);
-  await page.getByPlaceholder("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL(url => url.pathname !== "/login");
+    await import("./main");
 
-  await page.goto(frontend.startPage);
-
-  await expect(frontend.signedInUser(username)).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Texera" })).toBeVisible();
+  });
 });

@@ -1,4 +1,6 @@
 {
+  // Entry point for `tsc -b` and editors. The app and the Vite config are checked as two projects
+  // because the app runs in the browser and the Vite config in Node.
   "files": [],
   "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.node.json" }]
 }

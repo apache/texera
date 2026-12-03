@@ -21,8 +21,13 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { render } from "@testing-library/react";
 import { createAppRouter } from "@/app/router";
 
-/** Renders the app at the given initial URL path. */
-export function openApp(address: string) {
-  const router = createAppRouter(createMemoryHistory({ initialEntries: [address] }));
+/** Returns the URL path of a route under the app's base path. */
+export function withBase(route: string): string {
+  return import.meta.env.BASE_URL.replace(/\/$/, "") + route;
+}
+
+/** Renders the app at the given route (e.g. "/" for the start page). */
+export function openApp(route: string) {
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [withBase(route)] }));
   return render(<RouterProvider router={router} />);
 }

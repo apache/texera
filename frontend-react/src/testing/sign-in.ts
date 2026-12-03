@@ -17,26 +17,29 @@
  * under the License.
  */
 
-/** Default JWT claims matching JwtAuth.scala for a signed-in user. */
-const signedInClaims = {
+/** Default JWT claims matching JwtAuth.scala for a signed-in user whose token expires in a minute. */
+const signedInClaims = () => ({
   sub: "Ada Lovelace",
   userId: 1,
   email: "ada@example.com",
   role: "REGULAR",
   avatar: null,
   exp: secondsFromNow(60),
-};
+});
 
+/** Returns a timestamp in epoch seconds, the unit of the JWT exp claim. */
 export function secondsFromNow(seconds: number): number {
   return Math.floor(Date.now() / 1000) + seconds;
 }
 
 /** Writes a synthetic JWT to localStorage, optionally overriding default claims. */
-export function signIn(claims: Partial<Record<keyof typeof signedInClaims, unknown>> = {}): void {
-  storeToken(`${encode({ alg: "HS256" })}.${encode({ ...signedInClaims, ...claims })}.signature`);
+export function signIn(claims: Partial<Record<keyof ReturnType<typeof signedInClaims>, unknown>> = {}): void {
+  storeToken(`${encode({ alg: "HS256" })}.${encode({ ...signedInClaims(), ...claims })}.signature`);
 }
 
+/** Writes a raw token where Angular's AuthService stores it. */
 export function storeToken(token: string): void {
+  // A literal rather than an import from session.ts, so the specs fail if session.ts reads another key.
   localStorage.setItem("access_token", token);
 }
 

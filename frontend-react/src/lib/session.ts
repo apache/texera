@@ -29,14 +29,37 @@ export interface Session {
 // Must match TOKEN_KEY in Angular's AuthService so both UIs share the session.
 const tokenKey = "access_token";
 
-/** Returns the current session or null, staying in sync with storage changes across tabs. */
+// Longest delay setTimeout supports (about 24.8 days); a longer one fires immediately.
+const maxTimerDelay = 2 ** 31 - 1;
+
+/** Returns the current session or null. Updates when another tab signs in or out and when the token expires. */
 export function useSession(): Session | null {
   return useSyncExternalStore(subscribe, getSession);
 }
 
 function subscribe(onChange: () => void): () => void {
-  window.addEventListener("storage", onChange);
-  return () => window.removeEventListener("storage", onChange);
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function notify() {
+    watchExpiry();
+    onChange();
+  }
+
+  /** Schedules notify for the moment the stored token expires. */
+  function watchExpiry() {
+    clearTimeout(expiryTimer);
+    const session = getSession();
+    if (session === null) return;
+    // A longer wait is cut to the longest delay; notify then schedules the rest.
+    expiryTimer = setTimeout(notify, Math.min(session.expiresAt - Date.now(), maxTimerDelay));
+  }
+
+  watchExpiry();
+  window.addEventListener("storage", notify);
+  return () => {
+    clearTimeout(expiryTimer);
+    window.removeEventListener("storage", notify);
+  };
 }
 
 // Cache the parsed session per raw token so useSyncExternalStore gets a stable reference.

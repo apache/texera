@@ -33,7 +33,7 @@ export function createAppRouter(history?: RouterHistory) {
   return createRouter({
     routeTree,
     history,
-    // Mount all routes under Vite's base path (/experimental/).
+    // Mount all routes under the base path set in vite.config.ts.
     basepath: import.meta.env.BASE_URL,
     context: { queryClient },
     Wrap: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
