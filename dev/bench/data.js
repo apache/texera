@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796216810341,
+  "lastUpdate": 1796304041432,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -25227,6 +25227,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 511.5475269178272,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "dzueck",
+            "username": "dzueck",
+            "email": "dzueck@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bbe15c83ad412b65be1dfab21903962c109b11f7",
+          "message": "feat: Support service mesh via Linkerd (#8971)\n\n### What changes were proposed in this PR?\nAdds support for running the k8s deployment under the\n[Linkerd](https://linkerd.io) service mesh, so that traffic between\nTexera pods is encrypted with mTLS. This is important for security\nbecause traffic between services (including database credentials and\nuser data) is currently plain text, and compute units can run arbitrary\ncode submitted by users. This PR adds the option to use Linkerd, but\ndoes not require it: the changes are only annotations, and if Linkerd is\nnot installed they have no effect. It is only targeted at k8s\ndeployments and was tested using RKE2.\n\nTo enable it, install Linkerd 2.20 or later in the cluster, skipping its\n\"Install the Gateway API\" step, then install Texera as usual and restart\n`linkerd-destination` once. The steps are in the new \"Encrypting Traffic\nwith Linkerd\" section of `docs/getting-started/run-on-kubernetes.md`.\n\nTo turn the mesh off for a deployment on a cluster that has Linkerd\ninstalled, set `linkerd.io/inject` to `\"disabled\"` in\n`global.linkerd.podAnnotations` in `values.yaml`. This one value\ncontrols every pod.\n\nChanges:\n- **Texera services:** the Linkerd annotations are set once in\n`global.linkerd.podAnnotations`, and a `texera.annotations` helper adds\nthem to every Texera template (services, jobs and DaemonSets). Each\ntemplate also has a `podAnnotations` option for extra annotations.\n- **Third party charts:** set the Linkerd annotations through each\nchart's own options, reusing `global.linkerd.podAnnotations` through a\nYAML anchor: Postgres, RustFS, LakeFS (also covers the lakefs-setup\njob), Lakekeeper (including its DB migration job) and Envoy Gateway\n(controller and certgen job).\n- **Inbound policy:** pods only accept meshed clients\n(`all-authenticated`). The Envoy proxy, the Envoy Gateway controller\n(called by the Kubernetes API server) and RustFS (presigned URLs from\nbrowsers) are reached from outside the mesh, so they allow\nunauthenticated clients.\n- **Gateway:** added an `EnvoyProxy` resource and pointed the Gateway at\nit through `infrastructure.parametersRef`, since the Envoy proxy pods\nare created by the Envoy Gateway controller and that is the only way to\nannotate them.\n- **Compute units and JupyterLab:** these pods are created at runtime,\nso their namespaces get the annotations (new `namespaceAnnotations`\noption) instead of the pods. The pools' ResourceQuota rejects containers\nwithout resource requests, so the namespace annotations also set\nrequests for the injected Linkerd containers.\n- **Native sidecars:** all pods use\n`config.linkerd.io/proxy-enable-native-sidecar`. Without this, jobs\nnever complete because the proxy keeps running, and init containers that\nneed the network (e.g. waiting for Lakekeeper) fail.\n- **Postgres and RustFS:** their ports are marked as opaque so Linkerd\nforwards them as plain TCP. Opaque traffic arrives on Linkerd's inbound\nport 4143, so the Postgres chart's NetworkPolicy now also allows 4143.\n- **Prepullers:** the image prepullers make no connections, so they are\nkept out of the mesh, including the curated-image prepullers created by\nthe compute unit manager.\n- **Compute unit metrics:** the compute unit manager now reads metrics\nand limits from the compute unit's own container instead of the first\ncontainer in the pod, which could be the Linkerd proxy.\n\nNote for upgrades: `helm upgrade` on an existing install fails on the\nfinished setup Jobs, because a Job's pod template cannot change. Delete\nthem first or reinstall.\n\nNote for Kata: when Linkerd and Kata (#8572) are used together,\nLinkerd's `linkerd-init` container fails inside the VM with `Permission\ndenied (you must be root)`. It runs as non-root and gets its network\npermissions from file capabilities on the `iptables` binary, which\nKata's virtiofs drops by default. This is a host level Kata setting, not\npart of this chart. It can be fixed by passing only file capabilities\nthrough, by adding this to `virtio_fs_extra_args` in the Kata\nconfiguration:\n```\n--xattrmap=:ok:all:security.capability:::bad:all:::\n```\n\n### Any related issues, documentation, discussions?\nCloses #8970\nDiscussed in #6059\nHas changes suporting #8572\n\n### How was this PR tested?\nTested on a single node RKE2 v1.35.6 cluster with Linkerd edge-26.9.3,\nwith and without the Texera micro services running in Kata VMs\n(`kata-qemu-runtime-rs`):\n- Every pod starts with the Linkerd proxy (2/2 ready), including the\npods created at runtime.\n- Checked that traffic between services is encrypted using the proxies'\nmetrics: all connections to other Texera services (including Postgres,\nLakeFS and Lakekeeper) report `tls=\"true\"` in addition to packet\nsniffing with wireshark.\n  ```\nkubectl get --raw\n\"/api/v1/namespaces/<namespace>/pods/<pod>:4191/proxy/metrics\" | grep\ntcp_open_total\n  ```\n- The UI works, compute units can be created, and the setup jobs\ncomplete.\n- Unmeshed pods are refused (403) by the Texera services, and meshed\npods are accepted.\n- With the mesh turned off, no pod gets a proxy and Texera works as\nbefore.\n- Compute unit metrics match `kubectl top pod --containers` for the\ncompute unit's container.\n- Added unit tests for the metrics fix and the curated-image prepullers.\n`bin/k8s/tests/test_helm_values.sh` passes.\n\n### Was this PR authored or co-authored using generative AI tooling?\nGenerated-by: Claude Opus 5.5\n\n---------\n\nSigned-off-by: dzueck <dzueck@gmail.com>\nCo-authored-by: Matthew B. <mgball@uci.edu>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-03T10:25:12Z",
+          "url": "https://github.com/apache/texera/commit/bbe15c83ad412b65be1dfab21903962c109b11f7"
+        },
+        "date": 1796304040580,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 662.1651544954435,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1153.0409611291373,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1246.220755295162,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 824.7140243916298,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1194.7367547291337,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1227.5872426561016,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 829.9596803719866,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1161.0974354639434,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1235.2054887497816,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 703.0182507154915,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 960.0777459437733,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 988.6406158107158,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 737.7951792902711,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 952.5065001309343,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 990.9430426205621,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 751.3293225563392,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 951.2774400643008,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 968.9433597806841,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 450.47976237720496,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 540.6402365143125,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 551.3286650902302,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 462.21354468676276,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 538.6793811781565,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 547.7246014729598,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 441.8035135764407,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 520.560958514919,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 520.7546407217438,
             "unit": "tuples/sec"
           }
         ]
