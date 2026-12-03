@@ -81,19 +81,6 @@ object ComputingUnitAccessResource {
     unit != null && unit.getUid.equals(uid)
   }
 
-  def getPrivilege(cuid: Integer, uid: Integer): PrivilegeEnum = {
-    val computingUnitUserAccessDao = new ComputingUnitUserAccessDao(context.configuration())
-    val accessList = computingUnitUserAccessDao
-      .fetchByUid(uid)
-      .asScala
-      .find(_.getCuid.equals(cuid))
-
-    accessList match {
-      case Some(access) => access.getPrivilege
-      case None         => null
-    }
-  }
-
   case class AccessEntry(email: String, name: String, privilege: EnumType) {}
 
 }

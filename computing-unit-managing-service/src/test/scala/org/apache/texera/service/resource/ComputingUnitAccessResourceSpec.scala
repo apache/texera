@@ -47,7 +47,7 @@ import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
   * Spec for [[ComputingUnitAccessResource]] with sharing ENABLED, backed by an embedded
   * Postgres (via [[MockTexeraDB]]). Covers the endpoints — grantAccess, revokeAccess,
   * getComputingUnitAccessList, getOwner — and the companion-object privilege helpers
-  * (isOwner / getPrivilege / hasReadAccess / hasWriteAccess).
+  * (isOwner / hasReadAccess / hasWriteAccess).
   *
   * The suite runs with COMPUTING_UNIT_SHARING_ENABLED=true (set in build.sbt), which
   * `ensureSharingIsEnabled()` requires; the first case asserts this so a missing env var
@@ -106,6 +106,15 @@ class ComputingUnitAccessResourceSpec
 
   private def accessEmails(cuid: Integer): List[String] =
     accessResource.getComputingUnitAccessList(ownerSession, cuid).map(_.email)
+
+  private def accessRow(uid: Integer): Option[PrivilegeEnum] =
+    Option(
+      getDSLContext
+        .select(COMPUTING_UNIT_USER_ACCESS.PRIVILEGE)
+        .from(COMPUTING_UNIT_USER_ACCESS)
+        .where(COMPUTING_UNIT_USER_ACCESS.CUID.eq(cuid).and(COMPUTING_UNIT_USER_ACCESS.UID.eq(uid)))
+        .fetchOne(COMPUTING_UNIT_USER_ACCESS.PRIVILEGE)
+    )
 
   /** Inserts an access row directly, bypassing the grant endpoint, to set up helper tests. */
   private def grantDirectly(uid: Integer, privilege: PrivilegeEnum): Unit = {
@@ -205,7 +214,7 @@ class ComputingUnitAccessResourceSpec
       )
     }
     ex.getResponse.getStatus shouldEqual 403
-    ComputingUnitAccessResource.getPrivilege(cuid, ownerUser.getUid) shouldBe null
+    accessRow(ownerUser.getUid) shouldBe None
   }
 
   it should "reject a caller without write access with a 403" in {
@@ -245,7 +254,7 @@ class ComputingUnitAccessResourceSpec
       accessResource.revokeAccess(new SessionUser(granteeUser), cuid, ownerUser.getEmail)
     }
     ex.getResponse.getStatus shouldEqual 403
-    ComputingUnitAccessResource.getPrivilege(cuid, ownerUser.getUid) shouldBe PrivilegeEnum.WRITE
+    accessRow(ownerUser.getUid) shouldBe Some(PrivilegeEnum.WRITE)
   }
 
   it should "reject a caller without write access with a 403" in {
@@ -315,16 +324,6 @@ class ComputingUnitAccessResourceSpec
     ComputingUnitAccessResource.isOwner(cuid, ownerUser.getUid) shouldBe true
     ComputingUnitAccessResource.isOwner(cuid, strangerUser.getUid) shouldBe false
     ComputingUnitAccessResource.isOwner(nonExistentCuid, ownerUser.getUid) shouldBe false
-  }
-
-  "getPrivilege" should "return null without a grant and the granted privilege otherwise" in {
-    ComputingUnitAccessResource.getPrivilege(cuid, strangerUser.getUid) shouldBe null
-
-    grantDirectly(granteeUser.getUid, PrivilegeEnum.READ)
-    ComputingUnitAccessResource.getPrivilege(
-      cuid,
-      granteeUser.getUid
-    ) shouldEqual PrivilegeEnum.READ
   }
 
   "the owner" should "have both read and write access" in {
