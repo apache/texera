@@ -14,8 +14,8 @@ import { NgIf, NgFor } from "@angular/common";
 @Component({
   // selector: 'formly-multi-schema-type',
   template: `
-    <div class="card mb-3">
-      <div class="card-body">
+    <div class="card">
+      <div>
         <legend *ngIf="props.label">{{ props.label }}</legend>
         <p *ngIf="props.description">{{ props.description }}</p>
         <div

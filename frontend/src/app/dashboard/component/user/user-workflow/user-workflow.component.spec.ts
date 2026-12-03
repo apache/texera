@@ -143,15 +143,6 @@ describe("SavedWorkflowSectionComponent", () => {
     fixture.detectChanges();
   });
 
-  // TODO: add this test case back and figure out why it failed
-  // it.skip("Modal Opened, then Closed", () => {
-  //   const modalRef: NgbModalRef = modalService.open(NgbdModalWorkflowShareAccessComponent);
-  //   vi.spyOn(modalService, "open").mockReturnValue(modalRef);
-  //   component.onClickOpenShareAccess(testWorkflowEntries[0]);
-  //   expect(modalService.open).toHaveBeenCalled();
-  //   fixture.detectChanges();
-  //   modalRef.dismiss();
-  // });
   const waitForLoading = async () => {
     while (component.searchResultsComponent.loading) {
       await delay(10);

@@ -17,9 +17,7 @@
  under the License.
 -->
 
-<nz-space-compact
-  class="filter-button-group"
-  ngbDropdown>
+<nz-space-compact>
   @for (date of dateDropdowns; track date.field) {
   <a
     [nzDropdownMenu]="dateMenu"
@@ -29,7 +27,6 @@
     [class]="date.cssClass">
     <button
       [id]="date.id"
-      ngbDropdownToggle
       nz-button
       [title]="date.title">
       <i
@@ -55,7 +52,6 @@
     [class]="facet.cssClass">
     <button
       [id]="facet.id"
-      ngbDropdownToggle
       nz-button
       [title]="facet.title">
       <i
@@ -86,11 +82,9 @@
     [nzDropdownMenu]="operatorSearchOptions"
     nz-dropdown
     nzTrigger="click"
-    [nzOverlayStyle]="{'border-style': 'double'}"
-    class="search-operators-button">
+    [nzOverlayStyle]="{'border-style': 'double'}">
     <button
       id="sortOperator"
-      ngbDropdownToggle
       nz-button
       title="Operators">
       <i
