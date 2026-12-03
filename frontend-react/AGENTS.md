@@ -19,22 +19,20 @@
 
 # AGENTS.md — frontend-react
 
-Scoped agent rules for `frontend-react/`. Loaded automatically on top of the repo-root [`AGENTS.md`](../AGENTS.md).
+Rules for coding agents working in `frontend-react/`, the React frontend of Texera. They add to the repo-wide rules in [`../AGENTS.md`](../AGENTS.md).
 
-**Start at [`README.md`](README.md)** for the stack, setup, common commands, the purpose of every file, and the conventions (where code goes, naming, testing, configuration, dependencies). The conventions are written there once. This file only carries what is not already in the README.
+- **Pages.** A page is a file in `src/routes/`, and the file name is the page's address. Code that more than one page uses goes in `src/lib/`.
+- **Tests.** The tests of `x.tsx` are in `x.spec.tsx`, next to it. Write the test first. Open a page with `openApp()` and sign a test user in with `signIn()`, both from `src/testing/`.
+- **Generated file.** Never edit `src/routeTree.gen.ts`. `yarn dev`, `yarn build` and `yarn test` update it. Commit the result.
+- **Address prefix.** Never write `/experimental` in code. It is set once, in `vite.config.ts`.
+- **Config files.** Give every new setting a comment that says why it is there.
+- **Packages.** Use exact versions. Update `LICENSE-binary` when the packages that go into the build change.
+- **License.** Every new file starts with the license header.
 
-## Working with the conventions
+Before you finish a change, run this from `frontend-react/`:
 
-- **Follow them for every new file**: its folder, its name, and a spec next to it.
-- **When the README has no rule for a case**, follow the closest existing file and add the rule to the README in the same PR.
-- **When a convention changes**, change the README and every file it affects in the same PR.
-- **Before adding or removing a config setting**, measure what it changes: run the checks with and without it.
+```bash
+yarn format:fix && yarn lint && yarn typecheck && yarn build && yarn test:ci
+```
 
-## Before finishing a change
-
-Run the checks under "Before opening a PR" in the README from `frontend-react/`, and list the commands you ran under "How was this PR tested?".
-
-## Pointers
-
-- **Repo-wide rules** ("Tests come first", the issue and PR flow, commit naming with scope `frontend-react`): [`../AGENTS.md`](../AGENTS.md).
-- **The Angular UI** that this app replaces page by page: [`../frontend/README.md`](../frontend/README.md).
+[`README.md`](README.md) has an example page and an example test.

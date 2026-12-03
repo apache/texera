@@ -19,121 +19,129 @@
 
 # Texera React UI
 
-The React UI for [Apache Texera](https://github.com/apache/texera), built page by page alongside the [Angular UI](../frontend/README.md). It lives under the `/experimental/` base path, next to the Angular UI at `/`, and shares the same backend and auth session.
+This folder is the React frontend of [Apache Texera](https://github.com/apache/texera). Its pages are served under `/experimental/`.
 
-So far it is a scaffold with one placeholder page. It runs on the Vite dev server only: no deployment serves it yet.
+It uses React, TypeScript and Vite. TanStack Router turns files into pages, TanStack Query loads data from the backend, and the tests use Vitest and React Testing Library.
 
-React · TypeScript · Vite · TanStack Router · TanStack Query · Vitest · React Testing Library
+## Launch
 
-## Setup
-
-Requires Node.js 24 with Corepack enabled (`corepack enable`), which provides the Yarn version pinned in `package.json`.
+You need Node.js 24 and Corepack (`corepack enable`), which picks the right Yarn version.
 
 ```bash
 cd frontend-react
 yarn install
+yarn dev
 ```
 
-## Running against a local Texera
+Then open http://localhost:5173/experimental/.
 
-1. Start Texera with [`bin/local-dev.sh up`](../bin/local-dev/README.md) (serves the Angular UI at http://localhost:4200).
-2. Run `yarn dev`.
-3. Sign in at http://localhost:5173/login, then open http://localhost:5173/experimental/.
+To sign in, Texera must be running too, because the sign-in page belongs to the Angular frontend:
 
-The Vite dev server serves the React UI under `/experimental/` and proxies all other paths to `TEXERA_URL` (default `http://localhost:4200`) so both UIs share one origin and auth session. Override `TEXERA_URL` to target another instance (e.g. `TEXERA_URL=http://localhost:8080 yarn dev` for a [single-node deployment](../bin/single-node/README.md)).
+1. Start Texera with [`bin/local-dev.sh up`](../bin/local-dev/README.md).
+2. Sign in at http://localhost:5173/login.
+3. Open http://localhost:5173/experimental/ again. It shows your name.
 
-Without a running Texera, `yarn dev` still serves the React UI; only sign-in and the links to the Angular UI fail.
+Use port 5173 for both steps. The dev server passes `/login` on to Texera, and the React pages cannot see a sign-in made on Texera's own port 4200.
 
-## Auth session
+If Texera runs at another address, pass it as `TEXERA_URL`:
 
-The Angular UI owns sign-in, and the React UI reads the result.
+```bash
+TEXERA_URL=http://localhost:8080 yarn dev
+```
 
-- **Where the token is**: Angular's `AuthService` stores the JWT access token in `localStorage` under `access_token` and removes it on sign-out.
-- **How the React UI reads it**: `useSession()` in [`src/lib/session.ts`](src/lib/session.ts) decodes the token and returns the signed-in user, or `null` when there is no valid token, the token has expired, or the account is inactive. It updates when another tab signs in or out and when the token expires. It never writes or removes the token.
-- **Why one origin**: `localStorage` is per origin, so both UIs must be served from the same one. In development that origin is the Vite dev server, which is why step 3 above signs in at `localhost:5173`, not at `localhost:4200`.
-- **Verification**: the browser only decodes the token. The backend verifies its signature on each authenticated request.
+## Add a page
 
-## Common commands
+Create a file in `src/routes/`. Its name is the page's address: `src/routes/datasets.tsx` is the page at `/experimental/datasets`.
 
-| What                     | Command                                          |
-| ------------------------ | ------------------------------------------------ |
-| Dev server               | `yarn dev` → http://localhost:5173/experimental/ |
-| Production build         | `yarn build`                                     |
-| Unit tests               | `yarn test`                                      |
-| Unit tests with coverage | `yarn test:ci`                                   |
-| Type check               | `yarn typecheck`                                 |
-| Lint                     | `yarn lint`                                      |
-| Format / check format    | `yarn format:fix`, `yarn format:ci`              |
+```tsx
+import { createFileRoute } from "@tanstack/react-router";
 
-## Project layout
+export const Route = createFileRoute("/datasets")({
+  component: DatasetsPage,
+});
 
-| Path                             | Purpose                                                                                                                                    |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `index.html`                     | HTML entry point; loads `src/main.tsx`.                                                                                                    |
-| `src/main.tsx`                   | Mounts the app into `#root`.                                                                                                               |
-| `src/app/`                       | App-wide setup. `router.tsx` creates the router and the TanStack Query client.                                                             |
-| `src/routes/`                    | Pages, one route file each. `__root.tsx` is the root route and holds the not-found page; `index.tsx` is the start page.                    |
-| `src/routeTree.gen.ts`           | Route tree generated from `src/routes/` on `dev`, `build` and `test`. Committed; never edited by hand.                                     |
-| `src/lib/`                       | Code shared across pages. `session.ts` reads the auth session.                                                                             |
-| `src/testing/`                   | Test-only code. `setup.ts` runs before each spec file, `open-app.tsx` renders the app at a route, `sign-in.ts` stores a test user's token. |
-| `vite.config.ts`                 | Dev server, build and Vitest configuration. The only place the base path is written.                                                       |
-| `tsconfig.json`                  | Entry point for `tsc -b` and editors; references the two files below.                                                                      |
-| `tsconfig.app.json`              | Type-checking for `src/`, which runs in the browser.                                                                                       |
-| `tsconfig.node.json`             | Type-checking for `vite.config.ts`, which runs in Node.                                                                                    |
-| `eslint.config.js`               | Lint rules.                                                                                                                                |
-| `.prettierrc`, `.prettierignore` | Formatting rules, the same as in `frontend/`, and the files Prettier skips.                                                                |
-| `package.json`, `yarn.lock`      | Scripts and dependencies.                                                                                                                  |
-| `.yarnrc.yml`                    | Yarn settings.                                                                                                                             |
-| `.nvmrc`                         | Node.js version for `nvm use`.                                                                                                             |
-| `LICENSE-binary`                 | Licenses of the packages bundled into the production build.                                                                                |
+function DatasetsPage() {
+  return <h1>Datasets</h1>;
+}
+```
 
-## Conventions
+- **Names.** File names are lower case with dashes (`dataset-list.tsx`). The page's function ends in `Page`.
+- **Page list.** `yarn dev`, `yarn build` and `yarn test` add the new page to `src/routeTree.gen.ts`. Commit that file, and do not edit it yourself.
+- **Links.** Use `<Link to="/datasets">` for a React page and `<a href="/login">` for an Angular page. Do not write `/experimental` in code: it is set once, in `vite.config.ts`.
+- **Shared code.** Code that more than one page uses goes in `src/lib/`. Import it with `@/`, as in `import { useSession } from "@/lib/session"`.
+- **License.** Every new file starts with the license header. Copy it from a file next to it.
 
-### Where code goes
+For addresses with more parts, such as `/datasets/123`, see TanStack Router's [file naming](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing).
 
-- A page is a route file in `src/routes/`. Its path under the base path follows its file name ([file-based routing](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing)).
-- Code shared by more than one page goes in `src/lib/`. App-wide setup goes in `src/app/`.
-- Test-only helpers go in `src/testing/`. Only spec files import from it.
-- The base path is written only in `vite.config.ts`. Link to a React page with `<Link to="/…">`, which adds the base path, and to an Angular page with a plain `<a href="/…">`.
+## Add a test
 
-### Naming
+The tests of a file sit next to it: `datasets.tsx` is tested in `datasets.spec.tsx`. Write the test first, then the code that makes it pass.
 
-- Files are kebab-case (`open-app.tsx`). Route files follow TanStack Router's naming (`__root.tsx`, `index.tsx`).
-- Use `.tsx` only for files that contain JSX. A spec file keeps the extension of the file it tests.
-- Components are PascalCase functions. A page component ends in `Page` (`StartPage`, `NotFoundPage`).
-- Hooks start with `use` (`useSession`).
-- Use named exports. Only tool config files export a default, because the tools require it.
-- Within `src/`, import from another folder with the `@/` alias (`@/lib/session`) and from the same folder with `./`.
-- Exported functions and types carry a `/** … */` comment saying what they are for.
-- Use a union of string literals instead of an `enum`. TypeScript syntax that generates code (`enum`, `namespace`, constructor parameter properties) is a type error.
+```tsx
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { openApp } from "@/testing/open-app";
 
-### Testing
+describe("DatasetsPage", () => {
+  it("shows its heading", async () => {
+    openApp("/datasets");
 
-Tests come first: write the failing test before the source change.
+    expect(await screen.findByRole("heading", { name: "Datasets" })).toBeVisible();
+  });
+});
+```
 
-- The unit tests for a file are in a spec file next to it, named the same with `.spec` before the extension (`session.ts` → `session.spec.ts`, `index.tsx` → `index.spec.tsx`).
-- Each spec file has one `describe`, named after the unit under test (`describe("useSession")`). Each `it` names one behavior in the present tense (`it("returns null when no token is stored")`).
-- Test a page through the whole app. `openApp("/")` renders the app at a route, and assertions find elements as a user does, by role or text (`screen.findByRole("link", { name: "Sign in" })`).
-- Sign a test user in with `signIn()`. Pass claims to change the user (`signIn({ sub: "Ada Lovelace" })`).
-- Control time with `vi.useFakeTimers()`.
-- Specs need no cleanup of their own: `src/testing/setup.ts` unmounts the app, clears `localStorage` and restores real timers after each test.
-- `yarn test:ci` reports coverage for every file in `src/`, including files without a spec.
+- **Open a page.** `openApp("/datasets")` opens the whole app at that page, as a browser would.
+- **Sign in.** `signIn()` from `@/testing/sign-in` signs a test user in. Call it before `openApp`. `signIn({ sub: "Grace Hopper" })` sets the user's name.
+- **Find things as a user does.** Look for a role or a text, not for a CSS class.
+- **Names.** One `describe` per file, named after what it tests. Each `it` says one thing the code does.
+- **Cleanup.** None needed. `src/testing/setup.ts` resets the page and the sign-in after every test.
 
-### Configuration
+## Commands
 
-The settings in `vite.config.ts`, the `tsconfig` files and `eslint.config.js` carry a comment saying why they are there. Add one with every new setting, and do not add a setting that only repeats a default.
+| Command           | What it does                                                 |
+| ----------------- | ------------------------------------------------------------ |
+| `yarn dev`        | Starts the dev server at http://localhost:5173/experimental/ |
+| `yarn test`       | Runs the tests once                                          |
+| `yarn test:ci`    | Runs the tests and reports coverage                          |
+| `yarn typecheck`  | Checks the types                                             |
+| `yarn lint`       | Checks the code with ESLint                                  |
+| `yarn format:fix` | Formats the code with Prettier                               |
+| `yarn format:ci`  | Checks the format without changing a file                    |
+| `yarn build`      | Builds the app into `dist/`                                  |
 
-### Dependencies
-
-Dependency versions are pinned, and Yarn enforces a 7-day npm release cooldown ([`.yarnrc.yml`](.yarnrc.yml)). Keep [`LICENSE-binary`](LICENSE-binary) in sync when bundled production dependencies change.
-
-### Before opening a PR
-
-Run the checks CI runs:
+Before you open a pull request, run everything CI runs:
 
 ```bash
 yarn format:fix && yarn lint && yarn typecheck && yarn build && yarn test:ci
 ```
 
-- `yarn build` regenerates `src/routeTree.gen.ts`. Commit it when routes changed; CI fails if the committed file is stale.
-- After `yarn build`, `../bin/licensing/check_binary_deps.py react-npm dist/3rdpartylicenses.json` checks the bundled packages against `LICENSE-binary`.
+## Files
+
+| File                             | What it does                                                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `index.html`                     | The page the browser loads. It starts `src/main.tsx`.                                                               |
+| `src/main.tsx`                   | Starts the app.                                                                                                     |
+| `src/app/router.tsx`             | Creates the router and the cache for backend data.                                                                  |
+| `src/routes/__root.tsx`          | The parent of all pages. Holds the "page not found" page.                                                           |
+| `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
+| `src/routeTree.gen.ts`           | The list of all pages. Generated, never edited by hand.                                                             |
+| `src/lib/session.ts`             | `useSession()`, which tells who is signed in.                                                                       |
+| `src/testing/open-app.tsx`       | `openApp()`, which opens the app in a test.                                                                         |
+| `src/testing/sign-in.ts`         | `signIn()`, which signs a test user in.                                                                             |
+| `src/testing/setup.ts`           | Runs before each test file and cleans up after each test.                                                           |
+| `*.spec.ts`, `*.spec.tsx`        | The tests of the file with the same name.                                                                           |
+| `vite.config.ts`                 | Settings for the dev server, the build and the tests.                                                               |
+| `tsconfig.json`                  | Points TypeScript to the two files below.                                                                           |
+| `tsconfig.app.json`              | TypeScript settings for `src/`.                                                                                     |
+| `tsconfig.node.json`             | TypeScript settings for `vite.config.ts`.                                                                           |
+| `eslint.config.js`               | Lint rules.                                                                                                         |
+| `.prettierrc`, `.prettierignore` | Format rules, and the files the formatter skips.                                                                    |
+| `package.json`, `yarn.lock`      | The commands above, and the packages the app uses, each at an exact version.                                        |
+| `.yarnrc.yml`                    | Yarn settings. Yarn only installs package versions that are at least 7 days old.                                    |
+| `.nvmrc`                         | The Node.js version, for `nvm use`.                                                                                 |
+| `.gitignore`                     | The files git leaves out.                                                                                           |
+| `LICENSE-binary`                 | The licenses of the packages that go into the build. CI compares it with the build, so update it when those change. |
+| `AGENTS.md`                      | Rules for coding agents.                                                                                            |
+
+Every setting in the config files has a comment that says why it is there. Add one with each new setting.
