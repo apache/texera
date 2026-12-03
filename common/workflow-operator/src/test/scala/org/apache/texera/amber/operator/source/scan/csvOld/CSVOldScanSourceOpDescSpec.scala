@@ -23,25 +23,18 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
   configuredPython,
-  runSource
+  runPassing
 }
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.AttributeType
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
+import org.apache.texera.amber.operator.{OperatorDescSpec, TestOperators}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.operator.source.scan.FileDecodingMethod
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
-class CSVOldScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class CSVOldScanSourceOpDescSpec extends OperatorDescSpec {
 
   "CSVOldScanSourceOpDesc.operatorInfo" should
     "advertise the CSVOld file-scan name in the Data Input group with no input and one output" in {
@@ -73,11 +66,10 @@ class CSVOldScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
     "wire the CSVOld exec as a source op with no input port and one output port" in {
     val d = new CSVOldScanSourceOpDesc
     val physical = d.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.source.scan.csvOld.CSVOldScanSourceOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.source.scan.csvOld.CSVOldScanSourceOpExec"
+    )
     physical.inputPorts.keySet shouldBe empty
     physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
   }
@@ -96,9 +88,7 @@ class CSVOldScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
     d.fileEncoding = FileDecodingMethod.UTF_16
     d.limit = Some(10)
     d.offset = Some(5)
-    val restored = objectMapper.readValue(objectMapper.writeValueAsString(d), classOf[LogicalOp])
-    restored shouldBe a[CSVOldScanSourceOpDesc]
-    val r = restored.asInstanceOf[CSVOldScanSourceOpDesc]
+    val r = roundTrip(d)
     r.customDelimiter shouldBe Some(";")
     r.hasHeader shouldBe false
     r.fileEncoding shouldBe FileDecodingMethod.UTF_16
@@ -148,10 +138,7 @@ class CSVOldScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
          |${d.generateStandaloneCode()}
          |print(len(out1df), list(out1df.columns))
          |""".stripMargin
-    val (exitCode, out) = runSource(python, "csv-old-standalone-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "csv-old-standalone-", driver) { out =>
       out.trim shouldBe "0 ['column-1', 'column-2']"
       d.sourceSchema().getAttributeNames shouldBe List("column-1", "column-2")
     }
@@ -191,10 +178,7 @@ class CSVOldScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
          |    else:
          |        print(repr(float(x)))
          |""".stripMargin
-    val (exitCode, out) = runSource(python, "csv-old-standalone-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "csv-old-standalone-", driver) { out =>
       out.trim.linesIterator.toList shouldBe engineText
     }
   }

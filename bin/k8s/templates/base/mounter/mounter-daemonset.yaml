@@ -36,6 +36,11 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-mounter
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.mounter.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ .Values.mounter.serviceAccountName }}
       tolerations:

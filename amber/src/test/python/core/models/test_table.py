@@ -24,6 +24,7 @@ import re
 from pandas import RangeIndex
 
 from core.models import Table, Tuple
+from core.models.schema.schema import Schema
 
 
 class TestTable:
@@ -126,7 +127,7 @@ class TestTable:
         self._assert_table_round_trips(target_tuples, target_table, target_tuples)
 
     def test_table_from_list_of_series(
-        self, target_table, a_timestamp, target_raw_tuples, target_tuples
+        self, target_table, target_raw_tuples, target_tuples
     ):
         self._assert_table_round_trips(
             [pandas.Series(raw_tuple) for raw_tuple in target_raw_tuples],
@@ -225,3 +226,23 @@ class TestTable:
         differing = comparable_frame.copy()
         differing.loc[0, "field2"] = "goodbye"
         assert (Table(comparable_frame) == Table(differing)) is False
+
+    def test_a_holed_integer_column_keeps_values_past_2_53(self):
+        # from_records alone makes this column float64 and reads the value as
+        # 9007199254740992.
+        table = Table([{"big": 9007199254740993}, {"big": None}])
+        assert table["big"].dtype == "Int64"
+        assert table["big"][0] == 9007199254740993
+        assert table["big"][1] is pandas.NA
+
+    def test_a_holed_long_column_round_trips_through_its_schema(self):
+        tuples = list(Table([{"big": 9007199254740993}, {"big": None}]).as_tuples())
+        for tuple_ in tuples:
+            tuple_.finalize(Schema(raw_schema={"big": "LONG"}))
+        assert [tuple_["big"] for tuple_ in tuples] == [9007199254740993, None]
+
+    def test_an_integer_column_without_a_null_keeps_int64(self):
+        assert Table([{"n": 1}, {"n": 2}])["n"].dtype == "int64"
+
+    def test_a_holed_boolean_column_is_not_made_integer(self):
+        assert Table([{"b": True}, {"b": None}])["b"].dtype == object
