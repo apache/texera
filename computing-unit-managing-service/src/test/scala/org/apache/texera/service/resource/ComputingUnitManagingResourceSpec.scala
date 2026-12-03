@@ -25,6 +25,7 @@ import jakarta.ws.rs.{
   NotFoundException,
   ServiceUnavailableException
 }
+import jakarta.ws.rs.core.Response
 import org.apache.texera.common.config.EnvironmentalVariable
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.KubernetesConfig.maxNumOfRunningComputingUnitsPerUser
@@ -54,6 +55,7 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 
 // Drives the per-user computing-unit endpoints against the embedded database using
@@ -91,6 +93,8 @@ class ComputingUnitManagingResourceSpec
     new SessionUser(makeUser(900, "admin", UserRoleEnum.ADMIN))
   private lazy val strangerUser: SessionUser =
     new SessionUser(makeUser(902, "stranger", UserRoleEnum.REGULAR))
+  private lazy val victimUser: SessionUser =
+    new SessionUser(makeUser(901, "victim", UserRoleEnum.REGULAR))
   // Dedicated owner for the create tests, so the units they create never show up in
   // listComputingUnits(user)'s exact-set assertion.
   private lazy val creatorUser: SessionUser =
@@ -160,7 +164,7 @@ class ComputingUnitManagingResourceSpec
     val userDao = new UserDao(getDSLContext.configuration())
     userDao.insert(user.getUser)
     userDao.insert(adminUser.getUser)
-    userDao.insert(makeUser(901, "victim", UserRoleEnum.REGULAR))
+    userDao.insert(victimUser.getUser)
     userDao.insert(strangerUser.getUser)
     userDao.insert(creatorUser.getUser)
     val unitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
@@ -172,7 +176,8 @@ class ComputingUnitManagingResourceSpec
     try shutdownDB()
     finally super.afterAll()
 
-  private val resource = new ComputingUnitManagingResource
+  // A no-op notifier, so these tests never send real mail when SMTP is configured.
+  private val resource = new ComputingUnitManagingResource((_, _) => ())
 
   "getComputingUnitInfo" should "return the owner's local unit with WRITE access and Running status" in {
     val info = resource.getComputingUnitInfo(800, user)
@@ -236,7 +241,39 @@ class ComputingUnitManagingResourceSpec
     all(result.map(_.status)) shouldBe "Running"
   }
 
-  "terminateComputingUnit" should "let an admin terminate a unit it does not own" in {
+  it should "exclude terminated owned or shared units and preserve WRITE precedence when both owned and shared" in {
+    val lister = new SessionUser(makeUser(904, "lister", UserRoleEnum.REGULAR))
+    val userDao = new UserDao(getDSLContext.configuration())
+    userDao.insert(lister.getUser)
+
+    val unitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
+    val activeOwned = localUnitOwnedBy(960, lister.getUid, "active-owned")
+    val terminatedOwned = localUnitOwnedBy(961, lister.getUid, "terminated-owned")
+    terminatedOwned.setTerminateTime(new java.sql.Timestamp(System.currentTimeMillis()))
+    val activeShared = localUnitOwnedBy(962, victimUser.getUid, "active-shared")
+    val terminatedShared = localUnitOwnedBy(963, victimUser.getUid, "terminated-shared")
+    terminatedShared.setTerminateTime(new java.sql.Timestamp(System.currentTimeMillis()))
+    unitDao.insert(activeOwned, terminatedOwned, activeShared, terminatedShared)
+    // Grant READ on both the shared unit and the caller's own unit (owned WRITE must win).
+    grantAccess(960, granteeUid = lister.getUid, PrivilegeEnum.READ)
+    grantAccess(962, granteeUid = lister.getUid, PrivilegeEnum.READ)
+    grantAccess(963, granteeUid = lister.getUid, PrivilegeEnum.READ)
+
+    val entries = resource
+      .listComputingUnits(lister)
+      .map(e => (e.computingUnit.getCuid.intValue(), e.isOwner, e.accessPrivilege))
+    entries should contain theSameElementsAs Seq(
+      (960, true, PrivilegeEnum.WRITE),
+      (962, false, PrivilegeEnum.READ)
+    )
+  }
+
+  "terminateComputingUnit" should "throw NotFoundException when terminating a missing unit" in {
+    a[NotFoundException] should be thrownBy resource.terminateComputingUnit(99999, strangerUser)
+    a[NotFoundException] should be thrownBy resource.terminateComputingUnit(99999, adminUser)
+  }
+
+  it should "let an admin terminate a unit it does not own" in {
     insertLocalUnit(cuid = 910, ownerUid = 901, name = "victim-cu")
 
     val response = resource.terminateComputingUnit(910, adminUser)
@@ -277,6 +314,73 @@ class ComputingUnitManagingResourceSpec
 
   it should "return 404 when an admin terminates a nonexistent unit" in {
     a[NotFoundException] should be thrownBy resource.terminateComputingUnit(99999, adminUser)
+  }
+
+  // Records each notification and whether the termination had committed (cuids 914-919).
+  private class RecordingNotifier extends ((WorkflowComputingUnit, User) => Unit) {
+    val notified = ListBuffer.empty[(WorkflowComputingUnit, User)]
+    var committedWhenNotified = false
+    override def apply(unit: WorkflowComputingUnit, owner: User): Unit = {
+      committedWhenNotified = isTerminated(unit.getCuid)
+      notified += ((unit, owner))
+    }
+    def terminate(cuid: Int, by: SessionUser): Response =
+      new ComputingUnitManagingResource(this).terminateComputingUnit(cuid, by)
+  }
+
+  it should "notify the owner after the commit when an admin terminates their unit" in {
+    insertLocalUnit(cuid = 914, ownerUid = 901, name = "victim-cu-notified")
+    val notifier = new RecordingNotifier
+
+    notifier.terminate(914, adminUser).getStatus shouldBe 200
+
+    notifier.notified.map(_._1.getCuid.intValue()) shouldBe Seq(914)
+    notifier.notified.head._1.getTerminateTime should not be null
+    notifier.notified.head._2.getEmail shouldBe "victim@example.com"
+    notifier.committedWhenNotified shouldBe true
+  }
+
+  it should "still answer 200 when notifying the owner fails" in {
+    insertLocalUnit(cuid = 918, ownerUid = 901, name = "victim-cu-notify-fails")
+    val failing =
+      new ComputingUnitManagingResource((_, _) => throw new RuntimeException("notifier down"))
+
+    failing.terminateComputingUnit(918, adminUser).getStatus shouldBe 200
+    isTerminated(918) shouldBe true
+  }
+
+  it should "not notify anyone when the caller owns the unit, admin or not" in {
+    insertLocalUnit(cuid = 915, ownerUid = 902, name = "stranger-own-cu-2")
+    insertLocalUnit(cuid = 916, ownerUid = 900, name = "admin-own-cu")
+    val notifier = new RecordingNotifier
+
+    notifier.terminate(915, strangerUser)
+    notifier.terminate(916, adminUser)
+
+    isTerminated(915) shouldBe true
+    isTerminated(916) shouldBe true
+    notifier.notified shouldBe empty
+  }
+
+  it should "not notify anyone when the termination is rejected or the unit is missing" in {
+    insertLocalUnit(cuid = 917, ownerUid = 901, name = "victim-cu-rejected")
+    val notifier = new RecordingNotifier
+
+    notifier.terminate(917, strangerUser).getStatus shouldBe 400
+    a[NotFoundException] should be thrownBy notifier.terminate(99999, adminUser)
+
+    notifier.notified shouldBe empty
+  }
+
+  it should "not notify anyone when an admin terminates a unit its owner already terminated" in {
+    // The admin page polls, so an admin can act on a row its owner removed seconds earlier.
+    insertLocalUnit(cuid = 919, ownerUid = 901, name = "victim-cu-already-gone")
+    resource.terminateComputingUnit(919, victimUser).getStatus shouldBe 200
+    val notifier = new RecordingNotifier
+
+    notifier.terminate(919, adminUser)
+
+    notifier.notified shouldBe empty
   }
 
   // The kubernetes type is disabled in the test JVM (kubernetes.conf's enabled flag defaults to
@@ -561,22 +665,63 @@ class ComputingUnitManagingResourceSpec
     requiredEnvNames.foreach(name => thrown.getMessage should include(name))
   }
 
-  "optionalComputingUnitEnv" should "forward an override that is set" in {
-    ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some("2048")) shouldBe
-      Map(payloadSize -> "2048")
+  // Spelled out rather than taken from EnvironmentalVariable, so changing the name the constant
+  // holds (the one application.conf reads) fails here.
+  private val stateCleanup = "WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS"
+
+  "optionalComputingUnitEnv" should "forward every override that is set" in {
+    val set = Map(payloadSize -> "2048", stateCleanup -> "3600")
+    ComputingUnitManagingResource.optionalComputingUnitEnv(set.get) shouldBe set
   }
 
   // HOCON refuses " 2048" as an int, and the unit then dies at startup naming nothing.
   it should "trim what it forwards" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some(" 2048\n")) shouldBe
-      Map(payloadSize -> "2048")
+      Map(payloadSize -> "2048", stateCleanup -> "2048")
   }
 
-  // application.conf already defaults this to 1024; forwarding "" would override the default
-  // with a value HOCON cannot read as an int.
+  // application.conf defaults both; forwarding "" would override a default with a value HOCON
+  // cannot read as an int.
   it should "forward nothing when unset or blank" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => None) shouldBe empty
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some("  ")) shouldBe empty
+  }
+
+  "observabilityComputingUnitEnv" should "forward collector settings and give the unit its own instance id when enabled" in {
+    val enabled = Map(
+      EnvironmentalVariable.ENV_OTEL_SDK_DISABLED -> "false",
+      EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT -> "http://texera-otel-collector:4317",
+      EnvironmentalVariable.ENV_TEXERA_OTEL_ALLOWED_HOSTS -> "texera-otel-collector",
+      EnvironmentalVariable.ENV_OTEL_METRIC_EXPORT_INTERVAL -> "30000"
+    )
+    val env = ComputingUnitManagingResource.observabilityComputingUnitEnv(7, enabled.get)
+    env(EnvironmentalVariable.ENV_OTEL_SDK_DISABLED) shouldBe "false"
+    env(EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT) shouldBe
+      "http://texera-otel-collector:4317"
+    env(EnvironmentalVariable.ENV_OTEL_RESOURCE_ATTRIBUTES) shouldBe
+      "service.instance.id=computing-unit-7"
+  }
+
+  // Each unit must be distinguishable, so a unit never inherits the manager's instance id.
+  it should "replace an inherited service.instance.id with the unit's own, keeping other attributes" in {
+    val lookup: String => Option[String] = Map(
+      EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT -> "http://texera-otel-collector:4317",
+      EnvironmentalVariable.ENV_OTEL_RESOURCE_ATTRIBUTES ->
+        "deployment.environment=staging,service.instance.id=manager,service.namespace=texera"
+    ).get
+    val attrs = ComputingUnitManagingResource
+      .observabilityComputingUnitEnv(8, lookup)(EnvironmentalVariable.ENV_OTEL_RESOURCE_ATTRIBUTES)
+    attrs should include("deployment.environment=staging")
+    attrs should include("service.namespace=texera")
+    attrs should include("service.instance.id=computing-unit-8")
+    attrs should not include "service.instance.id=manager"
+  }
+
+  // Telemetry stays opt-in: with no collector endpoint the unit is left default-off.
+  it should "forward nothing when no collector endpoint is configured" in {
+    ComputingUnitManagingResource.observabilityComputingUnitEnv(1, _ => None) shouldBe empty
+    val blankEndpoint = Map(EnvironmentalVariable.ENV_OTEL_EXPORTER_OTLP_ENDPOINT -> "   ")
+    ComputingUnitManagingResource.observabilityComputingUnitEnv(1, blankEndpoint.get) shouldBe empty
   }
 
 }
