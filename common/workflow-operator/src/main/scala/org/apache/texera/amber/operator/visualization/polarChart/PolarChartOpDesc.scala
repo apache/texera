@@ -37,7 +37,7 @@ import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
 import javax.validation.constraints.NotNull
 
 // type constraint: r / theta are the polar coordinates, and the operator already
-// refuses a non-numeric column at run time with np.issubdtype -- this states the same
+// refuses a non-numeric column at run time -- this states the same
 // requirement where the form can act on it.
 @JsonSchemaInject(json = """
 {
@@ -77,7 +77,10 @@ class PolarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
       pyb"""from pytexera import *
        |import plotly.graph_objects as go
        |import plotly.io as pio
-       |import numpy as np
+       |from pandas.api.types import is_bool_dtype, is_numeric_dtype
+       |
+       |def _is_number(column):
+       |    return is_numeric_dtype(column) and not is_bool_dtype(column)
        |
        |class ProcessTableOperator(UDFTableOperator):
        |
@@ -92,7 +95,7 @@ class PolarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |            yield {'html-content': '<h3>Selected columns not found in input table</h3>'}
        |            return
        |
-       |        if not np.issubdtype(table[$r].dtype, np.number) or not np.issubdtype(table[$theta].dtype, np.number):
+       |        if not _is_number(table[$r]) or not _is_number(table[$theta]):
        |            yield {'html-content': '<h3>Selected columns must be numeric</h3>'}
        |            return
        |
