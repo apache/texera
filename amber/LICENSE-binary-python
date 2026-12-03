@@ -275,6 +275,7 @@ Python packages:
   - readerwriterlock==1.0.9
   - rich==14.3.4
   - scramp==1.4.15
+  - setuptools==84.2.1
   - six==1.17.0
   - sqlalchemy==2.0.51
   - strictyaml==1.7.3
