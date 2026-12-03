@@ -814,3 +814,26 @@ observability:
       limits:
         memory: 512Mi
         cpu: "0.5"
+
+  # Alerting: vmalert evaluates the Texera alert rules against VictoriaMetrics
+  # and forwards firing alerts to Alertmanager. Opt-in (off by default) and
+  # requires metrics.enabled (VictoriaMetrics is vmalert's datasource). Both
+  # images are Apache-2.0. Alertmanager ships with no notifier wired; add a
+  # receiver in the alertmanager config template to route alerts somewhere.
+  alerting:
+    enabled: false
+    vmalert:
+      image: victoriametrics/vmalert:v1.144.0
+      port: 8880
+      evaluationInterval: 30s
+      resources:
+        limits:
+          memory: 256Mi
+          cpu: "0.5"
+    alertmanager:
+      image: prom/alertmanager:v0.27.0
+      port: 9093
+      resources:
+        limits:
+          memory: 256Mi
+          cpu: "0.5"

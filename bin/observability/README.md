@@ -75,6 +75,7 @@ COMPOSE_PROFILES=observability-collector,observability-logs,observability-metric
 | `observability-traces`    | jaeger                                  |
 | `observability-profiles`  | parca + privileged eBPF parca-agent     |
 | `observability-grafana`   | grafana                                 |
+| `observability-alerting`  | vmalert + alertmanager (needs metrics)  |
 
 Also set `OTEL_SDK_DISABLED=false` so the services actually emit telemetry, then:
 
@@ -87,6 +88,31 @@ cd bin/observability && docker compose up -d
 Reach **Grafana at http://localhost:3000**. The default login is
 `admin` / `texera` (set via `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` in
 `.env`); change it for anything reachable beyond localhost.
+
+## Alerting
+
+The `observability-alerting` profile adds two services that turn the metrics
+Texera already emits into alerts. It needs `observability-metrics`
+(VictoriaMetrics) running too:
+
+- **vmalert** evaluates the rules in
+  [`alerting/rules/texera-alerts.yml`](alerting/rules/texera-alerts.yml) against
+  VictoriaMetrics and forwards firing alerts to Alertmanager. Its rule/alert
+  state UI is on `http://localhost:8880`.
+- **Alertmanager** groups, deduplicates and routes those alerts. UI on
+  `http://localhost:9093`.
+
+The bundled rules fire on the workflow signals the engine emits today
+(`texera_workflow_completions_total`, `texera_workflow_duration_seconds_*`,
+`texera_workflow_active`, `texera_workflow_cancellations_total`): a failure-rate
+spike, a p95-runtime regression, stuck executions, and a missing-telemetry
+check. Add a rule for a new signal by editing that file; keep it to metrics the
+services actually emit, since a rule over an absent series never fires.
+
+By default Alertmanager has **no notifier wired**, so firing alerts are visible
+in its UI but go nowhere and nothing leaves the host. Point it at a channel
+(Slack, email, webhook) by adding a receiver in
+[`alerting/alertmanager/config.yml`](alerting/alertmanager/config.yml).
 
 ### Pre-provisioned datasources
 
