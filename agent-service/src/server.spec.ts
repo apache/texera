@@ -200,7 +200,7 @@ describe("agent names", () => {
     expect(names.sort()).toEqual(["Analyst", "Analyst (2)"]);
   });
 
-  test("releases the name of an agent that failed to initialize", async () => {
+  test("releases the reserved name when building the agent throws", async () => {
     const spy = spyOn(TexeraAgent.prototype, "initialize").mockRejectedValueOnce(new Error("boom"));
     try {
       expect((await createAgent({ name: "Analyst" })).status).toBe(500);
