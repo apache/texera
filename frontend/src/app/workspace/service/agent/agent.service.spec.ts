@@ -1290,7 +1290,6 @@ describe("AgentService", () => {
         executionTimeoutMinutes: 10,
         disabledTools: [],
         maxSteps: 10,
-        allowedOperatorTypes: [],
       });
     });
 
@@ -1321,20 +1320,13 @@ describe("AgentService", () => {
       expect(notification.error).toHaveBeenCalledWith("nope");
     });
 
-    it("falls back for system-info and operator-types failures", () => {
+    it("falls back for system-info failures", () => {
       let systemInfo: { systemPrompt: string; tools: unknown[] } | undefined;
       service.getSystemInfo("agent-1").subscribe(s => (systemInfo = s));
       httpMock
         .expectOne(r => r.url === "/api/agents/agent-1/system-info")
         .flush("boom", { status: 500, statusText: "Server Error" });
       expect(systemInfo).toEqual({ systemPrompt: "Unable to retrieve system prompt", tools: [] });
-
-      let operatorTypes: Array<{ type: string; description: string }> | undefined;
-      service.getAvailableOperatorTypes("agent-1").subscribe(t => (operatorTypes = t));
-      httpMock
-        .expectOne(r => r.url === "/api/agents/agent-1/operator-types")
-        .flush("boom", { status: 500, statusText: "Server Error" });
-      expect(operatorTypes).toEqual([]);
     });
   });
 
