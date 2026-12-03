@@ -37,7 +37,8 @@ class SerializationManager(val actorId: ActorVirtualIdentity) extends AmberLoggi
   }
 
   def restoreExecutorState(
-      chkpt: CheckpointState
+      chkpt: CheckpointState,
+      inputs: ExecutorInputs = ExecutorInputs.none
   ): (OperatorExecutor, Iterator[(TupleLike, Option[PortIdentity])]) = {
     val workerIdx = VirtualIdentityUtils
       .getWorkerIndex(actorId)
@@ -49,7 +50,7 @@ class SerializationManager(val actorId: ActorVirtualIdentity) extends AmberLoggi
     val workerCount = execInitMsg.totalWorkerCount
     val executor = execInitMsg.opExecInitInfo match {
       case OpExecWithClassName(className, descString) =>
-        ExecFactory.newExecFromJavaClassName(className, descString, workerIdx, workerCount)
+        ExecFactory.newExecFromJavaClassName(className, descString, workerIdx, workerCount, inputs)
       case OpExecWithCode(code, language) => ExecFactory.newExecFromJavaCode(code)
       case _                              => throw new UnsupportedOperationException("Unsupported OpExec type")
     }

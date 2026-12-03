@@ -69,6 +69,17 @@ class VFSURIFactorySpec extends AnyFlatSpec {
     assert(VFSURIFactory.decodeURI(stateURI).resourceType == VFSResourceType.STATE)
   }
 
+  "VFSURIFactory.stateURIBeside" should "name the state of the port that a result is of" in {
+    Seq(None, Some("user-2-foo")).foreach { warehouse =>
+      val baseURI =
+        VFSURIFactory.createPortBaseURI(workflowId, executionId, portId, warehouse)
+      assert(
+        VFSURIFactory.stateURIBeside(VFSURIFactory.resultURI(baseURI)) ==
+          VFSURIFactory.stateURI(baseURI)
+      )
+    }
+  }
+
   "VFSURIFactory.createRuntimeStatisticsURI" should "produce a runtimeStatistics URI without an opid segment" in {
     val uri = VFSURIFactory.createRuntimeStatisticsURI(workflowId, executionId)
     val path = uri.getPath
@@ -80,6 +91,19 @@ class VFSURIFactorySpec extends AnyFlatSpec {
     assert(eid == executionId)
     assert(globalPortIdOpt.isEmpty)
     assert(resourceType == VFSResourceType.RUNTIME_STATISTICS)
+  }
+
+  "VFSURIFactory.createExecutionLogURI" should "name the log of the execution, also in a warehouse" in {
+    val uri = VFSURIFactory.createExecutionLogURI(workflowId, executionId)
+    assert(uri == new URI("vfs:///wid/7/eid/11/executionlog"))
+    assert(
+      VFSURIFactory.decodeURI(uri) ==
+        VFSUriComponents(workflowId, executionId, None, VFSResourceType.EXECUTION_LOG)
+    )
+
+    val inWarehouse = VFSURIFactory.createExecutionLogURI(workflowId, executionId, Some("user-1"))
+    assert(inWarehouse == new URI("vfs:///wh/user-1/wid/7/eid/11/executionlog"))
+    assert(VFSURIFactory.decodeURI(inWarehouse).warehouse.contains("user-1"))
   }
 
   "VFSURIFactory.createConsoleMessagesURI" should "embed the operator id and the consoleMessages resource type" in {

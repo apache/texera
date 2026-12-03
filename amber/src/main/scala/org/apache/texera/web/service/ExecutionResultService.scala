@@ -23,27 +23,13 @@ import org.apache.pekko.actor.Cancellable
 import com.fasterxml.jackson.annotation.{JsonTypeInfo, JsonTypeName}
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.{
-  DocumentFactory,
-  ExecutionResultUris,
-  VFSURIFactory,
-  WarehouseReadGuard
-}
+import org.apache.texera.amber.core.storage.{DocumentFactory, WarehouseReadGuard}
 import org.apache.texera.amber.core.tuple.TupleUtils.convertTuplesToJson
 import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.storage.result._
 import org.apache.texera.amber.core.tuple.Tuple
-import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
-import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.enums.OutputModeEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.OperatorPortExecutionsDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.OperatorPortExecutions
-import org.apache.texera.amber.core.virtualidentity.{
-  ExecutionIdentity,
-  OperatorIdentity,
-  WorkflowIdentity
-}
+import org.apache.texera.amber.core.virtualidentity.{OperatorIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.core.workflow.{PhysicalOp, PhysicalPlan, PortIdentity}
 import org.apache.texera.amber.engine.architecture.coordinator.{
@@ -68,54 +54,15 @@ import org.apache.texera.web.model.websocket.event.{
   WebResultUpdateEvent
 }
 import org.apache.texera.web.model.websocket.request.ResultPaginationRequest
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
-import org.apache.texera.web.service.WorkflowExecutionService.getLatestExecutionId
-import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
+import org.apache.texera.web.storage.{ExecutionStateStore, ResultUris, WorkflowStateStore}
 
+import java.net.URI
 import java.util.UUID
 import scala.collection.mutable
 import scala.concurrent.duration.DurationInt
 import scala.language.existentials
 
 object ExecutionResultService {
-
-  /**
-    * Callback body for `OperatorPortResultUriAvailable`: persist the URI to
-    * `operator_port_executions`. Lives on the companion (not the class) so
-    * tests and fixture-row writers can drive the same insert as the
-    * production callback without re-implementing the schema mapping.
-    *
-    * `executionId` comes from the caller rather than the event payload —
-    * the engine→web event is execution-scoped, so re-encoding the eid into
-    * the wire and decoding it on receipt would be redundant.
-    */
-  def persistOperatorPortResultUri(
-      executionId: ExecutionIdentity,
-      evt: OperatorPortResultUriAvailable
-  ): Unit = {
-    val pojo = new OperatorPortExecutions()
-    pojo.setWorkflowExecutionId(executionId.id.toInt)
-    pojo.setGlobalPortId(evt.globalPortId.serializeAsString)
-    pojo.setResultUri(evt.uri.toString)
-    pojo.setOutputMode(toOutputModeEnum(evt.mode))
-    new OperatorPortExecutionsDao(
-      SqlServer.getInstance().createDSLContext().configuration()
-    ).insert(pojo)
-  }
-
-  /**
-    * The stored form of a port's output mode. Recorded with the URI so that a finished
-    * execution's results can be listed without the engine's physical plan (#8994).
-    * output_mode_enum in sql/texera_ddl.sql mirrors OutputMode.
-    */
-  private[service] def toOutputModeEnum(mode: OutputMode): OutputModeEnum =
-    mode match {
-      case OutputMode.SET_SNAPSHOT    => OutputModeEnum.SET_SNAPSHOT
-      case OutputMode.SET_DELTA       => OutputModeEnum.SET_DELTA
-      case OutputMode.SINGLE_SNAPSHOT => OutputModeEnum.SINGLE_SNAPSHOT
-      case OutputMode.Unrecognized(_) =>
-        throw new RuntimeException(s"Unrecognized output mode: $mode")
-    }
 
   private val defaultPageSize: Int = 5
 
@@ -137,11 +84,13 @@ object ExecutionResultService {
     *   - for insert-retract delta: the union of all delta outputs, not compacted to a snapshot
     *
     * Produces the WebResultUpdate to send to frontend from a result update from the engine.
+    *
+    * @param storageUri where the result is; None until a region with the operator is scheduled.
     */
   private def convertWebResultUpdate(
       workflowIdentity: WorkflowIdentity,
-      executionId: ExecutionIdentity,
       physicalOps: List[PhysicalOp],
+      storageUri: Option[URI],
       oldTupleCount: Int,
       newTupleCount: Int
   ): WebResultUpdate = {
@@ -170,17 +119,10 @@ object ExecutionResultService {
       }
     }
 
-    // Cannot assume the storage is available at this point. The storage object is only available
-    // after a region is scheduled to execute.
-    val storageUriOption = ExecutionResultUris.getResultUriByLogicalPortId(
-      executionId,
-      physicalOps.head.id.logicalOpId,
-      PortIdentity()
-    )
-    storageUriOption match {
-      case Some(storageUri) =>
+    storageUri match {
+      case Some(uri) =>
         val storage: VirtualDocument[Tuple] =
-          DocumentFactory.openDocument(storageUri)._1.asInstanceOf[VirtualDocument[Tuple]]
+          DocumentFactory.openDocument(uri)._1.asInstanceOf[VirtualDocument[Tuple]]
         val webUpdate = webOutputMode match {
           case PaginationMode() =>
             val numTuples = storage.getCount
@@ -262,40 +204,44 @@ object ExecutionResultService {
   */
 class ExecutionResultService(
     workflowIdentity: WorkflowIdentity,
-    computingUnitId: Int,
     val workflowStateStore: WorkflowStateStore
 ) extends SubscriptionManager
     with LazyLogging {
   private val resultPullingFrequency = ApplicationConfig.executionResultPollingInSecs
-  private var resultUpdateCancellable: Cancellable = _
+  private var resultUpdateCancellable: Cancellable = Cancellable.alreadyCancelled
+
+  // Where the results of the execution are that this service was last attached to. The requests for
+  // its pages come on other threads.
+  @volatile private var attachedResultUris = new ResultUris
 
   def attachToExecution(
-      executionId: ExecutionIdentity,
       stateStore: ExecutionStateStore,
       physicalPlan: PhysicalPlan,
       client: AmberClient
   ): Unit = {
-    if (resultUpdateCancellable != null && !resultUpdateCancellable.isCancelled) {
+    if (!resultUpdateCancellable.isCancelled) {
       resultUpdateCancellable.cancel()
     }
 
     unsubscribeAll()
+    val resultUris = stateStore.resultUris
+    attachedResultUris = resultUris
 
     addSubscription(stateStore.metadataStore.getStateObservable.subscribe {
       newState: ExecutionMetadataStore =>
         {
           if (newState.state == RUNNING) {
-            if (resultUpdateCancellable == null || resultUpdateCancellable.isCancelled) {
+            if (resultUpdateCancellable.isCancelled) {
               resultUpdateCancellable = AmberRuntime
                 .scheduleRecurringCallThroughActorSystem(
                   2.seconds,
                   resultPullingFrequency.seconds
                 ) {
-                  onResultUpdate(executionId, physicalPlan)
+                  onResultUpdate(resultUris, physicalPlan)
                 }
             }
           } else {
-            if (resultUpdateCancellable != null) resultUpdateCancellable.cancel()
+            resultUpdateCancellable.cancel()
           }
         }
     })
@@ -309,30 +255,25 @@ class ExecutionResultService(
             logger.info("Workflow execution terminated. Stop update results.")
             if (resultUpdateCancellable.cancel() || resultUpdateCancellable.isCancelled) {
               // immediately perform final update
-              onResultUpdate(executionId, physicalPlan)
+              onResultUpdate(resultUris, physicalPlan)
             }
           }
         })
     )
 
     addSubscription(
-      client.registerCallback[FatalError](_ =>
-        if (resultUpdateCancellable != null) {
-          resultUpdateCancellable.cancel()
-        }
-      )
+      client.registerCallback[FatalError](_ => resultUpdateCancellable.cancel())
     )
 
     // Must be registered before the workflow starts. The engine fires
     // OperatorPortResultUriAvailable as soon as each port's storage doc
     // is materialized; if no subscriber is attached at that point the
-    // URI is silently never persisted to operator_port_executions, which
-    // means the dashboard can later compute results just fine but can
-    // never look them up. Today the WS and sync REST entry points both
-    // call attachToExecution before startWorkflow — keep that ordering.
+    // URI is lost, which means that the result can never be looked up.
+    // Today the WS and sync REST entry points both call
+    // attachToExecution before startWorkflow — keep that ordering.
     addSubscription(
       client.registerCallback[OperatorPortResultUriAvailable](evt =>
-        ExecutionResultService.persistOperatorPortResultUri(executionId, evt)
+        resultUris.add(evt.globalPortId, evt.uri)
       )
     )
 
@@ -349,14 +290,15 @@ class ExecutionResultService(
           .foreach {
             case (opId, info) =>
               val oldInfo = oldState.resultInfo.getOrElse(opId, OperatorResultMetadata())
+              // using the first port for now. TODO: support multiple ports
+              val storageUri = resultUris.of(opId, PortIdentity())
               buf(opId.id) = ExecutionResultService.convertWebResultUpdate(
                 workflowIdentity,
-                executionId,
                 physicalPlan.getPhysicalOpsOfLogicalOp(opId),
+                storageUri,
                 oldInfo.tupleCount,
                 info.tupleCount
               )
-              // using the first port for now. TODO: support multiple ports
               val outputPortsMap = physicalPlan
                 .getPhysicalOpsOfLogicalOp(opId)
                 .headOption
@@ -369,19 +311,8 @@ class ExecutionResultService(
               }
 
               if (!hasSingleSnapshot) {
-                val storageUri = ExecutionResultUris
-                  .getResultUriByLogicalPortId(
-                    executionId,
-                    opId,
-                    PortIdentity()
-                  )
-
-                if (storageUri.nonEmpty) {
-                  val opStorage = DocumentFactory.openDocument(storageUri.get)._1
-
-                  allTableStats(opId.id) = opStorage.getTableStatistics
-                  WorkflowExecutionsResource.updateRuntimeStatsSize(executionId)
-                  WorkflowExecutionsResource.updateConsoleMessageSize(executionId, opId)
+                storageUri.foreach { uri =>
+                  allTableStats(opId.id) = DocumentFactory.openDocument(uri)._1.getTableStatistics
                 }
               }
           }
@@ -401,15 +332,15 @@ class ExecutionResultService(
 
   }
 
+  /**
+    * Answers a page of a result of the execution that this service was last attached to. The page is
+    * empty if that execution does not store the result, or if there is none, as on a computing unit that
+    * was restarted.
+    */
   def handleResultPagination(request: ResultPaginationRequest): TexeraWebSocketEvent = {
     // calculate from index (pageIndex starts from 1 instead of 0)
     val from = request.pageSize * (request.pageIndex - 1)
-    val latestExecutionId = getLatestExecutionId(workflowIdentity, computingUnitId).getOrElse(
-      throw new IllegalStateException("No execution is recorded")
-    )
-
-    val storageUriOption = ExecutionResultUris.getResultUriByLogicalPortId(
-      latestExecutionId,
+    val storageUriOption = attachedResultUris.of(
       OperatorIdentity(request.operatorID),
       PortIdentity(request.portIndex)
     )
@@ -459,51 +390,28 @@ class ExecutionResultService(
     }
   }
 
-  private def onResultUpdate(executionId: ExecutionIdentity, physicalPlan: PhysicalPlan): Unit = {
+  private def onResultUpdate(resultUris: ResultUris, physicalPlan: PhysicalPlan): Unit = {
     workflowStateStore.resultStore.updateState { _ =>
-      val newInfo: Map[OperatorIdentity, OperatorResultMetadata] = {
-        ExecutionResultUris
-          .getResultUrisByExecutionId(executionId)
+      val newInfo: Map[OperatorIdentity, OperatorResultMetadata] =
+        resultUris.all.collect {
           // One entry per operator, so it follows the first output port, as the result updates do.
           // Keyed by operator, a second port's count would otherwise replace the first's.
-          .filter(uri =>
-            VFSURIFactory.decodeURI(uri).globalPortId.exists(_.portId == PortIdentity())
-          )
-          .map(uri => {
-            val document = DocumentFactory.openDocument(uri)._1
-            val count = document.getCount
-
-            val globalPortIdOption = VFSURIFactory.decodeURI(uri).globalPortId
+          case (globalPortId, uri) if globalPortId.portId == PortIdentity() =>
+            val count = DocumentFactory.openDocument(uri)._1.getCount
 
             // Retrieve the mode of the specified output port
             val mode = physicalPlan
-              .getPhysicalOpsOfLogicalOp(globalPortIdOption.get.opId.logicalOpId)
-              .flatMap(_.outputPorts.get(globalPortIdOption.get.portId))
+              .getPhysicalOpsOfLogicalOp(globalPortId.opId.logicalOpId)
+              .flatMap(_.outputPorts.get(globalPortId.portId))
               .map(_._1.mode)
               .head
-
-            // Recorded here, on every poll and once more when the run ends, rather than in the
-            // diff handler, which runs once per connected browser and not at all without one.
-            if (mode != OutputMode.SINGLE_SNAPSHOT) {
-              WorkflowExecutionsResource.updateResultSizeAndCount(
-                executionId,
-                globalPortIdOption.get,
-                document.getTotalFileSize,
-                count
-              )
-            }
 
             val changeDetector =
               if (mode == OutputMode.SET_SNAPSHOT) {
                 UUID.randomUUID.toString
               } else ""
-            (
-              globalPortIdOption.get.opId.logicalOpId,
-              OperatorResultMetadata(count.toInt, changeDetector)
-            )
-          })
-          .toMap
-      }
+            globalPortId.opId.logicalOpId -> OperatorResultMetadata(count.toInt, changeDetector)
+        }
       WorkflowResultStore(newInfo)
     }
   }

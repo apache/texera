@@ -1,0 +1,205 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+// The physical plan of one execution as data: what the Amber engine needs to execute it.
+// PhysicalPlanCodec writes it as JSON with these field names, and reads it back. An operator that is
+// changed while the execution is paused has the same format (StoredOperatorUpdate).
+//
+// As in every proto3 JSON, a field at its default value is left out, and one that is left out
+// reads as its default. A computing unit can be older than the service that made the plan, so once
+// a version of this format is released, a change to it needs a new PhysicalPlanCodec.FormatVersion.
+// That includes a change to the messages of the other files that it uses.
+
+syntax = "proto3";
+
+package org.apache.texera.amber.core;
+
+import "google/protobuf/empty.proto";
+import "org/apache/texera/amber/core/executor.proto";
+import "org/apache/texera/amber/core/virtualidentity.proto";
+import "org/apache/texera/amber/core/workflow.proto";
+import "scalapb/scalapb.proto";
+
+option (scalapb.options) = {
+  scope: FILE,
+  preserve_unknown_fields: false,
+  // so that the codec does not compile until it writes a new field
+  no_default_values_in_constructor: true
+};
+
+message StoredPhysicalPlan {
+  // The version that the plan is written in. A reader refuses any other.
+  int32 formatVersion = 1;
+  WorkflowIdentity workflowId = 2;
+  ExecutionIdentity executionId = 3;
+  StoredWorkflowSettings settings = 4;
+  // The warehouse that the execution writes to. Absent: the shared default one.
+  optional string warehouse = 5;
+  // Every schema that a port has, once. A port names its schema by the position in this list, since
+  // many ports have the same one, and a table can have thousands of columns.
+  repeated StoredSchema schemas = 12;
+  // Every operator once, in the order of their ids. They all belong to the plan's workflow and
+  // execution.
+  repeated StoredPhysicalOp operators = 6;
+  // Every link once. A port lists the links that join it in this order.
+  repeated PhysicalLink links = 7;
+  // What to replay of an earlier execution. Absent: nothing.
+  StoredReplaySource replay = 8;
+  // Where the execution writes its replay log, an absolute URI. Absent: it writes none.
+  optional string replayLogLocation = 9;
+  // How many seconds each logical operator took in the last successful execution of the workflow, by
+  // its id. The workflow can have changed since, so an operator can be missing, and one can be named
+  // that the plan does not have.
+  map<string, double> costHints = 10;
+  // The namespace of the Iceberg catalog, in the warehouse, that the execution has for its tables.
+  // Absent: none was created yet.
+  optional string namespace = 11;
+}
+
+// The replay log of an earlier execution, up to one interaction.
+message StoredReplaySource {
+  // Where the log is, an absolute URI.
+  string logLocation = 1;
+  // The id of the embedded control message to replay up to.
+  string interaction = 2;
+}
+
+message StoredWorkflowSettings {
+  enum ExecutionMode {
+    EXECUTION_MODE_UNSPECIFIED = 0;
+    PIPELINED = 1;
+    MATERIALIZED = 2;
+  }
+  int32 dataTransferBatchSize = 1;
+  ExecutionMode executionMode = 2;
+  // The output ports whose results are kept.
+  repeated GlobalPortIdentity outputPortsNeedingStorage = 3;
+}
+
+message StoredPhysicalOp {
+  enum LocationPreference {
+    NO_PREFERENCE = 0;
+    PREFER_COORDINATOR = 1;
+    ROUND_ROBIN = 2;
+  }
+  PhysicalOpIdentity id = 1;
+  OpExecInitInfo opExecInitInfo = 2;
+  bool parallelizable = 3;
+  LocationPreference locationPreference = 4;
+  // Entry i is what the operator requires of the input on port i. Of a source operator, the first
+  // entry is how its output is partitioned.
+  repeated StoredPartitionRequirement partitionRequirement = 5;
+  StoredPartitionRule outputPartitionRule = 6;
+  repeated StoredInputPort inputPorts = 7;
+  repeated StoredOutputPort outputPorts = 8;
+  bool isOneToManyOp = 9;
+  bool requiresMaterializedExecution = 10;
+  bool isLoopStart = 11;
+  // Absent: as many workers as the engine gives an operator by default.
+  optional int32 suggestedWorkerNum = 12;
+  // The datasets and models that the operator's code reads: the repository of each, at one commit,
+  // as "<repositoryName>:<commitHash>". The code names them the same way, and the computing unit
+  // puts its own directories there (UdfRepositoryDirectories).
+  repeated string repositoryMounts = 13;
+  // Absent: the operator reads nothing from outside the execution.
+  OperatorInputs inputs = 15;
+  // The name of the Python virtual environment on the computing unit that the operator's workers
+  // run in. Empty: the engine's own environment.
+  string pveName = 16;
+}
+
+message StoredPartitionRequirement {
+  // Absent: the operator requires nothing.
+  StoredPartitionInfo partition = 1;
+}
+
+message StoredPartitionInfo {
+  oneof kind {
+    StoredHashPartition hash = 1;
+    StoredRangePartition range = 2;
+    google.protobuf.Empty single = 3;
+    google.protobuf.Empty oneToOne = 4;
+    google.protobuf.Empty broadcast = 5;
+    google.protobuf.Empty unknown = 6;
+  }
+}
+
+message StoredHashPartition {
+  // Empty: on every attribute.
+  repeated string attributeNames = 1;
+}
+
+message StoredRangePartition {
+  repeated string attributeNames = 1;
+  int64 rangeMin = 2;
+  int64 rangeMax = 3;
+}
+
+// How the output is partitioned, given how the inputs are: see PartitionRule.
+message StoredPartitionRule {
+  oneof rule {
+    google.protobuf.Empty firstInput = 1;
+    google.protobuf.Empty keepKeyedInput = 2;
+    StoredPartitionInfo fixed = 3;
+  }
+}
+
+message StoredInputPort {
+  InputPort port = 1;
+  // The position of its schema in StoredPhysicalPlan.schemas.
+  optional int32 schema = 2;
+}
+
+message StoredOutputPort {
+  OutputPort port = 1;
+  // The position of its schema in StoredPhysicalPlan.schemas.
+  optional int32 schema = 2;
+}
+
+message StoredSchema {
+  repeated StoredAttribute attributes = 1;
+}
+
+message StoredAttribute {
+  // The names of org.apache.texera.amber.core.tuple.AttributeType.
+  enum AttributeType {
+    ATTRIBUTE_TYPE_UNSPECIFIED = 0;
+    STRING = 1;
+    INTEGER = 2;
+    LONG = 3;
+    DOUBLE = 4;
+    BOOLEAN = 5;
+    TIMESTAMP = 6;
+    BINARY = 7;
+    LARGE_BINARY = 8;
+    ANY = 9;
+  }
+  string attributeName = 1;
+  AttributeType attributeType = 2;
+}
+
+// What an operator of a paused execution executes once the execution goes on.
+message StoredOperatorUpdate {
+  // As in StoredPhysicalPlan.
+  int32 formatVersion = 1;
+  ExecutionIdentity executionId = 2;
+  // One of the operators of the execution's plan.
+  PhysicalOpIdentity opId = 3;
+  OpExecInitInfo opExecInitInfo = 4;
+  // As in StoredPhysicalOp.
+  repeated string repositoryMounts = 5;
+}

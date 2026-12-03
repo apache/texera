@@ -20,10 +20,12 @@
 package org.apache.texera.amber.engine.architecture.worker.managers
 
 import org.apache.texera.amber.core.executor.{
+  ExecutorInputs,
   OpExecInitInfo,
   OpExecWithClassName,
   OpExecWithCode,
-  OperatorExecutor
+  OperatorExecutor,
+  OperatorInputs
 }
 import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
 import org.apache.texera.amber.core.virtualidentity.{
@@ -91,6 +93,16 @@ class SerializationManagerSpec extends AnyFlatSpec {
     assert(executor.isInstanceOf[SerializationManagerSpec.NoArgExec])
     // Non-CheckpointSupport executor → empty restoration iterator.
     assert(iter.toList.isEmpty)
+  }
+
+  it should "give the inputs of the worker to the executor that it restores" in {
+    val mgr = new SerializationManager(workerActorId)
+    mgr.setOpInitialization(
+      mkRequest(OpExecWithClassName(classOf[SerializationManagerSpec.ReadingExec].getName, "desc"))
+    )
+    val inputs = new ExecutorInputs(OperatorInputs(csvParserMaxColumns = Some(7)))
+    val (executor, _) = mgr.restoreExecutorState(new CheckpointState(), inputs)
+    assert(executor.asInstanceOf[SerializationManagerSpec.ReadingExec].inputs eq inputs)
   }
 
   it should "throw UnsupportedOperationException on OpExecInitInfo.Empty (unsupported variant)" in {
@@ -168,6 +180,10 @@ object SerializationManagerSpec {
   // the companion (top-level binary name) so Class.forName + the no-arg
   // constructor reach it without an enclosing-instance reference.
   class NoArgExec extends OperatorExecutor {
+    override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
+  }
+
+  class ReadingExec(desc: String, val inputs: ExecutorInputs) extends OperatorExecutor {
     override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
   }
 

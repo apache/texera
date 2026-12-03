@@ -35,6 +35,17 @@ spec:
       backendRefs:
         - name: workflow-computing-unit-manager-svc
           port: 8888
+    # The account's saved Python environments are served by the webserver, not by a computing
+    # unit. This prefix is longer than the dynamic route's /api/pve, so it wins (the longest
+    # PathPrefix match takes precedence across routes) and the request never reaches the
+    # unit-scoped authorization, which has no computing-unit id to check for it (#9767).
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/pve/db
+      backendRefs:
+        - name: webserver-svc
+          port: 8080
     # The curated-image catalogue lives on the computing-unit manager, not the webserver.
     # Without its own rule it falls through to the /api catch-all and every request 404s.
     - matches:
@@ -149,6 +160,30 @@ spec:
       backendRefs:
         - name: python-language-server-svc
           port: 3000
+    # Creating an execution, and changing an operator of one, compiles the workflow and mounts what
+    # its UDFs need before it is answered, which can take longer than Envoy's 15s default. Envoy
+    # Gateway ranks this regex above the path prefixes.
+    - matches:
+        - path:
+            type: RegularExpression
+            value: "^/api/executions(/\\d+/updates)?$"
+          method: POST
+      timeouts:
+        request: "180s"
+      backendRefs:
+        - name: webserver-svc
+          port: 8080
+    # An export streams a whole result, so Envoy's 15s default would cut it off mid-body. "0s" also
+    # drops the stream idle timeout, as for a version zip above.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/executions/result/export
+      timeouts:
+        request: "0s"
+      backendRefs:
+        - name: webserver-svc
+          port: 8080
     - matches:
         - path:
             type: PathPrefix
@@ -177,12 +212,6 @@ spec:
         - path:
             type: PathPrefix
             value: /wsapi
-        - path:
-            type: RegularExpression
-            value: "^/api/executions/\\d+/stats/\\d+$"
-        - path:
-            type: PathPrefix
-            value: /api/executions/result/export
         - path:
             type: PathPrefix
             value: /api/pve

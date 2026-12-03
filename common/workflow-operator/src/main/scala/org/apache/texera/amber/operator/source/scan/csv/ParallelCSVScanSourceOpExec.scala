@@ -19,27 +19,27 @@
 
 package org.apache.texera.amber.operator.source.scan.csv
 
-import org.apache.texera.amber.core.executor.SourceOperatorExecutor
-import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.executor.{ExecutorInputs, SourceOperatorExecutor}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeTypeUtils, TupleLike}
 import org.apache.texera.amber.operator.source.BufferedBlockReader
 import org.apache.texera.amber.operator.source.scan.{ScanRowParseError, SkippedRowReporter}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.tukaani.xz.SeekableFileInputStream
 
-import java.net.URI
 import java.util
 import scala.collection.compat.immutable.ArraySeq
 
 class ParallelCSVScanSourceOpExec private[csv] (
     descString: String,
     idx: Int = 0,
-    workerCount: Int = 1
+    workerCount: Int = 1,
+    inputs: ExecutorInputs = ExecutorInputs.none
 ) extends SourceOperatorExecutor {
   val desc: ParallelCSVScanSourceOpDesc =
     objectMapper.readValue(descString, classOf[ParallelCSVScanSourceOpDesc])
+  private val input = inputs.open(desc.fileName.get)
   private var reader: BufferedBlockReader = _
-  private val schema = desc.sourceSchema()
+  private val schema = desc.inferSchema(input)
   private val skippedRows = new SkippedRowReporter()
 
   override def getWarnings: Seq[String] = skippedRows.warnings
@@ -103,9 +103,9 @@ class ParallelCSVScanSourceOpExec private[csv] (
     }.filter(tuple => tuple != null)
 
   override def open(): Unit = {
-    // here, the stream requires to be seekable, so datasetFileDesc creates a temp file here
+    // here, the stream requires to be seekable, so the input is copied to a temp file here
     // TODO: consider a better way
-    val file = DocumentFactory.openReadonlyDocument(new URI(desc.fileName.get)).asFile()
+    val file = input.asFile()
     val totalBytes: Long = file.length()
     // TODO: add support for limit
     // TODO: add support for offset
@@ -128,6 +128,11 @@ class ParallelCSVScanSourceOpExec private[csv] (
     if (startOffset == 0 && desc.hasHeader) reader.readLine
   }
 
-  override def close(): Unit = reader.close()
+  override def close(): Unit = {
+    if (reader != null) {
+      reader.close()
+    }
+    input.close()
+  }
 
 }

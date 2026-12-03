@@ -46,6 +46,7 @@ from core.architecture.packaging.output_manager import OutputManager
 from core.models import State, StateFrame
 from core.models.internal_queue import DataElement, InternalQueue
 from core.storage.document_factory import DocumentFactory
+from core.storage.execution_namespace import ExecutionNamespace
 from core.storage.iceberg.iceberg_catalog_instance import IcebergCatalogInstance
 from core.storage.runnables.input_port_materialization_reader_runnable import (
     InputPortMaterializationReaderRunnable,
@@ -72,8 +73,7 @@ from proto.org.apache.texera.amber.engine.architecture.sendsemantics import (
 # We don't initialize `StorageConfig` here: other test modules (e.g.
 # test_iceberg_document.py) also call `StorageConfig.initialize` at
 # import time, and the class rejects re-initialization with
-# RuntimeError. Whichever module gets collected first wins; we adopt
-# its namespaces below.
+# RuntimeError. Whichever module gets collected first wins.
 _WAREHOUSE_DIR = tempfile.mkdtemp(prefix="texera-state-e2e-warehouse-")
 
 
@@ -88,11 +88,10 @@ def sqlite_iceberg_catalog():
     fast, infra-free unit test -- the materialization logic it exercises is
     catalog-agnostic, so the sqlite backend exercises the same code path.
 
-    Module-scoped so all tests in this file share one warehouse, and so
-    namespace creation only happens once. We save/restore the
-    `IcebergCatalogInstance` cache so other test modules that expect
-    a real postgres-backed catalog (e.g. test_iceberg_document.py) are
-    not affected by our replacement.
+    Module-scoped so all tests in this file share one warehouse. We
+    save/restore the `IcebergCatalogInstance` cache so other test modules
+    that expect a real postgres-backed catalog (e.g. test_iceberg_document.py)
+    are not affected by our replacement.
     """
     # Some other test module may have initialized StorageConfig already
     # (it has a single-init lock). If nothing has initialized it yet,
@@ -106,8 +105,6 @@ def sqlite_iceberg_catalog():
             postgres_password="unused",
             rest_catalog_uri="unused",
             rest_catalog_warehouse_name="unused",
-            table_result_namespace="operator-port-result",
-            table_state_namespace="operator-port-state",
             directory_path=_WAREHOUSE_DIR,
             commit_batch_size=4096,
             s3_endpoint="unused",
@@ -126,10 +123,8 @@ def sqlite_iceberg_catalog():
             "warehouse": f"file://{_WAREHOUSE_DIR}",
         },
     )
-    # Adopt whatever namespaces StorageConfig already has -- those are
-    # the ones DocumentFactory will route into.
-    catalog.create_namespace_if_not_exists(StorageConfig.ICEBERG_TABLE_RESULT_NAMESPACE)
-    catalog.create_namespace_if_not_exists(StorageConfig.ICEBERG_TABLE_STATE_NAMESPACE)
+    # Of the execution that _fresh_base_uri names.
+    catalog.create_namespace(ExecutionNamespace.name_of(ExecutionIdentity(id=0)))
     IcebergCatalogInstance.replace_instance(catalog)
     try:
         yield catalog

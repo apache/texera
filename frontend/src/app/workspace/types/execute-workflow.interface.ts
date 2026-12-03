@@ -23,6 +23,7 @@
  * These interfaces confront to the backend API.
  */
 
+import { WorkflowSettings } from "../../common/type/workflow";
 import { OperatorCurrentTuples, WorkflowFatalError } from "./workflow-websocket.interface";
 
 export interface PortIdentity
@@ -58,6 +59,29 @@ export interface LogicalPlan
     opsToViewResult?: string[];
     opsToReuseResult?: string[];
   }> {}
+
+/** The earlier execution to replay, and the id of the interaction to replay up to. */
+export interface ReplayExecutionInfo
+  extends Readonly<{
+    eid: number;
+    interaction: string;
+  }> {}
+
+/** What the Dashboard Service is asked to execute, and how. */
+export interface CreateExecutionRequest
+  extends Readonly<{
+    wid: number;
+    computingUnitId: number;
+    logicalPlan: LogicalPlan;
+    engineVersion: string;
+    executionName: string;
+    workflowSettings: WorkflowSettings;
+    emailNotificationEnabled: boolean;
+    // the warehouse the execution writes to (#7817); none while per-user warehouses are disabled
+    warehouseId?: number;
+    replayFromExecution?: ReplayExecutionInfo;
+  }> {}
+
 export enum OperatorState {
   Uninitialized = "Uninitialized",
   Initializing = "Initializing",

@@ -29,7 +29,8 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
   EmptyReturn,
-  TakeGlobalCheckpointResponse
+  TakeGlobalCheckpointResponse,
+  WorkflowAggregatedState
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.architecture.rpc.coordinatorservice.CoordinatorServiceFs2Grpc
@@ -63,12 +64,18 @@ class ExecutionRuntimeServiceSpec
   }
 
   /** Records resume wiring while skipping constructor-time client and workflow subscriptions. */
-  private final class RecordingReconfigurationService
-      extends ExecutionReconfigurationService(client = null, stateStore = null, workflow = null) {
+  private final class RecordingReconfigurationService(executionState: () => WorkflowAggregatedState)
+      extends ExecutionReconfigurationService(
+        client = null,
+        stateStore = null,
+        workflow = null
+      ) {
     var resumeCallCount = 0
+    var stateOnResume: Option[WorkflowAggregatedState] = None
 
     override def performReconfigurationOnResume(): Unit = {
       resumeCallCount += 1
+      stateOnResume = Some(executionState())
     }
 
     override protected def registerWorkerCompletionCallback(): Unit = {}
@@ -101,18 +108,15 @@ class ExecutionRuntimeServiceSpec
     val stateStore = new ExecutionStateStore
     val errors = ListBuffer.empty[Throwable]
     val wsInput = new WebsocketInput(errors += _)
-    val reconfigurationService = new RecordingReconfigurationService
+    val reconfigurationService =
+      new RecordingReconfigurationService(() => stateStore.metadataStore.getState.state)
 
     val runtime = new ExecutionRuntimeService(
       client,
       stateStore,
       wsInput,
       reconfigurationService,
-      logConf,
-      workflowId = 7L,
-      emailNotificationEnabled = false,
-      userEmailOpt = None,
-      sessionUri = new URI("https://texera.example/session")
+      logConf
     )
     new Fixture(
       client,
@@ -150,6 +154,8 @@ class ExecutionRuntimeServiceSpec
         .expects(EmptyRequest(), ())
         .onCall { (_: EmptyRequest, _: Unit) =>
           f.reconfigurationService.resumeCallCount shouldBe 1
+          // A change of an operator is refused from here on: it would not be made.
+          f.reconfigurationService.stateOnResume shouldBe Some(RESUMING)
           resumeResult
         }
 

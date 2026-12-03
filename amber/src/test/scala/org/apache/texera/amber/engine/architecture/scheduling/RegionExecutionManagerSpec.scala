@@ -22,15 +22,26 @@ package org.apache.texera.amber.engine.architecture.scheduling
 import com.twitter.util.{Future, JavaTimer, Time, Timer}
 import org.apache.pekko.actor.{ActorSystem, Props}
 import org.apache.pekko.testkit.TestKit
-import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName}
-import org.apache.texera.amber.core.storage.VFSURIFactory
-import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
+import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  ExecutionTables,
+  IcebergExecutionNamespaces,
+  VFSResourceType,
+  VFSURIFactory
+}
+import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.core.virtualidentity.{
+  ActorVirtualIdentity,
+  ChannelIdentity,
+  ExecutionIdentity
+}
+import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.core.workflow.{
-  ExecutionTimeBinding,
   GlobalPortIdentity,
   OutputPort,
   PhysicalOp,
-  PortIdentity
+  PortIdentity,
+  RepositoryMounts
 }
 import org.apache.texera.amber.core.workflow.WorkflowContext.{
   DEFAULT_EXECUTION_ID,
@@ -50,7 +61,7 @@ import org.apache.texera.amber.engine.architecture.scheduling.config.{
 import org.apache.texera.amber.engine.architecture.worker.statistics.WorkerState
 import org.apache.texera.amber.engine.common.{AmberRuntime, RecordingInlineTimer}
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
-import org.scalatest.BeforeAndAfterAll
+import org.scalatest.{BeforeAndAfterAll, LoneElement}
 import org.scalatest.flatspec.AnyFlatSpecLike
 
 import java.util.concurrent.{CountDownLatch, TimeUnit}
@@ -74,6 +85,7 @@ class RegionExecutionManagerSpec
     extends TestKit(ActorSystem("RegionExecutionManagerSpec", AmberRuntime.pekkoConfig))
     with AnyFlatSpecLike
     with BeforeAndAfterAll
+    with LoneElement
     with RegionExecutionManagerTestSupport {
 
   override def afterAll(): Unit = {
@@ -107,53 +119,47 @@ class RegionExecutionManagerSpec
     assertControlChannelsAreRemoved(fixture)
   }
 
-  it should "mount the region's repositories before initializing any executor" in {
-    val binding = new ExecutionTimeBinding {
-      override def opExecInitInfo: OpExecInitInfo = OpExecWithClassName("bound")
-      override def mountLocators: Set[String] = Set("dataset-1:abc123")
-    }
-    // What had been sent to workers at the moment the mount was asked for.
-    val mounts = mutable.ArrayBuffer[(Set[String], Seq[String])]()
+  private val mounts = Some(RepositoryMounts(Set("dataset-1:abc123")))
+
+  it should "wait for the mounts of the region before initializing any executor" in {
+    // What had been sent to workers at the moment the mounts were waited for.
+    val waits = mutable.ArrayBuffer[(Set[String], Seq[String])]()
     var probe: CoordinatorRpcProbe = null
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => None,
-      physicalOp = createSourceOp("test-op").withExecutionTimeBinding(Some(binding)),
-      ensureMounted = locators => mounts += ((locators, probe.methodTrace))
+      physicalOp = createSourceOp("test-op").withRepositoryMounts(mounts),
+      awaitMounted = locators => waits += ((locators, probe.methodTrace))
     )
     probe = fixture.rpcProbe
 
     launchRegion(fixture.manager)
 
-    assert(mounts.map(_._1) == Seq(Set("dataset-1:abc123")))
-    assert(!mounts.head._2.contains(InitializeExecutor))
+    assert(waits.map(_._1) == Seq(Set("dataset-1:abc123")))
+    assert(!waits.head._2.contains(InitializeExecutor))
     assert(fixture.rpcProbe.methodTrace.contains(InitializeExecutor))
   }
 
-  it should "fail the region without initializing any executor when a mount is refused" in {
-    val binding = new ExecutionTimeBinding {
-      override def opExecInitInfo: OpExecInitInfo = OpExecWithClassName("bound")
-      override def mountLocators: Set[String] = Set("dataset-1:abc123")
-    }
+  it should "fail the region without initializing any executor when a mount does not appear" in {
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => None,
-      physicalOp = createSourceOp("test-op").withExecutionTimeBinding(Some(binding)),
-      ensureMounted = _ => throw new RuntimeException("the mount request was refused: HTTP 403")
+      physicalOp = createSourceOp("test-op").withRepositoryMounts(mounts),
+      awaitMounted = _ => throw new RuntimeException("dataset-1:abc123 did not appear as a mount")
     )
 
     val failure = intercept[RuntimeException](launchRegion(fixture.manager))
 
-    assert(failure.getMessage.contains("HTTP 403"))
+    assert(failure.getMessage.contains("did not appear as a mount"))
     assert(!fixture.rpcProbe.methodTrace.contains(InitializeExecutor))
   }
 
-  it should "not mount anything for a region whose operators name nothing" in {
-    val mounts = mutable.ArrayBuffer[Set[String]]()
+  it should "wait for no mount when the operators of a region name nothing" in {
+    val waits = mutable.ArrayBuffer[Set[String]]()
     val fixture =
-      createSingleRegionFixture(endWorkerResponse = _ => None, ensureMounted = mounts += _)
+      createSingleRegionFixture(endWorkerResponse = _ => None, awaitMounted = waits += _)
 
     launchRegion(fixture.manager)
 
-    assert(mounts.isEmpty)
+    assert(waits.isEmpty)
   }
 
   it should "retry EndWorker failures and delay gracefulStop until a retry succeeds" in {
@@ -472,7 +478,7 @@ class RegionExecutionManagerSpec
     // schema is stored as a `Left(cause)`. The manager must surface that real cause rather
     // than discarding it behind a generic "Schema is missing" message.
     val cause = new RuntimeException("User texera1 has no access to dataset 'iris'")
-    val manager = managerWithUnresolvedOutputSchema(cause)
+    val manager = managerWithOutputStorage(Left(cause))
 
     val thrown = intercept[IllegalStateException] {
       await(manager.syncStatusAndTransitionRegionExecutionPhase())
@@ -486,7 +492,7 @@ class RegionExecutionManagerSpec
     // not read "...: null".
     val cause = new NullPointerException()
     assert(cause.getMessage == null)
-    val manager = managerWithUnresolvedOutputSchema(cause)
+    val manager = managerWithOutputStorage(Left(cause))
 
     val thrown = intercept[IllegalStateException] {
       await(manager.syncStatusAndTransitionRegionExecutionPhase())
@@ -496,24 +502,39 @@ class RegionExecutionManagerSpec
     assert(!thrown.getMessage.endsWith("null"))
   }
 
+  it should "create the table of a result with the output mode of its port" in {
+    val executionId = ExecutionIdentity(983205)
+    val schema = Schema().add("text", AttributeType.STRING)
+    new IcebergExecutionNamespaces().create(executionId, None)
+    val manager =
+      managerWithOutputStorage(Right(schema), OutputMode.SINGLE_SNAPSHOT, executionId)
+
+    launchRegion(manager)
+
+    val result = ExecutionTables.of(DEFAULT_WORKFLOW_ID, executionId, None).loneElement
+    assert(result.kind == VFSResourceType.RESULT)
+    assert(result.outputMode.contains(OutputMode.SINGLE_SNAPSHOT))
+    assert(DocumentFactory.openDocument(result.uri)._2.contains(schema))
+  }
+
   /**
-    * Builds a manager for a single-source region whose only output port has an unresolved
-    * schema (`Left(cause)`) and a configured output storage, so that the non-dependee phase
-    * reaches `createOutputPortStorageObjects` and attempts to read that schema.
+    * Builds a manager for a single-source region whose only output port has the given schema and a
+    * configured output storage, so that the non-dependee phase reaches
+    * `createOutputPortStorageObjects` and attempts to read that schema.
     */
-  private def managerWithUnresolvedOutputSchema(
-      cause: Throwable
+  private def managerWithOutputStorage(
+      schema: Either[Throwable, Schema],
+      mode: OutputMode = OutputMode.SET_SNAPSHOT,
+      executionId: ExecutionIdentity = DEFAULT_EXECUTION_ID
   ): RegionExecutionManager = {
     val portId = PortIdentity(0)
-    val baseOp = createSourceOp("schema-missing-op").withOutputPorts(List(OutputPort(portId)))
-    val (outPort, links, _) = baseOp.outputPorts(portId)
-    val physicalOp =
-      baseOp.copy(outputPorts = baseOp.outputPorts.updated(portId, (outPort, links, Left(cause))))
+    val physicalOp = createSourceOp("stored-output-op")
+      .copy(outputPorts = Map(portId -> ((OutputPort(portId, mode = mode), List.empty, schema))))
 
     val workerId = createWorkerId(physicalOp)
     val globalPortId = GlobalPortIdentity(physicalOp.id, portId)
     val storageBase =
-      VFSURIFactory.createPortBaseURI(DEFAULT_WORKFLOW_ID, DEFAULT_EXECUTION_ID, globalPortId)
+      VFSURIFactory.createPortBaseURI(DEFAULT_WORKFLOW_ID, executionId, globalPortId)
     val region = Region(
       RegionIdentity(1),
       physicalOps = Set(physicalOp),
@@ -562,7 +583,7 @@ class RegionExecutionManagerSpec
       killRetryTimer: Timer = new JavaTimer(true),
       terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
       physicalOp: PhysicalOp = createSourceOp("test-op"),
-      ensureMounted: Set[String] => Unit = _ => (),
+      awaitMounted: Set[String] => Unit = _ => (),
       beforeCleanup: () => Unit = () => ()
   ): SingleRegionFixture = {
     val workerId = createWorkerId(physicalOp)
@@ -594,7 +615,7 @@ class RegionExecutionManagerSpec
       killRetryBaseBackoffMs,
       killRetryTimer,
       terminationTimeoutMs = terminationTimeoutMs,
-      ensureMounted = ensureMounted
+      awaitMounted = awaitMounted
     )
 
     SingleRegionFixture(

@@ -23,27 +23,43 @@ import com.google.protobuf.timestamp.Timestamp
 import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.storage.IcebergExecutionNamespaces
+import org.apache.texera.amber.core.virtualidentity.{
+  EmbeddedControlMessageIdentity,
+  ExecutionIdentity,
+  OperatorIdentity,
+  PhysicalOpIdentity,
+  WorkflowIdentity
+}
+import org.apache.texera.amber.core.workflow.{
+  ExecutionPlan,
+  PhysicalOp,
+  PhysicalPlan,
+  PhysicalPlanCodec,
+  ReplaySource,
+  WorkflowContext
+}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
-  FAILED,
+  KILLED,
   RUNNING
 }
-import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.web.{ExecutionDatabaseTestSupport, WebsocketInput}
+import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
+  FaultToleranceConfig,
+  StateRestoreConfig
+}
+import org.apache.texera.amber.engine.common.client.AmberClient
+import org.apache.texera.web.WebsocketInput
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.common.compiler.model.LogicalPlanPojo
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.storage.ExecutionStateStore
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
@@ -51,7 +67,6 @@ import org.scalatest.matchers.should.Matchers
 import java.net.URI
 import java.time.Instant
 import scala.collection.mutable
-import scala.collection.mutable.ListBuffer
 
 /**
   * Regression guard for the consolidated init-error reporting path (#5921):
@@ -60,42 +75,23 @@ import scala.collection.mutable.ListBuffer
   * when `executeWorkflow` fails -- surfaces as a `WorkflowErrorEvent` through the
   * normal websocket-event observable.
   *
-  * The unused `coordinatorConfig` / `resultService` are passed as `null` on
-  * purpose: construction must stay side-effect-free (all throwing work is in
-  * `executeWorkflow`), so a future change that dereferences them during
-  * construction would fail here.
+  * The unused `resultService` is passed as `null` on purpose: construction must stay
+  * side-effect-free (all throwing work is in `executeWorkflow`), so a future change
+  * that dereferences it during construction would fail here.
   *
-  * The suite also owns two paths that need more scaffolding than that:
-  *
-  *   - `executeWorkflow`'s compilation-failure arm, driven for real (not simulated
-  *     through `errorHandler`) with a CSV scan that has no file selected -- the
-  *     recipe `SyncExecutionResourceSpec` establishes and `WorkflowServiceSpec`
-  *     reuses. Compilation rejects it inside `LogicalPlan.resolveScanSourceOpFileName`
-  *     before `FileResolver` is reached, so no storage is involved, and the early
-  *     `return` stops the method before `ComputingUnitMaster.createAmberRuntime`,
-  *     which would build an `AmberClient` on `AmberRuntime.actorSystem` -- null
-  *     outside a started coordinator, and whatever another suite left behind inside
-  *     the shared serial JVM.
-  *
-  *   - `unsubscribeAll`, the session-teardown contract. This is what makes the
-  *     suite carry a TestKit `ActorSystem` and `MockTexeraDB`: the method walks the
-  *     four runtime services, and `ExecutionStatsService`'s constructor creates its
-  *     iceberg runtime-statistics table and stamps the URI onto a `workflow_executions`
-  *     row, so a non-null value for that field cannot be had more cheaply. There is
-  *     no second home for the test -- one spec file per source class -- and stubbing
-  *     the services out would leave the four teardown calls unobserved, which is the
-  *     entire content of the method.
+  * The suite also owns `unsubscribeAll`, the session-teardown contract. This is what
+  * makes the suite carry a TestKit `ActorSystem`: the method walks the four runtime
+  * services. There is no second home for the test -- one spec file per source class --
+  * and stubbing the services out would leave the four teardown calls unobserved, which
+  * is the entire content of the method.
   *
   * The runtime half of `executeWorkflow` (everything from `createAmberRuntime` on) is
-  * out of reach here for the reason above and is exercised by the integration suites.
+  * out of reach here: it builds an `AmberClient` on `AmberRuntime.actorSystem`, which
+  * is null outside a started coordinator, and whatever another suite left behind inside
+  * the shared serial JVM. It is exercised by the integration suites.
   *
-  * Three further gaps are deliberately described and NOT pinned, because a test that
+  * Two further gaps are deliberately described and NOT pinned, because a test that
   * froze the current behaviour would cement it:
-  *
-  *   - Partial construction. `executeWorkflow` assigns `client` first and the four
-  *     services after it, and `WorkflowService` catches whatever they throw while
-  *     leaving the half-built service published. `unsubscribeAll` then passes its
-  *     `client != null` guard and NPEs on the first null service, aborting teardown.
   *
   *   - A recovery that ends in failure. `createStateEvent` carves out COMPLETED only,
   *     while the flag itself is lowered only by a `WorkflowRecoveryStatus(false)` from
@@ -112,91 +108,36 @@ class WorkflowExecutionServiceSpec
     extends TestKit(ActorSystem("WorkflowExecutionServiceSpec"))
     with AnyFlatSpecLike
     with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB
-    with ExecutionDatabaseTestSupport {
+    with BeforeAndAfterAll {
 
   // Distinct from every other suite's ids: the statistics URI is derived from wid/eid and
   // `createDocument` truncates whatever table already sits at it (ExecutionStatsServiceSpec
   // owns 9107/9108).
-  private val testUid: Integer = 9207
-  private val testWid: Integer = 9207
-  private val testEid: Integer = 9208
-
-  /**
-    * The computing unit the fixture execution ran on. A different literal from `testWid` on
-    * purpose: `getLatestExecutionID(wid, cuid)` binds two bare `Integer`s into one predicate, so a
-    * fixture that reused one number for both would make a transposition of the two arguments
-    * produce byte-identical SQL.
-    */
-  private val testCuid: Integer = 9209
-
-  /** A computing unit with no executions, so the cuid leg of the predicate is not vacuous. */
-  private val otherCuid: Integer = 9210
+  private val testWid = 9207L
+  private val testEid = 9208L
+  private val testCuid = 9209
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
-    initializeDBAndReplaceDSLContext()
-
-    insertUser(testUid, "workflow-execution-test-user", s"u$testUid@example.com")
-    insertWorkflow(testWid, s"workflow-execution-test-$testWid")
-    val version = insertWorkflowVersion(testWid)
-
-    List(testCuid -> "workflow-execution-test-unit", otherCuid -> "workflow-execution-idle-unit")
-      .foreach {
-        case (cuid, name) => insertComputingUnit(testUid, name, cuidOpt = Some(cuid))
-      }
-
-    // `ExecutionStatsService`'s constructor stamps the runtime-statistics URI onto this row,
-    // reaching it from the workflow through workflow_version. `cuid` is set because
-    // `getLatestExecutionID` matches on it and a NULL cuid matches no value at all.
-    insertWorkflowExecution(
-      vid = version.getVid,
-      uid = testUid,
-      eidOpt = Some(testEid),
-      cuidOpt = Some(testCuid),
-      name = "workflow-execution-test-execution"
-    )
+    new IcebergExecutionNamespaces().create(ExecutionIdentity(testEid), None)
   }
 
   override protected def afterAll(): Unit = {
-    try {
-      TestKit.shutdownActorSystem(system)
-    } finally {
-      closeConnectionPool()
-      super.afterAll()
-    }
+    try TestKit.shutdownActorSystem(system)
+    finally super.afterAll()
   }
+
+  private def emptyPlan: ExecutionPlan =
+    ExecutionPlan(
+      new WorkflowContext(executionId = ExecutionIdentity(testEid)),
+      PhysicalPlan(Set.empty, Set.empty)
+    )
 
   private def buildService(
       store: ExecutionStateStore,
-      errorHandler: Throwable => Unit = (_: Throwable) => (),
-      logicalPlan: LogicalPlanPojo =
-        LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      settings: WorkflowSettings = WorkflowSettings()
-  ): WorkflowExecutionService = {
-    val request = WorkflowExecuteRequest(
-      executionName = "test",
-      engineVersion = "test",
-      logicalPlan = logicalPlan,
-      replayFromExecution = None,
-      workflowSettings = settings,
-      emailNotificationEnabled = false,
-      computingUnitId = 0,
-      warehouseId = None
-    )
-    new WorkflowExecutionService(
-      null,
-      new WorkflowContext(),
-      null,
-      request,
-      store,
-      errorHandler,
-      Integer.valueOf(1), // uid; these tests never resolve a file
-      None,
-      new URI("vfs:///test")
-    )
-  }
+      errorHandler: Throwable => Unit = (_: Throwable) => ()
+  ): WorkflowExecutionService =
+    new WorkflowExecutionService(emptyPlan, startedBy = 1, null, store, errorHandler)
 
   /** Subscribe to the metadata store's websocket-event stream and collect events. */
   private def collectEvents(
@@ -236,44 +177,6 @@ class WorkflowExecutionServiceSpec
     events.collect { case e: WorkflowStateEvent => e } shouldBe empty
   }
 
-  it should "apply the request's workflow settings to the shared workflow context" in {
-    // The one thing construction does besides wiring the handler, and it is not inert: the
-    // context is what the compiler and the schedule generator read later, so a dropped assignment
-    // silently runs every execution on WorkflowContext's defaults while the request's settings --
-    // batch size, execution mode, and the output ports that need materialized storage -- are
-    // ignored. The value has to be a non-default one, or the context's own default would answer.
-    val settings = WorkflowSettings(dataTransferBatchSize = 137)
-    val service = buildService(new ExecutionStateStore(), settings = settings)
-
-    service.workflowContext.workflowSettings shouldBe settings
-  }
-
-  it should "report fatal errors recorded at successive phases through the same handler" in {
-    val store = new ExecutionStateStore()
-    // Mirror WorkflowService's real errorHandler, which records into the
-    // metadata store. The service invokes this same handler at every phase
-    // (compile, runtime creation, startWorkflow failure), so invoking it
-    // repeatedly here stands in for failures arising at different phases.
-    val recordError: Throwable => Unit = t =>
-      store.metadataStore.updateState(metadataStore =>
-        updateWorkflowState(FAILED, metadataStore).addFatalErrors(
-          WorkflowFatalError(EXECUTION_FAILURE, Timestamp(Instant.now), t.toString, "", "", "")
-        )
-      )
-    buildService(store, recordError)
-    val events = collectEvents(store)
-
-    recordError(new RuntimeException("init phase"))
-    recordError(new RuntimeException("runtime phase"))
-
-    val errorEvents = events.collect { case e: WorkflowErrorEvent => e }
-    errorEvents should have size 2
-    errorEvents.last.fatalErrors.map(_.message) should contain allOf (
-      "java.lang.RuntimeException: init phase",
-      "java.lang.RuntimeException: runtime phase"
-    )
-  }
-
   it should "emit a WorkflowStateEvent when the execution state changes" in {
     val store = new ExecutionStateStore()
     buildService(store)
@@ -308,9 +211,9 @@ class WorkflowExecutionServiceSpec
 
     events.collect { case e: WorkflowStateEvent => e } shouldBe
       Seq(
-        WorkflowStateEvent("Running"),
-        WorkflowStateEvent("Recovering"),
-        WorkflowStateEvent("Running")
+        WorkflowStateEvent("Running", Some(testEid)),
+        WorkflowStateEvent("Recovering", Some(testEid)),
+        WorkflowStateEvent("Running", Some(testEid))
       )
   }
 
@@ -331,43 +234,67 @@ class WorkflowExecutionServiceSpec
     store.metadataStore.updateState(_.withState(COMPLETED).withIsRecovering(true))
 
     events.collect { case e: WorkflowStateEvent => e } shouldBe
-      Seq(WorkflowStateEvent("Completed"))
+      Seq(WorkflowStateEvent("Completed", Some(testEid)))
   }
 
-  it should "report a compilation failure and leave the workflow and the client unset" in {
-    val store = new ExecutionStateStore()
-    val errors = ListBuffer.empty[Throwable]
-    val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan-op")
-    val service = buildService(
-      store,
-      errors += _,
-      LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty)
+  it should "set the engine up with the replay and the replay log of the plan" in {
+    final class EngineNotStarted(val config: CoordinatorConfig) extends RuntimeException
+    def configOf(plan: ExecutionPlan): CoordinatorConfig = {
+      val service =
+        new WorkflowExecutionService(plan, 1, null, new ExecutionStateStore(), err => fail(err)) {
+          override protected def createAmberRuntime(config: CoordinatorConfig): AmberClient =
+            throw new EngineNotStarted(config)
+        }
+      // What goes wrong with the setup is thrown: it is the answer to the Dashboard Service.
+      intercept[EngineNotStarted](service.executeWorkflow()).config
+    }
+
+    val (log, earlierLog) = (new URI("file:///logs/7/42/"), new URI("file:///logs/7/41/"))
+    configOf(
+      emptyPlan.copy(replay = Some(ReplaySource(earlierLog, "Replay_1")), replayLog = Some(log))
+    ) shouldBe
+      CoordinatorConfig.default.copy(
+        stateRestoreConfOpt =
+          Some(StateRestoreConfig(earlierLog, EmbeddedControlMessageIdentity("Replay_1"))),
+        faultToleranceConfOpt = Some(FaultToleranceConfig(log))
+      )
+    configOf(emptyPlan) shouldBe CoordinatorConfig.default
+  }
+
+  "WorkflowExecutionService.readPlan" should
+    "read the execution of a plan, as one of this computing unit" in {
+    val limit = PhysicalOp(
+      PhysicalOpIdentity(OperatorIdentity("limit"), "main"),
+      emptyPlan.context.workflowId,
+      emptyPlan.context.executionId,
+      OpExecWithClassName("org.example.LimitOpExec", "")
+    )
+    val sent = emptyPlan.copy(
+      plan = PhysicalPlan(Set(limit), Set.empty),
+      replay = Some(ReplaySource(new URI("file:///logs/7/41/"), "Replay_1")),
+      replayLog = Some(new URI("file:///logs/7/42/"))
     )
 
-    // This is the assertion that pins the early `return`, and it has to wrap the call itself:
-    // without the `return` the run falls through to `createAmberRuntime`, dereferences the still
-    // null `workflow` on the way in, and throws out of `executeWorkflow` -- which is also what
-    // keeps a "unit" test out of the live-runtime half on whatever actor system the shared JVM
-    // holds.
-    var setupFailure: Option[Throwable] = None
-    noException should be thrownBy { setupFailure = service.executeWorkflow() }
+    val read = WorkflowExecutionService.readPlan(
+      PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(sent)),
+      Some(testCuid)
+    )
 
-    // The compilation failure is returned (not thrown) so the caller can record it on the
-    // still-open setup span, on top of reaching the UI through errorHandler.
-    setupFailure.map(_.getMessage).getOrElse("") should include("No file selected")
-
-    errors should have size 1
-    errors.head.getMessage should include("No file selected")
-    // Documentation, not a pin: both fields are still at their `_` defaults on this path, because
-    // the only assignments to them sit after the throw and after the `return`. Neither assertion
-    // can fail while the two above hold -- they record the post-condition the early return leaves
-    // behind, and they are the suite's only read of `workflow`.
-    service.workflow shouldBe null
-    service.client shouldBe null
+    read.context.executionId shouldBe sent.context.executionId
+    read.context.cuid shouldBe Some(testCuid)
+    (read.replay, read.replayLog) shouldBe ((sent.replay, sent.replayLog))
   }
 
-  it should "shut the client down and unsubscribe every runtime service on teardown" in {
+  it should "refuse a text that is not a plan" in {
+    the[IllegalArgumentException] thrownBy
+      WorkflowExecutionService.readPlan("{}", None) should have message
+      "The plan does not say which format version it is in."
+    the[IllegalArgumentException] thrownBy
+      WorkflowExecutionService.readPlan("""{"formatVersion": 2}""", None) should have message
+      "The plan is in format version 2, but only version 1 is read."
+  }
+
+  "WorkflowExecutionService" should "shut the client down and unsubscribe every runtime service on teardown" in {
     // The end of a websocket session. Everything the execution owns has to be let go here:
     // the engine client, and the four services that hold callbacks on it and diff handlers on
     // the shared state store. A survivor keeps publishing into a store nobody reads.
@@ -384,13 +311,14 @@ class WorkflowExecutionServiceSpec
     val wsInput = new WebsocketInput(_ => ())
     // `workflow` is only dereferenced by the reconfiguration diff handler when a
     // reconfiguration actually completes, which is not what this test drives.
-    val reconfigurationService = new ExecutionReconfigurationService(client, store, workflow = null)
+    val reconfigurationService =
+      new ExecutionReconfigurationService(client, store, workflow = null)
     val statsService = new ExecutionStatsService(
       client,
       store,
       new WorkflowContext(
-        workflowId = WorkflowIdentity(testWid.longValue()),
-        executionId = ExecutionIdentity(testEid.longValue())
+        workflowId = WorkflowIdentity(testWid),
+        executionId = ExecutionIdentity(testEid)
       )
     )
     val runtimeService = new ExecutionRuntimeService(
@@ -398,11 +326,7 @@ class WorkflowExecutionServiceSpec
       store,
       wsInput,
       reconfigurationService,
-      logConf = None,
-      workflowId = testWid.longValue(),
-      emailNotificationEnabled = false,
-      userEmailOpt = None,
-      sessionUri = new URI("https://texera.example/session")
+      logConf = None
     )
     val consoleService = new ExecutionConsoleService(client, store, wsInput, new WorkflowContext())
 
@@ -423,6 +347,8 @@ class WorkflowExecutionServiceSpec
     statsService.addSubscription(statsTracker.disposable)
     runtimeService.addSubscription(runtimeTracker.disposable)
     consoleService.addSubscription(consoleTracker.disposable)
+    store.transitionTo(RUNNING)
+    events.clear()
 
     service.unsubscribeAll()
 
@@ -435,58 +361,41 @@ class WorkflowExecutionServiceSpec
       reconfigurationTracker.disposed shouldBe true
     }
 
-    // The constructor-registered diff handler is part of "its own subscriptions": after teardown
-    // the store is inert, which is what stops a closed session from still producing websocket
+    // Nobody can use the execution any more, so it has to end: otherwise its recorder would go on
+    // showing that it is alive.
+    store.metadataStore.getState.state shouldBe KILLED
+    // The constructor-registered diff handler is part of "its own subscriptions": from the teardown
+    // on the store is inert, which is what stops a closed session from still producing websocket
     // events for its (now disconnected) client.
-    events.clear()
-    store.metadataStore.updateState(_.withState(RUNNING))
     events shouldBe empty
   }
 
-  it should "leave a never-started execution alone on teardown" in {
-    // `unsubscribeAll` also runs for an execution that failed to compile, where the client and all
-    // four service fields are still null: teardown of that execution must not throw, and its own
-    // subscriptions must still be let go.
-    //
-    // Which field the guard reads is NOT observed here, and cannot honestly be. The two states
-    // that would separate the five candidates are (client set, services null) -- whose current
-    // behaviour is an NPE, so pinning it would cement the partial-construction defect noted in the
-    // class header -- and (client null, services set), which the assignment order in
-    // `executeWorkflow` makes unreachable.
+  it should "leave an execution that has ended as it is on teardown" in {
     val store = new ExecutionStateStore()
     val service = buildService(store)
-    val events = collectEvents(store)
-    val ownTracker = new Tracker
-    service.addSubscription(ownTracker.disposable)
+    store.transitionTo(COMPLETED)
 
-    noException should be thrownBy service.unsubscribeAll()
+    service.unsubscribeAll()
 
-    ownTracker.disposed shouldBe true
-    events.clear()
-    store.metadataStore.updateState(_.withState(RUNNING))
-    events shouldBe empty
+    store.metadataStore.getState.state shouldBe COMPLETED
   }
 
-  // The companion's one expression, exercised directly rather than only through the two result
-  // services that call it. Transposing its two arguments -- both bare `Integer`s bound into one
-  // predicate -- does reach those siblings, and hard (30 of their tests fail on it), so this is not
-  // a hole in the module's coverage. It is the class that owns the method stating its own contract,
-  // and failing first and by name when that contract breaks.
-  "WorkflowExecutionService.getLatestExecutionId" should
-    "resolve the newest execution of a workflow on a given computing unit" in {
-    WorkflowExecutionService.getLatestExecutionId(
-      WorkflowIdentity(testWid.longValue()),
-      testCuid.intValue()
-    ) shouldBe Some(ExecutionIdentity(testEid.longValue()))
-  }
+  it should "let go of what there is of an execution that could not be set up" in {
+    // Otherwise the next execution of the workflow, which takes its place, could not start either.
+    Seq(None, Some(new RecordingExecutionClient(system))).foreach { client =>
+      val store = new ExecutionStateStore()
+      val service = buildService(store)
+      val events = collectEvents(store)
+      client.foreach(service.client = _)
+      val ownTracker = new Tracker
+      service.addSubscription(ownTracker.disposable)
 
-  it should "find no execution for a computing unit the workflow has not run on" in {
-    // Same workflow row as the case above, so only the cuid leg can produce this None -- which is
-    // what keeps that leg from being vacuous. The transposition of the two arguments dies in the
-    // case above, where the swapped pair selects no row at all.
-    WorkflowExecutionService.getLatestExecutionId(
-      WorkflowIdentity(testWid.longValue()),
-      otherCuid.intValue()
-    ) shouldBe None
+      service.unsubscribeAll()
+
+      client.foreach(_.shutdownCount shouldBe 1)
+      ownTracker.disposed shouldBe true
+      store.metadataStore.getState.state shouldBe KILLED
+      events shouldBe empty
+    }
   }
 }

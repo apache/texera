@@ -53,6 +53,9 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     ifUnset("CONSTANTS_RUNTIME_STATISTICS_PERSISTENCE_INTERVAL")(
       ApplicationConfig.getRuntimeStatisticsPersistenceIntervalInMs shouldBe 2000L
     )
+    ifUnset("CONSTANTS_MAX_LISTED_FILES")(
+      ApplicationConfig.maxListedFiles shouldBe 200000
+    )
   }
 
   "ApplicationConfig flow control" should "load credit and polling defaults" in {
@@ -114,6 +117,15 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  "ApplicationConfig execution closing" should "load execution-closing defaults" in {
+    ifUnset("EXECUTION_CLOSING_INTERVAL_SECONDS")(
+      ApplicationConfig.executionClosingIntervalInSecs shouldBe 10
+    )
+    ifUnset("EXECUTION_CLOSING_LOST_AFTER_SECONDS")(
+      ApplicationConfig.executionClosingLostAfterInSecs shouldBe 180
+    )
+  }
+
   "ApplicationConfig web server" should "load web-server defaults" in {
     ifUnset("WEB_SERVER_PYTHON_CONSOLE_BUFFER_SIZE")(
       ApplicationConfig.operatorConsoleBufferSize shouldBe 100
@@ -127,11 +139,14 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     ifUnset("WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS")(
       ApplicationConfig.executionStateCleanUpInSecs shouldBe 30
     )
-    ifUnset("WEB_SERVER_CLEAN_ALL_EXECUTION_RESULTS_ON_SERVER_START")(
-      ApplicationConfig.cleanupAllExecutionResults shouldBe false
-    )
     ifUnset("MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB")(
       ApplicationConfig.maxWorkflowWebsocketRequestPayloadSizeKb shouldBe 1024
+    )
+    ifUnset("WORKFLOW_COMPILING_SERVICE_ENDPOINT")(
+      ApplicationConfig.workflowCompilingServiceEndpoint shouldBe "http://localhost:9090"
+    )
+    ifUnset("ACCESS_CONTROL_SERVICE_ENDPOINT")(
+      ApplicationConfig.accessControlServiceEndpoint shouldBe "http://localhost:9096"
     )
   }
 

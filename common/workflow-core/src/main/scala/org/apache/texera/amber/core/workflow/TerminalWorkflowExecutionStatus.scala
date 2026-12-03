@@ -30,19 +30,7 @@ package org.apache.texera.amber.core.workflow
   * alike to -1, so enumerating the non-terminal codes instead would make a paused-or-resuming
   * execution look ended.
   *
-  * Known limitation: a non-terminal code is trusted without a time bound, so a row that never
-  * reaches 3/4/5 never counts as ended. Two ways in:
-  *   - a row left stuck at RUNNING -- a coordinator that died in place, an OOM inside the
-  *     container -- because nothing ever rewrites it;
-  *   - a row whose *final* status is -1, because `maptoStatusCode` gives an execution that
-  *     ended the same code as one that is merely paused. Today that is UNKNOWN, the fallback
-  *     `WorkflowExecution.getState` returns for a worker mix it cannot name. TERMINATED maps
-  *     to -1 as well, but is a worker-level state: `ExecutionUtils.aggregateStates` reports a
-  *     COMPLETED-or-TERMINATED worker set as COMPLETED, so it does not reach this column
-  *     today. If amber ever persists it, it lands in this same bucket.
-  * Neither is separable here -- a -1 carries nothing that distinguishes an ended execution
-  * from a live one, so the fix belongs in what amber persists. Tracked as a follow-up in
-  * apache/texera#8618.
+  * Every execution ends: the Dashboard Service records one as failed when its computing unit is gone.
   */
 object TerminalWorkflowExecutionStatus extends Enumeration {
   val Completed: Value = Value(3)

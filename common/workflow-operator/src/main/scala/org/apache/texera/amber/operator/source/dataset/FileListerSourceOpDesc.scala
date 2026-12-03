@@ -21,7 +21,7 @@ package org.apache.texera.amber.operator.source.dataset
 
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
-import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.executor.{FileListing, OpExecWithClassName, OperatorInputs}
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{OutputPort, PhysicalOp, SchemaPropagationFunc}
@@ -55,6 +55,9 @@ class FileListerSourceOpDesc extends LogicalOp {
         SchemaPropagationFunc(_ =>
           Map(operatorInfo.outputPorts.head.id -> Schema().add("filename", AttributeType.STRING))
         )
+      )
+      .withInputs(
+        OperatorInputs(listing = Some(FileListing(Option(datasetVersionPath).getOrElse(""))))
       )
 
   override def operatorInfo: OperatorInfo =

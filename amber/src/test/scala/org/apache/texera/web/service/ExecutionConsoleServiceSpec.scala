@@ -23,6 +23,18 @@ import com.google.protobuf.timestamp.Timestamp
 import com.twitter.util.{Future => TwitterFuture}
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
+import org.apache.texera.amber.core.storage.model.VirtualDocument
+import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  IcebergExecutionNamespaces,
+  VFSURIFactory
+}
+import org.apache.texera.amber.core.tuple.Tuple
+import org.apache.texera.amber.core.virtualidentity.{
+  ExecutionIdentity,
+  OperatorIdentity,
+  WorkflowIdentity
+}
 import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ConsoleMessage,
@@ -33,6 +45,11 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
   EmptyReturn,
   EvaluatedValue,
   TypedValue
+}
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
+  COMPLETED,
+  FAILED,
+  KILLED
 }
 import org.apache.texera.amber.engine.architecture.rpc.coordinatorservice.CoordinatorServiceFs2Grpc
 import org.apache.texera.amber.engine.common.executionruntimestate.{
@@ -48,11 +65,8 @@ import org.apache.texera.web.service.RecordingExecutionClient.recordBatches
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.BeforeAndAfterAll
-import org.scalatest.concurrent.Eventually.eventually
-import org.scalatest.concurrent.PatienceConfiguration.{Interval, Timeout}
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
-import org.scalatest.time.{Millis, Span}
 
 import java.time.Instant
 import java.util.concurrent.ExecutorService
@@ -65,9 +79,7 @@ import scala.collection.mutable.ListBuffer
   * handlers behind the debugger.
   *
   * Everything here runs on an empty-plan AmberClient with a mocked coordinator, so no engine is
-  * involved. Note that ExecutionConsoleService still schedules asynchronous console persistence
-  * (writer creation + operator-executions insertion); this suite focuses on console routing/diffing
-  * and does not assert on the persistence side effects.
+  * involved.
   */
 class ExecutionConsoleServiceSpec
     extends TestKit(ActorSystem("ExecutionConsoleServiceSpec"))
@@ -75,6 +87,13 @@ class ExecutionConsoleServiceSpec
     with Matchers
     with MockFactory
     with BeforeAndAfterAll {
+
+  private val context = new WorkflowContext(WorkflowIdentity(9832), ExecutionIdentity(983207))
+
+  override def beforeAll(): Unit = {
+    super.beforeAll()
+    new IcebergExecutionNamespaces().create(context.executionId, None)
+  }
 
   override def afterAll(): Unit = {
     try TestKit.shutdownActorSystem(system)
@@ -187,6 +206,8 @@ class ExecutionConsoleServiceSpec
       val service: ExecutionConsoleService
   ) {
     def close(): Unit = {
+      // The end lets the service stop its thread.
+      stateStore.transitionTo(KILLED)
       service.unsubscribeAll()
       client.dispose()
     }
@@ -197,7 +218,7 @@ class ExecutionConsoleServiceSpec
     val client = new RecordingExecutionClient(system, Some(coordinator))
     val stateStore = new ExecutionStateStore
     val wsInput = new WebsocketInput(ListBuffer.empty[Throwable] += _)
-    val service = new ExecutionConsoleService(client, stateStore, wsInput, new WorkflowContext())
+    val service = new ExecutionConsoleService(client, stateStore, wsInput, context)
     val f = new Fixture(client, coordinator, stateStore, wsInput, service)
     try body(f)
     finally f.close()
@@ -348,25 +369,54 @@ class ExecutionConsoleServiceSpec
     }
   }
 
-  "unsubscribeAll" should "shutdown consoleWriterThread" in {
+  "the end of the execution" should "store the messages, also those that are still queued" in {
     withFixture { f =>
-      f.client.fire(message(title = "test"))
+      writerThreadOf(f.service).execute(() => Thread.sleep(200))
+      // Stored in full, unlike what the frontend is sent.
+      val long = "c" * (f.service.consoleMessageDisplayLength + 50)
+      f.client.fire(message(title = "first"))
+      f.client.fire(message(title = long))
 
-      val threadField = classOf[ExecutionConsoleService].getDeclaredField("consoleWriterThread")
-      threadField.setAccessible(true)
-      val executor = threadField.get(f.service).asInstanceOf[ExecutorService]
+      f.stateStore.transitionTo(COMPLETED)
 
-      // Verify it is initially active
-      executor.isShutdown shouldBe false
-
-      // Trigger the teardown
-      f.service.unsubscribeAll()
-
-      // Use Eventually to wait for async termination without blocking arbitrarily
-      eventually(Timeout(Span(2000, Millis)), Interval(Span(50, Millis))) {
-        executor.isShutdown shouldBe true
-        executor.isTerminated shouldBe true
-      }
+      storedTitles() shouldBe Seq("first", long)
+      writerThreadOf(f.service).isTerminated shouldBe true
     }
   }
+
+  it should "leave a message that comes later to the frontend" in {
+    withFixture { f =>
+      f.client.fire(message(title = "first"))
+      f.stateStore.transitionTo(FAILED)
+
+      f.client.fire(message(title = "late"))
+
+      f.stateStore.consoleStore.getState
+        .operatorConsole("udf1")
+        .consoleMessages
+        .map(_.title) shouldBe Seq("first", "late")
+      storedTitles() shouldBe Seq("first")
+    }
+  }
+
+  private def writerThreadOf(service: ExecutionConsoleService): ExecutorService = {
+    val threadField = classOf[ExecutionConsoleService].getDeclaredField("consoleWriterThread")
+    threadField.setAccessible(true)
+    threadField.get(service).asInstanceOf[ExecutorService]
+  }
+
+  private def storedTitles(): Seq[String] =
+    DocumentFactory
+      .openDocument(
+        VFSURIFactory.createConsoleMessagesURI(
+          context.workflowId,
+          context.executionId,
+          OperatorIdentity("udf1")
+        )
+      )
+      ._1
+      .asInstanceOf[VirtualDocument[Tuple]]
+      .get()
+      .map(tuple => ConsoleMessage.fromAscii(tuple.getField[String](0)).title)
+      .toSeq
 }

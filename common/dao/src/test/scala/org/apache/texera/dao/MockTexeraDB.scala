@@ -108,6 +108,12 @@ object MockTexeraDB {
     Using.resource(embedded.getDatabase(username, dbName).getConnection) { conn =>
       Using.resource(conn.createStatement()) { stmt =>
         stmt.execute(getDDLScript)
+        // What an execution keeps outside of this database goes by its id, and a suite that deletes
+        // an execution deletes that for real, wherever the configuration points to. So the ids
+        // start where those of a developer's own executions do not get to.
+        stmt.execute(
+          "SELECT setval(pg_get_serial_sequence('texera_db.workflow_executions', 'eid'), 900000000)"
+        )
       }
     }
   }

@@ -24,6 +24,7 @@ import org.apache.texera.service.resource.{
   DatasetAccessResource,
   DatasetResource,
   HealthCheckResource,
+  InputLinkResource,
   ModelAccessResource,
   ModelResource
 }
@@ -40,6 +41,7 @@ class FileServiceRunSpec extends AnyFlatSpec with Matchers {
         classOf[DatasetAccessResource],
         classOf[ModelResource],
         classOf[ModelAccessResource],
+        classOf[InputLinkResource],
         classOf[HealthCheckResource]
       )
     ) shouldBe empty

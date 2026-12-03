@@ -26,7 +26,7 @@ import jakarta.ws.rs.{
   ServiceUnavailableException
 }
 import jakarta.ws.rs.core.Response
-import org.apache.texera.common.config.EnvironmentalVariable
+import org.apache.texera.common.config.{EnvironmentalVariable, StorageConfig}
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.KubernetesConfig.maxNumOfRunningComputingUnitsPerUser
 import org.apache.texera.dao.MockTexeraDB
@@ -590,12 +590,27 @@ class ComputingUnitManagingResourceSpec
   // Mirrors the private production list, so a name added or dropped there fails the all-set
   // case.
   private val requiredEnvNames = Seq(
-    EnvironmentalVariable.ENV_FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT,
-    EnvironmentalVariable.ENV_FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT,
     EnvironmentalVariable.ENV_AUTH_JWT_SECRET
   )
 
   private val payloadSize = EnvironmentalVariable.ENV_MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB
+
+  // Spelled out, so that a setting that is added to the units has to be added here as well.
+  "computingUnitEnv" should "give a unit what it needs, and nothing about the database" in {
+    val env = ComputingUnitManagingResource.computingUnitEnv(name => Some(s"value-$name"))
+
+    env.keySet.filterNot(_.startsWith("STORAGE_ICEBERG_CATALOG_")) shouldBe Set(
+      "STORAGE_S3_ENDPOINT",
+      "STORAGE_S3_REGION",
+      "STORAGE_S3_AUTH_USERNAME",
+      "STORAGE_S3_AUTH_PASSWORD",
+      "STORAGE_INPUT_LINKS_ENDPOINT",
+      "AUTH_JWT_SECRET",
+      "MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB",
+      "WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS"
+    )
+    env.values should not contain StorageConfig.jdbcUrl
+  }
 
   "requiredComputingUnitEnv" should "return every variable when all are set" in {
     val env = ComputingUnitManagingResource.requiredComputingUnitEnv(name => Some(s"value-$name"))
@@ -618,19 +633,6 @@ class ComputingUnitManagingResourceSpec
     notNeeded.foreach(name => env.keySet should not contain name)
   }
 
-  it should "name the missing variable and leave the ones that are set out of it" in {
-    val absent = EnvironmentalVariable.ENV_AUTH_JWT_SECRET
-    val thrown = intercept[ServiceUnavailableException] {
-      ComputingUnitManagingResource.requiredComputingUnitEnv(name =>
-        if (name == absent) None else Some("set")
-      )
-    }
-    thrown.getMessage should include(absent)
-    requiredEnvNames
-      .filterNot(_ == absent)
-      .foreach(name => thrown.getMessage should not include name)
-  }
-
   // The chart renders every value as "{{ .value }}", so an unset one arrives as "".
   it should "treat a blank variable as missing" in {
     val blank = EnvironmentalVariable.ENV_AUTH_JWT_SECRET
@@ -642,8 +644,7 @@ class ComputingUnitManagingResourceSpec
     thrown.getMessage should include(blank)
   }
 
-  // AuthConfig does not trim, so a trimmed copy would verify against a different key. The
-  // endpoints are trimmed by their own readers, so they need nothing here either.
+  // AuthConfig does not trim, so a trimmed copy would verify against a different key.
   it should "hand on the value untrimmed" in {
     val env =
       ComputingUnitManagingResource.requiredComputingUnitEnv(_ => Some(" s3cret "))

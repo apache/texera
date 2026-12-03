@@ -45,6 +45,7 @@ class IcebergRestCatalogIntegrationSpec extends AnyFlatSpec with BeforeAndAfterA
       "rest_integration_test",
       StorageConfig.icebergRESTCatalogWarehouseName
     )
+    IcebergUtil.createNamespace(restCatalog, testNamespace)
   }
 
   override def afterAll(): Unit = {

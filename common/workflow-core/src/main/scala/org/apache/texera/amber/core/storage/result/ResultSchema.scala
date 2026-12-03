@@ -39,4 +39,11 @@ object ResultSchema {
   val consoleMessagesSchema: Schema = new Schema(
     new Attribute("message", AttributeType.STRING)
   )
+
+  // Written and read by ExecutionLogStore. The time is in epoch milliseconds, so that it means the
+  // same to a computing unit and a service in different time zones.
+  val executionLogSchema: Schema = new Schema(
+    new Attribute("timeMs", AttributeType.LONG),
+    new Attribute("status", AttributeType.STRING)
+  )
 }

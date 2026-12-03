@@ -21,7 +21,7 @@ package org.apache.texera.amber.engine.architecture.worker
 
 import com.softwaremill.macwire.wire
 import io.grpc.MethodDescriptor
-import org.apache.texera.amber.core.executor.OperatorExecutor
+import org.apache.texera.amber.core.executor.{ExecutorInputs, OperatorExecutor}
 import org.apache.texera.amber.core.state.State
 import org.apache.texera.amber.core.tuple._
 import org.apache.texera.amber.core.virtualidentity.{
@@ -70,6 +70,9 @@ class DataProcessor(
     with Serializable {
 
   @transient var executor: OperatorExecutor = _
+
+  /** What an executor of this worker reads from outside the execution. */
+  @transient var inputs: ExecutorInputs = ExecutorInputs.none
 
   /** The executor whose loop-variable references `bindStateReferences` has bound. */
   @transient private var executorWithBoundReferences: OperatorExecutor = _

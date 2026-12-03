@@ -24,7 +24,7 @@ import org.scalatest.matchers.should.Matchers
 
 /**
   * Spec for [[ComputingUnitConfig]]. Reading each value forces resolution from computing-unit.conf,
-  * so a renamed or mistyped key surfaces here as a ConfigException. Both flags carry a `${?ENV}`
+  * so a renamed or mistyped key surfaces here as a ConfigException. Every key carries a `${?ENV}`
   * override, so exact-value assertions are guarded.
   */
 class ComputingUnitConfigSpec extends AnyFlatSpec with Matchers {
@@ -38,6 +38,12 @@ class ComputingUnitConfigSpec extends AnyFlatSpec with Matchers {
     )
     ifUnset("COMPUTING_UNIT_SHARING_ENABLED")(
       ComputingUnitConfig.sharingComputingUnitEnabled shouldBe false
+    )
+  }
+
+  it should "resolve the address of the local computing unit" in {
+    ifUnset("WORKFLOW_EXECUTION_SERVICE_ENDPOINT")(
+      ComputingUnitConfig.localComputingUnitEndpoint shouldBe "http://localhost:8085"
     )
   }
 }

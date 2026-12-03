@@ -20,9 +20,6 @@
 package org.apache.texera.amber.core.storage.model
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.common.config.EnvironmentalVariable
-import org.apache.texera.amber.core.storage.ResourceType
-import org.apache.texera.amber.core.storage.model.LakeFSFileDocument.userJwtToken
 import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
 
 import java.io.{File, IOException, InputStream}
@@ -32,56 +29,21 @@ import java.nio.file.{Files, Path, Paths, StandardOpenOption}
 import scala.jdk.CollectionConverters.IteratorHasAsScala
 import scala.util.Using
 
-object LakeFSFileDocument {
-  // Since requests need to be sent to the FileService in order to read the file, we store USER_JWT_TOKEN in the environment vars
-  // This variable should be NON-EMPTY in the dynamic-computing-unit architecture, i.e. each user-created computing unit should store user's jwt token.
-  // In the local development or other architectures, this token can be empty.
-  lazy val userJwtToken: String =
-    sys.env.getOrElse(EnvironmentalVariable.ENV_USER_JWT_TOKEN, "").trim
-
-  private lazy val datasetPresignEndpoint: String =
-    sys.env
-      .getOrElse(
-        EnvironmentalVariable.ENV_FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT,
-        "http://localhost:9092/api/dataset/presign-download"
-      )
-      .trim
-
-  private lazy val modelPresignEndpoint: String =
-    sys.env
-      .getOrElse(
-        EnvironmentalVariable.ENV_FILE_SERVICE_GET_MODEL_PRESIGNED_URL_ENDPOINT,
-        "http://localhost:9092/api/model/presign-download"
-      )
-      .trim
-
-  /**
-    * The file-service presign-download endpoint serving this resource type. Each resource type
-    * owns an endpoint because they enforce different access control
-    */
-  def presignEndpointOf(resourceType: ResourceType.Value): String =
-    resourceType match {
-      case ResourceType.Dataset => datasetPresignEndpoint
-      case ResourceType.Model   => modelPresignEndpoint
-    }
-}
-
 /**
   * A read-only document over a single file stored in a LakeFS repository, addressed by the URI
   * {scheme}:///{repositoryName}/{versionHash}/{fileRelativePath}.
   *
   * Every versioned-file resource (datasets, models, …) reads its files the same way — fetch the
-  * bytes through a presigned URL, falling back to a direct LakeFS fetch
+  * bytes through a presigned URL, falling back to a direct LakeFS fetch. It is for the Texera
+  * services: an executor reads its files through [[LinkDocument]].
   *
-  * @param uri          the resolved {scheme}:///{repositoryName}/{versionHash}/{file} URI
-  * @param resourceType which resource this file belongs to, selecting the presign endpoint
+  * @param uri the resolved {scheme}:///{repositoryName}/{versionHash}/{file} URI
   */
-private[storage] class LakeFSFileDocument(uri: URI, val resourceType: ResourceType.Value)
+private[storage] class LakeFSFileDocument(uri: URI)
     extends VirtualDocument[Nothing]
     with OnVersionedFileResource
     with LazyLogging {
 
-  private val presignEndpoint: String = LakeFSFileDocument.presignEndpointOf(resourceType)
   // Utility function to parse and decode URI segments into individual components
   private def parseUri(uri: URI): (String, String, Path) = {
     val segments = Paths.get(uri.getPath).iterator().asScala.map(_.toString).toArray
@@ -105,70 +67,39 @@ private[storage] class LakeFSFileDocument(uri: URI, val resourceType: ResourceTy
 
   override def getURI: URI = uri
 
-  override def asInputStream(): InputStream = {
-
-    def fallbackToLakeFS(exception: Throwable): InputStream = {
-      logger.warn(s"${exception.getMessage}. Falling back to LakeFS direct file fetch.", exception)
-      val file = LakeFSStorageClient.getFileFromRepo(
+  override def asInputStream(): InputStream =
+    try {
+      val presignedUrl = LakeFSStorageClient.getFilePresignedUrl(
         getRepositoryName(),
         getVersionHash(),
         getFileRelativePath()
       )
-      // The SDK saves the object to a temp file; delete it once the caller closes the stream.
-      Files.newInputStream(file.toPath, StandardOpenOption.DELETE_ON_CLOSE)
-    }
-
-    if (userJwtToken.isEmpty) {
-      try {
-        val presignUrl = LakeFSStorageClient.getFilePresignedUrl(
+      openPresigned(presignedUrl)
+    } catch {
+      case e: Exception =>
+        logger.warn(s"${e.getMessage}. Falling back to LakeFS direct file fetch.", e)
+        val file = LakeFSStorageClient.getFileFromRepo(
           getRepositoryName(),
           getVersionHash(),
           getFileRelativePath()
         )
-        openPresigned(presignUrl)
-      } catch {
-        case e: Exception =>
-          fallbackToLakeFS(e)
-      }
-    } else {
-      val presignRequestUrl =
-        s"$presignEndpoint?repositoryName=${getRepositoryName()}&commitHash=${getVersionHash()}&filePath=${URLEncoder
-          .encode(getFileRelativePath(), StandardCharsets.UTF_8.name())}"
-
-      val connection = new URL(presignRequestUrl).openConnection().asInstanceOf[HttpURLConnection]
-      connection.setRequestMethod("GET")
-      connection.setRequestProperty("Authorization", s"Bearer $userJwtToken")
-
-      try {
-        if (connection.getResponseCode != HttpURLConnection.HTTP_OK) {
-          throw new RuntimeException(
-            s"Failed to retrieve presigned URL: HTTP ${connection.getResponseCode}"
-          )
-        }
-
-        // Read response body as a string
-        val responseBody =
-          new String(connection.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
-
-        // Extract presigned URL from JSON response
-        val presignedUrl = responseBody
-          .split("\"presignedUrl\"\\s*:\\s*\"")(1)
-          .split("\"")(0)
-
-        openPresigned(presignedUrl)
-      } catch {
-        case e: Exception =>
-          fallbackToLakeFS(e)
-      } finally {
-        connection.disconnect()
-      }
+        // The SDK saves the object to a temp file; delete it once the caller closes the stream.
+        Files.newInputStream(file.toPath, StandardOpenOption.DELETE_ON_CLOSE)
     }
-  }
 
   private def openPresigned(presignedUrl: String): InputStream = {
-    val connection = new URL(presignedUrl).openConnection()
-    val stream = connection.getInputStream
-    new LengthCheckedInputStream(stream, connection.getContentLengthLong, getFileRelativePath())
+    val connection = new URL(presignedUrl).openConnection().asInstanceOf[HttpURLConnection]
+    // For an error, getInputStream would throw an exception that contains the URL, which is a secret.
+    if (connection.getResponseCode != HttpURLConnection.HTTP_OK) {
+      throw new IOException(
+        s"The presigned URL of ${getFileRelativePath()} answers HTTP ${connection.getResponseCode}"
+      )
+    }
+    new LengthCheckedInputStream(
+      connection.getInputStream,
+      connection.getContentLengthLong,
+      getFileRelativePath()
+    )
   }
 
   override def asFile(): File = {

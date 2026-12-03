@@ -70,6 +70,31 @@ class StorageConfigSpec extends AnyFlatSpec with Matchers {
     StorageConfig.ENV_WAREHOUSE_ENABLED shouldBe "STORAGE_WAREHOUSE_ENABLED"
   }
 
+  "StorageConfig input link settings" should
+    "make links for the object store that the services use, and for as long as S3 allows" in {
+    // Only assert when neither env override is set, since either would win otherwise.
+    if (
+      sys.env.get("STORAGE_INPUT_LINKS_ENDPOINT").isEmpty &&
+      sys.env.get("STORAGE_INPUT_LINKS_LIFETIME_SECONDS").isEmpty
+    ) {
+      val conf = ConfigFactory.parseResources("storage.conf").resolve()
+      StorageConfig.inputLinksEndpoint shouldBe conf.getString("storage.s3.endpoint")
+      StorageConfig.inputLinksLifetimeSeconds shouldBe 7 * 24 * 3600
+    }
+  }
+
+  it should "refuse a lifetime that S3 does not allow, naming the variable" in {
+    for (seconds <- Seq(-1L, 0L, 604801L)) {
+      intercept[IllegalArgumentException] {
+        StorageConfig.requireLinkLifetime(seconds)
+      }.getMessage should include(
+        s"STORAGE_INPUT_LINKS_LIFETIME_SECONDS must be from 1 to 604800 (7 days), got $seconds"
+      )
+    }
+    StorageConfig.requireLinkLifetime(1) shouldBe 1
+    StorageConfig.requireLinkLifetime(604800) shouldBe 604800
+  }
+
   "StorageConfig jupyter settings" should "default the public URL to the internal one" in {
     // Keeps the split a no-op outside containerized deployments.
     // Only assert when neither env override is set, since either would win otherwise.

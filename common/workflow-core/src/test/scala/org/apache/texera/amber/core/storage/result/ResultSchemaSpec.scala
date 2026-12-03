@@ -60,4 +60,11 @@ class ResultSchemaSpec extends AnyFlatSpec with Matchers {
     schema.getAttributeNames shouldBe List("message")
     schema.getAttribute("message").getType shouldBe AttributeType.STRING
   }
+
+  "ResultSchema.executionLogSchema" should "declare the time of a change and the new status" in {
+    val schema = ResultSchema.executionLogSchema
+    schema.getAttributeNames shouldBe List("timeMs", "status")
+    schema.getAttribute("timeMs").getType shouldBe AttributeType.LONG
+    schema.getAttribute("status").getType shouldBe AttributeType.STRING
+  }
 }

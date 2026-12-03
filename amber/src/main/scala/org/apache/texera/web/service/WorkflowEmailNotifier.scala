@@ -30,55 +30,49 @@ import java.net.URI
 import java.time.format.DateTimeFormatter
 import java.time.{Instant, ZoneOffset}
 
+object WorkflowEmailNotifier {
+
+  /** The states in which an execution needs its user, or nobody any more. */
+  private val NotifiedStates: Set[WorkflowAggregatedState] = Set(COMPLETED, PAUSED, FAILED, KILLED)
+
+  def shouldSendEmail(workflowState: WorkflowAggregatedState): Boolean =
+    NotifiedStates.contains(workflowState)
+}
+
 class WorkflowEmailNotifier(
     workflowId: Long,
     userEmail: String,
     sessionUri: URI
-) extends EmailNotifier
-    with LazyLogging {
+) extends LazyLogging {
   private val workflowName = WorkflowResource.getWorkflowName(workflowId.toInt)
   private val emailValidator = new EmailValidator()
 
-  private val TerminalStates: Set[WorkflowAggregatedState] = Set(
-    COMPLETED,
-    PAUSED,
-    FAILED,
-    KILLED
-  )
-
-  override def shouldSendEmail(workflowState: WorkflowAggregatedState): Boolean =
-    TerminalStates.contains(workflowState)
-
-  override def sendStatusEmail(state: WorkflowAggregatedState): Unit = {
-    if (!isValidEmail(userEmail)) {
+  /** Tells the user that the workflow has been in `state` since `since`. */
+  def sendStatusEmail(state: WorkflowAggregatedState, since: Instant): Unit =
+    if (isValidEmail(userEmail)) {
+      GmailResource
+        .sendEmail(createEmailMessage(state, since), userEmail)
+        .left
+        .foreach(problem => logger.warn(s"No email about workflow $workflowId: $problem"))
+    } else {
       logger.warn(s"Invalid email address: $userEmail")
-      return
     }
-
-    val emailMessage = createEmailMessage(state)
-
-    try {
-      GmailResource.sendEmail(emailMessage, userEmail)
-    } catch {
-      case e: Exception => println(s"Failed to send email: ${e.getMessage}")
-    }
-  }
 
   private def isValidEmail(email: String): Boolean = emailValidator.isValid(email, null)
 
-  private def createEmailMessage(state: WorkflowAggregatedState): EmailMessage = {
+  private def createEmailMessage(state: WorkflowAggregatedState, since: Instant): EmailMessage = {
     EmailMessage(
       receiver = userEmail,
       subject = createEmailSubject(state),
-      content = createEmailContent(state)
+      content = createEmailContent(state, since)
     )
   }
 
   private def createEmailSubject(state: WorkflowAggregatedState): String =
     s"[Texera] Workflow $workflowName ($workflowId) Status: $state"
 
-  private def createEmailContent(state: WorkflowAggregatedState): String = {
-    val timestamp = formatTimestamp(Instant.now())
+  private def createEmailContent(state: WorkflowAggregatedState, since: Instant): String = {
+    val timestamp = formatTimestamp(since)
     val dashboardUrl = createDashboardUrl()
 
     s"""

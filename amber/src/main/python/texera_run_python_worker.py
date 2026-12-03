@@ -61,8 +61,6 @@ _STORAGE_CONFIG_KEYS = (
     "icebergPostgresCatalogPassword",
     "icebergRestCatalogUri",
     "icebergRestCatalogWarehouseName",
-    "icebergTableNamespace",
-    "icebergTableStateNamespace",
     "icebergFileStorageDirectoryPath",
     "icebergTableCommitBatchSize",
     "s3Endpoint",

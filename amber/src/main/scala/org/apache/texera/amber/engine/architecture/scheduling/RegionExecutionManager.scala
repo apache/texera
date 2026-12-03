@@ -23,7 +23,12 @@ import com.twitter.util.{Future, JavaTimer, Promise, Return, Throw, Timer}
 import org.apache.pekko.pattern.gracefulStop
 import org.apache.texera.amber.core.WorkflowRuntimeException
 import org.apache.texera.amber.core.state.State
-import org.apache.texera.amber.core.storage.{DocumentFactory, RepositoryMountManager, VFSURIFactory}
+import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  ExecutionTables,
+  RepositoryMountManager,
+  VFSURIFactory
+}
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PhysicalLink, PhysicalOp}
 import org.apache.texera.amber.engine.architecture.common.{
@@ -127,8 +132,8 @@ class RegionExecutionManager(
     // port's BASE materialization URI), shipped to every worker in
     // InitializeExecutorRequest. See WorkflowExecutionManager.loopStartPortUris.
     loopStartPortUris: Map[String, String] = Map.empty,
-    // Mounts the repositories a region's operators name; a parameter so a test can observe it.
-    ensureMounted: Set[String] => Unit = RepositoryMountManager.ensureAllMounted
+    // Waits for the mounts of the repositories a region's operators name; a parameter for tests.
+    awaitMounted: Set[String] => Unit = RepositoryMountManager.awaitMounted
 ) extends AmberLogging {
 
   initRegionExecution()
@@ -143,9 +148,6 @@ class RegionExecutionManager(
     Unexecuted
   )
   private val terminationFutureRef: AtomicReference[Future[Unit]] = new AtomicReference(null)
-  // Both launch phases pass through launchPhaseExecutionInternal; the second must await the
-  // first's mount rather than repeat it or race past it, hence a shared future, not a flag.
-  private val mountFutureRef: AtomicReference[Future[Unit]] = new AtomicReference(null)
 
   /**
     * Sync the status of `RegionExecution` and transition this manager's phase to `Completed` only when the
@@ -381,21 +383,16 @@ class RegionExecutionManager(
   }
 
   /**
-    * Mount every repository this region's operators name before any of them receives its code,
-    * which already refers to the mount paths. It happens here rather than in a worker because
-    * workers are created before either phase launches. Operators carry no mount code: they only
-    * name what they need, through `PhysicalOp.mountLocators`.
+    * Wait until every repository this region's operators name is mounted, before any of them
+    * receives its code, which already refers to the mount paths. It happens here rather than in a
+    * worker because workers are created before either phase launches. Operators carry no mount
+    * code: they only name what they need, through `PhysicalOp.repositoryMounts`.
     */
-  private def mountRegionRepositories(): Future[Unit] = {
-    val mount = Promise[Unit]()
-    if (mountFutureRef.compareAndSet(null, mount)) {
-      mount.become(Future {
-        val locators = region.getOperators.flatMap(_.mountLocators)
-        if (locators.nonEmpty) ensureMounted(locators)
-      })
+  private def awaitRegionMounts(): Future[Unit] =
+    Future {
+      val locators = region.getOperators.flatMap(_.repositoryMounts).flatMap(_.locators)
+      if (locators.nonEmpty) awaitMounted(locators)
     }
-    mountFutureRef.get
-  }
 
   /**
     * Unified logic for launching either of the two phases asynchronously.
@@ -428,7 +425,7 @@ class RegionExecutionManager(
       )
     )
     Future(())
-      .flatMap(_ => mountRegionRepositories())
+      .flatMap(_ => awaitRegionMounts())
       .flatMap(_ => initExecutors(operatorsToRun, resourceConfig))
       .flatMap(_ => assignPortsLogic())
       .flatMap(_ => connectChannelsLogic())
@@ -503,13 +500,12 @@ class RegionExecutionManager(
         operators
           .flatMap(physicalOp => {
             val workerConfigs = resourceConfig.operatorConfigs(physicalOp.id).workerConfigs
-            val opExecInitInfo = physicalOp.executableOpExecInitInfo
             workerConfigs.map(_.workerId).map { workerId =>
               attributeFailureTo(workerId)(
                 asyncRPCClient.workerInterface.initializeExecutor(
                   InitializeExecutorRequest(
                     workerConfigs.length,
-                    opExecInitInfo,
+                    physicalOp.opExecInitInfo,
                     physicalOp.isSourceOperator,
                     loopStartPortUris
                   ),
@@ -711,10 +707,14 @@ class RegionExecutionManager(
         // MainLoop._process_state_frame, which is orthogonal to this.)
         val outputPort = region.getOperator(outputPortId.opId).outputPorts(outputPortId.portId)._1
         val reuseStorage = outputPort.reuseStorage
-        Seq((resultURI, schema), (stateURI, State.schema)).foreach {
-          case (uri, sch) =>
-            DocumentFactory.createOrReuseDocument(uri, sch, reuseStorage)
-        }
+        DocumentFactory.createOrReuseDocument(
+          resultURI,
+          schema,
+          reuseStorage,
+          create = DocumentFactory
+            .createDocument(_, _, ExecutionTables.resultProperties(outputPort.mode))
+        )
+        DocumentFactory.createOrReuseDocument(stateURI, State.schema, reuseStorage)
         if (!isRestart) {
           asyncRPCClient.sendToClient(
             OperatorPortResultUriAvailable(outputPortId, resultURI, outputPort.mode)

@@ -19,24 +19,28 @@
 
 package org.apache.texera.amber.util
 
+import com.google.common.util.concurrent.MoreExecutors
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, LargeBinary, Schema, Tuple}
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.util.Shell
 import org.apache.iceberg.catalog.{Catalog, SupportsNamespaces, TableIdentifier}
-import org.apache.iceberg.data.parquet.GenericParquetReaders
+import org.apache.iceberg.data.parquet.{GenericParquetReaders, GenericParquetWriter}
 import org.apache.iceberg.data.{GenericRecord, Record}
 import org.apache.iceberg.aws.s3.S3FileIO
 import org.apache.iceberg.hadoop.{HadoopCatalog, HadoopFileIO}
-import org.apache.iceberg.io.{CloseableIterator, InputFile}
+import org.apache.iceberg.io.{CloseableIterator, DataWriter, InputFile}
 import org.apache.iceberg.jdbc.JdbcCatalog
 import org.apache.iceberg.parquet.{Parquet, ParquetValueReader}
 import org.apache.iceberg.rest.RESTCatalog
 import org.apache.iceberg.types.Type.PrimitiveType
 import org.apache.iceberg.types.Types
 import org.apache.iceberg.{
+  AppendFiles,
   CatalogProperties,
   DataFile,
+  HasTableOperations,
+  ManifestFiles,
   PartitionSpec,
   Table,
   TableProperties,
@@ -48,11 +52,13 @@ import org.apache.iceberg.exceptions.{
   NoSuchNamespaceException,
   NoSuchTableException
 }
+import org.apache.parquet.schema.MessageType
 
 import java.nio.ByteBuffer
 import java.nio.file.Path
 import java.sql.Timestamp
 import java.time.LocalDateTime
+import java.util.UUID
 import scala.jdk.CollectionConverters._
 
 /**
@@ -145,7 +151,11 @@ object IcebergUtil {
     val properties = Map(
       "warehouse" -> warehouse,
       CatalogProperties.URI -> StorageConfig.icebergRESTCatalogUri,
-      CatalogProperties.FILE_IO_IMPL -> classOf[S3FileIO].getName
+      CatalogProperties.FILE_IO_IMPL -> classOf[S3FileIO].getName,
+      // The client waits three minutes for each by default. An engine that waits that long for a lost
+      // connection shows no sign of life meanwhile, and its execution is taken for lost.
+      "rest.client.connection-timeout-ms" -> "10000",
+      "rest.client.socket-timeout-ms" -> "60000"
     )
 
     catalog.initialize(catalogName, properties.asJava)
@@ -171,6 +181,8 @@ object IcebergUtil {
         ), //warehouse path is C:/xxx/xxx in Windows, but PyArrow on the Python side cannot parse it. The acceptable format for PyArrow is C/xxx/xxx.
         CatalogProperties.FILE_IO_IMPL -> classOf[HadoopFileIO].getName,
         CatalogProperties.URI -> s"jdbc:postgresql://${StorageConfig.icebergPostgresCatalogUriWithoutScheme}",
+        // Refuse a table in a namespace that does not exist, as Lakekeeper does.
+        JdbcCatalog.PROPERTY_PREFIX + "strict-mode" -> "true",
         JdbcCatalog.PROPERTY_PREFIX + "user" -> StorageConfig.icebergPostgresCatalogUsername,
         JdbcCatalog.PROPERTY_PREFIX + "password" -> StorageConfig.icebergPostgresCatalogPassword
       ).asJava
@@ -178,16 +190,37 @@ object IcebergUtil {
     catalog
   }
 
+  /** The namespaces of a catalog. */
+  def namespacesOf(catalog: Catalog): SupportsNamespaces =
+    catalog match {
+      case namespaces: SupportsNamespaces => namespaces
+      case _ =>
+        throw new IllegalArgumentException(
+          s"Catalog ${catalog.getClass.getName} does not support namespaces"
+        )
+    }
+
+  /** Creates a namespace, unless it is already there. */
+  def createNamespace(catalog: Catalog, namespace: String): Unit =
+    try namespacesOf(catalog).createNamespace(Namespace.of(namespace))
+    catch {
+      case _: AlreadyExistsException => ()
+    }
+
   /**
     * Creates a new Iceberg table with the specified schema and properties.
     * - Drops the existing table if `overrideIfExists` is true and the table already exists.
     * - Creates an unpartitioned table with custom commit retry properties.
     *
+    * It does not create the namespace. An execution that is deleted while it runs loses its namespace,
+    * and must not get it back with its next table.
+    *
     * @param catalog the Iceberg catalog to manage the table.
-    * @param tableNamespace the namespace of the table.
+    * @param tableNamespace the namespace of the table, which must exist.
     * @param tableName the name of the table.
     * @param tableSchema the schema of the table.
     * @param overrideIfExists whether to drop and recreate the table if it exists.
+    * @param properties further properties of the table.
     * @return the created Iceberg table.
     */
   def createTable(
@@ -195,28 +228,15 @@ object IcebergUtil {
       tableNamespace: String,
       tableName: String,
       tableSchema: IcebergSchema,
-      overrideIfExists: Boolean
+      overrideIfExists: Boolean,
+      properties: Map[String, String] = Map.empty
   ): Table = {
 
-    val tableProperties = Map(
+    val tableProperties = properties ++ Map(
       TableProperties.COMMIT_NUM_RETRIES -> StorageConfig.icebergTableCommitNumRetries.toString,
       TableProperties.COMMIT_MAX_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMaxRetryWaitMs.toString,
       TableProperties.COMMIT_MIN_RETRY_WAIT_MS -> StorageConfig.icebergTableCommitMinRetryWaitMs.toString
     )
-
-    val namespace = Namespace.of(tableNamespace)
-
-    catalog match {
-      case nsCatalog: SupportsNamespaces =>
-        try nsCatalog.createNamespace(namespace, Map.empty[String, String].asJava)
-        catch {
-          case _: AlreadyExistsException => ()
-        }
-      case _ =>
-        throw new IllegalArgumentException(
-          s"Catalog ${catalog.getClass.getName} does not support namespaces"
-        )
-    }
 
     val identifier = TableIdentifier.of(tableNamespace, tableName)
     if (catalog.tableExists(identifier) && overrideIfExists) {
@@ -454,6 +474,48 @@ object IcebergUtil {
       case _: Types.BinaryType    => AttributeType.BINARY
       case _                      => throw new IllegalArgumentException(s"Unsupported Iceberg type: $icebergType")
     }
+  }
+
+  /**
+    * Writes `records` to a new Parquet file in the location of `table`. The file only becomes part of
+    * the table when it is committed to it.
+    *
+    * @param fileName a name that no other file of the table has.
+    */
+  def writeDataFile(table: Table, fileName: String, records: Iterable[Record]): DataFile = {
+    val writer: DataWriter[Record] = Parquet
+      .writeData(table.io().newOutputFile(s"${table.location().stripSuffix("/")}/$fileName"))
+      .forTable(table)
+      .createWriterFunc((schema: IcebergSchema, messageType: MessageType) =>
+        GenericParquetWriter.create(schema, messageType)
+      )
+      .overwrite()
+      .build()
+    try records.foreach(writer.write)
+    finally writer.close()
+    writer.toDataFile
+  }
+
+  /**
+    * Adds `file` to `table` with `append`, all on the calling thread. Iceberg does it on threads that all
+    * tables share. These are gone when the process is asked to exit, which is also when a computing unit
+    * records how its executions end. The snapshot does not say how large the file is then, so this is not
+    * for a table whose size matters.
+    */
+  def appendOnCallingThread(table: Table, append: AppendFiles, file: DataFile): AppendFiles = {
+    val operations = table.asInstanceOf[HasTableOperations].operations()
+    // Iceberg only writes the manifest of a file on the shared threads, so it gets one that is written.
+    val manifest = ManifestFiles.write(
+      operations.current().formatVersion(),
+      table.spec(),
+      table.io().newOutputFile(operations.metadataFileLocation(s"${UUID.randomUUID()}-m0.avro")),
+      null
+    )
+    try manifest.add(file)
+    finally manifest.close()
+    append
+      .scanManifestsWith(MoreExecutors.newDirectExecutorService())
+      .appendManifest(manifest.toManifestFile)
   }
 
   /**

@@ -103,7 +103,7 @@ CREATE TYPE provider_type_enum AS ENUM ('LOCAL', 'GOOGLE', 'ORCID', 'APPLE');
 CREATE TYPE user_warehouse_flavor_enum AS ENUM ('local', 'aws');
 CREATE TYPE default_view_enum AS ENUM ('CANVAS', 'FORM');
 -- Mirrors OutputPort.OutputMode in workflow.proto: a new mode needs a value here, a migration,
--- and a case in ExecutionResultService.toOutputModeEnum.
+-- and a case in ExecutionRecords.toOutputModeEnum.
 CREATE TYPE output_mode_enum AS ENUM ('SET_SNAPSHOT', 'SET_DELTA', 'SINGLE_SNAPSHOT');
 
 -- ============================================
@@ -332,6 +332,9 @@ CREATE TABLE IF NOT EXISTS workflow_executions
     runtime_stats_uri   TEXT,
     runtime_stats_size  BIGINT DEFAULT 0,
     whid                INT,
+    -- Where the user works with Texera, for the link in the e-mails about the status of the execution.
+    -- Without it, no e-mail is sent.
+    email_link_base     TEXT,
     FOREIGN KEY (vid) REFERENCES workflow_version(vid) ON DELETE CASCADE,
     FOREIGN KEY (uid) REFERENCES "user"(uid) ON DELETE CASCADE,
     FOREIGN KEY (cuid) REFERENCES workflow_computing_unit(cuid) ON DELETE CASCADE,

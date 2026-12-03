@@ -21,7 +21,7 @@ package org.apache.texera.amber.core.workflow
 
 import com.fasterxml.jackson.annotation.{JsonIgnore, JsonIgnoreProperties}
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithCode}
+import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithCode, OperatorInputs}
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -130,7 +130,7 @@ object PhysicalOp {
       opExecInitInfo,
       parallelizable = false,
       partitionRequirement = List(Option(SinglePartition())),
-      derivePartition = _ => SinglePartition()
+      outputPartitionRule = PartitionRule.Fixed(SinglePartition())
     )
   }
 
@@ -158,18 +158,21 @@ object PhysicalOp {
   }
 }
 
+// The engine gets an operator from PhysicalPlanCodec, which has to write every field. Jackson only
+// shows some of them to the frontend.
 // In Scala case classes, @JsonIgnore on constructor parameters is not recognized by Jackson.
 // Use @JsonIgnoreProperties at the class level instead.
 @JsonIgnoreProperties(
   Array(
     "opExecInitInfo", // function type, ignore it
-    "derivePartition", // function type, ignore it
+    "outputPartitionRule", // ignore it for deserialization
     "inputPorts", // may contain very long stacktrace, ignore it
     "outputPorts", // same reason with above
     "propagateSchema", // function type, so ignore it
     "locationPreference", // ignore it for the deserialization
     "partitionRequirement", // ignore it for deserialization
-    "executionTimeBinding" // deferred work rather than state; see ExecutionTimeBinding
+    "repositoryMounts", // only a plan made for an execution has them
+    "inputs" // may contain links, which are secrets
   )
 )
 case class PhysicalOp(
@@ -187,9 +190,9 @@ case class PhysicalOp(
     locationPreference: Option[LocationPreference] = None,
     // requirement of partition policy (hash/range/single/none) on inputs
     partitionRequirement: List[Option[PartitionInfo]] = List(),
-    // derive the output partition info given the input partitions
-    // if not specified, by default the output partition is the same as input partition
-    derivePartition: List[PartitionInfo] => PartitionInfo = inputParts => inputParts.head,
+    // how the output is partitioned, given the input partitions
+    // if not specified, the output is partitioned like the first input (see PartitionRule)
+    outputPartitionRule: PartitionRule = PartitionRule.FirstInput,
     // input/output ports of the physical operator
     // for operators with multiple input/output ports: must set these variables properly
     inputPorts: Map[PortIdentity, (InputPort, List[PhysicalLink], Either[Throwable, Schema])] =
@@ -217,8 +220,10 @@ case class PhysicalOp(
     suggestedWorkerNum: Option[Int] = None,
     // name of the PVE to execute within
     pveName: String = "",
-    // setup postponed until the execution starts; None when there is nothing to defer
-    executionTimeBinding: Option[ExecutionTimeBinding] = None
+    // the datasets and models that the code reads (see RepositoryMounts)
+    repositoryMounts: Option[RepositoryMounts] = None,
+    // what the operator reads from outside the execution
+    inputs: OperatorInputs = OperatorInputs()
 ) extends LazyLogging {
 
   // all the "dependee" links are also blocking
@@ -229,21 +234,6 @@ case class PhysicalOp(
       })
       .toList
       .distinct
-
-  /**
-    * The executor info to actually run with. It differs from `opExecInitInfo` only for an
-    * operator that deferred part of its setup: that one is the compile-time view, enough to
-    * propagate schemas, and this one is complete. Forcing it can do real work, so ask for it
-    * when the execution starts — never on the editing path.
-    */
-  @JsonIgnore
-  def executableOpExecInitInfo: OpExecInitInfo =
-    executionTimeBinding.map(_.opExecInitInfo).getOrElse(opExecInitInfo)
-
-  /** Repositories to mount before this operator runs. Forces the binding, like the above. */
-  @JsonIgnore
-  def mountLocators: Set[String] =
-    executionTimeBinding.map(_.mountLocators).getOrElse(Set.empty)
 
   /**
     * Helper functions related to compile-time operations
@@ -330,10 +320,10 @@ case class PhysicalOp(
   }
 
   /**
-    * creates a copy with the partition info derive function
+    * creates a copy with the rule that gives the output partition info
     */
-  def withDerivePartition(derivePartition: List[PartitionInfo] => PartitionInfo): PhysicalOp = {
-    this.copy(derivePartition = derivePartition)
+  def withOutputPartitionRule(outputPartitionRule: PartitionRule): PhysicalOp = {
+    this.copy(outputPartitionRule = outputPartitionRule)
   }
 
   /**
@@ -412,8 +402,15 @@ case class PhysicalOp(
     this.copy(pveName = name)
   }
 
-  def withExecutionTimeBinding(binding: Option[ExecutionTimeBinding]): PhysicalOp = {
-    this.copy(executionTimeBinding = binding)
+  def withRepositoryMounts(mounts: Option[RepositoryMounts]): PhysicalOp = {
+    this.copy(repositoryMounts = mounts)
+  }
+
+  /**
+    * creates a copy that reads the given inputs from outside the execution
+    */
+  def withInputs(inputs: OperatorInputs): PhysicalOp = {
+    this.copy(inputs = inputs)
   }
 
   /**

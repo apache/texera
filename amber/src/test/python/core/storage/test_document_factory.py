@@ -22,28 +22,23 @@ import pytest
 
 from core.models import Schema
 from core.storage.document_factory import DocumentFactory
-from core.storage.storage_config import StorageConfig
-from core.storage.vfs_uri_factory import VFSResourceType, VFSUriComponents
+from core.storage.vfs_uri_factory import VFSResourceType
+
+VFS_URI = "vfs:///wid/7/eid/42/opid/test/main/0/0/result"
+# What VFS_URI comes down to in the catalog; the routing tests below assert that
+# these are what actually reaches the iceberg layer.
+VFS_URI_NAMESPACE = "execution-42"
+VFS_URI_STORAGE_KEY = "wid_7_eid_42_opid_test_main_0_0_result"
 
 
-# Avoid initializing the real config (only initializable once per process).
-StorageConfig.ICEBERG_TABLE_RESULT_NAMESPACE = "test-result-ns"
-StorageConfig.ICEBERG_TABLE_STATE_NAMESPACE = "test-state-ns"
-
-VFS_URI = "vfs:///wid/0/eid/0/opid/test/main/0/0/result"
-# The storage key VFS_URI sanitizes down to; the routing tests below assert
-# that it is what actually reaches the iceberg layer.
-VFS_URI_STORAGE_KEY = "wid_0_eid_0_opid_test_main_0_0_result"
+def _uri_of(resource_type: VFSResourceType) -> str:
+    """VFS_URI, but for a table of another kind."""
+    return VFS_URI.replace("/result", f"/{resource_type.value}")
 
 
 @pytest.fixture
 def schema():
     return Schema(raw_schema={"x": "INTEGER"})
-
-
-def _decode_returning(resource_type):
-    """Helper: build a VFSURIFactory.decode_uri side_effect."""
-    return lambda _uri: VFSUriComponents(None, None, None, resource_type)
 
 
 def test_sanitize_uri_path_unquotes_strips_the_warehouse_and_flattens():
@@ -63,39 +58,22 @@ def test_sanitize_uri_path_unquotes_strips_the_warehouse_and_flattens():
 @patch("core.storage.document_factory.amber_schema_to_iceberg_schema")
 @patch("core.storage.document_factory.create_table")
 @patch("core.storage.document_factory.IcebergCatalogInstance")
-@patch("core.storage.document_factory.VFSURIFactory")
 class TestCreateDocumentNamespaceRouting:
-    def test_state_resource_type_uses_state_namespace(
-        self, mock_vfs, _icb, mock_create_table, _amber_schema, _doc, schema
+    @pytest.mark.parametrize("resource_type", list(VFSResourceType))
+    def test_every_table_is_created_in_the_namespace_of_its_execution(
+        self, _icb, mock_create_table, _amber_schema, _doc, schema, resource_type
     ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.STATE)
-
-        DocumentFactory.create_document(VFS_URI, schema)
-
-        args, _ = mock_create_table.call_args
-        assert args[1] == StorageConfig.ICEBERG_TABLE_STATE_NAMESPACE
-
-    def test_result_resource_type_uses_result_namespace(
-        self, mock_vfs, _icb, mock_create_table, _amber_schema, _doc, schema
-    ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.RESULT)
-
-        DocumentFactory.create_document(VFS_URI, schema)
+        DocumentFactory.create_document(_uri_of(resource_type), schema)
 
         args, kwargs = mock_create_table.call_args
-        assert args[1] == StorageConfig.ICEBERG_TABLE_RESULT_NAMESPACE
+        assert args[1] == VFS_URI_NAMESPACE
         # A table left over from an earlier execution of the same operator
         # must be overwritten, not silently reused with stale rows.
         assert kwargs["override_if_exists"] is True
 
     def test_document_is_built_for_the_resolved_namespace_and_storage_key(
-        self, mock_vfs, _icb, _create_table, _amber_schema, mock_doc, schema
+        self, _icb, _create_table, _amber_schema, mock_doc, schema
     ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.RESULT)
-
         document = DocumentFactory.create_document(VFS_URI, schema)
 
         # IcebergDocument[Tuple](namespace, storage_key, ...): the two leading
@@ -103,22 +81,10 @@ class TestCreateDocumentNamespaceRouting:
         # would go unnoticed by every namespace-only assertion above.
         constructor = mock_doc.__getitem__.return_value
         assert constructor.call_args.args[:2] == (
-            StorageConfig.ICEBERG_TABLE_RESULT_NAMESPACE,
+            VFS_URI_NAMESPACE,
             VFS_URI_STORAGE_KEY,
         )
         assert document is constructor.return_value
-
-    def test_unsupported_resource_type_raises_value_error(
-        self, mock_vfs, _icb, _create_table, _amber_schema, _doc, schema
-    ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        # CONSOLE_MESSAGES has no namespace mapping in the Python factory.
-        mock_vfs.decode_uri.side_effect = _decode_returning(
-            VFSResourceType.CONSOLE_MESSAGES
-        )
-
-        with pytest.raises(ValueError, match="not supported"):
-            DocumentFactory.create_document(VFS_URI, schema)
 
 
 def test_create_document_rejects_non_vfs_scheme(schema):
@@ -135,7 +101,6 @@ def test_create_document_rejects_non_vfs_scheme(schema):
 @patch("core.storage.document_factory.Schema")
 @patch("core.storage.document_factory.load_table_metadata")
 @patch("core.storage.document_factory.IcebergCatalogInstance")
-@patch("core.storage.document_factory.VFSURIFactory")
 class TestOpenDocumentNamespaceRouting:
     @staticmethod
     def _stub_table():
@@ -143,23 +108,20 @@ class TestOpenDocumentNamespaceRouting:
         table.schema.return_value.as_arrow.return_value = MagicMock()
         return table
 
-    def test_state_resource_type_uses_state_namespace(
-        self, mock_vfs, _icb, mock_load, _schema_cls, _doc
+    @pytest.mark.parametrize("resource_type", list(VFSResourceType))
+    def test_every_table_is_looked_for_in_the_namespace_of_its_execution(
+        self, _icb, mock_load, _schema_cls, _doc, resource_type
     ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.STATE)
         mock_load.return_value = self._stub_table()
 
-        DocumentFactory.open_document(VFS_URI)
+        DocumentFactory.open_document(_uri_of(resource_type))
 
         args, _ = mock_load.call_args
-        assert args[1] == StorageConfig.ICEBERG_TABLE_STATE_NAMESPACE
+        assert args[1] == VFS_URI_NAMESPACE
 
     def test_returns_the_document_and_the_schema_of_the_loaded_table(
-        self, mock_vfs, _icb, mock_load, mock_schema_cls, mock_doc
+        self, _icb, mock_load, mock_schema_cls, mock_doc
     ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.RESULT)
         mock_load.return_value = self._stub_table()
 
         document, amber_schema = DocumentFactory.open_document(VFS_URI)
@@ -168,22 +130,11 @@ class TestOpenDocumentNamespaceRouting:
         # return (None, None) -- or transpose the namespace and storage key
         # it hands the document -- with nothing in this file noticing.
         assert mock_doc.call_args.args[:2] == (
-            StorageConfig.ICEBERG_TABLE_RESULT_NAMESPACE,
+            VFS_URI_NAMESPACE,
             VFS_URI_STORAGE_KEY,
         )
         assert document is mock_doc.return_value
         assert amber_schema is mock_schema_cls.return_value
-
-    def test_unsupported_resource_type_raises_value_error(
-        self, mock_vfs, _icb, _load, _schema_cls, _doc
-    ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(
-            VFSResourceType.CONSOLE_MESSAGES
-        )
-
-        with pytest.raises(ValueError, match="not supported"):
-            DocumentFactory.open_document(VFS_URI)
 
     # The message names the URI as given: non-ASCII kept, percent escapes not decoded.
     @pytest.mark.parametrize(
@@ -195,10 +146,8 @@ class TestOpenDocumentNamespaceRouting:
         ],
     )
     def test_missing_table_raises_value_error_naming_the_uri(
-        self, mock_vfs, _icb, mock_load, _schema_cls, _doc, uri
+        self, _icb, mock_load, _schema_cls, _doc, uri
     ):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.STATE)
         mock_load.return_value = None
 
         with pytest.raises(ValueError, match="No storage is found") as raised:
@@ -214,36 +163,23 @@ def test_open_document_rejects_non_vfs_scheme():
 
 
 @patch("core.storage.document_factory.IcebergCatalogInstance")
-@patch("core.storage.document_factory.VFSURIFactory")
 class TestDocumentExists:
-    def test_returns_true_when_table_exists(self, mock_vfs, mock_icb):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.RESULT)
+    def test_returns_true_when_table_exists(self, mock_icb):
         catalog = MagicMock()
         catalog.table_exists.return_value = True
         mock_icb.get_instance.return_value = catalog
 
         assert DocumentFactory.document_exists(VFS_URI) is True
-        identifier = catalog.table_exists.call_args.args[0]
-        assert identifier.startswith(f"{StorageConfig.ICEBERG_TABLE_RESULT_NAMESPACE}.")
+        catalog.table_exists.assert_called_once_with(
+            f"{VFS_URI_NAMESPACE}.{VFS_URI_STORAGE_KEY}"
+        )
 
-    def test_returns_false_when_table_missing(self, mock_vfs, mock_icb):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(VFSResourceType.RESULT)
+    def test_returns_false_when_table_missing(self, mock_icb):
         catalog = MagicMock()
         catalog.table_exists.return_value = False
         mock_icb.get_instance.return_value = catalog
 
         assert DocumentFactory.document_exists(VFS_URI) is False
-
-    def test_unsupported_resource_type_raises_value_error(self, mock_vfs, _icb):
-        mock_vfs.VFS_FILE_URI_SCHEME = "vfs"
-        mock_vfs.decode_uri.side_effect = _decode_returning(
-            VFSResourceType.CONSOLE_MESSAGES
-        )
-
-        with pytest.raises(ValueError, match="not supported"):
-            DocumentFactory.document_exists(VFS_URI)
 
 
 def test_document_exists_rejects_non_vfs_scheme():

@@ -231,4 +231,30 @@ class SqlServerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll wit
     noException should be thrownBy instance.close()
     ds.isClosed shouldBe true
   }
+
+  // -------------------------------------------------------------------------
+  // SqlServer.withoutDatabase
+  // -------------------------------------------------------------------------
+
+  /** Connects the singleton to the embedded database again, as the other tests expect it. */
+  private def connect(): Unit = {
+    SqlServer.initConnection(getDBInstance.getJdbcUrl("postgres", "postgres"), "postgres", "")
+    SqlServer.getInstance().replaceDSLContext(getDSLContext)
+  }
+
+  "SqlServer.withoutDatabase" should "close the connections and give none from then on" in {
+    connect()
+    val connections = datasourceOf(SqlServer.getInstance())
+
+    SqlServer.withoutDatabase(new IllegalStateException("There is no database here."))
+    try {
+      connections.isClosed shouldBe true
+      val mistakes = Seq.fill(2)(intercept[IllegalStateException](SqlServer.getInstance()))
+      mistakes.map(_.getMessage).toSet shouldBe Set("There is no database here.")
+      // Each is a new one, as its stack trace says who asked.
+      mistakes.head should not be theSameInstanceAs(mistakes.last)
+    } finally connect()
+
+    SqlServer.getInstance().createDSLContext().selectOne().fetchOne().value1() shouldBe 1
+  }
 }

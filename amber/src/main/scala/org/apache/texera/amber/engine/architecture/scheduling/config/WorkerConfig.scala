@@ -20,6 +20,7 @@
 package org.apache.texera.amber.engine.architecture.scheduling.config
 
 import org.apache.texera.common.config.ApplicationConfig
+import org.apache.texera.amber.core.executor.OperatorInputs
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
 import org.apache.texera.amber.core.workflow.PhysicalOp
 import org.apache.texera.amber.util.VirtualIdentityUtils
@@ -60,5 +61,8 @@ case class WorkerConfig(
     cuid: Option[Int] = None,
     // Coordinator-named, execution-scoped base URI under which this worker's large binaries
     // live; create() appends a unique suffix. Empty when large binaries are unconfigured.
-    largeBinaryBaseUri: String = ""
+    largeBinaryBaseUri: String = "",
+    // What the operator reads from outside the execution, which the worker gets when it is created
+    // (see ExecutorDeployment). Links are secrets, so they are in no message, which can be logged.
+    inputs: OperatorInputs = OperatorInputs()
 )

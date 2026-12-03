@@ -19,8 +19,9 @@
 
 package org.apache.texera.web.storage
 
+import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
-import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
+import org.apache.texera.amber.engine.common.ExecutionRecorder
 import org.apache.texera.amber.engine.common.executionruntimestate.{
   ExecutionBreakpointStore,
   ExecutionConsoleStore,
@@ -28,39 +29,51 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   ExecutionStatsStore
 }
 import org.apache.texera.web.observability.WorkflowMetricsRecorder
-import org.apache.texera.web.service.ExecutionsMetadataPersistService
 
-import java.sql.Timestamp
-
-object ExecutionStateStore {
-
-  // Update the state of the specified execution if user system is enabled.
-  // Update the execution only from backend
-  def updateWorkflowState(
-      state: WorkflowAggregatedState,
-      metadataStore: ExecutionMetadataStore
-  ): ExecutionMetadataStore = {
-    ExecutionsMetadataPersistService.tryUpdateExistingExecution(metadataStore.executionId) {
-      execution =>
-        execution.setStatus(maptoStatusCode(state))
-        execution.setLastUpdateTime(new Timestamp(System.currentTimeMillis()))
-    }
-    // Single chokepoint for every state transition: emit lifecycle metrics
-    // once on the first transition into a terminal state.
-    WorkflowMetricsRecorder.onStateChange(metadataStore.executionId, metadataStore.state, state)
-    metadataStore.withState(state)
-  }
-}
-
-// states that within one execution.
-class ExecutionStateStore {
+/**
+  * The states within one execution.
+  *
+  * @param recorder records the status for the services.
+  */
+class ExecutionStateStore(val recorder: ExecutionRecorder = ExecutionRecorder.none) {
   val statsStore = new StateStore(ExecutionStatsStore())
   val metadataStore = new StateStore(ExecutionMetadataStore())
   val consoleStore = new StateStore(ExecutionConsoleStore())
   val breakpointStore = new StateStore(ExecutionBreakpointStore())
   val reconfigurationStore = new StateStore(ExecutionReconfigurationStore())
 
+  val resultUris = new ResultUris
+
   def getAllStores: Iterable[StateStore[_]] = {
     Iterable(statsStore, consoleStore, breakpointStore, metadataStore, reconfigurationStore)
+  }
+
+  /**
+    * Changes the status of the execution. Nothing else does, so that each change is recorded.
+    *
+    * An execution ends once: when it has ended, neither its status nor its errors change any more.
+    *
+    * @param errors why the execution has this status.
+    * @return whether the execution had not ended yet.
+    */
+  def transitionTo(
+      status: WorkflowAggregatedState,
+      errors: Iterable[WorkflowFatalError] = Nil
+  ): Boolean = {
+    var changed = false
+    metadataStore.updateState { metadata =>
+      changed = !ExecutionRecorder.isEnd(metadata.state)
+      if (changed) {
+        recorder.recordStatus(status)
+        WorkflowMetricsRecorder.onStateChange(metadata.executionId, metadata.state, status)
+        metadata.withState(status).addAllFatalErrors(errors)
+      } else {
+        metadata
+      }
+    }
+    if (changed && ExecutionRecorder.isEnd(status)) {
+      statsStore.updateState(_.withEndTimeStamp(System.currentTimeMillis()))
+    }
+    changed
   }
 }

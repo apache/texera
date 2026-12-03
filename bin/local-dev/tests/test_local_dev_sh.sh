@@ -1293,5 +1293,37 @@ else
 fi
 rm -rf "$_im_state"
 
+# 45) A computing unit works without the database, here as in the other
+#     deployments. So it is launched without the settings of the database, which
+#     the other services get.
+_cu_dir=$(mktemp -d 2>/dev/null || mktemp -d -t ldcu)
+cat > "$_cu_dir/launcher" <<'SH'
+#!/bin/sh
+env | grep -c '^STORAGE_JDBC_' > "$0.tmp"
+mv "$0.tmp" "$0.count"
+SH
+chmod +x "$_cu_dir/launcher"
+for svc in texera-web computing-unit-master; do
+    rm -f "$_cu_dir/launcher.count"
+    (
+        eval "$(_extract_fn launch_jvm)"
+        export STORAGE_JDBC_URL=url STORAGE_JDBC_USERNAME=name STORAGE_JDBC_PASSWORD=secret
+        launch_jvm "$svc" "$_cu_dir" launcher "$_cu_dir/log"
+    )
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [[ -f "$_cu_dir/launcher.count" ]] && break
+        sleep 0.2
+    done
+    got="$(tr -d '[:space:]' < "$_cu_dir/launcher.count" 2>/dev/null)"
+    want=3
+    [[ "$svc" == "computing-unit-master" ]] && want=0
+    if [[ "$got" == "$want" ]]; then
+        _pass "$svc is launched with $want settings of the database"
+    else
+        _fail "$svc should be launched with $want settings of the database" "got: $got"
+    fi
+done
+rm -rf "$_cu_dir"
+
 printf "\n%d passed, %d failed\n" "$PASS" "$FAIL"
 (( FAIL == 0 ))

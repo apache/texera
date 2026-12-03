@@ -27,8 +27,7 @@ import jakarta.ws.rs._
 import jakarta.ws.rs.core.{MediaType, Response}
 import org.apache.commons.lang3.StringUtils
 import org.apache.texera.amber.core.workflow.TerminalWorkflowExecutionStatus
-import org.apache.texera.auth.JwtAuth.jwtClaims
-import org.apache.texera.auth.{JwtAuth, SessionUser}
+import org.apache.texera.auth.SessionUser
 import org.apache.texera.auth.util.ComputingUnitAccess
 import org.apache.texera.common.config.KubernetesConfig.{
   cpuLimitOptions,
@@ -149,10 +148,8 @@ object ComputingUnitManagingResource {
     val latestStartTime = max(WORKFLOW_EXECUTIONS.STARTING_TIME)
     // Every code outside TerminalWorkflowExecutionStatus counts as in flight, so a paused or
     // resuming execution keeps its unit from looking idle and being deleted out from under its
-    // owner. A row that never reaches a terminal code (see that object) keeps its unit off this
-    // sweep permanently, and nothing else reclaims it either:
-    // `ComputingUnitHelpers.reconcileVanishedKubernetesUnits` only runs when someone calls a
-    // listing endpoint, and it keys off a vanished pod rather than a stale execution row.
+    // owner. An execution that is lost keeps its unit off this sweep only until the Dashboard
+    // Service has found out and recorded it as failed.
     val hasActiveExecution =
       boolOr(WORKFLOW_EXECUTIONS.STATUS.notIn(TerminalWorkflowExecutionStatus.dbStatuses: _*))
 
@@ -298,14 +295,10 @@ object ComputingUnitManagingResource {
     }
   }
 
-  // Required: the endpoints default to localhost:9092 (LakeFSFileDocument,
-  // ResultExportService) and the secret to a published literal (auth.conf), none of which
-  // suits a real deployment. Forwarded raw -- the endpoints are trimmed by their own readers,
-  // and trimming the secret would leave the unit and this service verifying the token against
-  // different keys, since AuthConfig does not trim.
+  // Required: the secret defaults to a published literal (auth.conf), which does not suit a real
+  // deployment. Forwarded raw -- trimming the secret would leave the unit and this service
+  // verifying the token against different keys, since AuthConfig does not trim.
   private val requiredComputingUnitEnvNames: Seq[String] = Seq(
-    EnvironmentalVariable.ENV_FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT,
-    EnvironmentalVariable.ENV_FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT,
     EnvironmentalVariable.ENV_AUTH_JWT_SECRET
   )
 
@@ -394,24 +387,20 @@ object ComputingUnitManagingResource {
     }
   }
 
-  // Environment variables passed to the created computing unit(pod)
-  private lazy val computingUnitEnvironmentVariables: Map[String, Any] =
+  /**
+    * The environment variables of a created computing unit (pod), with what this service itself is
+    * started with. A unit works without the database, so it gets neither its address nor a login.
+    */
+  private[resource] def computingUnitEnv(lookup: String => Option[String]): Map[String, Any] =
     icebergEnvironmentVariables ++ Map(
-      // Variables for saving the metadata of the results, i.e. URIs of results/stats
-      EnvironmentalVariable.ENV_JDBC_URL -> StorageConfig.jdbcUrl,
-      EnvironmentalVariable.ENV_JDBC_USERNAME -> StorageConfig.jdbcUsername,
-      EnvironmentalVariable.ENV_JDBC_PASSWORD -> StorageConfig.jdbcPassword,
-      // Variables for reading files & exporting results
-      // LakeFS endpoint is passed to CU to make CU work in dev mode(using localhost & using default LakeFS credentials)
-      // LakeFS credentials should NOT be passed to CU
-      EnvironmentalVariable.ENV_LAKEFS_ENDPOINT -> StorageConfig.lakefsEndpoint,
       // S3 variables are passed to CU for R UDF large binary support
       EnvironmentalVariable.ENV_S3_ENDPOINT -> StorageConfig.s3Endpoint,
       EnvironmentalVariable.ENV_S3_REGION -> StorageConfig.s3Region,
       EnvironmentalVariable.ENV_S3_AUTH_USERNAME -> StorageConfig.s3Username,
-      EnvironmentalVariable.ENV_S3_AUTH_PASSWORD -> StorageConfig.s3Password
-    ) ++ requiredComputingUnitEnv(EnvironmentalVariable.get) ++
-      optionalComputingUnitEnv(EnvironmentalVariable.get)
+      EnvironmentalVariable.ENV_S3_AUTH_PASSWORD -> StorageConfig.s3Password,
+      // The only address that a CU reads the input files of a plan from
+      EnvironmentalVariable.ENV_INPUT_LINKS_ENDPOINT -> StorageConfig.inputLinksEndpoint
+    ) ++ requiredComputingUnitEnv(lookup) ++ optionalComputingUnitEnv(lookup)
 
   case class TerminatedComputingUnitInfo(
       cuid: Integer,
@@ -696,7 +685,6 @@ class ComputingUnitManagingResource(
       }
 
       val computingUnit = new WorkflowComputingUnit()
-      val userToken = JwtAuth.jwtToken(jwtClaims(user.user))
       computingUnit.setUid(user.getUid)
       computingUnit.setName(param.name)
       computingUnit.setCreationTime(new Timestamp(System.currentTimeMillis()))
@@ -742,8 +730,7 @@ class ComputingUnitManagingResource(
             param.cpuLimit,
             param.memoryLimit,
             param.gpuLimit,
-            computingUnitEnvironmentVariables ++ Map(
-              EnvironmentalVariable.ENV_USER_JWT_TOKEN -> userToken,
+            computingUnitEnv(EnvironmentalVariable.get) ++ Map(
               EnvironmentalVariable.ENV_JAVA_OPTS -> s"-Xmx${param.jvmMemorySize}"
             ) ++ observabilityComputingUnitEnv(cuid, EnvironmentalVariable.get),
             Some(param.shmSize),

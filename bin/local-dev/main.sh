@@ -707,9 +707,10 @@ export STORAGE_LAKEFS_AUTH_API_SECRET="${STORAGE_LAKEFS_AUTH_API_SECRET:-random_
 # never has amber/requirements.txt installed, and picking it silently turned a
 # toolchain problem into import errors inside a Python worker.
 export TEXERA_DASHBOARD_SERVICE_ENDPOINT="${TEXERA_DASHBOARD_SERVICE_ENDPOINT:-http://localhost:8080}"
+# Read by agent-service, and by texera-web, which asks the first one for the plan of each execution
+# and starts the execution on the second one.
 export WORKFLOW_COMPILING_SERVICE_ENDPOINT="${WORKFLOW_COMPILING_SERVICE_ENDPOINT:-http://localhost:9090}"
 export WORKFLOW_EXECUTION_SERVICE_ENDPOINT="${WORKFLOW_EXECUTION_SERVICE_ENDPOINT:-http://localhost:8085}"
-export FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT="${FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT:-http://localhost:9092/api/dataset/presign-download}"
 export FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT="${FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT:-http://localhost:9092/api/dataset/did/upload}"
 export LITELLM_BASE_URL="${LITELLM_BASE_URL:-http://localhost:4000}"
 export LITELLM_MASTER_KEY="${LITELLM_MASTER_KEY:-sk-texera-internal-do-not-share}"
@@ -2185,6 +2186,16 @@ stop_one() {
     tui_ok "$svc: stopped"
 }
 
+# launch_jvm <service> <directory> <launcher> <log>
+launch_jvm() {
+    local without=()
+    # A computing unit works without the database, here as in the other deployments.
+    if [[ "$1" == "computing-unit-master" ]]; then
+        without=(env -u STORAGE_JDBC_URL -u STORAGE_JDBC_USERNAME -u STORAGE_JDBC_PASSWORD)
+    fi
+    ( cd "$2" && nohup ${without[@]+"${without[@]}"} "./$3" >"$4" 2>&1 </dev/null & )
+}
+
 start_one() {
     local svc="$1"
     local type=""
@@ -2232,7 +2243,7 @@ start_one() {
                 tui_err "$svc: launcher missing at $cwd/$launcher -- run \`bin/local-dev.sh up\` to build first"
                 return 1
             fi
-            ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & )
+            launch_jvm "$svc" "$cwd" "$launcher" "$log"
             ;;
         bun)
             if ! command -v bun >/dev/null 2>&1; then
@@ -2950,7 +2961,7 @@ cmd_up() {
                     tui_err "$svc: launcher missing at $cwd/$launcher"
                     continue
                 fi
-                ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & ) ;;
+                launch_jvm "$svc" "$cwd" "$launcher" "$log" ;;
             bun)  ( cd "$cwd" && nohup bun run dev >"$log" 2>&1 </dev/null & ) ;;
             yarn) ( cd "$cwd" && nohup yarn start  >"$log" 2>&1 </dev/null & ) ;;
         esac

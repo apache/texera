@@ -23,7 +23,6 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.scala.DefaultScalaModule
 import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.auth.Auth
-import org.apache.texera.amber.core.storage.{ExecutionResultUris, WarehouseReadGuard}
 import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.auth.util.OwnerAccess
@@ -38,10 +37,10 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos._
 import org.apache.texera.dao.jooq.generated.tables.records.WorkflowRecord
-import org.apache.texera.service.util.LargeBinaryManager
 import org.apache.texera.web.resource.dashboard.hub.EntityType
 import org.apache.texera.web.resource.dashboard.hub.HubResource.recordCloneAction
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource._
+import org.apache.texera.web.service.execution.ExecutionStorage
 import org.jooq.impl.DSL
 import org.jooq.impl.DSL.max
 import org.jooq.{DSLContext, Record10, Result, SelectOnConditionStep, TableField}
@@ -638,19 +637,9 @@ class WorkflowResource extends LazyLogging {
         .asScala
         .toList
 
-      // Collect all URIs related to executions for cleanup
-      val uris = eids.flatMap { eid =>
-        val executionId = ExecutionIdentity(eid.longValue())
-
-        // Gather URIs from all execution resources
-        val resultUris = ExecutionResultUris.getResultUrisByExecutionId(executionId)
-        val consoleMessagesUris =
-          WorkflowExecutionsResource.getConsoleMessagesUriByExecutionId(executionId)
-        val runtimeStatsUris =
-          WorkflowExecutionsResource.getRuntimeStatsUriByExecutionId(executionId).toList
-
-        resultUris ++ consoleMessagesUris ++ runtimeStatsUris
-      }
+      // The records of the executions say where their tables are, so this is read before the records
+      // are deleted with the workflows.
+      val storages = eids.map(eid => ExecutionStorage.of(ExecutionIdentity(eid.longValue())))
 
       // Delete workflows in a transaction
       context.transaction { _ =>
@@ -663,20 +652,8 @@ class WorkflowResource extends LazyLogging {
         }
       }
 
-      // Delete large binaries for each execution belonging to the workflows being
-      // removed. Done after the transaction (like the document cleanup below).
-      eids.foreach(eid => LargeBinaryManager.deleteByExecution(eid.longValue()))
-
-      // Clean up document storage. While per-user warehouses are disabled, cleanup must
-      // not reach into them (#6930) — those URIs are skipped.
-      try {
-        uris
-          .filterNot(WarehouseReadGuard.skipWhileDisabled(_))
-          .foreach(WorkflowExecutionsResource.clearDocument(_))
-      } catch {
-        case NonFatal(e) =>
-          logger.error("Failed to clean up execution results", e)
-      }
+      // Delete the tables and the large binaries of the executions
+      storages.foreach(_.delete())
     } catch {
       case _: BadRequestException =>
       case NonFatal(exception)    => throw new WebApplicationException(exception)

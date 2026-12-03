@@ -21,7 +21,6 @@ package org.apache.texera.web.model.websocket.request
 
 import com.fasterxml.jackson.annotation.JsonSubTypes.Type
 import com.fasterxml.jackson.annotation.{JsonSubTypes, JsonTypeInfo}
-import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.web.model.websocket.request.python.{
   DebugCommandRequest,
   PythonExpressionEvaluateRequest
@@ -31,11 +30,9 @@ import org.apache.texera.web.model.websocket.request.python.{
 @JsonSubTypes(
   Array(
     new Type(value = classOf[HeartBeatRequest]),
-    new Type(value = classOf[ModifyLogicRequest]),
     new Type(value = classOf[ResultPaginationRequest]),
     new Type(value = classOf[RetryRequest]),
     new Type(value = classOf[SkipTupleRequest]),
-    new Type(value = classOf[WorkflowExecuteRequest]),
     new Type(value = classOf[WorkflowKillRequest]),
     new Type(value = classOf[WorkflowPauseRequest]),
     new Type(value = classOf[WorkflowResumeRequest]),
@@ -47,7 +44,6 @@ import org.apache.texera.web.model.websocket.request.python.{
 trait TexeraWebSocketRequest {}
 
 case class HeartBeatRequest() extends TexeraWebSocketRequest
-case class ModifyLogicRequest(operator: LogicalOp) extends TexeraWebSocketRequest
 case class ResultPaginationRequest(
     requestID: String,
     operatorID: String,

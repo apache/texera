@@ -22,9 +22,11 @@ package org.apache.texera.amber.operator.source.scan
 import com.fasterxml.jackson.annotation.{JsonIgnore, JsonProperty, JsonPropertyDescription}
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
+import org.apache.texera.amber.core.executor.{InputFile, OperatorInputs}
 import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.tuple.Schema
-import org.apache.texera.amber.core.workflow.OutputPort
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.workflow.{OutputPort, PhysicalOp}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.operator.source.SourceOperatorDescriptor
 import org.apache.commons.lang3.builder.EqualsBuilder
@@ -109,6 +111,20 @@ abstract class ScanSourceOpDesc extends SourceOperatorDescriptor {
       outputPorts = List(OutputPort())
     )
   }
+
+  /** The physical op of the scan, which names the file that its executor reads once it is known. */
+  override protected def sourcePhysicalOp(
+      workflowId: WorkflowIdentity,
+      executionId: ExecutionIdentity,
+      execClassName: String,
+      parallelizable: Boolean,
+      outputSchema: () => Schema
+  ): PhysicalOp =
+    super
+      .sourcePhysicalOp(workflowId, executionId, execClassName, parallelizable, outputSchema)
+      .withInputs(
+        OperatorInputs(files = fileName.filter(_ => fileResolved()).map(InputFile(_)).toSeq)
+      )
 
   def setResolvedFileName(uri: URI): Unit = {
     fileName = Some(uri.toASCIIString)
