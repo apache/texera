@@ -52,7 +52,9 @@ const pendingAgentNames = new Map<number, Set<string>>();
 
 /**
  * The name a new agent gets: an empty name becomes the first free "Agent N",
- * and a name already in `taken` gets the first free " (N)" suffix.
+ * and a name already in `taken` gets the first free " (N)" suffix. The registration
+ * form predicts the same default in AgentService.nextDefaultAgentName (frontend);
+ * change both together.
  */
 export function resolveAgentName(requested: string | undefined, taken: ReadonlySet<string>): string {
   const base = requested?.trim();

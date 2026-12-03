@@ -719,7 +719,8 @@ export class AgentService {
 
   /**
    * The name the agent service gives an agent created without one: the first
-   * "Agent N" none of the user's agents uses.
+   * "Agent N" none of the user's agents uses. The agent service decides the real
+   * name in resolveAgentName (agent-service/src/server.ts); change both together.
    */
   public nextDefaultAgentName(): string {
     const taken = new Set(Array.from(this.agents.values(), agent => agent.name));
