@@ -67,9 +67,17 @@ libraryDependencies ++= Seq(
   // Logback in transitively (via Dropwizard / SLF4J), so we don't
   // bundle a second copy.
   "ch.qos.logback" % "logback-classic" % "1.2.13" % "provided",
+  // HTTP server instrumentation (HttpServerTelemetryFilter) for the Dropwizard
+  // services. All `provided`: every service already brings JAX-RS, Jersey and
+  // the annotations in via Dropwizard 4, so we compile against them without
+  // bundling a second copy. Versions match common/auth.
+  "jakarta.ws.rs" % "jakarta.ws.rs-api" % "3.0.0" % "provided", // ContainerRequest/ResponseFilter
+  "jakarta.annotation" % "jakarta.annotation-api" % "2.1.1" % "provided", // @Priority
+  "org.glassfish.jersey.core" % "jersey-server" % "3.0.12" % "provided", // ExtendedUriInfo
   // Test-only: in-memory exporter for OtelInitSpec; avoids hitting a real
   // collector during unit tests.
   "io.opentelemetry" % "opentelemetry-sdk-testing" % openTelemetryVersion % Test,
   "ch.qos.logback" % "logback-classic" % "1.2.13" % Test,
+  "org.mockito" % "mockito-core" % "5.4.0" % Test, // mock Jersey request/response in filter spec
   "org.scalatest" %% "scalatest" % "3.2.15" % Test // ScalaTest (for unit tests)
 )
