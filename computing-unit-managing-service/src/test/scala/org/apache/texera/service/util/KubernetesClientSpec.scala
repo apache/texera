@@ -375,10 +375,7 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
 
   /** A pod whose containers, in this order, carry the given resource limits. */
   private def podWithContainers(cuid: Int, containers: Seq[Container]): Pod =
-    new PodBuilder()
-      .withNewMetadata()
-      .withName(KubernetesClient.generatePodName(cuid))
-      .endMetadata()
+    namedPodBuilder(cuid)
       .withNewSpec()
       .addAllToContainers(containers.asJava)
       .endSpec()
@@ -425,7 +422,6 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
 
   // Without native sidecars, Linkerd puts its proxy first in the container list.
   it should "read the unit container even when a sidecar comes first" in {
-    val name = KubernetesClient.generatePodName(3)
     val sidecarFirst = podWithContainers(
       3,
       Seq(
@@ -436,8 +432,7 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
         )
       )
     )
-    new KubernetesClient(clientWithNamedPod(name, sidecarFirst)._1).getPodLimits(3) shouldBe
-      Map("cpu" -> "2", "memory" -> "4Gi")
+    withNamedPod(3, sidecarFirst).getPodLimits(3) shouldBe Map("cpu" -> "2", "memory" -> "4Gi")
   }
 
   "createPod" should "refuse to overwrite a pod that already exists" in {
