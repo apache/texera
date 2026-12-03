@@ -914,6 +914,11 @@ export class TexeraAgent {
   }
 
   destroy(): void {
+    // Abort a run in flight, or it goes on calling the model and executing operators with the
+    // user's token after the agent is gone. The steps it records as it winds down reach no one.
+    this.stop();
+    this.stepCallback = null;
+
     if (this.workflowChangeSubscription) {
       this.workflowChangeSubscription.unsubscribe();
       this.workflowChangeSubscription = null;
