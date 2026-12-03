@@ -766,10 +766,10 @@ class DatasetResourceSpec
     }
 
     nextDid() shouldBe didBefore
-    // Creating the repository succeeds only if the failed request left none under that name.
-    val repoName = s"dataset-$didBefore"
-    noException should be thrownBy LakeFSStorageClient.initRepo(repoName)
-    LakeFSStorageClient.deleteRepo(repoName)
+    val notFound = intercept[ApiException] {
+      LakeFSStorageClient.retrieveUncommittedObjects(s"dataset-$didBefore")
+    }
+    notFound.getCode shouldEqual 404
   }
 
   it should "reject two contributors sharing the same email, case-insensitively" in {

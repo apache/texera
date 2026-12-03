@@ -30,6 +30,7 @@ import java.io.{File, FileOutputStream, InputStream}
 import java.net.{HttpURLConnection, URI, URL}
 import java.nio.file.Files
 import scala.jdk.CollectionConverters._
+import scala.util.control.NonFatal
 
 /**
   * LakeFSFileStorage provides high-level file storage operations using LakeFS,
@@ -303,9 +304,9 @@ object LakeFSStorageClient extends LazyLogging {
   def withRepoRollback[T](repoName: String)(body: => T): T =
     try body
     catch {
-      case e: Exception =>
+      case NonFatal(e) =>
         try deleteRepo(repoName)
-        catch { case cleanup: Exception => e.addSuppressed(cleanup) }
+        catch { case NonFatal(cleanup) => e.addSuppressed(cleanup) }
         throw e
     }
 
