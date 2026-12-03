@@ -625,6 +625,21 @@ describe("AgentService", () => {
         expect((service as any).agentStateTracking.get("agent-1").websocket).toBe(current);
         expect(states).toEqual([AgentState.AVAILABLE]);
       });
+
+      it("ignores a message from a socket that has already been replaced", () => {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const stale = FakeWebSocket.latest();
+        const states: AgentState[] = [];
+        service.getAgentStateObservable("agent-1").subscribe(s => states.push(s));
+
+        service.deactivateAgent("agent-1");
+        service.activateAgent("agent-1");
+
+        stale.onmessage!({ data: JSON.stringify({ type: "WsServerStatusEvent", state: "GENERATING" }) });
+
+        expect(states).toEqual([AgentState.AVAILABLE]);
+      });
     });
 
     describe("reconnecting", () => {

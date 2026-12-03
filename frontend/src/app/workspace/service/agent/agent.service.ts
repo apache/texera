@@ -470,6 +470,9 @@ export class AgentService {
     };
 
     ws.onmessage = event => {
+      if (tracking.websocket !== ws) {
+        return;
+      }
       try {
         const message = JSON.parse(event.data);
         this.ngZone.run(() => {
