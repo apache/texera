@@ -15,11 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import time
+from collections.abc import Iterator
 from contextlib import contextmanager
+from threading import Event
 
 import pandas
-from threading import Event
-from typing import Iterator, Optional
 
 from core.architecture.managers import Context
 from core.models import AttributeType, Schema, State, TupleLike
@@ -144,6 +145,11 @@ class DataProcessor(Runnable, Stoppable):
         then enters EXCEPTION_PAUSE, so anything queued after the switch
         would arrive at the coordinator only after the worker resumes.
         """
+        from core.util.otel import get_udf_telemetry
+
+        telemetry = get_udf_telemetry()
+        start_ns = time.monotonic_ns()
+        failed = False
         try:
             executor = self._context.executor_manager.executor
             port_id = (
@@ -157,11 +163,14 @@ class DataProcessor(Runnable, Stoppable):
             ):
                 yield executor, port_id
         except Exception as err:
+            failed = True
             self._context.report_exception(err)
         finally:
+            # Record this UDF invocation's duration and outcome (issue #9850).
+            telemetry.record_invocation((time.monotonic_ns() - start_ns) / 1e9, failed)
             self._switch_context()
 
-    def _set_output_tuple(self, output_iterator: Iterator[Optional[TupleLike]]) -> None:
+    def _set_output_tuple(self, output_iterator: Iterator[TupleLike | None]) -> None:
         """
         Set the output tuple after processing by the executor.
         """

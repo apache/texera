@@ -18,6 +18,7 @@
 import base64
 import json
 import sys
+
 from loguru import logger
 
 try:
@@ -118,6 +119,18 @@ def main(raw_config: str) -> None:
     config = parse_startup_config(raw_config)
 
     init_loguru_logger(config["loggerLevel"])
+
+    # Bring the Python UDF worker into the same observability picture as the rest
+    # of Texera (issue #9850). Disabled by default; a no-op unless OTEL_SDK_DISABLED
+    # is explicitly false. The worker id distinguishes the per-worker processes
+    # that otherwise share a service name.
+    from core.util.otel import init_otel
+
+    init_otel(
+        service_name="python-udf-worker",
+        resource_attributes={"texera.worker.id": config["workerId"]},
+    )
+
     StorageConfig.initialize(*(config[key] for key in _STORAGE_CONFIG_KEYS))
 
     # Setting R_HOME environment variable for R-UDF usage
