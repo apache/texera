@@ -217,7 +217,7 @@ interface AgentStateTracking {
 export class AgentService {
   /** Base URL for agent service API */
   private readonly AGENT_API_BASE = "/api";
-  /** Wait before each reconnect after the WebSocket drops; it gives up once these run out. */
+  /** Delays before each reconnect after the WebSocket drops; the service gives up once they run out. */
   public static readonly RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
   /** Local cache of agent info */
