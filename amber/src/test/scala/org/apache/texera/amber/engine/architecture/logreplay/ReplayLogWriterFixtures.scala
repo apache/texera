@@ -146,7 +146,7 @@ object ReplayLogWriterFixtures {
   }
 
   /** How long a spec waits on the writer thread, for its first event or for a shutdown. */
-  val shutdownBudgetMillis = 30000L
+  val ShutdownBudgetMillis = 30000L
 
   /** See `RecordingRecordWriter.close()`. */
   val CloseDelayMillis = 250L
@@ -193,7 +193,7 @@ object ReplayLogWriterFixtures {
     })
     shutdownThread.setDaemon(true)
     shutdownThread.start()
-    shutdownThread.join(shutdownBudgetMillis)
+    shutdownThread.join(ShutdownBudgetMillis)
     val returned = !shutdownThread.isAlive
     if (returned) {
       Option(thrown.get()).foreach(t => throw t)

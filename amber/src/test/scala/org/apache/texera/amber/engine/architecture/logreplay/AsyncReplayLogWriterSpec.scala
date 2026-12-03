@@ -26,9 +26,9 @@ import org.apache.texera.amber.engine.architecture.logreplay.ReplayLogWriterFixt
   RecordingRecordWriter,
   ReplayOutput,
   Sent,
+  ShutdownBudgetMillis,
   WriterEvent,
   Wrote,
-  shutdownBudgetMillis,
   shutdownTrace
 }
 import org.scalatest.flatspec.AnyFlatSpec
@@ -80,7 +80,7 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec with ReplayLogWriterFixtures.
   ): List[WriterEvent] = {
     val recorder = new Recorder
     val writer = newWriter(recorder)
-    if (records.nonEmpty) writer.putLogRecords(records)
+    writer.putLogRecords(records)
     outputs.foreach(writer.putOutput)
     writer.start()
     shutdownTrace(recorder)(writer.terminate())
@@ -165,7 +165,7 @@ class AsyncReplayLogWriterSpec extends AnyFlatSpec with ReplayLogWriterFixtures.
 
     val startedAt = System.nanoTime()
     writer.start()
-    assert(recorder.awaitFirstEvent(shutdownBudgetMillis), "the queued record was never written")
+    assert(recorder.awaitFirstEvent(ShutdownBudgetMillis), "the queued record was never written")
     val elapsedMillis = (System.nanoTime() - startedAt) / 1000000L
 
     assert(shutdownTrace(recorder)(writer.terminate()) == List(Wrote(step), Flushed, Closed))
