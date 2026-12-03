@@ -17,14 +17,14 @@
  * under the License.
  */
 
-import { generateText, type ModelMessage, type LanguageModel, stepCountIs } from "ai";
+import { ToolLoopAgent, type ModelMessage, type LanguageModel } from "ai";
 import { Subscription } from "rxjs";
 import { debounceTime } from "rxjs/operators";
 import { WorkflowState } from "./workflow-state";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
 import { WorkflowResultState } from "./workflow-result-state";
-import { formatOperatorResult } from "./tools/result-formatting";
 import type { AgentSettings, ReActStep, TokenUsage, UserInfo } from "../types/agent";
+import type { OperatorExecutionSummary } from "../types/execution";
 import {
   AgentState as AgentStateEnum,
   DEFAULT_AGENT_SETTINGS,
@@ -47,12 +47,34 @@ import {
   TOOL_NAME_EXECUTE_OPERATOR,
   type ExecutionConfig,
 } from "./tools/workflow-execution-tools";
-import { assembleContext } from "./util/context-utils";
-import { compileWorkflowAsync, type WorkflowCompilationResponse } from "../api/compile-api";
+import {
+  createGetOperatorResultTool,
+  createGetWorkflowTool,
+  TOOL_NAME_GET_OPERATOR_RESULT,
+  TOOL_NAME_GET_WORKFLOW,
+  type WorkflowReadContext,
+} from "./tools/workflow-read-tools";
+import {
+  createGetOperatorSchemaTool,
+  createListOperatorTypesTool,
+  TOOL_NAME_GET_OPERATOR_SCHEMA,
+  TOOL_NAME_LIST_OPERATOR_TYPES,
+} from "./tools/operator-tools";
+import { unexecutedToolCallsMessage } from "./util/context-utils";
+import { compileWorkflowAsync } from "../api/compile-api";
 import { createLogger } from "../logger";
 import type { Logger } from "pino";
+import { isErrorResult } from "./tools/tools-utility";
 
 const PERSIST_DEBOUNCE_MS = 500;
+
+/** The tools `settings.disabledTools` cannot switch off. */
+const ALWAYS_ENABLED_TOOLS: ReadonlySet<string> = new Set([
+  TOOL_NAME_GET_WORKFLOW,
+  TOOL_NAME_GET_OPERATOR_RESULT,
+  TOOL_NAME_LIST_OPERATOR_TYPES,
+  TOOL_NAME_GET_OPERATOR_SCHEMA,
+]);
 
 export interface TexeraAgentConfig {
   model: LanguageModel;
@@ -62,6 +84,8 @@ export interface TexeraAgentConfig {
   systemPrompt?: string;
   /** JWT of the user the agent acts for, sent on backend calls that are not tied to a workflow. */
   userToken?: string;
+  /** uid of the user who created the agent, the only one it is listed for and answers to. */
+  ownerUid: number;
 }
 
 export interface AgentMessageResult {
@@ -75,19 +99,33 @@ export interface AgentMessageResult {
 type ReActStepCallback = (step: ReActStep) => void;
 
 /**
+ * What the agent says when the step limit ends a turn. Such a turn stops on a tool call, with no
+ * closing answer from the model, so without this the chat would only go quiet.
+ */
+function stepLimitNotice(maxSteps: number): string {
+  const limit = maxSteps === 1 ? "1 step" : `${maxSteps} steps`;
+  return (
+    `I stopped because I reached the limit of ${limit} for one message, so the task may be unfinished. ` +
+    "Send another message to continue, or raise the limit in the agent's settings."
+  );
+}
+
+/**
  * A single Texera agent instance.
  *
- * Owns the conversation (ReAct step tree with HEAD tracking), the
- * workflow being edited (`WorkflowState`), cached operator execution results
- * (`WorkflowResultState`), and the tool surface exposed to the LLM. Each call
- * to `sendMessage` drives one multi-step generation via the Vercel AI SDK,
- * streaming step updates to subscribed clients.
+ * Owns the conversation (ReAct step tree with HEAD tracking, each step keeping
+ * the model messages it added), the workflow being edited (`WorkflowState`),
+ * cached operator execution results (`WorkflowResultState`), and the tool
+ * surface exposed to the LLM. Each call to `sendMessage` drives one multi-step
+ * run of the AI SDK's `ToolLoopAgent` over those messages, streaming step
+ * updates to subscribed clients.
  */
 export class TexeraAgent {
   readonly agentId: string;
   readonly agentName: string;
   readonly modelType: string;
   readonly createdAt: Date;
+  readonly ownerUid: number;
 
   private state: AgentStateEnum = AgentStateEnum.AVAILABLE;
   private workflowState: WorkflowState;
@@ -105,6 +143,18 @@ export class TexeraAgent {
   private settings: AgentSettings;
 
   private reActStepsByMessageId: Map<string, ReActStep[]> = new Map();
+
+  /**
+   * The model messages each step added, by step id: a user step's message, an agent step's
+   * assistant message and tool results, or the note a stopped or failed turn ends with.
+   */
+  private messagesByStep: Map<string, ModelMessage[]> = new Map();
+
+  /**
+   * The id the agent step now being generated will take. A step is recorded when it ends, but an
+   * add or modify call executes its operator before that, and the result is filed under this step.
+   */
+  private stepInProgress: string | undefined = undefined;
 
   private currentMessageId: string | undefined = undefined;
 
@@ -134,6 +184,7 @@ export class TexeraAgent {
     this.agentName = config.agentName || `Agent-${config.agentId}`;
     this.modelType = config.modelType;
     this.createdAt = new Date();
+    this.ownerUid = config.ownerUid;
     this.model = config.model;
     this.userToken = config.userToken;
     this.systemPrompt = config.systemPrompt || "";
@@ -165,23 +216,20 @@ export class TexeraAgent {
   }
 
   async initialize(): Promise<void> {
+    // The prompt names no operator type, so it is set before the metadata fetch, which can fail.
+    this.systemPrompt = buildSystemPrompt();
+    this.settings.systemPrompt = this.systemPrompt;
+
     try {
       if (!this.metadataStore.isInitialized()) {
         await this.metadataStore.initializeFromBackend();
       }
-
-      this.rebuildSystemPrompt();
 
       this.tools = this.createTools();
       this.log.info({ operatorCount: this.metadataStore.getOperatorCount() }, "agent initialized");
     } catch (error) {
       this.log.error({ err: error }, "failed to initialize metadata");
     }
-  }
-
-  private rebuildSystemPrompt(): void {
-    this.systemPrompt = buildSystemPrompt(this.metadataStore, this.settings.allowedOperatorTypes);
-    this.settings.systemPrompt = this.systemPrompt;
   }
 
   private buildExecutionConfig(): ExecutionConfig | undefined {
@@ -216,9 +264,43 @@ export class TexeraAgent {
         toolTimeoutMs: this.settings.toolTimeoutMs,
         executionTimeoutMs: this.settings.executionTimeoutMs,
       },
+      // An add or modify call changes the workflow, so the result of executing the changed operator
+      // holds from the step that made the call on, not from the head that step started at.
+      executeOperator: getExecutionConfig
+        ? (operatorId, options) =>
+            executeOperatorAndFormat(this.workflowState, getExecutionConfig(), operatorId, {
+              ...options,
+              onResult: (opId, operatorInfo) => {
+                this.recordResult(opId, this.stepInProgress ?? this.head, operatorInfo);
+              },
+            })
+        : undefined,
+    };
+
+    // Nothing writes the workflow into the conversation: the model sees it whole only through
+    // get_workflow, and reads a stored result again through get_operator_result.
+    const readContext: WorkflowReadContext = {
+      workflowState: this.workflowState,
+      compileWorkflow: async () =>
+        await compileWorkflowAsync(
+          this.workflowState.toLogicalPlan(),
+          this.delegateConfig?.userToken ?? this.userToken
+        ),
+      getResult: operatorId => {
+        const entry = this.workflowResultState.get(operatorId);
+        if (!entry) return undefined;
+        const outdated =
+          entry.fingerprint !== undefined && entry.fingerprint !== this.workflowState.executionFingerprint(operatorId);
+        return { summary: entry.operatorInfo, outdated };
+      },
+      getResultCharLimit: () => this.settings.maxOperatorResultCharLimit,
     };
 
     const tools: Record<string, any> = {
+      [TOOL_NAME_GET_WORKFLOW]: createGetWorkflowTool(readContext),
+      [TOOL_NAME_GET_OPERATOR_RESULT]: createGetOperatorResultTool(readContext),
+      [TOOL_NAME_LIST_OPERATOR_TYPES]: createListOperatorTypesTool(this.metadataStore),
+      [TOOL_NAME_GET_OPERATOR_SCHEMA]: createGetOperatorSchemaTool(this.metadataStore),
       [TOOL_NAME_DELETE_OPERATOR]: createDeleteOperatorTool(this.workflowState, context),
       [TOOL_NAME_ADD_OPERATOR]: createAddOperatorTool(this.workflowState, operatorSchemas, context),
       [TOOL_NAME_MODIFY_OPERATOR]: createModifyOperatorTool(this.workflowState, context),
@@ -229,7 +311,7 @@ export class TexeraAgent {
         this.workflowState,
         getExecutionConfig,
         (opId, operatorInfo) => {
-          this.workflowResultState.set(opId, this.head, operatorInfo);
+          this.recordResult(opId, this.head, operatorInfo);
         }
       );
     }
@@ -237,9 +319,22 @@ export class TexeraAgent {
     return tools;
   }
 
-  /** The tools the model may call: every tool except those in `settings.disabledTools`. */
+  /** Files an execution's result with what it depended on, so a later change marks it outdated. */
+  private recordResult(operatorId: string, stepId: string, operatorInfo: OperatorExecutionSummary): void {
+    this.workflowResultState.set(operatorId, stepId, operatorInfo, this.workflowState.executionFingerprint(operatorId));
+  }
+
+  /**
+   * Whether the model may call a tool: every tool except those in `settings.disabledTools`. The four
+   * read tools cannot be switched off, since nothing else shows the model the workflow, a result or
+   * an operator type.
+   */
+  private isToolEnabled(name: string): boolean {
+    return ALWAYS_ENABLED_TOOLS.has(name) || !this.settings.disabledTools.has(name);
+  }
+
   private getEnabledTools(): Record<string, any> {
-    return Object.fromEntries(Object.entries(this.tools).filter(([name]) => !this.settings.disabledTools.has(name)));
+    return Object.fromEntries(Object.entries(this.tools).filter(([name]) => this.isToolEnabled(name)));
   }
 
   getState(): AgentStateEnum {
@@ -248,10 +343,6 @@ export class TexeraAgent {
 
   getWorkflowState(): WorkflowState {
     return this.workflowState;
-  }
-
-  getMetadataStore(): WorkflowSystemMetadata {
-    return this.metadataStore;
   }
 
   getHead(): string {
@@ -313,7 +404,8 @@ export class TexeraAgent {
     return `step-${this.agentId}-${++this.stepCounter}-${Date.now()}`;
   }
 
-  private addStep(step: ReActStep): void {
+  /** Records a step and the model messages it adds to the conversation. */
+  private addStep(step: ReActStep, messages: ModelMessage[] = []): void {
     let steps = this.reActStepsByMessageId.get(step.messageId);
     if (!steps) {
       steps = [];
@@ -321,9 +413,18 @@ export class TexeraAgent {
     }
     steps.push(step);
     this.stepsById.set(step.id, step);
+    this.messagesByStep.set(step.id, messages);
     if (this.stepCallback) {
       this.stepCallback(step);
     }
+  }
+
+  /**
+   * The conversation as the model reads it: the messages of the steps on the path from the root to
+   * HEAD, in order. A branch HEAD has left is not on that path, so the model never sees it.
+   */
+  private getConversation(): ModelMessage[] {
+    return this.getVisibleReActSteps().flatMap(step => this.messagesByStep.get(step.id) ?? []);
   }
 
   getSystemInfo(): {
@@ -333,7 +434,7 @@ export class TexeraAgent {
     const toolsInfo = Object.entries(this.tools).map(([name, toolDef]) => {
       const description = toolDef.description || "";
       const inputSchema = toolDef.parameters || {};
-      const enabled = !this.settings.disabledTools.has(name);
+      const enabled = this.isToolEnabled(name);
 
       return {
         name,
@@ -361,10 +462,7 @@ export class TexeraAgent {
     executionTimeoutMs?: number;
     disabledTools?: Set<string>;
     maxSteps?: number;
-    allowedOperatorTypes?: string[];
   }): void {
-    let promptNeedsRebuild = false;
-
     if (updates.maxOperatorResultCharLimit !== undefined) {
       this.settings.maxOperatorResultCharLimit = updates.maxOperatorResultCharLimit;
     }
@@ -385,14 +483,6 @@ export class TexeraAgent {
     }
     if (updates.maxSteps !== undefined) {
       this.settings.maxSteps = Math.max(1, Math.trunc(updates.maxSteps));
-    }
-    if (updates.allowedOperatorTypes !== undefined) {
-      this.settings.allowedOperatorTypes = updates.allowedOperatorTypes;
-      promptNeedsRebuild = true;
-    }
-
-    if (promptNeedsRebuild) {
-      this.rebuildSystemPrompt();
     }
 
     this.tools = this.createTools();
@@ -503,18 +593,44 @@ export class TexeraAgent {
   }
 
   async sendMessage(userMessage: string, messageSource?: "chat" | "feedback"): Promise<AgentMessageResult> {
-    const messageId = `msg-${this.agentId}-${++this.messageCounter}-${Date.now()}`;
-    let stepIndex = 0;
-
-    await this.refreshWorkflowFromBackend();
-
+    // State flips synchronously, before the first await below, so a second
+    // prompt arriving while this one is mid-flight (e.g. during
+    // refreshWorkflowFromBackend) sees GENERATING and is rejected instead of
+    // interleaving with this run's head/abortController/currentMessageId (#8711).
+    if (this.state !== AgentStateEnum.AVAILABLE) {
+      throw new Error("Agent is busy processing another message");
+    }
+    this.state = AgentStateEnum.GENERATING;
     this.abortController = new AbortController();
 
-    this.state = AgentStateEnum.GENERATING;
+    const messageId = `msg-${this.agentId}-${++this.messageCounter}-${Date.now()}`;
+    let stepIndex = 0;
+    // Ends the turn with a step that says how it ended: at the step limit, stopped, or failed.
+    const addClosingStep = (content: string): void => {
+      stepIndex++;
+      const step: ReActStep = {
+        id: this.generateStepId(),
+        parentId: this.head,
+        messageId,
+        stepId: stepIndex,
+        timestamp: Date.now(),
+        role: "agent",
+        content,
+        isBegin: false,
+        isEnd: true,
+      };
+      // The next turn reads how this one ended, as the chat shows it.
+      this.addStep(step, [{ role: "assistant", content }]);
+      this.head = step.id;
+    };
 
     this.currentMessageId = messageId;
 
     try {
+      // Inside the try so the finally below always resets state, even if the
+      // refresh ever starts throwing.
+      await this.refreshWorkflowFromBackend();
+
       let beforeStepContent = this.workflowState.getWorkflowContent();
 
       const estimatedInputTokens = Math.ceil(userMessage.length / 4);
@@ -538,48 +654,38 @@ export class TexeraAgent {
           totalTokens: estimatedInputTokens,
         },
       };
-      this.addStep(userStep);
+      this.addStep(userStep, [{ role: "user", content: userMessage }]);
       this.head = userStepId;
+
+      // The limit for this turn: one saved while the turn is in flight applies from the next
+      // message on.
+      const maxSteps = this.settings.maxSteps;
+      // Whether the limit is what ended the turn. The AI SDK asks `stopWhen` only after a step
+      // whose tool calls were executed, when the loop would otherwise go on, so its answer says
+      // so exactly. The last step's finish reason does not: it is the provider's word, and the
+      // SDK goes on after a tool call that a provider reported as a plain "stop".
+      let stoppedAtStepLimit = false;
 
       let isFirstStep = true;
       let lastPreparedMessages: ModelMessage[] | undefined;
 
-      // Pass only the current user turn; prepareStep rebuilds full context each step
-      // (historical interactions + DAG + this message).
-      const currentUserMessage: ModelMessage[] = [{ role: "user", content: userMessage }];
-      const result = await generateText({
+      const loop = new ToolLoopAgent({
         model: this.model,
-        system: this.systemPrompt,
-        messages: currentUserMessage,
+        instructions: this.systemPrompt,
         tools: this.getEnabledTools(),
         temperature: 0.2,
-        stopWhen: stepCountIs(this.settings.maxSteps),
-        prepareStep: async ({ stepNumber, messages: currentMessages }) => {
-          let compilationResult: WorkflowCompilationResponse | null = null;
-          if (this.workflowState.getAllOperators().length > 0) {
-            try {
-              const logicalPlan = this.workflowState.toLogicalPlan();
-              compilationResult = await compileWorkflowAsync(
-                logicalPlan,
-                this.delegateConfig?.userToken ?? this.userToken
-              );
-            } catch (e: any) {
-              this.log.warn({ err: e?.message || e }, "compilation failed; proceeding without schemas");
-            }
-          }
-
-          const visibleSteps = this.getVisibleReActSteps();
-          const processed = assembleContext(
-            visibleSteps,
-            this.workflowState,
-            this.getFormattedResultsForDAG(),
-            false,
-            compilationResult
-          );
-          lastPreparedMessages = processed;
-          return { messages: processed };
+        stopWhen: ({ steps }) => {
+          stoppedAtStepLimit = steps.length >= maxSteps;
+          return stoppedAtStepLimit;
         },
-        abortSignal: this.abortController?.signal,
+        // Each step reads the SDK's own messages unchanged: the previous step's input and response.
+        // So every model call begins with the previous call's input, and a provider's prompt cache
+        // can reuse it. The model reads the workflow and its results through the read tools.
+        prepareStep: async ({ messages }) => {
+          this.stepInProgress = this.generateStepId();
+          lastPreparedMessages = messages;
+          return undefined;
+        },
         // reasoning_effort is configured per-model in litellm-config.yaml via extra_body
         // to bypass LiteLLM's param validation — do not pass it here.
         providerOptions: {
@@ -587,7 +693,12 @@ export class TexeraAgent {
           anthropic: { disableParallelToolUse: true },
           mistral: { parallelToolCalls: false },
         },
-        onStepFinish: async ({ text, toolCalls, toolResults, usage }) => {
+      });
+
+      const result = await loop.generate({
+        messages: this.getConversation(),
+        abortSignal: this.abortController?.signal,
+        onStepEnd: async ({ text, toolCalls, content, usage, response, finishReason }) => {
           stepIndex++;
 
           const formattedToolCalls = toolCalls?.map(tc => ({
@@ -596,15 +707,24 @@ export class TexeraAgent {
             input: tc.input,
           }));
 
-          const formattedToolResults = toolResults?.map(tr => ({
-            toolCallId: tr.toolCallId,
-            output: tr.output,
-            isError: !!(tr.output as any)?.error,
-          }));
+          const formattedToolResults = content
+            .filter(part => part.type === "tool-result" || part.type === "tool-error")
+            .map(part => ({
+              toolCallId: part.toolCallId,
+              output:
+                part.type === "tool-error"
+                  ? part.error instanceof Error
+                    ? part.error.message
+                    : String(part.error)
+                  : part.output,
+              isError: part.type === "tool-error" || isErrorResult(part.output),
+            }));
+          const toolResultsByCallId = new Map(formattedToolResults.map(result => [result.toolCallId, result]));
 
           const afterStepContent = this.workflowState.getWorkflowContent();
 
-          const agentStepId = this.generateStepId();
+          const agentStepId = this.stepInProgress ?? this.generateStepId();
+          this.stepInProgress = undefined;
           const agentStep: ReActStep = {
             id: agentStepId,
             parentId: this.head,
@@ -629,41 +749,22 @@ export class TexeraAgent {
             afterWorkflowContent: afterStepContent,
           };
           lastPreparedMessages = undefined;
-          this.addStep(agentStep);
+          const unexecutedCalls = unexecutedToolCallsMessage(toolCalls, toolResultsByCallId, finishReason);
+          this.addStep(agentStep, unexecutedCalls ? [...response.messages, unexecutedCalls] : response.messages);
           this.head = agentStepId;
-
-          const execConfig = this.buildExecutionConfig();
-          if (execConfig && toolCalls && toolResults) {
-            const EXECUTE_AFTER_TOOLS = new Set([TOOL_NAME_ADD_OPERATOR, TOOL_NAME_MODIFY_OPERATOR]);
-
-            for (let i = 0; i < toolCalls.length; i++) {
-              const tc = toolCalls[i];
-              const tr = toolResults[i];
-              if (!EXECUTE_AFTER_TOOLS.has(tc.toolName)) continue;
-
-              const resultText = typeof tr?.output === "string" ? tr.output : String(tr?.output ?? "");
-              if (resultText.startsWith("[ERROR]")) continue;
-
-              const operatorId = (tc.input as any)?.operatorId;
-              if (!operatorId) continue;
-
-              try {
-                await executeOperatorAndFormat(this.workflowState, execConfig, operatorId, {
-                  abortSignal: this.abortController?.signal,
-                  onResult: (opId, operatorInfo) => {
-                    this.workflowResultState.set(opId, this.head, operatorInfo);
-                  },
-                });
-              } catch (e: any) {
-                this.log.warn({ operatorId, err: e?.message || e }, "post-step execution failed");
-              }
-            }
-          }
 
           beforeStepContent = afterStepContent;
           isFirstStep = false;
         },
       });
+
+      // A stop that lands on the last allowed step lets `loop.generate` return normally, since the
+      // stop condition ends the loop before another model call can see the abort. Such a turn ends
+      // like a stop on an earlier step, in the catch below.
+      this.abortController?.signal.throwIfAborted();
+
+      // A turn the limit cut short has no closing answer, so the agent says why it stopped.
+      if (stoppedAtStepLimit) addClosingStep(stepLimitNotice(maxSteps));
 
       const msgSteps = this.reActStepsByMessageId.get(messageId);
       if (msgSteps && msgSteps.length > 0) {
@@ -691,22 +792,7 @@ export class TexeraAgent {
       const isAborted = error?.name === "AbortError" || this.abortController?.signal.aborted;
 
       if (isAborted) {
-        stepIndex++;
-        const stoppedStepId = this.generateStepId();
-        const stoppedStep: ReActStep = {
-          id: stoppedStepId,
-          parentId: this.head,
-          messageId,
-          stepId: stepIndex,
-          timestamp: Date.now(),
-          role: "agent",
-          content: "Generation stopped by user.",
-          isBegin: false,
-          isEnd: true,
-        };
-        this.addStep(stoppedStep);
-        this.head = stoppedStepId;
-
+        addClosingStep("Generation stopped by user.");
         return {
           response: "",
           messages: [],
@@ -715,22 +801,7 @@ export class TexeraAgent {
         };
       }
 
-      stepIndex++;
-      const errorStepId = this.generateStepId();
-      const errorStep: ReActStep = {
-        id: errorStepId,
-        parentId: this.head,
-        messageId,
-        stepId: stepIndex,
-        timestamp: Date.now(),
-        role: "agent",
-        content: `Error: ${errorMessage}`,
-        isBegin: false,
-        isEnd: true,
-      };
-      this.addStep(errorStep);
-      this.head = errorStepId;
-
+      addClosingStep(`Error: ${errorMessage}`);
       return {
         response: "",
         messages: [],
@@ -740,21 +811,18 @@ export class TexeraAgent {
       };
     } finally {
       this.abortController = null;
+      this.stepInProgress = undefined;
       this.currentMessageId = undefined;
       this.state = AgentStateEnum.AVAILABLE;
     }
   }
 
-  private getFormattedResultsForDAG(): Map<string, string> {
-    const result = new Map<string, string>();
-    const visible = this.workflowResultState.getAllVisible();
-    for (const [operatorId, entry] of visible) {
-      result.set(operatorId, formatOperatorResult(operatorId, entry.operatorInfo));
-    }
-    return result;
-  }
-
   stop(): void {
+    // Only a run in flight can be stopped. An idle agent has no finally to
+    // reset STOPPING, so setting it here would wedge sendMessage's busy guard.
+    if (this.state !== AgentStateEnum.GENERATING) {
+      return;
+    }
     this.state = AgentStateEnum.STOPPING;
     if (this.abortController) {
       this.abortController.abort();
@@ -764,6 +832,7 @@ export class TexeraAgent {
   clearHistory(): void {
     this.reActStepsByMessageId.clear();
     this.stepsById.clear();
+    this.messagesByStep.clear();
     this.currentMessageId = undefined;
     this.head = INITIAL_STEP_ID;
     const initialStep: ReActStep = {
@@ -856,6 +925,7 @@ export class TexeraAgent {
 
     this.reActStepsByMessageId.clear();
     this.stepsById.clear();
+    this.messagesByStep.clear();
     this.currentMessageId = undefined;
   }
 }

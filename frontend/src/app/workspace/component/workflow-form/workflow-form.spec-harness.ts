@@ -157,7 +157,11 @@ export function setupHarness() {
     // The heat-map overlay's view; reset by the views on leaving the workspace, kept on a hand-over.
     setHeatmapView: vi.fn(),
   };
+  // The parser's announcement of the UI parameters a Python UDF's code declares.
+  const uiParametersChanged = new Subject<{ operatorId: string; parameters: unknown[] }>();
+  const uiUdfParametersSyncService = { uiParametersChanged$: uiParametersChanged.asObservable() };
   const workflowActionService = {
+    setOperatorProperty: vi.fn(),
     resetAsNewWorkflow: vi.fn(),
     setNewSharedModel: vi.fn(),
     reloadWorkflow: vi.fn(),
@@ -224,7 +228,7 @@ export function setupHarness() {
     getConfig: vi.fn().mockReturnValue({ instruction: undefined, fields: [] }),
     resolveFields: vi.fn().mockReturnValue([]),
     readValue: vi.fn().mockReturnValue(undefined),
-    writeValue: vi.fn(),
+    writeProperties: vi.fn(),
     // A result card's friendly label; the mock returns the operator's display name or its id.
     operatorLabel: (op: any) => op?.customDisplayName ?? op?.operatorType ?? op?.operatorID,
     // Author-mode writes. Spied so a test can assert the edit was made without needing a real
@@ -401,6 +405,8 @@ export function setupHarness() {
     computingUnitStatusService,
     workflowConsoleService,
     workflowWebsocketService,
+    uiUdfParametersSyncService,
+    uiParametersChanged,
     panelResizeService,
     validationWorkflowService,
     host,
