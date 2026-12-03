@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796304041432,
+  "lastUpdate": 1796304044277,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -92854,6 +92854,433 @@ window.BENCHMARK_DATA = {
           {
             "name": "latency p99 / bs=1000 sw=50 sl=512",
             "value": 2161976.025,
+            "unit": "us"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "dzueck",
+            "username": "dzueck",
+            "email": "dzueck@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bbe15c83ad412b65be1dfab21903962c109b11f7",
+          "message": "feat: Support service mesh via Linkerd (#8971)\n\n### What changes were proposed in this PR?\nAdds support for running the k8s deployment under the\n[Linkerd](https://linkerd.io) service mesh, so that traffic between\nTexera pods is encrypted with mTLS. This is important for security\nbecause traffic between services (including database credentials and\nuser data) is currently plain text, and compute units can run arbitrary\ncode submitted by users. This PR adds the option to use Linkerd, but\ndoes not require it: the changes are only annotations, and if Linkerd is\nnot installed they have no effect. It is only targeted at k8s\ndeployments and was tested using RKE2.\n\nTo enable it, install Linkerd 2.20 or later in the cluster, skipping its\n\"Install the Gateway API\" step, then install Texera as usual and restart\n`linkerd-destination` once. The steps are in the new \"Encrypting Traffic\nwith Linkerd\" section of `docs/getting-started/run-on-kubernetes.md`.\n\nTo turn the mesh off for a deployment on a cluster that has Linkerd\ninstalled, set `linkerd.io/inject` to `\"disabled\"` in\n`global.linkerd.podAnnotations` in `values.yaml`. This one value\ncontrols every pod.\n\nChanges:\n- **Texera services:** the Linkerd annotations are set once in\n`global.linkerd.podAnnotations`, and a `texera.annotations` helper adds\nthem to every Texera template (services, jobs and DaemonSets). Each\ntemplate also has a `podAnnotations` option for extra annotations.\n- **Third party charts:** set the Linkerd annotations through each\nchart's own options, reusing `global.linkerd.podAnnotations` through a\nYAML anchor: Postgres, RustFS, LakeFS (also covers the lakefs-setup\njob), Lakekeeper (including its DB migration job) and Envoy Gateway\n(controller and certgen job).\n- **Inbound policy:** pods only accept meshed clients\n(`all-authenticated`). The Envoy proxy, the Envoy Gateway controller\n(called by the Kubernetes API server) and RustFS (presigned URLs from\nbrowsers) are reached from outside the mesh, so they allow\nunauthenticated clients.\n- **Gateway:** added an `EnvoyProxy` resource and pointed the Gateway at\nit through `infrastructure.parametersRef`, since the Envoy proxy pods\nare created by the Envoy Gateway controller and that is the only way to\nannotate them.\n- **Compute units and JupyterLab:** these pods are created at runtime,\nso their namespaces get the annotations (new `namespaceAnnotations`\noption) instead of the pods. The pools' ResourceQuota rejects containers\nwithout resource requests, so the namespace annotations also set\nrequests for the injected Linkerd containers.\n- **Native sidecars:** all pods use\n`config.linkerd.io/proxy-enable-native-sidecar`. Without this, jobs\nnever complete because the proxy keeps running, and init containers that\nneed the network (e.g. waiting for Lakekeeper) fail.\n- **Postgres and RustFS:** their ports are marked as opaque so Linkerd\nforwards them as plain TCP. Opaque traffic arrives on Linkerd's inbound\nport 4143, so the Postgres chart's NetworkPolicy now also allows 4143.\n- **Prepullers:** the image prepullers make no connections, so they are\nkept out of the mesh, including the curated-image prepullers created by\nthe compute unit manager.\n- **Compute unit metrics:** the compute unit manager now reads metrics\nand limits from the compute unit's own container instead of the first\ncontainer in the pod, which could be the Linkerd proxy.\n\nNote for upgrades: `helm upgrade` on an existing install fails on the\nfinished setup Jobs, because a Job's pod template cannot change. Delete\nthem first or reinstall.\n\nNote for Kata: when Linkerd and Kata (#8572) are used together,\nLinkerd's `linkerd-init` container fails inside the VM with `Permission\ndenied (you must be root)`. It runs as non-root and gets its network\npermissions from file capabilities on the `iptables` binary, which\nKata's virtiofs drops by default. This is a host level Kata setting, not\npart of this chart. It can be fixed by passing only file capabilities\nthrough, by adding this to `virtio_fs_extra_args` in the Kata\nconfiguration:\n```\n--xattrmap=:ok:all:security.capability:::bad:all:::\n```\n\n### Any related issues, documentation, discussions?\nCloses #8970\nDiscussed in #6059\nHas changes suporting #8572\n\n### How was this PR tested?\nTested on a single node RKE2 v1.35.6 cluster with Linkerd edge-26.9.3,\nwith and without the Texera micro services running in Kata VMs\n(`kata-qemu-runtime-rs`):\n- Every pod starts with the Linkerd proxy (2/2 ready), including the\npods created at runtime.\n- Checked that traffic between services is encrypted using the proxies'\nmetrics: all connections to other Texera services (including Postgres,\nLakeFS and Lakekeeper) report `tls=\"true\"` in addition to packet\nsniffing with wireshark.\n  ```\nkubectl get --raw\n\"/api/v1/namespaces/<namespace>/pods/<pod>:4191/proxy/metrics\" | grep\ntcp_open_total\n  ```\n- The UI works, compute units can be created, and the setup jobs\ncomplete.\n- Unmeshed pods are refused (403) by the Texera services, and meshed\npods are accepted.\n- With the mesh turned off, no pod gets a proxy and Texera works as\nbefore.\n- Compute unit metrics match `kubectl top pod --containers` for the\ncompute unit's container.\n- Added unit tests for the metrics fix and the curated-image prepullers.\n`bin/k8s/tests/test_helm_values.sh` passes.\n\n### Was this PR authored or co-authored using generative AI tooling?\nGenerated-by: Claude Opus 5.5\n\n---------\n\nSigned-off-by: dzueck <dzueck@gmail.com>\nCo-authored-by: Matthew B. <mgball@uci.edu>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-03T10:25:12Z",
+          "url": "https://github.com/apache/texera/commit/bbe15c83ad412b65be1dfab21903962c109b11f7"
+        },
+        "date": 1796304043772,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=8",
+            "value": 14480.899,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=8",
+            "value": 18661.691,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=8",
+            "value": 34164.525,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=8",
+            "value": 86759.482,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=8",
+            "value": 95312.709,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=8",
+            "value": 109652.805,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=8",
+            "value": 801208.146,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=8",
+            "value": 832433.916,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=8",
+            "value": 880456.443,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=64",
+            "value": 11510.557,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=64",
+            "value": 16243.668,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=64",
+            "value": 19109.225,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=64",
+            "value": 83499.352,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=64",
+            "value": 90538.726,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=64",
+            "value": 96228.179,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=64",
+            "value": 811758.484,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=64",
+            "value": 852118.168,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=64",
+            "value": 895713.914,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=512",
+            "value": 11689.603,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=512",
+            "value": 14939.762,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=512",
+            "value": 18796.069,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=512",
+            "value": 85620.149,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=512",
+            "value": 97426.328,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=512",
+            "value": 108722.923,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=512",
+            "value": 807769.965,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=512",
+            "value": 838340.241,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=512",
+            "value": 968998.207,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=8",
+            "value": 13656.129,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=8",
+            "value": 18832.124,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=8",
+            "value": 23464.82,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=8",
+            "value": 103546.152,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=8",
+            "value": 111996.854,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=8",
+            "value": 128146.249,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=8",
+            "value": 1009588.712,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=8",
+            "value": 1047662.381,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=8",
+            "value": 1140514.274,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=64",
+            "value": 13197.549,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=64",
+            "value": 16216.065,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=64",
+            "value": 19103.627,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=64",
+            "value": 105192.012,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=64",
+            "value": 111866.686,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=64",
+            "value": 116285.234,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=64",
+            "value": 1008927.647,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=64",
+            "value": 1046740.169,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=64",
+            "value": 1103992.827,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=512",
+            "value": 13070.77,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=512",
+            "value": 15393.408,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=512",
+            "value": 18516.629,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=512",
+            "value": 103625.145,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=512",
+            "value": 114187.759,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=512",
+            "value": 139145.769,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=512",
+            "value": 1030441.535,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=512",
+            "value": 1068229.704,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=512",
+            "value": 1090664.844,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=8",
+            "value": 21363.268,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=8",
+            "value": 27527.85,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=8",
+            "value": 32424.001,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=8",
+            "value": 184170.812,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=8",
+            "value": 196936.239,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=8",
+            "value": 210977.892,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=8",
+            "value": 1808576.149,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=8",
+            "value": 1868283.342,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=8",
+            "value": 1966219.851,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=64",
+            "value": 21322.699,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=64",
+            "value": 24464.839,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=64",
+            "value": 27582.662,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=64",
+            "value": 185495.821,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=64",
+            "value": 201046.634,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=64",
+            "value": 218738.123,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=64",
+            "value": 1818650.357,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=64",
+            "value": 1882258.857,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=64",
+            "value": 1969152.049,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=512",
+            "value": 22139.148,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=512",
+            "value": 27011.661,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=512",
+            "value": 32033.625,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=512",
+            "value": 191683.186,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=512",
+            "value": 209947.994,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=512",
+            "value": 216331.624,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=512",
+            "value": 1916423.91,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=512",
+            "value": 1976191.493,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=512",
+            "value": 2093133.465,
             "unit": "us"
           }
         ]
