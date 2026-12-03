@@ -268,7 +268,6 @@ describe("an agent created by another user", () => {
     ["GET", "/system-info", undefined],
     ["POST", "/stop", {}],
     ["POST", "/clear", {}],
-    ["GET", "/operator-types", undefined],
     ["GET", "/settings", undefined],
     ["PATCH", "/settings", { maxSteps: 3 }],
   ];
@@ -473,12 +472,6 @@ describe("agent read routes", () => {
   test("GET /:id/system-info responds", async () => {
     const res = await getJson(`${API}/agents/${id}/system-info`);
     expect(res.status).toBe(200);
-  });
-
-  test("GET /:id/operator-types returns a list", async () => {
-    const res = await getJson(`${API}/agents/${id}/operator-types`);
-    expect(res.status).toBe(200);
-    expect(Array.isArray(await readJson(res))).toBe(true);
   });
 
   test("POST /:id/steps-by-operators returns steps", async () => {

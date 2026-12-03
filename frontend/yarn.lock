@@ -10677,7 +10677,6 @@ __metadata:
     monaco-editor: "npm:@codingame/monaco-vscode-editor-api@37.6.1"
     monaco-languageclient: "npm:11.0.3"
     ng-zorro-antd: "npm:21.3.3"
-    ngx-color-picker: "npm:12.0.1"
     ngx-file-drop: "npm:16.0.0"
     ngx-json-viewer: "npm:3.2.1"
     ngx-markdown: "npm:21.2.0"
@@ -13182,19 +13181,6 @@ __metadata:
     "@angular/platform-browser": ^21.0.0
     "@angular/router": ^21.0.0
   checksum: 10c0/20dddfd21cd976630417251a24658bf3a226239c194d44b548130d7f216837c94746f0ae5984333bb7dc7f197b4be51afc597c1be7f9ce22c2d03943ec8fd431
-  languageName: node
-  linkType: hard
-
-"ngx-color-picker@npm:12.0.1":
-  version: 12.0.1
-  resolution: "ngx-color-picker@npm:12.0.1"
-  dependencies:
-    tslib: "npm:^2.3.0"
-  peerDependencies:
-    "@angular/common": ">=9.0.0"
-    "@angular/core": ">=9.0.0"
-    "@angular/forms": ">=9.0.0"
-  checksum: 10c0/abdde0e9397f88832e9e76b8f97e55434eb6adab68e6671dbb0583848f052c435fe75a27d4e77eb770a77947a9892595b94c6af59ef86dc9715fc75df5d40552
   languageName: node
   linkType: hard
 

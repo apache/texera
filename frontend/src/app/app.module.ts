@@ -43,7 +43,6 @@ import { NzSpaceModule } from "ng-zorro-antd/space";
 import { NzBadgeModule } from "ng-zorro-antd/badge";
 import { NzUploadModule } from "ng-zorro-antd/upload";
 import { NgxJsonViewerModule } from "ngx-json-viewer";
-import { ColorPickerModule } from "ngx-color-picker";
 import { AppRoutingModule } from "./app-routing.module";
 import { AppComponent } from "./app.component";
 import { ArrayTypeComponent } from "./common/formly/array.type";
@@ -242,7 +241,6 @@ registerLocaleData(en);
     NzTabsModule,
     NzPaginationModule,
     NzCommentModule,
-    ColorPickerModule,
     NzSwitchModule,
     NzRadioModule,
     NzLayoutModule,
