@@ -249,10 +249,11 @@ class WorkflowExecutionsResourceSpec
       lastUpdateOffsetMillis: Option[Long] = None,
       cuid: Integer = null,
       runtimeStatsUri: String = null,
-      whid: Integer = null
+      whid: Integer = null,
+      vid: Integer = null
   ): WorkflowExecutions = {
     val execution = new WorkflowExecutions
-    execution.setVid(testVersion.getVid)
+    execution.setVid(if (vid == null) testVersion.getVid else vid)
     execution.setUid(testUser.getUid)
     execution.setStatus(status)
     execution.setResult(result)
@@ -1079,11 +1080,43 @@ class WorkflowExecutionsResourceSpec
     u
   }
 
-  /** Points the test workflow's `scanA` at a non-downloadable dataset owned by `ownerEmail`,
-    * with `downstreamB` fed from it so the BFS propagation is observable too.
+  /** Saves `content` the way `WorkflowResource.persistWorkflow` does — a version holding the
+    * delta back to the previous content, then the new content on the workflow row — and returns
+    * the vid an execution started right after this save would record.
     */
-  private def seedNonDownloadableWorkflow(ownerUid: Int, ownerEmail: String): Unit = {
-    insertUser(ownerUid, ownerEmail)
+  private def saveWorkflowContent(content: String): Integer = {
+    testWorkflow.setContent(content)
+    WorkflowVersionResource.insertVersion(testWorkflow, insertingNewWorkflow = false)
+    workflowDao.update(testWorkflow)
+    WorkflowVersionResource.getLatestVersion(testWorkflowWid)
+  }
+
+  private def lockedWorkflowContent(ownerEmail: String, scanFileName: Boolean = true): String = {
+    val scanProperties =
+      if (scanFileName) s"""{"fileName": "/dataset/$ownerEmail/LockedDS/v1/data.csv"}""" else "{}"
+    s"""{
+       |  "operators": [
+       |    {"operatorID": "scanA", "operatorProperties": $scanProperties},
+       |    {"operatorID": "downstreamB", "operatorProperties": {}}
+       |  ],
+       |  "links": [
+       |    {"source": {"operatorID": "scanA"}, "target": {"operatorID": "downstreamB"}}
+       |  ]
+       |}""".stripMargin
+  }
+
+  /** Points the test workflow's `scanA` at a non-downloadable dataset owned by `ownerEmail`,
+    * with `downstreamB` fed from it so the BFS propagation is observable too, and records an
+    * execution of that version on `cuid`. Pass `insertOwner = false` when the owner already
+    * exists (the test user itself).
+    */
+  private def seedNonDownloadableExecution(
+      ownerUid: Int,
+      ownerEmail: String,
+      cuid: Integer,
+      insertOwner: Boolean = true
+  ): Unit = {
+    if (insertOwner) insertUser(ownerUid, ownerEmail)
 
     val dataset = new Dataset
     dataset.setOwnerUid(ownerUid)
@@ -1095,18 +1128,7 @@ class WorkflowExecutionsResourceSpec
     dataset.setCreationTime(new Timestamp(System.currentTimeMillis()))
     datasetDao.insert(dataset)
 
-    testWorkflow.setContent(
-      s"""{
-         |  "operators": [
-         |    {"operatorID": "scanA", "operatorProperties": {"fileName": "/dataset/$ownerEmail/LockedDS/v1/data.csv"}},
-         |    {"operatorID": "downstreamB", "operatorProperties": {}}
-         |  ],
-         |  "links": [
-         |    {"source": {"operatorID": "scanA"}, "target": {"operatorID": "downstreamB"}}
-         |  ]
-         |}""".stripMargin
-    )
-    workflowDao.update(testWorkflow)
+    insertExecution(cuid = cuid, vid = saveWorkflowContent(lockedWorkflowContent(ownerEmail)))
   }
 
   private def grantComputingUnitAccess(cuid: Integer, uid: Integer = testUserId): Unit =
@@ -1788,8 +1810,7 @@ class WorkflowExecutionsResourceSpec
   it should "deny a download of an operator fed by a non-downloadable dataset" in {
     grantReadAccess()
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
-    seedNonDownloadableWorkflow(testUserId + 3, "locked-owner@example.com")
+    seedNonDownloadableExecution(testUserId + 3, "locked-owner@example.com", unit.getCuid)
 
     // The downstream operator, not the scan itself: the restriction propagates along the
     // links, and the data reaching downstreamB came out of the locked dataset.
@@ -1806,8 +1827,7 @@ class WorkflowExecutionsResourceSpec
   it should "deny an export to dataset of an operator fed by a non-downloadable dataset" in {
     grantReadAccess()
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
-    seedNonDownloadableWorkflow(testUserId + 3, "locked-owner@example.com")
+    seedNonDownloadableExecution(testUserId + 3, "locked-owner@example.com", unit.getCuid)
 
     val response = resource.exportResultToDataset(
       exportRequest(List(OperatorExportInfo("scanA", "csv")), unit.getCuid),
@@ -1822,8 +1842,7 @@ class WorkflowExecutionsResourceSpec
   it should "let an unrestricted operator of a restricted workflow through" in {
     grantReadAccess()
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
-    seedNonDownloadableWorkflow(testUserId + 3, "locked-owner@example.com")
+    seedNonDownloadableExecution(testUserId + 3, "locked-owner@example.com", unit.getCuid)
 
     val response = resource.exportResultToLocal(
       Json.stringify(
@@ -1832,6 +1851,65 @@ class WorkflowExecutionsResourceSpec
       tokenFor(UserRoleEnum.REGULAR)
     )
     assert(response.getStatus != Response.Status.FORBIDDEN.getStatusCode)
+  }
+
+  // The dataset owner's own lock does not apply to them: `isOwner` skips datasets the caller
+  // owns, so a workflow owner exporting results derived from their own locked dataset must
+  // still get through. Without this, over-blocking would pass CI.
+  it should "let the dataset owner export an operator fed by their own non-downloadable dataset" in {
+    grantReadAccess()
+    val unit = insertComputingUnit()
+    seedNonDownloadableExecution(testUserId, testUser.getEmail, unit.getCuid, insertOwner = false)
+
+    val response = resource.exportResultToLocal(
+      Json.stringify(
+        Json.toJson(exportRequest(List(OperatorExportInfo("scanA", "csv")), unit.getCuid))
+      ),
+      tokenFor(UserRoleEnum.REGULAR)
+    )
+    assert(response.getStatus != Response.Status.FORBIDDEN.getStatusCode)
+  }
+
+  // The results released belong to the version that ran, so editing the workflow afterwards
+  // must not change the verdict: clearing the locked scan's fileName and saving would
+  // otherwise unblock rows that were computed from the locked dataset.
+  it should "judge the version that ran, not a later edit of the workflow" in {
+    grantReadAccess()
+    val unit = insertComputingUnit()
+    seedNonDownloadableExecution(testUserId + 3, "locked-owner@example.com", unit.getCuid)
+    saveWorkflowContent(lockedWorkflowContent("locked-owner@example.com", scanFileName = false))
+
+    val response = resource.exportResultToDataset(
+      exportRequest(List(OperatorExportInfo("downstreamB", "csv")), unit.getCuid),
+      session(testUser)
+    )
+    assert(response.getStatus == Response.Status.FORBIDDEN.getStatusCode)
+    assert(errorOf(response).contains("LockedDS (locked-owner@example.com)"))
+  }
+
+  // An executed version that cannot be reconstructed is not evidence that nothing is
+  // restricted: the check fails closed.
+  it should "deny when the executed version cannot be reconstructed" in {
+    grantReadAccess()
+    val unit = insertComputingUnit()
+    insertExecution(cuid = unit.getCuid)
+    val corrupt = new WorkflowVersion
+    corrupt.setWid(testWorkflowWid)
+    corrupt.setContent("not a json patch")
+    corrupt.setCreationTime(new Timestamp(System.currentTimeMillis()))
+    workflowVersionDao.insert(corrupt)
+
+    val response = resource.exportResultToLocal(
+      Json.stringify(
+        Json.toJson(exportRequest(List(OperatorExportInfo("op-1", "csv")), unit.getCuid))
+      ),
+      tokenFor(UserRoleEnum.REGULAR)
+    )
+    assert(response.getStatus == Response.Status.FORBIDDEN.getStatusCode)
+    assert(
+      errorOf(response) ==
+        "Could not determine the dataset restrictions of the executed workflow version."
+    )
   }
 
 }

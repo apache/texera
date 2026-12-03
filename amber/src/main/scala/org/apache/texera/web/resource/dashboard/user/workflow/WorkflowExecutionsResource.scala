@@ -40,7 +40,7 @@ import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.SqlServer.withTransaction
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
-import org.apache.texera.dao.jooq.generated.tables.daos.WorkflowExecutionsDao
+import org.apache.texera.dao.jooq.generated.tables.daos.{WorkflowDao, WorkflowExecutionsDao}
 import org.apache.texera.dao.jooq.generated.tables.pojos.{WorkflowExecutions, User => UserPojo}
 import org.apache.texera.web.model.http.request.result.ResultExportRequest
 import org.apache.texera.web.service.WarehouseReadGuard
@@ -57,6 +57,7 @@ import javax.ws.rs._
 import javax.ws.rs.core.{MediaType, Response}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
+import scala.util.Try
 
 object WorkflowExecutionsResource {
   private def context: DSLContext =
@@ -64,6 +65,7 @@ object WorkflowExecutionsResource {
       .getInstance()
       .createDSLContext()
   private def executionsDao = new WorkflowExecutionsDao(context.configuration)
+  private def workflowDao = new WorkflowDao(context.configuration)
 
   private def getExecutionById(eId: Integer): WorkflowExecutions = {
     executionsDao.fetchOneByEid(eId)
@@ -112,23 +114,21 @@ object WorkflowExecutionsResource {
   }
 
   /**
-    * Computes which operators in a workflow are restricted due to dataset access controls.
+    * Computes which operators of the workflow's *current* content are restricted due to dataset
+    * access controls. This is what the export dialog greys out; it is advice to the UI, so a
+    * workflow row that is missing or does not parse simply restricts nothing here.
     *
-    * This function:
-    * 1. Parses the workflow JSON to find all operators and their dataset dependencies
-    * 2. Identifies operators using non-downloadable datasets that the user doesn't own
-    * 3. Uses BFS to propagate restrictions through the workflow graph
-    * 4. Returns a map of operator IDs to the restricted datasets they depend on
+    * The export endpoints do not use this: they check the version that produced the results,
+    * see [[getExecutedNonDownloadableOperatorMap]].
     *
     * @param wid The workflow ID
-    * @param currentUser The current user making the export request
+    * @param currentUser The current user making the request
     * @return Map of operator ID -> Set of (ownerEmail, datasetName) tuples that block its export
     */
   private def getNonDownloadableOperatorMap(
       wid: Int,
       currentUser: UserPojo
   ): Map[String, Set[(String, String)]] = {
-    // Load workflow
     val workflowRecord = context
       .select(WORKFLOW.CONTENT)
       .from(WORKFLOW)
@@ -136,17 +136,72 @@ object WorkflowExecutionsResource {
       .fetchOne()
 
     if (workflowRecord == null) {
-      return Map.empty
+      Map.empty
+    } else {
+      Try(nonDownloadableOperatorMap(workflowRecord.value1(), currentUser)).getOrElse(Map.empty)
+    }
+  }
+
+  /**
+    * The same restriction map, computed from the workflow version that produced the results the
+    * export would release: the latest execution on `(wid, cuid)`, which is exactly the one
+    * `ResultExportService` reads from.
+    *
+    * The current content is not a safe input for this. The rows released span every version of
+    * the workflow, while the current content is something anyone with write access can edit —
+    * clearing a scan's `fileName` and saving would otherwise unblock results that were computed
+    * from the locked dataset.
+    *
+    * Fails closed: if the executed version cannot be reconstructed or does not parse, the answer
+    * is `None` and the caller must deny. When there is no execution at all there are no results
+    * to release, so the map is empty and the export fails later on the missing execution.
+    *
+    * @return Some(map of operator ID -> blocking datasets), or None when it cannot be determined
+    */
+  private def getExecutedNonDownloadableOperatorMap(
+      wid: Integer,
+      cuid: Integer,
+      currentUser: UserPojo
+  ): Option[Map[String, Set[(String, String)]]] =
+    getLatestExecutionID(wid, cuid) match {
+      case None => Some(Map.empty)
+      case Some(eid) =>
+        Try {
+          val executedVid = getExecutionById(eid).getVid
+          val workflow = workflowDao.fetchOneByWid(wid)
+          // A version's delta turns the content saved with it back into what came before it, so
+          // undoing every save made after the executed version yields what that execution ran.
+          val laterVersions = WorkflowVersionResource
+            .fetchSubsequentVersions(wid, executedVid, context)
+            .filter(_.getVid > executedVid)
+          val executedContent =
+            WorkflowVersionResource.applyPatch(laterVersions, workflow).getContent
+          nonDownloadableOperatorMap(executedContent, currentUser)
+        }.toOption
     }
 
-    val content = workflowRecord.value1()
-
-    val rootNode =
-      try {
-        objectMapper.readTree(content)
-      } catch {
-        case _: Exception => return Map.empty
-      }
+  /**
+    * Computes which operators of the given workflow content are restricted due to dataset access
+    * controls.
+    *
+    * This function:
+    * 1. Parses the workflow JSON to find all operators and their dataset dependencies
+    * 2. Identifies operators using non-downloadable datasets that the user doesn't own
+    * 3. Uses BFS to propagate restrictions through the workflow graph
+    * 4. Returns a map of operator IDs to the restricted datasets they depend on
+    *
+    * @param content The workflow content JSON; throws if it is not a JSON object
+    * @param currentUser The current user making the export request
+    * @return Map of operator ID -> Set of (ownerEmail, datasetName) tuples that block its export
+    */
+  private def nonDownloadableOperatorMap(
+      content: String,
+      currentUser: UserPojo
+  ): Map[String, Set[(String, String)]] = {
+    val rootNode = objectMapper.readTree(content)
+    if (rootNode == null || !rootNode.isObject) {
+      throw new IllegalArgumentException("Workflow content is not a JSON object")
+    }
 
     val operatorsNode = rootNode.path("operators")
     val linksNode = rootNode.path("links")
@@ -796,10 +851,11 @@ class WorkflowExecutionsResource {
       .build()
 
   /** 403 rather than the 401 above, for a caller who *can* read the workflow but may not take
-    * this particular data out of it. The distinction is also operational: the frontend's
-    * UnauthorizedHttpInterceptor reads any 401 on an authenticated request as an expired
-    * session and logs the user out, which is the wrong outcome for a live session that simply
-    * asked for something it is not entitled to.
+    * this particular data out of it. On `/result/export/dataset` the distinction is also
+    * operational: the frontend's UnauthorizedHttpInterceptor reads any 401 on an authenticated
+    * request as an expired session and logs the user out, which is the wrong outcome for a live
+    * session that simply asked for something it is not entitled to. (`/result/export/local` is
+    * posted from a hidden form, so the interceptor never sees its response either way.)
     */
   private def exportDeniedResponse(message: String): Response =
     Response
@@ -819,7 +875,9 @@ class WorkflowExecutionsResource {
     *   3. no requested operator carries data from a dataset whose owner marked it
     *      non-downloadable. `getWorkflowResultDownloadability` hands the same map to the UI,
     *      which greys those operators out — but that is advice to a cooperating client, and
-    *      both export endpoints are reachable directly.
+    *      both export endpoints are reachable directly. Here the map is computed from the
+    *      version that produced the results, not the current content, and an undeterminable
+    *      map denies.
     *
     * @return the response to send back, or None when the export may proceed
     */
@@ -836,20 +894,32 @@ class WorkflowExecutionsResource {
     ) {
       Some(exportDeniedResponse("No sufficient access privilege to the computing unit."))
     } else {
-      val restrictions = getNonDownloadableOperatorMap(request.workflowId, user)
-      val blockingDatasets =
-        request.operators.flatMap(op => restrictions.getOrElse(op.id, Set.empty)).distinct
-      if (blockingDatasets.isEmpty) {
-        None
-      } else {
-        val labels = blockingDatasets.map {
-          case (ownerEmail, datasetName) => s"$datasetName ($ownerEmail)"
-        }
-        Some(
-          exportDeniedResponse(
-            s"Export is blocked by non-downloadable dataset(s): ${labels.mkString(", ")}"
+      getExecutedNonDownloadableOperatorMap(
+        request.workflowId,
+        request.computingUnitId,
+        user
+      ) match {
+        case None =>
+          Some(
+            exportDeniedResponse(
+              "Could not determine the dataset restrictions of the executed workflow version."
+            )
           )
-        )
+        case Some(restrictions) =>
+          val blockingDatasets =
+            request.operators.flatMap(op => restrictions.getOrElse(op.id, Set.empty)).distinct
+          if (blockingDatasets.isEmpty) {
+            None
+          } else {
+            val labels = blockingDatasets.map {
+              case (ownerEmail, datasetName) => s"$datasetName ($ownerEmail)"
+            }
+            Some(
+              exportDeniedResponse(
+                s"Export is blocked by non-downloadable dataset(s): ${labels.mkString(", ")}"
+              )
+            )
+          }
       }
     }
   }
@@ -917,22 +987,21 @@ class WorkflowExecutionsResource {
   @Path("/result/export/dataset")
   @RolesAllowed(Array("REGULAR", "ADMIN"))
   def exportResultToDataset(request: ResultExportRequest, @Auth user: SessionUser): Response = {
-    validateUserCanExportResult(user.getUser, request) match {
-      case Some(denial) => denial
-      case None =>
-        try {
+    try {
+      validateUserCanExportResult(user.getUser, request) match {
+        case Some(denial) => denial
+        case None =>
           val resultExportService =
             new ResultExportService(WorkflowIdentity(request.workflowId), request.computingUnitId)
           resultExportService.exportToDataset(user.user, request)
-
-        } catch {
-          case ex: Exception =>
-            Response
-              .status(Response.Status.INTERNAL_SERVER_ERROR)
-              .`type`(MediaType.APPLICATION_JSON)
-              .entity(Map("error" -> ex.getMessage).asJava)
-              .build()
-        }
+      }
+    } catch {
+      case ex: Exception =>
+        Response
+          .status(Response.Status.INTERNAL_SERVER_ERROR)
+          .`type`(MediaType.APPLICATION_JSON)
+          .entity(Map("error" -> ex.getMessage).asJava)
+          .build()
     }
   }
 
