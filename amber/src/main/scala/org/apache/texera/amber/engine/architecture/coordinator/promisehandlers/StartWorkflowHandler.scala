@@ -27,6 +27,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.StartWorkflowResponse
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.RUNNING
+import io.opentelemetry.api.trace.StatusCode
 
 /** start the workflow by starting the source workers
   * note that this SHOULD only be called once per workflow
@@ -41,6 +42,11 @@ trait StartWorkflowHandler {
       ctx: AsyncRPCContext
   ): Future[StartWorkflowResponse] = {
     if (cp.workflowExecution.getState.isUninitialized) {
+      // The engine's entry point into a run: span it as a child of the web
+      // request's trace so the handoff that was previously dark now shows the
+      // engine beginning work on the same timeline (issue #9849). The span ends
+      // when the first region advance resolves, keeping it leak-free.
+      val span = cp.startEngineSpan("engine.startWorkflow")
       cp.workflowExecutionManager
         .advanceRegionExecutions(cp.actorService)
         .map(_ => {
@@ -48,6 +54,11 @@ trait StartWorkflowHandler {
           cp.coordinatorTimerService.enableRuntimeStatisticsCollection()
           StartWorkflowResponse(RUNNING)
         })
+        .onFailure(t => {
+          span.recordException(t)
+          span.setStatus(StatusCode.ERROR)
+        })
+        .ensure(span.end())
     } else {
       StartWorkflowResponse(cp.workflowExecution.getState)
     }

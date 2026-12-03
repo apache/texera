@@ -31,7 +31,7 @@ import org.apache.texera.amber.core.storage.{
   WarehouseReadGuard
 }
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
-import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
+import org.apache.texera.observability.{SpanAttrs, TexeraTracer, TracePropagation}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.USER_WAREHOUSE
 import org.apache.texera.amber.core.WorkflowRuntimeException
@@ -245,6 +245,12 @@ class WorkflowService(
 
       val workflowContext: WorkflowContext = createWorkflowContext()
       workflowContext.warehouse = warehouseName
+      // Capture the active trace context (this setup span is current) onto the
+      // workflow context so the engine continues the same trace across the
+      // web -> engine boundary (issue #9849). A no-op when telemetry is off.
+      val traceCarrier = TracePropagation.inject()
+      workflowContext.traceParent = traceCarrier.get("traceparent")
+      workflowContext.traceState = traceCarrier.get("tracestate")
       var coordinatorConf = CoordinatorConfig.default
 
       // clean up results from previous run
