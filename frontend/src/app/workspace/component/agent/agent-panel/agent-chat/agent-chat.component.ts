@@ -238,11 +238,9 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
           this.disabledAutoPersist = true;
         }
 
-        // When agent finishes (becomes AVAILABLE from GENERATING/STOPPING), re-enable auto-persist
-        if (
-          currentState === AgentState.AVAILABLE &&
-          (previousState === AgentState.GENERATING || previousState === AgentState.STOPPING)
-        ) {
+        // Re-enable on any AVAILABLE after a disable: a run that ends while the socket is down
+        // reaches AVAILABLE from UNAVAILABLE, not from GENERATING or STOPPING.
+        if (currentState === AgentState.AVAILABLE && this.disabledAutoPersist) {
           this.workflowPersistService.setWorkflowPersistFlag(true);
           this.disabledAutoPersist = false;
         }

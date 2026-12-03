@@ -228,6 +228,25 @@ describe("AgentChatComponent", () => {
       expect(persist.setWorkflowPersistFlag).toHaveBeenLastCalledWith(true);
     });
 
+    it("re-enables persistence when a run ends while the connection is down", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.GENERATING);
+      // The drop marks the agent UNAVAILABLE, and the snapshot after the reconnect says AVAILABLE.
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenCalledTimes(1);
+
+      agentService.stateSubject.next(AgentState.AVAILABLE);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenLastCalledWith(true);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves the flag alone when an idle agent reconnects", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      agentService.stateSubject.next(AgentState.AVAILABLE);
+      expect(persist.setWorkflowPersistFlag).not.toHaveBeenCalled();
+    });
+
     it("re-enables persistence on destroy if it was left disabled", () => {
       createComponent();
       agentService.stateSubject.next(AgentState.GENERATING);
