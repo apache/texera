@@ -25,6 +25,8 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import java.util.Locale
+
 class OwnerAccessRegisteredUidSpec
     extends AnyFlatSpec
     with Matchers
@@ -66,6 +68,15 @@ class OwnerAccessRegisteredUidSpec
   it should "prefer the exact match when two accounts differ only in case" in {
     uidOf("dave@example.com") shouldBe Some(4)
     uidOf("Dave@example.com") shouldBe Some(5)
+    uidOf(" Dave@example.com ") shouldBe Some(5)
+  }
+
+  it should "match regardless of the JVM's default locale" in {
+    val saved = Locale.getDefault
+    // In Turkish, "I" lowercases to a dotless "ı", which Postgres's lower() does not produce.
+    Locale.setDefault(Locale.forLanguageTag("tr"))
+    try uidOf("ALICE@EXAMPLE.COM") shouldBe Some(1)
+    finally Locale.setDefault(saved)
   }
 
   it should "not find a placeholder or an unknown email" in {

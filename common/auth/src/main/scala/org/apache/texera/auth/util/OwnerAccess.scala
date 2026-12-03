@@ -23,6 +23,8 @@ import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
 
+import java.util.Locale
+
 /** The rules every shared resource applies to its owner and to the users it is shared with. */
 object OwnerAccess {
 
@@ -44,14 +46,18 @@ object OwnerAccess {
     * Matched ignoring case, like sign-up, since stored emails keep the casing the user typed. If
     * two accounts differ only in case, the exact match wins.
     */
-  def registeredUid(ctx: DSLContext, email: String): Option[Integer] =
+  def registeredUid(ctx: DSLContext, email: String): Option[Integer] = {
+    val typed = email.trim
     Option(
       ctx
         .select(USER.UID)
         .from(USER)
-        .where(DSL.lower(USER.EMAIL).eq(email.trim.toLowerCase).and(USER.IS_PLACEHOLDER.isFalse))
-        .orderBy(DSL.when(USER.EMAIL.eq(email), 0).otherwise(1))
+        .where(
+          DSL.lower(USER.EMAIL).eq(typed.toLowerCase(Locale.ROOT)).and(USER.IS_PLACEHOLDER.isFalse)
+        )
+        .orderBy(DSL.when(USER.EMAIL.eq(typed), 0).otherwise(1))
         .limit(1)
         .fetchOne(USER.UID)
     )
+  }
 }
