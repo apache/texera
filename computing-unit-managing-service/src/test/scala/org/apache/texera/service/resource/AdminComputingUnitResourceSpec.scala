@@ -77,7 +77,7 @@ class AdminComputingUnitResourceSpec extends DatabaseFlatSpec() {
 
   "listAllComputingUnits" should "return every non-terminated unit across users, marked WRITE" in {
     val admin = insertAdmin(700, "admin")
-    userDao.insert(makeAdmin(701, "other"))
+    insertAdmin(701, "other")
     unitDao.insert(localUnitOwnedBy(cuid = 700, ownerUid = 700, name = "admin-cu"))
     unitDao.insert(localUnitOwnedBy(cuid = 701, ownerUid = 701, name = "other-cu"))
     // A terminated unit must be excluded by the SQL filter.
@@ -114,7 +114,7 @@ class AdminComputingUnitResourceSpec extends DatabaseFlatSpec() {
   // every unit, but owns none of them — isOwner must not accidentally default to true.
   it should "mark no row as owned when the caller owns none of the units" in {
     val admin = insertAdmin(730, "outsider-admin")
-    userDao.insert(makeAdmin(731, "owner"))
+    insertAdmin(731, "owner")
     unitDao.insert(localUnitOwnedBy(cuid = 731, ownerUid = 731, name = "someone-elses-cu"))
 
     val result = new AdminComputingUnitResource().listAllComputingUnits(new SessionUser(admin))
