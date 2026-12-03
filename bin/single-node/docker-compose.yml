@@ -443,7 +443,7 @@ services:
 
   # LLM API proxy for different providers
   litellm:
-    image: ghcr.io/berriai/litellm:v1.83.10-stable
+    image: ghcr.io/berriai/litellm:v1.108.17
     container_name: litellm
     restart: unless-stopped
     # Keys read from shell first, falling back to .env.
@@ -804,6 +804,9 @@ services:
     command:
       - "/parca"
       - "--config-path=/parca.yaml"
+      # The default 5s HTTP read timeout cuts off multi-MB debuginfo (symbol) uploads mid-stream;
+      # allow the whole debuginfo-upload-max-duration so symbolized flame graphs actually arrive.
+      - "--http-read-timeout=15m"
     ports:
       - "127.0.0.1:7070:7070"
     deploy:
@@ -825,8 +828,6 @@ services:
     depends_on:
       parca:
         condition: service_started
-    env_file:
-      - ../observability/parca/parca-agent.env
     # eBPF requires CAP_SYS_ADMIN-class privileges. macOS / Windows
     # developers cannot run this, they should drop the
     # observability-profiles profile from COMPOSE_PROFILES.
@@ -839,14 +840,15 @@ services:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
     # parca-agent ships as a distroless image (no /bin/sh), so flags
-    # are passed directly. env_file values above are kept as the
-    # source of truth, edit both if you change a value.
+    # are passed directly and are the source of truth.
     command:
       - "--remote-store-address=parca:7070"
       - "--remote-store-insecure=true"
       - "--node=texera-dev"
       - "--metadata-external-labels=deployment=texera;cluster=local"
+      # Keep the 19 Hz policy explicit across upstream upgrades.
       - "--profiling-cpu-sampling-frequency=19"
+      # Switch to warn to reduce agent logs in production.
       - "--log-level=info"
     deploy:
       resources:
