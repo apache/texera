@@ -23,6 +23,7 @@ import org.apache.pekko.actor.{ActorSystem, Props}
 import org.apache.pekko.testkit.{ImplicitSender, TestActorRef, TestKit, TestProbe}
 import org.apache.texera.amber.clustering.SingleNodeListener
 import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.storage.{CatalogSignIn, ExecutionSignIn}
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
   ChannelIdentity,
@@ -50,6 +51,7 @@ import org.apache.texera.amber.engine.common.actormessage.Backpressure
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.engine.common.{AmberRuntime, CheckpointState, SerializedState}
+import org.apache.texera.auth.CatalogToken
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 
@@ -102,6 +104,22 @@ class WorkflowWorkerSpec
     worker ! MainThreadDelegateMessage(_ => f.complete(true))
     assert(f.get(5, TimeUnit.SECONDS))
     worker.underlyingActor.dpThread.stop()
+  }
+
+  "WorkflowWorker" should "sign in to the catalog as its execution, also on another node" in {
+    // The token came with the worker's settings, so this JVM need not have it.
+    val signIn = ExecutionSignIn("execution-983303", CatalogToken("token of 983303"))
+    assert(CatalogSignIn.ofExecution(signIn.namespace).isEmpty)
+
+    val worker = TestActorRef(
+      new WorkflowWorker(
+        WorkerConfig(identifier1, catalogSignIn = Some(signIn)),
+        WorkerReplayInitialization()
+      )
+    )
+
+    try assert(CatalogSignIn.ofExecution(signIn.namespace).contains(signIn))
+    finally worker.underlyingActor.dpThread.stop()
   }
 
   "WorkflowWorker" should "restore worker state via loadFromCheckpoint" in {

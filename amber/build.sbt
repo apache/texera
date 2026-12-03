@@ -244,6 +244,8 @@ Compile / compile := (Compile / compile).dependsOn(genPythonProto).value
 libraryDependencies += "org.scalamock" %% "scalamock" % "5.2.0" % Test
 // https://mvnrepository.com/artifact/ch.vorburger.mariaDB4j/mariaDB4j
 libraryDependencies += "ch.vorburger.mariaDB4j" % "mariaDB4j" % "2.6.0" % Test
+// Testcontainers, for specs that need a service set up in a way of their own
+libraryDependencies += "com.dimafeng" %% "testcontainers-scala-core" % "0.44.1" % Test
 // https://www.scalatest.org/getting_started_with_fun_suite
 libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.20" % Test
 // JUnit related dependencies

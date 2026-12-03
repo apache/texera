@@ -22,7 +22,7 @@ package org.apache.texera.amber.operator.udf.python
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.google.common.base.Preconditions
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
-import org.apache.texera.amber.core.executor.OpExecWithCode
+import org.apache.texera.amber.core.executor.{ExecutorInputs, OpExecWithCode}
 import org.apache.texera.amber.core.tuple.{Attribute, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow._
@@ -168,14 +168,15 @@ class PythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParameterSupport {
       }
 
     physicalOp
-      .withDerivePartition(_ => UnknownPartition())
+      .withOutputPartitionRule(PartitionRule.Fixed(UnknownPartition()))
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
       .withPartitionRequirement(partitionRequirement)
       .withIsOneToManyOp(true)
       .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
       .withPveName(pveName)
-      .withExecutionTimeBinding(executionBinding(code))
+      .withRepositoryMounts(repositoryMounts)
+      .withInputs(ExecutorInputs.filesByName) // with DatasetFileDocument
   }
 
   override def operatorInfo: OperatorInfo = {

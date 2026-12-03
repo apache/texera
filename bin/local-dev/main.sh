@@ -680,6 +680,8 @@ _require_host_lan_ip() {
     # STORAGE_S3_ENDPOINT below uses the parameter-default form so it
     # picks up HOST_LAN_IP once we set it here.
     export STORAGE_S3_ENDPOINT="${STORAGE_S3_ENDPOINT:-http://$HOST_LAN_IP:9000}"
+    # Lakekeeper, in its container, reads the documents of texera-web, on the host.
+    export STORAGE_ICEBERG_CATALOG_REST_AUTH_ISSUER="${STORAGE_ICEBERG_CATALOG_REST_AUTH_ISSUER:-http://$HOST_LAN_IP:8080/api/catalog-auth}"
 }
 
 export STORAGE_JDBC_URL="${STORAGE_JDBC_URL:-jdbc:postgresql://localhost:5432/texera_db?currentSchema=texera_db,public}"
@@ -695,6 +697,10 @@ export STORAGE_ICEBERG_CATALOG_TYPE="${STORAGE_ICEBERG_CATALOG_TYPE:-rest}"
 export STORAGE_ICEBERG_CATALOG_REST_URI="${STORAGE_ICEBERG_CATALOG_REST_URI:-http://localhost:8181/catalog}"
 export STORAGE_ICEBERG_CATALOG_REST_WAREHOUSE_NAME="${STORAGE_ICEBERG_CATALOG_REST_WAREHOUSE_NAME:-texera}"
 export STORAGE_ICEBERG_CATALOG_REST_S3_BUCKET="${STORAGE_ICEBERG_CATALOG_REST_S3_BUCKET:-texera-iceberg}"
+# Export STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED=true to let an execution use only its own
+# namespace of the catalog. Decide before the first `up`: see docker-compose.catalog-auth.yml.
+export STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED="${STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED:-false}"
+export STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE="${STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE:-$STATE_DIR/catalog-auth/signing-key.pem}"
 export STORAGE_ICEBERG_CATALOG_POSTGRES_USERNAME="${STORAGE_ICEBERG_CATALOG_POSTGRES_USERNAME:-texera}"
 export STORAGE_ICEBERG_CATALOG_POSTGRES_PASSWORD="${STORAGE_ICEBERG_CATALOG_POSTGRES_PASSWORD:-password}"
 export STORAGE_ICEBERG_CATALOG_POSTGRES_URI_WITHOUT_SCHEME="${STORAGE_ICEBERG_CATALOG_POSTGRES_URI_WITHOUT_SCHEME:-localhost:5432/texera_iceberg_catalog}"
@@ -707,9 +713,10 @@ export STORAGE_LAKEFS_AUTH_API_SECRET="${STORAGE_LAKEFS_AUTH_API_SECRET:-random_
 # never has amber/requirements.txt installed, and picking it silently turned a
 # toolchain problem into import errors inside a Python worker.
 export TEXERA_DASHBOARD_SERVICE_ENDPOINT="${TEXERA_DASHBOARD_SERVICE_ENDPOINT:-http://localhost:8080}"
+# Read by agent-service, and by texera-web, which asks the first one for the plan of each execution
+# and starts the execution on the second one.
 export WORKFLOW_COMPILING_SERVICE_ENDPOINT="${WORKFLOW_COMPILING_SERVICE_ENDPOINT:-http://localhost:9090}"
 export WORKFLOW_EXECUTION_SERVICE_ENDPOINT="${WORKFLOW_EXECUTION_SERVICE_ENDPOINT:-http://localhost:8085}"
-export FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT="${FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT:-http://localhost:9092/api/dataset/presign-download}"
 export FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT="${FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT:-http://localhost:9092/api/dataset/did/upload}"
 export LITELLM_BASE_URL="${LITELLM_BASE_URL:-http://localhost:4000}"
 export LITELLM_MASTER_KEY="${LITELLM_MASTER_KEY:-sk-texera-internal-do-not-share}"
@@ -1017,12 +1024,24 @@ DOCKER_ENV_FILE="$SELF_ROOT/bin/single-node/.env"
 DOCKER_INFRA_SERVICES=(postgres rustfs rustfs-init lakefs lakekeeper-migrate lakekeeper lakekeeper-init litellm jupyter)
 DOCKER_INFRA_LONGLIVED=(postgres rustfs lakefs lakekeeper litellm jupyter)  # exclude one-shot init jobs
 
+catalog_auth_enabled() { [[ "$STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED" == "true" ]]; }
+
+# With the sign-in to the catalog, Lakekeeper waits for texera-web, so infra_up
+# starts it apart from the rest.
+if catalog_auth_enabled; then
+    DOCKER_INFRA_SERVICES=(postgres rustfs rustfs-init lakefs litellm jupyter)
+fi
+
 # Build the array of -f flags: base single-node compose + local-dev overlay
 # (the overlay publishes infra ports to the host, which the upstream compose
 # intentionally does not do).
 docker_compose_files() {
     local args=(-f "$DOCKER_COMPOSE_FILE")
     [[ -f "$DOCKER_OVERLAY_FILE" ]] && args+=(-f "$DOCKER_OVERLAY_FILE")
+    if catalog_auth_enabled; then
+        args+=(-f "$SELF_ROOT/bin/single-node/docker-compose.catalog-auth.yml")
+        args+=(-f "$SELF_ROOT/bin/local-dev/docker-compose.catalog-auth.yml")
+    fi
     printf '%s\n' "${args[@]}"
 }
 
@@ -1710,7 +1729,23 @@ infra_up() {
     # --progress=tty forces it even if stdout looks like a pipe.
     docker compose --progress auto -p "$DOCKER_PROJECT" --env-file "$DOCKER_ENV_FILE" "${files[@]}" \
         up -d "${DOCKER_INFRA_SERVICES[@]}"
+    if catalog_auth_enabled; then
+        _make_catalog_signing_key
+        tui_step "lakekeeper: waits for texera-web  ${DIM}(log: $LOG_DIR/lakekeeper-up.log)${RESET}"
+        nohup docker compose -p "$DOCKER_PROJECT" --env-file "$DOCKER_ENV_FILE" "${files[@]}" \
+            up -d lakekeeper-init >"$LOG_DIR/lakekeeper-up.log" 2>&1 </dev/null &
+    fi
     tui_ok "infra: ${#DOCKER_INFRA_LONGLIVED[@]} containers up"
+}
+
+# The key that signs the tokens of the catalog's clients. texera-web and
+# result-service read it here, and lakekeeper-init in its container.
+_make_catalog_signing_key() {
+    local key="$STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE"
+    [[ -f "$key" ]] && return 0
+    mkdir -p "$(dirname "$key")"
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$key" 2>/dev/null
+    tui_ok "catalog: made the key that signs its tokens"
 }
 
 infra_down() {
@@ -2185,6 +2220,21 @@ stop_one() {
     tui_ok "$svc: stopped"
 }
 
+# launch_jvm <service> <directory> <launcher> <log>
+launch_jvm() {
+    # Who makes the catalog's tokens has the same address as when Lakekeeper started.
+    if catalog_auth_enabled; then _require_host_lan_ip; fi
+    local without=()
+    # A computing unit works without the database, and has no key for the catalog's tokens: it gets
+    # the token of each execution. That is the same in the other deployments.
+    if [[ "$1" == "computing-unit-master" ]]; then
+        without=(env -u STORAGE_JDBC_URL -u STORAGE_JDBC_USERNAME -u STORAGE_JDBC_PASSWORD
+            -u STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED
+            -u STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE)
+    fi
+    ( cd "$2" && nohup ${without[@]+"${without[@]}"} "./$3" >"$4" 2>&1 </dev/null & )
+}
+
 start_one() {
     local svc="$1"
     local type=""
@@ -2232,7 +2282,7 @@ start_one() {
                 tui_err "$svc: launcher missing at $cwd/$launcher -- run \`bin/local-dev.sh up\` to build first"
                 return 1
             fi
-            ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & )
+            launch_jvm "$svc" "$cwd" "$launcher" "$log"
             ;;
         bun)
             if ! command -v bun >/dev/null 2>&1; then
@@ -2950,7 +3000,7 @@ cmd_up() {
                     tui_err "$svc: launcher missing at $cwd/$launcher"
                     continue
                 fi
-                ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & ) ;;
+                launch_jvm "$svc" "$cwd" "$launcher" "$log" ;;
             bun)  ( cd "$cwd" && nohup bun run dev >"$log" 2>&1 </dev/null & ) ;;
             yarn) ( cd "$cwd" && nohup yarn start  >"$log" 2>&1 </dev/null & ) ;;
         esac

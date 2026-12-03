@@ -24,36 +24,34 @@ import io.dropwizard.auth.Auth
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
   DocumentNotFoundException,
-  ExecutionResultUris,
   FileResolver,
   WarehouseReadGuard
 }
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity._
-import org.apache.texera.amber.core.workflow.GlobalPortIdentity
 import org.apache.texera.amber.engine.architecture.logreplay.{ReplayDestination, ReplayLogRecord}
 import org.apache.texera.amber.engine.common.Utils.{maptoStatusCode, stringToAggregatedState}
 import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
-import org.apache.texera.auth.util.WorkflowAccess
+import org.apache.texera.auth.util.{ComputingUnitAccess, WorkflowAccess}
 import org.apache.texera.auth.{JwtParser, SessionUser}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.SqlServer.withTransaction
 import org.apache.texera.dao.jooq.generated.Tables._
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
+import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.WorkflowExecutionsDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.{WorkflowExecutions, User => UserPojo}
 import org.apache.texera.web.model.http.request.result.ResultExportRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource._
 import org.apache.texera.web.service.ResultExportService
+import org.apache.texera.web.service.execution.ExecutionStorage
 import org.jooq.DSLContext
+import org.jooq.impl.DSL
 import play.api.libs.json.Json
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.TimeUnit
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.{MediaType, Response}
@@ -100,47 +98,28 @@ object WorkflowExecutionsResource {
     }
   }
 
-  def getExpiredExecutionsWithResultOrLog(timeToLive: Int): List[WorkflowExecutions] = {
-    val deadline = new Timestamp(
-      System.currentTimeMillis() - TimeUnit.SECONDS.toMillis(timeToLive)
-    )
-    context
-      .selectFrom(WORKFLOW_EXECUTIONS)
-      .where(
-        WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME.isNull
-          .and(WORKFLOW_EXECUTIONS.STARTING_TIME.lt(deadline))
-          .or(WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME.lt(deadline))
-      )
-      .and(
-        WORKFLOW_EXECUTIONS.RESULT.ne("").or(WORKFLOW_EXECUTIONS.LOG_LOCATION.ne(""))
-      )
-      .fetchInto(classOf[WorkflowExecutions])
-      .asScala
-      .toList
-  }
-
   /**
-    * This function retrieves the latest execution id of a workflow
+    * This function retrieves the id of the latest execution of a workflow that a computing unit started.
+    *
+    * An execution is created before the unit starts it, and the unit may fail to. It has no results
+    * then, and those of the execution before are still there. Where the statistics of an execution are
+    * is recorded when the unit has started it, which is how this tells them apart.
     *
     * @param wid workflow id
+    * @param cuid computing unit id
     * @return Integer
     */
-  def getLatestExecutionID(wid: Integer, cuid: Integer): Option[Integer] = {
-    val executions = context
-      .select(WORKFLOW_EXECUTIONS.EID)
-      .from(WORKFLOW_EXECUTIONS)
-      .join(WORKFLOW_VERSION)
-      .on(WORKFLOW_EXECUTIONS.VID.eq(WORKFLOW_VERSION.VID))
-      .where(WORKFLOW_VERSION.WID.eq(wid).and(WORKFLOW_EXECUTIONS.CUID.eq(cuid)))
-      .fetchInto(classOf[Integer])
-      .asScala
-      .toList
-    if (executions.isEmpty) {
-      None
-    } else {
-      Some(executions.max)
-    }
-  }
+  def getLatestExecutionID(wid: Integer, cuid: Integer): Option[Integer] =
+    Option(
+      context
+        .select(DSL.max(WORKFLOW_EXECUTIONS.EID))
+        .from(WORKFLOW_EXECUTIONS)
+        .join(WORKFLOW_VERSION)
+        .on(WORKFLOW_EXECUTIONS.VID.eq(WORKFLOW_VERSION.VID))
+        .where(WORKFLOW_VERSION.WID.eq(wid).and(WORKFLOW_EXECUTIONS.CUID.eq(cuid)))
+        .and(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI.isNotNull)
+        .fetchOneInto(classOf[Integer])
+    )
 
   /**
     * Computes which operators in a workflow are restricted due to dataset access controls.
@@ -267,41 +246,6 @@ object WorkflowExecutionsResource {
     restrictionMap.toMap
   }
 
-  def insertOperatorExecutions(
-      eid: Long,
-      opId: String,
-      uri: URI
-  ): Unit = {
-    context
-      .insertInto(OPERATOR_EXECUTIONS)
-      .columns(
-        OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID,
-        OPERATOR_EXECUTIONS.OPERATOR_ID,
-        OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI
-      )
-      .values(eid.toInt, opId, uri.toString)
-      .execute()
-  }
-
-  def updateRuntimeStatsUri(wid: Long, eid: Long, uri: URI): Unit = {
-    context
-      .update(WORKFLOW_EXECUTIONS)
-      .set(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI, uri.toString)
-      .where(
-        WORKFLOW_EXECUTIONS.EID
-          .eq(eid.toInt)
-          .and(
-            WORKFLOW_EXECUTIONS.VID.in(
-              context
-                .select(WORKFLOW_VERSION.VID)
-                .from(WORKFLOW_VERSION)
-                .where(WORKFLOW_VERSION.WID.eq(wid.toInt))
-            )
-          )
-      )
-      .execute()
-  }
-
   def getConsoleMessagesUriByExecutionId(eid: ExecutionIdentity): List[URI] =
     context
       .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI)
@@ -322,6 +266,18 @@ object WorkflowExecutionsResource {
         .fetchOneInto(classOf[String])
     ).filter(_.nonEmpty)
       .map(URI.create)
+
+  /** The name that the catalog has for the warehouse of an execution, `None` for the default one. */
+  def getWarehouseByExecutionId(eid: ExecutionIdentity): Option[String] =
+    Option(
+      context
+        .select(USER_WAREHOUSE.LAKEKEEPER_WAREHOUSE_NAME)
+        .from(WORKFLOW_EXECUTIONS)
+        .join(USER_WAREHOUSE)
+        .on(USER_WAREHOUSE.WHID.eq(WORKFLOW_EXECUTIONS.WHID))
+        .where(WORKFLOW_EXECUTIONS.EID.eq(eid.id.toInt))
+        .fetchOneInto(classOf[String])
+    )
 
   def getWorkflowExecutions(
       wid: Integer,
@@ -376,36 +332,20 @@ object WorkflowExecutionsResource {
   }
 
   /**
-    * Removes all resources related to the specified execution IDs,
-    * including runtime statistics, console messages, result documents, and database records.
+    * Deletes executions: their records, their tables and their large binaries.
     *
-    * @param eids Array of execution IDs to be cleaned up.
+    * @param eids Array of execution IDs to be deleted.
     */
   def removeAllExecutionFiles(eids: Array[Integer]): Unit = {
-    val eIdsLong = eids.map(_.toLong)
-    val eIdsList = eIdsLong.toSeq.asJava
+    // The records say where the tables are, so this is read before they are deleted.
+    val storages = eids.map(eid => ExecutionStorage.of(ExecutionIdentity(eid.longValue())))
 
-    // Collect all related document URIs (runtime stats, console logs, results)
-    val uris: Seq[URI] = eIdsLong.toIndexedSeq.flatMap { eid =>
-      val execId = ExecutionIdentity(eid)
-      WorkflowExecutionsResource
-        .getRuntimeStatsUriByExecutionId(execId)
-        .toList ++
-        WorkflowExecutionsResource.getConsoleMessagesUriByExecutionId(execId) ++
-        ExecutionResultUris.getResultUrisByExecutionId(execId)
-    }
-
-    // Delete execution-related URIs from database tables
     context
       .deleteFrom(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.in(eIdsList))
+      .where(WORKFLOW_EXECUTIONS.EID.in(eids: _*))
       .execute()
 
-    // Clear corresponding Iceberg documents. While per-user warehouses are disabled,
-    // cleanup must not reach into them (#6930) — those URIs are skipped.
-    uris
-      .filterNot(WarehouseReadGuard.skipWhileDisabled(_))
-      .foreach(clearDocument(_))
+    storages.foreach(_.delete())
   }
 
   /**
@@ -425,104 +365,6 @@ object WorkflowExecutionsResource {
       case _: DocumentNotFoundException =>
       case NonFatal(e)                  => logger.warn(s"Could not clear the document at $uri", e)
     }
-
-  /**
-    * Updates the size and row count stored for this port's result in operator_port_executions.
-    *
-    * @param eid          Execution ID associated with the result.
-    * @param globalPortId Global port identifier for the operator output.
-    * @param size         Size of the result in bytes.
-    * @param count        Number of rows in the result.
-    */
-  def updateResultSizeAndCount(
-      eid: ExecutionIdentity,
-      globalPortId: GlobalPortIdentity,
-      size: Long,
-      count: Long
-  ): Unit = {
-    context
-      .update(OPERATOR_PORT_EXECUTIONS)
-      .set(OPERATOR_PORT_EXECUTIONS.RESULT_SIZE, java.lang.Long.valueOf(size))
-      .set(OPERATOR_PORT_EXECUTIONS.RESULT_COUNT, java.lang.Long.valueOf(count))
-      .where(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-      .and(OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID.eq(globalPortId.serializeAsString))
-      .execute()
-  }
-
-  /**
-    * Updates the size of the runtime statistics stored via Iceberg document.
-    *
-    * @param eid Execution ID associated with the runtime statistics document.
-    */
-  def updateRuntimeStatsSize(eid: ExecutionIdentity): Unit = {
-    val statsUriOpt = context
-      .select(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI)
-      .from(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(eid.id.toInt))
-      .fetchOptionalInto(classOf[String])
-      .map(URI.create)
-
-    if (statsUriOpt.isPresent) {
-      updateRuntimeStatsSize(
-        eid,
-        DocumentFactory.openDocument(statsUriOpt.get)._1.getTotalFileSize
-      )
-    }
-  }
-
-  /**
-    * Stores an already-measured runtime statistics size, mirroring updateResultSizeAndCount.
-    *
-    * @param eid  Execution ID associated with the runtime statistics document.
-    * @param size Size of the runtime statistics in bytes.
-    */
-  def updateRuntimeStatsSize(eid: ExecutionIdentity, size: Long): Unit = {
-    context
-      .update(WORKFLOW_EXECUTIONS)
-      .set(WORKFLOW_EXECUTIONS.RUNTIME_STATS_SIZE, java.lang.Long.valueOf(size))
-      .where(WORKFLOW_EXECUTIONS.EID.eq(eid.id.toInt))
-      .execute()
-  }
-
-  /**
-    * Updates the size of the console message stored via Iceberg document.
-    *
-    * @param eid  Execution ID associated with the console message.
-    * @param opId Operator ID of the corresponding operator.
-    */
-  def updateConsoleMessageSize(eid: ExecutionIdentity, opId: OperatorIdentity): Unit = {
-    val uriOpt = context
-      .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI)
-      .from(OPERATOR_EXECUTIONS)
-      .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-      .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-      .fetchOptionalInto(classOf[String])
-      .map(URI.create)
-
-    if (uriOpt.isPresent) {
-      updateConsoleMessageSize(
-        eid,
-        opId,
-        DocumentFactory.openDocument(uriOpt.get)._1.getTotalFileSize
-      )
-    }
-  }
-
-  /**
-    * Stores an already-measured console message size, mirroring updateResultSizeAndCount.
-    *
-    * @param eid  Execution ID associated with the console message.
-    * @param opId Operator ID of the corresponding operator.
-    * @param size Size of the console messages in bytes.
-    */
-  def updateConsoleMessageSize(eid: ExecutionIdentity, opId: OperatorIdentity, size: Long): Unit = {
-    context
-      .update(OPERATOR_EXECUTIONS)
-      .set(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_SIZE, java.lang.Long.valueOf(size))
-      .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-      .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-      .execute()
-  }
 
   case class WorkflowExecutionEntry(
       eId: Integer,
@@ -867,11 +709,16 @@ class WorkflowExecutionsResource {
     Response.ok(restrictionMap).build()
   }
 
+  /** The results are those of the last execution on a computing unit, so the user has to be able to use it. */
+  private def mayExport(request: ResultExportRequest, uid: Integer): Boolean =
+    WorkflowAccess.hasReadAccess(request.workflowId, uid) &&
+      ComputingUnitAccess.getComputingUnitAccess(request.computingUnitId, uid) != PrivilegeEnum.NONE
+
   @POST
   @Path("/result/export/dataset")
   @RolesAllowed(Array("REGULAR", "ADMIN"))
   def exportResultToDataset(request: ResultExportRequest, @Auth user: SessionUser): Response = {
-    if (!WorkflowAccess.hasReadAccess(request.workflowId, user.getUser.getUid)) {
+    if (!mayExport(request, user.getUser.getUid)) {
       workflowAccessDeniedResponse
     } else {
       try {
@@ -911,7 +758,7 @@ class WorkflowExecutionsResource {
       }
 
       val request = Json.parse(requestJson).as[ResultExportRequest]
-      if (!WorkflowAccess.hasReadAccess(request.workflowId, user.getUser.getUid)) {
+      if (!mayExport(request, user.getUser.getUid)) {
         workflowAccessDeniedResponse
       } else {
         val resultExportService =

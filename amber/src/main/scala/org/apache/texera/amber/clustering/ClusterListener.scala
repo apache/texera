@@ -38,7 +38,6 @@ import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
 import org.apache.texera.web.SessionState
 import org.apache.texera.web.model.websocket.response.ClusterStatusUpdateEvent
 import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.time.Instant
 import scala.collection.mutable.ArrayBuffer
@@ -81,13 +80,11 @@ class ClusterListener extends Actor with AmberLogging {
   }
 
   private def forcefullyStop(executionService: WorkflowExecutionService, cause: Throwable): Unit = {
+    logger.error("forcefully stopping execution", cause)
     executionService.client.shutdown()
-    executionService.executionStateStore.statsStore.updateState(stats =>
-      stats.withEndTimeStamp(System.currentTimeMillis())
-    )
-    executionService.executionStateStore.metadataStore.updateState { metadataStore =>
-      logger.error("forcefully stopping execution", cause)
-      updateWorkflowState(FAILED, metadataStore).addFatalErrors(
+    executionService.executionStateStore.transitionTo(
+      FAILED,
+      List(
         WorkflowFatalError(
           EXECUTION_FAILURE,
           Timestamp(Instant.now),
@@ -96,7 +93,7 @@ class ClusterListener extends Actor with AmberLogging {
           "unknown operator"
         )
       )
-    }
+    )
   }
 
   private def updateClusterStatus(evt: MemberEvent): Unit = {

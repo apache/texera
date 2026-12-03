@@ -43,7 +43,7 @@ import scala.util.Using
   * Iceberg catalog (temp `file:/` warehouse) installed into the shared
   * `IcebergCatalogInstance` singleton via [[LocalHadoopIcebergCatalog]].
   *
-  * `IcebergDocument` reads its catalog from `IcebergCatalogInstance.getInstance()`,
+  * `IcebergDocument` reads its catalog from `IcebergCatalogInstance.getInstance`,
   * so the catalog must be installed before any document access. Each test creates a
   * fresh, uniquely-named table so the read/write/count/clear paths are isolated.
   */
@@ -74,7 +74,7 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
 
   private def createBackingTable(tableName: String, schema: IcebergSchema = icebergSchema): Unit =
     IcebergUtil.createTable(
-      IcebergCatalogInstance.getInstance(),
+      IcebergCatalogInstance.getInstance(namespace = None),
       tableNamespace,
       tableName,
       schema,
@@ -444,7 +444,7 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     doc.clear()
 
     IcebergCatalogInstance
-      .getInstance()
+      .getInstance(namespace = None)
       .tableExists(TableIdentifier.of(tableNamespace, doc.tableName)) shouldBe false
     doc.getCount shouldBe 0L
   }
@@ -476,7 +476,10 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
   private def documentOnFailingCatalog(rows: Int, succeeding: Int): IcebergDocument[Tuple] = {
     val tableName = freshTableName()
     write(newDocument(tableName), (0 until rows).map(tuple))
-    documentThrough(new FailingCatalog(IcebergCatalogInstance.getInstance(), succeeding), tableName)
+    documentThrough(
+      new FailingCatalog(IcebergCatalogInstance.getInstance(namespace = None), succeeding),
+      tableName
+    )
   }
 
   it should "throw rather than count 0 rows when its catalog is unavailable" in {
@@ -502,7 +505,7 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     // seek; the pinned-refresh implementation stopped at the construction touch.
     val tableName = freshTableName()
     write(newDocument(tableName), (1 to 3).map(tuple))
-    val counting = new CountingCatalog(IcebergCatalogInstance.getInstance())
+    val counting = new CountingCatalog(IcebergCatalogInstance.getInstance(namespace = None))
 
     documentThrough(counting, tableName).get().toList should have size 3
 

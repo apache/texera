@@ -55,6 +55,9 @@ spec:
                 secretKeyRef:
                   name: {{ .Release.Name }}-postgresql
                   key: postgres-password
+            # FileService Access (to export a result into a dataset)
+            - name: FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT
+              value: http://{{ .Values.fileService.name }}-svc:9092/api/dataset/did/upload
             # LakeFS Access (should be removed in production environment)
             - name: STORAGE_LAKEFS_ENDPOINT
               value: http://{{ .Release.Name }}-lakefs.{{ .Release.Namespace }}:8000/api/v1
@@ -79,8 +82,43 @@ spec:
               value: {{ .Values.lakekeeperInit.warehouse.region | quote }}
             - name: STORAGE_ICEBERG_CATALOG_REST_S3_BUCKET
               value: {{ .Values.lakekeeperInit.warehouse.s3Bucket | quote }}
+          {{- include "texera.catalogAuth.env" . | nindent 12 }}
+            # Compiles the workflow of each execution that the webserver creates
+            - name: WORKFLOW_COMPILING_SERVICE_ENDPOINT
+              value: http://{{ .Values.workflowCompilingService.name }}-svc:{{ .Values.workflowCompilingService.service.port }}
+            # Makes the links that an execution reads its input files through, and deletes its large
+            # binaries
+            - name: STORAGE_S3_ENDPOINT
+              value: {{ include "texera.s3.endpoint" . }}
+            {{- if .Values.storage.s3.endpoint }}
+            - name: STORAGE_S3_REGION
+              value: {{ .Values.storage.s3.region | quote }}
+            {{- end }}
+            - name: STORAGE_S3_AUTH_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "texera.s3.secretName" . }}
+                  key: {{ include "texera.s3.accessKeyIdKey" . }}
+            - name: STORAGE_S3_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "texera.s3.secretName" . }}
+                  key: {{ include "texera.s3.secretAccessKeyKey" . }}
+            # Where an operator gets a link to a file that it only learns the name of during an
+            # execution. The address is the one that computing units use.
+            - name: STORAGE_INPUT_LINKS_BY_NAME_ENDPOINT
+              value: http://{{ .Values.fileService.name }}-svc:{{ .Values.fileService.service.port }}/api/input-link
+            # Mounts the datasets and models that UDFs need
+            - name: ACCESS_CONTROL_SERVICE_ENDPOINT
+              value: http://{{ .Values.accessControlService.name }}-svc:{{ .Values.accessControlService.service.port }}
           {{- range .Values.texeraEnvVars }}
             - name: {{ .name }}
               value: "{{ .value }}"
           {{- end }}
           {{- include "texera.observability.env" . | nindent 12 }}
+          {{- if .Values.catalogAuth.enabled }}
+          volumeMounts:
+            {{- include "texera.catalogAuth.volumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "texera.catalogAuth.volumes" . | nindent 8 }}
+          {{- end }}

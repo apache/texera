@@ -106,9 +106,21 @@ spec:
               value: {{ .Values.lakekeeperInit.defaultProject.id | quote }}
             - name: LAKEKEEPER_PROJECT_NAME
               value: {{ .Values.lakekeeperInit.defaultProject.name | quote }}
+            {{- include "texera.catalogAuth.env" . | nindent 12 }}
+          {{- if .Values.catalogAuth.enabled }}
+          volumeMounts:
+            {{- include "texera.catalogAuth.volumeMounts" . | nindent 12 }}
+            - name: catalog-auth-setup
+              mountPath: /catalog-auth-setup
+          {{- end }}
           command:
             - /bin/sh
+            {{- if .Values.catalogAuth.enabled }}
+            # Runs the commands below signed in, so they are the same in both cases.
+            - /catalog-auth-setup/catalog-auth-setup.sh
+            {{- else }}
             - -c
+            {{- end }}
             - |
               set -e
 
@@ -184,4 +196,11 @@ spec:
               check_status "${WAREHOUSE_CODE}" "Lakekeeper Warehouse"
 
               echo "Lakekeeper initialization sequence completed successfully!"
+      {{- if .Values.catalogAuth.enabled }}
+      volumes:
+        {{- include "texera.catalogAuth.volumes" . | nindent 8 }}
+        - name: catalog-auth-setup
+          configMap:
+            name: {{ .Release.Name }}-catalog-auth-setup
+      {{- end }}
 {{- end }}

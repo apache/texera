@@ -22,7 +22,11 @@ package org.apache.texera.web.service
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.storage.model.VirtualDocument
-import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
+import org.apache.texera.amber.core.storage.{
+  DocumentFactory,
+  IcebergExecutionNamespaces,
+  VFSURIFactory
+}
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
@@ -32,7 +36,6 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.engine.architecture.coordinator.{
-  ExecutionStateUpdate,
   ExecutionStatsUpdate,
   FatalError,
   RuntimeStatisticsPersist,
@@ -49,20 +52,6 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   OperatorMetrics,
   OperatorStatistics
 }
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW_EXECUTIONS
-import org.apache.texera.dao.jooq.generated.tables.daos.{
-  UserDao,
-  WorkflowDao,
-  WorkflowExecutionsDao,
-  WorkflowVersionDao
-}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  Workflow,
-  WorkflowExecutions,
-  WorkflowVersion
-}
 import org.apache.texera.web.model.websocket.event.{
   ExecutionDurationUpdateEvent,
   OperatorAggregatedMetrics,
@@ -77,8 +66,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
-import java.sql.Timestamp
-import java.util.concurrent.{ExecutorService, TimeUnit}
+import java.util.concurrent.ExecutorService
 
 /**
   * The service class was entirely uncovered. It owns two independent outputs: the websocket
@@ -103,61 +91,21 @@ class ExecutionStatsServiceSpec
     extends TestKit(ActorSystem("ExecutionStatsServiceSpec"))
     with AnyFlatSpecLike
     with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+    with BeforeAndAfterAll {
 
-  private val testUid: Integer = 9107
-  private val testWid: Integer = 9107
-  private val testEid: Integer = 9108
+  private val context = new WorkflowContext(WorkflowIdentity(9107), ExecutionIdentity(9108))
 
-  private val statsUri: URI = VFSURIFactory.createRuntimeStatisticsURI(
-    WorkflowIdentity(testWid.longValue()),
-    ExecutionIdentity(testEid.longValue())
-  )
+  private val statsUri: URI =
+    VFSURIFactory.createRuntimeStatisticsURI(context.workflowId, context.executionId)
 
   override protected def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
-
-    val user = new User
-    user.setUid(testUid)
-    user.setName("execution-stats-test-user")
-    user.setEmail(s"u$testUid@example.com")
-    new UserDao(getDSLContext.configuration()).insert(user)
-
-    val workflow = new Workflow
-    workflow.setWid(testWid)
-    workflow.setName(s"execution-stats-test-$testWid")
-    workflow.setContent("{}")
-    workflow.setDescription("")
-    workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowDao(getDSLContext.configuration()).insert(workflow)
-
-    val version = new WorkflowVersion
-    version.setWid(testWid)
-    version.setContent("{}")
-    version.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowVersionDao(getDSLContext.configuration()).insert(version)
-
-    // The execution row is what the constructor stamps the statistics URI onto; it has to be
-    // reachable from testWid through workflow_version, which is how the update is scoped.
-    val execution = new WorkflowExecutions
-    execution.setEid(testEid)
-    execution.setVid(version.getVid)
-    execution.setUid(testUid)
-    execution.setStatus(0.toByte)
-    execution.setStartingTime(new Timestamp(System.currentTimeMillis()))
-    execution.setBookmarked(false)
-    execution.setName("execution-stats-test-execution")
-    execution.setEnvironmentVersion("test-env")
-    new WorkflowExecutionsDao(getDSLContext.configuration()).insert(execution)
+    super.beforeAll()
+    new IcebergExecutionNamespaces().create(context.executionId, None)
   }
 
   override protected def afterAll(): Unit = {
-    try {
-      TestKit.shutdownActorSystem(system)
-      closeConnectionPool()
-    } finally super.afterAll()
+    try TestKit.shutdownActorSystem(system)
+    finally super.afterAll()
   }
 
   private final class Fixture(
@@ -166,6 +114,8 @@ class ExecutionStatsServiceSpec
       val service: ExecutionStatsService
   ) {
     def close(): Unit = {
+      // The end lets the service stop its thread.
+      stateStore.transitionTo(KILLED)
       service.unsubscribeAll()
       client.dispose()
     }
@@ -174,14 +124,7 @@ class ExecutionStatsServiceSpec
   private def withService(body: Fixture => Unit): Unit = {
     val client = new RecordingExecutionClient(system)
     val stateStore = new ExecutionStateStore
-    val service = new ExecutionStatsService(
-      client,
-      stateStore,
-      new WorkflowContext(
-        workflowId = WorkflowIdentity(testWid.longValue()),
-        executionId = ExecutionIdentity(testEid.longValue())
-      )
-    )
+    val service = new ExecutionStatsService(client, stateStore, context)
     val fixture = new Fixture(client, stateStore, service)
     try body(fixture)
     finally fixture.close()
@@ -475,25 +418,6 @@ class ExecutionStatsServiceSpec
     }
   }
 
-  "the service constructor" should "stamp the runtime statistics URI onto the execution row" in {
-    // Spelled out rather than rebuilt from VFSURIFactory: the URI is what the dashboard later
-    // opens, so a wid/eid mix-up has to show up as a different string here.
-    getDSLContext
-      .update(WORKFLOW_EXECUTIONS)
-      .setNull(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(testEid))
-      .execute()
-
-    withService { _ =>
-      getDSLContext
-        .select(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI)
-        .from(WORKFLOW_EXECUTIONS)
-        .where(WORKFLOW_EXECUTIONS.EID.eq(testEid))
-        .fetchOne(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI) shouldBe
-        s"vfs:///wid/$testWid/eid/$testEid/runtimestatistics"
-    }
-  }
-
   "the persistence callback" should
     "carry an operator that stopped reporting into the persisted statistics" in {
     withService { f =>
@@ -515,7 +439,7 @@ class ExecutionStatsServiceSpec
       // opB is gone from the second report, as happens once an operator completes and stops
       // being polled.
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(COMPLETED))))
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
 
       val rows = persistedRows()
       rows.map(_.getField[String]("operatorId")) should
@@ -552,10 +476,10 @@ class ExecutionStatsServiceSpec
 
           // Mid-execution state changes must not commit: the writer is closed once, and closing
           // it early would strand every later statistics row in the buffer.
-          f.client.fire(ExecutionStateUpdate(RUNNING))
+          f.stateStore.transitionTo(RUNNING)
           persistedRows() shouldBe empty
 
-          f.client.fire(ExecutionStateUpdate(terminalState))
+          f.stateStore.transitionTo(terminalState)
           persistedRows() should have size 1
         }
       }
@@ -572,7 +496,7 @@ class ExecutionStatsServiceSpec
       )
 
       f.client.fire(RuntimeStatisticsPersist(Map("opMulti" -> multiPort)))
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
 
       val rows = persistedRows()
       rows should have size 1
@@ -593,7 +517,7 @@ class ExecutionStatsServiceSpec
       persistExecutor(f.service).execute(() => Thread.sleep(200))
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(COMPLETED))))
 
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
 
       persistedRows().map(_.getField[String]("operatorId")) shouldBe Seq("opA")
     }
@@ -602,38 +526,26 @@ class ExecutionStatsServiceSpec
   it should "stop the persist thread on commit and ignore what arrives after it" in {
     withService { f =>
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(RUNNING))))
-      f.client.fire(ExecutionStateUpdate(COMPLETED))
+      f.stateStore.transitionTo(COMPLETED)
       persistExecutor(f.service).isShutdown shouldBe true
 
       // fire passes exceptions through, so a rejected persist task would fail the test here.
       f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(COMPLETED))))
-      f.client.fire(ExecutionStateUpdate(KILLED))
+      f.stateStore.transitionTo(KILLED)
       persistedRows() should have size 1
     }
   }
 
-  it should "commit and stop the persist thread when the engine reports no terminal state" in {
-    // A fatal error commits right away, since the service lives on until the next run or session
-    // cleanup; a user kill commits when the service is torn down, in the background.
-    Seq[(String, Fixture => Unit)](
-      "fatal error" -> (_.client.fire(FatalError(new RuntimeException("boom"), None))),
-      "teardown" -> (_.service.unsubscribeAll())
-    ).foreach {
-      case (trigger, end) =>
-        withClue(s"$trigger: ") {
-          withService { f =>
-            f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(RUNNING))))
-            awaitPersist(f.service)
-            persistedRows() shouldBe empty
+  it should "commit and stop the persist thread when the engine reports a fatal error" in {
+    withService { f =>
+      f.client.fire(RuntimeStatisticsPersist(Map("opA" -> metrics(RUNNING))))
+      awaitPersist(f.service)
+      persistedRows() shouldBe empty
 
-            end(f)
+      f.client.fire(FatalError(new RuntimeException("boom"), None))
 
-            val executor = persistExecutor(f.service)
-            executor.isShutdown shouldBe true
-            executor.awaitTermination(30, TimeUnit.SECONDS) shouldBe true
-            persistedRows().map(_.getField[String]("operatorId")) shouldBe Seq("opA")
-          }
-        }
+      persistExecutor(f.service).isTerminated shouldBe true
+      persistedRows().map(_.getField[String]("operatorId")) shouldBe Seq("opA")
     }
   }
 }

@@ -25,11 +25,7 @@ import org.apache.texera.amber.core.storage.model.BufferedItemWriter
 import org.apache.texera.amber.util.IcebergUtil
 import org.apache.iceberg.catalog.Catalog
 import org.apache.iceberg.data.Record
-import org.apache.iceberg.data.parquet.GenericParquetWriter
-import org.apache.iceberg.io.{DataWriter, OutputFile}
-import org.apache.iceberg.parquet.Parquet
 import org.apache.iceberg.{Schema, Table}
-import org.apache.parquet.schema.MessageType
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -61,7 +57,8 @@ private[storage] class IcebergTableWriter[T](
 
   // Resolved per use (#7290): the catalog cache is bounded and closes evicted entries,
   // so the writer must not pin one across its lifetime.
-  private def catalog: Catalog = IcebergCatalogInstance.getInstance(warehouse)
+  private def catalog: Catalog =
+    IcebergCatalogInstance.getInstance(warehouse, Some(tableNamespace))
 
   // Buffer to hold items before flushing to the table
   private val buffer = new ArrayBuffer[T]()
@@ -102,31 +99,12 @@ private[storage] class IcebergTableWriter[T](
       val table: Table = IcebergUtil
         .loadTableMetadata(catalog, tableNamespace, tableName)
         .get
-      // Create a unique file path using the writer's identifier and the filename index
-      val location = table.location().stripSuffix("/")
-      val filepathString = s"$location/${writerIdentifier}_$filenameIdx"
-      // Increment the filename index by 1
+      // Create a unique file name using the writer's identifier and the filename index
+      val fileName = s"${writerIdentifier}_$filenameIdx"
       filenameIdx += 1
-      val outputFile: OutputFile = table.io().newOutputFile(filepathString)
-      // Create a Parquet data writer to write a new file
-      val dataWriter: DataWriter[Record] = Parquet
-        .writeData(outputFile)
-        .forTable(table)
-        .createWriterFunc((schema: Schema, messageType: MessageType) =>
-          GenericParquetWriter.create(schema, messageType)
-        )
-        .overwrite()
-        .build()
-      // Write each buffered item to the data file
-      try {
-        buffer.foreach { item =>
-          dataWriter.write(serde(tableSchema, item))
-        }
-      } finally {
-        dataWriter.close()
-      }
+      val dataFile =
+        IcebergUtil.writeDataFile(table, fileName, buffer.view.map(serde(tableSchema, _)))
       // Commit the new file to the table
-      val dataFile = dataWriter.toDataFile
       table.newAppend().appendFile(dataFile).commit()
       // Clear the item buffer
       buffer.clear()

@@ -56,6 +56,33 @@ services fall back to the in-cluster RustFS Service and its auto-generated
 {{- end -}}
 
 {{/*
+What a service needs to sign in to Lakekeeper: the settings, and the key that signs its tokens. The
+address is the one that Lakekeeper is given. Renders nothing unless catalogAuth is enabled.
+*/}}
+{{- define "texera.catalogAuth.env" -}}
+{{- if .Values.catalogAuth.enabled }}
+- name: STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED
+  value: "true"
+- name: STORAGE_ICEBERG_CATALOG_REST_AUTH_ISSUER
+  value: {{ .Values.lakekeeper.auth.oauth2.providerUri | quote }}
+- name: STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE
+  value: /etc/catalog-auth/signing-key.pem
+{{- end }}
+{{- end -}}
+
+{{- define "texera.catalogAuth.volumeMounts" -}}
+- name: catalog-auth
+  mountPath: /etc/catalog-auth
+  readOnly: true
+{{- end -}}
+
+{{- define "texera.catalogAuth.volumes" -}}
+- name: catalog-auth
+  secret:
+    secretName: {{ .Release.Name }}-catalog-auth
+{{- end -}}
+
+{{/*
 Observability emission env for a Scala service pod.
 
 Renders OTEL_EXPORTER_OTLP_ENDPOINT (pointing at the in-cluster OTel

@@ -22,12 +22,10 @@ package org.apache.texera.web.resource
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.storage.model.BufferedItemWriter
-import org.apache.texera.amber.core.storage.{
-  DocumentFactory,
-  VFSURIFactory,
-  WarehouseUnavailableException
-}
+import org.apache.texera.amber.core.storage.result.ResultSchema
+import org.apache.texera.amber.core.storage.{VFSURIFactory, WarehouseUnavailableException}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   OperatorIdentity,
@@ -35,11 +33,16 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{
+  ExecutionPlan,
   GlobalPortIdentity,
+  InputPort,
+  PhysicalOp,
+  PhysicalPlan,
   PortIdentity,
-  WorkflowContext,
-  WorkflowSettings
+  WorkflowContext
 }
+import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
+import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ConsoleMessage,
   ConsoleMessageType
@@ -56,38 +59,27 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   OperatorMetrics,
   OperatorStatistics
 }
-import org.apache.texera.amber.operator.LogicalOp
-import org.apache.texera.amber.operator.keywordSearch.KeywordSearchOpDesc
-import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.Tables.{OPERATOR_EXECUTIONS, OPERATOR_PORT_EXECUTIONS}
-import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTypeEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.{
-  UserDao,
-  WorkflowComputingUnitDao,
-  WorkflowDao,
-  WorkflowVersionDao
-}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  Workflow,
-  WorkflowComputingUnit,
-  WorkflowVersion
-}
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
-import org.apache.texera.web.service.WorkflowExecutionService
-import org.apache.texera.web.storage.ExecutionStateStore
+import org.apache.texera.common.config.StorageConfig
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
+import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
+import org.apache.texera.web.storage.{ExecutionStateStore, ResultUris}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.{BeforeAndAfterAll, PrivateMethodTester}
 
 import java.net.URI
-import java.sql.Timestamp
+import java.time.Instant
 import java.util.concurrent.{FutureTask, TimeUnit}
+import javax.ws.rs.ForbiddenException
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.DurationInt
+import scala.concurrent.{Await, Future}
 import scala.jdk.CollectionConverters._
+import com.google.protobuf.timestamp.{Timestamp => ProtoTimestamp}
+import io.reactivex.rxjava3.subjects.BehaviorSubject
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.sdk.OpenTelemetrySdk
@@ -98,21 +90,17 @@ import io.opentelemetry.sdk.trace.data.SpanData
 import org.apache.texera.observability.SpanAttrs
 
 /**
-  * Unit tests for the synchronous "run this workflow and hand me the results" endpoint used by
-  * agent-service.
+  * Unit tests for the endpoint that waits for an execution and answers its results, for agent-service.
   *
-  * Two of the resource's methods are public (`executeWorkflowSync`, `healthCheck`); the other
-  * sixteen are `private def`. `executeWorkflowSync` is driven for real here — three end-to-end cases
-  * that get as far as a running engine can be taken without one — but the result-shaping helpers
-  * it calls cannot be reached that way: every one of them only produces an observable difference
-  * once the engine has populated the stats/console stores or written Iceberg results. They are
-  * therefore driven through `PrivateMethodTester` over fixtures that stand in for that state, and
-  * each such test says which engine state it is standing in for.
+  * `awaitExecution` is driven for real here: it only looks at the state of an execution, and a test can
+  * set that without an engine. The result-shaping helpers it calls only produce an observable difference
+  * once the engine has populated the stats/console stores or written Iceberg results. They are private
+  * and driven through `PrivateMethodTester` over fixtures that stand in for that state, and each such
+  * test says which engine state it is standing in for.
   *
   * `collectOperatorResult` needs the most of those fixtures, and gets a real one: `storeResult`
-  * below writes an actual Iceberg result table through `DocumentFactory` on the ambient catalog
-  * and registers its URI in `operator_port_executions`, which is all the method needs — it takes
-  * the `ExecutionIdentity` as a parameter and resolves storage from the database, so no engine,
+  * below writes an actual Iceberg result table into the ambient catalog
+  * and adds its URI to the `ResultUris` that the method looks in, as the engine does, so no engine,
   * coordinator or client is involved. Two things to know before touching those tests: its
   * outermost `catch` turns any storage failure into a well-formed `("table", None, ...)`, so an
   * assertion weaker than the row contents passes on a fixture that never opened a document; and
@@ -120,43 +108,25 @@ import org.apache.texera.observability.SpanAttrs
   * per-row size (`rowChars`) rather than round numbers, which land in a neighbouring branch.
   *
   * Deliberately NOT covered, and why:
-  *   - `shutdownPreviousExecution` (350-361) and `killExecution`'s `client.shutdown()` line (368).
-  *     Both need an `AmberClient` test double; amber's test scope has no mocking library, and
-  *     `AmberClient`'s constructor needs a started `AmberRuntime`. `shutdownPreviousExecution` is
-  *     additionally unpinnable in principle: its whole body sits inside `catch (Exception) => warn`,
-  *     so removing either null guard turns a no-op into a *swallowed* NPE — no observable change.
-  *   - the document-reading half of `collectConsoleLogs`. Reachable by the same fixture technique
-  *     (a console-messages document whose single column holds ASCII-serialized `ConsoleMessage`
-  *     protos), just not done here; its database half, `getConsoleMessageUri`, is pinned below.
-  *   - the `Observable.amb` wait and construction of its timeout/error responses (lines 231-277),
-  *     plus the `ConsoleErrorDetected` / `TargetResultsReady` termination arms (284-298). Reaching
-  *     them needs an execution that is still non-terminal when `executeWorkflowSync` looks at it,
-  *     i.e. a live engine. Timeout cause classification is pinned independently below.
+  *   - `endExecution`'s `client.shutdown()` line. It needs an `AmberClient`, whose constructor needs
+  *     a started `AmberRuntime`.
   */
 class SyncExecutionResourceSpec
     extends AnyFlatSpec
     with Matchers
     with BeforeAndAfterAll
-    with MockTexeraDB
     with PrivateMethodTester {
 
   /**
-    * Repo-unique ids. `executeWorkflowSync` registers a `WorkflowService` in a JVM-wide map that
-    * nothing in a test run ever removes, and result/console storage URIs are derived from the
-    * workflow id, so a value another suite also uses could collide inside the single JVM sbt runs
-    * amber's suites in. 9317 appears nowhere else in the repository.
+    * Repo-unique ids. `WorkflowService`s are in a JVM-wide map that nothing in a test run ever removes
+    * them from, and result/console storage URIs are derived from the workflow id, so a value another
+    * suite also uses could collide inside the single JVM sbt runs amber's suites in. 9317 appears
+    * nowhere else in the repository.
     */
   private val testWid = 9317
   private val testUid = 9317
+  private val strangerUid = 9318
   private val testCuid = 9317
-
-  /**
-    * The console-URI fixtures below belong to a SECOND computing unit. `initExecutionService`
-    * treats the newest execution of (workflow, computing unit) as "the previous run" and cleans
-    * its registered storage up; parking the fixtures elsewhere keeps the `executeWorkflowSync`
-    * case from tripping over URIs that point at documents no test ever created.
-    */
-  private val fixtureCuid = 9318
 
   private val resource = new SyncExecutionResource()
 
@@ -181,27 +151,23 @@ class SyncExecutionResourceSpec
   private val truncateSingleTuple = PrivateMethod[ObjectNode](Symbol("truncateSingleTuple"))
   private val estimateTupleSize = PrivateMethod[Int](Symbol("estimateTupleSize"))
   private val isVisualizationTuple = PrivateMethod[Boolean](Symbol("isVisualizationTuple"))
-  private val handleExecutionError =
-    PrivateMethod[SyncExecutionResult](Symbol("handleExecutionError"))
-  private val computeSubDAGIfNeeded =
-    PrivateMethod[LogicalPlanPojo](Symbol("computeSubDAGIfNeeded"))
   private val collectOperatorInfos =
     PrivateMethod[Map[String, OperatorInfo]](Symbol("collectOperatorInfos"))
-  private val getConsoleMessageUri = PrivateMethod[Option[URI]](Symbol("getConsoleMessageUri"))
-  private val killExecution = PrivateMethod[Unit](Symbol("killExecution"))
+  private val endExecution = PrivateMethod[Unit](Symbol("endExecution"))
 
   private type CollectedResult = (String, Option[Any], Option[Int], Option[Int], Option[Boolean])
   private val collectOperatorResult =
     PrivateMethod[CollectedResult](Symbol("collectOperatorResult"))
 
-  /** eid of the row `getConsoleMessageUri`'s cases hang their operator_executions rows off. */
-  private var consoleEid: Int = 0
+  /** The execution whose results and console messages the fixtures store. */
+  private val context = new WorkflowContext(
+    WorkflowIdentity(testWid.toLong),
+    ExecutionIdentity(testWid.toLong),
+    cuid = Some(testCuid)
+  )
 
-  /** A second eid, so the query's execution-id predicate is not vacuous. */
-  private var otherEid: Int = 0
-
-  /** eid the `collectOperatorResult` fixtures register their result URIs under. */
-  private var resultEid: Int = 0
+  /** What the engine would have reported about the results of that execution. */
+  private val resultUris = new ResultUris
 
   override protected def beforeAll(): Unit = {
     // Install an in-memory span exporter before anything emits a span; TexeraTracer reads the
@@ -218,80 +184,9 @@ class SyncExecutionResourceSpec
         )
         .build()
     )
-    initializeDBAndReplaceDSLContext()
-    val cfg = getDSLContext.configuration()
-
-    val user = new User
-    user.setUid(testUid)
-    user.setName("sync_exec_user")
-    user.setEmail("sync-exec@example.com")
-    new UserDao(cfg).insert(user)
-
-    val workflow = new Workflow
-    workflow.setWid(testWid)
-    workflow.setName("sync_exec_workflow")
-    workflow.setContent("{}")
-    workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowDao(cfg).insert(workflow)
-
-    val version = new WorkflowVersion
-    version.setWid(testWid)
-    version.setContent("{}")
-    version.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowVersionDao(cfg).insert(version)
-
-    // workflow_executions.cuid is a foreign key; without these rows initExecutionService cannot
-    // insert its execution and never reaches the engine at all.
-    val unitDao = new WorkflowComputingUnitDao(cfg)
-    List(testCuid -> "sync_exec_unit", fixtureCuid -> "sync_exec_fixture_unit").foreach {
-      case (cuid, name) =>
-        val unit = new WorkflowComputingUnit
-        unit.setCuid(cuid)
-        unit.setUid(testUid)
-        unit.setName(name)
-        unit.setType(WorkflowComputingUnitTypeEnum.local)
-        unit.setCreationTime(new Timestamp(System.currentTimeMillis()))
-        unitDao.insert(unit)
-    }
-
-    consoleEid = insertExecution("console-fixture")
-    otherEid = insertExecution("console-fixture-other")
-    resultEid = insertExecution("result-fixture")
   }
 
-  override protected def afterAll(): Unit = {
-    try closeConnectionPool()
-    finally GlobalOpenTelemetry.resetForTest()
-  }
-
-  private def insertExecution(name: String): Int = {
-    import org.apache.texera.dao.jooq.generated.Tables.{WORKFLOW_EXECUTIONS, WORKFLOW_VERSION}
-    val vid = getDSLContext
-      .select(WORKFLOW_VERSION.VID)
-      .from(WORKFLOW_VERSION)
-      .where(WORKFLOW_VERSION.WID.eq(testWid))
-      .fetchOneInto(classOf[Integer])
-    getDSLContext
-      .insertInto(WORKFLOW_EXECUTIONS)
-      .set(WORKFLOW_EXECUTIONS.VID, vid)
-      .set(WORKFLOW_EXECUTIONS.UID, Integer.valueOf(testUid))
-      .set(WORKFLOW_EXECUTIONS.CUID, Integer.valueOf(fixtureCuid))
-      .set(WORKFLOW_EXECUTIONS.NAME, name)
-      .set(WORKFLOW_EXECUTIONS.ENVIRONMENT_VERSION, "test")
-      .returning(WORKFLOW_EXECUTIONS.EID)
-      .fetchOne()
-      .getEid
-  }
-
-  private def insertConsoleUri(eid: Int, opId: String, uri: String): Unit = {
-    getDSLContext
-      .insertInto(OPERATOR_EXECUTIONS)
-      .set(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID, Integer.valueOf(eid))
-      .set(OPERATOR_EXECUTIONS.OPERATOR_ID, opId)
-      .set(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI, uri)
-      .execute()
-  }
+  override protected def afterAll(): Unit = GlobalOpenTelemetry.resetForTest()
 
   private def globalPortIdOf(opId: String): GlobalPortIdentity =
     GlobalPortIdentity(
@@ -300,26 +195,11 @@ class SyncExecutionResourceSpec
       input = false
     )
 
-  /** The external-output result URI shape `getResultUriByLogicalPortId` decodes and matches. */
+  /** Where the engine stores the result of an operator's output port. */
   private def resultUriOf(opId: String): URI =
     VFSURIFactory.resultURI(
-      VFSURIFactory.createPortBaseURI(
-        WorkflowIdentity(testWid.toLong),
-        ExecutionIdentity(resultEid.toLong),
-        globalPortIdOf(opId)
-      )
+      VFSURIFactory.createPortBaseURI(context.workflowId, context.executionId, globalPortIdOf(opId))
     )
-
-  private def registerResultUri(uri: URI): Unit =
-    getDSLContext
-      .insertInto(OPERATOR_PORT_EXECUTIONS)
-      .set(OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID, Integer.valueOf(resultEid))
-      .set(
-        OPERATOR_PORT_EXECUTIONS.GLOBAL_PORT_ID,
-        VFSURIFactory.decodeURI(uri).globalPortId.get.serializeAsString
-      )
-      .set(OPERATOR_PORT_EXECUTIONS.RESULT_URI, uri.toString)
-      .execute()
 
   private val rowSchema = new Schema(List(new Attribute("v", AttributeType.STRING)))
 
@@ -334,26 +214,44 @@ class SyncExecutionResourceSpec
   private val rowChars = 29
 
   /**
-    * Creates a real Iceberg result table holding `tuples`, and registers its URI so
-    * `getResultUriByLogicalPortId` finds it. Operator ids are prefixed `serc-` and hang off
-    * workflow 9317, because an Iceberg table's identity derives from its URI path and sbt runs
-    * amber's suites in one unforked JVM: an id another suite also uses would truncate its table.
+    * Creates a real Iceberg result table holding `tuples`, and adds its URI to `resultUris`.
+    * Operator ids are prefixed `serc-` and hang off execution 9317, because an Iceberg table's
+    * identity derives from its URI path and sbt runs amber's suites in one unforked JVM: an id
+    * another suite also uses would truncate its table.
     */
   private def storeResult(opId: String, tuples: Seq[Tuple], schema: Schema = rowSchema): Unit = {
     val uri = resultUriOf(opId)
-    val writer = DocumentFactory
-      .createDocument(uri, schema)
+    val writer = ExecutionDocuments
+      .create(uri, schema)
       .writer(opId)
       .asInstanceOf[BufferedItemWriter[Tuple]]
     writer.open()
     tuples.foreach(writer.putOne)
     writer.close()
-    registerResultUri(uri)
+    resultUris.add(globalPortIdOf(opId), uri)
+  }
+
+  /** Stores console messages as a computing unit does when an operator prints. */
+  private def storeConsoleMessages(opId: String, messages: ConsoleMessage*): Unit = {
+    val uri = VFSURIFactory.createConsoleMessagesURI(
+      context.workflowId,
+      context.executionId,
+      OperatorIdentity(opId)
+    )
+    val writer = ExecutionDocuments
+      .create(uri, ResultSchema.consoleMessagesSchema)
+      .writer("console_messages")
+      .asInstanceOf[BufferedItemWriter[Tuple]]
+    writer.open()
+    messages.foreach(message =>
+      writer.putOne(new Tuple(ResultSchema.consoleMessagesSchema, Array(message.toProtoString)))
+    )
+    writer.close()
   }
 
   private def collect(opId: String, charLimit: Int, cellCharLimit: Int): CollectedResult =
     resource invokePrivate collectOperatorResult(
-      ExecutionIdentity(resultEid.toLong),
+      resultUris,
       opId,
       charLimit,
       cellCharLimit
@@ -374,30 +272,24 @@ class SyncExecutionResourceSpec
   private def rowIndexOf(jsonRow: ObjectNode): Int = jsonRow.get("__row_index__").asInt()
 
   /**
-    * An execution with no coordinator, no result service and no client — the pattern
-    * `WorkflowExecutionServiceSpec` and `WorkflowServiceSpec` establish: construction does no
-    * external work, and `client` stays null until `executeWorkflow()` builds one.
+    * An execution with no result service and no client — the pattern `WorkflowExecutionServiceSpec`
+    * and `WorkflowServiceSpec` establish: construction does no external work, and `client` stays null
+    * until `executeWorkflow()` builds one.
     */
-  private def newExecution(stateStore: ExecutionStateStore): WorkflowExecutionService =
+  private def newExecution(
+      stateStore: ExecutionStateStore,
+      operators: Set[PhysicalOp] = Set.empty,
+      context: WorkflowContext = context
+  ): WorkflowExecutionService =
     new WorkflowExecutionService(
-      null,
-      new WorkflowContext(),
-      null,
-      WorkflowExecuteRequest(
-        executionName = "test",
-        engineVersion = "test",
-        logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-        replayFromExecution = None,
-        workflowSettings = WorkflowSettings(),
-        emailNotificationEnabled = false,
-        computingUnitId = testCuid,
-        warehouseId = None
+      ExecutionPlan(
+        context,
+        PhysicalPlan(operators, Set.empty)
       ),
+      startedBy = testUid,
+      null,
       stateStore,
-      (_: Throwable) => (),
-      Integer.valueOf(1), // uid; these tests never resolve a file
-      None,
-      new URI("vfs:///sync-execution-spec")
+      (_: Throwable) => ()
     )
 
   private def metrics(
@@ -427,15 +319,6 @@ class SyncExecutionResourceSpec
           .withTitle(title)
           .withMessage(message)
     })
-
-  private def op(id: String): LogicalOp = {
-    val logicalOp = new KeywordSearchOpDesc()
-    logicalOp.setOperatorId(id)
-    logicalOp
-  }
-
-  private def link(from: String, to: String): LogicalLink =
-    LogicalLink(OperatorIdentity(from), PortIdentity(), OperatorIdentity(to), PortIdentity())
 
   /** 30 characters, so cell budgets below it actually truncate. */
   private val thirtyChars = "0123456789ABCDEFGHIJKLMNOPQRST"
@@ -513,7 +396,7 @@ class SyncExecutionResourceSpec
 
   "isTerminalState" should "treat exactly the four finished states as terminal" in {
     // Partitioning every declared state, so neither adding nor dropping a case survives: a state
-    // wrongly called terminal makes executeWorkflowSync skip waiting for the run to finish.
+    // wrongly called terminal makes awaitExecution skip waiting for the run to finish.
     val terminal = List(
       UNINITIALIZED,
       READY,
@@ -662,122 +545,6 @@ class SyncExecutionResourceSpec
     resource invokePrivate isVisualizationTuple(null.asInstanceOf[Tuple]) shouldBe false
   }
 
-  "handleExecutionError" should "report a compilation-flavoured failure separately" in {
-    // The four keywords the classifier looks for, each on its own message.
-    val compilationMessages = List(
-      "compilation of the plan failed",
-      "Compilation error at op-3",
-      "unknown operator scan-1",
-      "schema mismatch on port 0"
-    )
-
-    compilationMessages.foreach { message =>
-      val result = resource invokePrivate handleExecutionError(new Exception(message))
-      withClue(s"for message '$message': ") {
-        result shouldBe SyncExecutionResult(
-          success = false,
-          state = "CompilationFailed",
-          operators = Map.empty,
-          compilationErrors = Some(Map("error" -> message)),
-          errors = Some(List(message))
-        )
-      }
-    }
-  }
-
-  it should "report any other failure as a plain error, with no compilation detail" in {
-    resource invokePrivate handleExecutionError(
-      new Exception("connection reset by peer")
-    ) shouldBe SyncExecutionResult(
-      success = false,
-      state = "Error",
-      operators = Map.empty,
-      compilationErrors = None,
-      errors = Some(List("connection reset by peer"))
-    )
-  }
-
-  it should "survive an exception with no message" in {
-    // A null message must take the plain-error arm (the keyword scan would NPE on it) and still
-    // produce something the caller can display.
-    resource invokePrivate handleExecutionError(new Exception()) shouldBe SyncExecutionResult(
-      success = false,
-      state = "Error",
-      operators = Map.empty,
-      compilationErrors = None,
-      errors = Some(List("Unknown error"))
-    )
-  }
-
-  "computeSubDAGIfNeeded" should "run only the target's upstream sub-DAG" in {
-    // a -> b -> c, d -> c, c -> z, and an unrelated e.
-    val plan = LogicalPlanPojo(
-      operators = List(op("a"), op("b"), op("c"), op("d"), op("e"), op("z")),
-      links = List(link("a", "b"), link("b", "c"), link("d", "c"), link("c", "z")),
-      opsToViewResult = List("z"),
-      opsToReuseResult = List("a", "e")
-    )
-
-    val subDag = resource invokePrivate computeSubDAGIfNeeded(plan, List("c"))
-
-    // "z" is downstream of the target and "e" is unrelated: both must be dropped, which is the
-    // whole point of "Execute To". Ids, not instances, because dfs order is map-iteration order.
-    subDag.operators.map(_.operatorIdentifier.id) should contain theSameElementsAs
-      List("a", "b", "c", "d")
-    subDag.links should contain theSameElementsAs List(
-      link("a", "b"),
-      link("b", "c"),
-      link("d", "c")
-    )
-    subDag.opsToViewResult shouldBe List("c")
-    // "e" was never visited, so reusing its cached result would reference an operator that is not
-    // in the plan handed to the compiler.
-    subDag.opsToReuseResult shouldBe List("a")
-  }
-
-  it should "visit a diamond's shared ancestor exactly once" in {
-    // a -> b -> d and a -> c -> d: without the visited set, "a" is collected twice and the
-    // compiler sees a duplicate operator.
-    val plan = LogicalPlanPojo(
-      operators = List(op("a"), op("b"), op("c"), op("d")),
-      links = List(link("a", "b"), link("a", "c"), link("b", "d"), link("c", "d")),
-      opsToViewResult = List.empty,
-      opsToReuseResult = List.empty
-    )
-
-    val subDag = resource invokePrivate computeSubDAGIfNeeded(plan, List("d"))
-
-    subDag.operators.map(_.operatorIdentifier.id) should contain theSameElementsAs
-      List("a", "b", "c", "d")
-    subDag.operators should have size 4
-    subDag.links should have size 4
-  }
-
-  it should "keep the full plan unless exactly one target is named" in {
-    val plan = LogicalPlanPojo(
-      operators = List(op("a"), op("b")),
-      links = List(link("a", "b")),
-      opsToViewResult = List("b"),
-      opsToReuseResult = List("a")
-    )
-
-    // No target: a plain "run everything" request.
-    (resource invokePrivate computeSubDAGIfNeeded(
-      plan,
-      List.empty
-    )) should be theSameInstanceAs plan
-    // Two targets: sub-DAG semantics are undefined, so the full DAG runs.
-    (resource invokePrivate computeSubDAGIfNeeded(
-      plan,
-      List("a", "b")
-    )) should be theSameInstanceAs plan
-    // One target the plan does not contain: fall back rather than run an empty plan.
-    (resource invokePrivate computeSubDAGIfNeeded(
-      plan,
-      List("ghost")
-    )) should be theSameInstanceAs plan
-  }
-
   "collectOperatorInfos" should "report per-operator stats, summed across ports" in {
     val stateStore = new ExecutionStateStore()
     stateStore.statsStore.updateState(
@@ -795,7 +562,6 @@ class SyncExecutionResourceSpec
     val execution = newExecution(stateStore)
 
     val infos = resource invokePrivate collectOperatorInfos(
-      ExecutionIdentity(consoleEid.toLong),
       execution,
       List("op-with-stats", "op-no-ports", "op-never-ran"),
       100000,
@@ -828,7 +594,7 @@ class SyncExecutionResourceSpec
     neverRan.outputTuples shouldBe 0L
     neverRan.inputPortShapes shouldBe None
 
-    // No result URI is registered for this execution, so every entry reports an absent table
+    // The engine reported no results of this execution, so every entry reports an absent table
     // rather than an empty one — the caller distinguishes the two.
     infos.values.foreach { info =>
       info.resultMode shouldBe "table"
@@ -852,7 +618,6 @@ class SyncExecutionResourceSpec
     )
 
     val infos = resource invokePrivate collectOperatorInfos(
-      ExecutionIdentity(consoleEid.toLong),
       newExecution(stateStore),
       List.empty,
       100000,
@@ -892,7 +657,6 @@ class SyncExecutionResourceSpec
     )
 
     val infos = resource invokePrivate collectOperatorInfos(
-      ExecutionIdentity(consoleEid.toLong),
       newExecution(stateStore),
       List("target"),
       100000,
@@ -933,25 +697,48 @@ class SyncExecutionResourceSpec
     infos("silent").warnings shouldBe None
   }
 
+  it should "report the stored console messages of an operator before those in memory" in {
+    storeConsoleMessages(
+      "serc-console",
+      ConsoleMessage.defaultInstance.withMsgType(ConsoleMessageType.PRINT).withTitle("stored"),
+      ConsoleMessage.defaultInstance.withMsgType(ConsoleMessageType.ERROR).withTitle("boom")
+    )
+    val inMemory = ExecutionConsoleStore(operatorConsole =
+      Map(
+        "serc-console" -> console((ConsoleMessageType.PRINT, "in memory", "")),
+        "serc-not-stored-yet" -> console((ConsoleMessageType.PRINT, "in memory", ""))
+      )
+    )
+
+    val infos = resource invokePrivate collectOperatorInfos(
+      newExecution(new ExecutionStateStore()),
+      List("serc-console"),
+      100000,
+      20000,
+      Some(inMemory)
+    )
+
+    infos("serc-console").consoleLogs shouldBe Some(
+      List(ConsoleMessageInfo("PRINT", "stored", ""), ConsoleMessageInfo("ERROR", "boom", ""))
+    )
+    infos("serc-console").error shouldBe Some("boom")
+    infos("serc-not-stored-yet").consoleLogs shouldBe
+      Some(List(ConsoleMessageInfo("PRINT", "in memory", "")))
+  }
+
   it should "let a disabled-warehouse refusal reach the caller" in {
     // #6930: every other storage failure degrades into an absent result, but a kill-switch
-    // refusal must not — "no data" is indistinguishable from data loss. The URI carries an
-    // unresolvable warehouse name, which WarehouseReadGuard refuses in either flag state, so this
-    // does not depend on how the deployment has the switch set.
-    insertConsoleUri(
-      otherEid,
-      "guarded",
-      s"vfs:///wh/a%2Fb/wid/$testWid/eid/$otherEid/opid/guarded/consolemessages"
-    )
-    val stateStore = new ExecutionStateStore()
-    stateStore.statsStore.updateState(
-      _.withOperatorInfo(Map("guarded" -> metrics(COMPLETED, Seq.empty, Seq.empty)))
+    // refusal must not — "no data" is indistinguishable from data loss.
+    assume(!StorageConfig.warehouseEnabled, "nothing is refused where warehouses are enabled")
+    val inWarehouse = new WorkflowContext(
+      context.workflowId,
+      context.executionId,
+      warehouse = Some("serc_warehouse")
     )
 
     a[WarehouseUnavailableException] should be thrownBy {
       resource invokePrivate collectOperatorInfos(
-        ExecutionIdentity(otherEid.toLong),
-        newExecution(stateStore),
+        newExecution(new ExecutionStateStore(), context = inWarehouse),
         List("guarded"),
         100000,
         20000,
@@ -1121,22 +908,21 @@ class SyncExecutionResourceSpec
     // The URI carries an unresolvable warehouse name, which WarehouseReadGuard refuses in either
     // flag state, so this does not depend on how the deployment has the switch set. Built by hand
     // because VFSURIFactory rejects a name it could not parse back.
-    val opId = "serc-guarded"
-    registerResultUri(
+    val port = globalPortIdOf("serc-guarded")
+    resultUris.add(
+      port,
       new URI(
-        s"vfs:///wh/a%2Fb/wid/$testWid/eid/$resultEid" +
-          s"/globalportid/${globalPortIdOf(opId).serializeAsString}/result"
+        s"vfs:///wh/a%2Fb/wid/$testWid/eid/$testWid/globalportid/${port.serializeAsString}/result"
       )
     )
 
-    a[WarehouseUnavailableException] should be thrownBy collect(opId, 100000, 20000)
+    a[WarehouseUnavailableException] should be thrownBy collect("serc-guarded", 100000, 20000)
   }
 
-  it should "degrade to an absent result when the registered URI has no document behind it" in {
-    // The execution row records a result URI before anything is written to it, so a report asked
-    // for in that window must still come back — as an absent result, not as an exception.
+  it should "degrade to an absent result when there is no document at the URI" in {
+    // E.g. since the results of the execution were deleted while it is still held here.
     val opId = "serc-no-document"
-    registerResultUri(resultUriOf(opId))
+    resultUris.add(globalPortIdOf(opId), resultUriOf(opId))
 
     val result = collect(opId, 100000, 20000)
 
@@ -1147,51 +933,13 @@ class SyncExecutionResourceSpec
     result._5 shouldBe None
   }
 
-  "getConsoleMessageUri" should "find the console URI for one operator of one execution" in {
-    def consoleUri(eid: Int, opId: String) =
-      s"vfs:///wid/$testWid/eid/$eid/opid/$opId/consolemessages"
-
-    insertConsoleUri(consoleEid, "op-a", consoleUri(consoleEid, "op-a"))
-    insertConsoleUri(consoleEid, "op-b", consoleUri(consoleEid, "op-b"))
-    // Same operator id under a different execution: the execution predicate is what keeps this
-    // out of the answer, and a run's console must never leak into an earlier run's report.
-    insertConsoleUri(otherEid, "op-a", consoleUri(otherEid, "op-a"))
-    // A row that exists but was never given a URI (the operator produced no console output).
-    insertConsoleUri(consoleEid, "op-empty", "")
-
-    resource invokePrivate getConsoleMessageUri(
-      ExecutionIdentity(consoleEid.toLong),
-      OperatorIdentity("op-a")
-    ) shouldBe Some(URI.create(consoleUri(consoleEid, "op-a")))
-    // A second operator of the SAME execution: without the operator predicate the query matches
-    // two rows and cannot answer at all.
-    resource invokePrivate getConsoleMessageUri(
-      ExecutionIdentity(consoleEid.toLong),
-      OperatorIdentity("op-b")
-    ) shouldBe Some(URI.create(consoleUri(consoleEid, "op-b")))
-    resource invokePrivate getConsoleMessageUri(
-      ExecutionIdentity(otherEid.toLong),
-      OperatorIdentity("op-a")
-    ) shouldBe Some(URI.create(consoleUri(otherEid, "op-a")))
-
-    // An empty stored URI is "nothing to read", not a URI that resolves to the storage root.
-    resource invokePrivate getConsoleMessageUri(
-      ExecutionIdentity(consoleEid.toLong),
-      OperatorIdentity("op-empty")
-    ) shouldBe None
-    resource invokePrivate getConsoleMessageUri(
-      ExecutionIdentity(consoleEid.toLong),
-      OperatorIdentity("op-absent")
-    ) shouldBe None
-  }
-
-  "killExecution" should "stamp an end time and mark the execution killed" in {
+  "endExecution" should "stamp an end time and mark the execution killed" in {
     val stateStore = new ExecutionStateStore()
     val execution = newExecution(stateStore)
     stateStore.statsStore.getState.endTimeStamp shouldBe 0L
 
     val before = System.currentTimeMillis()
-    resource invokePrivate killExecution(execution)
+    resource invokePrivate endExecution(execution, KILLED)
     val after = System.currentTimeMillis()
 
     // Bounded on both sides: a constant, or a stamp taken from somewhere other than the wall
@@ -1203,125 +951,200 @@ class SyncExecutionResourceSpec
     stateStore.metadataStore.getState.state shouldBe KILLED
   }
 
-  "executeWorkflowSync" should "report a run whose plan cannot compile as a failure" in {
-    // A scan source with no file selected: the engine rejects it during compilation, so this
-    // reaches initExecutionService, the execution row, the engine, and the whole result-assembly
-    // tail without needing a coordinator to come up.
-    //
-    // What this does NOT pin, deliberately: which arm produced `state`. On this path
-    // `terminatedByConsoleError` is false and `stateToString(finalState.state)` is also "Failed",
-    // so inverting the console-error branch at SyncExecutionResource.scala:328 leaves the suite
-    // green. Distinguishing the two arms needs a run whose final state is not FAILED, which is
-    // impossible without a live engine here -- with no coordinator, initExecutionService always
-    // absorbs the failure and stamps FAILED. Recorded rather than papered over.
-    val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan-op")
+  // ---------------------------------------------------------------------------
+  // Waiting
+  // ---------------------------------------------------------------------------
+
+  private def userWith(uid: Int): SessionUser = {
     val user = new User
-    user.setUid(testUid)
-    user.setEmail("sync-exec@example.com")
-
-    val result = resource.executeWorkflowSync(
-      testWid.toLong,
-      testCuid,
-      SyncExecutionRequest(
-        executionName = "sync-spec-run",
-        logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
-        workflowSettings = None,
-        targetOperatorIds = List("scan-op"),
-        timeoutSeconds = 5,
-        maxOperatorResultCharLimit = 100000,
-        maxOperatorResultCellCharLimit = 20000
-      ),
-      new SessionUser(user)
-    )
-
-    result.success shouldBe false
-    result.state shouldBe "Failed"
-    // compilationErrors is always None on this path — the endpoint reports compile failures that
-    // happen inside the engine as fatal errors, not as the compilationErrors map.
-    result.compilationErrors shouldBe None
-    val errors =
-      result.errors.getOrElse(fail("expected the fatal compilation error to be reported"))
-    errors should have size 1
-    // The fatal error is rendered as "<type>: <message>"; dropping the type loses the only
-    // machine-readable part of it.
-    errors.head should startWith("EXECUTION_FAILURE: ")
-    errors.head should include("No file selected")
-
-    // The requested target is still reported, with no stats, so the caller learns which operator
-    // it asked about rather than getting an empty map.
-    result.operators.keySet shouldBe Set("scan-op")
-    result.operators("scan-op").state shouldBe "Unknown"
-    result.operators("scan-op").error shouldBe None
+    user.setUid(uid)
+    new SessionUser(user)
   }
 
-  it should "mark the execution span ERROR with correlation labels on a failed run" in {
-    exportedSpans.clear()
-    val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan-op")
-    val user = new User
-    user.setUid(testUid)
-    user.setEmail("sync-exec@example.com")
+  /** Runs `body` while the computing unit has the execution of `stateStore`. */
+  private def onTheUnit(
+      stateStore: ExecutionStateStore,
+      operators: Set[PhysicalOp] = Set.empty
+  )(
+      body: => Unit
+  ): Unit = {
+    val service = WorkflowService.getOrCreate(WorkflowIdentity(testWid.toLong), testCuid)
+    service.executionService.onNext(newExecution(stateStore, operators))
+    try body
+    finally service.executionService = BehaviorSubject.create()
+  }
 
-    val result = resource.executeWorkflowSync(
+  private def await(
+      targets: List[String] = List.empty,
+      timeoutSeconds: Int = 30,
+      executionId: Long = context.executionId.id,
+      uid: Int = testUid
+  ): SyncExecutionResult =
+    resource.awaitExecution(
       testWid.toLong,
       testCuid,
       SyncExecutionRequest(
-        executionName = "sync-spec-span",
-        logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
-        workflowSettings = None,
-        targetOperatorIds = List("scan-op"),
-        timeoutSeconds = 5,
+        executionId = executionId,
+        targetOperatorIds = targets,
+        timeoutSeconds = timeoutSeconds,
         maxOperatorResultCharLimit = 100000,
         maxOperatorResultCellCharLimit = 20000
       ),
-      new SessionUser(user)
+      userWith(uid)
     )
-    result.success shouldBe false
+
+  private def stateOf(
+      state: WorkflowAggregatedState,
+      errors: WorkflowFatalError*
+  ): ExecutionStateStore = {
+    val stateStore = new ExecutionStateStore()
+    stateStore.metadataStore.updateState(_.withState(state).withFatalErrors(errors))
+    stateStore
+  }
+
+  private def failure(message: String): WorkflowFatalError =
+    WorkflowFatalError(EXECUTION_FAILURE, ProtoTimestamp(Instant.now), message, "", "", "")
+
+  /** Has `change` made once the resource waits, and answers what it came to. */
+  private def awaitWhile(
+      targets: List[String] = List.empty
+  )(change: => Unit): SyncExecutionResult = {
+    val answer = Future(await(targets))
+    // Not ready: nothing has happened yet that it waits for.
+    Thread.sleep(300)
+    answer.isCompleted shouldBe false
+    change
+    Await.result(answer, 30.seconds)
+  }
+
+  "awaitExecution" should "answer at once what an execution came to that has ended already" in {
+    val stateStore = stateOf(FAILED, failure("boom"))
+    stateStore.statsStore.updateState(
+      _.withOperatorInfo(Map("op" -> metrics(FAILED, Seq(0 -> 3L), Seq.empty)))
+    )
+    onTheUnit(stateStore) {
+      val result = await(targets = List("op", "never-ran"))
+
+      result.success shouldBe false
+      result.state shouldBe "Failed"
+      // The fatal error is rendered as "<type>: <message>"; dropping the type loses the only
+      // machine-readable part of it.
+      result.errors shouldBe Some(List("EXECUTION_FAILURE: boom"))
+      result.operators.keySet shouldBe Set("op", "never-ran")
+      result.operators("op").inputTuples shouldBe 3L
+      // A target without stats is still reported, so that the caller learns about it.
+      result.operators("never-ran").state shouldBe "Unknown"
+    }
+  }
+
+  it should "wait for the end of an execution" in {
+    val stateStore = stateOf(RUNNING)
+    onTheUnit(stateStore) {
+      val result = awaitWhile() {
+        stateStore.metadataStore.updateState(_.withState(COMPLETED))
+      }
+      result shouldBe SyncExecutionResult(success = true, "Completed", Map.empty, errors = None)
+    }
+  }
+
+  it should "end the execution once the targets have completed, with all of their inputs" in {
+    // Between the regions of a join, its build side has completed, and its probe side has not begun.
+    val join = PhysicalOpIdentity(OperatorIdentity("join"), "main")
+    val operator = PhysicalOp(
+      join,
+      WorkflowIdentity(testWid.toLong),
+      context.executionId,
+      OpExecWithClassName("")
+    ).withInputPorts(List(InputPort(PortIdentity()), InputPort(PortIdentity(1))))
+      .withInputPorts(
+        List(
+          InputPort(PortIdentity()),
+          InputPort(PortIdentity(1)),
+          InputPort(PortIdentity(internal = true))
+        )
+      )
+    val stateStore = stateOf(RUNNING)
+    def report(inputs: (Int, Long)*): Unit =
+      stateStore.statsStore.updateState(
+        _.withOperatorInfo(Map("join" -> metrics(COMPLETED, inputs, Seq(0 -> 5L))))
+      )
+    report(0 -> 2L)
+    onTheUnit(stateStore, Set(operator)) {
+      val result = awaitWhile(List("join"))(report(0 -> 2L, 1 -> 4L))
+
+      result.success shouldBe true
+      result.state shouldBe "Completed"
+      result.operators("join").inputTuples shouldBe 6L
+      stateStore.metadataStore.getState.state shouldBe COMPLETED
+      stateStore.statsStore.getState.endTimeStamp should be > 0L
+    }
+  }
+
+  it should "end the execution once an operator reports an error" in {
+    val stateStore = stateOf(RUNNING)
+    onTheUnit(stateStore) {
+      val result = awaitWhile() {
+        stateStore.consoleStore.updateState(_ =>
+          ExecutionConsoleStore(operatorConsole =
+            Map("udf" -> console((ConsoleMessageType.ERROR, "boom", "")))
+          )
+        )
+      }
+      result.success shouldBe false
+      result.state shouldBe "Failed"
+      result.operators("udf").error shouldBe Some("boom")
+      stateStore.metadataStore.getState.state shouldBe KILLED
+    }
+  }
+
+  it should "end the execution after the time that the caller waits" in {
+    val stateStore = stateOf(RUNNING)
+    onTheUnit(stateStore) {
+      await(timeoutSeconds = 1) shouldBe SyncExecutionResult(
+        success = false,
+        "Killed",
+        Map.empty,
+        Some(List("Timeout after 1 seconds"))
+      )
+      stateStore.metadataStore.getState.state shouldBe KILLED
+    }
+  }
+
+  it should "say so when the unit has another execution of the workflow by now, or none" in {
+    val otherEid = context.executionId.id + 1
+    def missing(executionId: Long): SyncExecutionResult =
+      SyncExecutionResult(
+        success = false,
+        "Error",
+        Map.empty,
+        Some(List(s"The computing unit does not have execution $executionId any more."))
+      )
+    val stateStore = stateOf(RUNNING)
+    onTheUnit(stateStore) {
+      await(executionId = otherEid) shouldBe missing(otherEid)
+      stateStore.metadataStore.getState.state shouldBe RUNNING
+    }
+    await() shouldBe missing(context.executionId.id)
+  }
+
+  it should "refuse a user who does not execute the workflow" in {
+    val stateStore = stateOf(RUNNING)
+    onTheUnit(stateStore) {
+      a[ForbiddenException] should be thrownBy await(uid = strangerUid, timeoutSeconds = 1)
+      stateStore.metadataStore.getState.state shouldBe RUNNING
+    }
+  }
+
+  it should "mark the span of a failed execution, with correlation labels" in {
+    exportedSpans.clear()
+    onTheUnit(stateOf(FAILED))(await().success shouldBe false)
 
     val span = exportedSpans.asScala
-      .find(_.getName == "SyncExecutionResource.executeWorkflowSync")
-      .getOrElse(fail("expected the executeWorkflowSync span to be exported"))
+      .find(_.getName == "SyncExecutionResource.awaitExecution")
+      .getOrElse(fail("expected the awaitExecution span to be exported"))
     span.getStatus.getStatusCode shouldBe StatusCode.ERROR
     span.getAttributes.get(SpanAttrs.WorkflowId) shouldBe testWid.toLong
+    span.getAttributes.get(SpanAttrs.ExecutionId) shouldBe context.executionId.id
     span.getAttributes.get(SpanAttrs.ComputingUnitId) shouldBe testCuid.toLong
-    span.getAttributes.get(SpanAttrs.OperatorCount) shouldBe 1L
-
-    val initSpan = exportedSpans.asScala
-      .find(_.getName == "WorkflowService.initExecutionService")
-      .getOrElse(fail("expected the initExecutionService span to be exported"))
-    initSpan.getParentSpanId shouldBe span.getSpanContext.getSpanId
-  }
-
-  it should "record the exception and mark the span ERROR when the run throws" in {
-    exportedSpans.clear()
-    val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan-op")
-    val user = new User
-    user.setUid(testUid)
-    user.setEmail("sync-exec@example.com")
-
-    val result = resource.executeWorkflowSync(
-      testWid.toLong,
-      testCuid,
-      SyncExecutionRequest(
-        executionName = "sync-spec-span-throw",
-        logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
-        workflowSettings = None,
-        targetOperatorIds = List("scan-op"),
-        timeoutSeconds = 5,
-        maxOperatorResultCharLimit = 100000,
-        maxOperatorResultCellCharLimit = 20000,
-        warehouseId = Some(1)
-      ),
-      new SessionUser(user)
-    )
-    result.success shouldBe false
-
-    val span = exportedSpans.asScala
-      .find(_.getName == "SyncExecutionResource.executeWorkflowSync")
-      .getOrElse(fail("expected the executeWorkflowSync span to be exported"))
-    span.getStatus.getStatusCode shouldBe StatusCode.ERROR
-    span.getEvents.asScala.exists(_.getName == "exception") shouldBe true
   }
 }

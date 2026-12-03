@@ -31,8 +31,9 @@ class StorageConfig:
     ICEBERG_POSTGRES_CATALOG_PASSWORD = None
     ICEBERG_REST_CATALOG_URI = None
     ICEBERG_REST_CATALOG_WAREHOUSE_NAME = None
-    ICEBERG_TABLE_RESULT_NAMESPACE = None
-    ICEBERG_TABLE_STATE_NAMESPACE = None
+    # The token of this worker's execution, empty where clients do not sign in. Like the
+    # base URI below, it assumes one process per execution.
+    ICEBERG_REST_CATALOG_TOKEN = None
     ICEBERG_FILE_STORAGE_DIRECTORY_PATH = None
     ICEBERG_TABLE_COMMIT_BATCH_SIZE = None
 
@@ -54,8 +55,6 @@ class StorageConfig:
         postgres_password,
         rest_catalog_uri,
         rest_catalog_warehouse_name,
-        table_result_namespace,
-        table_state_namespace,
         directory_path,
         commit_batch_size,
         s3_endpoint,
@@ -63,6 +62,7 @@ class StorageConfig:
         s3_auth_username,
         s3_auth_password,
         s3_large_binaries_base_uri,
+        rest_catalog_token="",
     ):
         if cls._initialized:
             raise RuntimeError(
@@ -75,9 +75,8 @@ class StorageConfig:
         cls.ICEBERG_POSTGRES_CATALOG_PASSWORD = postgres_password
         cls.ICEBERG_REST_CATALOG_URI = rest_catalog_uri
         cls.ICEBERG_REST_CATALOG_WAREHOUSE_NAME = rest_catalog_warehouse_name
+        cls.ICEBERG_REST_CATALOG_TOKEN = rest_catalog_token
 
-        cls.ICEBERG_TABLE_RESULT_NAMESPACE = table_result_namespace
-        cls.ICEBERG_TABLE_STATE_NAMESPACE = table_state_namespace
         cls.ICEBERG_FILE_STORAGE_DIRECTORY_PATH = directory_path
         cls.ICEBERG_TABLE_COMMIT_BATCH_SIZE = int(commit_batch_size)
 

@@ -20,9 +20,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fsspec.config import conf
 from fsspec.implementations.local import LocalFileSystem
+from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
 from pyiceberg.io.fsspec import FsspecFileIO
 from pyiceberg.partitioning import UNPARTITIONED_PARTITION_SPEC
+from pyiceberg.schema import Schema
+from pyiceberg.types import LongType, NestedField
 
 from core.storage.iceberg import iceberg_utils
 from core.storage.iceberg.iceberg_utils import (
@@ -279,12 +282,13 @@ class TestCreateRestCatalog:
     filesystem. `load_catalog` is patched so these run without a REST server.
     """
 
-    def _make(self, catalog_name, warehouse_name, rest_uri):
+    def _make(self, catalog_name, warehouse_name, rest_uri, **sign_in):
         with patch.object(iceberg_utils, "load_catalog") as mock_load_catalog:
             catalog = create_rest_catalog(
                 catalog_name=catalog_name,
                 warehouse_name=warehouse_name,
                 rest_uri=rest_uri,
+                **sign_in,
             )
         assert mock_load_catalog.call_count == 1
         assert catalog is mock_load_catalog.return_value
@@ -324,6 +328,19 @@ class TestCreateRestCatalog:
             "uri": "http://lakekeeper:8181/catalog",
             "warehouse": "texera-warehouse",
         }
+
+    def test_signs_in_with_the_token_it_is_given(self):
+        _, kwargs = self._make(
+            "texera_iceberg", "texera", "http://localhost:8181", token="token-of-42"
+        )
+        assert kwargs["token"] == "token-of-42"
+
+    @pytest.mark.parametrize("token", [None, ""])
+    def test_does_not_sign_in_without_a_token(self, token):
+        _, kwargs = self._make(
+            "texera_iceberg", "texera", "http://localhost:8181", token=token
+        )
+        assert "token" not in kwargs
 
     def test_a_windows_style_warehouse_name_is_not_normalized(self):
         """
@@ -367,7 +384,6 @@ class TestCreateTable:
         catalog = self._catalog(table_exists=True)
         table, schema = self._create(catalog, override_if_exists=True)
 
-        catalog.create_namespace_if_not_exists.assert_called_once_with(self.NAMESPACE)
         catalog.table_exists.assert_called_once_with(self.IDENTIFIER)
         catalog.drop_table.assert_called_once_with(self.IDENTIFIER)
         catalog.create_table.assert_called_once_with(
@@ -392,6 +408,24 @@ class TestCreateTable:
 
         catalog.drop_table.assert_not_called()
         catalog.create_table.assert_called_once()
+
+    def test_a_table_is_not_created_in_a_namespace_that_does_not_exist(self, tmp_path):
+        # A real catalog, since it is the catalog that refuses. An execution that
+        # was deleted while it runs must not get its namespace back.
+        catalog = SqlCatalog(
+            "create_table_test",
+            uri=f"sqlite:///{tmp_path}/catalog.sqlite",
+            warehouse=f"file://{tmp_path}",
+        )
+        schema = Schema(NestedField(1, "x", LongType()))
+
+        with pytest.raises(NoSuchNamespaceError):
+            create_table(catalog, "execution-42", "tbl", schema)
+        assert catalog.list_namespaces() == []
+
+        catalog.create_namespace("execution-42")
+        create_table(catalog, "execution-42", "tbl", schema)
+        assert catalog.list_tables("execution-42") == [("execution-42", "tbl")]
 
 
 class TestLoadTableMetadata:

@@ -24,6 +24,7 @@ import { Observable, Subject } from "rxjs";
 import { RingBuffer } from "ring-buffer-ts";
 import { ExecutionState } from "../../types/execute-workflow.interface";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
+import { ExecuteWorkflowService } from "../execute-workflow/execute-workflow.service";
 
 export type OperatorConsoleMessage = Readonly<{ operatorId: string; message: ConsoleMessage }>;
 
@@ -36,6 +37,7 @@ export class WorkflowConsoleService {
 
   constructor(
     private workflowWebsocketService: WorkflowWebsocketService,
+    private executeWorkflowService: ExecuteWorkflowService,
     private config: GuiConfigService
   ) {
     this.registerAutoClearConsoleMessages();
@@ -56,9 +58,10 @@ export class WorkflowConsoleService {
       });
   }
 
+  /** From the request on, because an execution can fail before the computing unit reports on it. */
   registerAutoClearConsoleMessages() {
-    this.workflowWebsocketService.subscribeToEvent("WorkflowStateEvent").subscribe(event => {
-      if (event.state === ExecutionState.Initializing) {
+    this.executeWorkflowService.getExecutionStateStream().subscribe(({ current }) => {
+      if (current.state === ExecutionState.Initializing) {
         this.consoleMessages.clear();
       }
     });

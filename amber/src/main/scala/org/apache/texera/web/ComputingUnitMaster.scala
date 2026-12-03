@@ -19,51 +19,51 @@
 
 package org.apache.texera.web
 
+import com.fasterxml.jackson.module.scala.DefaultScalaModule
 import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.Configuration
 import io.dropwizard.configuration.{EnvironmentVariableSubstitutor, SubstitutingSourceProvider}
 import io.dropwizard.setup.{Bootstrap, Environment}
 import io.dropwizard.websockets.WebsocketBundle
-import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
-import org.apache.texera.amber.core.storage.DocumentFactory
-import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
+import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
-  COMPLETED,
-  FAILED
-}
-import org.apache.texera.amber.engine.common.AmberRuntime.scheduleRecurringCallThroughActorSystem
-import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
 import org.apache.texera.amber.engine.common.client.AmberClient
-import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage
 import org.apache.texera.amber.engine.common.{AmberRuntime, Utils}
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.amber.util.{JSONUtils, ObjectMapperUtils}
+import org.apache.texera.amber.util.ObjectMapperUtils
 import org.apache.commons.jcs3.access.exception.InvalidArgumentException
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
 import org.apache.texera.web.auth.JwtAuth.setupJwtAuth
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.resource.{
+  PlanExecutionResource,
   SyncExecutionResource,
   WebsocketPayloadSizeTuner,
   WorkflowWebsocketResource
 }
-import org.apache.texera.web.service.ExecutionsMetadataPersistService
+import org.apache.texera.web.service.EndExecutionsOnStop
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
 import org.apache.texera.web.resource.pythonvirtualenvironment.PveResource
 import org.apache.texera.web.resource.pythonvirtualenvironment.PveWebsocketResource
 
-import java.net.URI
 import java.time.Duration
 import scala.annotation.tailrec
-import scala.concurrent.duration.DurationInt
 
-object ComputingUnitMaster {
+object ComputingUnitMaster extends LazyLogging {
+
+  /**
+    * What an execution leaves behind is in its namespace in the Iceberg catalog, where the Dashboard
+    * Service reads it to keep the database up to date. So it is a mistake if something on a computing
+    * unit asks for the database. The mistake is also logged, because the one who asked may go on
+    * without an answer, as [[org.apache.texera.dao.SiteSettings]] does with a default.
+    */
+  private[web] def askedForDatabase(): RuntimeException = {
+    val mistake = new IllegalStateException("A computing unit works without the database.")
+    logger.error("Something on this computing unit asked for the database.", mistake)
+    mistake
+  }
 
   def createAmberRuntime(
       workflowContext: WorkflowContext,
@@ -133,8 +133,8 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
         classOf[PveWebsocketResource]
       )
     )
-    // register the modules that parse workflows (SyncExecutionResource) to dropwizard's mapper
-    JSONUtils.registerWorkflowModules(bootstrap.getObjectMapper)
+    // register scala module to dropwizard default object mapper
+    bootstrap.getObjectMapper.registerModule(DefaultScalaModule)
   }
 
   override def run(configuration: Configuration, environment: Environment): Unit = {
@@ -142,11 +142,7 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
     org.apache.texera.web.observability.WorkflowMetricsRecorder.init()
     ObjectMapperUtils.warmupObjectMapperForOperatorsSerde()
 
-    SqlServer.initConnection(
-      StorageConfig.jdbcUrl,
-      StorageConfig.jdbcUsername,
-      StorageConfig.jdbcPassword
-    )
+    SqlServer.withoutDatabase(ComputingUnitMaster.askedForDatabase())
 
     environment.jersey.setUrlPattern("/api/*")
 
@@ -178,32 +174,10 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
         new WebsocketPayloadSizeTuner(ApplicationConfig.maxWorkflowWebsocketRequestPayloadSizeKb)
       )
 
-    val timeToLive: Int = ApplicationConfig.sinkStorageTTLInSecs
-    if (ApplicationConfig.cleanupAllExecutionResults) {
-      // do one time cleanup of collections that were not closed gracefully before restart/crash
-      // retrieve all executions that were executing before the reboot.
-      val allExecutionsBeforeRestart: List[WorkflowExecutions] =
-        WorkflowExecutionsResource.getExpiredExecutionsWithResultOrLog(-1)
-      cleanExecutions(
-        allExecutionsBeforeRestart,
-        statusByte => {
-          if (statusByte != maptoStatusCode(COMPLETED)) {
-            maptoStatusCode(FAILED) // for incomplete executions, mark them as failed.
-          } else {
-            statusByte
-          }
-        }
-      )
-    }
-    scheduleRecurringCallThroughActorSystem(
-      2.seconds,
-      ApplicationConfig.sinkStorageCleanUpCheckIntervalInSecs.seconds
-    ) {
-      recurringCheckExpiredResults(timeToLive)
-    }
-
-    environment.jersey.register(classOf[WorkflowExecutionsResource])
+    environment.jersey.register(classOf[PlanExecutionResource])
     environment.jersey.register(classOf[SyncExecutionResource])
+
+    environment.lifecycle.addLifeCycleListener(new EndExecutionsOnStop)
 
     // Route request logs through SLF4J, controlled by TEXERA_SERVICE_LOG_LEVEL.
     // TODO: replace with RequestLoggingFilter.register() from common/auth once Dropwizard is upgraded to 4.x
@@ -230,79 +204,5 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
       "/*",
       java.util.EnumSet.allOf(classOf[javax.servlet.DispatcherType])
     )
-  }
-
-  /**
-    * This function drops the collections.
-    * MongoDB doesn't have an API of drop collection where collection name in (from a subquery), so the implementation is to retrieve
-    * the entire list of those documents that have expired, then loop the list to drop them one by one
-    */
-  private def cleanExecutions(
-      executions: List[WorkflowExecutions],
-      statusChangeFunc: Short => Short
-  ): Unit = {
-    // drop the collection and update the status to ABORTED
-    executions.foreach(execEntry => {
-      dropCollections(execEntry.getResult)
-      deleteReplayLog(execEntry.getLogLocation)
-      // then delete the pointer from mySQL
-      val executionIdentity = ExecutionIdentity(execEntry.getEid.longValue())
-      ExecutionsMetadataPersistService.tryUpdateExistingExecution(executionIdentity) { execution =>
-        execution.setResult("")
-        execution.setLogLocation(null)
-        execution.setStatus(statusChangeFunc(execution.getStatus))
-      }
-    })
-  }
-
-  private def dropCollections(result: String): Unit = {
-    if (result == null || result.isEmpty) {
-      return
-    }
-    // TODO: merge this logic to the server-side in-mem cleanup
-    // parse the JSON
-    try {
-      val node = objectMapper.readTree(result)
-      val collectionEntries = node.get("results")
-      // loop every collection and drop it
-      collectionEntries.forEach(collection => {
-        val storageType = collection.get("storageType").asText()
-        val collectionName = collection.get("storageKey").asText()
-        storageType match {
-          case DocumentFactory.ICEBERG =>
-          // rely on the server-side result cleanup logic.
-        }
-      })
-    } catch {
-      case e: Throwable =>
-        logger.warn("result collection cleanup failed.", e)
-    }
-  }
-
-  private def deleteReplayLog(logLocation: String): Unit = {
-    if (logLocation == null || logLocation.isEmpty) {
-      return
-    }
-    val uri = new URI(logLocation)
-    try {
-      val storage = SequentialRecordStorage.getStorage(Some(uri))
-      storage.deleteStorage()
-    } catch {
-      case throwable: Throwable =>
-        logger.warn(s"failed to delete log at $logLocation", throwable)
-    }
-  }
-
-  /**
-    * This function is called periodically and checks all expired collections and deletes them
-    */
-  private def recurringCheckExpiredResults(
-      timeToLive: Int
-  ): Unit = {
-    // retrieve all executions that are completed and their last update time goes beyond the ttl
-    val expiredResults: List[WorkflowExecutions] =
-      WorkflowExecutionsResource.getExpiredExecutionsWithResultOrLog(timeToLive)
-    // drop the collections and clean the logs
-    cleanExecutions(expiredResults, statusByte => statusByte)
   }
 }

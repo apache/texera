@@ -35,11 +35,25 @@ object StorageConfig {
 
   // Iceberg specifics
   val icebergCatalogType: String = conf.getString("storage.iceberg.catalog.type")
-  val icebergRESTCatalogUri: String = conf.getString("storage.iceberg.catalog.rest.uri")
+  // icebergRESTCatalogUri is a var because in test we need to override it to point to the test container
+  var icebergRESTCatalogUri: String = conf.getString("storage.iceberg.catalog.rest.uri")
   val icebergRESTCatalogWarehouseName: String =
     conf.getString("storage.iceberg.catalog.rest.warehouse-name")
   val icebergRESTCatalogS3Bucket: String =
     conf.getString("storage.iceberg.catalog.rest.s3-bucket")
+
+  // Signing in to the REST catalog (#9833). On only when the switch is on AND the catalog is REST,
+  // because no other catalog asks who is calling.
+  val icebergRESTCatalogAuthEnabled: Boolean =
+    conf.getBoolean("storage.iceberg.catalog.rest.auth.enabled") && icebergCatalogType == "rest"
+  val icebergRESTCatalogAuthIssuer: String =
+    conf.getString("storage.iceberg.catalog.rest.auth.issuer")
+  val icebergRESTCatalogAuthSigningKeyFile: Path =
+    Path.of(conf.getString("storage.iceberg.catalog.rest.auth.signing-key-file"))
+  val icebergRESTCatalogAuthExecutionTokenDays: Int = requireAtLeastOne(
+    conf.getInt("storage.iceberg.catalog.rest.auth.execution-token-days"),
+    "STORAGE_ICEBERG_CATALOG_REST_AUTH_EXECUTION_TOKEN_DAYS"
+  )
 
   // Iceberg Postgres specifics
   val icebergPostgresCatalogUriWithoutScheme: String =
@@ -103,6 +117,22 @@ object StorageConfig {
   val s3MultipartUploadPartSize: Long = parseSizeStringToBytes(
     conf.getString("storage.s3.multipart.part-size")
   )
+
+  // Input link specifics
+  // S3 refuses a link made for longer than 7 days. Fail at load time rather than at every execution.
+  private[config] def requireLinkLifetime(seconds: Long): Long = {
+    require(
+      seconds >= 1 && seconds <= 604800,
+      s"STORAGE_INPUT_LINKS_LIFETIME_SECONDS must be from 1 to 604800 (7 days), got $seconds"
+    )
+    seconds
+  }
+
+  // inputLinksEndpoint is a var because in test we need to override it to point to the test server
+  var inputLinksEndpoint: String = conf.getString("storage.input-links.endpoint")
+  val inputLinksLifetimeSeconds: Long =
+    requireLinkLifetime(conf.getLong("storage.input-links.lifetime-seconds"))
+  val inputLinksByNameEndpoint: String = conf.getString("storage.input-links.by-name-endpoint")
 
   // Staged file cleanup specifics
   val cleanupEnabled: Boolean = conf.getBoolean("storage.cleanup.enabled")

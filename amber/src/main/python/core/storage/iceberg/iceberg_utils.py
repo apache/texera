@@ -223,6 +223,7 @@ def create_rest_catalog(
     catalog_name: str,
     warehouse_name: str,
     rest_uri: str,
+    token: Optional[str] = None,
 ) -> Catalog:
     """
     Creates a REST catalog instance by connecting to a REST endpoint.
@@ -232,6 +233,7 @@ def create_rest_catalog(
     :param catalog_name: the name of the catalog.
     :param warehouse_name: the warehouse identifier.
     :param rest_uri: the URI of the REST catalog endpoint.
+    :param token: who the client signs in as; without one, it does not sign in.
     :return: a Catalog instance (REST catalog).
     """
     # PyIceberg caches filesystems per FileIO thread. The additional global S3
@@ -245,6 +247,7 @@ def create_rest_catalog(
         type="rest",
         uri=rest_uri,
         warehouse=warehouse_name,
+        **({"token": token} if token else {}),
     )
 
 
@@ -261,8 +264,11 @@ def create_table(
     exists.
     - Creates an unpartitioned table with custom commit retry properties.
 
+    It does not create the namespace. An execution that is deleted while it runs loses
+    its namespace, and must not get it back with its next table.
+
     :param catalog: The Iceberg catalog to manage the table.
-    :param table_namespace: The namespace of the table.
+    :param table_namespace: The namespace of the table, which must exist.
     :param table_name: The name of the table.
     :param table_schema: The schema of the table.
     :param override_if_exists: Whether to drop and recreate the table if it exists.
@@ -270,8 +276,6 @@ def create_table(
     """
 
     identifier = f"{table_namespace}.{table_name}"
-
-    catalog.create_namespace_if_not_exists(table_namespace)
 
     if catalog.table_exists(identifier) and override_if_exists:
         catalog.drop_table(identifier)

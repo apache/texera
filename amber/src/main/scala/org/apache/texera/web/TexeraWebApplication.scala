@@ -27,9 +27,10 @@ import io.dropwizard.configuration.{EnvironmentVariableSubstitutor, Substituting
 import io.dropwizard.setup.{Bootstrap, Environment}
 import io.dropwizard.websockets.WebsocketBundle
 import org.apache.texera.common.config.StorageConfig
+import org.apache.texera.amber.core.storage.CatalogSignIn
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.util.ObjectMapperUtils
-import org.apache.texera.auth.SessionUser
+import org.apache.texera.auth.{CatalogTokenIssuer, SessionUser}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.web.auth.JwtAuth.setupJwtAuth
 import org.apache.texera.web.resource._
@@ -47,11 +48,14 @@ import org.apache.texera.web.resource.dashboard.user.UserResource
 import org.apache.texera.web.resource.dashboard.user.warehouse.WarehouseResource
 import org.apache.texera.web.resource.dashboard.user.quota.UserQuotaResource
 import org.apache.texera.web.resource.dashboard.user.workflow.{
+  ExecutionResource,
   WorkflowAccessResource,
   WorkflowExecutionsResource,
   WorkflowResource,
   WorkflowVersionResource
 }
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
+import org.apache.texera.web.service.execution.{ExecutionClosingJob, ReplayLogCleanUpJob}
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder}
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
@@ -130,6 +134,13 @@ class TexeraWebApplication
 
     environment.jersey.register(classOf[HealthCheckResource])
 
+    // Where an execution can only use its own namespace, the clients of the catalog sign in with
+    // tokens that this service makes, for itself too.
+    CatalogTokenIssuer.configured.foreach { issuer =>
+      CatalogSignIn.asService(issuer, "dashboard-service")
+      environment.jersey.register(new CatalogAuthResource(issuer))
+    }
+
     setupJwtAuth(environment)
 
     environment.jersey.register(
@@ -149,6 +160,7 @@ class TexeraWebApplication
     environment.jersey.register(classOf[HubResource])
     environment.jersey.register(classOf[UserResource])
     environment.jersey.register(classOf[WorkflowVersionResource])
+    environment.jersey.register(classOf[ExecutionResource])
     environment.jersey.register(classOf[WorkflowExecutionsResource])
     environment.jersey.register(classOf[DashboardResource])
     environment.jersey.register(classOf[GmailResource])
@@ -157,6 +169,13 @@ class TexeraWebApplication
     environment.jersey.register(classOf[AIAssistantResource])
     environment.jersey.register(classOf[HuggingFaceModelResource])
     environment.jersey.register(classOf[WarehouseResource])
+    // The account's saved Python environments. Served here and not by a computing unit: on
+    // Kubernetes a request routed to a unit has to name one to pass the gateway's authorization,
+    // and the Environments page has no unit to name (#9767).
+    environment.jersey.register(classOf[UserPveResource])
+
+    environment.lifecycle().manage(new ExecutionClosingJob())
+    environment.lifecycle().manage(new ReplayLogCleanUpJob())
 
     AuthResource.createAdminUser()
 

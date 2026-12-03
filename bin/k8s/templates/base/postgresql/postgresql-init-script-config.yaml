@@ -52,6 +52,12 @@ data:
 {{ .Files.Get "files/texera_ddl.sql" | indent 6 }}
     EOF
     psql -U postgres -f /tmp/texera_ddl.sql
+{{- if .Values.catalogAuth.enabled }}
+
+    echo "Initializing OpenFGA database..."
+    # OpenFGA creates its own tables when it starts but the database must exist.
+    psql -U postgres -c "CREATE DATABASE texera_openfga"
+{{- end }}
 {{- if .Values.litellm.enabled }}
 
     echo "Initializing LiteLLM database..."

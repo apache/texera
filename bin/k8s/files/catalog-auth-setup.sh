@@ -1,0 +1,1 @@
+../../single-node/catalog-auth-setup.sh

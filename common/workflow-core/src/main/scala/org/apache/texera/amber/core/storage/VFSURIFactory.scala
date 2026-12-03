@@ -35,6 +35,7 @@ object VFSResourceType extends Enumeration {
   val RUNTIME_STATISTICS: Value = Value("runtimeStatistics")
   val CONSOLE_MESSAGES: Value = Value("consoleMessages")
   val STATE: Value = Value("state")
+  val EXECUTION_LOG: Value = Value("executionLog")
 }
 
 /**
@@ -172,6 +173,12 @@ object VFSURIFactory {
 
   def stateURI(baseURI: URI): URI = appendResource(baseURI, VFSResourceType.STATE)
 
+  /** The state URI of the port that has this result URI. */
+  def stateURIBeside(resultURI: URI): URI =
+    stateURI(
+      new URI(resultURI.toString.stripSuffix(s"/${VFSResourceType.RESULT.toString.toLowerCase}"))
+    )
+
   private def appendResource(baseURI: URI, resourceType: VFSResourceType.Value): URI =
     new URI(s"$baseURI/${resourceType.toString.toLowerCase}")
 
@@ -190,6 +197,21 @@ object VFSURIFactory {
       warehouse = warehouse
     )
   }
+
+  /**
+    * Create a URI pointing to the log of an execution (see [[ExecutionLogStore]])
+    */
+  def createExecutionLogURI(
+      workflowId: WorkflowIdentity,
+      executionId: ExecutionIdentity,
+      warehouse: Option[String] = None
+  ): URI =
+    createNonResultVFSURI(
+      VFSResourceType.EXECUTION_LOG,
+      workflowId,
+      executionId,
+      warehouse = warehouse
+    )
 
   /**
     * Create a URI pointing to console messages

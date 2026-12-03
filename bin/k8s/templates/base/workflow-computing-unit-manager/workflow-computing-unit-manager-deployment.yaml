@@ -55,10 +55,15 @@ spec:
               until curl -s -f "${LAKEKEEPER_BASE_URI}/health" > /dev/null 2>&1; do
                 sleep 1
               done
+              {{- if .Values.catalogAuth.enabled }}
+              # Who does not sign in cannot see the warehouses, and this service has no reason to. The
+              # Dashboard Service needs the warehouse before a unit does, to start an execution.
+              {{- else }}
               echo "Waiting for warehouse '${WAREHOUSE_NAME}' to exist..."
               until curl -s "${LAKEKEEPER_BASE_URI}/management/v1/warehouse" | grep -q "\"name\"[[:space:]]*:[[:space:]]*\"${WAREHOUSE_NAME}\""; do
                 sleep 1
               done
+              {{- end }}
               echo "Lakekeeper warehouse is ready."
       containers:
         - name: {{ .Values.workflowComputingUnitManager.name }}
@@ -91,15 +96,11 @@ spec:
             {{- if .Values.mounter.enabled }}
             - name: KUBERNETES_MOUNTER_HOST_ROOT
               value: "{{ .Values.mounter.hostMountRoot }}"
-            # These two are passed straight on to each computing-unit pod, which the chart
-            # cannot reach itself: the pod runs in the pool namespace and is created at
-            # runtime, so the address is qualified rather than a bare service name.
+            # Passed straight on to each computing-unit pod, which is created at runtime.
             - name: TEXERA_MOUNT_IN_POD_ROOT
               value: "{{ .Values.mounter.podMountRoot }}"
-            - name: ACCESS_CONTROL_SERVICE_URL
-              value: http://{{ .Values.accessControlService.name }}-svc.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.accessControlService.service.port }}
             {{- end }}
-            # TexeraDB Access
+            # TexeraDB Access, which the computing units do not get
             - name: STORAGE_JDBC_URL
               value: jdbc:postgresql://{{ .Release.Name }}-postgresql:5432/texera_db?currentSchema=texera_db,public
             - name: STORAGE_JDBC_PASSWORD
@@ -107,12 +108,7 @@ spec:
                 secretKeyRef:
                   name: {{ .Release.Name }}-postgresql
                   key: postgres-password
-            # FileService Access
-            - name: FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT
-              value: http://{{ .Values.fileService.name }}-svc:9092/api/dataset/presign-download
-            - name: FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT
-              value: http://{{ .Values.fileService.name }}-svc:9092/api/dataset/did/upload
-            # S3 Access (for R UDF large binary support)
+            # S3 Access, where the computing units read input files, and for R UDF large binary support
             - name: STORAGE_S3_ENDPOINT
               value: {{ include "texera.s3.endpoint" . }}
             {{- if .Values.storage.s3.endpoint }}
@@ -129,19 +125,6 @@ spec:
                 secretKeyRef:
                   name: {{ include "texera.s3.secretName" . }}
                   key: {{ include "texera.s3.secretAccessKeyKey" . }}
-            # LakeFS Access (should be removed in production environment)
-            - name: STORAGE_LAKEFS_ENDPOINT
-              value: http://{{ .Release.Name }}-lakefs.{{ .Release.Namespace }}:8000/api/v1
-            - name: STORAGE_LAKEFS_AUTH_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-lakefs-secret
-                  key: access_key
-            - name: STORAGE_LAKEFS_AUTH_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-lakefs-secret
-                  key: secret_key
             # Workflow Result
             - name: STORAGE_ICEBERG_CATALOG_TYPE
               value: rest

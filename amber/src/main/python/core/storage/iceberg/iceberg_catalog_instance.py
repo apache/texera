@@ -66,6 +66,7 @@ class IcebergCatalogInstance:
                     "texera_iceberg",
                     key,
                     StorageConfig.ICEBERG_REST_CATALOG_URI,
+                    StorageConfig.ICEBERG_REST_CATALOG_TOKEN,
                 )
             return cls._catalogs[key]
         raise ValueError(f"Unsupported catalog type: {catalog_type}")

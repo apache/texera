@@ -74,10 +74,12 @@ object ExecutorDeployment {
         )
       val preferredAddress = preferredAddressFor(workerIndex)
 
+      // The links of `op` are those of this execution. The config can be one of a checkpoint.
+      val configWithInputs = workerConfig.copy(inputs = op.inputs)
       val workflowWorker = if (isPythonBased) {
-        PythonWorkflowWorker.props(workerConfig)
+        PythonWorkflowWorker.props(configWithInputs)
       } else {
-        WorkflowWorker.props(workerConfig, replayInit)
+        WorkflowWorker.props(configWithInputs, replayInit)
       }
       // Note: At this point, we don't know if the actor is fully initialized.
       // Thus, the ActorRef returned from `coordinatorActorService.actorOf` is ignored.

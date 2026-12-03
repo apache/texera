@@ -44,8 +44,6 @@ object AccessControlResource extends LazyLogging {
 
   // Regex for the paths that require authorization
   private val wsapiWorkflowWebsocket: Regex = """.*/wsapi/workflow-websocket.*""".r
-  private val apiExecutionsStats: Regex = """.*/api/executions/[0-9]+/stats/[0-9]+.*""".r
-  private val apiExecutionsResultExport: Regex = """.*/api/executions/result/export.*""".r
   private val pveRoute: Regex = """^/?(?:auth/)?(?:api/|wsapi/)?pve(?:/.*)?$""".r
   // Path patterns whose cuid lives in the URL path rather than the query string.
   private val pvePvesCuidPath: Regex = """^/?(?:auth/)?(?:api/|wsapi/)?pve/pves/([0-9]+)$""".r
@@ -81,8 +79,7 @@ object AccessControlResource extends LazyLogging {
 
     path match {
       case jupyterPath(uid) => routeToJupyter(uid)
-      case wsapiWorkflowWebsocket() | apiExecutionsStats() | apiExecutionsResultExport() |
-          pveRoute() =>
+      case wsapiWorkflowWebsocket() | pveRoute() =>
         checkComputingUnitAccess(uriInfo, headers, bodyOpt)
       case _ =>
         logger.warn(s"No authorization logic for path: $path. Denying access.")

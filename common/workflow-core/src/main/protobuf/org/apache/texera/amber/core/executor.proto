@@ -44,3 +44,44 @@ message OpExecInitInfo {
     OpExecWithCode opExecWithCode = 2;
   }
 }
+
+// What an operator reads from outside the execution. The operator says what it reads, the compile
+// for an execution says where that is, and the Dashboard Service adds the links.
+message OperatorInputs {
+  // The files that the operator names, each once.
+  repeated InputFile files = 1;
+  // The files that a File Lister outputs. Absent: the operator is no File Lister.
+  FileListing listing = 2;
+  // The most columns that a row of a CSV file may have. Absent: the operator reads no CSV file.
+  optional int32 csvParserMaxColumns = 3;
+  // How to get a link to a file whose name the operator only learns during the execution. Absent:
+  // the operator reads no such file.
+  LinksByName linksByName = 4;
+}
+
+message InputFile {
+  option (scalapb.message).extends = "org.apache.texera.amber.core.executor.PrintsWithoutLink";
+  // What the operator calls the file: the URI that its name was resolved to.
+  string name = 1;
+  // The object that holds the file, s3://bucket/key.
+  string address = 2;
+  // The link to that object. Whoever has it can read the file until it expires, so it is a secret.
+  string url = 3;
+  // When the link expires, in milliseconds since the epoch.
+  int64 expiresAtMs = 4;
+}
+
+message FileListing {
+  // The dataset version, /dataset/ownerEmail/datasetName/versionName.
+  string versionPath = 1;
+  // The path of each file within the version.
+  repeated string files = 2;
+}
+
+message LinksByName {
+  option (scalapb.message).extends = "org.apache.texera.amber.core.executor.PrintsWithoutToken";
+  // The route of the File Service that gives a link to a file by its name.
+  string endpoint = 1;
+  // The token of the user who executes, with whose access the link is made. A secret.
+  string token = 2;
+}

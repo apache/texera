@@ -29,6 +29,7 @@ import com.google.common.cache.{
 }
 import com.google.common.util.concurrent.{ExecutionError, UncheckedExecutionException}
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.amber.util.IcebergUtil
 import org.apache.iceberg.catalog.Catalog
@@ -44,6 +45,9 @@ import scala.util.Try
   * catalog client, so a single JVM may hold several catalogs, one per warehouse it touches. Callers
   * that do not specify a warehouse use the configured default, preserving single-warehouse (non-BYO)
   * behavior.
+  *
+  * Where clients sign in ([[CatalogSignIn]]), a warehouse has one catalog for each token, so two
+  * executions never share a client.
   *
   * Only the REST catalog varies by warehouse; the hadoop and postgres catalogs are warehouse-agnostic
   * and ignore the warehouse argument.
@@ -117,15 +121,19 @@ object IcebergCatalogInstance extends LazyLogging {
   private def defaultWarehouse: String = StorageConfig.icebergRESTCatalogWarehouseName
 
   /**
-    * The cache key for a warehouse. Only the REST catalog is scoped to a warehouse;
-    * hadoop and postgres ignore it, so they must share one entry. Keying them by
-    * warehouse name would build a second, fully equivalent catalog per distinct name
-    * -- for postgres a second JdbcCatalog with its own connection pool, all pointing
-    * at the same database. Mirrors the Python side, which keys those under a constant.
+    * The cache key for a warehouse and the token its client signs in with. Only the REST catalog is
+    * scoped to a warehouse and asks who is calling; hadoop and postgres ignore both, so they must
+    * share one entry. Keying them by warehouse name would build a second, fully equivalent catalog
+    * per distinct name -- for postgres a second JdbcCatalog with its own connection pool, all
+    * pointing at the same database. Mirrors the Python side, which keys those under a constant.
     */
-  private def cacheKey(warehouse: String): String =
-    StorageConfig.icebergCatalogType match {
-      case "rest" => warehouse
+  private[storage] def cacheKey(
+      catalogType: String,
+      warehouse: String,
+      token: Option[CatalogToken]
+  ): String =
+    catalogType match {
+      case "rest" => (warehouse +: token.map(_.fingerprint).toSeq).mkString("/")
       case _      => SharedCatalogKey
     }
 
@@ -134,11 +142,19 @@ object IcebergCatalogInstance extends LazyLogging {
     *
     * @param warehouse the warehouse to obtain a catalog for; `None` uses the configured
     *                  default, mirroring the Python side's `Optional[str]`.
+    * @param namespace the namespace the catalog is used for, which decides who its client signs in
+    *                  as (see [[CatalogSignIn]]). `None` is for a service that uses all of them: on a
+    *                  computing unit, a client for no namespace cannot sign in.
     * @return the Iceberg catalog for that warehouse.
     */
-  def getInstance(warehouse: Option[String] = None): Catalog = {
+  def getInstance(warehouse: Option[String] = None, namespace: Option[String]): Catalog = {
     val name = warehouse.getOrElse(defaultWarehouse)
-    getOrLoad(catalogs, cacheKey(name), () => createCatalog(name))
+    val token = CatalogSignIn.tokenFor(namespace)
+    getOrLoad(
+      catalogs,
+      cacheKey(StorageConfig.icebergCatalogType, name, token),
+      () => createCatalog(name, token)
+    )
   }
 
   /**
@@ -166,7 +182,7 @@ object IcebergCatalogInstance extends LazyLogging {
         throw e.getCause
     }
 
-  private def createCatalog(warehouse: String): Catalog =
+  private def createCatalog(warehouse: String, token: Option[CatalogToken]): Catalog =
     StorageConfig.icebergCatalogType match {
       case "hadoop" =>
         IcebergUtil.createHadoopCatalog(
@@ -176,7 +192,8 @@ object IcebergCatalogInstance extends LazyLogging {
       case "rest" =>
         IcebergUtil.createRestCatalog(
           "texera_iceberg",
-          warehouse
+          warehouse,
+          token
         )
       case "postgres" =>
         IcebergUtil.createPostgresCatalog(
@@ -194,5 +211,8 @@ object IcebergCatalogInstance extends LazyLogging {
     * @param warehouse the warehouse to cache it under; `None` uses the configured default.
     */
   def replaceInstance(catalog: Catalog, warehouse: Option[String] = None): Unit =
-    catalogs.put(cacheKey(warehouse.getOrElse(defaultWarehouse)), catalog)
+    catalogs.put(
+      cacheKey(StorageConfig.icebergCatalogType, warehouse.getOrElse(defaultWarehouse), None),
+      catalog
+    )
 }

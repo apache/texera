@@ -19,29 +19,26 @@
 
 package org.apache.texera.web.service
 
-import com.fasterxml.jackson.databind.node.ObjectNode
-import org.apache.texera.amber.core.state.StateReferencing.literalReferences
+import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.core.state.StateReferencing
 import org.apache.texera.amber.core.storage.RepositoryMountManager
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
+import org.apache.texera.amber.core.workflow.{OperatorUpdate, PhysicalOp}
 import org.apache.texera.amber.engine.architecture.coordinator.{UpdateExecutorCompleted, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   UpdateExecutorRequest,
   WorkflowReconfigureRequest
 }
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.PAUSED
 import org.apache.texera.amber.engine.common.client.AmberClient
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.udf.UdfRepositoryDirectories
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.web.SubscriptionManager
-import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
-import org.apache.texera.web.model.websocket.request.ModifyLogicRequest
-import org.apache.texera.web.model.websocket.response.{
-  ModifyLogicCompletedEvent,
-  ModifyLogicResponse
-}
+import org.apache.texera.web.model.websocket.response.ModifyLogicCompletedEvent
 import org.apache.texera.web.storage.{ExecutionReconfigurationStore, ExecutionStateStore}
 
+import java.nio.file.Path
 import java.util.UUID
-import scala.util.{Failure, Success, Try}
 
 class ExecutionReconfigurationService(
     client: AmberClient,
@@ -56,94 +53,79 @@ class ExecutionReconfigurationService(
   // notifies the frontend when all workers of an operator complete reconfiguration
   registerCompletionDiffHandler()
 
-  // handles reconfigure workflow logic from frontend
-  // validate the modify logic request and notifies the frontend
-  // reconfigurations can only come when the workflow is paused,
-  // they are not actually performed until the workflow is resumed
-  def modifyOperatorLogic(modifyLogicRequest: ModifyLogicRequest): TexeraWebSocketEvent = {
-    val newOp = modifyLogicRequest.operator
-    val opId = newOp.operatorIdentifier
-    val currentOp = workflow.logicalPlan.getOperator(opId)
-    if (refersToLoopVariables(currentOp) || refersToLoopVariables(newOp)) {
-      ModifyLogicResponse(
-        opId.id,
-        isValid = false,
-        s"${currentOp.operatorInfo.userFriendlyName} refers to loop variables, so it can't be " +
-          "changed while the workflow runs."
-      )
-    } else {
-      // An operator that throws instead of returning Failure, such as one without a
-      // runtimeReconfiguration override, is reported as a rejected edit the same way.
-      val reconfiguredPhysicalOp =
-        Try(
-          currentOp.runtimeReconfiguration(
-            workflow.context.workflowId,
-            workflow.context.executionId,
-            currentOp,
-            newOp
-          )
-        ).flatten
-      reconfiguredPhysicalOp match {
-        case Failure(exception) =>
-          val reason = Option(exception.getMessage).getOrElse(exception.toString)
-          ModifyLogicResponse(opId.id, isValid = false, reason)
-        case Success(op) => {
-          stateStore.reconfigurationStore.updateState(old =>
-            old.copy(unscheduledReconfigurations = old.unscheduledReconfigurations :+ op)
-          )
-          ModifyLogicResponse(opId.id, isValid = true, "")
-        }
+  /**
+    * Takes a change to an operator that the Dashboard Service had compiled. Changes can only come while
+    * the execution is paused, and they are made when it is resumed.
+    *
+    * @throws IllegalStateException if the operator cannot be changed now, with why
+    */
+  def modifyOperator(update: OperatorUpdate): Unit =
+    synchronized {
+      val name = update.opId.logicalOpId.id
+      def refuse(reason: String): Nothing = throw new IllegalStateException(reason)
+      if (stateStore.metadataStore.getState.state != PAUSED) {
+        refuse(s"Operator $name can't be changed, because the execution is not paused.")
       }
+      val deployed = workflow.physicalPlan.operators.find(_.id == update.opId).getOrElse {
+        refuse(s"Operator $name can't be changed, because the execution does not have it.")
+      }
+      if (refersToLoopVariables(deployed)) {
+        refuse(
+          s"Operator $name refers to loop variables, so it can't be changed during an execution."
+        )
+      }
+      val changed = UdfRepositoryDirectories.putInto(update.applyTo(deployed), directoryOf)
+      stateStore.reconfigurationStore.updateState(old =>
+        old.copy(unscheduledReconfigurations = old.unscheduledReconfigurations :+ changed)
+      )
     }
-  }
 
   /**
-    * Whether `op`, in the deployed operator's place, refers to loop variables: its sidecar names
-    * one (the compiler's final one on the deployed operator, the parse's typed ones on an edit),
-    * or it sits inside a loop block and holds a whole-string `$name`. The rebuilt executor would
-    * parse the placeholders after the loop state that writes them into its setting has arrived
-    * (`OperatorExecutor.registerState`), so nothing would ever set them.
+    * Whether the workers of `op` write loop variables into its settings. A new executor would get none
+    * of those that have arrived already.
     */
-  private def refersToLoopVariables(op: LogicalOp): Boolean =
-    op.stateReferences.nonEmpty || (
-      workflow.logicalPlan.operatorsInsideLoopBlocks.contains(op.operatorIdentifier) &&
-        literalReferences(objectMapper.valueToTree[ObjectNode](op)).nonEmpty
-    )
+  private def refersToLoopVariables(op: PhysicalOp): Boolean =
+    op.opExecInitInfo match {
+      case OpExecWithClassName(_, settings) =>
+        !objectMapper.readTree(settings).path(StateReferencing.SIDECAR_PROPERTY).isEmpty
+      case _ => false
+    }
 
   // actually performs all reconfiguration requests the user made during pause
   // sends ModifyLogic messages to operators and workers,
   // see the Fries reconfiguration paper for the algorithm.
-  // Note: StateTransferFunc is currently not threaded through to the engine —
-  // the new UpdateExecutorRequest only carries (targetOpId, newOpExecInitInfo).
-  def performReconfigurationOnResume(): Unit = {
-    val reconfigurations = stateStore.reconfigurationStore.getState.unscheduledReconfigurations
-    if (reconfigurations.isEmpty) {
-      return
-    }
+  // Note: the state of the old executor is not transferred to the new one:
+  // UpdateExecutorRequest only carries (targetOpId, newOpExecInitInfo).
+  def performReconfigurationOnResume(): Unit =
+    synchronized {
+      val reconfigurations = stateStore.reconfigurationStore.getState.unscheduledReconfigurations
+      if (reconfigurations.isEmpty) {
+        return
+      }
 
-    val reconfigurationId = UUID.randomUUID().toString
-    val updateExecutorRequests = reconfigurations.map {
-      case (op, _) =>
+      val reconfigurationId = UUID.randomUUID().toString
+      val updateExecutorRequests = reconfigurations.map { op =>
         // An edited UDF may now name a repository, and its code already refers to the mount.
-        ensureMounted(op.mountLocators)
-        UpdateExecutorRequest(op.id, op.executableOpExecInitInfo)
-    }
-    dispatch(
-      WorkflowReconfigureRequest(
-        reconfiguration = updateExecutorRequests,
-        reconfigurationId = reconfigurationId
+        op.repositoryMounts.foreach(mounts => awaitMounted(mounts.locators))
+        UpdateExecutorRequest(op.id, op.opExecInitInfo)
+      }
+      dispatch(
+        WorkflowReconfigureRequest(
+          reconfiguration = updateExecutorRequests,
+          reconfigurationId = reconfigurationId
+        )
       )
-    )
 
-    // clear all un-scheduled reconfigurations, start a new reconfiguration ID
-    stateStore.reconfigurationStore.updateState(_ =>
-      ExecutionReconfigurationStore(currentReconfigId = Some(reconfigurationId))
-    )
-  }
+      // clear all un-scheduled reconfigurations, start a new reconfiguration ID
+      stateStore.reconfigurationStore.updateState(_ =>
+        ExecutionReconfigurationStore(currentReconfigId = Some(reconfigurationId))
+      )
+    }
 
-  // Seam for unit testing without a computing unit to mount into.
-  protected def ensureMounted(locators: Set[String]): Unit =
-    RepositoryMountManager.ensureAllMounted(locators)
+  // Seams for unit testing without a computing unit to mount into.
+  protected def directoryOf(locator: String): Path = RepositoryMountManager.mountPointOf(locator)
+  protected def awaitMounted(locators: Set[String]): Unit =
+    RepositoryMountManager.awaitMounted(locators)
 
   // Seam for unit testing the dispatch path without spinning up an AmberClient.
   protected def dispatch(request: WorkflowReconfigureRequest): Unit = {

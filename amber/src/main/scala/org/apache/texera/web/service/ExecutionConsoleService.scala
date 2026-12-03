@@ -29,19 +29,12 @@ import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, OperatorIdentity}
 import org.apache.texera.amber.core.workflow.WorkflowContext
-import org.apache.texera.amber.engine.architecture.coordinator.ExecutionStateUpdate
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.ConsoleMessageType.COMMAND
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ConsoleMessage,
   ConsoleMessageType,
   EvaluatePythonExpressionRequest,
   DebugCommandRequest => AmberDebugCommandRequest
-}
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
-  COMPLETED,
-  FAILED,
-  KILLED
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.{
@@ -58,12 +51,11 @@ import org.apache.texera.web.model.websocket.request.python.{
   PythonExpressionEvaluateRequest
 }
 import org.apache.texera.web.model.websocket.response.python.PythonExpressionEvaluateResponse
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.{SubscriptionManager, WebsocketInput}
 
 import java.time.Instant
-import java.util.concurrent.{ExecutorService, Executors}
+import java.util.concurrent.{ExecutorService, Executors, RejectedExecutionException, TimeUnit}
 import scala.collection.mutable
 
 /**
@@ -135,10 +127,14 @@ class ExecutionConsoleService(
   val bufferSize: Int = ApplicationConfig.operatorConsoleBufferSize
   val consoleMessageDisplayLength: Int = ApplicationConfig.consoleMessageDisplayLength
 
+  // Used by the writer thread alone.
   private val consoleMessageOpIdToWriterMap: mutable.Map[String, BufferedItemWriter[Tuple]] =
     mutable.Map()
 
   private val consoleWriterThread: ExecutorService = Executors.newSingleThreadExecutor()
+  private val CommitTimeoutSeconds = 60L
+
+  stateStore.recorder.beforeEnd(() => commitAndStop())
 
   private def getOrCreateWriter(opId: OperatorIdentity): BufferedItemWriter[Tuple] = {
     consoleMessageOpIdToWriterMap.getOrElseUpdate(
@@ -154,11 +150,6 @@ class ExecutionConsoleService(
           .createDocument(uri, ResultSchema.consoleMessagesSchema)
           .writer("console_messages")
           .asInstanceOf[BufferedItemWriter[Tuple]]
-        WorkflowExecutionsResource.insertOperatorExecutions(
-          workflowContext.executionId.id,
-          opId.id,
-          uri
-        )
         writer.open()
         writer
       }
@@ -206,45 +197,26 @@ class ExecutionConsoleService(
 
   }
 
-  addSubscription(
-    client.registerCallback[ExecutionStateUpdate] {
-      case ExecutionStateUpdate(state: WorkflowAggregatedState.Recognized)
-          if state == COMPLETED || state == FAILED || state == KILLED =>
-        logger.info("Workflow execution terminated. Commit console messages.")
-        consoleMessageOpIdToWriterMap.values.foreach { writer =>
-          try {
-            writer.close()
-          } catch {
-            case e: Exception =>
-              logger.error("Failed to close console message writer", e)
-          }
+  /**
+    * Commits the console messages and stops the writer thread. Messages may still be queued there,
+    * so the writers are closed behind them.
+    */
+  private def commitAndStop(): Unit = {
+    logger.info("Committing console messages.")
+    consoleWriterThread.execute(() =>
+      consoleMessageOpIdToWriterMap.values.foreach { writer =>
+        try writer.close()
+        catch {
+          case e: Exception => logger.error("Failed to close console message writer", e)
         }
-      case _ =>
-    }
-  )
-
-  override def unsubscribeAll(): Unit = {
-    consoleMessageOpIdToWriterMap.values.foreach { writer =>
-      try {
-        writer.close()
-      } catch {
-        case e: Exception =>
-          logger.error("Failed to close console message writer during unsubscribeAll", e)
       }
-    }
-    consoleMessageOpIdToWriterMap.clear()
-
-    super.unsubscribeAll()
-
+    )
     consoleWriterThread.shutdown()
-    try {
-      if (!consoleWriterThread.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-        consoleWriterThread.shutdownNow()
-      }
-    } catch {
-      case _: InterruptedException =>
-        consoleWriterThread.shutdownNow()
-        Thread.currentThread().interrupt()
+    // Bounded so a stuck write cannot hold up the end of the execution.
+    if (!consoleWriterThread.awaitTermination(CommitTimeoutSeconds, TimeUnit.SECONDS)) {
+      logger.warn(
+        s"The commit of the console messages exceeded ${CommitTimeoutSeconds}s; continuing in background"
+      )
     }
   }
 
@@ -290,20 +262,25 @@ class ExecutionConsoleService(
       opId: String,
       consoleMessage: ConsoleMessage
   ): ExecutionConsoleStore = {
-    // Write the original full message to the database
-    consoleWriterThread.execute(() => {
-      val writer = getOrCreateWriter(OperatorIdentity(opId))
-      try {
-        val tuple = new Tuple(
-          ResultSchema.consoleMessagesSchema,
-          Array(consoleMessage.toProtoString)
-        )
-        writer.putOne(tuple)
-      } catch {
-        case e: Exception =>
-          logger.error(s"Error while writing console message for operator $opId", e)
-      }
-    })
+    // Write the original full message to the storage
+    try {
+      consoleWriterThread.execute(() => {
+        val writer = getOrCreateWriter(OperatorIdentity(opId))
+        try {
+          val tuple = new Tuple(
+            ResultSchema.consoleMessagesSchema,
+            Array(consoleMessage.toProtoString)
+          )
+          writer.putOne(tuple)
+        } catch {
+          case e: Exception =>
+            logger.error(s"Error while writing console message for operator $opId", e)
+        }
+      })
+    } catch {
+      // The execution has ended, so commitAndStop has shut the thread down.
+      case _: RejectedExecutionException =>
+    }
 
     // Process the message (truncate if needed) and update store
     val truncatedMessage = processConsoleMessage(consoleMessage)

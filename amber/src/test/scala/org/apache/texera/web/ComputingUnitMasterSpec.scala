@@ -40,27 +40,25 @@ import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
-import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.TestOperators
 import org.apache.texera.amber.util.VirtualIdentityUtils
 import org.apache.texera.common.config.ApplicationConfig
-import org.apache.texera.dao.{MockTexeraDB, SqlServer}
-import org.apache.texera.dao.jooq.generated.Tables.{
-  USER,
-  WORKFLOW,
-  WORKFLOW_EXECUTIONS,
-  WORKFLOW_VERSION
+import org.apache.texera.dao.{SiteSettings, SqlServer}
+import org.apache.texera.web.resource.pythonvirtualenvironment.{
+  PveResource,
+  PveWebsocketResource,
+  UserPveResource
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
-import org.apache.texera.web.resource.pythonvirtualenvironment.{PveResource, PveWebsocketResource}
 import org.apache.texera.web.resource.{
+  PlanExecutionResource,
   SyncExecutionResource,
   WebsocketPayloadSizeTuner,
   WorkflowWebsocketResource
 }
+import org.apache.texera.web.service.EndExecutionsOnStop
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
+import org.eclipse.jetty.util.component.{ContainerLifeCycle, LifeCycle}
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.scalatest.BeforeAndAfterAll
@@ -70,9 +68,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{Millis, Seconds, Span}
 
 import java.lang.reflect.Proxy
-import java.net.URISyntaxException
 import java.nio.file.{Files, Path}
-import java.sql.Timestamp
 import java.util.concurrent.ConcurrentLinkedQueue
 import javax.servlet.http.{HttpServletRequest, HttpServletResponse}
 import javax.servlet.{DispatcherType, FilterChain, ServletContext, ServletContextEvent}
@@ -86,8 +82,7 @@ class ComputingUnitMasterSpec
     extends AnyFlatSpec
     with Matchers
     with BeforeAndAfterAll
-    with Eventually
-    with MockTexeraDB {
+    with Eventually {
 
   /**
     * The coordinator the `createAmberRuntime` tests build does its scheduling on a pekko
@@ -97,10 +92,9 @@ class ComputingUnitMasterSpec
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = Span(20, Seconds), interval = Span(100, Millis))
 
-  // ComputingUnitMaster.run schedules the result-cleanup task through AmberRuntime's
-  // process-wide actor system, and only touches `.scheduler`, so a plain ActorSystem is
-  // enough here; AmberRuntime.startActorMaster would additionally bind pekko artery on
-  // 2552 and join a cluster. Preserve and restore the shared reference because amber
+  // The `createAmberRuntime` tests use AmberRuntime's process-wide actor system. A plain
+  // ActorSystem is enough here; AmberRuntime.startActorMaster would additionally bind pekko
+  // artery on 2552 and join a cluster. Preserve and restore the shared reference because amber
   // suites share one JVM (same approach as WorkflowLifecycleManagerSpec).
   private lazy val testSystem: ActorSystem = ActorSystem("computing-unit-master-spec")
   private var previousActorSystem: AnyRef = _
@@ -119,12 +113,9 @@ class ComputingUnitMasterSpec
 
   override protected def afterAll(): Unit = {
     amberRuntimeActorSystemField.set(AmberRuntime, previousActorSystem)
-    // Terminating the system also cancels the recurring cleanup task run() scheduled.
     testSystem.terminate()
-    // run() repoints the JVM-wide SqlServer singleton at StorageConfig.jdbcUrl and closes the
-    // pool it replaced. Point it back at this suite's embedded database before tearing that down,
-    // so the singleton is never left aimed at production storage for whatever runs next.
-    initializeDBAndReplaceDSLContext()
+    // run() leaves the mark of a computing unit on the JVM, which logs whoever asks for the database.
+    SqlServer.withoutDatabase(new IllegalStateException("ComputingUnitMasterSpec has ended."))
     super.afterAll()
   }
 
@@ -139,29 +130,14 @@ class ComputingUnitMasterSpec
       getClass.getClassLoader
     )
 
-  /** The SqlServer singletons seen either side of the single run() call. */
-  private var sqlServerBeforeRun: AnyRef = _
-  private var sqlServerAfterRun: AnyRef = _
-
   /**
     * run() is driven exactly once against a real Dropwizard Environment (a mock would not
     * do: WebSocketUpgradeFilter.configureContext needs a live MutableServletContextHandler);
-    * every assertion below inspects the resulting wiring. Note that run() also repoints the
-    * JVM-wide SqlServer singleton at StorageConfig.jdbcUrl, so this suite requires the same
-    * reachable Postgres the amber CI job provisions; MockTexeraDB.withFixture points the
-    * singleton back at this suite's own database before each subsequent test, and afterAll points
-    * it back once more before shutting the pool down.
-    *
-    * One residual hazard is worth naming rather than hiding: initConnection CLOSES the pool it
-    * replaces, so a suite running concurrently in this JVM could lose its connection mid-test.
-    * amber sets neither `Test / fork` nor `Test / parallelExecution := false`, unlike every other
-    * module that mixes MockTexeraDB, so nothing in the build prevents that overlap.
+    * every assertion below inspects the resulting wiring.
     */
   private lazy val ranEnvironment: Environment = {
     val environment = newEnvironment("computing-unit-master-spec-run")
-    sqlServerBeforeRun = SqlServer.getInstance()
     master.run(new Configuration(), environment)
-    sqlServerAfterRun = SqlServer.getInstance()
     environment
   }
 
@@ -233,61 +209,6 @@ class ComputingUnitMasterSpec
       body
       collected()
     }
-
-  private def loggedAt[T](loggerName: String, level: Level)(body: => T): Seq[String] =
-    eventsLoggedAt(loggerName, level)(body).map(_.getFormattedMessage)
-
-  private val masterLoggerName = classOf[ComputingUnitMaster].getName
-
-  /**
-    * The cleanup helpers are private, and in production they are only reached through the
-    * scheduled task (which fires on a day-long interval) or the CLEANUP_ALL_EXECUTION_RESULTS
-    * branch (gated on a load-time val amber's unforked Test config cannot set), so they are
-    * invoked reflectively here.
-    */
-  private def invokeCleanupHelper(
-      name: String,
-      parameterTypes: Seq[Class[_]],
-      args: Seq[AnyRef]
-  ): Unit = {
-    val method = classOf[ComputingUnitMaster].getDeclaredMethod(name, parameterTypes: _*)
-    method.setAccessible(true)
-    try method.invoke(master, args: _*)
-    catch {
-      case invocation: java.lang.reflect.InvocationTargetException => throw invocation.getCause
-    }
-  }
-
-  private def dropCollections(result: String): Unit =
-    invokeCleanupHelper("dropCollections", Seq(classOf[String]), Seq(result))
-
-  private def deleteReplayLog(logLocation: String): Unit =
-    invokeCleanupHelper("deleteReplayLog", Seq(classOf[String]), Seq(logLocation))
-
-  private def recurringCheckExpiredResults(timeToLive: Int): Unit =
-    invokeCleanupHelper(
-      "recurringCheckExpiredResults",
-      Seq(java.lang.Integer.TYPE),
-      Seq(java.lang.Integer.valueOf(timeToLive))
-    )
-
-  private def cleanExecutions(
-      executions: List[WorkflowExecutions],
-      statusChangeFunc: Short => Short
-  ): Unit =
-    invokeCleanupHelper(
-      "cleanExecutions",
-      Seq(classOf[List[_]], classOf[Function1[_, _]]),
-      Seq(executions, statusChangeFunc)
-    )
-
-  private def execution(eid: Int, result: String, logLocation: String): WorkflowExecutions = {
-    val entry = new WorkflowExecutions()
-    entry.setEid(eid)
-    entry.setResult(result)
-    entry.setLogLocation(logLocation)
-    entry
-  }
 
   "parseArgs" should "return no options when the master receives no arguments" in {
     ComputingUnitMaster.parseArgs(Array.empty[String]) shouldBe Map.empty
@@ -560,7 +481,7 @@ class ComputingUnitMasterSpec
     )
   }
 
-  it should "register the Scala and loop-variable modules on the bootstrap object mapper" in {
+  it should "register the Scala module on the bootstrap object mapper" in {
     val bootstrap = new Bootstrap[Configuration](master)
 
     master.initialize(bootstrap)
@@ -568,33 +489,55 @@ class ComputingUnitMasterSpec
     bootstrap.getObjectMapper.getRegisteredModuleIds.asScala should contain(
       com.fasterxml.jackson.module.scala.DefaultScalaModule.getClass.getName
     )
-    // Jersey parses SyncExecutionResource's request body, a typed '$n' included, with this mapper.
-    bootstrap.getObjectMapper
-      .readValue("""{"limit":"$n","operatorType":"Limit"}""", classOf[LogicalOp])
-      .stateReferences shouldBe Map("/limit" -> "n")
   }
 
   "run" should "serve the Jersey resources under the /api prefix" in {
     ranEnvironment.jersey.getUrlPattern shouldBe "/api/*"
   }
 
-  it should "open its own connection to the configured storage database" in {
+  it should "leave the database alone, and log whoever asks for it" in {
     ranEnvironment
 
-    // MockTexeraDB has already installed a singleton for this suite, and nothing else runs
-    // between the two reads, so a second instance can only come from run() itself calling
-    // SqlServer.initConnection.
-    sqlServerAfterRun should not be theSameInstanceAs(sqlServerBeforeRun)
+    an[IllegalStateException] should be thrownBy SqlServer.getInstance()
+    // A site setting has a default, so nobody would notice that the one of the site is not used.
+    val events = eventsLoggedAt(ComputingUnitMaster.getClass.getName, Level.ERROR) {
+      SiteSettings.getInt("csv_parser_max_columns", 512) shouldBe 512
+    }
+    events should have size 1
+    events.head.getThrowableProxy.getStackTraceElementProxyArray
+      .map(_.getSTEAsString)
+      .mkString("\n") should include("SiteSettings")
   }
 
   it should "register the master's Jersey resource classes" in {
     ranEnvironment.jersey.getResourceConfig.getClasses.asScala should contain allOf (
       classOf[PveResource],
-      classOf[WorkflowExecutionsResource],
+      classOf[PlanExecutionResource],
       classOf[SyncExecutionResource],
       classOf[SessionHandler],
       classOf[RolesAllowedDynamicFeature]
     )
+  }
+
+  it should "leave the account's saved Python environments to the web application" in {
+    // On Kubernetes every request routed to a unit has to name one to pass the gateway's
+    // authorization, and the Environments page has no unit to name: served from here, the
+    // saved environments were unreachable (#9767). They are the web application's.
+    ranEnvironment.jersey.getResourceConfig.getClasses.asScala should not contain classOf[
+      UserPveResource
+    ]
+  }
+
+  it should "end its executions as soon as its server begins to stop" in {
+    // Only what listens to the server itself comes before the wait for the requests.
+    val listeners = new ConcurrentLinkedQueue[LifeCycle.Listener]
+    ranEnvironment
+      .lifecycle()
+      .attach(new ContainerLifeCycle {
+        override def addLifeCycleListener(listener: LifeCycle.Listener): Unit =
+          listeners.add(listener)
+      })
+    listeners.asScala.count(_.isInstanceOf[EndExecutionsOnStop]) shouldBe 1
   }
 
   it should "install the JWT auth feature and the session-user value factory" in {
@@ -703,239 +646,4 @@ class ComputingUnitMasterSpec
     stub(classOf[HttpServletResponse]) {
       case ("getStatus", _) => java.lang.Integer.valueOf(status)
     }
-
-  "dropCollections" should "skip an execution whose result pointer is empty" in {
-    // Without the early return an empty string parses to a missing node and the
-    // "results" lookup would blow up into a cleanup-failed warning.
-    loggedAt(masterLoggerName, Level.WARN)(dropCollections("")) shouldBe empty
-    loggedAt(masterLoggerName, Level.WARN)(dropCollections(null)) shouldBe empty
-  }
-
-  it should "accept an iceberg result pointer without warning" in {
-    val result =
-      """{"results":[{"storageType":"iceberg","storageKey":"k1"},
-        |{"storageType":"iceberg","storageKey":"k2"}]}""".stripMargin
-
-    loggedAt(masterLoggerName, Level.WARN)(dropCollections(result)) shouldBe empty
-  }
-
-  it should "warn instead of propagating when the result pointer is unparsable" in {
-    val events = eventsLoggedAt(masterLoggerName, Level.WARN)(dropCollections("{not json"))
-
-    events.map(_.getFormattedMessage) shouldBe Seq("result collection cleanup failed.")
-    // The cause is asserted, not just the text. "result collection cleanup failed." names
-    // neither the execution nor the pointer nor the failure, so the attached stack trace is
-    // the entire diagnostic content of this line -- and dropping the second argument (the
-    // one-arg Logger.warn overload) leaves the message identical and the operator blind.
-    events.head.getThrowableProxy should not be null
-  }
-
-  it should "warn instead of propagating on an unsupported storage type" in {
-    // The unsupported entry is the last one, so a loop that stopped early would also
-    // fail this expectation rather than silently reporting success.
-    val result =
-      """{"results":[{"storageType":"iceberg","storageKey":"k1"},
-        |{"storageType":"mongodb","storageKey":"k2"}]}""".stripMargin
-
-    val messages = loggedAt(masterLoggerName, Level.WARN)(dropCollections(result))
-
-    messages shouldBe Seq("result collection cleanup failed.")
-  }
-
-  it should "stay silent about an unparsable pointer once warn logging is switched off" in {
-    // A failed cleanup is advisory, so it has to sit at warn and vanish completely when
-    // TEXERA_SERVICE_LOG_LEVEL is raised to error; the warn-level tests above pass just as
-    // well if the catch block is promoted to logger.error, which would keep shouting at a
-    // deployment that asked for quiet. The swallow still has to hold with logging off.
-    val events = eventsLoggedAt(masterLoggerName, Level.ERROR) {
-      noException should be thrownBy dropCollections("{not json")
-    }
-
-    events shouldBe empty
-  }
-
-  "deleteReplayLog" should "skip an execution with no log location" in {
-    // Without the early return the empty location becomes a scheme-less URI and the
-    // storage lookup would blow up into a delete-failed warning.
-    loggedAt(masterLoggerName, Level.WARN)(deleteReplayLog("")) shouldBe empty
-    loggedAt(masterLoggerName, Level.WARN)(deleteReplayLog(null)) shouldBe empty
-  }
-
-  it should "delete the log folder the location points at" in {
-    val logFolder: Path = Files.createTempDirectory("computing-unit-master-spec-log")
-    Files.createFile(logFolder.resolve("0.log"))
-
-    val messages =
-      loggedAt(masterLoggerName, Level.WARN)(deleteReplayLog(logFolder.toUri.toString))
-
-    messages shouldBe empty
-    Files.exists(logFolder) shouldBe false
-  }
-
-  it should "warn instead of propagating when the log location is unusable" in {
-    // A scheme-less location cannot be resolved to any record storage.
-    val events = eventsLoggedAt(masterLoggerName, Level.WARN)(deleteReplayLog("no-scheme/logs"))
-
-    events.map(_.getFormattedMessage) shouldBe Seq("failed to delete log at no-scheme/logs")
-    // As in dropCollections, the cause is asserted and not merely the text: the message says
-    // which location failed but nothing about why, so dropping the throwable argument would
-    // leave an advisory line that cannot be acted on.
-    events.head.getThrowableProxy should not be null
-  }
-
-  it should "propagate a syntactically invalid log location instead of warning it" in {
-    // Documented, NOT endorsed. `new URI(logLocation)` sits outside the try, so this is the
-    // one failure mode deleteReplayLog does not swallow: the checked URISyntaxException
-    // travels out through cleanExecutions' foreach and aborts the cleanup of every remaining
-    // execution in the batch, which reads as an oversight next to the advisory warn every
-    // other failure here gets. Pinned because it is invisible otherwise -- the four other
-    // inputs this suite uses are all syntactically valid -- and because a fix should be a
-    // deliberate change to this test, not a silent one. `new URI` rejects the space at index 3.
-    an[URISyntaxException] should be thrownBy deleteReplayLog("has space/logs")
-  }
-
-  it should "stay silent about an unusable location once warn logging is switched off" in {
-    // Same contract as the dropCollections case: the delete failure is advisory, so raising
-    // the service log level to error must silence it outright rather than merely reword it.
-    val events = eventsLoggedAt(masterLoggerName, Level.ERROR) {
-      noException should be thrownBy deleteReplayLog("no-scheme/logs")
-    }
-
-    events shouldBe empty
-  }
-
-  "cleanExecutions" should "clean every execution it is handed" in {
-    val executions = List(
-      execution(eid = 90001, result = "{not json", logLocation = "no-scheme/first"),
-      execution(eid = 90002, result = "{not json", logLocation = "no-scheme/second")
-    )
-
-    val messages =
-      loggedAt(masterLoggerName, Level.WARN)(cleanExecutions(executions, identity))
-
-    // Two entries, so a fold that stopped after the head would show up here.
-    messages shouldBe Seq(
-      "result collection cleanup failed.",
-      "failed to delete log at no-scheme/first",
-      "result collection cleanup failed.",
-      "failed to delete log at no-scheme/second"
-    )
-  }
-
-  it should "clear the stored pointers and rewrite the status of the persisted execution" in {
-    // ExecutionsMetadataPersistService swallows every throwable, so with no row behind the
-    // eid the update step is indistinguishable from a no-op; only a real row shows that the
-    // pointers are cleared and the status is run through statusChangeFunc.
-    val eid = seedExecution(
-      result = """{"results":[]}""",
-      logLocation = "file:///seeded-log",
-      status = 3
-    )
-
-    cleanExecutions(
-      // Empty pointers on the POJO: the update step reads the row, not the POJO, and this
-      // keeps dropCollections/deleteReplayLog out of the way of what is being asserted.
-      List(execution(eid.intValue(), result = "", logLocation = "")),
-      statusByte => (statusByte + 1).toShort
-    )
-
-    val updated = storedExecution(eid)
-    updated.getResult shouldBe ""
-    updated.getLogLocation shouldBe null
-    updated.getStatus shouldBe 4.toShort
-  }
-
-  /**
-    * Seeds one workflow_executions row plus the user/workflow/version parents its foreign
-    * keys require, and returns the generated eid. `lastUpdateAgeMillis` stays far below
-    * result-cleanup.ttl-in-seconds (a day), so the cleanup task run() scheduled never
-    * selects these rows and cannot clear one behind a test's back.
-    */
-  private def seedExecution(
-      result: String,
-      logLocation: String,
-      status: Short,
-      lastUpdateAgeMillis: Long = 0
-  ): Integer = {
-    val context = getDSLContext
-    val now = System.currentTimeMillis()
-    // The user email is UNIQUE, so every seeded row needs its own parents.
-    val tag = "computing-unit-master-spec-" + java.util.UUID.randomUUID()
-    val uid = context
-      .insertInto(USER)
-      .set(USER.NAME, "computing-unit-master-spec")
-      .set(USER.EMAIL, tag + "@example.com")
-      .returning(USER.UID)
-      .fetchOne()
-      .getUid
-    val wid = context
-      .insertInto(WORKFLOW)
-      .set(WORKFLOW.NAME, "computing-unit-master-spec")
-      .set(WORKFLOW.CONTENT, "{}")
-      .returning(WORKFLOW.WID)
-      .fetchOne()
-      .getWid
-    val vid = context
-      .insertInto(WORKFLOW_VERSION)
-      .set(WORKFLOW_VERSION.WID, wid)
-      .set(WORKFLOW_VERSION.CONTENT, "{}")
-      .returning(WORKFLOW_VERSION.VID)
-      .fetchOne()
-      .getVid
-    context
-      .insertInto(WORKFLOW_EXECUTIONS)
-      .set(WORKFLOW_EXECUTIONS.VID, vid)
-      .set(WORKFLOW_EXECUTIONS.UID, uid)
-      .set(WORKFLOW_EXECUTIONS.STATUS, java.lang.Short.valueOf(status))
-      .set(WORKFLOW_EXECUTIONS.RESULT, result)
-      .set(WORKFLOW_EXECUTIONS.LOG_LOCATION, logLocation)
-      .set(WORKFLOW_EXECUTIONS.ENVIRONMENT_VERSION, "computing-unit-master-spec")
-      .set(WORKFLOW_EXECUTIONS.STARTING_TIME, new Timestamp(now - lastUpdateAgeMillis))
-      .set(WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME, new Timestamp(now - lastUpdateAgeMillis))
-      .returning(WORKFLOW_EXECUTIONS.EID)
-      .fetchOne()
-      .getEid
-  }
-
-  private def storedExecution(eid: Integer): WorkflowExecutions =
-    getDSLContext
-      .selectFrom(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.EID.eq(eid))
-      .fetchOneInto(classOf[WorkflowExecutions])
-
-  "recurringCheckExpiredResults" should "clean the executions past the time to live without touching their status" in {
-    val eid = seedExecution(
-      result = """{"results":[]}""",
-      logLocation = "file:///seeded-recurring-log",
-      status = 3,
-      lastUpdateAgeMillis = 10000
-    )
-
-    // A time to live of zero makes this row expired for the call under test while leaving it
-    // well inside the day-long window the task run() scheduled uses, so the two can never
-    // select the same row and the background task cannot make this assertion pass.
-    recurringCheckExpiredResults(timeToLive = 0)
-
-    val updated = storedExecution(eid)
-    updated.getResult shouldBe ""
-    updated.getLogLocation shouldBe null
-    // The recurring path passes the status through unchanged, unlike the post-restart path,
-    // which flips anything incomplete to FAILED.
-    updated.getStatus shouldBe 3.toShort
-  }
-
-  it should "leave an execution that is still inside the time to live alone" in {
-    val eid = seedExecution(
-      result = """{"results":[]}""",
-      logLocation = "file:///seeded-fresh-log",
-      status = 3,
-      lastUpdateAgeMillis = 10000
-    )
-
-    recurringCheckExpiredResults(timeToLive = 3600)
-
-    val untouched = storedExecution(eid)
-    untouched.getResult shouldBe """{"results":[]}"""
-    untouched.getLogLocation shouldBe "file:///seeded-fresh-log"
-  }
 }

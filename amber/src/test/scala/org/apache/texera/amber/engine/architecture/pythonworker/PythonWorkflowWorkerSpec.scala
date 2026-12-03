@@ -35,6 +35,8 @@ import org.apache.pekko.actor.{
 import org.apache.pekko.testkit.{ImplicitSender, TestActorRef, TestKit, TestProbe}
 import org.apache.texera.amber.clustering.SingleNodeListener
 import org.apache.texera.amber.core.WorkflowRuntimeException
+import org.apache.texera.amber.core.executor.{LinksByName, OperatorInputs}
+import org.apache.texera.amber.core.storage.ExecutionSignIn
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor
@@ -55,6 +57,7 @@ import org.apache.texera.amber.engine.architecture.scheduling.config.WorkerConfi
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
 import org.apache.texera.amber.operator.TestOperators
+import org.apache.texera.auth.CatalogToken
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.common.config.{PythonUtils, UdfConfig}
 import org.scalatest.BeforeAndAfterAll
@@ -66,6 +69,7 @@ import java.io.{InputStream, OutputStream}
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
+import java.util.Base64
 import java.util.concurrent.{ExecutorService, TimeUnit}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.concurrent.duration._
@@ -607,10 +611,99 @@ class PythonWorkflowWorkerSpec
     ack.queuedCredit shouldBe 0L
   }
 
+  /**
+    * What a Python process is started with: its arguments, its environment and its input, as the process
+    * itself sees them.
+    */
+  private def startedWith(
+      name: String,
+      signIn: Option[ExecutionSignIn]
+  ): (String, String, String) = {
+    val seen = Files.createTempDirectory("python-worker-spec")
+    standInInterpreter(
+      name,
+      s"""echo "$$@" > '$seen/arguments'
+         |env > '$seen/environment'
+         |cat > '$seen/input.part' && mv '$seen/input.part' '$seen/input'""".stripMargin
+    )
+    val worker = newWorker(failureConfig(name, name).copy(catalogSignIn = signIn)).underlyingActor
+    worker.startProxyServer()
+    openPort(worker, freePort)
+    try {
+      worker.startPythonProcess()
+      awaitCond(Files.exists(seen.resolve("input")), 15.seconds)
+      def read(file: String): String = Files.readString(seen.resolve(file))
+      (read("arguments"), read("environment"), read("input"))
+    } finally deleteRecursively(seen)
+  }
+
+  it should "give a Python process the token of its execution on its input, and only there" in {
+    val token = CatalogToken("token-of-42")
+    val (arguments, environment, input) =
+      startedWith("py-signs-in", Some(ExecutionSignIn("execution-42", token)))
+
+    input shouldBe token.value
+    val settings = new String(
+      Base64.getDecoder.decode(arguments.trim.split(" ").last),
+      StandardCharsets.UTF_8
+    )
+    settings should include("workerId")
+    Seq(arguments, settings, environment).foreach(_ should not include token.value)
+  }
+
+  it should "give a Python process no input where nobody signs in" in {
+    val (_, _, input) = startedWith("py-does-not-sign-in", signIn = None)
+
+    input shouldBe ""
+  }
+
+  it should "leave it to the exit code that a Python process ended before it read its token" in {
+    val name = "py-ends-at-once"
+    standInInterpreter(name, "exec 0<&-\nexit 3")
+    val signIn = ExecutionSignIn("execution-42", CatalogToken("t" * 1000000))
+    val s = supervise(held =>
+      new ProcessOnlyWorker(failureConfig(name, name).copy(catalogSignIn = Some(signIn)), held)
+    )
+    try messagesOf(s.failures.expectMsgType[Throwable](15.seconds)) should include("code 3")
+    finally stopQuietly(s)
+  }
+
   it should "refuse to load from a checkpoint" in {
     val worker = newWorker(config())
 
     a[NotImplementedError] should be thrownBy worker.underlyingActor.loadFromCheckpoint(null)
+  }
+
+  it should "let only the process of an operator that may ask for links by name do so" in {
+    val name = "py-links-by-name"
+    val found = Files.createTempFile("python-workflow-worker-spec", ".txt")
+    standInInterpreter(
+      name,
+      s"""echo "$$TEXERA_LINKS_BY_NAME_ENDPOINT|$$TEXERA_LINKS_BY_NAME_TOKEN|$$*" > '$found'"""
+    )
+    def processFinds(inputs: OperatorInputs): List[String] = {
+      val s = supervise(held =>
+        new ProcessOnlyWorker(failureConfig(name, name).copy(inputs = inputs), held)
+      )
+      try {
+        // The stand-in is done when its exit is reported.
+        s.failures.expectMsgType[Throwable](15.seconds)
+        Files.readString(found).trim.split("\\|", -1).toList
+      } finally stopQuietly(s)
+    }
+
+    try {
+      val List(endpoint, token, arguments) =
+        processFinds(
+          OperatorInputs(linksByName = Some(LinksByName("http://file-service", "t0ken")))
+        )
+      (endpoint, token) shouldBe (("http://file-service", "t0ken"))
+      // Everybody on the machine can see the arguments of a process.
+      arguments should not include "t0ken"
+      new String(Base64.getDecoder.decode(arguments.split(" ").last)) should not include "t0ken"
+
+      processFinds(OperatorInputs()).take(2) shouldBe List("", "")
+    } finally Files.delete(found)
   }
 
   // ---------------------------------------------------------------------------

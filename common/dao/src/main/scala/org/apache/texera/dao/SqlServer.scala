@@ -75,16 +75,25 @@ class SqlServer private (url: String, user: String, password: String) {
 }
 
 object SqlServer {
-  private var instance: Option[SqlServer] = None
+  // The connections of this process, or what it throws instead of giving one.
+  @volatile private var instance: Either[() => RuntimeException, SqlServer] =
+    Left(() => new IllegalStateException("SqlServer.initConnection was not called."))
 
   def initConnection(url: String, user: String, password: String): Unit = {
     instance.foreach(_.close())
-    instance = Some(new SqlServer(url, user, password))
+    instance = Right(new SqlServer(url, user, password))
   }
 
-  def getInstance(): SqlServer = {
-    instance.get
+  /**
+    * Says that this process works without the database, as a computing unit does. It is a mistake to
+    * ask for a connection there, so [[getInstance]] throws `mistake` from now on.
+    */
+  def withoutDatabase(mistake: => RuntimeException): Unit = {
+    instance.foreach(_.close())
+    instance = Left(() => mistake)
   }
+
+  def getInstance(): SqlServer = instance.fold(mistake => throw mistake(), identity)
 
   /**
     * A utility function for create a transaction block using given sql context

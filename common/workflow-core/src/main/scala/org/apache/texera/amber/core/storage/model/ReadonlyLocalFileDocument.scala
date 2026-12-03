@@ -26,8 +26,9 @@ import java.net.URI
   * ReadonlyLocalFileDocument provides a read-only abstraction over a local file.
   * The data type T is not required, as all iterator-related methods are unsupported
   */
-private[storage] class ReadonlyLocalFileDocument(uri: URI)
-    extends ReadonlyVirtualDocument[Nothing] {
+private[core] class ReadonlyLocalFileDocument(uri: URI)
+    extends ReadonlyVirtualDocument[Nothing]
+    with AutoCloseable {
 
   /**
     * Get the URI of the corresponding document.
@@ -66,4 +67,7 @@ private[storage] class ReadonlyLocalFileDocument(uri: URI)
 
   override def getCount: Long =
     throw new NotImplementedError("getCount is not supported for ReadonlyLocalFileDocument")
+
+  /** Nothing to do: the file is not a copy. */
+  override def close(): Unit = {}
 }

@@ -51,11 +51,12 @@ mkdir -p "$repo/bin/single-node/examples" "$repo/bin/observability/parca" "$repo
     >> bin/single-node/docker-compose.yml
   echo "scrape_configs: []" > bin/observability/parca/parca.yaml
   printf 'TEXERA_SERVICE_LOG_LEVEL=INFO\nIMAGE_TAG=latest\n' > bin/single-node/.env
-  for f in nginx.conf litellm-config.yaml LICENSE DISCLAIMER README.md; do
+  for f in docker-compose.catalog-auth.yml catalog-auth-setup.sh nginx.conf litellm-config.yaml \
+    LICENSE DISCLAIMER README.md; do
     echo "$f" > "bin/single-node/$f"
   done
   printf '#!/usr/bin/env bash\necho load\n' > bin/single-node/examples/load-examples.sh
-  chmod +x bin/single-node/examples/load-examples.sh
+  chmod +x bin/single-node/examples/load-examples.sh bin/single-node/catalog-auth-setup.sh
   echo "CREATE TABLE t();" > sql/texera_ddl.sql
   echo "ALTER TABLE t;" > "sql/updates/01-ünïcode.sql"
   echo "NOTICE" > NOTICE
@@ -128,8 +129,9 @@ else
 fi
 if [[ -f "$b/sql/updates/01-ünïcode.sql" && -x "$b/examples/load-examples.sh" && -f "$b/NOTICE" && -f "$b/licenses/LICENSE-BSD-3-Clause.txt" \
   && -f "$b/observability/parca/parca.yaml" && ! -e "$b/README.md.tmp" ]] \
+  && [[ -f "$b/docker-compose.catalog-auth.yml" && -f "$b/catalog-auth-setup.sh" ]] \
   && [[ "$(cat "$b/README.md")" == "README.md" ]]; then
-  pass "bundle carries sql/, examples/ (still executable), observability/, NOTICE, licenses/ and the single-node README"
+  pass "bundle carries sql/, examples/ (still executable), observability/, the catalog-auth overlay, NOTICE, licenses/ and the single-node README"
 else
   failed "bundle contents incomplete"
 fi

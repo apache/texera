@@ -20,9 +20,10 @@
 package org.apache.texera.amber.engine.e2e
 
 import com.twitter.util.{Await, Duration, Promise, Return, Throw, Try}
+import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.pekko.actor.ActorSystem
 import org.apache.texera.amber.core.executor.OpExecInitInfo
-import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.storage.{DatasetVersionLister, DocumentFactory}
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{
@@ -30,7 +31,12 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflow.{
+  PhysicalPlanCodec,
+  PortIdentity,
+  WorkflowContext,
+  WorkflowSettings
+}
 import org.apache.texera.amber.engine.architecture.coordinator.{
   CoordinatorConfig,
   ExecutionStateUpdate,
@@ -50,33 +56,19 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
-import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.{
-  UserDao,
-  WorkflowDao,
-  WorkflowExecutionsDao,
-  WorkflowVersionDao
-}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  WorkflowExecutions,
-  WorkflowVersion,
-  Workflow => WorkflowPojo
-}
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
-import org.apache.texera.amber.core.storage.ExecutionResultUris.getResultUriByLogicalPortId
-import org.apache.texera.web.service.ExecutionResultService
+import org.apache.texera.web.service.WorkflowExecutionService
+import org.apache.texera.web.storage.ResultUris
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
 
 object TestUtils {
 
   /**
     * A WorkflowContext whose workflow- and execution-id are both `id`. Each e2e
     * suite passes a distinct id so its results land in a disjoint storage
-    * keyspace (`vfs:///wid/{id}/eid/{id}/...`) and disjoint DB rows, letting the
-    * suites run concurrently without colliding on the shared Iceberg catalog.
+    * keyspace (`vfs:///wid/{id}/eid/{id}/...`), letting the suites run
+    * concurrently without colliding on the shared Iceberg catalog.
     */
   def workflowContext(
       id: Int,
@@ -91,33 +83,52 @@ object TestUtils {
   def buildWorkflow(
       operators: List[LogicalOp],
       links: List[LogicalLink],
-      context: WorkflowContext
+      context: WorkflowContext,
+      lister: DatasetVersionLister = versionPath => throw new FileNotFoundException(versionPath)
   ): Workflow = {
-    // the scan sources in these tests read fixture files on the local disk
-    val workflowCompiler = new WorkflowCompiler(context, TestOperators.fixtureFileResolver)
-    // Execution path: strict, fail-fast on compilation errors. Strict guarantees
-    // a defined physicalPlan (errors throw rather than clearing it).
-    val compilationResult = workflowCompiler.compile(
-      LogicalPlanPojo(operators, links, List(), List()),
-      CompilationErrorHandling.Strict
-    )
-    Workflow.fromCompilationResult(context, compilationResult)
+    // As on a computing unit, what the tests execute was written as text and read back.
+    val execution =
+      WorkflowExecutionService.readPlan(planOf(operators, links, context, lister), context.cuid)
+    Workflow(execution.context, execution.plan)
   }
 
+  /** The plan of a workflow, as a computing unit gets it to execute it. */
+  def planOf(
+      operators: List[LogicalOp],
+      links: List[LogicalLink],
+      context: WorkflowContext,
+      lister: DatasetVersionLister = versionPath => throw new FileNotFoundException(versionPath)
+  ): String = {
+    // the scan sources in these tests read fixture files on the local disk
+    val purpose = CompileFor.Execution(
+      TestOperators.fixtureFileResolver,
+      versionPath => throw new FileNotFoundException(versionPath),
+      TestOperators.fixtureFileLocator,
+      lister
+    )
+    val compiled = new WorkflowCompiler(context, purpose)
+      .compile(LogicalPlanPojo(operators, links, List(), List()))
+    PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
+  }
+
+  /** The operators whose results are kept: the last ones, as `buildWorkflow` names no others. */
+  private def terminalOperatorIds(workflow: Workflow): Set[OperatorIdentity] =
+    workflow.context.workflowSettings.outputPortsNeedingStorage.map(_.opId.logicalOpId)
+
   /**
-    * Resolve and read each operator's external RESULT document at `executionId`,
+    * Resolve and read each operator's external RESULT document among `resultUris`,
     * applying `extract` to the opened document. Operators with no external
     * RESULT uri (e.g. one whose output wasn't materialized) are omitted. Shared
     * by the e2e specs so the lookup-open-extract block doesn't drift between
     * copies.
     */
   def readMaterializedResults[T](
-      executionId: ExecutionIdentity,
+      resultUris: ResultUris,
       operatorIds: Iterable[OperatorIdentity],
       extract: VirtualDocument[Tuple] => T
   ): Map[OperatorIdentity, T] =
     operatorIds.flatMap { opId =>
-      getResultUriByLogicalPortId(executionId, opId, PortIdentity()).map { uri =>
+      resultUris.of(opId, PortIdentity()).map { uri =>
         opId -> extract(
           DocumentFactory.openDocument(uri)._1.asInstanceOf[VirtualDocument[Tuple]]
         )
@@ -128,10 +139,13 @@ object TestUtils {
     * Convenience over `readMaterializedResults` for the common case: read each
     * terminal operator's result of `workflow` as a `List[Tuple]`.
     */
-  def readMaterializedResults(workflow: Workflow): Map[OperatorIdentity, List[Tuple]] =
+  def readMaterializedResults(
+      resultUris: ResultUris,
+      workflow: Workflow
+  ): Map[OperatorIdentity, List[Tuple]] =
     readMaterializedResults(
-      workflow.context.executionId,
-      workflow.logicalPlan.getTerminalOperatorIds,
+      resultUris,
+      terminalOperatorIds(workflow),
       _.get().toList
     )
 
@@ -167,19 +181,10 @@ object TestUtils {
     )
     try {
       client.registerCallback[FatalError](evt => completion.updateIfEmpty(Throw(evt.e)))
-      // The engine emits `OperatorPortResultUriAvailable` for each
-      // materialized output port; production wires this to a DB insert in
-      // `ExecutionResultService.persistOperatorPortResultUri`. The e2e
-      // harness doesn't construct an `ExecutionResultService` (it builds an
-      // `AmberClient` directly), so register the same callback here so the
-      // post-completion `readMaterializedResults` lookup via
-      // `getResultUriByLogicalPortId` finds the rows.
-      registerResultUriPersistence(client, workflow.context.executionId)
+      val resultUris = resultUrisOf(client)
       client.registerCallback[ExecutionStateUpdate](evt => {
         if (evt.state == COMPLETED) {
-          completion.updateIfEmpty(
-            Try(readMaterializedResults(workflow.context.executionId, operatorIds, extract))
-          )
+          completion.updateIfEmpty(Try(readMaterializedResults(resultUris, operatorIds, extract)))
         }
       })
       Await.result(client.coordinatorInterface.startWorkflow(EmptyRequest(), ()))
@@ -190,16 +195,17 @@ object TestUtils {
   }
 
   /**
-    * Mirror the production `OperatorPortResultUriAvailable` → DB write that
-    * `ExecutionResultService.persistOperatorPortResultUri` does, but driven
-    * from a test-owned `AmberClient`. Specs that build their own client
-    * (the harness above, or `shouldReconfigure` for the pause/resume flow)
-    * call this so subsequent `getResultUriByLogicalPortId` lookups succeed.
+    * Where the results of the execution of `client` are, as its engine reports them. Production keeps
+    * them in the same way (`ExecutionResultService.attachToExecution`). Has to be called before the
+    * workflow starts.
     */
-  def registerResultUriPersistence(client: AmberClient, executionId: ExecutionIdentity): Unit =
+  def resultUrisOf(client: AmberClient): ResultUris = {
+    val resultUris = new ResultUris
     client.registerCallback[OperatorPortResultUriAvailable](evt =>
-      ExecutionResultService.persistOperatorPortResultUri(executionId, evt)
+      resultUris.add(evt.globalPortId, evt.uri)
     )
+    resultUris
+  }
 
   /**
     * Convenience over `runWorkflowAndReadResults` for the common case: run
@@ -213,84 +219,10 @@ object TestUtils {
     runWorkflowAndReadResults(
       system,
       workflow,
-      workflow.logicalPlan.getTerminalOperatorIds,
+      terminalOperatorIds(workflow),
       _.get().toList,
       completionTimeout
     )
-
-  /**
-    * If a test case accesses the user system through singleton resources that cache the DSLContext (e.g., executes a
-    * workflow, which accesses WorkflowExecutionsResource), we use a separate texera_db specifically for such test cases.
-    * Note such test cases need to clean up the database at the end of running each test case.
-    *
-    * This backs the e2e specs with MockTexeraDB's embedded Postgres instead of an external test Postgres
-    * (depends on #4179).
-    */
-  def initiateTexeraDBForTestCases(): Unit = {
-    org.apache.texera.dao.MockTexeraDB.ensureInitialized()
-    val embedded = org.apache.texera.dao.MockTexeraDB.getDBInstance
-
-    val dbName =
-      "texera_db_for_test_cases_" + java.util.UUID.randomUUID().toString.replace("-", "")
-
-    org.apache.texera.dao.MockTexeraDB.createTestDatabase(dbName)
-
-    SqlServer.initConnection(
-      embedded.getJdbcUrl("postgres", dbName),
-      "postgres",
-      ""
-    )
-  }
-
-  // All fixture rows for one suite share `id` as uid/wid/vid/eid; the email is
-  // derived from it so concurrent suites don't collide on the unique email key.
-  def testUser(id: Int): User = {
-    val user = new User
-    user.setUid(Integer.valueOf(id))
-    user.setName(s"test_user_$id")
-    user.setRole(UserRoleEnum.ADMIN)
-    user.setEmail(s"test_user_$id@test.com")
-    user
-  }
-
-  def testWorkflowEntry(id: Int): WorkflowPojo = {
-    val workflow = new WorkflowPojo
-    workflow.setName("test workflow")
-    workflow.setWid(Integer.valueOf(id))
-    workflow.setContent("test workflow content")
-    workflow.setDescription("test description")
-    workflow
-  }
-
-  def testWorkflowVersionEntry(id: Int): WorkflowVersion = {
-    val workflowVersion = new WorkflowVersion
-    workflowVersion.setWid(Integer.valueOf(id))
-    workflowVersion.setVid(Integer.valueOf(id))
-    workflowVersion.setContent("test version content")
-    workflowVersion
-  }
-
-  def testWorkflowExecutionEntry(id: Int): WorkflowExecutions = {
-    val workflowExecution = new WorkflowExecutions
-    workflowExecution.setEid(Integer.valueOf(id))
-    workflowExecution.setVid(Integer.valueOf(id))
-    workflowExecution.setUid(Integer.valueOf(id))
-    workflowExecution.setStatus(3.toByte)
-    workflowExecution.setEnvironmentVersion("test engine")
-    workflowExecution
-  }
-
-  def setUpWorkflowExecutionData(id: Int): Unit = {
-    val dslConfig = SqlServer.getInstance().context.configuration()
-    val userDao = new UserDao(dslConfig)
-    val workflowDao = new WorkflowDao(dslConfig)
-    val workflowExecutionsDao = new WorkflowExecutionsDao(dslConfig)
-    val workflowVersionDao = new WorkflowVersionDao(dslConfig)
-    userDao.insert(testUser(id))
-    workflowDao.insert(testWorkflowEntry(id))
-    workflowVersionDao.insert(testWorkflowVersionEntry(id))
-    workflowExecutionsDao.insert(testWorkflowExecutionEntry(id))
-  }
 
   /**
     * Returns a Promise that completes the next time the client emits an
@@ -338,12 +270,12 @@ object TestUtils {
     )
     // Timeout for control-command acks (start/pause/reconfigure/resume).
     val commandTimeout = Duration.fromSeconds(30)
-    registerResultUriPersistence(client, workflow.context.executionId)
+    val resultUris = resultUrisOf(client)
     val completion = Promise[Unit]()
     var result: Map[OperatorIdentity, List[Tuple]] = null
     client.registerCallback[ExecutionStateUpdate](evt => {
       if (evt.state == COMPLETED) {
-        result = readMaterializedResults(workflow)
+        result = readMaterializedResults(resultUris, workflow)
         completion.setDone()
       }
     })
@@ -383,17 +315,4 @@ object TestUtils {
     Await.result(completion, Duration.fromMinutes(1))
     result
   }
-
-  def cleanupWorkflowExecutionData(id: Int): Unit = {
-    val dslConfig = SqlServer.getInstance().context.configuration()
-    val userDao = new UserDao(dslConfig)
-    val workflowDao = new WorkflowDao(dslConfig)
-    val workflowExecutionsDao = new WorkflowExecutionsDao(dslConfig)
-    val workflowVersionDao = new WorkflowVersionDao(dslConfig)
-    workflowExecutionsDao.deleteById(id)
-    workflowVersionDao.deleteById(id)
-    workflowDao.deleteById(id)
-    userDao.deleteById(id)
-  }
-
 }

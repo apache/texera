@@ -19,14 +19,15 @@
 
 package org.apache.texera.amber.operator.source.scan.file
 
-import org.apache.texera.amber.core.executor.SourceOperatorExecutor
+import org.apache.texera.amber.core.executor.{ExecutorInputs, SourceOperatorExecutor}
 import org.apache.texera.amber.core.tuple.TupleLike
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 import java.io.IOException
 
 class FileScanSourceOpExec private[scan] (
-    descString: String
+    descString: String,
+    inputs: ExecutorInputs = ExecutorInputs.none
 ) extends SourceOperatorExecutor {
   private val desc: FileScanSourceOpDesc =
     objectMapper.readValue(descString, classOf[FileScanSourceOpDesc])
@@ -34,7 +35,8 @@ class FileScanSourceOpExec private[scan] (
   @throws[IOException]
   override def produceTuple(): Iterator[TupleLike] = {
     FileScanUtils.createTuplesFromFile(
-      fileName = desc.fileName.get,
+      file = inputs.open(desc.fileName.get),
+      displayFileName = desc.fileName.get,
       attributeType = desc.attributeType,
       fileEncoding = desc.encoding,
       extract = desc.extract,

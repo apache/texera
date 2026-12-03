@@ -21,6 +21,7 @@ package org.apache.texera.amber.operator.source.scan.file
 
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
+import org.apache.texera.amber.core.executor.ExecutorInputs
 import org.apache.texera.amber.core.state.NoLoopVariable
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -57,7 +58,7 @@ class FileScanOpDesc
       workflowId,
       executionId,
       "org.apache.texera.amber.operator.source.scan.file.FileScanOpExec"
-    )
+    ).withInputs(ExecutorInputs.filesByName)
 
   override def sourceSchema(): Schema =
     TextSourceOpDesc.buildFileScanSchema(attributeName, attributeType, outputFileName)

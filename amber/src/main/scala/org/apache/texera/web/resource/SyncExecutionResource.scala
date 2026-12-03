@@ -24,20 +24,14 @@ import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.auth.Auth
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
-  ExecutionResultUris,
+  VFSURIFactory,
   WarehouseReadGuard,
   WarehouseUnavailableException
 }
 import org.apache.texera.amber.core.tuple.{Tuple, TupleUtils}
-import org.apache.texera.common.config.ApplicationConfig
-import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.core.storage.model.VirtualDocument
-import org.apache.texera.amber.core.virtualidentity.{
-  ExecutionIdentity,
-  OperatorIdentity,
-  WorkflowIdentity
-}
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowSettings}
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, OperatorIdentity}
+import org.apache.texera.amber.core.workflow.{PhysicalPlan, PortIdentity, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ConsoleMessage,
   ConsoleMessageType
@@ -51,38 +45,31 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
 }
 import io.reactivex.rxjava3.core.Observable
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
-import org.apache.texera.common.compiler.model.LogicalPlanPojo
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
-import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.web.service.WorkflowService
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
+import org.apache.texera.web.storage.ResultUris
 
-import java.net.URI
 import java.util.concurrent.TimeUnit
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.MediaType
 import scala.collection.mutable
+import scala.concurrent.duration.DurationInt
 import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
 import io.opentelemetry.api.trace.StatusCode
 
+/**
+  * @param executionId       the execution to wait for, which the Dashboard Service has started
+  * @param targetOperatorIds the operators whose results are wanted; the execution is ended once they
+  *                          have completed. Empty for all of them.
+  */
 case class SyncExecutionRequest(
-    executionName: String,
-    logicalPlan: LogicalPlanPojo,
-    workflowSettings: Option[WorkflowSettings],
+    executionId: Long,
     targetOperatorIds: List[String],
     timeoutSeconds: Int,
     maxOperatorResultCharLimit: Int,
-    maxOperatorResultCellCharLimit: Int,
-    // The user_warehouse this run writes into. Carried from the caller the same way
-    // computingUnitId is: the agent forwards what the user picked in the UI. Required
-    // while per-user warehouses are enabled; absent keeps the shared default when the
-    // feature is off (#7751).
-    warehouseId: Option[Int] = None
+    maxOperatorResultCellCharLimit: Int
 )
 
 case class ConsoleMessageInfo(
@@ -115,7 +102,6 @@ case class SyncExecutionResult(
     success: Boolean,
     state: String,
     operators: Map[String, OperatorInfo],
-    compilationErrors: Option[Map[String, String]],
     errors: Option[List[String]]
 )
 
@@ -124,6 +110,10 @@ case class TerminalStateReached(state: ExecutionMetadataStore) extends Terminati
 case class ConsoleErrorDetected(consoleState: ExecutionConsoleStore) extends TerminationReason
 case class TargetResultsReady(statsState: ExecutionStatsStore) extends TerminationReason
 
+/**
+  * Waits for executions, for the agent. It can be removed once the agent reads the state and the errors
+  * of an execution through #9464, and its rows from the Result Service (#8995).
+  */
 @Path("/execution")
 @Consumes(Array(MediaType.APPLICATION_JSON))
 @Produces(Array(MediaType.APPLICATION_JSON))
@@ -133,15 +123,27 @@ class SyncExecutionResource extends LazyLogging {
   private val MAX_OPERATOR_RESULT_CHARS = 100000
   private val MAX_OPERATOR_RESULT_CELL_CHARS = 20000
 
+  // How long to wait for the storage after an execution has ended.
+  private val EndRecordedTimeout = 10.seconds
+
+  /**
+    * Answers what an execution of the user came to, once it has ended or the targets have completed. An
+    * execution of another user is refused (403).
+    */
   @POST
   @Path("/{wid}/{cuid}/run")
   @RolesAllowed(Array("REGULAR", "ADMIN"))
-  def executeWorkflowSync(
+  def awaitExecution(
       @PathParam("wid") workflowId: Long,
       @PathParam("cuid") computingUnitId: Int,
       request: SyncExecutionRequest,
       @Auth user: SessionUser
   ): SyncExecutionResult = {
+    val executionId = ExecutionIdentity(request.executionId)
+    val found = WorkflowService.findExecution(executionId, computingUnitId)
+    if (found.exists(_.startedBy != user.getUid.intValue)) {
+      throw new ForbiddenException(s"Execution ${executionId.id} belongs to another user.")
+    }
     val timeoutSeconds = request.timeoutSeconds
 
     val maxOperatorResultCharLimit =
@@ -150,65 +152,22 @@ class SyncExecutionResource extends LazyLogging {
       Math.min(request.maxOperatorResultCellCharLimit, MAX_OPERATOR_RESULT_CELL_CHARS)
 
     logger.info(
-      s"Starting sync execution for workflow $workflowId with limits: " +
+      s"Waiting for execution ${executionId.id} of workflow $workflowId with limits: " +
         s"maxOperatorResultCharLimit=${request.maxOperatorResultCharLimit} (capped to $maxOperatorResultCharLimit), " +
         s"maxOperatorResultCellCharLimit=${request.maxOperatorResultCellCharLimit} (capped to $maxOperatorResultCellCharLimit)"
     )
 
     val span = TexeraTracer.tracer
-      .spanBuilder("SyncExecutionResource.executeWorkflowSync")
+      .spanBuilder("SyncExecutionResource.awaitExecution")
       .setAttribute(SpanAttrs.WorkflowId, Long.box(workflowId))
+      .setAttribute(SpanAttrs.ExecutionId, Long.box(executionId.id))
       .setAttribute(SpanAttrs.ComputingUnitId, Long.box(computingUnitId.toLong))
-      .setAttribute(SpanAttrs.OperatorCount, Long.box(request.logicalPlan.operators.size.toLong))
       .startSpan()
     val scope = span.makeCurrent()
-    def runExecution(): SyncExecutionResult = {
-      val workflowService = WorkflowService.getOrCreate(
-        WorkflowIdentity(workflowId),
-        computingUnitId
-      )
-
-      // Same rule as initExecutionService: check the pick before anything
-      // destructive, or an agent request that is going to be refused takes the
-      // execution in flight down with it. Resolved again inside the init call —
-      // one indexed single-row read, against a request that already writes
-      // several rows.
-      WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
-
-      shutdownPreviousExecution(workflowService)
-
-      // "Execute To" semantics: when a single target is given, run only its upstream sub-DAG.
-      val effectiveLogicalPlan =
-        computeSubDAGIfNeeded(request.logicalPlan, request.targetOperatorIds)
-
-      val executeRequest = WorkflowExecuteRequest(
-        executionName = request.executionName,
-        engineVersion = "1.0",
-        logicalPlan = effectiveLogicalPlan,
-        replayFromExecution = None,
-        workflowSettings = request.workflowSettings
-          .getOrElse(
-            WorkflowSettings(dataTransferBatchSize = ApplicationConfig.defaultDataTransferBatchSize)
-          ),
-        emailNotificationEnabled = false,
-        computingUnitId = computingUnitId,
-        warehouseId = request.warehouseId
-      )
-
-      workflowService.initExecutionService(
-        executeRequest,
-        Some(user.getUser),
-        new URI(s"sync-execution://$workflowId")
-      )
-
-      val executionService = workflowService.executionService.getValue
-      if (executionService == null) {
-        return SyncExecutionResult(
-          success = false,
-          state = "Error",
-          operators = Map.empty,
-          compilationErrors = None,
-          errors = Some(List("Failed to initialize execution service"))
+    def await(): SyncExecutionResult = {
+      val executionService = found.getOrElse {
+        return failedToWait(
+          s"The computing unit does not have execution ${executionId.id} any more."
         )
       }
 
@@ -224,9 +183,8 @@ class SyncExecutionResource extends LazyLogging {
       // Guard against firing during that window by also requiring every declared external
       // input port to be present in the operator's input metrics — port-1 stats only appear
       // once probe actually starts consuming, which closes the race.
-      val targetExpectedExternalInputs: Map[String, Int] = effectiveLogicalPlan.operators
-        .filter(op => request.targetOperatorIds.contains(op.operatorIdentifier.id))
-        .map(op => op.operatorIdentifier.id -> op.operatorInfo.inputPorts.count(!_.id.internal))
+      val targetExpectedExternalInputs: Map[String, Int] = request.targetOperatorIds
+        .map(opId => opId -> externalInputsOf(opId, executionService.workflow.physicalPlan))
         .toMap
 
       // Require COMPLETED, not just "has output", so upstream operators finish flushing
@@ -280,23 +238,16 @@ class SyncExecutionResource extends LazyLogging {
               .blockingGet()
           } catch {
             case e: Exception if isCausedByTimeout(e) =>
-              killExecution(executionService)
+              endExecution(executionService, KILLED)
               return SyncExecutionResult(
                 success = false,
                 state = "Killed",
                 operators = Map.empty,
-                compilationErrors = None,
                 errors = Some(List(s"Timeout after $timeoutSeconds seconds"))
               )
             case e: Exception =>
               logger.error(s"Error waiting for execution: ${e.getMessage}", e)
-              return SyncExecutionResult(
-                success = false,
-                state = "Error",
-                operators = Map.empty,
-                compilationErrors = None,
-                errors = Some(List(e.getMessage))
-              )
+              return failedToWait(e.getMessage)
           }
         }
 
@@ -305,35 +256,29 @@ class SyncExecutionResource extends LazyLogging {
           case TerminalStateReached(state) =>
             (state, false, false)
           case ConsoleErrorDetected(_) =>
-            killExecution(executionService)
+            endExecution(executionService, KILLED)
             (executionService.executionStateStore.metadataStore.getState, true, false)
           case TargetResultsReady(_) =>
             // RegionExecutionManager caches upstream results asynchronously after operators
             // complete; sleep gives that caching a chance to finish before we shut down the client.
             // TODO: replace with a synchronous signal from the engine.
             Thread.sleep(500)
-            killExecution(executionService)
-            // Override to COMPLETED — we have everything we asked for, even though the engine
-            // sees this as a kill.
-            executionService.executionStateStore.metadataStore.updateState(metadataStore =>
-              updateWorkflowState(COMPLETED, metadataStore)
-            )
+            // COMPLETED — we have everything we asked for, even though the engine sees this as a kill.
+            endExecution(executionService, COMPLETED)
             (executionService.executionStateStore.metadataStore.getState, false, true)
         }
 
-      // Let the result writer flush before we read storage.
-      Thread.sleep(500)
+      // When the end is recorded, the console messages are stored.
+      executionService.executionStateStore.recorder.awaitEnd(EndRecordedTimeout)
 
-      // Console DB writes lag the in-memory store; pass the latter so error extraction
-      // can fall back when the row hasn't landed yet.
+      // The storage may be slow, so pass the in-memory console store, too, for error extraction
+      // to fall back on.
       val inMemoryConsoleState = terminationReason match {
         case ConsoleErrorDetected(consoleState) => Some(consoleState)
         case _                                  => None
       }
 
-      val executionId = executionService.workflowContext.executionId
       val operatorInfos = collectOperatorInfos(
-        executionId,
         executionService,
         request.targetOperatorIds,
         maxOperatorResultCharLimit,
@@ -359,7 +304,6 @@ class SyncExecutionResource extends LazyLogging {
         success = isSuccess,
         state = stateString,
         operators = operatorInfos,
-        compilationErrors = None,
         errors = if (fatalErrors.nonEmpty) Some(fatalErrors) else None
       )
     }
@@ -368,12 +312,12 @@ class SyncExecutionResource extends LazyLogging {
       // A failed run (an early return or a caught exception) must mark the span ERROR, or
       // Jaeger's error filter skips it; set it once from the single result.
       val result =
-        try runExecution()
+        try await()
         catch {
           case e: Exception =>
             logger.error(s"Sync execution error: ${e.getMessage}", e)
             span.recordException(e)
-            handleExecutionError(e)
+            failedToWait(Option(e.getMessage).getOrElse("Unknown error"))
         }
       if (!result.success) span.setStatus(StatusCode.ERROR)
       result
@@ -388,40 +332,39 @@ class SyncExecutionResource extends LazyLogging {
     }
   }
 
-  private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
-    try {
-      val previousEs = workflowService.executionService.getValue
-      if (previousEs != null && previousEs.client != null) {
-        logger.info(s"Shutting down previous execution client")
-        previousEs.client.shutdown()
-      }
-    } catch {
-      case e: Exception =>
-        logger.warn(s"Error shutting down previous execution client: ${e.getMessage}")
-    }
-  }
+  private def failedToWait(reason: String): SyncExecutionResult =
+    SyncExecutionResult(
+      success = false,
+      state = "Error",
+      operators = Map.empty,
+      errors = Some(List(reason))
+    )
 
-  private def killExecution(
-      executionService: org.apache.texera.web.service.WorkflowExecutionService
+  /** How many input ports of a logical operator are for links from other operators. */
+  private def externalInputsOf(opId: String, plan: PhysicalPlan): Int =
+    plan
+      .getPhysicalOpsOfLogicalOp(OperatorIdentity(opId))
+      .flatMap(_.inputPorts.keys)
+      .filterNot(_.internal)
+      .distinct
+      .size
+
+  private def endExecution(
+      executionService: org.apache.texera.web.service.WorkflowExecutionService,
+      status: WorkflowAggregatedState
   ): Unit = {
     try {
       if (executionService.client != null) {
         executionService.client.shutdown()
       }
-      executionService.executionStateStore.statsStore.updateState(stats =>
-        stats.withEndTimeStamp(System.currentTimeMillis())
-      )
-      executionService.executionStateStore.metadataStore.updateState(metadataStore =>
-        updateWorkflowState(KILLED, metadataStore)
-      )
+      executionService.executionStateStore.transitionTo(status)
     } catch {
       case e: Exception =>
-        logger.warn(s"Error killing execution: ${e.getMessage}")
+        logger.warn(s"Error ending execution: ${e.getMessage}")
     }
   }
 
   private def collectOperatorInfos(
-      executionId: ExecutionIdentity,
       executionService: org.apache.texera.web.service.WorkflowExecutionService,
       targetOperatorIds: List[String],
       maxOperatorResultCharLimit: Int,
@@ -469,16 +412,16 @@ class SyncExecutionResource extends LazyLogging {
 
       val (resultMode, result, totalRowCount, displayedRows, truncated) =
         collectOperatorResult(
-          executionId,
+          executionService.executionStateStore.resultUris,
           opId,
           maxOperatorResultCharLimit,
           maxOperatorResultCellCharLimit
         )
 
-      // DB is authoritative once written; fall back to in-memory state for in-flight runs
-      // where the console row hasn't been persisted yet.
-      val dbConsoleLogs = collectConsoleLogs(executionId, opId)
-      val consoleLogs = dbConsoleLogs.orElse {
+      // The stored messages are complete once written; fall back to in-memory state for in-flight
+      // runs whose messages haven't been persisted yet.
+      val storedConsoleLogs = collectConsoleLogs(executionService.workflowContext, opId)
+      val consoleLogs = storedConsoleLogs.orElse {
         inMemoryConsoleState.flatMap { consoleState =>
           consoleState.operatorConsole
             .get(opId)
@@ -528,41 +471,13 @@ class SyncExecutionResource extends LazyLogging {
     operatorInfos.toMap
   }
 
-  private def handleExecutionError(e: Exception): SyncExecutionResult = {
-    val errorMsg = e.getMessage
-    val isCompilationError = errorMsg != null && (
-      errorMsg.contains("compilation") ||
-        errorMsg.contains("Compilation") ||
-        errorMsg.contains("operator") ||
-        errorMsg.contains("schema")
-    )
-
-    if (isCompilationError) {
-      SyncExecutionResult(
-        success = false,
-        state = "CompilationFailed",
-        operators = Map.empty,
-        compilationErrors = Some(Map("error" -> errorMsg)),
-        errors = Some(List(errorMsg))
-      )
-    } else {
-      SyncExecutionResult(
-        success = false,
-        state = "Error",
-        operators = Map.empty,
-        compilationErrors = None,
-        errors = Some(List(Option(e.getMessage).getOrElse("Unknown error")))
-      )
-    }
-  }
-
   /**
     * Symmetric truncation: fill half the char budget from the front of the result, keep a
     * sliding-window of the most recent tuples for the back half. Returns a JSON array;
     * serialization to table/toon format happens in agent-service.
     */
   private def collectOperatorResult(
-      executionId: ExecutionIdentity,
+      resultUris: ResultUris,
       opId: String,
       maxOperatorResultCharLimit: Int,
       maxOperatorResultCellCharLimit: Int
@@ -570,13 +485,7 @@ class SyncExecutionResource extends LazyLogging {
     import com.fasterxml.jackson.databind.node.ObjectNode
 
     try {
-      val storageUriOption = ExecutionResultUris.getResultUriByLogicalPortId(
-        executionId,
-        OperatorIdentity(opId),
-        PortIdentity()
-      )
-
-      storageUriOption match {
+      resultUris.of(OperatorIdentity(opId), PortIdentity()) match {
         case Some(storageUri) =>
           // Refuse to read a per-user-warehouse result while the feature is off (#6930).
           WarehouseReadGuard.assertReadable(storageUri)
@@ -810,60 +719,47 @@ class SyncExecutionResource extends LazyLogging {
   }
 
   private def collectConsoleLogs(
-      executionId: ExecutionIdentity,
+      context: WorkflowContext,
       opId: String
   ): Option[List[ConsoleMessageInfo]] = {
     try {
-      val uriOption = getConsoleMessageUri(executionId, OperatorIdentity(opId))
+      val uri = VFSURIFactory.createConsoleMessagesURI(
+        context.workflowId,
+        context.executionId,
+        OperatorIdentity(opId),
+        context.warehouse
+      )
+      // Refuse to read per-user-warehouse console messages while the feature is off (#6930).
+      WarehouseReadGuard.assertReadable(uri)
+      val document = DocumentFactory
+        .openDocument(uri)
+        ._1
+        .asInstanceOf[VirtualDocument[Tuple]]
 
-      uriOption.flatMap { uri =>
-        // Refuse to read per-user-warehouse console messages while the feature is off (#6930).
-        WarehouseReadGuard.assertReadable(uri)
-        val document = DocumentFactory
-          .openDocument(uri)
-          ._1
-          .asInstanceOf[VirtualDocument[Tuple]]
-
-        val messages = document.get().toList.flatMap { tuple =>
-          try {
-            val protoString = tuple.getField[String](0)
-            val msg = ConsoleMessage.fromAscii(protoString)
-            Some(
-              ConsoleMessageInfo(
-                msgType = msg.msgType.name,
-                title = msg.title,
-                message = msg.message
-              )
+      val messages = document.get().toList.flatMap { tuple =>
+        try {
+          val protoString = tuple.getField[String](0)
+          val msg = ConsoleMessage.fromAscii(protoString)
+          Some(
+            ConsoleMessageInfo(
+              msgType = msg.msgType.name,
+              title = msg.title,
+              message = msg.message
             )
-          } catch {
-            case _: Exception => None
-          }
+          )
+        } catch {
+          case _: Exception => None
         }
-
-        if (messages.nonEmpty) Some(messages) else None
       }
+
+      if (messages.nonEmpty) Some(messages) else None
     } catch {
       // A kill-switch refusal must reach the caller instead of degrading into an
-      // empty result (#6930); every other failure keeps the existing behavior.
+      // empty result (#6930); every other failure keeps the existing behavior. An
+      // operator that logged nothing has no messages to open.
       case e: WarehouseUnavailableException => throw e
       case _: Exception                     => None
     }
-  }
-
-  private def getConsoleMessageUri(
-      eid: ExecutionIdentity,
-      opId: OperatorIdentity
-  ): Option[URI] = {
-    val context = SqlServer.getInstance().createDSLContext()
-    Option(
-      context
-        .select(OPERATOR_EXECUTIONS.CONSOLE_MESSAGES_URI)
-        .from(OPERATOR_EXECUTIONS)
-        .where(OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.eq(eid.id.toInt))
-        .and(OPERATOR_EXECUTIONS.OPERATOR_ID.eq(opId.id))
-        .fetchOneInto(classOf[String])
-    ).filter(uri => uri != null && uri.nonEmpty)
-      .map(s => URI.create(s))
   }
 
   private def isTerminalState(state: WorkflowAggregatedState): Boolean = {
@@ -908,53 +804,6 @@ class SyncExecutionResource extends LazyLogging {
       case TERMINATED    => "Terminated"
       case _             => "Unknown"
     }
-  }
-
-  private def computeSubDAGIfNeeded(
-      logicalPlan: LogicalPlanPojo,
-      targetOperatorIds: List[String]
-  ): LogicalPlanPojo = {
-    if (targetOperatorIds.length != 1) {
-      return logicalPlan
-    }
-
-    val targetOpId = targetOperatorIds.head
-    val operatorMap: Map[String, LogicalOp] =
-      logicalPlan.operators.map(op => op.operatorIdentifier.id -> op).toMap
-
-    if (!operatorMap.contains(targetOpId)) {
-      logger.warn(s"Target operator $targetOpId not found in logical plan, using full DAG")
-      return logicalPlan
-    }
-
-    val incomingLinks: Map[String, List[LogicalLink]] =
-      logicalPlan.links.groupBy(_.toOpId.id)
-
-    val visited = mutable.Set[String]()
-    val subDagOperators = mutable.ListBuffer[LogicalOp]()
-    val subDagLinks = mutable.ListBuffer[LogicalLink]()
-
-    def dfs(currentOpId: String): Unit = {
-      if (visited.contains(currentOpId)) return
-      visited.add(currentOpId)
-
-      operatorMap.get(currentOpId).foreach { op =>
-        subDagOperators += op
-        incomingLinks.getOrElse(currentOpId, List.empty).foreach { link =>
-          subDagLinks += link
-          dfs(link.fromOpId.id)
-        }
-      }
-    }
-
-    dfs(targetOpId)
-
-    LogicalPlanPojo(
-      operators = subDagOperators.toList,
-      links = subDagLinks.toList,
-      opsToViewResult = targetOperatorIds.filter(id => visited.contains(id)),
-      opsToReuseResult = logicalPlan.opsToReuseResult.filter(id => visited.contains(id))
-    )
   }
 
   @GET

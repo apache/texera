@@ -29,6 +29,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.storage.result.iceberg.IcebergDocumentTestSupport.{
   allTypesSchema,
   buildAllTypesTuple,
@@ -39,7 +40,7 @@ import org.apache.texera.amber.tags.IntegrationTest
 import org.apache.iceberg.catalog.Catalog
 import org.apache.iceberg.exceptions.NoSuchTableException
 
-import java.lang.reflect.{InvocationHandler, InvocationTargetException, Method, Proxy}
+import java.lang.reflect.{InvocationHandler, Method, Proxy}
 import java.net.URI
 import java.sql.Timestamp
 import java.util.UUID
@@ -55,7 +56,7 @@ class IcebergDocumentSpec extends VirtualDocumentSpec[Tuple] {
     // Generate a unique table name for each test
     baseURI = uniquePortBaseURI()
     uri = VFSURIFactory.resultURI(baseURI)
-    DocumentFactory.createDocument(uri, allTypesSchema)
+    ExecutionDocuments.create(uri, allTypesSchema)
     super.beforeEach()
   }
 
@@ -77,7 +78,7 @@ class IcebergDocumentSpec extends VirtualDocumentSpec[Tuple] {
     withWriter(document)(w => batch2.foreach(w.putOne))
 
     val loadCount = new AtomicInteger(0)
-    val realCatalog = IcebergCatalogInstance.getInstance()
+    val realCatalog = IcebergCatalogInstance.getInstance(namespace = None)
     IcebergCatalogInstance.replaceInstance(catalogWithLoadSpy(realCatalog, loadCount))
     // Open a fresh reader; it resolves its catalog per use (#7290), so every metadata
     // load inside seekToUsableFile goes through the spy installed above.
@@ -130,23 +131,6 @@ class IcebergDocumentSpec extends VirtualDocumentSpec[Tuple] {
       ExecutionIdentity(0)
     )
     assert(!DocumentFactory.documentExists(statsUri))
-  }
-
-  it should "throw IllegalArgumentException for resolveNamespace on an unmapped resource type" in {
-    // `resolveNamespace` is private and its `case _ =>` is unreachable from any
-    // well-formed VFS URI (VFSURIFactory.decodeURI validates resource types).
-    // Exercise the defensive branch by reflecting on the method and passing
-    // null — Scala pattern matches fall through to the wildcard for null
-    // scrutinees.
-    val method = DocumentFactory.getClass.getDeclaredMethod(
-      "resolveNamespace",
-      classOf[Enumeration#Value]
-    )
-    method.setAccessible(true)
-    val wrapped = intercept[InvocationTargetException] {
-      method.invoke(DocumentFactory, null)
-    }
-    assert(wrapped.getCause.isInstanceOf[IllegalArgumentException])
   }
 
   it should "round trip materialized state documents" in {

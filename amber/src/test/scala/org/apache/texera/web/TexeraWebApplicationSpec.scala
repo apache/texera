@@ -27,6 +27,7 @@ import com.github.dirkraft.dropwizard.fileassets.FileAssetServlet
 import io.dropwizard.auth.{AuthDynamicFeature, AuthValueFactoryProvider}
 import io.dropwizard.jackson.Jackson
 import io.dropwizard.jersey.validation.Validators
+import io.dropwizard.lifecycle.JettyManaged
 import io.dropwizard.setup.{Bootstrap, Environment}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.SqlServer
@@ -39,12 +40,15 @@ import org.apache.texera.web.resource.dashboard.hub.HubResource
 import org.apache.texera.web.resource.dashboard.user.UserResource
 import org.apache.texera.web.resource.dashboard.user.quota.UserQuotaResource
 import org.apache.texera.web.resource.dashboard.user.warehouse.WarehouseResource
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.apache.texera.web.resource.dashboard.user.workflow.{
+  ExecutionResource,
   WorkflowAccessResource,
   WorkflowExecutionsResource,
   WorkflowResource,
   WorkflowVersionResource
 }
+import org.apache.texera.web.service.execution.{ExecutionClosingJob, ReplayLogCleanUpJob}
 import org.eclipse.jetty.server.Server
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder, FilterMapping}
@@ -276,6 +280,7 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[HubResource],
       classOf[UserResource],
       classOf[WorkflowVersionResource],
+      classOf[ExecutionResource],
       classOf[WorkflowExecutionsResource],
       classOf[DashboardResource],
       classOf[GmailResource],
@@ -283,8 +288,21 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[UserQuotaResource],
       classOf[AIAssistantResource],
       classOf[HuggingFaceModelResource],
-      classOf[WarehouseResource]
+      classOf[WarehouseResource],
+      // The account's saved Python environments: here, where the gateway's /api catch-all
+      // reaches them without a computing-unit id (#9767), not on the computing-unit master.
+      classOf[UserPveResource]
     )
+  }
+
+  it should "keep the status of executions up to date while the server runs" in {
+    assume(
+      databaseReachable,
+      "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
+    )
+    ranEnvironment.lifecycle().getManagedObjects.asScala.collect {
+      case managed: JettyManaged => managed.getManaged.getClass
+    } should contain allOf (classOf[ExecutionClosingJob], classOf[ReplayLogCleanUpJob])
   }
 
   it should "install the JWT auth stack and role enforcement" in {

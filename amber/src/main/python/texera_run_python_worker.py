@@ -61,8 +61,6 @@ _STORAGE_CONFIG_KEYS = (
     "icebergPostgresCatalogPassword",
     "icebergRestCatalogUri",
     "icebergRestCatalogWarehouseName",
-    "icebergTableNamespace",
-    "icebergTableStateNamespace",
     "icebergFileStorageDirectoryPath",
     "icebergTableCommitBatchSize",
     "s3Endpoint",
@@ -113,12 +111,20 @@ def parse_startup_config(raw_config: str) -> dict:
     return config
 
 
-def main(raw_config: str) -> None:
-    """Start a Python worker from its validated Base64-encoded JSON startup config."""
+def main(raw_config: str, catalog_token: str = "") -> None:
+    """
+    Start a Python worker.
+    :param raw_config: its Base64-encoded JSON startup config, which is validated
+    :param catalog_token: what it signs in to the Iceberg catalog with; empty where
+        clients do not sign in
+    """
     config = parse_startup_config(raw_config)
 
     init_loguru_logger(config["loggerLevel"])
-    StorageConfig.initialize(*(config[key] for key in _STORAGE_CONFIG_KEYS))
+    StorageConfig.initialize(
+        *(config[key] for key in _STORAGE_CONFIG_KEYS),
+        rest_catalog_token=catalog_token,
+    )
 
     # Setting R_HOME environment variable for R-UDF usage
     r_path = config["rPath"]
@@ -135,4 +141,4 @@ def main(raw_config: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.stdin.read())

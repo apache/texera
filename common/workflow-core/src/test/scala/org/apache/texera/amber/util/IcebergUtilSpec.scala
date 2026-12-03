@@ -19,8 +19,10 @@
 
 package org.apache.texera.amber.util
 
+import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import org.apache.texera.amber.core.tuple.{AttributeType, LargeBinary, Schema, Tuple}
 import org.apache.texera.amber.util.IcebergUtil.toIcebergSchema
+import org.apache.texera.auth.CatalogToken
 import org.apache.hadoop.fs.FileSystem
 import org.apache.iceberg.catalog.{Catalog, TableIdentifier}
 import org.apache.iceberg.data.GenericRecord
@@ -36,12 +38,14 @@ import org.apache.iceberg.{Schema => IcebergSchema}
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
 
-import java.net.URI
+import java.net.{InetSocketAddress, URI}
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import java.sql.Timestamp
 import java.time.{LocalDateTime, ZoneId}
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.jdk.CollectionConverters._
 
 class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
@@ -383,13 +387,7 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
     val catalog = mock[Catalog]
 
     val exception = intercept[IllegalArgumentException] {
-      IcebergUtil.createTable(
-        catalog,
-        "test_namespace",
-        "test_table",
-        icebergSchema,
-        overrideIfExists = true
-      )
+      IcebergUtil.createNamespace(catalog, "test_namespace")
     }
 
     assert(
@@ -483,6 +481,64 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
       IcebergUtil.loadTableMetadata(catalog, "test_namespace", "test_table")
     }
     assert(error.getMessage == "catalog unavailable")
+  }
+
+  /**
+    * Runs `test` with the address of a REST catalog that has one warehouse and no table, and with
+    * the requests it got so far: the path, and the header that says who is calling.
+    */
+  private def withStubRestCatalog(
+      test: (String, () => Seq[(String, Option[String])]) => Unit
+  ): Unit = {
+    val requests = new ConcurrentLinkedQueue[(String, Option[String])]
+    val server = HttpServer.create(new InetSocketAddress("localhost", 0), 0)
+    server.createContext(
+      "/catalog",
+      (exchange: HttpExchange) => {
+        val path = exchange.getRequestURI.getPath.stripPrefix("/catalog")
+        requests.add(path -> Option(exchange.getRequestHeaders.getFirst("Authorization")))
+        val (status, body) =
+          if (path == "/v1/config")
+            (200, """{"defaults": {"prefix": "a-warehouse"}, "overrides": {}}""")
+          else
+            (404, """{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}""")
+        val bytes = body.getBytes(StandardCharsets.UTF_8)
+        exchange.getResponseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.length)
+        exchange.getResponseBody.write(bytes)
+        exchange.close()
+      }
+    )
+    server.start()
+    try test(s"http://localhost:${server.getAddress.getPort}/catalog", () => requests.asScala.toSeq)
+    finally server.stop(0)
+  }
+
+  it should "sign in to the REST catalog with the token it is given, on every request" in {
+    withStubRestCatalog { (uri, requests) =>
+      val catalog =
+        IcebergUtil.createRestCatalog("test", "texera", Some(CatalogToken("token-of-42")), uri)
+      try {
+        assert(IcebergUtil.loadTableMetadata(catalog, "execution-42", "a-table").isEmpty)
+        // The warehouse's settings and the table, and no attempt to exchange the token for another.
+        assert(
+          requests() == Seq(
+            "/v1/config" -> Some("Bearer token-of-42"),
+            "/v1/a-warehouse/namespaces/execution-42/tables/a-table" -> Some("Bearer token-of-42")
+          )
+        )
+      } finally catalog.close()
+    }
+  }
+
+  it should "not sign in to the REST catalog without a token" in {
+    withStubRestCatalog { (uri, requests) =>
+      val catalog = IcebergUtil.createRestCatalog("test", "texera", uri = uri)
+      try {
+        assert(IcebergUtil.loadTableMetadata(catalog, "a-namespace", "a-table").isEmpty)
+        assert(requests().map { case (_, authorization) => authorization } == Seq(None, None))
+      } finally catalog.close()
+    }
   }
 
   it should "surface RESTException when createRestCatalog cannot reach the REST endpoint" in {

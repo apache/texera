@@ -1293,5 +1293,75 @@ else
 fi
 rm -rf "$_im_state"
 
+# 45) A computing unit works without the database, here as in the other
+#     deployments. So it is launched without the settings of the database, which
+#     the other services get.
+_cu_dir=$(mktemp -d 2>/dev/null || mktemp -d -t ldcu)
+cat > "$_cu_dir/launcher" <<'SH'
+#!/bin/sh
+env | grep -c '^STORAGE_JDBC_' > "$0.tmp"
+mv "$0.tmp" "$0.count"
+SH
+chmod +x "$_cu_dir/launcher"
+for svc in texera-web computing-unit-master; do
+    rm -f "$_cu_dir/launcher.count"
+    (
+        eval "$(_extract_fn launch_jvm)"
+        catalog_auth_enabled() { false; }
+        export STORAGE_JDBC_URL=url STORAGE_JDBC_USERNAME=name STORAGE_JDBC_PASSWORD=secret
+        launch_jvm "$svc" "$_cu_dir" launcher "$_cu_dir/log"
+    )
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [[ -f "$_cu_dir/launcher.count" ]] && break
+        sleep 0.2
+    done
+    got="$(tr -d '[:space:]' < "$_cu_dir/launcher.count" 2>/dev/null)"
+    want=3
+    [[ "$svc" == "computing-unit-master" ]] && want=0
+    if [[ "$got" == "$want" ]]; then
+        _pass "$svc is launched with $want settings of the database"
+    else
+        _fail "$svc should be launched with $want settings of the database" "got: $got"
+    fi
+done
+rm -rf "$_cu_dir"
+
+# 46) Who holds the key of the catalog's tokens can be anybody in Lakekeeper, so
+#     the services that make tokens get it, and the computing unit, which
+#     executes the code of users, does not. The address of who makes the tokens
+#     is set for every launch, also when the containers were up already.
+_ck_dir=$(mktemp -d 2>/dev/null || mktemp -d -t ldck)
+cat > "$_ck_dir/launcher" <<'SH'
+#!/bin/sh
+echo "${STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED:-} ${STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE:-} ${STORAGE_ICEBERG_CATALOG_REST_AUTH_ISSUER:-}" > "$0.tmp"
+mv "$0.tmp" "$0.env"
+SH
+chmod +x "$_ck_dir/launcher"
+for svc in texera-web result-service computing-unit-master; do
+    rm -f "$_ck_dir/launcher.env"
+    (
+        eval "$(grep '^catalog_auth_enabled()' "$MAIN_SH")"
+        eval "$(_extract_fn launch_jvm)"
+        _require_host_lan_ip() { export STORAGE_ICEBERG_CATALOG_REST_AUTH_ISSUER=/the/issuer; }
+        unset STORAGE_ICEBERG_CATALOG_REST_AUTH_ISSUER
+        export STORAGE_ICEBERG_CATALOG_REST_AUTH_ENABLED=true
+        export STORAGE_ICEBERG_CATALOG_REST_AUTH_SIGNING_KEY_FILE=/a/key.pem
+        launch_jvm "$svc" "$_ck_dir" launcher "$_ck_dir/log"
+    )
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [[ -f "$_ck_dir/launcher.env" ]] && break
+        sleep 0.2
+    done
+    got="$(tr -d '[:space:]' < "$_ck_dir/launcher.env" 2>/dev/null)"
+    want="true/a/key.pem/the/issuer"
+    [[ "$svc" == "computing-unit-master" ]] && want="/the/issuer"
+    if [[ -f "$_ck_dir/launcher.env" && "$got" == "$want" ]]; then
+        _pass "$svc is launched $([[ "$want" == true* ]] && echo with || echo without) the key of the catalog's tokens"
+    else
+        _fail "$svc got the wrong settings for the catalog's tokens" "got: $got"
+    fi
+done
+rm -rf "$_ck_dir"
+
 printf "\n%d passed, %d failed\n" "$PASS" "$FAIL"
 (( FAIL == 0 ))

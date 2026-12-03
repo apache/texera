@@ -24,13 +24,12 @@ import com.google.protobuf.timestamp.Timestamp
 import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
-import org.apache.texera.amber.core.workflow.WorkflowContext
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlan, WorkflowContext}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.{
   COMPILATION_ERROR,
   EXECUTION_FAILURE
 }
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
-import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
@@ -39,15 +38,11 @@ import org.apache.texera.web.SessionState
 import org.apache.texera.web.model.websocket.event.{PaginatedResultEvent, TexeraWebSocketEvent}
 import org.apache.texera.web.model.websocket.request.{
   HeartBeatRequest,
-  ModifyLogicRequest,
   ResultPaginationRequest,
   RetryRequest,
-  TexeraWebSocketRequest,
-  WorkflowExecuteRequest
+  TexeraWebSocketRequest
 }
-import org.apache.texera.web.model.websocket.response.ModifyLogicResponse
 import org.apache.texera.web.service.{
-  ExecutionReconfigurationService,
   ExecutionResultService,
   WorkflowExecutionService,
   WorkflowService
@@ -60,7 +55,6 @@ import org.scalatest.matchers.should.Matchers
 
 import io.reactivex.rxjava3.disposables.Disposable
 
-import java.net.URI
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.{Future => JFuture}
@@ -73,11 +67,6 @@ import scala.jdk.CollectionConverters.{IteratorHasAsScala, MapHasAsJava, SeqHasA
   *
   * The endpoint itself is thin, but two pieces of it are real logic that nothing else guards:
   *
-  *   - the write-access gate on `WorkflowExecuteRequest`. It is the only consumer of the privilege
-  *     `myOnOpen` parsed off the handshake, and denying it must both surface an error to the client
-  *     and rethrow. Note this branch is unreachable in single-node mode, where
-  *     `ServletAwareConfigurator` hard-codes WRITE, but live under Kubernetes where the privilege
-  *     comes from the `x-user-computing-unit-access` header.
   *   - the catch-all error mapper, which turns any exception into a `WorkflowFatalError`, routes it
   *     either to the execution's metadata store or (with no execution) straight to the socket, and
   *     then rethrows so the container sees it too. Both halves are asserted: dropping either the
@@ -89,9 +78,8 @@ import scala.jdk.CollectionConverters.{IteratorHasAsScala, MapHasAsJava, SeqHasA
   *     with no execution yet, and a live execution. `executionService` is a `BehaviorSubject`
   *     created without an initial value, so `getValue` is null until one is published, and reading
   *     it through `workflowStateOpt.map(...)` yields `Some(null)` — a shape that slips past a `case
-  *     None` guard and NPEs on the next dereference. The middle state is covered for both
-  *     `ModifyLogicRequest` and the `case other` fall-through; it is also the only input that tells
-  *     `workflowStateOpt` apart from `executionStateOpt`, so it is what pins each guard's condition.
+  *     None` guard and NPEs on the next dereference. The middle state is the only input that tells
+  *     `workflowStateOpt` apart from `executionStateOpt`, so it is what pins the guard's condition.
   *
   * Everything here drives a mocked `javax.websocket.Session` (the pattern `CollaborationResourceSpec`
   * established) and registers a `SessionState` directly, so no real workflow is created.
@@ -206,18 +194,13 @@ class WorkflowWebsocketResourceSpec
     (() => session.getAsyncRemote).expects().returning(async).anyNumberOfTimes()
     (() => session.getUserProperties).expects().returning(properties).anyNumberOfTimes()
     (() => session.getRequestParameterMap).expects().returning(parameters).anyNumberOfTimes()
-    (() => session.getRequestURI)
-      .expects()
-      .returning(new URI("ws://localhost/wsapi/workflow-websocket"))
-      .anyNumberOfTimes()
 
     (session, sent)
   }
 
   /** Registers a SessionState for `session` and remembers it for cleanup. */
-  private def registerState(session: Session, access: PrivilegeEnum): SessionState = {
+  private def registerState(session: Session): SessionState = {
     val state = new SessionState(session)
-    state.setUserComputingUnitAccess(access)
     SessionState.setState(session.getId, state)
     registeredSessions += session.getId
     state
@@ -229,34 +212,13 @@ class WorkflowWebsocketResourceSpec
     * `AmberRuntime.scheduleCallThroughActorSystem`, whose actor system is null in a unit JVM.
     */
   private class TestWorkflowService(id: Long) extends WorkflowService(WorkflowIdentity(id), 1, 10) {
-    var initCalls: List[(WorkflowExecuteRequest, Option[User], URI)] = Nil
-
-    /**
-      * When set, `initExecutionService` publishes this execution and then fails — the shape a real
-      * `executeWorkflow()` failure takes, and the only way to reach the endpoint's catch arm with an
-      * execution that did NOT exist when the frame arrived.
-      */
-    var publishThenFail: Option[WorkflowExecutionService] = None
-
-    val results = new StubResultService(workflowId, computingUnitId, stateStore)
+    val results = new StubResultService(workflowId, stateStore)
     override val resultService: ExecutionResultService = results
 
     override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = Disposable.empty()
     override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable =
       Disposable.empty()
     override def disconnect(): Unit = ()
-
-    override def initExecutionService(
-        req: WorkflowExecuteRequest,
-        userOpt: Option[User],
-        sessionUri: URI
-    ): Unit = {
-      initCalls = initCalls :+ ((req, userOpt, sessionUri))
-      publishThenFail.foreach { execution =>
-        executionService.onNext(execution)
-        throw new IllegalStateException("failed while starting the execution")
-      }
-    }
   }
 
   /**
@@ -270,15 +232,14 @@ class WorkflowWebsocketResourceSpec
     * on those three fields anyway. These two payload fields are the only ones that can only have
     * come from the returned event.
     */
-  private class StubResultService(
-      workflowId: WorkflowIdentity,
-      computingUnitId: Int,
-      stateStore: WorkflowStateStore
-  ) extends ExecutionResultService(workflowId, computingUnitId, stateStore) {
+  private class StubResultService(workflowId: WorkflowIdentity, stateStore: WorkflowStateStore)
+      extends ExecutionResultService(workflowId, stateStore) {
     var captured: Option[ResultPaginationRequest] = None
+    var failure: Option[String] = None
 
     override def handleResultPagination(request: ResultPaginationRequest): TexeraWebSocketEvent = {
       captured = Some(request)
+      failure.foreach(reason => throw new IllegalStateException(reason))
       PaginatedResultEvent(
         request.requestID,
         request.operatorID,
@@ -292,76 +253,32 @@ class WorkflowWebsocketResourceSpec
   }
 
   /**
-    * Production only builds an `ExecutionReconfigurationService` inside `executeWorkflow()`, but
-    * the field it lands in is a public var, so a test can put a stub there directly. The two
-    * `register*` overrides are the seams the service already ships for constructing it without a
-    * live `AmberClient` (see `ExecutionReconfigurationServiceSpec`).
-    */
-  private class CapturingReconfigurationService(stateStore: ExecutionStateStore)
-      extends ExecutionReconfigurationService(client = null, stateStore, workflow = null) {
-    var captured: Option[ModifyLogicRequest] = None
-
-    override protected def registerWorkerCompletionCallback(): Unit = ()
-    override protected def registerCompletionDiffHandler(): Unit = ()
-
-    override def modifyOperatorLogic(request: ModifyLogicRequest): TexeraWebSocketEvent = {
-      captured = Some(request)
-      // Both fields are derived from the request that arrived, so the response the endpoint
-      // forwards proves which request the service actually saw.
-      ModifyLogicResponse(
-        request.operator.operatorIdentifier.id,
-        isValid = true,
-        errorMessage = request.operator.asInstanceOf[LimitOpDesc].limit.toString
-      )
-    }
-  }
-
-  /**
     * A real execution, built the way `WorkflowExecutionServiceSpec`/`WorkflowServiceSpec` do:
-    * construction does no external work, so the coordinator config and result service can be null.
+    * construction does no external work, so the result service can be null.
     */
   private def newExecution(): WorkflowExecutionService =
     new WorkflowExecutionService(
+      ExecutionPlan(new WorkflowContext(), PhysicalPlan(Set.empty, Set.empty)),
+      startedBy = 1,
       null,
-      new WorkflowContext(),
-      null,
-      executeRequest,
       new ExecutionStateStore(),
-      (_: Throwable) => (),
-      Integer.valueOf(1), // uid; these tests never resolve a file
-      None,
-      new URI("vfs:///test")
+      (_: Throwable) => ()
     )
 
   /** A session state holding `workflow`, with `execution` published into it when given. */
   private def attach(
       session: Session,
-      access: PrivilegeEnum,
       workflow: TestWorkflowService,
       execution: Option[WorkflowExecutionService] = None
   ): SessionState = {
-    val state = registerState(session, access)
+    val state = registerState(session)
     state.subscribe(workflow)
     execution.foreach(workflow.executionService.onNext)
     state
   }
 
-  private def executeRequest: WorkflowExecuteRequest =
-    objectMapper
-      .readValue(
-        """{"type":"WorkflowExecuteRequest","executionName":"exec","engineVersion":"v",
-          |"logicalPlan":{"operators":[],"links":[],"opsToViewResult":[],"opsToReuseResult":[]},
-          |"workflowSettings":{},"emailNotificationEnabled":false,"computingUnitId":1}""".stripMargin,
-        classOf[TexeraWebSocketRequest]
-      )
-      .asInstanceOf[WorkflowExecuteRequest]
-
   private def frameOf(request: TexeraWebSocketRequest): String =
     objectMapper.writeValueAsString(request)
-
-  /** Shared by the "forwarded" and "no workflow attached" halves of each guarded arm. */
-  private val modifyLogicFrame =
-    """{"type":"ModifyLogicRequest","operator":{"operatorType":"Limit","limit":7}}"""
 
   private val paginationFrame =
     """{"type":"ResultPaginationRequest","requestID":"req-77","operatorID":"op-88",
@@ -382,26 +299,26 @@ class WorkflowWebsocketResourceSpec
 
   "myOnMsg" should "answer a heartbeat without needing a workflow" in {
     val (session, sent) = mockSession()
-    registerState(session, PrivilegeEnum.WRITE)
+    registerState(session)
 
     resource.myOnMsg(session, frameOf(HeartBeatRequest()))
 
     sentTypes(sent) shouldBe Seq("HeartBeatResponse")
   }
 
-  // -- the write-access gate ----------------------------------------------------
+  // -- the default dispatch arm -------------------------------------------------
 
-  it should "refuse a WorkflowExecuteRequest when the session has no write access" in {
-    // READ, not WRITE: the gate must fire before any workflow lookup. The handler both reports the
-    // failure to the client AND rethrows, so the container sees it too — assert both halves,
-    // because dropping the rethrow (or the send) would leave one of them silently missing.
+  it should "report a runtime command that arrives before any workflow is attached" in {
+    // Anything that is not one of the two named requests falls through to `wsInput`, which only
+    // exists once an execution has been created. This is the no-workflow state; the workflow-but-no-
+    // execution state is the next case, and both have to report the same thing.
     val (session, sent) = mockSession(uid = Some(42))
-    registerState(session, PrivilegeEnum.READ)
+    registerState(session)
 
     val ex = intercept[IllegalStateException] {
-      resource.myOnMsg(session, frameOf(executeRequest))
+      resource.myOnMsg(session, """{"type":"WorkflowPauseRequest"}""")
     }
-    ex.getMessage should include("write access")
+    ex.getMessage should include("workflow execution is not initialized")
 
     sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
     val errors = objectMapper.readTree(sent.head).get("fatalErrors")
@@ -413,64 +330,8 @@ class WorkflowWebsocketResourceSpec
     // frontend's error panel silently.
     errors.get(0).get("type").get("name").asText() shouldBe "COMPILATION_ERROR"
     errors.get(0).get("operatorId").asText() shouldBe "unknown operator"
-    errors.get(0).get("message").asText() should include("write access")
+    errors.get(0).get("message").asText() should include("workflow execution is not initialized")
     errors.get(0).get("details").asText() should not be empty
-  }
-
-  it should "refuse a WorkflowExecuteRequest with write access but no workflow attached" in {
-    // WRITE, so the gate passes; the request then has nowhere to go. A distinct message is what
-    // proves the gate is its own branch rather than the same failure reported twice.
-    val (session, sent) = mockSession(uid = Some(42))
-    registerState(session, PrivilegeEnum.WRITE)
-
-    val ex = intercept[IllegalStateException] {
-      resource.myOnMsg(session, frameOf(executeRequest))
-    }
-    ex.getMessage should include("workflow is not initialized")
-
-    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
-    fatalErrorMessages(sent).head should include("workflow is not initialized")
-  }
-
-  it should "announce Initializing before handing the request to the workflow" in {
-    val (session, sent) = mockSession(uid = Some(42))
-    val state = registerState(session, PrivilegeEnum.WRITE)
-    val workflow = new TestWorkflowService(9101L)
-    state.subscribe(workflow)
-
-    val request = executeRequest
-    resource.myOnMsg(session, frameOf(request))
-
-    // Order matters: the frontend flips its run button on this event, so it has to go out before
-    // the (synchronous, potentially slow) init call rather than after it.
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent")
-    objectMapper.readTree(sent.head).get("state").asText() shouldBe "Initializing"
-
-    workflow.initCalls should have size 1
-    val (forwardedReq, forwardedUser, forwardedUri) = workflow.initCalls.head
-    forwardedReq.executionName shouldBe request.executionName
-    // The uid is read out of the session's user-properties map; a wrong key would silently
-    // degrade every execution to anonymous.
-    forwardedUser.map(_.getUid.intValue()) shouldBe Some(42)
-    forwardedUri.toString should endWith("/wsapi/workflow-websocket")
-  }
-
-  // -- the default dispatch arm -------------------------------------------------
-
-  it should "report a runtime command that arrives before any workflow is attached" in {
-    // Anything that is not one of the four named requests falls through to `wsInput`, which only
-    // exists once an execution has been created. This is the no-workflow state; the workflow-but-no-
-    // execution state is the next case, and both have to report the same thing.
-    val (session, sent) = mockSession(uid = Some(42))
-    registerState(session, PrivilegeEnum.WRITE)
-
-    val ex = intercept[IllegalStateException] {
-      resource.myOnMsg(session, """{"type":"WorkflowPauseRequest"}""")
-    }
-    ex.getMessage should include("workflow execution is not initialized")
-
-    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
-    fatalErrorMessages(sent).head should include("workflow execution is not initialized")
   }
 
   it should "hand an unrecognised runtime command to the execution's websocket input" in {
@@ -479,7 +340,7 @@ class WorkflowWebsocketResourceSpec
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9102L)
     val execution = newExecution()
-    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    attach(session, workflow, Some(execution))
 
     val received = ArrayBuffer.empty[(TexeraWebSocketRequest, Option[Integer])]
     execution.wsInput.subscribe[TexeraWebSocketRequest]((req, uid) => received += ((req, uid)))
@@ -508,72 +369,10 @@ class WorkflowWebsocketResourceSpec
     // produces: the client cannot act on the difference, and an NPE tells it nothing at all.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9107L)
-    attach(session, PrivilegeEnum.WRITE, workflow)
+    attach(session, workflow)
 
     val ex = intercept[IllegalStateException] {
       resource.myOnMsg(session, """{"type":"WorkflowPauseRequest"}""")
-    }
-    ex.getMessage should include("workflow execution is not initialized")
-
-    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
-    fatalErrorMessages(sent).head should include("workflow execution is not initialized")
-  }
-
-  // -- reconfiguration ----------------------------------------------------------
-
-  it should "forward a ModifyLogicRequest to the execution's reconfiguration service" in {
-    val (session, sent) = mockSession(uid = Some(42))
-    val workflow = new TestWorkflowService(9103L)
-    val execution = newExecution()
-    val reconfiguration = new CapturingReconfigurationService(execution.executionStateStore)
-    execution.executionReconfigurationService = reconfiguration
-    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
-
-    resource.myOnMsg(session, modifyLogicFrame)
-
-    // The deserialized operator has to arrive intact: asserting only that SOME ModifyLogicResponse
-    // came back would stay green with a different (or default) request forwarded.
-    val captured = reconfiguration.captured.getOrElse(fail("no request reached the service"))
-    captured.operator shouldBe a[LimitOpDesc]
-    captured.operator.asInstanceOf[LimitOpDesc].limit shouldBe 7
-
-    sentTypes(sent) shouldBe Seq("ModifyLogicResponse")
-    val response = objectMapper.readTree(sent.head)
-    // Both values were computed by the stub FROM the request it received, so this pins the whole
-    // round trip rather than the shape of a canned reply.
-    response.get("opId").asText() shouldBe captured.operator.operatorIdentifier.id
-    response.get("errorMessage").asText() shouldBe "7"
-  }
-
-  it should "ignore a ModifyLogicRequest that arrives before any workflow is attached" in {
-    // The `if (workflowStateOpt.isDefined)` guard, observed false. Without this case the guard could
-    // be replaced by `if (true)` and nothing would notice: the `.get` on the empty Option would
-    // throw NoSuchElementException, the catch-all would turn it into a WorkflowErrorEvent, and the
-    // rethrow would escape — so both assertions here have teeth.
-    //
-    // Silence is the assertion, and it is what separates this from the next case: with no workflow
-    // there is nothing to reconfigure and nothing to say, whereas a workflow whose execution has not
-    // started yet is a state the client can act on and is reported.
-    val (session, sent) = mockSession(uid = Some(42))
-    registerState(session, PrivilegeEnum.WRITE)
-
-    noException should be thrownBy resource.myOnMsg(session, modifyLogicFrame)
-
-    sent shouldBe empty
-  }
-
-  it should "report a ModifyLogicRequest that arrives before any execution exists" in {
-    // The input that separates `workflowStateOpt.isDefined` from the execution actually being there:
-    // a workflow with nothing published into its `executionService`. Reconfiguration needs the
-    // execution, not the workflow, so the guard has to be about the execution — reading
-    // `executionService.getValue` behind a workflow-shaped guard yields null and NPEs one dereference
-    // later. Same message as the `case other` arm, for the same reason.
-    val (session, sent) = mockSession(uid = Some(42))
-    val workflow = new TestWorkflowService(9108L)
-    attach(session, PrivilegeEnum.WRITE, workflow)
-
-    val ex = intercept[IllegalStateException] {
-      resource.myOnMsg(session, modifyLogicFrame)
     }
     ex.getMessage should include("workflow execution is not initialized")
 
@@ -586,7 +385,7 @@ class WorkflowWebsocketResourceSpec
   it should "answer a pagination request with what the result service returns" in {
     val (session, sent) = mockSession()
     val workflow = new TestWorkflowService(9104L)
-    attach(session, PrivilegeEnum.WRITE, workflow)
+    attach(session, workflow)
 
     resource.myOnMsg(session, paginationFrame)
 
@@ -617,7 +416,7 @@ class WorkflowWebsocketResourceSpec
     // `workflowStateOpt.get.resultService...` throws NoSuchElementException here, which the
     // catch-all turns into a WorkflowErrorEvent and then rethrows — so both assertions bite.
     val (session, sent) = mockSession()
-    registerState(session, PrivilegeEnum.WRITE)
+    registerState(session)
 
     noException should be thrownBy resource.myOnMsg(session, paginationFrame)
 
@@ -630,10 +429,9 @@ class WorkflowWebsocketResourceSpec
     // A stale or typo'd client sends an id nothing binds to. The mapper's own rejection is already
     // pinned by `TexeraWebSocketRequestSpec`; what this asserts is that the failure travels through
     // the endpoint's error mapper on its way out, exactly like a failure raised by a handler. The
-    // rethrow AND the send are both asserted, for the same reason as the write-access gate: losing
-    // either one leaves the other silently missing.
+    // rethrow AND the send are both asserted: losing either one leaves the other silently missing.
     val (session, sent) = mockSession(uid = Some(42))
-    registerState(session, PrivilegeEnum.WRITE)
+    registerState(session)
 
     val ex = intercept[InvalidTypeIdException] {
       resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
@@ -655,7 +453,7 @@ class WorkflowWebsocketResourceSpec
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9109L)
     val execution = newExecution()
-    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    attach(session, workflow, Some(execution))
 
     intercept[InvalidTypeIdException] {
       resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
@@ -675,7 +473,8 @@ class WorkflowWebsocketResourceSpec
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9105L)
     val execution = newExecution()
-    attach(session, PrivilegeEnum.READ, workflow, Some(execution))
+    attach(session, workflow, Some(execution))
+    workflow.results.failure = Some("No execution is recorded")
 
     val store = execution.executionStateStore.metadataStore
     // Two seeded errors of two different types. With only the new error in play the filter would
@@ -693,10 +492,7 @@ class WorkflowWebsocketResourceSpec
       )
     )
 
-    // READ access, so the write-access gate throws inside the try.
-    intercept[IllegalStateException] {
-      resource.myOnMsg(session, frameOf(executeRequest))
-    }
+    intercept[IllegalStateException](resource.myOnMsg(session, paginationFrame))
 
     val errors = store.getState.fatalErrors
     // The unrelated execution failure survives; only the compilation error is superseded.
@@ -704,7 +500,7 @@ class WorkflowWebsocketResourceSpec
     errors.map(_.message) should not contain "stale compilation"
     val compilationErrors = errors.filter(_.`type` == COMPILATION_ERROR)
     compilationErrors should have size 1
-    compilationErrors.head.message should include("write access")
+    compilationErrors.head.message should include("No execution is recorded")
     // `details` is what the frontend's error panel shows a developer, and it has to be the stack
     // trace, not the message again: naming the throwing frame is what separates
     // `getStackTraceWithAllCauses(err)` from `err.toString` / `err.getMessage`, both of which would
@@ -717,36 +513,11 @@ class WorkflowWebsocketResourceSpec
     sent shouldBe empty
   }
 
-  it should "route a failure raised while the execution is being created to the socket" in {
-    // `executionStateOpt` is captured BEFORE the try, so it names the execution that existed when
-    // the frame arrived. An execution created DURING the request therefore does not receive the
-    // error — it goes to the socket instead. Recomputing that capture inside the catch (it is used
-    // nowhere else) would reverse the routing, and no other case in this suite can see the
-    // difference, because every other one either has an execution throughout or never gains one.
-    val (session, sent) = mockSession(uid = Some(42))
-    val workflow = new TestWorkflowService(9106L)
-    val execution = newExecution()
-    workflow.publishThenFail = Some(execution)
-    // Attached with NO execution: the capture is None.
-    attach(session, PrivilegeEnum.WRITE, workflow)
-
-    intercept[IllegalStateException] {
-      resource.myOnMsg(session, frameOf(executeRequest))
-    }
-
-    // The execution exists by the time the handler fails ...
-    workflow.executionService.getValue shouldBe execution
-    // ... and is nonetheless not where the error was recorded.
-    execution.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
-    fatalErrorMessages(sent).head should include("failed while starting the execution")
-  }
-
   // -- session lifecycle --------------------------------------------------------
 
-  "myOnOpen" should "bind the session to the requested workflow, computing unit and privilege" in {
+  "myOnOpen" should "bind the session to the requested workflow and computing unit" in {
     // Two rows, because one cannot tell a real parse from a constant: the ids differ from each
-    // other and from 1, and the privilege differs between rows.
+    // other and from 1.
     Seq((970101L, 7, PrivilegeEnum.READ), (970102L, 13, PrivilegeEnum.WRITE)).foreach {
       case (wid, cuid, access) =>
         withClue(s"wid=$wid cuid=$cuid access=$access: ") {
@@ -776,10 +547,6 @@ class WorkflowWebsocketResourceSpec
           ) should be theSameInstanceAs shared
           state.getCurrentWorkflowState.map(s => (s.workflowId.id, s.computingUnitId)) shouldBe
             Some((wid, cuid))
-          // READ/WRITE, never NONE: NONE is SessionState's own field default, so feeding it would
-          // pass with the privilege never being set at all.
-          state.getUserComputingUnitAccess shouldBe access
-
           // Ordered, not merely present. The state event is the "hack to refresh frontend run
           // button state" and has to go out before the workflow subscription is established.
           sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "ClusterStatusUpdateEvent")
@@ -817,7 +584,7 @@ class WorkflowWebsocketResourceSpec
 
   "myOnClose" should "drop the state registered under that session id" in {
     val (session, _) = mockSession()
-    val state = registerState(session, PrivilegeEnum.WRITE)
+    val state = registerState(session)
     SessionState.getState(session.getId) shouldBe state
 
     resource.myOnClose(session, null)

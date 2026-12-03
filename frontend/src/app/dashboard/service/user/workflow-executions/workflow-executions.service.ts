@@ -23,7 +23,11 @@ import { AppSettings } from "../../../../common/app-setting";
 import { HttpClient, HttpParams } from "@angular/common/http";
 import { WorkflowExecutionsEntry } from "../../../type/workflow-executions-entry";
 import { WorkflowRuntimeStatistics } from "../../../type/workflow-runtime-statistics";
-import { ExecutionState } from "../../../../workspace/types/execute-workflow.interface";
+import {
+  CreateExecutionRequest,
+  ExecutionState,
+  LogicalPlan,
+} from "../../../../workspace/types/execute-workflow.interface";
 
 export const WORKFLOW_EXECUTIONS_API_BASE_URL = `${AppSettings.getApiEndpoint()}/executions`;
 
@@ -32,6 +36,23 @@ export const WORKFLOW_EXECUTIONS_API_BASE_URL = `${AppSettings.getApiEndpoint()}
 })
 export class WorkflowExecutionsService {
   constructor(private http: HttpClient) {}
+
+  /**
+   * Executes a workflow: answers once the computing unit has started the execution. A workflow with errors
+   * fails with the error of each operator, as `operatorErrors` in the body of the response.
+   */
+  createExecution(request: CreateExecutionRequest): Observable<{ eid: number }> {
+    return this.http.post<{ eid: number }>(WORKFLOW_EXECUTIONS_API_BASE_URL, request);
+  }
+
+  /**
+   * Changes an operator of a paused execution, which takes effect when the execution is resumed.
+   *
+   * @param logicalPlan the workflow as it is now, with the changed operator
+   */
+  changeOperator(eid: number, operatorId: string, logicalPlan: LogicalPlan): Observable<void> {
+    return this.http.post<void>(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/${eid}/updates`, { operatorId, logicalPlan });
+  }
 
   /**
    * Retrieves the latest execution entry (latest VID, latest start-time)
@@ -85,10 +106,7 @@ export class WorkflowExecutionsService {
     });
   }
 
-  retrieveWorkflowRuntimeStatistics(wid: number, eId: number, cuid: number): Observable<WorkflowRuntimeStatistics[]> {
-    const params = new HttpParams().set("cuid", cuid.toString());
-    return this.http.get<WorkflowRuntimeStatistics[]>(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/${wid}/stats/${eId}`, {
-      params,
-    });
+  retrieveWorkflowRuntimeStatistics(wid: number, eId: number): Observable<WorkflowRuntimeStatistics[]> {
+    return this.http.get<WorkflowRuntimeStatistics[]>(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/${wid}/stats/${eId}`);
   }
 }

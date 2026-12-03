@@ -28,6 +28,7 @@ import org.apache.texera.auth.{AuthFeatures, RequestLoggingFilter, RoleAnnotatio
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.service.resource.{
   HealthCheckResource,
+  RunCompilationResource,
   WorkflowCompilationResource,
   WorkflowToPythonResource
 }
@@ -67,8 +68,9 @@ class WorkflowCompilingService extends Application[WorkflowCompilingServiceConfi
       StorageConfig.jdbcPassword
     )
 
-    // register the compilation endpoint
+    // register the compilation endpoints: to edit a workflow, and to execute it
     environment.jersey.register(classOf[WorkflowCompilationResource])
+    environment.jersey.register(classOf[RunCompilationResource])
 
     // register the workflow-to-python endpoint
     environment.jersey.register(classOf[WorkflowToPythonResource])

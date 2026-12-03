@@ -231,6 +231,14 @@ lakekeeper:
     user: postgres
     password: root_password
 
+# Lets an execution use only its own namespace of the Iceberg catalog. Off by default, and not turned on
+# here: Lakekeeper has to be set up for it too, which values-catalog-auth.yaml does.
+catalogAuth:
+  enabled: false
+  # The private key that signs the tokens of everybody who uses Lakekeeper. Required when enabled, and
+  # empty on purpose: a default here would be public. See values-catalog-auth.yaml.
+  signingKey: ""
+
 lakekeeperInit:
   enabled: true
   # Create the object-store bucket from the init job (true for in-cluster RustFS).

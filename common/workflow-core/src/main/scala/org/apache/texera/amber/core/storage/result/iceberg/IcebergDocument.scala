@@ -78,7 +78,7 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
   // Resolved per use, never held: the catalog cache is bounded and closes evicted
   // entries (#7290), so a pinned reference could outlive its catalog. A public def
   // (not a lazy val) also means a replaced/rebuilt catalog is picked up immediately.
-  def catalog: Catalog = IcebergCatalogInstance.getInstance(warehouse)
+  def catalog: Catalog = IcebergCatalogInstance.getInstance(warehouse, Some(tableNamespace))
 
   /**
     * Returns the URI of the table location.

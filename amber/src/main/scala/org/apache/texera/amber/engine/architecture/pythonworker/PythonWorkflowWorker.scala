@@ -21,8 +21,14 @@ package org.apache.texera.amber.engine.architecture.pythonworker
 
 import org.apache.pekko.actor.Props
 import com.twitter.util.Promise
-import org.apache.texera.common.config.{PythonUtils, StorageConfig, UdfConfig}
+import org.apache.texera.common.config.{
+  EnvironmentalVariable,
+  PythonUtils,
+  StorageConfig,
+  UdfConfig
+}
 import org.apache.texera.amber.core.WorkflowRuntimeException
+import org.apache.texera.amber.core.executor.OperatorInputs
 import org.apache.texera.amber.core.virtualidentity.ChannelIdentity
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor.NetworkAck
@@ -42,12 +48,14 @@ import org.apache.texera.amber.engine.common.ambermessage._
 import org.apache.texera.amber.engine.common.{CheckpointState, Utils}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import org.apache.texera.web.resource.pythonvirtualenvironment.PveManager
 import java.util.Base64
 import java.util.concurrent.{ExecutorService, Executors, TimeUnit}
 import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 object PythonWorkflowWorker {
 
@@ -136,8 +144,6 @@ object PythonWorkflowWorker {
       "icebergRestCatalogUri" -> (if (isRest) StorageConfig.icebergRESTCatalogUri else ""),
       "icebergRestCatalogWarehouseName" ->
         (if (isRest) StorageConfig.icebergRESTCatalogWarehouseName else ""),
-      "icebergTableNamespace" -> StorageConfig.icebergTableResultNamespace,
-      "icebergTableStateNamespace" -> StorageConfig.icebergTableStateNamespace,
       "icebergFileStorageDirectoryPath" -> StorageConfig.fileStorageDirectoryPath.toString,
       "icebergTableCommitBatchSize" -> StorageConfig.icebergTableCommitBatchSize.toString,
       "s3Endpoint" -> StorageConfig.s3Endpoint,
@@ -147,6 +153,18 @@ object PythonWorkflowWorker {
       "s3LargeBinariesBaseUri" -> largeBinaryBaseUri
     )
   }
+
+  /**
+    * What the Python process finds in its environment, so that a `DatasetFileDocument` in the code of
+    * a UDF can ask for a link to its file. The token is a secret, which arguments are not.
+    */
+  def environmentFor(inputs: OperatorInputs): Map[String, String] =
+    inputs.linksByName.fold(Map.empty[String, String])(source =>
+      Map(
+        EnvironmentalVariable.ENV_LINKS_BY_NAME_ENDPOINT -> source.endpoint,
+        EnvironmentalVariable.ENV_LINKS_BY_NAME_TOKEN -> source.token
+      )
+    )
 }
 
 class PythonWorkflowWorker(
@@ -345,7 +363,7 @@ class PythonWorkflowWorker(
     // Python writes straight to this JVM's stdout and stderr, with no copying threads in between:
     // its exit is then known when the process ends, even if a child it started (a UDF's
     // subprocess, for example) still holds those streams open.
-    pythonServerProcess = new ProcessBuilder(
+    val processBuilder = new ProcessBuilder(
       Seq(
         pythonBin,
         "-u",
@@ -354,8 +372,19 @@ class PythonWorkflowWorker(
       ).asJava
     ).redirectOutput(ProcessBuilder.Redirect.INHERIT)
       .redirectError(ProcessBuilder.Redirect.INHERIT)
-      .start()
-    pythonServerProcess.getOutputStream.close() // the worker reads no input
+    processBuilder
+      .environment()
+      .putAll(PythonWorkflowWorker.environmentFor(workerConfig.inputs).asJava)
+    pythonServerProcess = processBuilder.start()
+    // The worker's input is the token of its execution, if there is one, so only the worker gets it.
+    try Using.resource(pythonServerProcess.getOutputStream)(input =>
+      workerConfig.catalogSignIn.foreach(signIn =>
+        input.write(signIn.token.value.getBytes(StandardCharsets.UTF_8))
+      )
+    )
+    catch {
+      case _: IOException => // The process has ended already, which is reported below.
+    }
     watchPythonProcess()
   }
 
