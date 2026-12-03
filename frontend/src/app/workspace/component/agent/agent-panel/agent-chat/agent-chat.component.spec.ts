@@ -24,7 +24,7 @@ import { By } from "@angular/platform-browser";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { NzModalComponent, NzModalService } from "ng-zorro-antd/modal";
 import { MarkdownModule } from "ngx-markdown";
-import { BehaviorSubject, Observable, Subject, of, throwError } from "rxjs";
+import { BehaviorSubject, Observable, of, throwError } from "rxjs";
 import { AgentChatComponent } from "./agent-chat.component";
 import { ReActStepDetailModalComponent } from "../react-step-detail-modal/react-step-detail-modal.component";
 import { AgentInfo, AgentService, AgentSettingsApi } from "../../../../service/agent/agent.service";
@@ -67,7 +67,6 @@ class MockAgentService {
     }> => of({ systemPrompt: "", tools: [] })
   );
   public getAgentSettings = vi.fn((): Observable<AgentSettingsApi> => of({}));
-  public getAvailableOperatorTypes = vi.fn((): Observable<Array<{ type: string; description: string }>> => of([]));
   public updateAgentSettings = vi.fn(
     (_agentId: string, settings: Partial<AgentSettingsApi>): Observable<AgentSettingsApi> =>
       of(settings as AgentSettingsApi)
@@ -79,8 +78,6 @@ function makeAgentInfo(overrides: Partial<AgentInfo> = {}): AgentInfo {
     id: AGENT_ID,
     name: "Test Agent",
     modelType: "gpt-test",
-    isBaselineMode: false,
-    createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
   };
 }
@@ -100,6 +97,10 @@ function makeStep(overrides: Partial<ReActStep> = {}): ReActStep {
     ...overrides,
   };
 }
+
+/** What the workspace knows about the workflow it has open, apart from its content. */
+const OPEN_WORKFLOW = { wid: 42, name: "wf" };
+const USER_INFO = { uid: 1, name: "user", email: "user@example.com", role: "REGULAR" };
 
 describe("AgentChatComponent", () => {
   let fixture: ComponentFixture<AgentChatComponent>;
@@ -139,7 +140,7 @@ describe("AgentChatComponent", () => {
         // so the real service is required to render the system-info modal.
         NzModalService,
         { provide: AgentService, useValue: agentService },
-        { provide: WorkflowActionService, useValue: { reloadWorkflow } },
+        { provide: WorkflowActionService, useValue: { reloadWorkflow, getWorkflowMetadata: () => OPEN_WORKFLOW } },
         { provide: NotificationService, useValue: notification },
         { provide: WorkflowPersistService, useValue: persist },
         ...commonTestProviders,
@@ -341,6 +342,27 @@ describe("AgentChatComponent", () => {
       } as unknown as Workflow);
       expect(reloadWorkflow).toHaveBeenCalledTimes(2);
     });
+
+    it("keeps the open workflow's id and name when the content of an agent bound to it arrives alone", () => {
+      // A step can reach the page before the workflow itself has been fetched, and then all there
+      // is to put on the stream is the content. Reloading that as it came wiped the workspace's
+      // workflow id and name, and the agent's own tab locked as "a different workflow".
+      createComponent(makeAgentInfo({ delegate: { userInfo: USER_INFO, workflowId: OPEN_WORKFLOW.wid } }), true);
+      const content = { operators: [{ operatorID: "op-9" }] };
+
+      agentService.workflowSubject.next({ content } as unknown as Workflow);
+
+      expect(reloadWorkflow).toHaveBeenCalledWith({ ...OPEN_WORKFLOW, content }, false, false);
+    });
+
+    it("reloads the content of an agent bound to no workflow as it came, so it is not saved over the open one", () => {
+      createComponent(makeAgentInfo(), true);
+      const workflow = { content: { operators: [{ operatorID: "op-9" }] } } as unknown as Workflow;
+
+      agentService.workflowSubject.next(workflow);
+
+      expect(reloadWorkflow).toHaveBeenCalledWith(workflow, false, false);
+    });
   });
 
   describe("sendMessage / onEnterPress", () => {
@@ -442,17 +464,11 @@ describe("AgentChatComponent", () => {
   });
 
   describe("showSystemInfo / refreshSystemInfo", () => {
-    it("populates prompt and tools, applies default settings, and sorts operator types", () => {
+    it("populates prompt and tools, and applies default settings", () => {
       createComponent();
       const tool = { name: "createOperator", description: "Creates an operator", inputSchema: {}, enabled: true };
       agentService.getSystemInfo.mockReturnValue(of({ systemPrompt: "SYSTEM PROMPT TEXT", tools: [tool] }));
       agentService.getAgentSettings.mockReturnValue(of({}));
-      agentService.getAvailableOperatorTypes.mockReturnValue(
-        of([
-          { type: "PythonUDF", description: "Runs Python code" },
-          { type: "CSVScan", description: "Reads a CSV file" },
-        ])
-      );
 
       component.showSystemInfo();
 
@@ -465,9 +481,6 @@ describe("AgentChatComponent", () => {
       expect(component.settingsToolTimeoutSeconds).toBe(120);
       expect(component.settingsExecutionTimeoutMinutes).toBe(10);
       expect(component.settingsMaxSteps).toBe(10);
-      expect(component.settingsAllowedOperatorTypes).toEqual([]);
-      // Operator types come back sorted alphabetically:
-      expect(component.allAvailableOperatorTypes.map(t => t.type)).toEqual(["CSVScan", "PythonUDF"]);
     });
 
     it("applies explicit settings values from the server", () => {
@@ -479,7 +492,6 @@ describe("AgentChatComponent", () => {
           toolTimeoutSeconds: 33,
           executionTimeoutMinutes: 4,
           maxSteps: 5,
-          allowedOperatorTypes: ["CSVScan"],
         })
       );
 
@@ -490,7 +502,6 @@ describe("AgentChatComponent", () => {
       expect(component.settingsToolTimeoutSeconds).toBe(33);
       expect(component.settingsExecutionTimeoutMinutes).toBe(4);
       expect(component.settingsMaxSteps).toBe(5);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan"]);
     });
 
     it("closeSystemInfoModal hides the modal", () => {
@@ -556,65 +567,6 @@ describe("AgentChatComponent", () => {
       agentService.updateAgentSettings.mockReturnValue(throwError(() => new Error("nope")));
       component.saveMaxCharLimit();
       expect(notification.success).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("operator type selection", () => {
-    const csv = { type: "CSVScan", description: "Reads a CSV file" };
-    const python = { type: "PythonUDF", description: "Runs Python code" };
-
-    it("toggling on adds without duplicates and saves; toggling off removes", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-      component.settingsAllowedOperatorTypes = ["CSVScan"];
-
-      component.toggleOperatorType("PythonUDF", true);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-      expect(agentService.updateAgentSettings).toHaveBeenLastCalledWith(AGENT_ID, {
-        allowedOperatorTypes: ["CSVScan", "PythonUDF"],
-      });
-      expect(notification.success).toHaveBeenLastCalledWith("2 operators enabled");
-
-      // Enabling an already-enabled type must not duplicate it.
-      component.toggleOperatorType("PythonUDF", true);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-
-      component.toggleOperatorType("CSVScan", false);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["PythonUDF"]);
-      expect(component.isOperatorTypeEnabled("PythonUDF")).toBe(true);
-      expect(component.isOperatorTypeEnabled("CSVScan")).toBe(false);
-    });
-
-    it("enableAllOperatorTypes selects every known type; deselectAllOperatorTypes clears", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-
-      component.enableAllOperatorTypes();
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-      expect(notification.success).toHaveBeenLastCalledWith("2 operators enabled");
-
-      component.deselectAllOperatorTypes();
-      expect(component.settingsAllowedOperatorTypes).toEqual([]);
-      // An empty allow-list means "all operators enabled".
-      expect(notification.success).toHaveBeenLastCalledWith("All operators enabled");
-      expect(agentService.updateAgentSettings).toHaveBeenLastCalledWith(AGENT_ID, { allowedOperatorTypes: [] });
-    });
-
-    it("filters operator types by type or description, case-insensitively", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-
-      component.operatorTypeSearchQuery = "";
-      expect(component.getFilteredOperatorTypes()).toEqual([csv, python]);
-
-      component.operatorTypeSearchQuery = "PYTHON";
-      expect(component.getFilteredOperatorTypes()).toEqual([python]);
-
-      component.operatorTypeSearchQuery = "csv file";
-      expect(component.getFilteredOperatorTypes()).toEqual([csv]);
-
-      component.operatorTypeSearchQuery = "zzz";
-      expect(component.getFilteredOperatorTypes()).toEqual([]);
     });
   });
 
@@ -710,6 +662,197 @@ describe("AgentChatComponent", () => {
       expect(messages[1].textContent).toContain("Execute 1 tool");
       // The latest step is auto-hovered, so its details button is visible.
       expect(messages[1].querySelector("button")).toBeTruthy();
+    });
+
+    describe("links in a message", () => {
+      // <markdown> fills its element after an awaited parse(), so a macrotask has to pass
+      // before the rendered links exist.
+      const flushMarkdown = async (): Promise<void> => {
+        fixture.detectChanges();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        fixture.detectChanges();
+      };
+
+      const renderMessage = async (content: string, role: "user" | "agent" = "agent"): Promise<void> => {
+        createComponent();
+        agentService.stepsSubject.next([makeStep({ messageId: "m1", stepId: 1, role, content, isBegin: true })]);
+        await flushMarkdown();
+      };
+
+      const links = (): HTMLAnchorElement[] =>
+        Array.from(fixture.nativeElement.querySelectorAll(".messages-container a") as NodeListOf<HTMLAnchorElement>);
+
+      const linkNamed = (text: string): HTMLAnchorElement => {
+        const found = links().find(a => a.textContent === text);
+        expect(found, `expected a rendered link with the text "${text}"`).toBeTruthy();
+        return found!;
+      };
+
+      const opensInNewTab = (a: HTMLAnchorElement): boolean =>
+        a.getAttribute("target") === "_blank" && a.getAttribute("rel") === "noopener noreferrer";
+
+      const untouched = (a: HTMLAnchorElement): boolean => !a.hasAttribute("target") && !a.hasAttribute("rel");
+
+      it("opens a web link in a new tab without handing it the opener", async () => {
+        await renderMessage(
+          "See the [Limit docs](https://texera.apache.org/docs/latest/reference/operators/data-cleaning/limit/) and [plain http](http://example.com/a?b=1#c)."
+        );
+
+        const docs = linkNamed("Limit docs");
+        expect(docs.getAttribute("href")).toBe(
+          "https://texera.apache.org/docs/latest/reference/operators/data-cleaning/limit/"
+        );
+        expect(opensInNewTab(docs)).toBe(true);
+        expect(opensInNewTab(linkNamed("plain http"))).toBe(true);
+      });
+
+      it("opens a protocol-relative link and a bare URL in the text in a new tab", async () => {
+        await renderMessage("Try [cdn](//cdn.example.com/lib.js) or https://texera.apache.org/docs/latest/ directly.");
+
+        expect(opensInNewTab(linkNamed("cdn"))).toBe(true);
+        expect(opensInNewTab(linkNamed("https://texera.apache.org/docs/latest/"))).toBe(true);
+      });
+
+      // A rendered link is not a router link and the app has <base href="/">, so each of these
+      // would load another page of the app in the editor's tab.
+      it("opens an anchor link in a new tab, since it resolves to the app root", async () => {
+        await renderMessage("Jump to [the summary](#summary).");
+
+        const anchor = linkNamed("the summary");
+        expect(anchor.getAttribute("href")).toBe("#summary");
+        expect(opensInNewTab(anchor)).toBe(true);
+      });
+
+      it("opens a link without a protocol and an absolute path in a new tab", async () => {
+        await renderMessage("Open [the docs](texera.apache.org/docs) or [your datasets](/dashboard/user/dataset).");
+
+        expect(opensInNewTab(linkNamed("the docs"))).toBe(true);
+        expect(opensInNewTab(linkNamed("your datasets"))).toBe(true);
+      });
+
+      it("opens a full link to this app, and to this host on another port, in a new tab", async () => {
+        await renderMessage(
+          `Back to [this workflow](${window.location.origin}/user/workflow/9) or [the server](http://${window.location.hostname}:8080).`
+        );
+
+        expect(opensInNewTab(linkNamed("this workflow"))).toBe(true);
+        expect(opensInNewTab(linkNamed("the server"))).toBe(true);
+      });
+
+      it("opens a link with an empty address in a new tab, since it resolves to the app root", async () => {
+        await renderMessage("An [empty]() link.");
+
+        const empty = linkNamed("empty");
+        expect(empty.getAttribute("href")).toBe("");
+        expect(opensInNewTab(empty)).toBe(true);
+      });
+
+      it("leaves a link whose address cannot be parsed as it is", async () => {
+        await renderMessage("A [broken](http://) link.");
+
+        expect(untouched(linkNamed("broken"))).toBe(true);
+      });
+
+      it("replaces the target and rel a link already carries", async () => {
+        await renderMessage('Raw <a href="https://example.org/" target="_self" rel="opener">html link</a>.');
+
+        const raw = linkNamed("html link");
+        expect(raw.getAttribute("target")).toBe("_blank");
+        expect(raw.getAttribute("rel")).toBe("noopener noreferrer");
+      });
+
+      it("leaves a link that is not http as it is", async () => {
+        await renderMessage("Write to [the list](mailto:dev@texera.apache.org).");
+
+        const mail = linkNamed("the list");
+        expect(mail.getAttribute("href")).toBe("mailto:dev@texera.apache.org");
+        expect(untouched(mail)).toBe(true);
+      });
+
+      it("leaves a javascript link as it is", async () => {
+        // Angular warns when it defuses the address.
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        await renderMessage("Do not [run this](javascript:void(0)).");
+
+        const script = linkNamed("run this");
+        expect(script.getAttribute("href")).toBe("unsafe:javascript:void(0)");
+        expect(untouched(script)).toBe(true);
+      });
+
+      it("renders a message without links unchanged", async () => {
+        await renderMessage("No links here, only **bold** text.");
+
+        expect(links()).toEqual([]);
+        expect(fixture.nativeElement.querySelector(".messages-container strong")?.textContent).toBe("bold");
+      });
+
+      it("handles each link of a message on its own", async () => {
+        await renderMessage(
+          "[out](https://example.org/) then [mail](mailto:dev@texera.apache.org) then [out again](https://example.net/x)"
+        );
+
+        expect(links().map(a => [a.textContent, opensInNewTab(a)])).toEqual([
+          ["out", true],
+          ["mail", false],
+          ["out again", true],
+        ]);
+      });
+
+      it("applies to a link the user typed as well", async () => {
+        await renderMessage("what is https://texera.apache.org/docs/latest/ about?", "user");
+
+        expect(opensInNewTab(linkNamed("https://texera.apache.org/docs/latest/"))).toBe(true);
+      });
+
+      it("handles the links again when a message is rendered again with new text", async () => {
+        await renderMessage("Looking it up.");
+        expect(links()).toEqual([]);
+
+        // The same step arrives again with more text.
+        agentService.stepsSubject.next([
+          makeStep({
+            messageId: "m1",
+            stepId: 1,
+            role: "agent",
+            content: "Looking it up. Found the [guide](https://texera.apache.org/docs/latest/tutorials/).",
+            isBegin: true,
+          }),
+        ]);
+        await flushMarkdown();
+        expect(opensInNewTab(linkNamed("guide"))).toBe(true);
+
+        // A later render turns the link into a mail link: the new-tab marks must not stick.
+        agentService.stepsSubject.next([
+          makeStep({
+            messageId: "m1",
+            stepId: 1,
+            role: "agent",
+            content: "Ask [guide](mailto:dev@texera.apache.org).",
+            isBegin: true,
+          }),
+        ]);
+        await flushMarkdown();
+        expect(untouched(linkNamed("guide"))).toBe(true);
+      });
+
+      it("handles the links of every message in the conversation", async () => {
+        createComponent();
+        agentService.stepsSubject.next([
+          makeStep({ messageId: "m1", stepId: 0, role: "user", content: "where are the docs?" }),
+          makeStep({
+            messageId: "m1",
+            stepId: 1,
+            role: "agent",
+            content: "[first](https://a.example/)",
+            isBegin: true,
+          }),
+          makeStep({ messageId: "m1", stepId: 2, role: "agent", content: "[second](https://b.example/)", isEnd: true }),
+        ]);
+        await flushMarkdown();
+
+        expect(opensInNewTab(linkNamed("first"))).toBe(true);
+        expect(opensInNewTab(linkNamed("second"))).toBe(true);
+      });
     });
 
     it("pluralises the tool-call summary and opens the details modal from the hover button", () => {
@@ -862,14 +1005,6 @@ describe("AgentChatComponent", () => {
         flushOverlay();
       };
 
-      const buttonWithText = (label: string): HTMLButtonElement => {
-        const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-          candidate => (candidate.textContent ?? "").trim() === label
-        );
-        expect(button, `expected a button labelled "${label}"`).toBeTruthy();
-        return button!;
-      };
-
       beforeEach(() => {
         createComponent();
         agentService.getSystemInfo.mockReturnValue(
@@ -878,15 +1013,9 @@ describe("AgentChatComponent", () => {
             tools: [{ name: "createOperator", description: "Creates an operator", inputSchema: {}, enabled: true }],
           })
         );
-        agentService.getAvailableOperatorTypes.mockReturnValue(
-          of([
-            { type: "PythonUDF", description: "Runs Python code" },
-            { type: "CSVScan", description: "Reads a CSV file" },
-          ])
-        );
       });
 
-      it("opens from the toolbar info button and renders all four tab headers", async () => {
+      it("opens from the toolbar info button and renders its three tab headers", async () => {
         const infoButton = fixture.nativeElement.querySelector(".chat-toolbar button") as HTMLButtonElement;
         infoButton.click();
         fixture.detectChanges();
@@ -898,12 +1027,12 @@ describe("AgentChatComponent", () => {
         expect(bodyText).toContain("System Prompt");
         expect(bodyText).toContain("Tools (1)");
         expect(bodyText).toContain("Parameters");
-        expect(bodyText).toContain("Operators");
+        expect(document.querySelectorAll(".ant-tabs-tab").length).toBe(3);
         // The first tab is active by default and shows the fetched prompt.
         expect(bodyText).toContain("SYSTEM PROMPT TEXT");
       });
 
-      it("renders the tools list, parameter inputs, and sorted operator toggles per tab", async () => {
+      it("renders the tools list and the parameter inputs per tab", async () => {
         component.showSystemInfo();
         fixture.detectChanges();
         await flushAsyncRendering();
@@ -921,19 +1050,6 @@ describe("AgentChatComponent", () => {
         expect(paramsText).toContain("Tool Execution Timeout (seconds)");
         expect(paramsText).toContain("Workflow Execution Timeout (minutes)");
         expect(paramsText).toContain("Max Steps per Message");
-
-        clickTab("Operators");
-        expect(document.querySelectorAll("nz-switch").length).toBe(2);
-        const operatorsText = document.body.textContent ?? "";
-        // Sorted alphabetically: CSVScan renders before PythonUDF.
-        expect(operatorsText.indexOf("CSVScan")).toBeGreaterThan(-1);
-        expect(operatorsText.indexOf("CSVScan")).toBeLessThan(operatorsText.indexOf("PythonUDF"));
-
-        // A query with no matches renders the empty-state hint instead of rows.
-        component.operatorTypeSearchQuery = "nomatch-xyz";
-        flushOverlay();
-        expect(document.querySelectorAll("nz-switch").length).toBe(0);
-        expect(document.body.textContent).toContain('No operators match "nomatch-xyz"');
       });
 
       it("edits and saves every parameter from the Parameters tab", async () => {
@@ -974,48 +1090,6 @@ describe("AgentChatComponent", () => {
         expect(component.settingsToolTimeoutSeconds).toBe(300);
         expect(component.settingsExecutionTimeoutMinutes).toBe(25);
         expect(component.settingsMaxSteps).toBe(7);
-      });
-
-      it("toggles, bulk-selects and searches operator types from the Operators tab", async () => {
-        component.showSystemInfo();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
-        clickTab("Operators");
-
-        // Nothing is allowed yet, so every switch starts off and the first click turns
-        // its row on. Doing this before the bulk buttons keeps the assertion independent
-        // of when ngModel pushes the new checked state back into nz-switch.
-        const switches = Array.from(document.querySelectorAll<HTMLElement>("nz-switch"));
-        expect(switches.length).toBe(2);
-        switches[0].click(); // rows are sorted, so this is CSVScan
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan"]);
-        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { allowedOperatorTypes: ["CSVScan"] });
-        expect(notification.success).toHaveBeenCalledWith("1 operators enabled");
-
-        await flushAsyncRendering();
-        flushOverlay();
-
-        buttonWithText("Select All").click();
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-        expect(notification.success).toHaveBeenCalledWith("2 operators enabled");
-
-        buttonWithText("Deselect All").click();
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual([]);
-        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { allowedOperatorTypes: [] });
-        expect(notification.success).toHaveBeenCalledWith("All operators enabled");
-
-        const search = document.querySelector("input[placeholder='Search operators...']") as HTMLInputElement;
-        search.value = "python";
-        search.dispatchEvent(new Event("input"));
-        flushOverlay();
-
-        expect(component.operatorTypeSearchQuery).toBe("python");
-        expect(document.querySelectorAll("nz-switch").length).toBe(1);
-        expect(document.body.textContent).toContain("PythonUDF");
       });
 
       // nz-modal emits nzVisibleChange when it closes on its own (NzModalService.closeAll,
