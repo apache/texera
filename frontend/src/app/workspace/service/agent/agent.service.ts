@@ -534,8 +534,13 @@ export class AgentService {
    */
   public reconnectAgent(agentId: string): void {
     const tracking = this.agentStateTracking.get(agentId);
-    if (!tracking?.isActive || tracking.websocket) {
+    const ws = tracking?.websocket;
+    if (!tracking?.isActive || ws?.readyState === WebSocket.CONNECTING || ws?.readyState === WebSocket.OPEN) {
       return;
+    }
+    if (ws) {
+      // Replacing a closing socket makes its onclose a no-op, so do the workflow reset it would have done.
+      tracking.wsWorkflowActive = false;
     }
     tracking.reconnectAttempts = 0;
     this.openWebSocket(agentId, tracking);

@@ -802,6 +802,31 @@ describe("AgentService", () => {
         );
       });
 
+      it("replaces a socket that is closing instead of waiting for its close event", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const closing = FakeWebSocket.latest();
+        closing.readyState = FakeWebSocket.CLOSING;
+        const tracking = (service as any).agentStateTracking.get("agent-1");
+        tracking.wsWorkflowActive = true;
+
+        service.sendMessage("agent-1", "hi");
+
+        expect(FakeWebSocket.instances.length).toBe(2);
+        expect(tracking.websocket).toBe(FakeWebSocket.latest());
+        expect(tracking.wsWorkflowActive).toBe(false);
+        expect(notification.warning).toHaveBeenCalledWith(
+          'Reconnecting to "Bob". Send the message again once it is connected.'
+        );
+
+        // The old socket's close event no longer schedules a second retry.
+        closing.onclose!({ code: 1006 });
+        vi.runAllTimers();
+        expect(FakeWebSocket.instances.length).toBe(2);
+      });
+
       it("leaves a socket that is still opening alone", () => {
         const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
         seedAgent("agent-1");
