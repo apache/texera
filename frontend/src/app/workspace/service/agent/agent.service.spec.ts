@@ -1136,6 +1136,40 @@ describe("AgentService", () => {
         service.deactivateAgent("agent-1");
       });
 
+      it("polls again after an unexpected close, since the reconnect snapshot carries no workflow", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1", 42);
+        service.activateAgent("agent-1");
+        let workflow: Workflow | null = null;
+        service.getWorkflowObservable("agent-1").subscribe(w => (workflow = w));
+
+        // A live step with workflow content suppresses the poll.
+        FakeWebSocket.latest().onmessage!({
+          data: JSON.stringify({
+            type: "WsServerStepEvent",
+            step: {
+              messageId: "m1",
+              stepId: 1,
+              id: "s1",
+              timestamp: "2026-06-11T00:00:01.000Z",
+              afterWorkflowContent: { operators: [1] },
+            },
+          }),
+        });
+        workflowPersist.retrieveWorkflow.mockClear();
+        vi.advanceTimersByTime(1000);
+        expect(workflowPersist.retrieveWorkflow).not.toHaveBeenCalled();
+
+        // The socket drops, so the canvas follows what the agent saved to the database.
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+        expect(workflowPersist.retrieveWorkflow).toHaveBeenCalledWith(42);
+        expect(workflow).toBe(stubWorkflow);
+
+        service.deactivateAgent("agent-1");
+      });
+
       it("swallows polling errors and keeps the interval alive", () => {
         vi.useFakeTimers();
         workflowPersist.retrieveWorkflow.mockReturnValue(throwError(() => new Error("db down")));

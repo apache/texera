@@ -493,6 +493,8 @@ export class AgentService {
         tracking.websocket = undefined;
         if (event.code !== 1000) {
           tracking.stateSubject.next(AgentState.UNAVAILABLE);
+          // The snapshot sent on reconnect has no workflow, so follow the database until live steps resume.
+          tracking.wsWorkflowActive = false;
           this.scheduleReconnect(agentId, tracking, event.code);
         }
       }
