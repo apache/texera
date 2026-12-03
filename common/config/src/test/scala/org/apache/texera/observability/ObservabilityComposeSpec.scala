@@ -179,32 +179,20 @@ class ObservabilityComposeSpec extends AnyFlatSpec with Matchers {
     text should include("traces:")
   }
 
-  it should "route metrics via prometheusremotewrite to VictoriaMetrics" in {
-    val text = read(collector)
-    text should include("prometheusremotewrite")
-    text should include("victoriametrics:8428")
-  }
-
-  it should "route logs to Loki over OTLP HTTP" in {
-    val text = read(collector)
-    text should include("otlphttp/loki")
-    text should include("loki:3100")
-  }
-
-  it should "route traces to Jaeger over OTLP gRPC" in {
-    val text = read(collector)
-    text should include("otlp/jaeger")
-    text should include("jaeger:4317")
-  }
-
-  it should "cap incoming OTLP message size (DoS guard)" in {
-    val text = read(collector)
-    text should include("max_recv_msg_size_mib")
-  }
-
-  it should "configure memory_limiter to bound collector memory" in {
-    val text = read(collector)
-    text should include("memory_limiter")
-    text should include("limit_mib")
+  Seq(
+    (
+      "route metrics via prometheusremotewrite to VictoriaMetrics",
+      Seq("prometheusremotewrite", "victoriametrics:8428")
+    ),
+    ("route logs to Loki over OTLP HTTP", Seq("otlphttp/loki", "loki:3100")),
+    ("route traces to Jaeger over OTLP gRPC", Seq("otlp/jaeger", "jaeger:4317")),
+    ("cap incoming OTLP message size (DoS guard)", Seq("max_recv_msg_size_mib")),
+    ("configure memory_limiter to bound collector memory", Seq("memory_limiter", "limit_mib"))
+  ).foreach {
+    case (name, requiredText) =>
+      it should name in {
+        val text = read(collector)
+        requiredText.foreach(value => text should include(value))
+      }
   }
 }

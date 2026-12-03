@@ -40,7 +40,7 @@ base/
   agent-service/            # agent-service Deployment + Service + Secret + traffic policy
   config-service/
   file-service/
-  gateway/                  # Envoy Gateway + routes + backends + security policy
+  gateway/                  # Envoy Gateway + routes + backends + security policy + EnvoyProxy (proxy pod annotations)
   lakefs/
   lakekeeper/
   litellm/
