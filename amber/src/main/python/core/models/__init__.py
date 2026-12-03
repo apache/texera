@@ -22,6 +22,7 @@ from typing import NamedTuple
 from .internal_queue import InternalQueue
 from .internal_marker import InternalMarker
 from .tuple import Tuple, TupleLike, ArrowTableTupleProvider
+from .port_output import PortOutput
 from .table import Table, TableLike
 from .batch import Batch, BatchLike
 from .schema import AttributeType, Field, Schema
@@ -48,6 +49,7 @@ __all__ = [
     "Tuple",
     "TupleLike",
     "ArrowTableTupleProvider",
+    "PortOutput",
     "Table",
     "TableLike",
     "Batch",

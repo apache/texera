@@ -195,7 +195,7 @@ class TestResetOutputStorage:
         port = MagicMock()
         port.get_schema.return_value = schema
         om._ports[port_id] = port
-        om._storage_uri_base = uri
+        om._storage_uri_bases[port_id] = uri
 
     def test_recreates_result_and_state_tables_and_reopens_writer(self, output_manager):
         port_id = PortIdentity(id=0, internal=False)
@@ -236,24 +236,72 @@ class TestResetOutputStorage:
         )
 
     def test_raises_when_no_output_port(self, output_manager):
-        output_manager._storage_uri_base = "vfs:///base"
         output_manager.close_port_storage_writers = MagicMock()
         with patch("core.architecture.packaging.output_manager.DocumentFactory"):
-            with pytest.raises(RuntimeError, match="exactly one output port"):
+            with pytest.raises(RuntimeError, match="no output port"):
                 output_manager.reset_output_storage()
         # Must fail before touching storage.
         output_manager.close_port_storage_writers.assert_not_called()
 
-    def test_raises_when_multiple_output_ports(self, output_manager):
-        schema = MagicMock()
-        self._add_port_with_storage(
-            output_manager, PortIdentity(id=0, internal=False), "vfs:///base", schema
-        )
-        # A second port makes the count != 1; the shared _storage_uri_base
-        # is already set, so the port-count guard is what must trip.
-        output_manager._ports[PortIdentity(id=1, internal=False)] = MagicMock()
-        with pytest.raises(RuntimeError, match="exactly one output port"):
+    def test_recreates_every_ports_tables_with_its_own_schema(self, output_manager):
+        # Two output ports, each with its own storage base and schema: every
+        # port's result table is recreated with that port's schema, and every
+        # port's writer is reopened against its own base.
+        port_0 = PortIdentity(id=0, internal=False)
+        port_1 = PortIdentity(id=1, internal=False)
+        schema_0 = MagicMock(name="schema_0")
+        schema_1 = MagicMock(name="schema_1")
+        self._add_port_with_storage(output_manager, port_0, "vfs:///p0", schema_0)
+        self._add_port_with_storage(output_manager, port_1, "vfs:///p1", schema_1)
+        output_manager.close_port_storage_writers = MagicMock()
+        output_manager.set_up_port_storage_writer = MagicMock()
+
+        with (
+            patch(
+                "core.architecture.packaging.output_manager.DocumentFactory"
+            ) as doc_factory,
+            patch(
+                "core.architecture.packaging.output_manager.VFSURIFactory"
+            ) as uri_factory,
+        ):
+            uri_factory.result_uri.side_effect = lambda base: f"{base}/result"
+            uri_factory.state_uri.side_effect = lambda base: f"{base}/state"
             output_manager.reset_output_storage()
+
+        recreated = {
+            call.args[0]: call.args[1]
+            for call in doc_factory.create_document.call_args_list
+        }
+        assert recreated == {
+            "vfs:///p0/result": schema_0,
+            "vfs:///p0/state": State.SCHEMA,
+            "vfs:///p1/result": schema_1,
+            "vfs:///p1/state": State.SCHEMA,
+        }
+        output_manager.close_port_storage_writers.assert_called_once_with()
+        assert [
+            call.args
+            for call in output_manager.set_up_port_storage_writer.call_args_list
+        ] == [(port_0, "vfs:///p0"), (port_1, "vfs:///p1")]
+
+    def test_skips_a_port_without_storage_when_another_port_has_it(
+        self, output_manager
+    ):
+        # The scheduler may mark only some output ports for storage; a port
+        # without a storage writer has no tables to reset.
+        port_0 = PortIdentity(id=0, internal=False)
+        port_1 = PortIdentity(id=1, internal=False)
+        output_manager._ports[port_0] = MagicMock()
+        self._add_port_with_storage(output_manager, port_1, "vfs:///p1", MagicMock())
+        output_manager.close_port_storage_writers = MagicMock()
+        output_manager.set_up_port_storage_writer = MagicMock()
+
+        with patch("core.architecture.packaging.output_manager.DocumentFactory"):
+            output_manager.reset_output_storage()
+
+        output_manager.set_up_port_storage_writer.assert_called_once_with(
+            port_1, "vfs:///p1"
+        )
 
     def test_raises_when_storage_writer_not_set_up(self, output_manager):
         # The port exists but no storage URI was assigned -- i.e.
@@ -531,6 +579,7 @@ class TestAddPartitioning:
 
 
 _EMIT_SCHEMA = Schema(raw_schema={"k": "INTEGER", "v": "STRING"})
+_PORT_0 = PortIdentity(id=0, internal=False)
 
 
 class TestEmitChain:
@@ -563,15 +612,18 @@ class TestEmitChain:
 
     def test_tuple_to_batch_below_batch_size_emits_nothing(self, output_manager, link):
         self._add_one_to_one(output_manager, link, "A", batch_size=2)
-        assert list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"}))) == []
+        assert (
+            list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"}), _PORT_0))
+            == []
+        )
 
     def test_tuple_to_batch_emits_frame_to_receiver_at_batch_size(
         self, output_manager, link
     ):
         self._add_one_to_one(output_manager, link, "A", batch_size=2)
-        list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"})))
+        list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"}), _PORT_0))
 
-        out = list(output_manager.tuple_to_batch(Tuple({"k": 2, "v": "b"})))
+        out = list(output_manager.tuple_to_batch(Tuple({"k": 2, "v": "b"}), _PORT_0))
 
         assert len(out) == 1
         receiver, frame = out[0]
@@ -604,7 +656,9 @@ class TestEmitChain:
 
         expected = ["A"] * 6 if len(receivers) == 1 else ["B", "A", "A", "A", "B", "B"]
         for value, receiver in zip([9, -11, -10, -1, 0, 10], expected):
-            out = list(output_manager.tuple_to_batch(Tuple({"k": value, "v": "a"})))
+            out = list(
+                output_manager.tuple_to_batch(Tuple({"k": value, "v": "a"}), _PORT_0)
+            )
             assert len(out) == 1
             assert out[0][0] == _worker(receiver)
             assert out[0][1].frame.to_pydict() == {"k": [value], "v": ["a"]}
@@ -617,7 +671,7 @@ class TestEmitChain:
         self._add_one_to_one(output_manager, link_a, "A", batch_size=1)
         self._add_one_to_one(output_manager, link_b, "B", batch_size=1)
 
-        out = list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"})))
+        out = list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"}), _PORT_0))
 
         assert [receiver for receiver, _ in out] == [_worker("A"), _worker("B")]
         for _, frame in out:
@@ -625,7 +679,7 @@ class TestEmitChain:
 
     def test_tuple_to_frame_serializes_against_port_schema(self, output_manager):
         frame = output_manager.tuple_to_frame(
-            [Tuple({"k": 1, "v": "a"}), Tuple({"k": 2, "v": "b"})]
+            [Tuple({"k": 1, "v": "a"}), Tuple({"k": 2, "v": "b"})], _PORT_0
         )
 
         assert isinstance(frame, DataFrame)
@@ -636,7 +690,7 @@ class TestEmitChain:
         self, output_manager, link
     ):
         self._add_one_to_one(output_manager, link, "A", batch_size=2)
-        list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"})))
+        list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"}), _PORT_0))
         ecm = EmbeddedControlMessage()
 
         out = list(output_manager.emit_ecm(_worker("A"), ecm))
@@ -654,11 +708,17 @@ class TestEmitChain:
 
         assert list(output_manager.emit_ecm(_worker("A"), ecm)) == [ecm]
 
+    def test_emit_ecm_to_a_worker_no_link_sends_to_raises(self, output_manager, link):
+        # Dropping the ECM silently would leave the receiver waiting forever.
+        self._add_one_to_one(output_manager, link, "A", batch_size=2)
+        with pytest.raises(ValueError, match="nobody"):
+            list(output_manager.emit_ecm(_worker("nobody"), EmbeddedControlMessage()))
+
     def test_emit_state_flushes_pending_batch_then_wraps_state_frame(
         self, output_manager, link
     ):
         self._add_one_to_one(output_manager, link, "A", batch_size=2)
-        list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"})))
+        list(output_manager.tuple_to_batch(Tuple({"k": 1, "v": "a"}), _PORT_0))
         state = State({"i": 2})
 
         out = list(
@@ -725,3 +785,336 @@ class TestQueryMethods:
                 is_control=False,
             )
         ]
+
+
+_PORT_0_SCHEMA = Schema(raw_schema={"k": "INTEGER", "v": "STRING"})
+_PORT_1_SCHEMA = Schema(raw_schema={"html": "STRING"})
+
+
+class TestPerPortRouting:
+    """A worker with two output ports, each with its own schema and its own
+    one-to-one link: a tuple produced for one port must reach only that
+    port's link and storage, serialized against that port's schema."""
+
+    @pytest.fixture
+    def port_0(self):
+        return PortIdentity(id=0, internal=False)
+
+    @pytest.fixture
+    def port_1(self):
+        return PortIdentity(id=1, internal=False)
+
+    @pytest.fixture
+    def output_manager(self, port_0, port_1):
+        om = OutputManager(worker_id=_WORKER_ID)
+        om.add_output_port(port_0, _PORT_0_SCHEMA)
+        om.add_output_port(port_1, _PORT_1_SCHEMA)
+        return om
+
+    @staticmethod
+    def _link_from(port_id: PortIdentity) -> PhysicalLink:
+        return PhysicalLink(from_port_id=port_id, to_port_id=PortIdentity(id=0))
+
+    @classmethod
+    def _add_one_to_one(cls, om, from_port, receiver_name, batch_size):
+        om.add_partitioning(
+            cls._link_from(from_port),
+            set_one_of(
+                Partitioning,
+                OneToOnePartitioning(
+                    batch_size=batch_size, channels=[_self_channel(receiver_name)]
+                ),
+            ),
+        )
+
+    @staticmethod
+    def _row_0():
+        return Tuple({"k": 1, "v": "a"})
+
+    @staticmethod
+    def _row_1():
+        return Tuple({"html": "<p>hi</p>"})
+
+    def test_tuple_to_batch_reaches_only_the_link_of_port_0(
+        self, output_manager, port_0, port_1
+    ):
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=1)
+        self._add_one_to_one(output_manager, port_1, "B", batch_size=1)
+
+        out = list(output_manager.tuple_to_batch(self._row_0(), port_0))
+
+        ((receiver, frame),) = out
+        assert receiver == _worker("A")
+        assert frame.frame.schema == _PORT_0_SCHEMA.as_arrow_schema()
+        assert frame.frame.to_pydict() == {"k": [1], "v": ["a"]}
+
+    def test_tuple_to_batch_reaches_only_the_link_of_port_1(
+        self, output_manager, port_0, port_1
+    ):
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=1)
+        self._add_one_to_one(output_manager, port_1, "B", batch_size=1)
+
+        out = list(output_manager.tuple_to_batch(self._row_1(), port_1))
+
+        ((receiver, frame),) = out
+        assert receiver == _worker("B")
+        assert frame.frame.schema == _PORT_1_SCHEMA.as_arrow_schema()
+        assert frame.frame.to_pydict() == {"html": ["<p>hi</p>"]}
+
+    def test_tuple_to_batch_does_not_buffer_on_the_other_port(
+        self, output_manager, port_0, port_1
+    ):
+        # With batch_size=2, a port-1 tuple must not sit in port 0's buffer
+        # (where it would later be serialized against the wrong schema).
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=2)
+        self._add_one_to_one(output_manager, port_1, "B", batch_size=2)
+
+        list(output_manager.tuple_to_batch(self._row_1(), port_1))
+
+        assert output_manager._partitioners[self._link_from(port_0)].batch == []
+        assert output_manager._partitioners[self._link_from(port_1)].batch == [
+            self._row_1()
+        ]
+
+    def test_tuple_to_batch_fans_out_to_every_link_of_the_same_port(
+        self, output_manager, port_0, port_1
+    ):
+        self._add_one_to_one(output_manager, port_1, "B1", batch_size=1)
+        output_manager.add_partitioning(
+            PhysicalLink(from_port_id=port_1, to_port_id=PortIdentity(id=1)),
+            set_one_of(
+                Partitioning,
+                OneToOnePartitioning(batch_size=1, channels=[_self_channel("B2")]),
+            ),
+        )
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=1)
+
+        out = list(output_manager.tuple_to_batch(self._row_1(), port_1))
+
+        assert [receiver for receiver, _ in out] == [_worker("B1"), _worker("B2")]
+
+    def test_link_with_unset_from_port_is_port_0(self, output_manager, port_0):
+        # A PhysicalLink decoded from the wire omits default fields, so port 0
+        # arrives as `PortIdentity()`; it must still match PortIdentity(0).
+        output_manager.add_partitioning(
+            PhysicalLink(),
+            set_one_of(
+                Partitioning,
+                OneToOnePartitioning(batch_size=1, channels=[_self_channel("A")]),
+            ),
+        )
+
+        out = list(output_manager.tuple_to_batch(self._row_0(), PortIdentity(0)))
+
+        assert [receiver for receiver, _ in out] == [_worker("A")]
+
+    def test_port_lookup_is_by_value_not_by_repr(self, port_1):
+        # Message.__hash__ is repr-based, and repr omits fields left at their
+        # default, so PortIdentity(1) and PortIdentity(id=1, internal=False)
+        # hash differently while comparing equal. Lookups must not care.
+        om = OutputManager(worker_id=_WORKER_ID)
+        om.add_output_port(PortIdentity(id=0), _PORT_0_SCHEMA)
+        om.add_output_port(PortIdentity(id=1), _PORT_1_SCHEMA)
+        assert om.get_output_schema(port_1) is _PORT_1_SCHEMA
+
+    def test_unknown_port_raises_naming_the_port_and_the_registered_ones(
+        self, output_manager
+    ):
+        with pytest.raises(ValueError, match=r"output port 7.*\[0, 1\]"):
+            list(output_manager.tuple_to_batch(self._row_0(), PortIdentity(7)))
+
+    def test_unknown_port_raises_even_without_any_link(self, output_manager):
+        # A sink-like worker with no downstream link must still reject a bad
+        # port instead of silently dropping the tuple.
+        with pytest.raises(ValueError, match="output port 7"):
+            output_manager.tuple_to_batch(self._row_0(), PortIdentity(7))
+
+    def test_internal_port_with_the_same_id_is_a_different_port(
+        self, output_manager, port_0
+    ):
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=1)
+        with pytest.raises(ValueError, match="internal"):
+            output_manager.tuple_to_batch(
+                self._row_0(), PortIdentity(id=0, internal=True)
+            )
+
+    def test_get_output_schema_returns_each_ports_schema(
+        self, output_manager, port_0, port_1
+    ):
+        assert output_manager.get_output_schema(port_0) is _PORT_0_SCHEMA
+        assert output_manager.get_output_schema(port_1) is _PORT_1_SCHEMA
+
+    def test_get_output_schema_rejects_an_unknown_port(self, output_manager):
+        with pytest.raises(ValueError, match=r"output port 2.*\[0, 1\]"):
+            output_manager.get_output_schema(PortIdentity(2))
+
+    def test_get_output_schema_with_no_port_registered(self):
+        om = OutputManager(worker_id=_WORKER_ID)
+        with pytest.raises(ValueError, match=r"output port 0.*\[\]"):
+            om.get_output_schema(PortIdentity(0))
+
+    def test_get_external_port_indices_lists_external_ports_sorted(self):
+        om = OutputManager(worker_id=_WORKER_ID)
+        om.add_output_port(PortIdentity(id=1, internal=False), _PORT_1_SCHEMA)
+        om.add_output_port(PortIdentity(id=0, internal=False), _PORT_0_SCHEMA)
+        om.add_output_port(PortIdentity(id=2, internal=True), _PORT_0_SCHEMA)
+        keys_before = [repr(port_id) for port_id in om.get_port_ids()]
+
+        assert om.get_external_port_indices() == [0, 1]
+        # Reading the indices must not materialize fields of the dict keys.
+        assert [repr(port_id) for port_id in om.get_port_ids()] == keys_before
+
+    def test_get_external_port_indices_with_no_port_registered(self):
+        assert OutputManager(worker_id=_WORKER_ID).get_external_port_indices() == []
+
+    def test_get_port_still_returns_the_first_port(self, output_manager):
+        # get_port's behavior is owned elsewhere (issue #8274); pin it here so
+        # this feature does not change it by accident.
+        assert output_manager.get_port().get_schema() is _PORT_0_SCHEMA
+        assert output_manager.get_port(PortIdentity(1)).get_schema() is (_PORT_0_SCHEMA)
+
+    def test_tuple_to_frame_uses_the_requested_ports_schema(
+        self, output_manager, port_1
+    ):
+        frame = output_manager.tuple_to_frame([self._row_1()], port_1)
+        assert frame.frame.schema == _PORT_1_SCHEMA.as_arrow_schema()
+
+    def test_emit_ecm_flushes_each_link_with_its_own_ports_schema(
+        self, output_manager, port_0, port_1
+    ):
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=10)
+        self._add_one_to_one(output_manager, port_1, "B", batch_size=10)
+        list(output_manager.tuple_to_batch(self._row_0(), port_0))
+        list(output_manager.tuple_to_batch(self._row_1(), port_1))
+        ecm = EmbeddedControlMessage()
+
+        # MainLoop sends the end-of-channel ECM once per output channel.
+        to_a = list(output_manager.emit_ecm(_worker("A"), ecm))
+        to_b = list(output_manager.emit_ecm(_worker("B"), ecm))
+
+        # Each channel gets exactly its own link's tail batch, serialized with
+        # its own port's schema, followed by exactly one ECM.
+        assert len(to_a) == 2 and to_a[1] is ecm
+        assert to_a[0].frame.schema == _PORT_0_SCHEMA.as_arrow_schema()
+        assert to_a[0].frame.to_pydict() == {"k": [1], "v": ["a"]}
+        assert len(to_b) == 2 and to_b[1] is ecm
+        assert to_b[0].frame.schema == _PORT_1_SCHEMA.as_arrow_schema()
+        assert to_b[0].frame.to_pydict() == {"html": ["<p>hi</p>"]}
+
+    def test_emit_ecm_sends_a_links_tail_only_on_that_links_own_channel(
+        self, output_manager, port_0
+    ):
+        # MainLoop calls emit_ecm once per output channel. A OneToOne
+        # partitioner's flush ignores `to`, so without filtering by receiver
+        # the ECM for channel A would also flush link B's tail onto channel A
+        # (and send A a second ECM), leaving B without its tail.
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=10)
+        output_manager.add_partitioning(
+            PhysicalLink(from_port_id=port_0, to_port_id=PortIdentity(id=1)),
+            set_one_of(
+                Partitioning,
+                OneToOnePartitioning(batch_size=10, channels=[_self_channel("B")]),
+            ),
+        )
+        list(output_manager.tuple_to_batch(self._row_0(), port_0))
+        ecm = EmbeddedControlMessage()
+
+        to_a = list(output_manager.emit_ecm(_worker("A"), ecm))
+        to_b = list(output_manager.emit_ecm(_worker("B"), ecm))
+
+        assert len(to_a) == 2 and to_a[1] is ecm
+        assert to_a[0].frame.to_pydict() == {"k": [1], "v": ["a"]}
+        assert len(to_b) == 2 and to_b[1] is ecm
+        assert to_b[0].frame.to_pydict() == {"k": [1], "v": ["a"]}
+
+    def test_routing_does_not_mutate_the_link_or_port_keys(
+        self, output_manager, port_0
+    ):
+        # Reading a field of a betterproto message materializes its default
+        # and changes its repr, hence its hash (Message.__hash__ is repr-based)
+        # -- which would orphan dict entries keyed by that message.
+        link = PhysicalLink()
+        output_manager.add_partitioning(
+            link,
+            set_one_of(
+                Partitioning,
+                OneToOnePartitioning(batch_size=1, channels=[_self_channel("A")]),
+            ),
+        )
+        before = repr(link)
+        keys_before = [repr(k) for k in output_manager._ports]
+
+        list(output_manager.tuple_to_batch(self._row_0(), PortIdentity(0)))
+        list(output_manager.emit_ecm(_worker("A"), EmbeddedControlMessage()))
+        with pytest.raises(ValueError):
+            output_manager.get_output_schema(PortIdentity(9))
+
+        assert repr(link) == before
+        assert [repr(k) for k in output_manager._ports] == keys_before
+        assert output_manager._partitioners[link] is not None
+
+    def test_emit_state_flushes_each_link_with_its_own_ports_schema(
+        self, output_manager, port_0, port_1
+    ):
+        self._add_one_to_one(output_manager, port_0, "A", batch_size=10)
+        self._add_one_to_one(output_manager, port_1, "B", batch_size=10)
+        list(output_manager.tuple_to_batch(self._row_0(), port_0))
+        list(output_manager.tuple_to_batch(self._row_1(), port_1))
+
+        out = list(output_manager.emit_state(State({"i": 1})))
+
+        frames = {
+            receiver.name: payload.frame.schema
+            for receiver, payload in out
+            if isinstance(payload, DataFrame)
+        }
+        assert frames == {
+            "A": _PORT_0_SCHEMA.as_arrow_schema(),
+            "B": _PORT_1_SCHEMA.as_arrow_schema(),
+        }
+        # State still goes to every link, on every port.
+        assert sorted(
+            receiver.name for receiver, p in out if isinstance(p, StateFrame)
+        ) == ["A", "B"]
+
+    def test_emit_ecm_on_a_link_from_an_unregistered_port_raises_when_flushing(
+        self, output_manager
+    ):
+        # Only reachable if a link is wired from a port this worker never
+        # registered; failing loudly beats serializing with the wrong schema.
+        self._add_one_to_one(output_manager, PortIdentity(5), "Z", batch_size=10)
+        output_manager._partitioners[self._link_from(PortIdentity(5))].batch.append(
+            self._row_0()
+        )
+
+        with pytest.raises(ValueError, match="output port 5"):
+            list(output_manager.emit_ecm(_worker("Z"), EmbeddedControlMessage()))
+
+    def test_emit_ecm_on_an_empty_link_from_an_unregistered_port_is_fine(
+        self, output_manager
+    ):
+        self._add_one_to_one(output_manager, PortIdentity(5), "Z", batch_size=10)
+        ecm = EmbeddedControlMessage()
+        assert list(output_manager.emit_ecm(_worker("Z"), ecm)) == [ecm]
+
+    def test_save_tuple_writes_only_the_requested_ports_storage(
+        self, output_manager, port_0, port_1
+    ):
+        queue_0, _, _ = _stub_tuple_writer(output_manager, port_0)
+        queue_1, _, _ = _stub_tuple_writer(output_manager, port_1)
+
+        output_manager.save_tuple_to_storage_if_needed(self._row_1(), port_1)
+
+        queue_0.put.assert_not_called()
+        assert queue_1.put.call_count == 1
+
+    def test_save_tuple_finds_the_writer_by_port_value(self, output_manager):
+        # The writer is keyed by the port object Scala sent; MainLoop builds
+        # its own PortIdentity(1). They are equal but hash differently.
+        queue_1, _, _ = _stub_tuple_writer(
+            output_manager, PortIdentity(id=1, internal=False)
+        )
+
+        output_manager.save_tuple_to_storage_if_needed(self._row_1(), PortIdentity(1))
+
+        assert queue_1.put.call_count == 1

@@ -132,7 +132,8 @@ class PythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParameterSupport {
         outputSchema = outputSchema.add(outputColumns)
       }
 
-      Map(operatorInfo.outputPorts.head.id -> outputSchema)
+      // every output port carries the same columns; the UDF picks a port with PortOutput
+      operatorInfo.outputPorts.map(_.id -> outputSchema).toMap
     }
 
     val physicalOp = if (workers > 1) {

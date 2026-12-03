@@ -19,16 +19,18 @@ from contextlib import contextmanager
 
 import pandas
 from threading import Event
-from typing import Iterator, Optional
+from typing import Dict, Iterator, Union
 
 from core.architecture.managers import Context
-from core.models import AttributeType, Schema, State, TupleLike
+from core.models import AttributeType, Schema, State, TableLike, TupleLike
 from core.models.internal_marker import EndChannel, PortMarker, StartChannel
 from core.models.operator import require_yielded
-from core.models.table import all_output_to_tuple
+from core.models.port_output import PortOutput
+from core.models.table import all_output_to_port_tuples
 from core.util import Stoppable
 from core.util.console_message.replace_print import replace_print
 from core.util.runnable import Runnable
+from proto.org.apache.texera.amber.core import PortIdentity
 
 
 class DataProcessor(Runnable, Stoppable):
@@ -161,26 +163,74 @@ class DataProcessor(Runnable, Stoppable):
         finally:
             self._switch_context()
 
-    def _set_output_tuple(self, output_iterator: Iterator[Optional[TupleLike]]) -> None:
+    def _set_output_tuple(
+        self, output_iterator: Iterator[Union[TupleLike, TableLike, PortOutput, None]]
+    ) -> None:
         """
         Set the output tuple after processing by the executor.
+
+        Each tuple is finalized against the schema of the output port it
+        targets: `PortOutput.port`, or port 0 for a bare value. That port is
+        handed to MainLoop next to the tuple.
+
+        An operator with two or more output ports must name the port of every
+        output, so a bare value there raises a ValueError instead of quietly
+        going to port 0. A bare None still means "no output".
         """
+        tpm = self._context.tuple_processing_manager
+        output_manager = self._context.output_manager
+        ports = output_manager.get_external_port_indices()
+        # Look up each port's schema once per call, not once per tuple.
+        schemas: Dict[int, Schema] = {}
         for output in output_iterator:
-            # output could be a None, a TupleLike, or a TableLike.
-            for output_tuple in all_output_to_tuple(output):
+            # output could be a None, a TupleLike, or a TableLike, optionally
+            # wrapped in a PortOutput.
+            if (
+                len(ports) > 1
+                and output is not None
+                and not isinstance(output, PortOutput)
+            ):
+                # A batch UDF's bare DataFrame arrives here split into rows.
+                got = (
+                    "row of a DataFrame (pandas.Series); wrap the whole DataFrame"
+                    if isinstance(output, pandas.Series)
+                    else type(output).__name__
+                )
+                raise ValueError(
+                    f"this operator has {len(ports)} output ports {ports}, so "
+                    f"every output must name its port, e.g. "
+                    f"yield PortOutput(value, port={ports[0]}); got a bare "
+                    f"{got}"
+                )
+            if isinstance(output, PortOutput) and output.port not in schemas:
+                # Check the named port before expanding the value, so a wrong
+                # port raises even when the value has no rows.
+                schemas[output.port] = output_manager.get_output_schema(
+                    PortIdentity(output.port)
+                )
+            for output_tuple, port in all_output_to_port_tuples(output):
                 if output_tuple is not None:
-                    schema = self._context.output_manager.get_port().get_schema()
+                    schema = schemas.get(port)
+                    if schema is None:
+                        schema = output_manager.get_output_schema(PortIdentity(port))
+                        schemas[port] = schema
                     try:
                         output_tuple.finalize(schema)
                     except (KeyError, TypeError) as error:
                         # Only explain on failure, so valid rows are not inspected.
+                        # Explain against what the UDF wrapped, not the wrapper.
                         raise self._explain_schema_mismatch(
-                            output, schema, error
+                            (
+                                output.value
+                                if isinstance(output, PortOutput)
+                                else output
+                            ),
+                            schema,
+                            error,
                         ) from error
                 self._switch_context()
-                self._context.tuple_processing_manager.current_output_tuple = (
-                    output_tuple
-                )
+                tpm.current_output_tuple = output_tuple
+                tpm.current_output_port = port
                 self._switch_context()
         self._context.tuple_processing_manager.finished_current.set()
 

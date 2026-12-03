@@ -18,12 +18,13 @@
 import asyncio
 from types import SimpleNamespace
 
+import pandas
 import pytest
 
 from core.architecture.handlers.control.end_channel_handler import EndChannelHandler
 from core.architecture.handlers.control.start_channel_handler import StartChannelHandler
 from core.architecture.managers import Context
-from core.models import Schema, State, Tuple, TupleOperatorV2
+from core.models import PortOutput, Schema, State, Tuple, TupleOperatorV2
 from core.models.internal_queue import InternalQueue
 from core.models.internal_marker import EndChannel, InternalMarker, StartChannel
 from core.models.operator import LoopStartOperator
@@ -289,8 +290,8 @@ class TestProcessState:
         schema = Schema(raw_schema={"x": "INTEGER"})
         monkeypatch.setattr(
             context.output_manager,
-            "get_port",
-            lambda *args, **kwargs: SimpleNamespace(get_schema=lambda: schema),
+            "get_output_schema",
+            lambda *args, **kwargs: schema,
         )
         context.executor_manager.executor = _LoopVariableReader()
         tpm = context.tuple_processing_manager
@@ -348,8 +349,8 @@ class TestProcessState:
         schema = Schema(raw_schema={"x": "INTEGER"})
         monkeypatch.setattr(
             context.output_manager,
-            "get_port",
-            lambda *args, **kwargs: SimpleNamespace(get_schema=lambda: schema),
+            "get_output_schema",
+            lambda *args, **kwargs: schema,
         )
         context.executor_manager.executor = _LoopVariableReader()
         tpm = context.tuple_processing_manager
@@ -472,6 +473,231 @@ class TestExecutorSession:
         assert data_processor.switch_calls == 1
 
 
+_PORT_0_SCHEMA = Schema(raw_schema={"k": "INTEGER"})
+_PORT_1_SCHEMA = Schema(raw_schema={"html": "STRING"})
+
+
+class TestSetOutputTupleRoutesByPort:
+    """Each produced tuple is finalized against the schema of the output port
+    it targets, and that port is handed to MainLoop next to the tuple."""
+
+    @pytest.fixture
+    def two_port_context(self, context):
+        context.output_manager.add_output_port(
+            PortIdentity(0, internal=False), _PORT_0_SCHEMA
+        )
+        context.output_manager.add_output_port(
+            PortIdentity(1, internal=False), _PORT_1_SCHEMA
+        )
+        return context
+
+    @staticmethod
+    def _capture_outputs(context, data_processor):
+        """Record (tuple, port) as MainLoop would see it at each switch."""
+        seen = []
+        tpm = context.tuple_processing_manager
+
+        def fake_switch():
+            data_processor.switch_calls += 1
+            if tpm.current_output_tuple is not None:
+                seen.append(tpm.get_output_tuple_and_port())
+
+        data_processor._switch_context = fake_switch
+        return seen
+
+    def test_port_output_is_finalized_against_its_ports_schema(
+        self, two_port_context, data_processor
+    ):
+        seen = self._capture_outputs(two_port_context, data_processor)
+
+        data_processor._set_output_tuple(iter([PortOutput({"html": "<p/>"}, 1)]))
+
+        ((tuple_, port),) = seen
+        assert port == 1
+        assert tuple_ == Tuple({"html": "<p/>"})
+        assert tuple_._schema is _PORT_1_SCHEMA
+        assert two_port_context.tuple_processing_manager.finished_current.is_set()
+
+    def test_port_output_to_port_0_is_finalized_against_port_0(
+        self, two_port_context, data_processor
+    ):
+        seen = self._capture_outputs(two_port_context, data_processor)
+
+        data_processor._set_output_tuple(iter([PortOutput({"k": 1}, port=0)]))
+
+        ((tuple_, port),) = seen
+        assert port == 0
+        assert tuple_._schema is _PORT_0_SCHEMA
+
+    @pytest.mark.parametrize(
+        "bare", [{"k": 1}, Tuple({"k": 1}), [{"k": 1}]], ids=["dict", "Tuple", "list"]
+    )
+    def test_a_bare_yield_on_a_two_port_operator_raises_naming_the_ports(
+        self, two_port_context, data_processor, bare
+    ):
+        # Even a row valid on port 0 must name its port, so a forgotten
+        # wrapper is never routed to port 0 silently.
+        seen = self._capture_outputs(two_port_context, data_processor)
+        with pytest.raises(
+            ValueError,
+            match=r"2 output ports \[0, 1\].*PortOutput\(value, port=0\)",
+        ):
+            data_processor._set_output_tuple(iter([bare]))
+        assert seen == []
+
+    def test_a_bare_dataframe_row_names_the_dataframe(
+        self, two_port_context, data_processor
+    ):
+        # A batch UDF's bare DataFrame reaches here as pandas.Series rows.
+        self._capture_outputs(two_port_context, data_processor)
+        row = pandas.DataFrame({"k": [1]}).iloc[0]
+        with pytest.raises(ValueError, match=r"row of a DataFrame.*wrap the whole"):
+            data_processor._set_output_tuple(iter([row]))
+
+    def test_a_bare_yield_after_a_port_output_raises_at_the_bare_one(
+        self, two_port_context, data_processor
+    ):
+        seen = self._capture_outputs(two_port_context, data_processor)
+        with pytest.raises(ValueError, match="got a bare dict"):
+            data_processor._set_output_tuple(
+                iter([PortOutput({"k": 1}, port=0), {"k": 2}])
+            )
+        assert [(t.as_dict(), p) for t, p in seen] == [({"k": 1}, 0)]
+
+    def test_a_bare_none_on_a_two_port_operator_means_no_output(
+        self, two_port_context, data_processor
+    ):
+        seen = self._capture_outputs(two_port_context, data_processor)
+
+        data_processor._set_output_tuple(iter([None]))
+
+        assert seen == []
+        assert two_port_context.tuple_processing_manager.finished_current.is_set()
+
+    @pytest.mark.timeout(2)
+    def test_a_bare_yield_on_a_two_port_operator_is_reported_to_the_udf_author(
+        self, two_port_context, data_processor
+    ):
+        self._capture_outputs(two_port_context, data_processor)
+        with data_processor._executor_session():
+            data_processor._set_output_tuple(iter([{"k": 1}]))
+        exc_info = two_port_context.exception_manager.get_exc_info()
+        assert exc_info[0] is ValueError
+        assert "every output must name its port" in str(exc_info[1])
+
+    def test_a_bare_yield_on_a_one_port_operator_goes_to_port_0(
+        self, context, data_processor
+    ):
+        context.output_manager.add_output_port(
+            PortIdentity(0, internal=False), _PORT_0_SCHEMA
+        )
+        seen = self._capture_outputs(context, data_processor)
+
+        data_processor._set_output_tuple(iter([{"k": 1}]))
+
+        ((tuple_, port),) = seen
+        assert port == 0
+        assert tuple_._schema is _PORT_0_SCHEMA
+
+    def test_mixed_outputs_keep_their_own_ports_in_order(
+        self, two_port_context, data_processor
+    ):
+        seen = self._capture_outputs(two_port_context, data_processor)
+
+        data_processor._set_output_tuple(
+            iter(
+                [
+                    PortOutput({"k": 1}, port=0),
+                    PortOutput([{"html": "a"}, {"html": "b"}], port=1),
+                    PortOutput({"k": 2}, port=0),
+                ]
+            )
+        )
+
+        assert [(t.as_dict(), p) for t, p in seen] == [
+            ({"k": 1}, 0),
+            ({"html": "a"}, 1),
+            ({"html": "b"}, 1),
+            ({"k": 2}, 0),
+        ]
+
+    def test_a_port_1_row_sent_to_port_0_fails_port_0_validation(
+        self, two_port_context, data_processor
+    ):
+        # The same row that is valid on port 1 is rejected on port 0 through
+        # the existing finalize/validate_schema error path.
+        self._capture_outputs(two_port_context, data_processor)
+        with pytest.raises(KeyError, match="html"):
+            data_processor._set_output_tuple(iter([PortOutput({"html": "<p/>"}, 0)]))
+
+    def test_a_port_0_row_sent_to_port_1_fails_port_1_validation(
+        self, two_port_context, data_processor
+    ):
+        self._capture_outputs(two_port_context, data_processor)
+        with pytest.raises(KeyError, match="k"):
+            data_processor._set_output_tuple(iter([PortOutput({"k": 1}, 1)]))
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            {"k": 1},
+            pandas.DataFrame({"k": [1]}),
+            pandas.DataFrame({"k": []}),
+            [],
+            None,
+        ],
+        ids=["row", "frame", "empty-frame", "empty-list", "None"],
+    )
+    def test_an_unknown_port_raises_naming_the_port(
+        self, two_port_context, data_processor, value
+    ):
+        # The port is checked before the value is expanded into rows, so a
+        # wrong port is caught even when the value has no rows.
+        self._capture_outputs(two_port_context, data_processor)
+        with pytest.raises(ValueError, match=r"output port 7.*\[0, 1\]"):
+            data_processor._set_output_tuple(iter([PortOutput(value, 7)]))
+
+    @pytest.mark.timeout(2)
+    def test_an_unknown_port_is_reported_to_the_udf_author(
+        self, two_port_context, data_processor
+    ):
+        # Inside an executor session (as in process_tuple / on_finish), the
+        # ValueError reaches the exception manager, i.e. the UDF's console.
+        self._capture_outputs(two_port_context, data_processor)
+        with data_processor._executor_session():
+            data_processor._set_output_tuple(iter([PortOutput({"k": 1}, 7)]))
+        exc_info = two_port_context.exception_manager.get_exc_info()
+        assert exc_info[0] is ValueError
+        assert "output port 7" in str(exc_info[1])
+
+    @pytest.mark.parametrize(
+        "empty", [[], pandas.DataFrame({"html": []})], ids=["list", "frame"]
+    )
+    def test_an_empty_value_on_a_valid_port_sends_nothing(
+        self, two_port_context, data_processor, empty
+    ):
+        seen = self._capture_outputs(two_port_context, data_processor)
+
+        data_processor._set_output_tuple(iter([PortOutput(empty, port=1)]))
+
+        assert seen == []
+        assert two_port_context.tuple_processing_manager.finished_current.is_set()
+
+    def test_none_output_targets_its_port_without_finalizing(
+        self, two_port_context, data_processor
+    ):
+        tpm = two_port_context.tuple_processing_manager
+        ports = []
+
+        def fake_switch():
+            ports.append((tpm.current_output_tuple, tpm.current_output_port))
+
+        data_processor._switch_context = fake_switch
+        data_processor._set_output_tuple(iter([PortOutput(None, 1)]))
+
+        assert (None, 1) in ports
+
+
 class TestRunInvariant:
     """
     `run()` enforces that exactly one of marker / state / tuple is queued per
@@ -544,8 +770,8 @@ class TestUDFOutputMistakes:
         schema = Schema(raw_schema={"x": "INTEGER"})
         monkeypatch.setattr(
             context.output_manager,
-            "get_port",
-            lambda *args, **kwargs: SimpleNamespace(get_schema=lambda: schema),
+            "get_output_schema",
+            lambda *args, **kwargs: schema,
         )
         return schema
 
@@ -578,6 +804,17 @@ class TestUDFOutputMistakes:
             )
         assert "yield the DataFrame itself instead of a dict" in str(exc_info.value)
 
+    def test_dataframe_hint_looks_inside_a_port_output(
+        self, data_processor, output_schema
+    ):
+        import pandas
+
+        with pytest.raises(TypeError) as exc_info:
+            data_processor._set_output_tuple(
+                iter([PortOutput({"x": pandas.DataFrame({"x": [1]})}, port=0)])
+            )
+        assert "yield the DataFrame itself instead of a dict" in str(exc_info.value)
+
     def test_schema_mismatch_points_to_output_columns(
         self, data_processor, output_schema
     ):
@@ -603,8 +840,8 @@ class TestUDFOutputMistakesFollowUp:
         schema = Schema(raw_schema=raw_schema)
         monkeypatch.setattr(
             context.output_manager,
-            "get_port",
-            lambda *args, **kwargs: SimpleNamespace(get_schema=lambda: schema),
+            "get_output_schema",
+            lambda *args, **kwargs: schema,
         )
 
     def test_dict_holding_a_dataframe_into_a_binary_column_still_works(

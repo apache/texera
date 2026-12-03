@@ -84,3 +84,22 @@ from pytexera import *
 | Port | Mode |
 |------|------|
 | 0 | [Set Snapshot](../../../output-modes/#set-snapshot) |
+
+### Multiple output ports
+
+Add output ports in the operator's properties. Once the operator has two or more output ports, wrap every value the UDF yields in `PortOutput(value, port=n)`, where `n` is the 0-based output port index, port 0 included. `value` can be anything the UDF may yield on its own: a tuple-like (`dict`, `Tuple`), a table-like (`Table`, `pandas.DataFrame`, list of tuple-likes), or a batch. A bare yield on such an operator raises a `ValueError`, so a forgotten wrapper never sends rows to the wrong port. With one output port, a bare yield goes to port 0, as before. Every output port has the operator's output columns. Yielding to a port the operator does not have raises a `ValueError` naming the port and the operator's ports.
+
+This UDF keeps passing rows on port 0 and sends the failing ones to port 1:
+
+```python
+from pytexera import *
+
+class ProcessTupleOperator(UDFOperatorV2):
+
+    @overrides
+    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[PortOutput]:
+        if tuple_["score"] >= 50:
+            yield PortOutput(tuple_, port=0)     # port 0
+        else:
+            yield PortOutput(tuple_, port=1)     # port 1
+```

@@ -22,6 +22,7 @@ import pytest
 
 from core.models import (
     BatchOperator,
+    PortOutput,
     Schema,
     SourceOperator,
     State,
@@ -703,6 +704,11 @@ class _TableReturningNone(TableOperator):
         return None
 
 
+class _TableReturningPortOutput(TableOperator):
+    def process_table(self, table, port):
+        return PortOutput({"x": 1}, port=1)
+
+
 class _TableReturningList(TableOperator):
     def process_table(self, table, port):
         return [{"x": 1}]
@@ -736,7 +742,8 @@ class TestCommonUDFMistakes:
         assert [t["x"] for t in outputs] == [1, 2]
 
     @pytest.mark.parametrize(
-        "operator", [_TableReturningDataFrame, _TableReturningNone]
+        "operator",
+        [_TableReturningDataFrame, _TableReturningNone, _TableReturningPortOutput],
     )
     def test_process_table_return_says_to_yield(self, operator):
         op = operator()

@@ -234,26 +234,30 @@ class UDFOperatorV2(_UiParameterSupport, TupleOperatorV2):
         """
 
     @abstractmethod
-    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+    def process_tuple(
+        self, tuple_: Tuple, port: int
+    ) -> Iterator[Optional[Union[TupleLike, PortOutput]]]:
         """
         Process an input Tuple from the given link.
 
         :param tuple_: Tuple, a Tuple from an input port to be processed.
         :param port: int, input port index of the current Tuple.
         :return: Iterator[Optional[TupleLike]], producing one TupleLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
 
         See .examples/ for example operators.
         """
         yield
 
-    def on_finish(self, port: int) -> Iterator[Optional[TupleLike]]:
+    def on_finish(self, port: int) -> Iterator[Optional[Union[TupleLike, PortOutput]]]:
         """
         Callback when one input port is exhausted.
 
         :param port: int, input port index of the current exhausted port.
         :return: Iterator[Optional[TupleLike]], producing one TupleLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
         """
         yield
 
@@ -271,12 +275,14 @@ class UDFSourceOperator(_UiParameterSupport, SourceOperator):
         """
 
     @abstractmethod
-    def produce(self) -> Iterator[Optional[Union[TupleLike, TableLike]]]:
+    def produce(self) -> Iterator[Optional[Union[TupleLike, TableLike, PortOutput]]]:
         """
         Produce Tuples or Tables. Used by the source operator only.
 
         :return: Iterator[Union[TupleLike, TableLike, None]], producing
             one TupleLike object, one TableLike object, or None, at a time.
+            A source has one output port, port 0; a PortOutput must name
+            port 0.
         """
         yield
 
@@ -299,7 +305,9 @@ class UDFTableOperator(_UiParameterSupport, TableOperator):
         """
 
     @abstractmethod
-    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
+    def process_table(
+        self, table: Table, port: int
+    ) -> Iterator[Optional[Union[TableLike, PortOutput]]]:
         """
         Process an input Table from the given link. The Table is represented as
         pandas.DataFrame.
@@ -307,7 +315,8 @@ class UDFTableOperator(_UiParameterSupport, TableOperator):
         :param table: Table, a table to be processed.
         :param port: int, input index of the current Table.
         :return: Iterator[Optional[TableLike]], producing one TableLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
         """
         yield
 
@@ -330,7 +339,9 @@ class UDFBatchOperator(_UiParameterSupport, BatchOperator):
         """
 
     @abstractmethod
-    def process_batch(self, batch: Batch, port: int) -> Iterator[Optional[BatchLike]]:
+    def process_batch(
+        self, batch: Batch, port: int
+    ) -> Iterator[Optional[Union[BatchLike, PortOutput]]]:
         """
         Process an input Batch from the given link. The Batch is represented as
         pandas.DataFrame.
@@ -338,7 +349,8 @@ class UDFBatchOperator(_UiParameterSupport, BatchOperator):
         :param batch: Batch, a batch to be processed.
         :param port: int, input index of the current Batch.
         :return: Iterator[Optional[BatchLike]], producing one BatchLike object at a
-            time, or None.
+            time, or None. Output goes to port 0. With two or more output
+            ports, wrap every output in PortOutput(value, port=n) to name its port.
         """
         yield
 

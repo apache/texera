@@ -18,9 +18,11 @@
 import pandas
 import pyarrow as pa
 from pampy import match
-from typing import Iterator, TypeVar, List
+from typing import Iterator, TypeVar, List, Optional
+from typing import Tuple as PyTuple
 
 from core.models import Tuple, TupleLike
+from core.models.port_output import PortOutput
 
 TableLike = TypeVar("TableLike", pandas.DataFrame, List[TupleLike])
 
@@ -101,11 +103,19 @@ class Table(pandas.DataFrame):
 def all_output_to_tuple(output) -> Iterator[Tuple]:
     """
     Convert all kinds of types into Tuples.
+
+    A PortOutput is unwrapped and its port dropped; use
+    `all_output_to_port_tuples` where the target output port matters.
     :param output:
     :return:
     """
+    if isinstance(output, list) and not output:
+        # An empty list is zero rows; pampy cannot match it to List[TupleLike].
+        return
     yield from match(
         output,
+        PortOutput,
+        lambda x: all_output_to_tuple(x.value),
         None,
         iter([None]),
         Table,
@@ -119,3 +129,18 @@ def all_output_to_tuple(output) -> Iterator[Tuple]:
         Tuple,
         lambda x: iter([x]),
     )
+
+
+def all_output_to_port_tuples(output) -> Iterator[PyTuple[Optional[Tuple], int]]:
+    """
+    Convert all kinds of types into (Tuple, output port index) pairs.
+
+    A PortOutput sends every tuple of its value to its port; any other value
+    goes to output port 0. The port travels next to the tuple and is never
+    attached to the Tuple itself.
+    :param output: anything a UDF may yield, optionally wrapped in PortOutput.
+    :return: an iterator of (Tuple or None, output port index) pairs.
+    """
+    port = output.port if isinstance(output, PortOutput) else 0
+    for tuple_ in all_output_to_tuple(output):
+        yield tuple_, port

@@ -58,6 +58,23 @@ class TestTupleProcessingManager:
         assert mgr.current_output_tuple is None
         assert mgr.get_output_tuple() is None
 
+    def test_output_port_defaults_to_zero(self):
+        mgr = TupleProcessingManager()
+        assert mgr.current_output_port == 0
+        assert mgr.get_output_tuple_and_port() == (None, 0)
+
+    def test_get_output_tuple_and_port_consume_once(self):
+        # The output port travels next to the output tuple and is consumed
+        # with it, falling back to port 0 for the next output.
+        mgr = TupleProcessingManager()
+        sentinel = object()
+        mgr.current_output_tuple = sentinel
+        mgr.current_output_port = 1
+        assert mgr.get_output_tuple_and_port() == (sentinel, 1)
+        assert mgr.current_output_tuple is None
+        assert mgr.current_output_port == 0
+        assert mgr.get_output_tuple_and_port() == (None, 0)
+
     def test_get_input_port_id_returns_zero_when_unset(self):
         # Documented "no upstream / source executor" fallback. Worth pinning
         # because it conflates "unset" with "real port id 0" — see the

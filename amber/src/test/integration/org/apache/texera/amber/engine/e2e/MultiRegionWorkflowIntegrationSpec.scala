@@ -21,15 +21,17 @@ package org.apache.texera.amber.engine.e2e
 
 import com.twitter.util.Duration
 import com.typesafe.scalalogging.Logger
-import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.core.workflow.{PortIdentity, UnknownPartition}
 import org.apache.texera.amber.engine.e2e.TestUtils.{
   buildWorkflow,
   runWorkflowAndReadTerminalResults
 }
-import org.apache.texera.amber.operator.TestOperators
+import org.apache.texera.amber.operator.{PortDescription, TestOperators}
 import org.apache.texera.amber.operator.aggregate.AggregationFunction
+import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.projection.{AttributeUnit, ProjectionOpDesc}
 import org.apache.texera.amber.operator.sort.{SortCriteriaUnit, SortOpDesc, SortPreference}
+import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.amber.operator.union.UnionOpDesc
 import org.apache.texera.amber.tags.IntegrationTest
 import org.apache.texera.common.compiler.model.LogicalLink
@@ -221,6 +223,70 @@ class MultiRegionWorkflowIntegrationSpec
     // the Python worker unchanged.
     assert(unionRows.size == 2 * sourceRowCount)
     assert(unionRows.head.getSchema.getAttributeNames.toSet == Set("Region", "Order ID"))
+  }
+
+  it should "send each row a Python UDF yields to the output port it names, and only there" in {
+    val src = new TextInputSourceOpDesc()
+    src.textInput = (1 to 6).mkString("\n")
+    // Two output ports: rows above 2 stay on port 0, the rest go to port 1.
+    val udf = TestOperators.pythonOpDesc()
+    udf.code = """
+        |from pytexera import *
+        |
+        |class ProcessTupleOperator(UDFOperatorV2):
+        |    @overrides
+        |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+        |        if int(tuple_["line"]) > 2:
+        |            yield PortOutput(tuple_, port=0)
+        |        else:
+        |            yield PortOutput(tuple_, port=1)
+        |""".stripMargin
+    udf.outputPorts = List("kept", "rest").map(name =>
+      PortDescription(
+        portID = name,
+        displayName = name,
+        disallowMultiInputs = false,
+        isDynamicPort = false,
+        partitionRequirement = UnknownPartition(),
+        dependencies = List.empty
+      )
+    )
+    // a pass-through after each port, so each port's rows can be read on their own
+    def passThrough(): LimitOpDesc = {
+      val op = new LimitOpDesc()
+      op.limit = 100
+      op
+    }
+    val kept = passThrough()
+    val rest = passThrough()
+
+    val workflow = buildWorkflow(
+      List(src, udf, kept, rest),
+      List(
+        LogicalLink(src.operatorIdentifier, PortIdentity(), udf.operatorIdentifier, PortIdentity()),
+        LogicalLink(
+          udf.operatorIdentifier,
+          PortIdentity(),
+          kept.operatorIdentifier,
+          PortIdentity()
+        ),
+        LogicalLink(
+          udf.operatorIdentifier,
+          PortIdentity(1),
+          rest.operatorIdentifier,
+          PortIdentity()
+        )
+      ),
+      TestUtils.workflowContext(specId)
+    )
+    val results = runWorkflowAndReadTerminalResults(system, workflow, Duration.fromMinutes(2))
+
+    // Before routing, every row went down both links, so each side got all 6.
+    // Compare sorted lists, not sets, so a row delivered twice also fails.
+    def lines(op: LimitOpDesc): List[String] =
+      results(op.operatorIdentifier).map(_.getField[String]("line")).sorted
+    assert(lines(kept) == List("3", "4", "5", "6"))
+    assert(lines(rest) == List("1", "2"))
   }
 
 }

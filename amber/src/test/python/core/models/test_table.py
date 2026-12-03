@@ -23,7 +23,8 @@ import pytest
 import re
 from pandas import RangeIndex
 
-from core.models import Table, Tuple
+from core.models import PortOutput, Table, Tuple
+from core.models.table import all_output_to_port_tuples, all_output_to_tuple
 
 
 class TestTable:
@@ -225,3 +226,67 @@ class TestTable:
         differing = comparable_frame.copy()
         differing.loc[0, "field2"] = "goodbye"
         assert (Table(comparable_frame) == Table(differing)) is False
+
+
+class TestAllOutputToPortTuples:
+    """`all_output_to_port_tuples` tags each produced tuple with the OUTPUT
+    port it targets: 0 for a bare value, `PortOutput.port` otherwise."""
+
+    def test_a_bare_dict_goes_to_port_zero(self):
+        assert list(all_output_to_port_tuples({"a": 1})) == [(Tuple({"a": 1}), 0)]
+
+    def test_a_bare_none_goes_to_port_zero(self):
+        assert list(all_output_to_port_tuples(None)) == [(None, 0)]
+
+    def test_a_port_output_dict_goes_to_its_port(self):
+        assert list(all_output_to_port_tuples(PortOutput({"a": 1}, port=1))) == [
+            (Tuple({"a": 1}), 1)
+        ]
+
+    def test_every_row_of_a_wrapped_data_frame_goes_to_its_port(self):
+        frame = pandas.DataFrame({"a": [1, 2, 3]})
+        pairs = list(all_output_to_port_tuples(PortOutput(frame, port=2)))
+        assert [port for _, port in pairs] == [2, 2, 2]
+        assert [t["a"] for t, _ in pairs] == [1, 2, 3]
+
+    def test_every_tuple_of_a_wrapped_list_goes_to_its_port(self):
+        pairs = list(all_output_to_port_tuples(PortOutput([{"a": 1}, {"a": 2}], 3)))
+        assert pairs == [(Tuple({"a": 1}), 3), (Tuple({"a": 2}), 3)]
+
+    def test_a_wrapped_table_goes_to_its_port(self):
+        pairs = list(all_output_to_port_tuples(PortOutput(Table([{"a": 1}]), 1)))
+        assert pairs == [(Tuple({"a": 1}), 1)]
+
+    def test_a_wrapped_empty_data_frame_yields_nothing(self):
+        assert list(all_output_to_port_tuples(PortOutput(pandas.DataFrame(), 1))) == []
+
+    def test_a_wrapped_empty_list_yields_nothing(self):
+        # e.g. a UDF that collected no rejected rows on this run.
+        assert list(all_output_to_port_tuples(PortOutput([], 1))) == []
+
+    def test_a_bare_empty_list_yields_nothing(self):
+        assert list(all_output_to_tuple([])) == []
+
+    def test_a_wrapped_none_keeps_its_port(self):
+        assert list(all_output_to_port_tuples(PortOutput(None, port=1))) == [(None, 1)]
+
+    def test_a_wrapped_tuple_goes_to_its_port(self):
+        tuple_ = Tuple({"a": 1})
+        assert list(all_output_to_port_tuples(PortOutput(tuple_, port=1))) == [
+            (tuple_, 1)
+        ]
+
+    def test_does_not_tag_the_tuple_itself(self):
+        # The port travels next to the tuple, never as an attribute on it.
+        ((out, _),) = all_output_to_port_tuples(PortOutput({"a": 1}, port=1))
+        assert not hasattr(out, "port")
+        assert out == Tuple({"a": 1})
+
+    def test_all_output_to_tuple_unwraps_a_port_output_and_drops_the_port(self):
+        assert list(all_output_to_tuple(PortOutput({"a": 1}, port=1))) == [
+            Tuple({"a": 1})
+        ]
+
+    def test_all_output_to_tuple_is_unchanged_for_bare_values(self):
+        assert list(all_output_to_tuple({"a": 1})) == [Tuple({"a": 1})]
+        assert list(all_output_to_tuple(None)) == [None]

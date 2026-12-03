@@ -107,6 +107,15 @@ class PythonUDFOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     expectOutputColumns(d, retainInput = false)
   }
 
+  it should "give every output port the output schema, so a UDF can send rows to any of them" in {
+    val d = new PythonUDFOpDescV2
+    d.outputColumns = List(resultColumn)
+    d.outputPorts = List("matched", "rest").map(name => portDescription(name, name))
+    val out = d.getExternalOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> inputSchema))
+    val expected = Schema().add(resultColumn)
+    out shouldBe Map(PortIdentity(0) -> expected, PortIdentity(1) -> expected)
+  }
+
   it should "retain input columns plus the output columns when retainInputColumns is true" in {
     val d = new PythonUDFOpDescV2
     d.retainInputColumns = true
