@@ -134,10 +134,12 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
       .pipe(takeUntil(this.destroy$))
       .subscribe({
         next: agentInfo => {
-          // The agent service picks another name when this one is already taken.
+          // A typed name differs only when taken; a shown default can be stale either way.
           if (agentInfo.name !== expectedName) {
             this.notificationService.info(
-              `An agent named "${expectedName}" already exists, so this one is named "${agentInfo.name}".`
+              requestedName
+                ? `An agent named "${requestedName}" already exists, so this one is named "${agentInfo.name}".`
+                : `This agent is named "${agentInfo.name}" because your agents changed since the form suggested "${expectedName}".`
             );
           }
           this.agentCreated.emit(agentInfo.id);

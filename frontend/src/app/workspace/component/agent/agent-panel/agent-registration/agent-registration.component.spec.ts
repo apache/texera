@@ -180,7 +180,19 @@ describe("AgentRegistrationComponent", () => {
       component.createAgent();
 
       expect(notifyInfo).toHaveBeenCalledWith(
-        'An agent named "Agent 3" already exists, so this one is named "Agent 4".'
+        'This agent is named "Agent 4" because your agents changed since the form suggested "Agent 3".'
+      );
+    });
+
+    it("does not claim the shown default exists when the agent service fills an earlier gap", () => {
+      // Another tab deleted "Agent 1", so the agent service reuses it.
+      component.selectedModelType = "gpt";
+      createAgent.mockReturnValue(of({ id: "agent-2", name: "Agent 1" }));
+
+      component.createAgent();
+
+      expect(notifyInfo).toHaveBeenCalledWith(
+        'This agent is named "Agent 1" because your agents changed since the form suggested "Agent 3".'
       );
     });
 
