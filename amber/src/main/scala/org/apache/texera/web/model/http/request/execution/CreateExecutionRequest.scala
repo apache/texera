@@ -17,26 +17,36 @@
  * under the License.
  */
 
-package org.apache.texera.web.model.websocket.request
+package org.apache.texera.web.model.http.request.execution
 
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import org.apache.texera.amber.core.workflow.WorkflowSettings
-import org.apache.texera.common.compiler.model.LogicalPlanPojo
 
+/** The earlier execution to replay, and the id of the interaction to replay up to. */
 case class ReplayExecutionInfo(
     @JsonDeserialize(contentAs = classOf[java.lang.Long])
     eid: Long,
     interaction: String
 )
 
-case class WorkflowExecuteRequest(
-    executionName: String,
-    engineVersion: String,
-    logicalPlan: LogicalPlanPojo,
-    replayFromExecution: Option[ReplayExecutionInfo], // contains execution Id, interaction Id.
-    workflowSettings: WorkflowSettings,
-    emailNotificationEnabled: Boolean,
+/**
+  * The body of `POST /api/executions`: what to execute, and how.
+  *
+  * @param logicalPlan      the workflow. The Dashboard Service hands it on to the Workflow Compiling
+  *                         Service as it is.
+  * @param workflowSettings None for the defaults
+  * @param warehouseId      the `user_warehouse` the execution writes into. Required while per-user
+  *                         warehouses are enabled; absent, the shared one is used (#7751).
+  */
+case class CreateExecutionRequest(
+    wid: Int,
     computingUnitId: Int,
-    // The user_warehouse this run writes into; absent = the shared default warehouse.
-    warehouseId: Option[Int]
-) extends TexeraWebSocketRequest
+    logicalPlan: JsonNode,
+    engineVersion: String,
+    executionName: String = "",
+    workflowSettings: Option[WorkflowSettings] = None,
+    warehouseId: Option[Int] = None,
+    emailNotificationEnabled: Boolean = false,
+    replayFromExecution: Option[ReplayExecutionInfo] = None
+)

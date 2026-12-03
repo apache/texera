@@ -30,9 +30,9 @@ import org.apache.texera.amber.core.storage.model._
 import org.apache.texera.amber.core.storage.result.iceberg.IcebergDocument
 import org.apache.texera.amber.core.tuple.{Schema, Tuple}
 import org.apache.texera.amber.util.IcebergUtil
-import org.apache.iceberg.catalog.TableIdentifier
+import org.apache.iceberg.catalog.{Catalog, TableIdentifier}
 import org.apache.iceberg.data.Record
-import org.apache.iceberg.{Schema => IcebergSchema}
+import org.apache.iceberg.{Table, Schema => IcebergSchema}
 
 import java.net.URI
 
@@ -50,14 +50,18 @@ object DocumentFactory {
   private def sanitizeURIPath(uri: URI): String =
     uri.getPath.stripPrefix("/").replaceFirst("^wh/[^/]+/", "").replace("/", "_")
 
-  private def resolveNamespace(resourceType: VFSResourceType.Value): String =
+  /**
+    * The namespace that all executions shared for tables of this kind, before each execution had one
+    * of its own. Executions made back then keep their tables there, and no table is created there any
+    * more, so a kind of table that came later has none.
+    */
+  private def sharedNamespaceOf(resourceType: VFSResourceType.Value): Option[String] =
     resourceType match {
-      case RESULT             => StorageConfig.icebergTableResultNamespace
-      case CONSOLE_MESSAGES   => StorageConfig.icebergTableConsoleMessagesNamespace
-      case RUNTIME_STATISTICS => StorageConfig.icebergTableRuntimeStatisticsNamespace
-      case STATE              => StorageConfig.icebergTableStateNamespace
-      case _ =>
-        throw new IllegalArgumentException(s"Resource type $resourceType is not supported")
+      case RESULT             => Some(StorageConfig.icebergTableResultNamespace)
+      case CONSOLE_MESSAGES   => Some(StorageConfig.icebergTableConsoleMessagesNamespace)
+      case RUNTIME_STATISTICS => Some(StorageConfig.icebergTableRuntimeStatisticsNamespace)
+      case STATE              => Some(StorageConfig.icebergTableStateNamespace)
+      case _                  => None
     }
 
   /**
@@ -81,21 +85,43 @@ object DocumentFactory {
     * The iceberg coordinates a VFS URI resolves to: which warehouse's catalog, which
     * namespace, and which table (storage key). One resolver shared by every VFS entry
     * point below, so the decode steps cannot drift apart (promised in #6944 review).
+    *
+    * @param namespace       the namespace of the execution, where its tables are created.
+    * @param sharedNamespace where the table is if its execution was made before executions had
+    *                        namespaces.
     */
-  private case class IcebergLocation(
+  private[storage] case class IcebergLocation(
       warehouse: Option[String],
       namespace: String,
+      sharedNamespace: Option[String],
       storageKey: String
   )
 
-  private def resolveIcebergLocation(uri: URI): IcebergLocation = {
+  private[storage] def resolveIcebergLocation(uri: URI): IcebergLocation = {
     val components = decodeURI(uri)
     IcebergLocation(
       components.warehouse,
-      resolveNamespace(components.resourceType),
+      ExecutionNamespace.nameOf(components.executionId),
+      sharedNamespaceOf(components.resourceType),
       sanitizeURIPath(uri)
     )
   }
+
+  /**
+    * The table at `location`, with the namespace it is in. The namespace of its execution comes first,
+    * so a table that is there takes one call to the catalog, as if there were no other place.
+    */
+  private[storage] def findTable(
+      catalog: Catalog,
+      location: IcebergLocation
+  ): Option[(String, Table)] =
+    (location.namespace +: location.sharedNamespace.toSeq).iterator
+      .flatMap(namespace =>
+        IcebergUtil
+          .loadTableMetadata(catalog, namespace, location.storageKey)
+          .map(table => (namespace, table))
+      )
+      .nextOption()
 
   private val tupleSerde: (IcebergSchema, Tuple) => Record = IcebergUtil.toGenericRecord
   private val tupleDeserde: (IcebergSchema, Record) => Tuple = (schema, record) =>
@@ -111,7 +137,7 @@ object DocumentFactory {
   def createDocument(uri: URI, schema: Schema): VirtualDocument[_] = {
     uri.getScheme match {
       case VFS_FILE_URI_SCHEME =>
-        val IcebergLocation(warehouse, namespace, storageKey) = resolveIcebergLocation(uri)
+        val IcebergLocation(warehouse, namespace, _, storageKey) = resolveIcebergLocation(uri)
 
         val icebergSchema = IcebergUtil.toIcebergSchema(schema)
         IcebergUtil.createTable(
@@ -142,17 +168,17 @@ object DocumentFactory {
     * Returns true iff the underlying storage already has an entry for this
     * URI (e.g., an iceberg table at the resolved namespace + storage key).
     *
+    * This is for an execution that makes its documents, so unlike `openDocument`, it does not look
+    * for a table of an execution from before executions had namespaces.
+    *
     * @throws UnsupportedOperationException if the URI scheme is not `vfs`.
-    * @throws IllegalArgumentException if the resolved resource type has no
-    *                                  iceberg namespace mapping.
     */
   def documentExists(uri: URI): Boolean = {
     uri.getScheme match {
       case VFS_FILE_URI_SCHEME =>
-        val IcebergLocation(warehouse, namespace, storageKey) = resolveIcebergLocation(uri)
-        IcebergCatalogInstance
-          .getInstance(warehouse)
-          .tableExists(TableIdentifier.of(namespace, storageKey))
+        val location = resolveIcebergLocation(uri)
+        val catalog = IcebergCatalogInstance.getInstance(location.warehouse)
+        catalog.tableExists(TableIdentifier.of(location.namespace, location.storageKey))
 
       case unsupportedScheme =>
         throw new UnsupportedOperationException(
@@ -194,15 +220,9 @@ object DocumentFactory {
       case DATASET_FILE_URI_SCHEME => (new LakeFSFileDocument(uri, ResourceType.Dataset), None)
       case MODEL_FILE_URI_SCHEME   => (new LakeFSFileDocument(uri, ResourceType.Model), None)
       case VFS_FILE_URI_SCHEME =>
-        val IcebergLocation(warehouse, namespace, storageKey) = resolveIcebergLocation(uri)
-
-        val table = IcebergUtil
-          .loadTableMetadata(
-            IcebergCatalogInstance.getInstance(warehouse),
-            namespace,
-            storageKey
-          )
-          .getOrElse(
+        val location = resolveIcebergLocation(uri)
+        val (namespace, table) =
+          findTable(IcebergCatalogInstance.getInstance(location.warehouse), location).getOrElse(
             throw new DocumentNotFoundException(s"No storage is found for the given URI: $uri")
           )
 
@@ -210,11 +230,11 @@ object DocumentFactory {
         (
           new IcebergDocument[Tuple](
             namespace,
-            storageKey,
+            location.storageKey,
             table.schema(),
             tupleSerde,
             tupleDeserde,
-            warehouse
+            location.warehouse
           ),
           Some(amberSchema)
         )

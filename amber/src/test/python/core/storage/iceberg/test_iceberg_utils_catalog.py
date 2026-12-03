@@ -20,9 +20,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fsspec.config import conf
 from fsspec.implementations.local import LocalFileSystem
+from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
 from pyiceberg.io.fsspec import FsspecFileIO
 from pyiceberg.partitioning import UNPARTITIONED_PARTITION_SPEC
+from pyiceberg.schema import Schema
+from pyiceberg.types import LongType, NestedField
 
 from core.storage.iceberg import iceberg_utils
 from core.storage.iceberg.iceberg_utils import (
@@ -367,7 +370,6 @@ class TestCreateTable:
         catalog = self._catalog(table_exists=True)
         table, schema = self._create(catalog, override_if_exists=True)
 
-        catalog.create_namespace_if_not_exists.assert_called_once_with(self.NAMESPACE)
         catalog.table_exists.assert_called_once_with(self.IDENTIFIER)
         catalog.drop_table.assert_called_once_with(self.IDENTIFIER)
         catalog.create_table.assert_called_once_with(
@@ -392,6 +394,24 @@ class TestCreateTable:
 
         catalog.drop_table.assert_not_called()
         catalog.create_table.assert_called_once()
+
+    def test_a_table_is_not_created_in_a_namespace_that_does_not_exist(self, tmp_path):
+        # A real catalog, since it is the catalog that refuses. An execution that
+        # was deleted while it runs must not get its namespace back.
+        catalog = SqlCatalog(
+            "create_table_test",
+            uri=f"sqlite:///{tmp_path}/catalog.sqlite",
+            warehouse=f"file://{tmp_path}",
+        )
+        schema = Schema(NestedField(1, "x", LongType()))
+
+        with pytest.raises(NoSuchNamespaceError):
+            create_table(catalog, "execution-42", "tbl", schema)
+        assert catalog.list_namespaces() == []
+
+        catalog.create_namespace("execution-42")
+        create_table(catalog, "execution-42", "tbl", schema)
+        assert catalog.list_tables("execution-42") == [("execution-42", "tbl")]
 
 
 class TestLoadTableMetadata:

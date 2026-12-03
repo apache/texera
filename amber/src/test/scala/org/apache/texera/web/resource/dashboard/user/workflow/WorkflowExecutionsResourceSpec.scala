@@ -42,6 +42,7 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.{JwtAuth, SessionUser}
+import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.dao.jooq.generated.enums.UserWarehouseFlavorEnum
@@ -73,9 +74,11 @@ import org.apache.texera.amber.engine.architecture.coordinator.OperatorPortResul
 import org.apache.texera.amber.engine.architecture.logreplay.{ReplayDestination, ReplayLogRecord}
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.storage.VFSRecordStorage
+import org.apache.texera.dao.jooq.generated.tables.records.UserWarehouseRecord
 import org.apache.texera.web.model.http.request.result.{OperatorExportInfo, ResultExportRequest}
 import org.apache.texera.web.model.http.response.result.ResultExportResponse
 import org.apache.texera.web.service.ExecutionResultService
+import org.apache.texera.web.service.execution.ExecutionTablesFixture
 import org.jose4j.jwt.JwtClaims
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach, PrivateMethodTester}
@@ -282,6 +285,9 @@ class WorkflowExecutionsResourceSpec
     execution
   }
 
+  private def insertStartedExecution(cuid: Integer): WorkflowExecutions =
+    insertExecution(cuid = cuid, runtimeStatsUri = "vfs:///started/statistics")
+
   // An execution that is real, readable by testUser's session, and belongs to a
   // *different* workflow than `testWorkflowWid` — the shape an endpoint that
   // forgets to join execution -> version -> workflow would happily serve.
@@ -437,15 +443,17 @@ class WorkflowExecutionsResourceSpec
     assert(result.isEmpty)
   }
 
-  it should "return the largest EID for matching (wid, cuid)" in {
+  it should "return the largest EID of those that the unit started, for matching (wid, cuid)" in {
     // cuid has an FK to WORKFLOW_COMPUTING_UNIT — seed two units.
     val unitA = insertComputingUnit()
     val unitB = insertComputingUnit()
 
-    val a = insertExecution(cuid = unitA.getCuid)
-    val b = insertExecution(cuid = unitA.getCuid)
+    val a = insertStartedExecution(unitA.getCuid)
+    val b = insertStartedExecution(unitA.getCuid)
     // Distractor with a different cuid — should be ignored.
-    insertExecution(cuid = unitB.getCuid)
+    insertStartedExecution(unitB.getCuid)
+    // Distractor that was created, but that the unit has not started, or could not.
+    insertExecution(cuid = unitA.getCuid)
 
     val result = WorkflowExecutionsResource.getLatestExecutionID(testWorkflowWid, unitA.getCuid)
     assert(result.isDefined)
@@ -653,6 +661,67 @@ class WorkflowExecutionsResourceSpec
     assert(!survivorEids.contains(a.getEid))
     assert(!survivorEids.contains(b.getEid))
     assert(survivorEids.contains(survivor.getEid))
+  }
+
+  it should "delete everything that the executions keep in the catalog, and nothing of others" in {
+    def tablesOfNewExecution(): ExecutionTablesFixture =
+      new ExecutionTablesFixture(testWorkflowWid, insertExecution().getEid)
+
+    // The second of each pair was made before executions had namespaces, so each of its tables has
+    // to be found.
+    val deleted = Seq(tablesOfNewExecution().create(), tablesOfNewExecution().createShared())
+    val kept = Seq(tablesOfNewExecution().create(), tablesOfNewExecution().createShared())
+    try {
+      assert((deleted ++ kept).forall(tables => tables.kinds == tables.uris.keySet))
+      assert(deleted.map(_.hasNamespace) == Seq(true, false))
+
+      WorkflowExecutionsResource.removeAllExecutionFiles(
+        deleted.map(t => Integer.valueOf(t.eid)).toArray
+      )
+
+      // The state is among them, which the database has no URI of.
+      assert(deleted.forall(tables => tables.kinds.isEmpty && !tables.hasNamespace))
+      assert(kept.forall(tables => tables.kinds == tables.uris.keySet))
+    } finally (deleted ++ kept).foreach(_.cleanUp())
+  }
+
+  private def insertWarehouse(): UserWarehouseRecord = {
+    val warehouse = getDSLContext.newRecord(USER_WAREHOUSE)
+    warehouse.setUid(testUser.getUid)
+    warehouse.setName("storage-warehouse")
+    warehouse.setLakekeeperWarehouseName(s"user-${testUser.getUid}-storage")
+    warehouse.setLakekeeperWarehouseId(UUID.randomUUID())
+    warehouse.setFlavor(UserWarehouseFlavorEnum.local)
+    warehouse.store()
+    warehouse
+  }
+
+  // #6930: turning per-user warehouses off must not delete what is in them.
+  it should "keep the tables of an execution in a per-user warehouse while those are disabled" in {
+    assume(!StorageConfig.warehouseEnabled, "only a REST catalog has warehouses")
+    val execution = insertExecution(whid = insertWarehouse().getWhid)
+    val tables = new ExecutionTablesFixture(testWorkflowWid, execution.getEid).create()
+    try {
+      WorkflowExecutionsResource.removeAllExecutionFiles(Array(execution.getEid))
+
+      assert(workflowExecutionsDao.fetchOneByEid(execution.getEid) == null)
+      assert(tables.kinds == tables.uris.keySet)
+    } finally tables.cleanUp()
+  }
+
+  "getWarehouseByExecutionId" should "name the warehouse of an execution as the catalog does" in {
+    val warehouse = insertWarehouse()
+    def warehouseOf(eid: Integer): Option[String] =
+      WorkflowExecutionsResource.getWarehouseByExecutionId(ExecutionIdentity(eid.longValue()))
+
+    val inWarehouse = insertExecution(whid = warehouse.getWhid)
+    assert(warehouseOf(inWarehouse.getEid).contains(s"user-${testUser.getUid}-storage"))
+    assert(warehouseOf(insertExecution().getEid).isEmpty)
+    assert(warehouseOf(inWarehouse.getEid + 1000).isEmpty)
+
+    // Deleting a warehouse deletes the tables in it, so there is nothing left to find.
+    warehouse.delete()
+    assert(warehouseOf(inWarehouse.getEid).isEmpty)
   }
 
   // ─── clearDocument ────────────────────────────────────────────────────────
@@ -1633,7 +1702,7 @@ class WorkflowExecutionsResourceSpec
   it should "parse the form-encoded request and run the export once the token checks out" in {
     grantReadAccess()
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
+    insertStartedExecution(unit.getCuid)
 
     // Two operators, so the request takes the zip branch, which only reaches a 200 once
     // the workflow id and computing unit id off the parsed body find a real execution.
@@ -1659,7 +1728,7 @@ class WorkflowExecutionsResourceSpec
 
   it should "deny a valid download request from a user without workflow read access" in {
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
+    insertStartedExecution(unit.getCuid)
 
     val response = resource.exportResultToLocal(
       Json.stringify(
@@ -1690,7 +1759,7 @@ class WorkflowExecutionsResourceSpec
   "exportResultToDataset" should "report a per-operator failure inside a 200 response" in {
     grantReadAccess()
     val unit = insertComputingUnit()
-    insertExecution(cuid = unit.getCuid)
+    insertStartedExecution(unit.getCuid)
 
     val response = resource.exportResultToDataset(
       exportRequest(List(OperatorExportInfo("op-1", "csv")), unit.getCuid),

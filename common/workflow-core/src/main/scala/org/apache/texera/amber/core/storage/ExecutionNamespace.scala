@@ -17,23 +17,17 @@
  * under the License.
  */
 
-package org.apache.texera.amber.core.workflow
+package org.apache.texera.amber.core.storage
 
-import org.apache.texera.amber.core.executor.OpExecInitInfo
+import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 
 /**
-  * Setup an operator leaves until its execution starts.
+  * The Iceberg namespace of an execution. It holds all tables of the execution and no others, so an
+  * execution can be deleted, or given access to, as a whole.
   *
-  * Compilation runs again on every edit of a workflow, so anything expensive there is paid far
-  * more often than the workflow is run; and some answers — a directory inside the computing unit
-  * that will run the operator — only exist at run time. Implementations must be idempotent: the
-  * engine may ask more than once, and a region that re-executes asks again.
+  * Python workers build the same name in `execution_namespace.py`. No other code builds it.
   */
-trait ExecutionTimeBinding {
+object ExecutionNamespace {
 
-  /** Executor initialization info with every late-bound value in place. */
-  def opExecInitInfo: OpExecInitInfo
-
-  /** Repositories, as "<repositoryName>:<commitHash>", to mount before the operator runs. */
-  def mountLocators: Set[String]
+  def nameOf(executionId: ExecutionIdentity): String = s"execution-${executionId.id}"
 }

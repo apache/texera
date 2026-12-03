@@ -20,8 +20,9 @@
 package org.apache.texera.amber.storage.result.iceberg
 
 import org.apache.texera.amber.core.storage.model.{VirtualDocument, VirtualDocumentSpec}
-import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
+import org.apache.texera.amber.core.storage.VFSURIFactory
 import org.apache.texera.amber.core.tuple.Tuple
+import org.apache.texera.amber.storage.ExecutionDocuments
 import org.apache.texera.amber.storage.result.iceberg.IcebergDocumentTestSupport.{
   allTypesSchema,
   buildAllTypesTuple,
@@ -66,7 +67,7 @@ class IcebergTableStatsSpec extends AnyFlatSpec {
   behavior of "TableStatistics"
 
   it should "get correct statistics after inserting three tuples" in {
-    DocumentFactory.createDocument(uri, allTypesSchema)
+    ExecutionDocuments.create(uri, allTypesSchema)
 
     val tuples = generateSampleItems(
       List(

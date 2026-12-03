@@ -17,13 +17,7 @@
  * under the License.
  */
 
-import {
-  ExecutionState,
-  LogicalOperator,
-  LogicalPlan,
-  OperatorStatsUpdate,
-  WorkflowResultUpdateEvent,
-} from "./execute-workflow.interface";
+import { ExecutionState, OperatorStatsUpdate, WorkflowResultUpdateEvent } from "./execute-workflow.interface";
 import { IndexableObject } from "./result-table.interface";
 import { ConsoleUpdateEvent } from "./workflow-common.interface";
 import { SchemaAttribute } from "./workflow-compiling.interface";
@@ -40,19 +34,6 @@ import { SchemaAttribute } from "./workflow-compiling.interface";
  * 1. key is the 'type' string, it must be the same as corresponding backend class name
  * 2. value is the payload this request/event needs
  */
-
-export interface WorkflowExecuteRequest
-  extends Readonly<{
-    executionName: string;
-    engineVersion: string;
-    logicalPlan: LogicalPlan;
-  }> {}
-
-export interface ReplayExecutionInfo
-  extends Readonly<{
-    eid: number;
-    interaction: string;
-  }> {}
 
 export interface WorkflowFatalError
   extends Readonly<{
@@ -73,10 +54,6 @@ export interface WorkflowErrorEvent
   extends Readonly<{
     fatalErrors: ReadonlyArray<WorkflowFatalError>;
   }> {}
-
-export type ModifyOperatorLogic = Readonly<{
-  operator: LogicalOperator;
-}>;
 
 export type WorkerTuples = Readonly<{
   workerID: string;
@@ -157,12 +134,6 @@ export type RegionStateEvent = Readonly<{
   state: string;
 }>;
 
-export type ModifyLogicResponse = Readonly<{
-  opId: string;
-  isValid: boolean;
-  errorMessage: string;
-}>;
-
 export type ModifyLogicCompletedEvent = Readonly<{
   opIds: readonly string[];
 }>;
@@ -175,15 +146,15 @@ export type DebugCommandRequest = Readonly<{
 
 export type WorkflowStateInfo = Readonly<{
   state: ExecutionState;
+  // the execution that has this state; there is none before the first one on the computing unit
+  executionId?: number;
 }>;
 
 export type TexeraWebsocketRequestTypeMap = {
   HeartBeatRequest: {};
-  ModifyLogicRequest: ModifyOperatorLogic;
   ResultPaginationRequest: PaginationRequest;
   RetryRequest: { workers: ReadonlyArray<string> };
   SkipTupleRequest: { workers: ReadonlyArray<string> };
-  WorkflowExecuteRequest: WorkflowExecuteRequest;
   WorkflowKillRequest: {};
   WorkflowPauseRequest: {};
   WorkflowCheckpointRequest: {};
@@ -204,7 +175,6 @@ export type TexeraWebsocketEventTypeMap = {
   PaginatedResultEvent: PaginatedResultEvent;
   PythonExpressionEvaluateResponse: PythonExpressionEvaluateResponse;
   WorkerAssignmentUpdateEvent: WorkerAssignmentUpdateEvent;
-  ModifyLogicResponse: ModifyLogicResponse;
   ModifyLogicCompletedEvent: ModifyLogicCompletedEvent;
   ExecutionDurationUpdateEvent: ExecutionDurationUpdateEvent;
   ClusterStatusUpdateEvent: ClusterStatusUpdateEvent;
