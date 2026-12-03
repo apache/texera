@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.operator.set.difference
 
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
+
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -29,6 +31,7 @@ import org.apache.texera.amber.core.workflow.{
   UnknownPartition
 }
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
+import org.apache.texera.amber.testsupport.setop.SetRows
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -139,5 +142,26 @@ class DifferenceOpDescSpec extends AnyFlatSpec with Matchers {
     val a = new DifferenceOpDesc
     val b = new DifferenceOpDesc
     a.operatorIdentifier should not equal b.operatorIdentifier
+  }
+
+  // A missing value and a stored NaN are two different values to the engine, so
+  // a left holding both against a right holding only the missing one keeps the
+  // NaN row. The two are only distinct in a nullable dtype, which is what an
+  // Arrow file is read into.
+  "DifferenceOpDesc.generateStandaloneCode" should
+    "keep the NaN row that a null row does not cancel" taggedAs NeedsPythonPackages in {
+    SetRows.verifyNullVsNan(new DifferenceOpDesc, "difference-null-nan-", "1 ['nan']")
+  }
+
+  // The engine's HashSet compares rows with Scala's ==, under which NaN equals
+  // nothing, so both left NaN rows survive, and hashes them by each double's
+  // bits, so a left 0.0 survives a right -0.0. A finite value and a null on
+  // both sides are the controls.
+  it should "match rows by the engine's equality for NaN and signed zero" taggedAs NeedsPythonPackages in {
+    SetRows.verifyNanAndSignedZeroParity(
+      new DifferenceOpDesc,
+      new DifferenceOpExec,
+      "difference-nan-zero-"
+    )
   }
 }

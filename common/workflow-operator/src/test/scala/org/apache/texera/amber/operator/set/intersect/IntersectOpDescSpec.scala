@@ -19,10 +19,23 @@
 
 package org.apache.texera.amber.operator.set.intersect
 
+import org.apache.texera.amber.util.PythonTestSupport.{
+  NeedsPythonPackages,
+  requirePython,
+  runSource
+}
+
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{HashPartition, SinglePartition, UnknownPartition}
+import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.workflow.{
+  HashPartition,
+  PortIdentity,
+  SinglePartition,
+  UnknownPartition
+}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
+import org.apache.texera.amber.testsupport.setop.SetRows
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -77,6 +90,60 @@ class IntersectOpDescSpec extends AnyFlatSpec with Matchers {
         className shouldBe "org.apache.texera.amber.operator.set.intersect.IntersectOpExec"
       case other =>
         fail(s"expected OpExecWithClassName, got $other")
+    }
+  }
+
+  // A missing value and a stored NaN are two values to the engine's HashSet, so
+  // a left holding both against a right holding only the missing one keeps the
+  // missing row alone. They are only distinct in a nullable dtype, which is what
+  // an Arrow file is read into.
+  "IntersectOpDesc.generateStandaloneCode" should
+    "keep the null row a null row matches and not the NaN row" taggedAs NeedsPythonPackages in {
+    SetRows.verifyNullVsNan(new IntersectOpDesc, "intersect-null-nan-", "1 ['NULL']")
+  }
+
+  // The engine's HashSet compares rows with Scala's ==, under which NaN equals
+  // nothing, and hashes them by each double's bits, which tell 0.0 from -0.0.
+  // A finite value and a null on both sides are the controls.
+  it should "match rows by the engine's equality for NaN and signed zero" taggedAs NeedsPythonPackages in {
+    SetRows.verifyNanAndSignedZeroParity(
+      new IntersectOpDesc,
+      new IntersectOpExec,
+      "intersect-nan-zero-"
+    )
+  }
+
+  // The engine's Tuple equality includes the schema, so x:DOUBLE=1 on the left and
+  // y:DOUBLE=1 on the right share no row, though their values are equal.
+  it should "keep no row when the two inputs are declared differently" taggedAs NeedsPythonPackages in {
+    val python = requirePython("pandas", "numpy")
+
+    val leftSchema = Schema().add("x", AttributeType.DOUBLE)
+    val rightSchema = Schema().add("y", AttributeType.DOUBLE)
+    val exec = new IntersectOpExec
+    exec.open()
+    exec.processTuple(Tuple(leftSchema, Array[Any](1.0)), 0)
+    exec.processTuple(Tuple(rightSchema, Array[Any](1.0)), 1)
+    exec.onFinish(0)
+    exec.onFinish(1).toList shouldBe empty
+
+    val desc = new IntersectOpDesc
+    val code =
+      desc.generateStandaloneCode(Map(PortIdentity() -> leftSchema, PortIdentity(1) -> rightSchema))
+    val driver =
+      s"""import pandas as pd
+         |
+         |in1df = pd.DataFrame({"x": [1.0]})
+         |in2df = pd.DataFrame({"y": [1.0]})
+         |${(desc.standaloneHelpers() :+ code).mkString("\n")}
+         |print(len(out1df), list(out1df.columns))
+         |""".stripMargin
+
+    val (exitCode, out) = runSource(python, "intersect-schemas-", driver)
+
+    withClue(s"python said:\n$out\nscript:\n$driver") {
+      exitCode shouldBe 0
+      out.trim shouldBe "0 ['x']"
     }
   }
 }

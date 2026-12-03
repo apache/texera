@@ -20,7 +20,7 @@
 package org.apache.texera.web.resource
 
 import org.apache.texera.amber.util.JSONUtils
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables.{USER, WORKFLOW, WORKFLOW_USER_ACCESS}
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.{
@@ -32,9 +32,6 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{User, Workflow, Workfl
 import org.apache.texera.web.model.collab.request._
 import org.apache.texera.web.resource.CollaborationResource._
 import org.scalamock.scalatest.MockFactory
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.sql.Timestamp
 import java.util.concurrent.{Future => JFuture}
@@ -44,7 +41,7 @@ import scala.collection.mutable.ArrayBuffer
 // Unit tests for CollaborationResource's session bookkeeping, message fan-out
 // and lock-request handling. Most cases drive a mocked javax.websocket.Session
 // with no external collaborators; the TryLockRequest cases that reach
-// WorkflowAccessResource.hasWriteAccess additionally mix in MockTexeraDB and
+// WorkflowAccess.hasWriteAccess additionally mix in MockTexeraDB and
 // seed a workflow_user_access row so the privilege check reads a real value.
 // The lock hand-off inside myOnClose consults the same privilege check, so some
 // of the myOnClose cases at the bottom of this file also mix in MockTexeraDB.
@@ -59,19 +56,13 @@ import scala.collection.mutable.ArrayBuffer
 // throws where TryLockRequest copes. Case (2) predates this spec and is pinned
 // by "AcquireLockRequest should rethrow when the holder slot holds the null
 // sentinel" as current behaviour, not as desired behaviour.
-class CollaborationResourceSpec
-    extends AnyFlatSpec
-    with Matchers
-    with MockFactory
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach
-    with MockTexeraDB {
+class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true) with MockFactory {
 
   private var resource: CollaborationResource = _
 
   // Fixed ids for the DB-backed lock tests; a user, a workflow and one
   // workflow_user_access row are seeded per test so checkIsReadOnly ->
-  // WorkflowAccessResource.hasWriteAccess reads a real privilege.
+  // WorkflowAccess.hasWriteAccess reads a real privilege.
   private val accessUid = 8201
   private val accessWid = 8301
   // A second user on the SAME workflow, seeded with READ only. Needed because
@@ -79,33 +70,20 @@ class CollaborationResourceSpec
   // session: with one uid the privilege predicate cannot be observed at all.
   private val readOnlyUid = 8202
 
-  override protected def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
-  }
-
-  override protected def afterAll(): Unit = {
-    closeConnectionPool()
-  }
-
   // The five maps live on the companion object, i.e. they are JVM-wide mutable
   // state shared by every test in the suite. Clearing them here is what keeps
   // this spec order-independent.
-  override def beforeEach(): Unit = {
+  override protected def onBeforeEach(): Unit = {
     sessionIdSessionMap.clear()
     sessionIdWIdMap.clear()
     sessionIdUIdMap.clear()
     wIdSessionIdsMap.clear()
     wIdLockHolderSessionIdMap.clear()
-    cleanupAccess()
     resource = new CollaborationResource()
   }
 
-  override def afterEach(): Unit = {
-    cleanupAccess()
-  }
-
   // Seeds user accessUid + workflow accessWid + a workflow_user_access row with
-  // the given privilege, so WorkflowAccessResource.getPrivilege(accessWid,
+  // the given privilege, so WorkflowAccess.getPrivilege(accessWid,
   // accessUid) returns it.
   private def seedAccess(privilege: PrivilegeEnum): Unit = {
     val workflow = new Workflow
@@ -135,7 +113,7 @@ class CollaborationResourceSpec
       )
   }
 
-  private def cleanupAccess(): Unit = {
+  override protected def cleanup(): Unit = {
     getDSLContext
       .deleteFrom(WORKFLOW_USER_ACCESS)
       .where(WORKFLOW_USER_ACCESS.WID.eq(accessWid))
