@@ -35,6 +35,7 @@ function makeAgent(): TexeraAgent {
     model: {} as any,
     modelType: "test-model",
     agentId: "agent-1",
+    agentName: "Agent 1",
     userToken: "user-token",
     ownerUid: 1,
   });
@@ -107,20 +108,6 @@ describe("TexeraAgent", () => {
       expect(agent.getHead()).toBe(INITIAL_STEP_ID);
       expect(agent.getAllSteps()).toEqual([]);
       expect(agent.getVisibleReActSteps()).toEqual([]);
-    });
-
-    test("falls back to a name derived from the id", () => {
-      expect(makeAgent().agentName).toBe("Agent-agent-1");
-      expect(
-        new TexeraAgent({
-          model: {} as any,
-          modelType: "m",
-          agentId: "a",
-          agentName: "Named",
-          userToken: "t",
-          ownerUid: 1,
-        }).agentName
-      ).toBe("Named");
     });
   });
 
@@ -508,6 +495,7 @@ function makeAgentWith(model: any): TexeraAgent {
     model,
     modelType: "test-model",
     agentId: "agent-1",
+    agentName: "Agent 1",
     systemPrompt: "SYS-XYZ",
     userToken: "user-token",
     ownerUid: 1,

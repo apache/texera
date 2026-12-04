@@ -288,6 +288,22 @@ describe("AgentService", () => {
     });
   });
 
+  describe("nextDefaultAgentName", () => {
+    it("is the first Agent N none of the user's agents uses", () => {
+      expect(service.nextDefaultAgentName()).toBe("Agent 1");
+
+      for (const [id, name] of [
+        ["agent-1", "Agent 1"],
+        ["agent-2", "Agent 3"],
+      ]) {
+        service.createAgent("gpt-5-mini").subscribe();
+        httpMock.expectOne(r => r.method === "POST" && r.url === "/api/agents").flush({ ...apiAgent, id, name });
+      }
+
+      expect(service.nextDefaultAgentName()).toBe("Agent 2");
+    });
+  });
+
   describe("getAllAgents", () => {
     it("maps backend agents and evicts stale local ones", () => {
       seedAgent("agent-1");
