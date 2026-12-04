@@ -45,13 +45,28 @@ const UDF_LIKE_SCHEMA = {
   },
 };
 
-function udfStore(): WorkflowSystemMetadata {
+// Two required $ref properties: `mode`'s default is on the referenced definition only, which Ajv
+// does not fill; `level`'s default sits beside its $ref, which Ajv fills.
+const REF_DEFAULTS_SCHEMA = {
+  type: "object",
+  properties: {
+    mode: { $ref: "#/definitions/Mode" },
+    level: { $ref: "#/definitions/Level", default: "low" },
+  },
+  required: ["mode", "level"],
+  definitions: {
+    Mode: { type: "string", enum: ["fast", "safe"], default: "safe" },
+    Level: { type: "string", enum: ["low", "high"] },
+  },
+};
+
+function udfStore(jsonSchema: any = UDF_LIKE_SCHEMA): WorkflowSystemMetadata {
   const store = new WorkflowSystemMetadata();
   store.loadFromMetadata({
     operators: [
       {
         operatorType: "UdfLike",
-        jsonSchema: UDF_LIKE_SCHEMA,
+        jsonSchema,
         operatorVersion: "1.0",
         additionalMetadata: {
           userFriendlyName: "UDF-like",
@@ -146,6 +161,31 @@ describe("getCompactSchema", () => {
     expect(compact.required).toEqual(["code"]);
     expect(compact.properties.workers).toEqual({ type: "integer", default: 1 });
     expect(formatCompactSchemaForError(compact)).toBe('required: [code], properties: {"code":{"type":"string"}}');
+  });
+
+  test("a $ref property whose default is on the definition only stays required, as validation demands", () => {
+    const store = udfStore(REF_DEFAULTS_SCHEMA);
+    const compact = store.getCompactSchema("UdfLike")!;
+
+    expect(compact.required).toEqual(["mode"]);
+    // The definition's default is not shown: nothing fills it.
+    expect(compact.properties.mode).toEqual({ type: "string", enum: ["fast", "safe"] });
+    expect(store.validateOperatorProperties("UdfLike", { level: "high" })).toEqual({
+      isValid: false,
+      messages: { mode: "must have required property 'mode'" },
+    });
+  });
+
+  test("a $ref property with its own default is optional and shows that default, as validation fills it", () => {
+    const store = udfStore(REF_DEFAULTS_SCHEMA);
+    const compact = store.getCompactSchema("UdfLike")!;
+
+    expect(compact.required).not.toContain("level");
+    expect(compact.properties.level).toEqual({ type: "string", enum: ["low", "high"], default: "low" });
+    expect(store.validateOperatorProperties("UdfLike", { mode: "fast" })).toEqual({
+      isValid: true,
+      properties: { mode: "fast", level: "low" },
+    });
   });
 });
 

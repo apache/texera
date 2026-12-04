@@ -70,7 +70,12 @@ function inlineRefs(schema: any, definitions: Record<string, any>): any {
     const refPath = schema.$ref.replace("#/definitions/", "");
     const refDef = definitions[refPath];
     if (refDef) {
-      return inlineRefs(refDef, definitions);
+      // Ajv fills a default declared beside the $ref but never the referenced definition's own, so
+      // the shown schema keeps the first and drops the second. Other keywords beside the $ref still
+      // apply too, and win over the definition's.
+      const { default: _unfilled, ...inlined } = inlineRefs(refDef, definitions);
+      const { $ref: _ref, ...siblings } = schema;
+      return { ...inlined, ...inlineRefs(siblings, definitions) };
     }
     return schema;
   }
@@ -103,10 +108,14 @@ function getCompactSchema(jsonSchema: any): CompactOperatorSchema | null {
       compactProperties[propName] = inlineRefs(propSchema, definitions);
     }
 
-    // A required property with a default is filled in by validation, so the agent may omit it.
+    // A required property with a default is filled in by validation, so the agent may omit it. Ajv
+    // fills only a default declared on the property itself, not one on a definition it references,
+    // so this reads the property as declared, before its $ref is inlined.
     return {
       properties: compactProperties,
-      required: (jsonSchema.required || []).filter((key: string) => compactProperties[key]?.default === undefined),
+      required: (jsonSchema.required || []).filter(
+        (key: string) => jsonSchema.properties?.[key]?.default === undefined
+      ),
     };
   } catch {
     return null;
