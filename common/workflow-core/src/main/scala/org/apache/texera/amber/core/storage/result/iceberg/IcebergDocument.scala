@@ -163,6 +163,12 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
   ): CloseableIterator[Record] =
     IcebergUtil.readDataFileAsIterator(task.file(), schema, table)
 
+  /** The table's schema, narrowed to the attributes `columns` names if any. */
+  private def projection(columns: Option[Seq[String]]): org.apache.iceberg.Schema =
+    columns.fold(tableSchema)(cols =>
+      tableSchema.select(cols.map(IcebergUtil.toIcebergFieldName(tableSchema, _)).asJava)
+    )
+
   /**
     * Util iterator to get T in certain range
     *
@@ -178,6 +184,8 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     withReadLock(lock) {
       new Iterator[T] {
         private val iteLock = new ReentrantLock()
+        // Computed once: it is the same for every file and record.
+        private val schemaToUse = projection(columns)
         // No eager load: the constructor-time seekToUsableFile() below resolves the
         // table, so loading here would be an immediately-overwritten REST round trip.
         private var table: Option[Table] = None
@@ -229,10 +237,6 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             throw new IllegalStateException("no pending file to open")
           )
           pendingFile = None
-          val schemaToUse = columns match {
-            case Some(cols) => tableSchema.select(cols.asJava)
-            case None       => tableSchema
-          }
           // Release the prior file's reader before opening the next.
           closeCurrentReader()
           val nextIter = openDataFile(task, schemaToUse, table.get)
@@ -400,10 +404,6 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             // (e.g. getRange) rarely make.
             closeCurrentReader()
           }
-          val schemaToUse = columns match {
-            case Some(cols) => tableSchema.select(cols.asJava)
-            case None       => tableSchema
-          }
           deserde(schemaToUse, record)
         }
       }
@@ -437,28 +437,25 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
         val timestamp =
           fieldType == Types.TimestampType.withoutZone() || fieldType == Types.TimestampType
             .withZone()
-        column.name() -> (column.fieldId(), fieldType, numeric, timestamp)
+        // Keyed by attribute name: a LARGE_BINARY attribute is stored under a suffixed name.
+        val attributeName = IcebergUtil.toAttributeName(column.name())
+        attributeName -> (column.fieldId(), fieldType, numeric, timestamp)
       }
       .toMap
     val fieldStats = mutable.Map[String, mutable.Map[String, Any]]()
     val dateFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
-    // Initialize statistics for each field
-    fieldTypes.foreach {
-      case (field, (_, _, numeric, timestamp)) =>
-        val initialStats = mutable.Map[String, Any](
-          "not_null_count" -> 0L
-        )
-        if (numeric) {
-          initialStats("min") = Double.MaxValue
-          initialStats("max") = Double.MinValue
-        } else if (timestamp) {
-          initialStats("min") = LocalDate.MAX
-          initialStats("max") = LocalDate.MIN
-        }
-
-        fieldStats(field) = initialStats
+    // Each column starts with only a non-null count. min and max come from the files' bounds, so
+    // a column with no bounds (an empty result, or only nulls) has neither.
+    fieldTypes.keys.foreach { field =>
+      fieldStats(field) = mutable.Map[String, Any]("not_null_count" -> 0L)
     }
+
+    // Stores the first bound as is, and compares each later one with it using `pick`.
+    def mergeBound[A](stat: mutable.Map[String, Any], key: String, value: A)(
+        pick: (A, A) => A
+    ): Unit =
+      stat(key) = stat.get(key).fold(value)(stored => pick(stored.asInstanceOf[A], value))
 
     def asUtcDate(buffer: ByteBuffer): LocalDate = {
       val epochMicros = Conversions
@@ -496,26 +493,24 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
               Option(lowerBounds.get(fieldId)).foreach { buffer =>
                 val minValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("min") = Math.min(fieldStat("min").asInstanceOf[Double], minValue)
+                mergeBound(fieldStat, "min", minValue)(Math.min)
               }
 
               Option(upperBounds.get(fieldId)).foreach { buffer =>
                 val maxValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("max") = Math.max(fieldStat("max").asInstanceOf[Double], maxValue)
+                mergeBound(fieldStat, "max", maxValue)(Math.max)
               }
             } else if (timestamp) {
               Option(lowerBounds.get(fieldId)).foreach { buffer =>
-                val date = asUtcDate(buffer)
-                if (date.isBefore(fieldStat("min").asInstanceOf[LocalDate])) {
-                  fieldStat("min") = date
-                }
+                mergeBound(fieldStat, "min", asUtcDate(buffer))((min, date) =>
+                  if (date.isBefore(min)) date else min
+                )
               }
               Option(upperBounds.get(fieldId)).foreach { buffer =>
-                val date = asUtcDate(buffer)
-                if (date.isAfter(fieldStat("max").asInstanceOf[LocalDate])) {
-                  fieldStat("max") = date
-                }
+                mergeBound(fieldStat, "max", asUtcDate(buffer))((max, date) =>
+                  if (date.isAfter(max)) date else max
+                )
               }
             }
             // Update non-null count

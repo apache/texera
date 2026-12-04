@@ -21,33 +21,69 @@
 #   • Non-committer contributors — have context but cannot be review-
 #     requested; the author can @-mention them to notify.
 # The CI never sends a review request on its own.
+#
+# Runs after PR Event (pr-event.yml explains why it is not
+# `pull_request_target`), on the `opened`, `synchronize` and `reopened` events
+# it records. Only the default branch is checked out, and the blame runs on
+# the PR's base commit, so no PR code is ever on disk.
 name: Suggest reviewers
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows:
+      - PR Event
+    types:
+      - completed
 
 permissions:
+  actions: read
   contents: read
   issues: write
   pull-requests: write
 
 jobs:
   suggest-reviewers:
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-slim
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/github-script@v9
+          persist-credentials: false
+
+      - name: Download the PR event
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: pr-event
+          path: pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Resolve the pull request
+        id: pr
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { resolvePrEvent } = require('./.github/scripts/pr-event.js');
+            await resolvePrEvent({ github, context, core });
+
+      - if: >-
+          contains(fromJSON('["opened","synchronize","reopened"]'), steps.pr.outputs.action)
+          && steps.pr.outputs.state == 'open'
+        uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const { execFileSync } = require('node:child_process');
-            const pull_number = context.payload.pull_request.number;
-            const author = context.payload.pull_request.user.login;
+            const pull_number = Number(process.env.PR_NUMBER);
             const { owner, repo } = context.repo;
 
             const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number });
+            const author = pull.user.login;
 
             try {
               execFileSync('git', ['fetch', 'origin', pull.base.ref], { encoding: 'utf8' });
