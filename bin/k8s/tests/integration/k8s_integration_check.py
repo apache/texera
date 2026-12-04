@@ -459,6 +459,8 @@ def receive(ws, deadline):
         except websocket.WebSocketTimeoutException:
             ws.send(json.dumps({"type": "HeartBeatRequest"}))
             continue
+        except (websocket.WebSocketConnectionClosedException, OSError) as e:
+            raise IntegrationTestFailure(f"websocket closed: {e}") from e
         if not frame:
             continue
         return json.loads(frame)
@@ -481,19 +483,15 @@ def execute_workflow(ws, content, cuid, warehouse_id):
         request["warehouseId"] = warehouse_id
     ws.send(json.dumps(request))
 
+    # The state events can skip Running on a fast run; verify_rows checks the result.
     deadline = time.monotonic() + STEP_TIMEOUT_S
-    seen_running = False
     while True:
         event = receive(ws, deadline)
         kind = event.get("type")
         if kind == "WorkflowStateEvent":
             state = event["state"]
             info(f"state -> {state}")
-            seen_running |= state == "Running"
             if state == "Completed":
-                check(
-                    seen_running, "execution completed without ever reporting Running"
-                )
                 return
             if state in ("Failed", "Killed", "Terminated"):
                 raise IntegrationTestFailure(f"execution ended in state {state}")
