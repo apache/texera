@@ -323,14 +323,16 @@ describe("TexeraAgent", () => {
       expect(agent.getState()).toBe(AgentState.STOPPING);
     });
 
-    test("destroy drops the steps and the subscribers", () => {
+    test("destroy drops the steps, the results and the subscribers", () => {
       addStep(agent, makeStep("a", INITIAL_STEP_ID));
+      agent.getWorkflowResultState().set("op-1", INITIAL_STEP_ID, completedSummary([{ a: 1 }]));
       agent.addClient({ id: 1 });
 
       agent.destroy();
 
       expect(agent.getAllSteps()).toEqual([]);
       expect(agent.getReActSteps()).toEqual([]);
+      expect(agent.getWorkflowResultState().getAllVisible().size).toBe(0);
       expect(agent.getClients().size).toBe(0);
     });
 
@@ -1625,13 +1627,17 @@ describe("sendMessage", () => {
     });
     agent = makeAgentWith(model);
     agent.setStepCallback(step => announced.push(step.content));
+    const deleteExecute = spyOn((agent as any).tools.deleteOperator, "execute");
     const res = await agent.sendMessage("go");
     expect(signal?.aborted).toBe(true);
     expect(model.doGenerateCalls).toHaveLength(1);
     expect(res.stopped).toBe(true);
     expect(res.messages).toEqual([]);
-    // Steps the run records after the destroy reach no subscriber.
+    // The tool call in the answer that raced the destroy does not run.
+    expect(deleteExecute).not.toHaveBeenCalled();
+    // Steps the run records after the destroy reach no subscriber and are not kept.
     expect(announced).toEqual(["go"]);
+    expect(agent.getAllSteps()).toEqual([]);
     expect(agent.getState()).toBe(AgentState.AVAILABLE);
   });
 
@@ -1951,6 +1957,30 @@ describe("delegate mode", () => {
     } finally {
       vSpy.mockRestore();
     }
+  });
+
+  test("destroying the agent during the first turn's workflow refresh ends the turn before any model call", async () => {
+    let agent!: TexeraAgent;
+    let refreshSignal: AbortSignal | undefined;
+    dispatch(okExec);
+    const routed = fetchSpy.getMockImplementation()!;
+    // The refresh resolves after the destroy, as a backend that ignores the abort would.
+    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
+      if (String(u).endsWith("/api/workflow/7")) {
+        refreshSignal = init?.signal ?? undefined;
+        agent.destroy();
+      }
+      return routed(u, init);
+    }) as any);
+    const model = scriptedModel(["never"]);
+    agent = makeAgentWith(model);
+    agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+    const res = await agent.sendMessage("go");
+    expect(refreshSignal?.aborted).toBe(true);
+    expect(res.stopped).toBe(true);
+    expect(model.doGenerateCalls).toHaveLength(0);
+    expect(agent.getWorkflowState().getWorkflowContent().operators).toEqual([]);
+    expect(agent.getAllSteps()).toEqual([]);
   });
 
   test("executeOperator tool keys its result at the current head (the user step)", async () => {
