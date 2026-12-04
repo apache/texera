@@ -393,10 +393,54 @@ function readMemberPath(node: ParserSyntaxNode, code: string): string[] | undefi
   return parts.length ? parts : undefined;
 }
 
+/**
+ * The value of a Python str literal: prefix and quotes stripped and escapes decoded, so a choice
+ * reads here as the running UDF sees it -- `"caf\u00e9"` is `café` to pytexera, and a copy that
+ * kept the backslashes would never match the value the user picked. A raw string keeps its
+ * backslashes, as it does in Python; a bytes or f-string literal is not a str and reads as
+ * nothing, which is what pytexera makes of it too.
+ */
 function readString(input: string): string | undefined {
-  return input
+  const match = input
     .trim()
-    .match(/^[rRuU]*(?:"""([\s\S]*)"""|'''([\s\S]*)'''|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/)
-    ?.slice(1)
-    .find(value => value !== undefined);
+    .match(/^([rRuUbBfF]*)(?:"""([\s\S]*)"""|'''([\s\S]*)'''|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/);
+  if (!match) return undefined;
+  const prefix = match[1].toLowerCase();
+  if (prefix.includes("b") || prefix.includes("f")) return undefined;
+  // Exactly one of the four quoted groups matched; an empty literal matches as "", not undefined.
+  const body = match.slice(2).find(value => value !== undefined) as string;
+  return prefix.includes("r") ? body : decodePythonEscapes(body);
+}
+
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  a: "\x07",
+  b: "\b",
+  f: "\f",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+};
+
+/**
+ * Python's escape sequences in a non-raw str literal. An escape Python does not know keeps its
+ * backslash, as Python keeps it; `\N{NAME}` needs the Unicode name table and is left as written.
+ */
+function decodePythonEscapes(body: string): string {
+  return body.replace(
+    /\\(?:(x[0-9A-Fa-f]{2})|(u[0-9A-Fa-f]{4})|(U[0-9A-Fa-f]{8})|([0-7]{1,3})|(\r?\n)|(N\{[^}]*\})|([\s\S]))/g,
+    (whole, hex, u16, u32, octal, newline, named, other) => {
+      if (hex) return String.fromCharCode(parseInt(hex.slice(1), 16));
+      if (u16) return String.fromCharCode(parseInt(u16.slice(1), 16));
+      if (u32) return String.fromCodePoint(parseInt(u32.slice(1), 16));
+      if (octal) return String.fromCharCode(parseInt(octal, 8));
+      // A backslash before a line break joins the two lines.
+      if (newline) return "";
+      if (named) return whole;
+      return SIMPLE_ESCAPES[other] ?? whole;
+    }
+  );
 }

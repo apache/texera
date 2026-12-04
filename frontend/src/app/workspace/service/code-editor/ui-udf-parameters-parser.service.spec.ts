@@ -690,6 +690,42 @@ describe("UiUdfParametersParserService choices", () => {
     expect(choicesOf(inOpen('self.UiParameter("m", AttributeType.STRING, choices=("a",))'))).toEqual(["a"]);
   });
 
+  // A choice has to read here as it reads to the running UDF, or a value the user picked would
+  // look as if the code no longer offered it: pytexera sees `café`, not `café`.
+  it("decodes the escapes of a str literal, as Python does", () => {
+    expect(
+      choicesOf(
+        inOpen(
+          'self.UiParameter("m", AttributeType.STRING, choices=["caf\\u00e9", "\\U0001F600", "\\x41\\101", "a\\tb\\n", "it\\\'s \\"q\\" \\\\"])'
+        )
+      )
+    ).toEqual(["café", "😀", "AA", "a\tb\n", 'it\'s "q" \\']);
+  });
+
+  it("keeps the backslashes of a raw string, and an escape Python does not know", () => {
+    expect(
+      choicesOf(
+        inOpen('self.UiParameter("m", AttributeType.STRING, choices=[r"a\\nb", R"\\u00e9", "\\q", "\\N{BULLET}"])')
+      )
+    ).toEqual(["a\\nb", "\\u00e9", "\\q", "\\N{BULLET}"]);
+  });
+
+  it("joins the lines a backslash-newline continues, and decodes the parameter's name the same way", () => {
+    // Triple-quoted: only there does lezer let a string run on past a line break.
+    const parsed = service.parse(
+      'class ProcessTupleOperator(UDFOperatorV2):\n    def open(self):\n        self.UiParameter("caf\\u00e9", AttributeType.STRING, choices=["""ab\\\ncd"""])\n',
+      "python"
+    );
+    expect(parsed[0].attribute.attributeName).toEqual("café");
+    expect(parsed[0].choices).toEqual(["abcd"]);
+  });
+
+  it("reads a bytes literal as no choice at all, as pytexera does", () => {
+    const parsed = service.parse(inOpen('self.UiParameter("m", AttributeType.STRING, choices=[b"a"])'), "python");
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].choices).toBeUndefined();
+  });
+
   it("reads a list written over several lines with comments and a trailing comma", () => {
     expect(
       choicesOf(
