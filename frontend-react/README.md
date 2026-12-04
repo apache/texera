@@ -23,6 +23,28 @@ This folder is the React frontend of [Apache Texera](https://github.com/apache/t
 
 It uses React, TypeScript and Vite. TanStack Router turns files into pages, TanStack Query loads data from the backend, and the tests use Vitest and React Testing Library.
 
+## Two frontends
+
+Texera has two frontends and one backend. The React frontend does not replace the Angular frontend: both run side by side.
+
+```text
+-------------------------- Browser ---------------------------
+          |                                    |
+   localhost:4200                localhost:5173/experimental/
+          v                                    v
+  Angular frontend  <-- all other --    React frontend
+      frontend/         addresses       frontend-react/
+          |
+      /api/...
+          v
+----------------------- Texera backend -----------------------
+```
+
+- **Angular frontend.** The main UI, in [`frontend/`](../frontend/README.md). It has every other page, including the sign-in page. Open it at http://localhost:4200.
+- **React frontend.** This folder. Open it at http://localhost:5173/experimental/.
+
+The React frontend relies on the Angular frontend. Port 5173 answers only `/experimental/`. It passes every other address, such as `/login` and `/api/...`, on to the Angular frontend on port 4200. So the Angular frontend must be running before you can sign in or load data from the backend.
+
 ## Launch
 
 You need Node.js 24 and Corepack (`corepack enable`), which picks the right Yarn version.
@@ -110,11 +132,14 @@ describe("DatasetsPage", () => {
 | `yarn format:ci`  | Checks the format without changing a file                    |
 | `yarn build`      | Builds the app into `dist/`                                  |
 
-Before you open a pull request, run everything CI runs:
+Before you open a pull request, run the checks CI runs:
 
 ```bash
-yarn format:fix && yarn lint && yarn typecheck && yarn build && yarn test:ci
+yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
+../bin/licensing/check_binary_deps.py react-npm dist/3rdpartylicenses.json
 ```
+
+`yarn build` must run before `yarn typecheck`, because it adds a new page to the page list.
 
 ## Files
 

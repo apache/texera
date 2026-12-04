@@ -21,6 +21,8 @@
 
 Rules for coding agents working in `frontend-react/`, the React frontend of Texera. They add to the repo-wide rules in [`../AGENTS.md`](../AGENTS.md).
 
+The React frontend relies on the Angular frontend in [`../frontend/`](../frontend/README.md), which is the main UI. The dev server on port 5173 answers only `/experimental/`. It passes every other address, such as `/login` and `/api/...`, on to the Angular frontend on port 4200. [`README.md`](README.md#two-frontends) has a picture.
+
 - **Pages.** A page is a file in `src/routes/`, and the file name is the page's address. Code that more than one page uses goes in `src/lib/`.
 - **Tests.** The tests of `x.tsx` are in `x.spec.tsx`, next to it. Write the test first. Open a page with `openApp()` and sign a test user in with `signIn()`, both from `src/testing/`.
 - **Generated file.** Never edit `src/routeTree.gen.ts`. `yarn dev`, `yarn build` and `yarn test` update it. Commit the result.
@@ -32,7 +34,10 @@ Rules for coding agents working in `frontend-react/`, the React frontend of Texe
 Before you finish a change, run this from `frontend-react/`:
 
 ```bash
-yarn format:fix && yarn lint && yarn typecheck && yarn build && yarn test:ci
+yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
+../bin/licensing/check_binary_deps.py react-npm dist/3rdpartylicenses.json
 ```
+
+`yarn build` must run before `yarn typecheck`, because it adds a new page to `src/routeTree.gen.ts`.
 
 [`README.md`](README.md) has an example page and an example test.
