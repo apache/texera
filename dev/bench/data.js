@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796304044277,
+  "lastUpdate": 1796388648450,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -25384,6 +25384,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 520.7546407217438,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kary Zheng",
+            "username": "kz930",
+            "email": "150742834+kz930@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "09f4b46f1269fe8df4f2af920dcae7a739166b46",
+          "message": "feat(pyamber): keep a LONG past 2^53 in a column that holds a null (#9785)\n\n### What changes were proposed in this PR?\n\nA Python operator builds its input table in `Table.from_tuple_likes`\nwith `DataFrame.from_records`. pandas turns an integer column that holds\na None into float64, and a float64 holds every integer only up to 2^53.\nSo `9007199254740993` became `9007199254740992.0`,\n`Tuple.cast_to_schema` refused it, and the run paused.\n\n| Input column | Before | After |\n| --- | --- | --- |\n| integers, no null | `int64` | `int64` (unchanged) |\n| integers and a null | `float64`, rounded past 2^53 | `Int64`, exact,\nnull is `pd.NA` |\n| all null, or bool with a null | `object` | `object` (unchanged) |\n\nOnly the columns that hold both an integer and a null change. The issue\nsuggested `Int64` for every INTEGER and LONG column. This PR narrows\nthat so a column without a null is handed to an operator exactly as\nbefore. It can be widened if reviewers prefer one fixed dtype.\n\nOne behavior to note: a null in such a column is now `pd.NA` instead of\n`NaN`. `pd.isna` treats both the same, but `pd.NA` cannot be used\ndirectly in an `if`.\n\nThe output side needed no change. `cast_to_schema` already maps `pd.NA`\nto None and turns a numpy integer back into an exact int.\n\n### Any related issues, documentation, discussions?\n\nCloses #9077\n\n### How was this PR tested?\n\n- `test_table.py`: four new cases. A holed column keeps\n`9007199254740993` and its null; it round-trips through a LONG schema to\n`[9007199254740993, None]`; a column without a null stays `int64`; a\nbool column with a null is not made integer. The first two fail on main.\n- `test_tuple.py`: one existing case asserted that the holed column\nbecomes `float64`, which is the behavior this PR changes. It now asserts\n`Int64`; the rest of the case is unchanged.\n- Full `pytest -m \"not integration\"` and `ruff` pass.\n- In the running app: a CSV with a LONG column holding\n`9007199254740993`, an empty cell and `9007199254740995`, read by CSV\nFile Scan and sorted by Sort. On main the run pauses with the\n`TypeError` from the issue. With this PR it finishes and the result\nholds the three values exactly.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (Claude Opus 5.5)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-03T20:38:45Z",
+          "url": "https://github.com/apache/texera/commit/09f4b46f1269fe8df4f2af920dcae7a739166b46"
+        },
+        "date": 1796388647610,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 847.2836883938611,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1736.2298344167598,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1927.6283478103799,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1132.6355253452161,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1808.535509845776,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1897.630735796839,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1128.0651354375193,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1798.582471559861,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1919.936039361373,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 924.0602884173461,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1391.7680640321946,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1496.433745543184,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 1055.747071329515,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1433.765914962238,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1468.0547779736319,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 1066.1888031196445,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1408.7249214598526,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1449.1043974755619,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 637.3740042135832,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 765.5431768385786,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 766.672980273093,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 637.0802388401711,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 753.6275924831197,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 762.0082703475588,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 621.9410293042312,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 728.8204129861394,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 724.7087462697536,
             "unit": "tuples/sec"
           }
         ]
