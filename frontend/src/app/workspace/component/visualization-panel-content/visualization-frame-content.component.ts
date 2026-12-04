@@ -20,7 +20,8 @@
 import { AfterContentInit, Component, Input } from "@angular/core";
 import { DomSanitizer } from "@angular/platform-browser";
 import { WorkflowResultService } from "../../service/workflow-result/workflow-result.service";
-import { auditTime, filter } from "rxjs/operators";
+import { asyncScheduler } from "rxjs";
+import { filter, throttleTime } from "rxjs/operators";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 
 @UntilDestroy()
@@ -45,13 +46,24 @@ export class VisualizationFrameContentComponent implements AfterContentInit {
     // attempt to draw chart immediately
     this.drawChart();
 
-    // setup an event lister that re-draws the chart content every (n) milliseconds
-    // auditTime makes sure the first re-draw happens after (n) milliseconds has elapsed
+    // Re-draw on this operator's result updates: at once on the first (the frame stays mounted
+    // across runs, and a re-run that finishes inside the interval sends one update, already
+    // carrying the new picture -- held back, it showed the old one for the whole interval), then at
+    // most once per UPDATE_INTERVAL_MS, with a trailing re-draw for whatever arrived inside the
+    // window. Filter BEFORE throttling: an update event carries only the operators whose result
+    // changed, so with the throttle first a window that closed on another operator's event handed
+    // the filter that event, and this operator's pending re-draw was lost -- the last update of a
+    // run showed the previous picture for good.
     this.workflowResultService
       .getResultUpdateStream()
-      .pipe(auditTime(VisualizationFrameContentComponent.UPDATE_INTERVAL_MS))
-      .pipe(filter(rec => this.operatorId !== undefined && rec[this.operatorId] !== undefined))
-      .pipe(untilDestroyed(this))
+      .pipe(
+        filter(rec => this.operatorId !== undefined && rec[this.operatorId] !== undefined),
+        throttleTime(VisualizationFrameContentComponent.UPDATE_INTERVAL_MS, asyncScheduler, {
+          leading: true,
+          trailing: true,
+        }),
+        untilDestroyed(this)
+      )
       .subscribe(() => {
         this.drawChart();
       });
@@ -79,8 +91,11 @@ export class VisualizationFrameContentComponent implements AfterContentInit {
     const firstDiv = doc.body.querySelector("div");
     if (firstDiv) firstDiv.style.height = "100%";
 
-    const serializer = new XMLSerializer();
-    const newHtmlString = serializer.serializeToString(doc);
+    // Serialized as HTML, not XML: XMLSerializer escapes <, > and & inside <script> and <style>,
+    // and the iframe, parsing HTML, reads that text literally, so inline scripts and styles broke.
+    // The doctype sits outside documentElement, so it is carried over on its own.
+    const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : "";
+    const newHtmlString = doctype + doc.documentElement.outerHTML;
 
     this.htmlData = this.sanitizer.bypassSecurityTrustHtml(newHtmlString); // this line bypasses angular security
   }

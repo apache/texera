@@ -123,6 +123,13 @@ export class WorkflowState {
       this.linkDeleteSubject.next({ deletedLink: link });
     }
 
+    // Detach its comment boxes, as the frontend does: a later operator reusing this ID must not claim them.
+    this.commentBoxes = this.commentBoxes.map(box => {
+      if (box.anchoredOperatorID !== operatorId) return box;
+      const { anchoredOperatorID: _detached, ...floating } = box;
+      return floating;
+    });
+
     this.operatorsToViewResult.delete(operatorId);
     this.operatorPositions.delete(operatorId);
     const deleted = this.operators.delete(operatorId);
@@ -170,6 +177,19 @@ export class WorkflowState {
 
   getOperatorPosition(operatorId: string): Point | undefined {
     return this.operatorPositions.get(operatorId);
+  }
+
+  getAllCommentBoxes(): CommentBox[] {
+    return [...this.commentBoxes];
+  }
+
+  updateCommentBoxPosition(commentBoxID: string, position: Point): boolean {
+    const index = this.commentBoxes.findIndex(box => box.commentBoxID === commentBoxID);
+    if (index === -1) {
+      return false;
+    }
+    this.commentBoxes[index] = { ...this.commentBoxes[index], commentBoxPosition: position };
+    return true;
   }
 
   addLink(link: OperatorLink): void {
@@ -228,6 +248,22 @@ export class WorkflowState {
     dfs(targetOperatorId);
 
     return { operators: subDagOperators, links: subDagLinks };
+  }
+
+  /**
+   * What executing the operator depends on: the operator and every operator it reads from, with their
+   * types and properties, and the links between them. A result stays current while this is unchanged.
+   */
+  executionFingerprint(operatorId: string): string {
+    const { operators, links } = this.getSubDAG(operatorId);
+    return stableStringify({
+      operators: operators
+        .map(op => [op.operatorID, op.operatorType, op.operatorVersion, op.operatorProperties])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      links: links
+        .map(l => [l.source.operatorID, l.source.portID, l.target.operatorID, l.target.portID].join(" "))
+        .sort(),
+    });
   }
 
   getWorkflowContent(): WorkflowContent {
@@ -341,4 +377,16 @@ export class WorkflowState {
 
     this.reset();
   }
+}
+
+/** JSON with object keys sorted at every level, so equal values always give the same text. */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }

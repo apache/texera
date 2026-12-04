@@ -43,7 +43,6 @@ import { NzSpaceModule } from "ng-zorro-antd/space";
 import { NzBadgeModule } from "ng-zorro-antd/badge";
 import { NzUploadModule } from "ng-zorro-antd/upload";
 import { NgxJsonViewerModule } from "ngx-json-viewer";
-import { ColorPickerModule } from "ngx-color-picker";
 import { AppRoutingModule } from "./app-routing.module";
 import { AppComponent } from "./app.component";
 import { ArrayTypeComponent } from "./common/formly/array.type";
@@ -139,11 +138,12 @@ import { TimeTravelComponent } from "./workspace/component/left-panel/time-trave
 import { NzModalModule } from "ng-zorro-antd/modal";
 import { NzDescriptionsModule } from "ng-zorro-antd/descriptions";
 import { OverlayModule } from "@angular/cdk/overlay";
+import { FOLLOW_OR_CLOSE_SCROLL_STRATEGY_PROVIDER } from "./common/overlay/follow-or-close-scroll-strategy";
 import { en_US, provideNzI18n } from "ng-zorro-antd/i18n";
 import { FilesUploaderComponent } from "./dashboard/component/user/files-uploader/files-uploader.component";
 import { ConflictingFileModalContentComponent } from "./dashboard/component/user/files-uploader/conflicting-file-modal-content/conflicting-file-modal-content.component";
 import { UserDatasetComponent } from "./dashboard/component/user/user-dataset/user-dataset.component";
-import { UserDatasetVersionCreatorComponent } from "./dashboard/component/user/user-dataset/user-dataset-explorer/user-dataset-version-creator/user-dataset-version-creator.component";
+import { UserDatasetCreatorComponent } from "./dashboard/component/user/user-dataset/user-dataset-creator/user-dataset-creator.component";
 import { DatasetDetailComponent } from "./dashboard/component/user/user-dataset/user-dataset-explorer/dataset-detail.component";
 import { UserDatasetVersionFiletreeComponent } from "./dashboard/component/user/user-dataset/user-dataset-explorer/user-dataset-version-filetree/user-dataset-version-filetree.component";
 import { UserDatasetFileRendererComponent } from "./dashboard/component/user/user-dataset/user-dataset-explorer/user-dataset-file-renderer/user-dataset-file-renderer.component";
@@ -241,7 +241,6 @@ registerLocaleData(en);
     NzTabsModule,
     NzPaginationModule,
     NzCommentModule,
-    ColorPickerModule,
     NzSwitchModule,
     NzRadioModule,
     NzLayoutModule,
@@ -307,7 +306,7 @@ registerLocaleData(en);
     FilesUploaderComponent,
     ConflictingFileModalContentComponent,
     UserDatasetComponent,
-    UserDatasetVersionCreatorComponent,
+    UserDatasetCreatorComponent,
     DatasetDetailComponent,
     UserDatasetVersionFiletreeComponent,
     UserDatasetFileRendererComponent,
@@ -360,6 +359,7 @@ registerLocaleData(en);
   ],
   providers: [
     { provide: ErrorHandler, useClass: GlobalErrorHandler },
+    FOLLOW_OR_CLOSE_SCROLL_STRATEGY_PROVIDER,
     provideNzI18n(en_US),
     AuthGuardService,
     AdminGuardService,

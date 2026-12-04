@@ -22,22 +22,20 @@ package org.apache.texera.amber.operator.visualization.histogram2d
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImportWithin,
-  configuredPython
+  configuredPython,
+  runSource
 }
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.io.Source
 
-class Histogram2DOpDescSpec extends AnyFlatSpec with Matchers {
+class Histogram2DOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   private def configured(): Histogram2DOpDesc = {
     val d = new Histogram2DOpDesc
@@ -67,10 +65,7 @@ class Histogram2DOpDescSpec extends AnyFlatSpec with Matchers {
   "Histogram2DOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new Histogram2DOpDesc
-    val out = op.getOutputSchemas(Map(op.operatorInfo.inputPorts.head.id -> Schema()))
-    out shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op, Map(op.operatorInfo.inputPorts.head.id -> Schema()))
   }
 
   "Histogram2DOpDesc.generatePythonCode" should "reject a non-positive bin count" in {
@@ -131,14 +126,9 @@ class Histogram2DOpDescSpec extends AnyFlatSpec with Matchers {
          |${configured().generateStandaloneCode()}
          |""".stripMargin
 
-    val script = Files.createTempFile("histogram2d-", ".py")
-    script.toFile.deleteOnExit()
-    Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-    val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(300, TimeUnit.SECONDS)
+    val (exitCode, out) = runSource(python, "histogram2d-", driver, timeoutSeconds = 300)
     withClue(s"python said:\n$out\nscript:\n$driver") {
-      process.exitValue() shouldBe 0
+      exitCode shouldBe 0
       Files.exists(json) shouldBe true
       Files.exists(html) shouldBe true
       Files.size(json) should be > 0L
