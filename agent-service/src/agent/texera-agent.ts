@@ -80,7 +80,7 @@ export interface TexeraAgentConfig {
   model: LanguageModel;
   modelType: string;
   agentId: string;
-  agentName?: string;
+  agentName: string;
   systemPrompt?: string;
   /** JWT of the user the agent acts for, sent on backend calls that are not tied to a workflow. */
   userToken?: string;
@@ -181,7 +181,7 @@ export class TexeraAgent {
 
   constructor(config: TexeraAgentConfig) {
     this.agentId = config.agentId;
-    this.agentName = config.agentName || `Agent-${config.agentId}`;
+    this.agentName = config.agentName;
     this.modelType = config.modelType;
     this.createdAt = new Date();
     this.ownerUid = config.ownerUid;
