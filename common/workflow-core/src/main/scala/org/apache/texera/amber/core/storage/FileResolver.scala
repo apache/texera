@@ -30,7 +30,7 @@ import org.apache.texera.dao.jooq.generated.tables.User.USER
 import org.apache.texera.service.resource.{ResourceAccess, ResourceTables}
 import org.jooq.{DSLContext, Record}
 
-import java.net.{URI, URLEncoder}
+import java.net.{URI, URLDecoder, URLEncoder}
 import java.nio.charset.StandardCharsets
 import java.nio.file.Paths
 import scala.jdk.CollectionConverters.IteratorHasAsScala
@@ -48,6 +48,12 @@ object FileResolver {
     * Builds a [[ScanFileResolver]] scoped to `uid`.
     */
   def forUser(uid: Integer): ScanFileResolver = fileName => resolveForUser(fileName, uid)
+
+  /**
+    * Builds a [[RepositoryVersionResolver]] scoped to `uid`.
+    */
+  def repositoryVersionResolverForUser(uid: Integer): RepositoryVersionResolver =
+    versionPath => resolveRepositoryVersion(versionPath, uid)
 
   /**
     * Resolves a versioned-resource logical path on behalf of `uid`.
@@ -190,6 +196,18 @@ object FileResolver {
     }
   }
 
+  /**
+    * What a message calls a file that was resolved: its path in the version of the dataset or model,
+    * which is all that the URI has of the name that the user knows.
+    *   dataset:///dataset-15/adeq233td/dir/f.csv -> dir/f.csv
+    */
+  def pathInVersion(file: URI): String =
+    file.getPath
+      .split('/')
+      .drop(3) // the empty string before the first slash, the repository and the version
+      .map(URLDecoder.decode(_, StandardCharsets.UTF_8))
+      .mkString("/")
+
   /** Whether `reader` may read the resource; no reader means the caller decides access itself. */
   private def readableBy[R <: Record, A <: Record](
       ctx: DSLContext,
@@ -293,11 +311,11 @@ object FileResolver {
 
   /**
     * Resolves a version path to the repository and commit backing it — the pair that addresses
-    * a mount, a mount being a whole repository pinned to one commit.
+    * a mount, a mount being a whole repository pinned to one commit — on behalf of `uid`.
     *
-    * Resolves only; the mount authority checks read access before mounting.
+    * @throws org.apache.commons.vfs2.FileNotFoundException if the path does not resolve for `uid`
     */
-  def resolveRepositoryVersion(versionPath: String): (String, String) = {
+  def resolveRepositoryVersion(versionPath: String, uid: Integer): (String, String) = {
     // Nothing may follow the version: a longer path names a file, a different request.
     val (resourceType, ownerEmail, resourceName, versionName) =
       parsePrefixedPath(versionPath) match {
@@ -313,9 +331,9 @@ object FileResolver {
     try {
       resourceType match {
         case ResourceType.Dataset =>
-          lookupDataset(ownerEmail, resourceName, versionName, versionPath, reader = None)
+          lookupDataset(ownerEmail, resourceName, versionName, versionPath, reader = Some(uid))
         case ResourceType.Model =>
-          lookupModel(ownerEmail, resourceName, versionName, versionPath, reader = None)
+          lookupModel(ownerEmail, resourceName, versionName, versionPath, reader = Some(uid))
         case other =>
           throw new FileNotFoundException(
             s"Unsupported resource type $other for version path $versionPath."
@@ -351,6 +369,16 @@ object FileResolver {
       case _: Exception => false // Invalid URI format
     }
   }
+
+  /**
+    * The version that a dataset path names, or that the file it names is in, as
+    * /dataset/ownerEmail/datasetName/versionName. None if it is not a well-formed dataset path.
+    */
+  def parseDatasetVersion(path: String): Option[String] =
+    parsePrefixedPath(path).collect {
+      case (ResourceType.Dataset, ownerEmail, datasetName, versionName, _) =>
+        s"/${ResourceType.Dataset}/$ownerEmail/$datasetName/$versionName"
+    }
 
   /**
     * Extracts the owner email and dataset name from a dataset logical path,

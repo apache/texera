@@ -171,6 +171,17 @@ object LakeFSStorageClient extends LazyLogging {
   }
 
   /**
+    * Gets the address of the object that holds a file, s3://bucket/key.
+    *
+    * @param repoName     Repository name.
+    * @param commitHash   Commit hash of the version.
+    * @param filePath     Path to the file in the repository.
+    */
+  def getPhysicalAddress(repoName: String, commitHash: String, filePath: String): String = {
+    objectsApi.statObject(repoName, commitHash, filePath).execute().getPhysicalAddress
+  }
+
+  /**
     * Initiates a presigned multipart upload for a file in LakeFS.
     *
     * @param repoName     Repository name.
@@ -309,17 +320,18 @@ object LakeFSStorageClient extends LazyLogging {
   /**
     * Fetches all pages from a paginated LakeFS API call.
     *
+    * @param atMost Stop when this many results, or a few more, are there.
     * @param fetch A function that takes a pagination cursor and returns (results, pagination).
     * @return All results across all pages.
     */
-  private def fetchAllPages[T](
+  private def fetchAllPages[T](atMost: Int = Int.MaxValue)(
       fetch: String => (java.util.List[T], Pagination)
   ): List[T] = {
     val allResults = scala.collection.mutable.ListBuffer[T]()
     var hasMore = true
     var after = "" // Pagination cursor returned by LakeFS
 
-    while (hasMore) {
+    while (hasMore && allResults.size < atMost) {
       val (results, pagination) = fetch(after)
       allResults ++= results.asScala
       hasMore = pagination.getHasMore
@@ -329,8 +341,12 @@ object LakeFSStorageClient extends LazyLogging {
     allResults.toList
   }
 
-  def retrieveObjectsOfVersion(repoName: String, commitHash: String): List[ObjectStats] = {
-    fetchAllPages[ObjectStats] { after =>
+  def retrieveObjectsOfVersion(
+      repoName: String,
+      commitHash: String,
+      atMost: Int = Int.MaxValue
+  ): List[ObjectStats] = {
+    fetchAllPages[ObjectStats](atMost) { after =>
       val request = objectsApi.listObjects(repoName, commitHash).amount(PageSize)
       if (after.nonEmpty) request.after(after)
       val response = request.execute()
@@ -368,7 +384,7 @@ object LakeFSStorageClient extends LazyLogging {
     * @return List of uncommitted object stats.
     */
   def retrieveUncommittedObjects(repoName: String): List[Diff] = {
-    fetchAllPages[Diff] { after =>
+    fetchAllPages[Diff]() { after =>
       val request = branchesApi.diffBranch(repoName, branchName).amount(PageSize)
       if (after.nonEmpty) request.after(after)
       val response = request.execute()

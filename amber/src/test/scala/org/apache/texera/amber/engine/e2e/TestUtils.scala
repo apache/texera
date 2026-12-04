@@ -20,9 +20,10 @@
 package org.apache.texera.amber.engine.e2e
 
 import com.twitter.util.{Await, Duration, Promise, Return, Throw, Try}
+import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.pekko.actor.ActorSystem
 import org.apache.texera.amber.core.executor.OpExecInitInfo
-import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.storage.{DatasetVersionLister, DocumentFactory}
 import org.apache.texera.amber.core.storage.model.VirtualDocument
 import org.apache.texera.amber.core.tuple.Tuple
 import org.apache.texera.amber.core.virtualidentity.{
@@ -30,7 +31,12 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflow.{
+  PhysicalPlanCodec,
+  PortIdentity,
+  WorkflowContext,
+  WorkflowSettings
+}
 import org.apache.texera.amber.engine.architecture.coordinator.{
   CoordinatorConfig,
   ExecutionStateUpdate,
@@ -66,9 +72,9 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
 }
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.amber.core.storage.ExecutionResultUris.getResultUriByLogicalPortId
-import org.apache.texera.web.service.ExecutionResultService
+import org.apache.texera.web.service.{ExecutionResultService, WorkflowExecutionService}
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
 
 object TestUtils {
 
@@ -91,18 +97,27 @@ object TestUtils {
   def buildWorkflow(
       operators: List[LogicalOp],
       links: List[LogicalLink],
-      context: WorkflowContext
+      context: WorkflowContext,
+      lister: DatasetVersionLister = versionPath => throw new FileNotFoundException(versionPath)
   ): Workflow = {
     // the scan sources in these tests read fixture files on the local disk
-    val workflowCompiler = new WorkflowCompiler(context, TestOperators.fixtureFileResolver)
-    // Execution path: strict, fail-fast on compilation errors. Strict guarantees
-    // a defined physicalPlan (errors throw rather than clearing it).
-    val compilationResult = workflowCompiler.compile(
-      LogicalPlanPojo(operators, links, List(), List()),
-      CompilationErrorHandling.Strict
+    val purpose = CompileFor.Execution(
+      TestOperators.fixtureFileResolver,
+      versionPath => throw new FileNotFoundException(versionPath),
+      TestOperators.fixtureFileLocator,
+      lister
     )
-    Workflow.fromCompilationResult(context, compilationResult)
+    val compiled = new WorkflowCompiler(context, purpose)
+      .compile(LogicalPlanPojo(operators, links, List(), List()))
+    // As on a computing unit, what the tests execute was written as text and read back.
+    val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
+    val execution = WorkflowExecutionService.readPlan(plan, context.cuid)
+    Workflow(execution.context, execution.plan)
   }
+
+  /** The operators whose results are kept: the last ones, as `buildWorkflow` names no others. */
+  private def terminalOperatorIds(workflow: Workflow): Set[OperatorIdentity] =
+    workflow.context.workflowSettings.outputPortsNeedingStorage.map(_.opId.logicalOpId)
 
   /**
     * Resolve and read each operator's external RESULT document at `executionId`,
@@ -131,7 +146,7 @@ object TestUtils {
   def readMaterializedResults(workflow: Workflow): Map[OperatorIdentity, List[Tuple]] =
     readMaterializedResults(
       workflow.context.executionId,
-      workflow.logicalPlan.getTerminalOperatorIds,
+      terminalOperatorIds(workflow),
       _.get().toList
     )
 
@@ -213,7 +228,7 @@ object TestUtils {
     runWorkflowAndReadResults(
       system,
       workflow,
-      workflow.logicalPlan.getTerminalOperatorIds,
+      terminalOperatorIds(workflow),
       _.get().toList,
       completionTimeout
     )

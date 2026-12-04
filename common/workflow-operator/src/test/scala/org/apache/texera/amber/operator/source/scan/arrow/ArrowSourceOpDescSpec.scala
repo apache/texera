@@ -273,7 +273,7 @@ class ArrowSourceOpDescSpec extends OperatorDescSpec {
     (d.standaloneImports() :+ "import pandas as pd" :+ bindSourceFile(d)).mkString("\n")
 }
 
-private[arrow] object ArrowSourceFixtures {
+private[scan] object ArrowSourceFixtures {
   def writeArrowFile(
       schema: Schema,
       rows: Seq[Array[Any]],

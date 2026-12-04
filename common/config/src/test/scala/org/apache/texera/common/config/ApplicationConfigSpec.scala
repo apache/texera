@@ -53,6 +53,9 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     ifUnset("CONSTANTS_RUNTIME_STATISTICS_PERSISTENCE_INTERVAL")(
       ApplicationConfig.getRuntimeStatisticsPersistenceIntervalInMs shouldBe 2000L
     )
+    ifUnset("CONSTANTS_MAX_LISTED_FILES")(
+      ApplicationConfig.maxListedFiles shouldBe 200000
+    )
   }
 
   "ApplicationConfig flow control" should "load credit and polling defaults" in {
@@ -132,6 +135,12 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     )
     ifUnset("MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB")(
       ApplicationConfig.maxWorkflowWebsocketRequestPayloadSizeKb shouldBe 1024
+    )
+    ifUnset("WORKFLOW_COMPILING_SERVICE_ENDPOINT")(
+      ApplicationConfig.workflowCompilingServiceEndpoint shouldBe "http://localhost:9090"
+    )
+    ifUnset("ACCESS_CONTROL_SERVICE_ENDPOINT")(
+      ApplicationConfig.accessControlServiceEndpoint shouldBe "http://localhost:9096"
     )
   }
 

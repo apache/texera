@@ -590,7 +590,6 @@ class ComputingUnitManagingResourceSpec
   // Mirrors the private production list, so a name added or dropped there fails the all-set
   // case.
   private val requiredEnvNames = Seq(
-    EnvironmentalVariable.ENV_FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT,
     EnvironmentalVariable.ENV_FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT,
     EnvironmentalVariable.ENV_AUTH_JWT_SECRET
   )
@@ -643,7 +642,7 @@ class ComputingUnitManagingResourceSpec
   }
 
   // AuthConfig does not trim, so a trimmed copy would verify against a different key. The
-  // endpoints are trimmed by their own readers, so they need nothing here either.
+  // endpoint is trimmed by its own reader, so it needs nothing here either.
   it should "hand on the value untrimmed" in {
     val env =
       ComputingUnitManagingResource.requiredComputingUnitEnv(_ => Some(" s3cret "))

@@ -20,7 +20,7 @@
 package org.apache.texera.amber.operator
 
 import org.apache.commons.vfs2.FileNotFoundException
-import org.apache.texera.amber.core.storage.{FileResolver, ScanFileResolver}
+import org.apache.texera.amber.core.storage.{FileResolver, InputFileLocator, ScanFileResolver}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.operator.aggregate.{
   AggregateOpDesc,
@@ -59,6 +59,9 @@ object TestOperators {
     */
   val fixtureFileResolver: ScanFileResolver = fileName =>
     if (FileResolver.isFileResolved(fileName)) new URI(fileName) else localFileUri(fileName)
+
+  /** A fixture file is where its URI says. An executor reads it there, and needs no link to it. */
+  val fixtureFileLocator: InputFileLocator = _.toString
 
   val parentDir = Path
     .of(sys.env.getOrElse("TEXERA_HOME", "."))

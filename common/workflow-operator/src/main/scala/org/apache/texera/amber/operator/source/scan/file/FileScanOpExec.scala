@@ -19,26 +19,27 @@
 
 package org.apache.texera.amber.operator.source.scan.file
 
-import org.apache.texera.amber.core.executor.OperatorExecutor
-import org.apache.texera.amber.core.storage.FileResolver
+import org.apache.texera.amber.core.executor.{ExecutorInputs, OperatorExecutor}
 import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
-import java.net.URI
 import java.nio.file.{Files, Paths}
 
 class FileScanOpExec private[scan] (
-    descString: String
+    descString: String,
+    inputs: ExecutorInputs = ExecutorInputs.none
 ) extends OperatorExecutor {
   private val desc: FileScanOpDesc =
     objectMapper.readValue(descString, classOf[FileScanOpDesc])
 
   override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = {
-    val originalFileName = tuple.getFields.collectFirst { case s: String => s }.get
-    val fileName = locate(originalFileName).toASCIIString
+    val fileName = tuple.getFields.collectFirst { case s: String => s }.get
+    // An earlier operator can have left the file on this machine. Otherwise it is in a dataset.
+    val localPath = Paths.get(fileName)
+    val file = inputs.open(if (Files.exists(localPath)) localPath.toUri.toString else fileName)
     FileScanUtils.createTuplesFromFile(
-      fileName = fileName,
-      displayFileName = originalFileName,
+      file = file,
+      displayFileName = fileName,
       attributeType = desc.attributeType,
       fileEncoding = desc.fileEncoding,
       extract = desc.extract,
@@ -47,15 +48,4 @@ class FileScanOpExec private[scan] (
       fileScanLimit = desc.fileScanLimit
     )
   }
-
-  /** Resolves the file name carried by an input tuple to a URI. */
-  private def locate(fileName: String): URI =
-    if (FileResolver.isFileResolved(fileName)) {
-      new URI(fileName)
-    } else {
-      val localPath = Paths.get(fileName)
-      if (Files.exists(localPath)) localPath.toUri
-      else FileResolver.resolveVersionedResource(fileName)
-    }
-
 }

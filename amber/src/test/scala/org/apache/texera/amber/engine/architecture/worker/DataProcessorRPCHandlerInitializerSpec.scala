@@ -20,8 +20,10 @@
 package org.apache.texera.amber.engine.architecture.worker
 
 import org.apache.texera.amber.core.executor.{
+  ExecutorInputs,
   OpExecInitInfo,
   OperatorExecutor,
+  OperatorInputs,
   OpExecWithClassName,
   OpExecWithCode
 }
@@ -98,6 +100,19 @@ class DataProcessorRPCHandlerInitializerSpec extends AnyFlatSpec {
     assert(initializer.dp.executor.asInstanceOf[DescribedExec].desc == "second")
   }
 
+  it should "give the executor the inputs of the worker, also one that replaces another" in {
+    val initializer = newInitializer()
+    initializer.dp.inputs = new ExecutorInputs(OperatorInputs(csvParserMaxColumns = Some(7)))
+
+    Seq("first", "second").foreach { desc =>
+      initializer.setupExecutor(OpExecWithClassName(classOf[ReadingExec].getName, desc), 0, 1)
+
+      val executor = initializer.dp.executor.asInstanceOf[ReadingExec]
+      assert(executor.desc == desc)
+      assert(executor.inputs eq initializer.dp.inputs)
+    }
+  }
+
   it should "send OpExecWithCode's code to the Java compiler, surfacing its diagnostics" in {
     // The code variant is the Java-UDF path: the string is compiled at runtime rather than looked
     // up as a class name. javac here runs on its own classpath and cannot see project classes
@@ -142,6 +157,11 @@ private object DataProcessorRPCHandlerInitializerSpec {
     */
   class DescribedExec(val desc: String, val idx: Int, val workerCount: Int)
       extends OperatorExecutor {
+    override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
+  }
+
+  /** Reads something from outside the execution. */
+  class ReadingExec(val desc: String, val inputs: ExecutorInputs) extends OperatorExecutor {
     override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
   }
 }

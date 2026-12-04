@@ -21,7 +21,6 @@ package org.apache.texera.web.model.websocket.request
 
 import com.fasterxml.jackson.annotation.JsonSubTypes
 import com.fasterxml.jackson.databind.exc.InvalidTypeIdException
-import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.web.model.websocket.request.python.{
   DebugCommandRequest,
@@ -53,9 +52,9 @@ import org.scalatest.matchers.should.Matchers
   *    2. value is the payload this request/event needs"
   *
   * The keys of `TexeraWebsocketRequestTypeMap` there are
-  * `HeartBeatRequest`, `ModifyLogicRequest`, `ResultExportRequest`,
+  * `HeartBeatRequest`, `ResultExportRequest`,
   * `ResultPaginationRequest`, `RetryRequest`, `SkipTupleRequest`,
-  * `WorkflowExecuteRequest`, `WorkflowKillRequest`, `WorkflowPauseRequest`,
+  * `WorkflowKillRequest`, `WorkflowPauseRequest`,
   * `WorkflowCheckpointRequest`, `WorkflowResumeRequest`,
   * `PythonExpressionEvaluateRequest` and `DebugCommandRequest`. Renaming a Scala class
   * in this package compiles cleanly on both sides and silently breaks the UI at
@@ -77,19 +76,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
   private def frame(typeId: String, fields: String): String =
     if (fields.isEmpty) s"""{"type":"$typeId"}""" else s"""{"type":"$typeId",$fields}"""
 
-  // A LogicalPlanPojo payload with all four lists empty.
-  private val emptyPlanFields =
-    """"operators":[],"links":[],"opsToViewResult":[],"opsToReuseResult":[]"""
-
-  // LogicalOp is itself polymorphic on a *different* property ("operatorType"), so a
-  // nested op exercises both discriminators in one frame.
-  private val limitOpJson = """{"operatorType":"Limit","limit":7}"""
-
-  private val executeFields =
-    s""""executionName":"exec-alpha","engineVersion":"engine-beta",""" +
-      s""""logicalPlan":{$emptyPlanFields},"workflowSettings":{},""" +
-      s""""emailNotificationEnabled":false,"computingUnitId":3"""
-
   /**
     * (wire type id, extra JSON fields, expected concrete class). The payloads are
     * built from each subtype's own declared field names, so the table pins what the
@@ -108,7 +94,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
   private val registeredRequests: List[(String, String, Class[_ <: TexeraWebSocketRequest])] =
     List(
       ("HeartBeatRequest", "", classOf[HeartBeatRequest]),
-      ("ModifyLogicRequest", s""""operator":$limitOpJson""", classOf[ModifyLogicRequest]),
       (
         "ResultPaginationRequest",
         """"requestID":"req-1","operatorID":"op-2","pageIndex":3,"pageSize":25""",
@@ -116,7 +101,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
       ),
       ("RetryRequest", """"workers":["worker-1"]""", classOf[RetryRequest]),
       ("SkipTupleRequest", """"workerIds":["worker-1"]""", classOf[SkipTupleRequest]),
-      ("WorkflowExecuteRequest", executeFields, classOf[WorkflowExecuteRequest]),
       ("WorkflowKillRequest", "", classOf[WorkflowKillRequest]),
       ("WorkflowPauseRequest", "", classOf[WorkflowPauseRequest]),
       ("WorkflowResumeRequest", "", classOf[WorkflowResumeRequest]),
@@ -133,7 +117,7 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
       )
     )
 
-  // The 13 "type" strings the SERVER accepts, i.e. the backend registry. Spelled out
+  // The "type" strings the SERVER accepts, i.e. the backend registry. Spelled out
   // rather than derived so a rename shows up as a set diff instead of quietly
   // re-deriving.
   //
@@ -144,11 +128,9 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
   // TexeraWebSocketRequest subtype at all — see the divergence test below.
   private val expectedTypeIds: Set[String] = Set(
     "HeartBeatRequest",
-    "ModifyLogicRequest",
     "ResultPaginationRequest",
     "RetryRequest",
     "SkipTupleRequest",
-    "WorkflowExecuteRequest",
     "WorkflowKillRequest",
     "WorkflowPauseRequest",
     "WorkflowResumeRequest",
@@ -244,31 +226,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
     req.columnSearch shouldBe Some("city")
   }
 
-  "WorkflowExecuteRequest" should "bind an absent replayFromExecution to None" in {
-    val req = read(frame("WorkflowExecuteRequest", executeFields))
-      .asInstanceOf[WorkflowExecuteRequest]
-    req.replayFromExecution shouldBe None
-    // distinct values so a transposed executionName/engineVersion binding fails here
-    req.executionName shouldBe "exec-alpha"
-    req.engineVersion shouldBe "engine-beta"
-    req.computingUnitId shouldBe 3
-    req.emailNotificationEnabled shouldBe false
-  }
-
-  it should "bind a present replayFromExecution to Some with a nested eid and interaction" in {
-    // The replay path is the reason WorkflowExecuteRequest has an Option at all:
-    // an absent key must stay None (asserted above) while a present object must
-    // populate both nested fields. The values differ in kind so a swapped
-    // eid/interaction binding cannot pass.
-    val req = read(
-      frame(
-        "WorkflowExecuteRequest",
-        executeFields + ""","replayFromExecution":{"eid":91,"interaction":"interaction-7"}"""
-      )
-    ).asInstanceOf[WorkflowExecuteRequest]
-    req.replayFromExecution shouldBe Some(ReplayExecutionInfo(91L, "interaction-7"))
-  }
-
   "the python request payloads" should "bind each wire field to the matching parameter" in {
     // All values differ, so any transposition (or a renamed JSON property) fails.
     val evaluate = read(
@@ -289,14 +246,5 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
     debug.operatorId shouldBe "op-dbg"
     debug.workerId shouldBe "worker-dbg"
     debug.cmd shouldBe "break 12"
-  }
-
-  "ModifyLogicRequest" should "resolve the nested LogicalOp discriminator too" in {
-    // "type" selects the request, "operatorType" selects the operator; the two
-    // @JsonTypeInfo properties must not collide.
-    val req = read(frame("ModifyLogicRequest", s""""operator":$limitOpJson"""))
-      .asInstanceOf[ModifyLogicRequest]
-    req.operator shouldBe a[LimitOpDesc]
-    req.operator.asInstanceOf[LimitOpDesc].limit shouldBe 7
   }
 }

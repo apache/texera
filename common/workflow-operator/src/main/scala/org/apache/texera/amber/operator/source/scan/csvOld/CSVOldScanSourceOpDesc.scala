@@ -23,6 +23,7 @@ import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.github.tototoshi.csv.{CSVReader, DefaultCSVFormat}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.core.storage.DocumentFactory
+import org.apache.texera.amber.core.storage.model.ReadonlyVirtualDocument
 import org.apache.texera.amber.core.tuple.AttributeTypeUtils.inferSchemaFromRows
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -80,9 +81,12 @@ class CSVOldScanSourceOpDesc extends ScanSourceOpDesc with StandaloneCodeGenerat
         s"$readCall\n${StandaloneCodeGenerator.readAsDeclared("out1df", declared)}"
     )
 
-  override def sourceSchema(): Schema = {
-    val (uri, delimiterChar) = CsvScanSupport.resolveCsvUriAndDelimiter(this, customDelimiter)
-    val file = DocumentFactory.openReadonlyDocument(uri).asFile()
+  override def sourceSchema(): Schema =
+    inferSchema(DocumentFactory.openReadonlyDocument(CsvScanSupport.resolveCsvUri(this)))
+
+  private[csvOld] def inferSchema(document: ReadonlyVirtualDocument[_]): Schema = {
+    val delimiterChar = CsvScanSupport.resolveDelimiterChar(customDelimiter).charAt(0)
+    val file = document.asFile()
     implicit object CustomFormat extends DefaultCSVFormat {
       override val delimiter: Char = delimiterChar
     }

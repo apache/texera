@@ -33,11 +33,7 @@ private[source] object CsvScanSupport {
   def resolveDelimiterChar(customDelimiter: Option[String]): String =
     customDelimiter.filter(_.nonEmpty).getOrElse(",").charAt(0).toString
 
-  def resolveCsvUriAndDelimiter(
-      desc: ScanSourceOpDesc,
-      customDelimiter: Option[String]
-  ): (URI, Char) = {
-    val delimiterChar = resolveDelimiterChar(customDelimiter).charAt(0)
+  def resolveCsvUri(desc: ScanSourceOpDesc): URI = {
     require(
       desc.fileResolved(),
       "No file selected. Please select a valid .csv file from the 'File' dropdown in the right panel."
@@ -49,7 +45,7 @@ private[source] object CsvScanSupport {
         "The selected item is a folder or does not exist. Please select an actual .csv file from the 'File' dropdown."
       )
     }
-    (uri, delimiterChar)
+    uri
   }
 
   def buildSchemaFromFirstRow(

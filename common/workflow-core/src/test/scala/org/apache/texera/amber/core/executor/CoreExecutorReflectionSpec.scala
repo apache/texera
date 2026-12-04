@@ -238,6 +238,39 @@ class CoreExecutorReflectionSpec extends AnyFlatSpec {
     assert(typed.workerCount == 4)
   }
 
+  it should "give its inputs to an executor that takes them, after its descString" in {
+    val inputs = new ExecutorInputs(OperatorInputs(csvParserMaxColumns = Some(7)))
+
+    val single = ExecFactory.newExecFromJavaClassName(
+      classOf[CoreExecutorReflectionSpec.InputsExec].getName,
+      descString = "hi",
+      inputs = inputs
+    )
+    assert(single.asInstanceOf[CoreExecutorReflectionSpec.InputsExec].inputs eq inputs)
+
+    val parallel = ExecFactory
+      .newExecFromJavaClassName(
+        classOf[CoreExecutorReflectionSpec.ParallelInputsExec].getName,
+        descString = "hi",
+        idx = 1,
+        workerCount = 4,
+        inputs = inputs
+      )
+      .asInstanceOf[CoreExecutorReflectionSpec.ParallelInputsExec]
+    assert(parallel.inputs eq inputs)
+    assert((parallel.desc, parallel.idx, parallel.workerCount) == (("hi", 1, 4)))
+  }
+
+  it should "throw what the constructor of the executor throws" in {
+    val thrown = intercept[IllegalArgumentException] {
+      ExecFactory.newExecFromJavaClassName(
+        classOf[CoreExecutorReflectionSpec.RefusingExec].getName,
+        descString = "hi"
+      )
+    }
+    assert(thrown.getMessage == "refused: hi")
+  }
+
   it should "raise ClassNotFoundException for unknown class names" in {
     assertThrows[ClassNotFoundException] {
       ExecFactory.newExecFromJavaClassName("does.not.exist.AtAll")
@@ -441,6 +474,19 @@ private object CoreExecutorReflectionSpec {
   class IdxCountExec(val idx: Int, val workerCount: Int) extends EmptyExec
 
   class StringIdxCountExec(val desc: String, val idx: Int, val workerCount: Int) extends EmptyExec
+
+  class InputsExec(val desc: String, val inputs: ExecutorInputs) extends EmptyExec
+
+  class ParallelInputsExec(
+      val desc: String,
+      val idx: Int,
+      val workerCount: Int,
+      val inputs: ExecutorInputs
+  ) extends EmptyExec
+
+  class RefusingExec(desc: String) extends EmptyExec {
+    throw new IllegalArgumentException(s"refused: $desc")
+  }
 
   /** A setting with one Int property. */
   class LimitSetting extends StateReferencing {

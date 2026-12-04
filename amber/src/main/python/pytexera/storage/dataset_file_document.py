@@ -17,16 +17,17 @@
 
 import io
 import os
+import time
+from typing import Tuple
+from urllib.parse import urlsplit
+
 import requests
-import urllib.parse
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from .resource_type import ResourceType
 
 
 class DatasetFileDocument:
-    # (connect, read) timeout and retry settings for the file-service GETs below.
+    # (connect, read) timeout and retry settings for the GETs below.
     # Read timeout bounds inactivity between bytes, not total download time.
     _CONNECT_TIMEOUT_SECONDS = 5
     _READ_TIMEOUT_SECONDS = 10
@@ -36,22 +37,37 @@ class DatasetFileDocument:
     _RETRY_STATUS_FORCELIST = (500, 502, 503, 504)
 
     @classmethod
-    def _retry_session(cls) -> requests.Session:
-        """Returns a Session that retries GETs on connection errors and 5xx."""
-        retry = Retry(
-            total=cls._MAX_RETRIES,
-            connect=cls._MAX_RETRIES,
-            read=cls._MAX_RETRIES,
-            backoff_factor=cls._RETRY_BACKOFF_FACTOR,
-            status_forcelist=cls._RETRY_STATUS_FORCELIST,
-            allowed_methods=frozenset({"GET"}),
-            raise_on_status=False,
-        )
-        adapter = HTTPAdapter(max_retries=retry)
-        session = requests.Session()
-        session.mount("http://", adapter)
-        session.mount("https://", adapter)
-        return session
+    def _get(
+        cls, url: str, purpose: str, accepted: Tuple[int, ...] = (200,), **kwargs
+    ) -> requests.Response:
+        """
+        Sends a GET, and sends it again on connection errors and 5xx.
+
+        The URL can be a link, which is a secret. So the retries of urllib3 are not used,
+        because they log the URL, and no exception of requests leaves this method, because
+        it has the URL in its message. The log also prints the variables on each line of a
+        traceback, so no line that can fail has the link in one.
+
+        :param purpose: What the request is for, for the error message.
+        :param accepted: The statuses that the caller handles.
+        :raises: RuntimeError if the last attempt fails too, with the server that it was sent to.
+        """
+        server = "://".join(urlsplit(url)[:2])
+        failure = None
+        for retry in range(cls._MAX_RETRIES + 1):
+            if retry > 0:
+                time.sleep(cls._RETRY_BACKOFF_FACTOR * 2 ** (retry - 1))
+            try:
+                response = requests.get(url, timeout=cls._REQUEST_TIMEOUT, **kwargs)
+            except requests.exceptions.RequestException as e:
+                failure = f"does not answer ({type(e).__name__})"
+            else:
+                if response.status_code in accepted:
+                    return response
+                failure = f"answers HTTP {response.status_code}"
+                if response.status_code not in cls._RETRY_STATUS_FORCELIST:
+                    break
+        raise RuntimeError(f"Failed to {purpose}: {server} {failure}")
 
     def __init__(self, file_path: str):
         """
@@ -88,27 +104,7 @@ class DatasetFileDocument:
         else:
             raise invalid_format
 
-        self.jwt_token = os.getenv("USER_JWT_TOKEN")
-        self.presign_endpoint = os.getenv(
-            "FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT"
-        )
-
-        if not self.jwt_token:
-            raise ValueError(
-                "JWT token is required but not set in environment variables."
-            )
-        if not self.presign_endpoint:
-            self.presign_endpoint = "http://localhost:9092/api/dataset/presign-download"
-
-    def get_presigned_url(self) -> str:
-        """
-        Requests a presigned URL from the API.
-
-        :return: The presigned URL as a string.
-        :raises: RuntimeError if the request fails.
-        """
-        headers = {"Authorization": f"Bearer {self.jwt_token}"}
-        encoded_file_path = urllib.parse.quote(
+        self._name = (
             f"/{self.resource_type.value}"
             f"/{self.owner_email}"
             f"/{self.dataset_name}"
@@ -116,62 +112,55 @@ class DatasetFileDocument:
             f"/{self.file_relative_path}"
         )
 
-        params = {"filePath": encoded_file_path}
+        # The engine sets both for the process of a UDF, see PythonWorkflowWorker.
+        self.link_endpoint = os.getenv("TEXERA_LINKS_BY_NAME_ENDPOINT")
+        self.link_token = os.getenv("TEXERA_LINKS_BY_NAME_TOKEN")
 
-        try:
-            with self._retry_session() as session:
-                response = session.get(
-                    self.presign_endpoint,
-                    headers=headers,
-                    params=params,
-                    timeout=self._REQUEST_TIMEOUT,
-                )
-        except requests.exceptions.RequestException as e:
-            raise RuntimeError(
-                f"Failed to get presigned URL: request failed: {e}"
-            ) from e
+        if not self.link_endpoint or not self.link_token:
+            raise ValueError(
+                "DatasetFileDocument only works in a Python UDF of a workflow."
+            )
 
-        if response.status_code != 200:
+    def get_presigned_url(self) -> str:
+        """
+        Asks the file-service for a link to the file, with the access of the user who
+        executes the workflow.
+
+        :return: The link as a string. Whoever has it can read the file until it expires.
+        :raises: FileNotFoundError if there is no such file that the user may read.
+        :raises: RuntimeError if the request fails.
+        """
+        purpose = f"get a link to {self._name}"
+        response = self._get(
+            self.link_endpoint,
+            purpose,
+            accepted=(200, 401, 404),
+            headers={"Authorization": f"Bearer {self.link_token}"},
+            params={"name": self._name},
+        )
+        if response.status_code == 404:
+            raise FileNotFoundError(f"{self._name} was not found.")
+        if response.status_code == 401:
             raise RuntimeError(
-                f"Failed to get presigned URL: {response.status_code} {response.text}"
+                f"Failed to {purpose}: the token of this execution has expired. "
+                "Execute the workflow again to get a new one."
             )
 
         try:
-            payload = response.json()
-        except ValueError as e:
-            raise RuntimeError(
-                f"Failed to get presigned URL: invalid JSON response: {response.text}"
-            ) from e
-
-        presigned_url = payload.get("presignedUrl")
-        if not isinstance(presigned_url, str) or not presigned_url:
-            raise RuntimeError(
-                f"Failed to get presigned URL: 'presignedUrl' missing from "
-                f"response: {response.text}"
-            )
-
-        return presigned_url
+            link = response.json().get("url")
+        except ValueError:
+            link = None
+        if not isinstance(link, str) or not link:
+            raise RuntimeError(f"Failed to {purpose}: there is none in the response")
+        return link
 
     def read_file(self) -> io.BytesIO:
         """
-        Reads the file content from the presigned URL.
+        Reads the file content through a link to the file.
 
         :return: A file-like object.
+        :raises: FileNotFoundError if there is no such file that the user may read.
         :raises: RuntimeError if the retrieval fails.
         """
-        presigned_url = self.get_presigned_url()
-        try:
-            with self._retry_session() as session:
-                response = session.get(presigned_url, timeout=self._REQUEST_TIMEOUT)
-        except requests.exceptions.RequestException as e:
-            raise RuntimeError(
-                f"Failed to retrieve file content: request failed: {e}"
-            ) from e
-
-        if response.status_code != 200:
-            raise RuntimeError(
-                f"Failed to retrieve file content: "
-                f"{response.status_code} {response.text}"
-            )
-
+        response = self._get(self.get_presigned_url(), f"read {self._name}")
         return io.BytesIO(response.content)

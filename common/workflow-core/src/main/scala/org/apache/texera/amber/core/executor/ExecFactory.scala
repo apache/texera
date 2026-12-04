@@ -21,7 +21,8 @@ package org.apache.texera.amber.core.executor
 
 import org.apache.texera.amber.core.state.StateReferencing
 
-import java.lang.reflect.Modifier
+import java.lang.reflect.{InvocationTargetException, Modifier}
+import scala.util.Try
 
 object ExecFactory {
 
@@ -33,14 +34,20 @@ object ExecFactory {
       .asInstanceOf[OperatorExecutor]
   }
 
-  /** A sidecar's loop variables are bound to the executor's one setting (`OperatorExecutor`). */
+  /**
+    * A sidecar's loop variables are bound to the executor's one setting (`OperatorExecutor`).
+    *
+    * @param inputs for an executor that reads something from outside the execution, which takes
+    *               them after its descString
+    */
   def newExecFromJavaClassName[K](
       className: String,
       descString: String = "",
       idx: Int = 0,
-      workerCount: Int = 1
+      workerCount: Int = 1,
+      inputs: ExecutorInputs = ExecutorInputs.none
   ): OperatorExecutor = {
-    val executor = instantiate[K](className, descString, idx, workerCount)
+    val executor = instantiate[K](className, descString, idx, workerCount, inputs)
     val references = StateReferenceBinding.sidecarOf(descString)
     if (references.nonEmpty) {
       def refuse(reason: String): Nothing = {
@@ -84,31 +91,32 @@ object ExecFactory {
       className: String,
       descString: String,
       idx: Int,
-      workerCount: Int
+      workerCount: Int,
+      inputs: ExecutorInputs
   ): OperatorExecutor = {
+    type Arguments = Seq[(Class[_], Any)]
+    val desc: Arguments = if (descString.isEmpty) Seq.empty else Seq(classOf[String] -> descString)
+    val worker: Arguments = Seq(classOf[Int] -> idx, classOf[Int] -> workerCount)
+    val reading: Arguments = Seq(classOf[ExecutorInputs] -> inputs)
+    // The descString comes first, if there is one. An executor may also take the others.
+    val candidates = Seq(desc, desc ++ worker, desc ++ reading, desc ++ worker ++ reading)
+
     val clazz = Class.forName(className).asInstanceOf[Class[K]]
-    try {
-      if (descString.isEmpty) {
-        clazz.getDeclaredConstructor().newInstance().asInstanceOf[OperatorExecutor]
-      } else {
-        clazz
-          .getDeclaredConstructor(classOf[String])
-          .newInstance(descString)
-          .asInstanceOf[OperatorExecutor]
+    val (constructor, arguments) = candidates.iterator
+      .flatMap { candidate =>
+        Try(clazz.getDeclaredConstructor(candidate.map(_._1): _*)).toOption.map(_ -> candidate)
       }
-    } catch {
-      case _: NoSuchMethodException =>
-        if (descString.isEmpty) {
-          clazz
-            .getDeclaredConstructor(classOf[Int], classOf[Int])
-            .newInstance(idx, workerCount)
-            .asInstanceOf[OperatorExecutor]
-        } else {
-          clazz
-            .getDeclaredConstructor(classOf[String], classOf[Int], classOf[Int])
-            .newInstance(descString, idx, workerCount)
-            .asInstanceOf[OperatorExecutor]
-        }
+      .nextOption()
+      .getOrElse {
+        val tried = candidates.map(_.map(_._1.getSimpleName).mkString("(", ", ", ")"))
+        throw new NoSuchMethodException(s"$className has no constructor ${tried.mkString(" or ")}")
+      }
+    try constructor
+      .newInstance(arguments.map(_._2.asInstanceOf[AnyRef]): _*)
+      .asInstanceOf[OperatorExecutor]
+    catch {
+      // Only the exception of the constructor itself says what went wrong.
+      case e: InvocationTargetException => throw e.getCause
     }
   }
 }

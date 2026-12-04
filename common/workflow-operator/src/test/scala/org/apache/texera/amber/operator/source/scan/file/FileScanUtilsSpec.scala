@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.operator.source.scan.file
 
+import org.apache.texera.amber.core.executor.ExecutorInputs
 import org.apache.texera.amber.core.tuple.TupleLike
 import org.apache.texera.amber.operator.source.scan.{FileAttributeType, FileDecodingMethod}
 import org.scalatest.BeforeAndAfterAll
@@ -77,7 +78,7 @@ class FileScanUtilsSpec extends AnyFlatSpec with BeforeAndAfterAll {
   ): Seq[TupleLike] = {
     FileScanUtils
       .createTuplesFromFile(
-        fileName = fileName,
+        file = ExecutorInputs.none.open(fileName),
         displayFileName = displayFileName,
         attributeType = attributeType,
         fileEncoding = fileEncoding,
@@ -185,38 +186,16 @@ class FileScanUtilsSpec extends AnyFlatSpec with BeforeAndAfterAll {
     assert(contents(tuples) == Seq("l1\nl2\nl3\nl4\nl5"))
   }
 
-  it should "read a file through the seven-argument overload under its own name" in {
-    // The short overload exists only to default displayFileName to fileName, so the
-    // emitted file-name column is the observation that pins the delegation.
-    val uri = makeTextFile("only line")
-    val tuples = FileScanUtils
-      .createTuplesFromFile(
-        fileName = uri,
-        attributeType = FileAttributeType.SINGLE_STRING,
-        fileEncoding = FileDecodingMethod.UTF_8,
-        extract = false,
-        outputFileName = true,
-        fileScanOffset = None,
-        fileScanLimit = None
-      )
-      .toSeq
-    assert(tuples.size == 1)
-    assert(tuples.head.getFields.toSeq == Seq(uri, "only line"))
-  }
-
-  it should "forward the offset and limit through the seven-argument overload" in {
-    val tuples = FileScanUtils
-      .createTuplesFromFile(
-        fileName = makeTextFile("l1\nl2\nl3\nl4\nl5"),
-        attributeType = FileAttributeType.STRING,
-        fileEncoding = FileDecodingMethod.UTF_8,
-        extract = false,
-        outputFileName = false,
-        fileScanOffset = Some(1),
-        fileScanLimit = Some(2)
-      )
-      .toSeq
-    assert(contents(tuples) == Seq("l2", "l3"))
+  it should "put the display name of the file into the tuples when asked to" in {
+    val tuples = scan(
+      fileName = makeTextFile("only line"),
+      displayFileName = "/dataset/ada@x.org/letters/v1/a.txt",
+      attributeType = FileAttributeType.SINGLE_STRING,
+      outputFileName = true
+    )
+    assert(
+      tuples.map(_.getFields.toSeq) == Seq(Seq("/dataset/ada@x.org/letters/v1/a.txt", "only line"))
+    )
   }
 
   // -- safeToByteArray: the out-of-memory guard ---------------------------------

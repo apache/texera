@@ -19,13 +19,14 @@
 
 package org.apache.texera.amber.operator.source.scan.csv
 
-import com.univocity.parsers.common.TextParsingException
+import com.univocity.parsers.common.{ParsingContext, TextParsingException}
 import com.univocity.parsers.csv.{CsvParser, CsvParserSettings}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.io.StringReader
+import java.lang.reflect.Proxy
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
@@ -105,6 +106,45 @@ class CSVScanSourceOpExecSpec extends AnyFlatSpec with BeforeAndAfterAll {
     val unparseable = new ArrayIndexOutOfBoundsException("something went wrong")
     val ex = new TextParsingException(null, "wrapper", unparseable)
     assert(!CSVScanSourceOpExec.isColumnOverflow(ex, maxColumns = 5))
+  }
+
+  /** The state of a parser that has counted `column` values in the row it is reading. */
+  private def parsingAt(column: Int): ParsingContext =
+    Proxy
+      .newProxyInstance(
+        classOf[ParsingContext].getClassLoader,
+        Array[Class[_]](classOf[ParsingContext]),
+        (_, method, _) =>
+          (method.getName, method.getReturnType) match {
+            case ("currentColumn", _)        => Int.box(column)
+            case (_, java.lang.Integer.TYPE) => Int.box(0)
+            case (_, java.lang.Long.TYPE)    => Long.box(0L)
+            case (_, java.lang.Boolean.TYPE) => Boolean.box(false)
+            case _                           => null
+          }
+      )
+      .asInstanceOf[ParsingContext]
+
+  // HotSpot throws an exception without a message from code that it has compiled and that has
+  // thrown often (-XX:+OmitStackTraceInFastThrow), as in a JVM that has met overflows before.
+  it should "detect an AIOOBE without a message by the number of values in the row" in {
+    def thrownAt(column: Int): TextParsingException =
+      new TextParsingException(parsingAt(column), "wrapper", new ArrayIndexOutOfBoundsException())
+
+    assert(CSVScanSourceOpExec.isColumnOverflow(thrownAt(column = 6), maxColumns = 5))
+    assert(!CSVScanSourceOpExec.isColumnOverflow(thrownAt(column = 5), maxColumns = 5))
+    val nowhere = new TextParsingException(null, "wrapper", new ArrayIndexOutOfBoundsException())
+    assert(!CSVScanSourceOpExec.isColumnOverflow(nowhere, maxColumns = 5))
+  }
+
+  it should "meet a parser that counts a value before it stores it" in {
+    val parser = parserWithMaxColumns(2)
+    parser.beginParsing(new StringReader("a,b,c,d,e\n"))
+
+    val thrown = intercept[TextParsingException](parser.parseNext())
+
+    assert(thrown.getCause.isInstanceOf[ArrayIndexOutOfBoundsException])
+    assert(thrown.getColumnIndex == 3)
   }
 
   "columnOverflowMessage" should "include the configured maximum so the user knows the current limit" in {

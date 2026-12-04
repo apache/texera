@@ -48,6 +48,7 @@ object ApplicationConfig {
   val getStatusUpdateIntervalInMs: Long = getConfSource.getLong("constants.status-update-interval")
   val getRuntimeStatisticsPersistenceIntervalInMs: Long =
     getConfSource.getLong("constants.runtime-statistics-persistence-interval")
+  val maxListedFiles: Int = getConfSource.getInt("constants.max-listed-files")
 
   // Flow control
   val maxCreditAllowedInBytesPerChannel: Long =
@@ -107,6 +108,10 @@ object ApplicationConfig {
     getConfSource.getBoolean("web-server.clean-all-execution-results-on-server-start")
   val maxWorkflowWebsocketRequestPayloadSizeKb: Int =
     getConfSource.getInt("web-server.max-workflow-websocket-request-payload-size-kb")
+  val workflowCompilingServiceEndpoint: String =
+    getConfSource.getString("web-server.workflow-compiling-service-endpoint")
+  val accessControlServiceEndpoint: String =
+    getConfSource.getString("web-server.access-control-service-endpoint")
 
   // AI Assistant
   val aiAssistantConfig: Option[Config] =

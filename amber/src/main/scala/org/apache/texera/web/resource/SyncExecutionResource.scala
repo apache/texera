@@ -29,15 +29,9 @@ import org.apache.texera.amber.core.storage.{
   WarehouseUnavailableException
 }
 import org.apache.texera.amber.core.tuple.{Tuple, TupleUtils}
-import org.apache.texera.common.config.ApplicationConfig
-import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.core.storage.model.VirtualDocument
-import org.apache.texera.amber.core.virtualidentity.{
-  ExecutionIdentity,
-  OperatorIdentity,
-  WorkflowIdentity
-}
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowSettings}
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, OperatorIdentity}
+import org.apache.texera.amber.core.workflow.{PhysicalPlan, PortIdentity}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ConsoleMessage,
   ConsoleMessageType
@@ -53,10 +47,8 @@ import io.reactivex.rxjava3.core.Observable
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
-import org.apache.texera.common.compiler.model.LogicalPlanPojo
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
-import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.execution.ExecutionAccess
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
@@ -70,19 +62,17 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
 import io.opentelemetry.api.trace.StatusCode
 
+/**
+  * @param executionId       the execution to wait for, which the Dashboard Service has started
+  * @param targetOperatorIds the operators whose results are wanted; the execution is ended once they
+  *                          have completed. Empty for all of them.
+  */
 case class SyncExecutionRequest(
-    executionName: String,
-    logicalPlan: LogicalPlanPojo,
-    workflowSettings: Option[WorkflowSettings],
+    executionId: Long,
     targetOperatorIds: List[String],
     timeoutSeconds: Int,
     maxOperatorResultCharLimit: Int,
-    maxOperatorResultCellCharLimit: Int,
-    // The user_warehouse this run writes into. Carried from the caller the same way
-    // computingUnitId is: the agent forwards what the user picked in the UI. Required
-    // while per-user warehouses are enabled; absent keeps the shared default when the
-    // feature is off (#7751).
-    warehouseId: Option[Int] = None
+    maxOperatorResultCellCharLimit: Int
 )
 
 case class ConsoleMessageInfo(
@@ -115,7 +105,6 @@ case class SyncExecutionResult(
     success: Boolean,
     state: String,
     operators: Map[String, OperatorInfo],
-    compilationErrors: Option[Map[String, String]],
     errors: Option[List[String]]
 )
 
@@ -124,6 +113,10 @@ case class TerminalStateReached(state: ExecutionMetadataStore) extends Terminati
 case class ConsoleErrorDetected(consoleState: ExecutionConsoleStore) extends TerminationReason
 case class TargetResultsReady(statsState: ExecutionStatsStore) extends TerminationReason
 
+/**
+  * Waits for executions, for the agent. It can be removed once the agent reads the state and the errors
+  * of an execution through #9464, and its rows from the Result Service (#8995).
+  */
 @Path("/execution")
 @Consumes(Array(MediaType.APPLICATION_JSON))
 @Produces(Array(MediaType.APPLICATION_JSON))
@@ -133,15 +126,18 @@ class SyncExecutionResource extends LazyLogging {
   private val MAX_OPERATOR_RESULT_CHARS = 100000
   private val MAX_OPERATOR_RESULT_CELL_CHARS = 20000
 
+  /** Answers what the execution came to, once it has ended or the targets have completed. */
   @POST
   @Path("/{wid}/{cuid}/run")
   @RolesAllowed(Array("REGULAR", "ADMIN"))
-  def executeWorkflowSync(
+  def awaitExecution(
       @PathParam("wid") workflowId: Long,
       @PathParam("cuid") computingUnitId: Int,
       request: SyncExecutionRequest,
       @Auth user: SessionUser
   ): SyncExecutionResult = {
+    ExecutionAccess.requireWriteAccess(computingUnitId, user.getUid)
+    val executionId = ExecutionIdentity(request.executionId)
     val timeoutSeconds = request.timeoutSeconds
 
     val maxOperatorResultCharLimit =
@@ -150,67 +146,25 @@ class SyncExecutionResource extends LazyLogging {
       Math.min(request.maxOperatorResultCellCharLimit, MAX_OPERATOR_RESULT_CELL_CHARS)
 
     logger.info(
-      s"Starting sync execution for workflow $workflowId with limits: " +
+      s"Waiting for execution ${executionId.id} of workflow $workflowId with limits: " +
         s"maxOperatorResultCharLimit=${request.maxOperatorResultCharLimit} (capped to $maxOperatorResultCharLimit), " +
         s"maxOperatorResultCellCharLimit=${request.maxOperatorResultCellCharLimit} (capped to $maxOperatorResultCellCharLimit)"
     )
 
     val span = TexeraTracer.tracer
-      .spanBuilder("SyncExecutionResource.executeWorkflowSync")
+      .spanBuilder("SyncExecutionResource.awaitExecution")
       .setAttribute(SpanAttrs.WorkflowId, Long.box(workflowId))
+      .setAttribute(SpanAttrs.ExecutionId, Long.box(executionId.id))
       .setAttribute(SpanAttrs.ComputingUnitId, Long.box(computingUnitId.toLong))
-      .setAttribute(SpanAttrs.OperatorCount, Long.box(request.logicalPlan.operators.size.toLong))
       .startSpan()
     val scope = span.makeCurrent()
-    def runExecution(): SyncExecutionResult = {
-      val workflowService = WorkflowService.getOrCreate(
-        WorkflowIdentity(workflowId),
-        computingUnitId
-      )
-
-      // Same rule as initExecutionService: check the pick before anything
-      // destructive, or an agent request that is going to be refused takes the
-      // execution in flight down with it. Resolved again inside the init call —
-      // one indexed single-row read, against a request that already writes
-      // several rows.
-      WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
-
-      shutdownPreviousExecution(workflowService)
-
-      // "Execute To" semantics: when a single target is given, run only its upstream sub-DAG.
-      val effectiveLogicalPlan =
-        computeSubDAGIfNeeded(request.logicalPlan, request.targetOperatorIds)
-
-      val executeRequest = WorkflowExecuteRequest(
-        executionName = request.executionName,
-        engineVersion = "1.0",
-        logicalPlan = effectiveLogicalPlan,
-        replayFromExecution = None,
-        workflowSettings = request.workflowSettings
-          .getOrElse(
-            WorkflowSettings(dataTransferBatchSize = ApplicationConfig.defaultDataTransferBatchSize)
-          ),
-        emailNotificationEnabled = false,
-        computingUnitId = computingUnitId,
-        warehouseId = request.warehouseId
-      )
-
-      workflowService.initExecutionService(
-        executeRequest,
-        Some(user.getUser),
-        new URI(s"sync-execution://$workflowId")
-      )
-
-      val executionService = workflowService.executionService.getValue
-      if (executionService == null) {
-        return SyncExecutionResult(
-          success = false,
-          state = "Error",
-          operators = Map.empty,
-          compilationErrors = None,
-          errors = Some(List("Failed to initialize execution service"))
-        )
-      }
+    def await(): SyncExecutionResult = {
+      val executionService =
+        WorkflowService.findExecution(executionId, computingUnitId).getOrElse {
+          return failedToWait(
+            s"The computing unit does not have execution ${executionId.id} any more."
+          )
+        }
 
       // Snapshot before subscribing — handles the race where a fast execution finishes
       // before the Observable below sees any state change.
@@ -224,9 +178,8 @@ class SyncExecutionResource extends LazyLogging {
       // Guard against firing during that window by also requiring every declared external
       // input port to be present in the operator's input metrics — port-1 stats only appear
       // once probe actually starts consuming, which closes the race.
-      val targetExpectedExternalInputs: Map[String, Int] = effectiveLogicalPlan.operators
-        .filter(op => request.targetOperatorIds.contains(op.operatorIdentifier.id))
-        .map(op => op.operatorIdentifier.id -> op.operatorInfo.inputPorts.count(!_.id.internal))
+      val targetExpectedExternalInputs: Map[String, Int] = request.targetOperatorIds
+        .map(opId => opId -> externalInputsOf(opId, executionService.workflow.physicalPlan))
         .toMap
 
       // Require COMPLETED, not just "has output", so upstream operators finish flushing
@@ -285,18 +238,11 @@ class SyncExecutionResource extends LazyLogging {
                 success = false,
                 state = "Killed",
                 operators = Map.empty,
-                compilationErrors = None,
                 errors = Some(List(s"Timeout after $timeoutSeconds seconds"))
               )
             case e: Exception =>
               logger.error(s"Error waiting for execution: ${e.getMessage}", e)
-              return SyncExecutionResult(
-                success = false,
-                state = "Error",
-                operators = Map.empty,
-                compilationErrors = None,
-                errors = Some(List(e.getMessage))
-              )
+              return failedToWait(e.getMessage)
           }
         }
 
@@ -331,7 +277,6 @@ class SyncExecutionResource extends LazyLogging {
         case _                                  => None
       }
 
-      val executionId = executionService.workflowContext.executionId
       val operatorInfos = collectOperatorInfos(
         executionId,
         executionService,
@@ -359,7 +304,6 @@ class SyncExecutionResource extends LazyLogging {
         success = isSuccess,
         state = stateString,
         operators = operatorInfos,
-        compilationErrors = None,
         errors = if (fatalErrors.nonEmpty) Some(fatalErrors) else None
       )
     }
@@ -368,12 +312,12 @@ class SyncExecutionResource extends LazyLogging {
       // A failed run (an early return or a caught exception) must mark the span ERROR, or
       // Jaeger's error filter skips it; set it once from the single result.
       val result =
-        try runExecution()
+        try await()
         catch {
           case e: Exception =>
             logger.error(s"Sync execution error: ${e.getMessage}", e)
             span.recordException(e)
-            handleExecutionError(e)
+            failedToWait(Option(e.getMessage).getOrElse("Unknown error"))
         }
       if (!result.success) span.setStatus(StatusCode.ERROR)
       result
@@ -388,18 +332,22 @@ class SyncExecutionResource extends LazyLogging {
     }
   }
 
-  private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
-    try {
-      val previousEs = workflowService.executionService.getValue
-      if (previousEs != null && previousEs.client != null) {
-        logger.info(s"Shutting down previous execution client")
-        previousEs.client.shutdown()
-      }
-    } catch {
-      case e: Exception =>
-        logger.warn(s"Error shutting down previous execution client: ${e.getMessage}")
-    }
-  }
+  private def failedToWait(reason: String): SyncExecutionResult =
+    SyncExecutionResult(
+      success = false,
+      state = "Error",
+      operators = Map.empty,
+      errors = Some(List(reason))
+    )
+
+  /** How many input ports of a logical operator are for links from other operators. */
+  private def externalInputsOf(opId: String, plan: PhysicalPlan): Int =
+    plan
+      .getPhysicalOpsOfLogicalOp(OperatorIdentity(opId))
+      .flatMap(_.inputPorts.keys)
+      .filterNot(_.internal)
+      .distinct
+      .size
 
   private def killExecution(
       executionService: org.apache.texera.web.service.WorkflowExecutionService
@@ -526,34 +474,6 @@ class SyncExecutionResource extends LazyLogging {
     }
 
     operatorInfos.toMap
-  }
-
-  private def handleExecutionError(e: Exception): SyncExecutionResult = {
-    val errorMsg = e.getMessage
-    val isCompilationError = errorMsg != null && (
-      errorMsg.contains("compilation") ||
-        errorMsg.contains("Compilation") ||
-        errorMsg.contains("operator") ||
-        errorMsg.contains("schema")
-    )
-
-    if (isCompilationError) {
-      SyncExecutionResult(
-        success = false,
-        state = "CompilationFailed",
-        operators = Map.empty,
-        compilationErrors = Some(Map("error" -> errorMsg)),
-        errors = Some(List(errorMsg))
-      )
-    } else {
-      SyncExecutionResult(
-        success = false,
-        state = "Error",
-        operators = Map.empty,
-        compilationErrors = None,
-        errors = Some(List(Option(e.getMessage).getOrElse("Unknown error")))
-      )
-    }
   }
 
   /**
@@ -908,53 +828,6 @@ class SyncExecutionResource extends LazyLogging {
       case TERMINATED    => "Terminated"
       case _             => "Unknown"
     }
-  }
-
-  private def computeSubDAGIfNeeded(
-      logicalPlan: LogicalPlanPojo,
-      targetOperatorIds: List[String]
-  ): LogicalPlanPojo = {
-    if (targetOperatorIds.length != 1) {
-      return logicalPlan
-    }
-
-    val targetOpId = targetOperatorIds.head
-    val operatorMap: Map[String, LogicalOp] =
-      logicalPlan.operators.map(op => op.operatorIdentifier.id -> op).toMap
-
-    if (!operatorMap.contains(targetOpId)) {
-      logger.warn(s"Target operator $targetOpId not found in logical plan, using full DAG")
-      return logicalPlan
-    }
-
-    val incomingLinks: Map[String, List[LogicalLink]] =
-      logicalPlan.links.groupBy(_.toOpId.id)
-
-    val visited = mutable.Set[String]()
-    val subDagOperators = mutable.ListBuffer[LogicalOp]()
-    val subDagLinks = mutable.ListBuffer[LogicalLink]()
-
-    def dfs(currentOpId: String): Unit = {
-      if (visited.contains(currentOpId)) return
-      visited.add(currentOpId)
-
-      operatorMap.get(currentOpId).foreach { op =>
-        subDagOperators += op
-        incomingLinks.getOrElse(currentOpId, List.empty).foreach { link =>
-          subDagLinks += link
-          dfs(link.fromOpId.id)
-        }
-      }
-    }
-
-    dfs(targetOpId)
-
-    LogicalPlanPojo(
-      operators = subDagOperators.toList,
-      links = subDagLinks.toList,
-      opsToViewResult = targetOperatorIds.filter(id => visited.contains(id)),
-      opsToReuseResult = logicalPlan.opsToReuseResult.filter(id => visited.contains(id))
-    )
   }
 
   @GET

@@ -19,34 +19,29 @@
 
 package org.apache.texera.amber.core.storage
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.texera.amber.core.workflow.RepositoryMounts
 import org.apache.texera.common.config.EnvironmentalVariable
 
-import java.net.{HttpURLConnection, URI}
-import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import scala.io.Source
 import scala.util.{Try, Using}
 
 /**
-  * Makes a versioned LakeFS repository readable inside this computing unit's pod.
+  * Finds the versioned LakeFS repositories that are mounted into this computing unit's pod.
   *
-  * The mount is not performed here — this pod runs user code and is unprivileged. It asks the
-  * mount authority, presenting the pod's own user JWT, and the mount reaches this pod through
-  * Kubernetes mount propagation.
+  * The mount is neither performed nor requested here — this pod runs user code and is
+  * unprivileged. The Dashboard Service has it made before it sends an operator that names a
+  * repository, and the mount reaches this pod through Kubernetes mount propagation.
   *
   * A repository is addressed by a locator "<repositoryName>:<commitHash>". A commit is
   * immutable, so one mount serves every worker and execution for the life of the pod.
   */
 class RepositoryMountManager(
     env: String => Option[String],
-    post: (String, String, String) => Unit,
     isMounted: Path => Boolean,
     mountTimeoutMs: Long
 ) extends LazyLogging {
-
-  private val mapper = new ObjectMapper()
 
   private def inPodMountRoot: Path =
     Paths.get(
@@ -60,118 +55,59 @@ class RepositoryMountManager(
         )
     )
 
-  private def parseLocator(locator: String): (String, String) =
-    Option(locator).getOrElse("").split(":", 2) match {
-      case Array(repository, commit) if repository.nonEmpty && commit.nonEmpty =>
-        (repository, commit)
-      case _ =>
-        throw new IllegalArgumentException(
-          s"Invalid mount locator '$locator'; expected <repositoryName>:<commitHash>."
-        )
-    }
-
   /**
-    * Where `locator` is, or will be, readable in this pod. Pure — it neither mounts nor checks
-    * anything, because an operator is given this path while its execution is being set up,
-    * before the region is launched and the mount actually happens.
+    * Where `locator` is, or will be, readable in this pod. Pure — it checks nothing, because an
+    * operator is given this path while its execution is being set up, before the region is
+    * launched and the mount is needed.
     */
   def mountPointOf(locator: String): Path = {
-    val (repository, commit) = parseLocator(locator)
+    val (repository, commit) = RepositoryMounts.parseLocator(locator)
     inPodMountRoot.resolve(repository).resolve(commit)
   }
 
   /**
-    * Mount every locator, deduplicated, in one place rather than once per worker.
+    * Waits until every locator is readable, in one place rather than once per worker. A mount that
+    * was made on this pod's node still has to propagate into the pod.
     *
     * Warning: a FUSE mount is visible only in the mount namespace of the process that receives
     * it, which is fine while a region's controller and workers share one pod. Were workers ever
     * to become separate pods, this step — and only this step — would have to be dispatched to
     * each of them.
     */
-  def ensureAllMounted(locators: Set[String]): Unit = locators.foreach(ensureMounted)
-
-  /** Mount `locator` if it is not already mounted, and return its in-pod path. */
-  def ensureMounted(locator: String): Path =
-    synchronized {
-      val (repository, commit) = parseLocator(locator)
+  def awaitMounted(locators: Set[String]): Unit = {
+    val deadline = System.currentTimeMillis() + mountTimeoutMs
+    locators.foreach { locator =>
       val mountPoint = mountPointOf(locator)
-
-      if (isMounted(mountPoint)) {
-        logger.info(s"$locator is already mounted at $mountPoint")
-        return mountPoint
-      }
-
-      val Seq(accessControlService, cuid, jwt) = Seq(
-        EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL,
-        EnvironmentalVariable.ENV_CU_ID,
-        EnvironmentalVariable.ENV_USER_JWT_TOKEN
-      ).map(name =>
-        env(name).map(_.trim).filter(_.nonEmpty).getOrElse {
-          throw new IllegalStateException(s"$name is not set in this computing unit.")
-        }
-      )
-
-      val body = mapper.createObjectNode()
-      body.put("repositoryName", repository)
-      body.put("commitHash", commit)
-      logger.info(s"requesting a mount of $locator for computing unit $cuid")
-      post(s"$accessControlService/api/mounts/$cuid", body.toString, jwt)
-
-      // A successful response is not yet a readable directory: GeeseFS is daemonized, and the
-      // mount still has to propagate in.
-      val deadline = System.currentTimeMillis() + mountTimeoutMs
       while (!isMounted(mountPoint)) {
         if (System.currentTimeMillis() > deadline) {
           throw new RuntimeException(
-            s"$locator did not appear as a mount at $mountPoint within ${mountTimeoutMs}ms."
+            s"$locator did not appear as a mount at $mountPoint within ${mountTimeoutMs}ms. Execute " +
+              "the workflow again to have it mounted again."
           )
         }
         Thread.sleep(200)
       }
-      logger.info(s"$locator mounted at $mountPoint")
-      mountPoint
+      logger.info(s"$locator is mounted at $mountPoint")
     }
+  }
 }
 
 object RepositoryMountManager
     extends RepositoryMountManager(
       name => sys.env.get(name),
-      InPodMount.postJson,
       InPodMount.isFuseMounted,
       35000
     )
 
 private[amber] object InPodMount {
 
-  def postJson(url: String, body: String, jwt: String): Unit = {
-    val connection = URI.create(url).toURL.openConnection().asInstanceOf[HttpURLConnection]
-    connection.setRequestMethod("POST")
-    connection.setRequestProperty("Content-Type", "application/json")
-    connection.setRequestProperty("Authorization", s"Bearer $jwt")
-    connection.setDoOutput(true)
-    connection.setConnectTimeout(10000)
-    connection.setReadTimeout(40000)
-    try {
-      Using(connection.getOutputStream)(_.write(body.getBytes(StandardCharsets.UTF_8)))
-      val code = connection.getResponseCode
-      if (code < 200 || code >= 300) {
-        val error = Option(connection.getErrorStream)
-          .map(stream => new String(stream.readAllBytes(), StandardCharsets.UTF_8))
-          .getOrElse("")
-        throw new RuntimeException(s"the mount request was refused: HTTP $code $error")
-      }
-    } finally {
-      connection.disconnect()
-    }
-  }
-
   /**
     * True if a live FUSE mount is at `mountPoint`.
     *
     * Being listed is not enough. A mount whose GeeseFS process has died keeps its entry, and
     * the kernel can still answer stat() from attributes it cached, but every read fails with
-    * "Transport endpoint is not connected". Counted as mounted, it would never be requested
-    * again -- and the mounter, which replaces a dead mount when asked, would never be asked.
+    * "Transport endpoint is not connected". The mounter replaces such a mount when it is asked,
+    * which it is for every execution, but the dead one can be seen here until then.
     */
   def isFuseMounted(mountPoint: Path): Boolean =
     isListedAsFuse(mountPoint) && responds(mountPoint)

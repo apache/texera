@@ -82,7 +82,13 @@ class DataProcessorRPCHandlerInitializer(val dp: DataProcessor)
   def setupExecutor(execInitInfo: OpExecInitInfo, workerIdx: Int, workerCount: Int): Unit = {
     dp.executor = execInitInfo match {
       case OpExecWithClassName(className, descString) =>
-        ExecFactory.newExecFromJavaClassName(className, descString, workerIdx, workerCount)
+        ExecFactory.newExecFromJavaClassName(
+          className,
+          descString,
+          workerIdx,
+          workerCount,
+          dp.inputs
+        )
       case OpExecWithCode(code, _) =>
         ExecFactory.newExecFromJavaCode(code)
       case OpExecInitInfo.Empty =>

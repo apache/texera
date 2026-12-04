@@ -19,12 +19,18 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
-import org.apache.texera.amber.core.storage.model.{BufferedItemWriter, VirtualDocument}
-import org.apache.texera.amber.core.storage.result.ResultSchema
-import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
-import org.apache.texera.amber.core.tuple.Tuple
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{
+  GlobalPortIdentity,
+  PhysicalOp,
+  PortIdentity,
+  WorkflowContext
+}
+import org.apache.texera.amber.engine.architecture.coordinator.Workflow
+import org.apache.texera.amber.engine.architecture.scheduling.DefaultCostEstimator.DEFAULT_OPERATOR_COST
+import org.apache.texera.amber.engine.architecture.scheduling.config.{
+  OutputPortConfig,
+  ResourceConfig
+}
 import org.apache.texera.amber.engine.architecture.scheduling.resourcePolicies.{
   DefaultResourceAllocator,
   ExecutionClusterInfo
@@ -36,217 +42,125 @@ import org.apache.texera.amber.operator.aggregate.{AggregateOpDesc, AggregationF
 import org.apache.texera.amber.operator.keywordSearch.KeywordSearchOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
-import org.apache.texera.web.ExecutionDatabaseTestSupport
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.BeforeAndAfterEach
+import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
-import java.sql.Timestamp
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 
-class DefaultCostEstimatorSpec
-    extends AnyFlatSpec
-    with BeforeAndAfterEach
-    with MockTexeraDB
-    with ExecutionDatabaseTestSupport {
+/**
+  * The scheduler's cost model. A region costs the seconds that its longest-running operator took in an
+  * earlier execution, or the number of its ports whose results are stored when that is not known.
+  */
+class DefaultCostEstimatorSpec extends AnyFlatSpec with Matchers {
 
-  private val headerlessCsvOpDesc: CSVScanSourceOpDesc =
-    TestOperators.headerlessSmallCsvScanOpDesc()
+  private val csvOpDesc: CSVScanSourceOpDesc = TestOperators.headerlessSmallCsvScanOpDesc()
   private val keywordOpDesc: KeywordSearchOpDesc =
     TestOperators.keywordSearchOpDesc("column-1", "Asia")
   private val groupByOpDesc: AggregateOpDesc =
     TestOperators.aggregateAndGroupByDesc("column-1", AggregationFunction.COUNT, List[String]())
 
-  private var uri: URI = _
-  private var writer: BufferedItemWriter[Tuple] = _
-  private var document: VirtualDocument[_] = _
+  private val csvId = csvOpDesc.operatorIdentifier.id
+  private val keywordId = keywordOpDesc.operatorIdentifier.id
+  private val groupById = groupByOpDesc.operatorIdentifier.id
 
-  private def seedExecutionRecord(): Unit = {
-    insertUser(1, "test_user", "test_user@test.com", role = Some(UserRoleEnum.ADMIN))
-    insertWorkflow(
-      1,
-      "test workflow",
-      content = "test workflow content",
-      description = "test description",
-      withTimestamps = false
-    )
-    insertWorkflowVersion(
-      1,
-      vidOpt = Some(1),
-      content = "test version content",
-      withTimestamp = false
-    )
-    insertWorkflowExecution(
-      vid = 1,
-      uid = 1,
-      eidOpt = Some(1),
-      status = 3.toByte,
-      name = "",
-      envVersion = "test engine",
-      result = None,
-      runtimeStatsUri = Some(uri.toString),
-      bookmarked = None,
-      startOffsetMillis = None
-    )
-  }
-
-  override protected def beforeEach(): Unit = {
-    initializeDBAndReplaceDSLContext()
-    uri = VFSURIFactory.createRuntimeStatisticsURI(
-      WorkflowIdentity(1L),
-      ExecutionIdentity(1L)
-    )
-    document = DocumentFactory.createDocument(uri, ResultSchema.runtimeStatisticsSchema)
-    writer = document
-      .writer("runtime_statistics_1")
-      .asInstanceOf[BufferedItemWriter[Tuple]]
-    writer.open()
-  }
-
-  override protected def afterEach(): Unit = {
-    document.clear()
-    closeConnectionPool()
-  }
-
-  "DefaultCostEstimator" should "use fallback method when no past statistics are available" in {
-    val workflow = buildWorkflow(
-      List(headerlessCsvOpDesc, keywordOpDesc),
+  /** csv -> keyword, with how many seconds its operators took before. */
+  private def csvToKeyword(costHints: (String, Double)*): Workflow =
+    buildWorkflow(
+      List(csvOpDesc, keywordOpDesc),
       List(
         LogicalLink(
-          headerlessCsvOpDesc.operatorIdentifier,
+          csvOpDesc.operatorIdentifier,
           PortIdentity(0),
           keywordOpDesc.operatorIdentifier,
           PortIdentity(0)
         )
       ),
-      new WorkflowContext()
-    )
-    val resourceAllocator =
-      new DefaultResourceAllocator(
-        workflow.physicalPlan,
-        new ExecutionClusterInfo(),
-        workflow.context.workflowSettings
-      )
-
-    val costEstimator = new DefaultCostEstimator(
-      workflow.context,
-      resourceAllocator,
-      COORDINATOR
-    )
-    val ports = workflow.physicalPlan.operators.flatMap(op =>
-      op.inputPorts.keys
-        .map(inputPortId => GlobalPortIdentity(op.id, inputPortId, input = true))
-        .toSet ++ op.outputPorts.keys
-        .map(outputPortId => GlobalPortIdentity(op.id, outputPortId))
-        .toSet
+      new WorkflowContext(costHints = costHints.toMap)
     )
 
-    val region = Region(
+  private def outputPortsOf(ops: Set[PhysicalOp]): Set[GlobalPortIdentity] =
+    ops.flatMap(op => op.outputPorts.keys.map(GlobalPortIdentity(op.id, _)))
+
+  /**
+    * A region of `ops` of `workflow`, with every port they have and the links between them, that
+    * stores the results of `storedPorts`.
+    */
+  private def regionOf(
+      workflow: Workflow,
+      ops: Set[PhysicalOp],
+      storedPorts: Set[GlobalPortIdentity] = Set.empty
+  ): Region = {
+    val opIds = ops.map(_.id)
+    Region(
       id = RegionIdentity(0),
-      physicalOps = workflow.physicalPlan.operators,
-      physicalLinks = workflow.physicalPlan.links,
-      ports = ports
-    )
-
-    val (_, costOfRegion) = costEstimator.allocateResourcesAndEstimateCost(region, 1)
-
-    assert(costOfRegion == 0)
-  }
-
-  "DefaultCostEstimator" should "use the latest successful execution to estimate cost when available" in {
-    val workflow = buildWorkflow(
-      List(headerlessCsvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc.operatorIdentifier,
-          PortIdentity(0),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(0)
-        )
+      physicalOps = ops,
+      physicalLinks = workflow.physicalPlan.links.filter(link =>
+        opIds.contains(link.fromOpId) && opIds.contains(link.toOpId)
       ),
-      new WorkflowContext()
-    )
-
-    seedExecutionRecord()
-
-    val headerlessCsvOpRuntimeStatistics = new Tuple(
-      ResultSchema.runtimeStatisticsSchema,
-      Array(
-        headerlessCsvOpDesc.operatorIdentifier.id,
-        new Timestamp(System.currentTimeMillis()),
-        0L,
-        0L,
-        0L,
-        0L,
-        100L,
-        100L,
-        0L,
-        1,
-        0
+      ports = ops.flatMap(op =>
+        op.inputPorts.keys.map(GlobalPortIdentity(op.id, _, input = true))
+      ) ++ outputPortsOf(ops),
+      resourceConfig = Option.when(storedPorts.nonEmpty)(
+        ResourceConfig(portConfigs = storedPorts.toSeq.zipWithIndex.map {
+          case (port, index) => port -> OutputPortConfig(new URI(s"vfs:///stored/$index"))
+        }.toMap)
       )
     )
-    val keywordOpRuntimeStatistics = new Tuple(
-      ResultSchema.runtimeStatisticsSchema,
-      Array(
-        keywordOpDesc.operatorIdentifier.id,
-        new Timestamp(System.currentTimeMillis()),
-        0L,
-        0L,
-        0L,
-        0L,
-        300L,
-        300L,
-        0L,
-        1,
-        0
-      )
-    )
-
-    writer.putOne(headerlessCsvOpRuntimeStatistics)
-    writer.putOne(keywordOpRuntimeStatistics)
-    writer.close()
-
-    val resourceAllocator =
-      new DefaultResourceAllocator(
-        workflow.physicalPlan,
-        new ExecutionClusterInfo(),
-        workflow.context.workflowSettings
-      )
-
-    val costEstimator = new DefaultCostEstimator(
-      workflow.context,
-      resourceAllocator,
-      COORDINATOR
-    )
-
-    val ports = workflow.physicalPlan.operators.flatMap(op =>
-      op.inputPorts.keys
-        .map(inputPortId => GlobalPortIdentity(op.id, inputPortId, input = true))
-        .toSet ++ op.outputPorts.keys
-        .map(outputPortId => GlobalPortIdentity(op.id, outputPortId))
-        .toSet
-    )
-
-    val region = Region(
-      id = RegionIdentity(0),
-      physicalOps = workflow.physicalPlan.operators,
-      physicalLinks = workflow.physicalPlan.links,
-      ports = ports
-    )
-
-    val (_, costOfRegion) = costEstimator.allocateResourcesAndEstimateCost(region, 1)
-
-    assert(costOfRegion != 0)
   }
 
-  "DefaultCostEstimator" should "use correctly estimate costs in a search" in {
+  /** What the cost model estimates `region` of `workflow` costs. */
+  private def costOf(workflow: Workflow, region: Region): Double = {
+    val allocator = new DefaultResourceAllocator(
+      workflow.physicalPlan,
+      new ExecutionClusterInfo(),
+      workflow.context.workflowSettings
+    )
+    new DefaultCostEstimator(workflow.context, allocator, COORDINATOR)
+      .allocateResourcesAndEstimateCost(region, 1)
+      ._2
+  }
+
+  "DefaultCostEstimator" should "count the ports whose results are stored when past times are not known" in {
+    val workflow = csvToKeyword()
+    val ops = workflow.physicalPlan.operators
+    val outputs = outputPortsOf(ops)
+    outputs should have size 2
+
+    costOf(workflow, regionOf(workflow, ops)) shouldBe 0.0
+    costOf(workflow, regionOf(workflow, ops, storedPorts = outputs)) shouldBe 2.0
+    costOf(workflow, regionOf(workflow, ops, storedPorts = outputs.take(1))) shouldBe 1.0
+  }
+
+  it should "take the time of the longest-running operator when it is known, whatever is stored" in {
+    val workflow = csvToKeyword(csvId -> 0.5, keywordId -> 2.25)
+    val ops = workflow.physicalPlan.operators
+    val csv = ops.filter(_.id.logicalOpId.id == csvId)
+    csv should have size 1
+
+    costOf(workflow, regionOf(workflow, ops)) shouldBe 2.25
+    costOf(workflow, regionOf(workflow, ops, storedPorts = outputPortsOf(ops))) shouldBe 2.25
+    costOf(workflow, regionOf(workflow, csv)) shouldBe 0.5
+    costOf(workflow, regionOf(workflow, csv, storedPorts = outputPortsOf(csv))) shouldBe 0.5
+  }
+
+  it should "take a default for an operator that the workflow did not have before" in {
+    val workflow = csvToKeyword(csvId -> 0.25, "gone" -> 9.0)
+    val ops = workflow.physicalPlan.operators
+    val csv = ops.filter(_.id.logicalOpId.id == csvId)
+    val keyword = ops.filter(_.id.logicalOpId.id == keywordId)
+
+    costOf(workflow, regionOf(workflow, ops)) shouldBe DEFAULT_OPERATOR_COST
+    costOf(workflow, regionOf(workflow, keyword)) shouldBe DEFAULT_OPERATOR_COST
+    costOf(workflow, regionOf(workflow, csv)) shouldBe 0.25
+  }
+
+  it should "add up the costs of the regions that a search finds" in {
     val workflow = buildWorkflow(
-      List(headerlessCsvOpDesc, groupByOpDesc, keywordOpDesc),
+      List(csvOpDesc, groupByOpDesc, keywordOpDesc),
       List(
         LogicalLink(
-          headerlessCsvOpDesc.operatorIdentifier,
+          csvOpDesc.operatorIdentifier,
           PortIdentity(0),
           groupByOpDesc.operatorIdentifier,
           PortIdentity(0)
@@ -258,109 +172,27 @@ class DefaultCostEstimatorSpec
           PortIdentity(0)
         )
       ),
-      new WorkflowContext()
-    )
-
-    seedExecutionRecord()
-
-    val headerlessCsvOpRuntimeStatistics = new Tuple(
-      ResultSchema.runtimeStatisticsSchema,
-      Array(
-        headerlessCsvOpDesc.operatorIdentifier.id,
-        new Timestamp(System.currentTimeMillis()),
-        0L,
-        0L,
-        0L,
-        0L,
-        100L,
-        100L,
-        0L,
-        1,
-        0
-      )
-    )
-    val groupByOpRuntimeStatistics = new Tuple(
-      ResultSchema.runtimeStatisticsSchema,
-      Array(
-        groupByOpDesc.operatorIdentifier.id,
-        new Timestamp(System.currentTimeMillis()),
-        0L,
-        0L,
-        0L,
-        0L,
-        1000L,
-        1000L,
-        0L,
-        1,
-        0
-      )
-    )
-    val keywordOpRuntimeStatistics = new Tuple(
-      ResultSchema.runtimeStatisticsSchema,
-      Array(
-        keywordOpDesc.operatorIdentifier.id,
-        new Timestamp(System.currentTimeMillis()),
-        0L,
-        0L,
-        0L,
-        0L,
-        300L,
-        300L,
-        0L,
-        1,
-        0
+      new WorkflowContext(
+        costHints = Map(csvId -> 0.25, groupById -> 2.5, keywordId -> 0.75)
       )
     )
 
-    writer.putOne(headerlessCsvOpRuntimeStatistics)
-    writer.putOne(groupByOpRuntimeStatistics)
-    writer.putOne(keywordOpRuntimeStatistics)
-    writer.close()
-
-    // Should contain two regions, one with CSV->localAgg->globalAgg, another with keyword
     val searchResult = new CostBasedScheduleGenerator(
       workflow.context,
       workflow.physicalPlan,
       COORDINATOR
     ).bottomUpSearch()
 
-    val groupByRegion =
-      searchResult.regionDAG.vertexSet().asScala.filter(region => region.physicalOps.size == 3).head
-    val keywordRegion =
-      searchResult.regionDAG.vertexSet().asScala.filter(region => region.physicalOps.size == 1).head
+    // Two regions: CSV -> local aggregate -> global aggregate, then the keyword search.
+    val regions = searchResult.regionDAG.vertexSet().asScala.toSeq
+    regions.map(_.physicalOps.size).sorted shouldBe Seq(1, 3)
+    val groupByRegion = regions.find(_.physicalOps.size == 3).get
+    val keywordRegion = regions.find(_.physicalOps.size == 1).get
 
-    val resourceAllocator =
-      new DefaultResourceAllocator(
-        workflow.physicalPlan,
-        new ExecutionClusterInfo(),
-        workflow.context.workflowSettings
-      )
-
-    val costEstimator = new DefaultCostEstimator(
-      workflow.context,
-      resourceAllocator,
-      COORDINATOR
-    )
-
-    val (_, groupByRegionCost) = costEstimator.allocateResourcesAndEstimateCost(groupByRegion, 1)
-
-    val groupByOperatorCost = (groupByOpRuntimeStatistics.getField(6).asInstanceOf[Long] +
-      groupByOpRuntimeStatistics.getField(7).asInstanceOf[Long]) / 1e9
-
-    // The cost of the first region should be the cost of the GroupBy operator (note the two physical operators for
-    // the GroupBy logical operator have the same cost because we use logical operator in the statistics.
-    // The GroupBy operator has a longer running time.
-    assert(groupByRegionCost == groupByOperatorCost)
-
-    val (_, keywordRegionCost) = costEstimator.allocateResourcesAndEstimateCost(keywordRegion, 1)
-
-    val keywordOperatorCost = (keywordOpRuntimeStatistics.getField(6).asInstanceOf[Long] +
-      keywordOpRuntimeStatistics.getField(7).asInstanceOf[Long]) / 1e9
-
-    // The cost of the second region should be the cost of the keyword operator.
-    assert(keywordRegionCost == keywordOperatorCost)
-
-    // The cost of the region plan should be the sum of region costs
-    assert(searchResult.cost == groupByRegionCost + keywordRegionCost)
+    // Both physical operators of the aggregate cost what its logical operator took, the longest
+    // in the first region.
+    costOf(workflow, groupByRegion) shouldBe 2.5
+    costOf(workflow, keywordRegion) shouldBe 0.75
+    searchResult.cost shouldBe 2.5 + 0.75
   }
 }

@@ -17,23 +17,15 @@
  * under the License.
  */
 
-package org.apache.texera.amber.core.workflow
+package org.apache.texera.web.model.http.request.execution
 
-import org.apache.texera.amber.core.executor.OpExecInitInfo
+import com.fasterxml.jackson.databind.JsonNode
 
 /**
-  * Setup an operator leaves until its execution starts.
+  * The body of `POST /api/executions/{eid}/updates`: an operator that the user changed while the
+  * execution is paused.
   *
-  * Compilation runs again on every edit of a workflow, so anything expensive there is paid far
-  * more often than the workflow is run; and some answers — a directory inside the computing unit
-  * that will run the operator — only exist at run time. Implementations must be idempotent: the
-  * engine may ask more than once, and a region that re-executes asks again.
+  * @param logicalPlan the workflow with the change. The Dashboard Service hands it on to the Workflow
+  *                    Compiling Service as it is.
   */
-trait ExecutionTimeBinding {
-
-  /** Executor initialization info with every late-bound value in place. */
-  def opExecInitInfo: OpExecInitInfo
-
-  /** Repositories, as "<repositoryName>:<commitHash>", to mount before the operator runs. */
-  def mountLocators: Set[String]
-}
+case class UpdateOperatorRequest(operatorId: String, logicalPlan: JsonNode)
