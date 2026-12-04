@@ -20,7 +20,13 @@
 import contract from "../../../../../../common/workflow-operator/src/main/resources/udf/ui-parameter-types.json";
 import type { AttributeType, SchemaAttribute } from "../../types/workflow-compiling.interface";
 
-export type UiUdfParameter = Readonly<{ attribute: SchemaAttribute; value: string; inputType?: string }>;
+export type UiUdfParameter = Readonly<{
+  attribute: SchemaAttribute;
+  value: string;
+  inputType?: string;
+  /** The values this parameter offers, when it declared a readable set. Absent, not [], otherwise. */
+  choices?: ReadonlyArray<string>;
+}>;
 export type UiUdfLanguage = "python" | "r" | "java";
 export class UiUdfParametersParseError extends Error {}
 export class UiUdfParametersEditError extends Error {}
@@ -40,7 +46,8 @@ export const DATASET_INPUT_TYPE = contract.resources.DATASET;
 export function createUiParameter(
   attributeName: string | undefined,
   attributeType: AttributeType | undefined,
-  inputType?: string
+  inputType?: string,
+  choices?: ReadonlyArray<string>
 ): UiUdfParameter | undefined {
   if (
     !attributeName ||
@@ -49,7 +56,14 @@ export function createUiParameter(
     (inputType && (!Object.values(INPUT_TYPES_BY_RESOURCE_TOKEN).includes(inputType) || attributeType !== "string"))
   )
     return undefined;
-  return { attribute: { attributeName, attributeType }, value: "", ...(inputType ? { inputType } : {}) };
+  return {
+    attribute: { attributeName, attributeType },
+    value: "",
+    ...(inputType ? { inputType } : {}),
+    // A resource's value is a path picked in its browser, which no fixed set could contain, so
+    // the two never combine; pytexera raises on the same pair.
+    ...(choices && !inputType ? { choices } : {}),
+  };
 }
 
 export function assertUniqueParameterNames(parameters: UiUdfParameter[]): UiUdfParameter[] {

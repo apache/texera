@@ -48,8 +48,18 @@ const PYTHON_NODE = {
   PROPERTY_NAME: "PropertyName",
   STRING: "String",
   VARIABLE_NAME: "VariableName",
+  ARRAY_EXPRESSION: "ArrayExpression",
+  TUPLE_EXPRESSION: "TupleExpression",
 } as const;
-const ARGUMENT_DELIMITER_NODES = new Set(["(", ")", ","]);
+// "⚠" is lezer's error node. An unclosed bracket or quote inside the call leaves one at the end
+// of the argument list, and reading it as an argument would discard the whole parameter -- and
+// with it the value the user had already filled in, since the rows are rebuilt from this parse.
+// Skipping it keeps the row with whatever of the declaration is readable so far. (A keyword
+// still being typed is a positional argument with no key, which is still refused below.)
+const ARGUMENT_DELIMITER_NODES = new Set(["(", ")", ",", "⚠"]);
+// A list or tuple literal's own punctuation, a comment between its items, and lezer's error
+// node for a half-typed one.
+const CHOICES_DELIMITER_NODES = new Set(["[", "]", "(", ")", ",", "Comment", "⚠"]);
 // "⚠" is lezer's error node: a body whose real statements are still commented out ends in one.
 const NON_STATEMENT_BODY_NODES = new Set([":", "Comment", "⚠"]);
 
@@ -59,6 +69,10 @@ const ARGUMENT_NAME = "name";
 const ARGUMENT_TYPE = "type";
 const ARGUMENT_ATTR_TYPE = "attr_type";
 const ARGUMENT_VALUE = "value";
+// A fixed set of values, declared as `choices=["a", "b"]` (a tuple is accepted too, because
+// pytexera accepts one). A set this reader cannot make sense of leaves the row without choices
+// rather than discarding the row -- see readUiParameterArgument.
+const ARGUMENT_CHOICES = "choices";
 const POSITIONAL_ARGUMENT_KEYS = [ARGUMENT_NAME, ARGUMENT_TYPE] as const;
 
 // A resource the value names, declared as `value=Resource.X`; keep in sync with pytexera's Resource.
@@ -68,7 +82,8 @@ type ParsedArgument = Readonly<{ key?: string; value: ParserSyntaxNode }>;
 type UiParameterArgument =
   | Readonly<{ kind: typeof ARGUMENT_NAME; value: string }>
   | Readonly<{ kind: typeof ARGUMENT_TYPE; value: AttributeType }>
-  | Readonly<{ kind: typeof ARGUMENT_VALUE; value: string }>;
+  | Readonly<{ kind: typeof ARGUMENT_VALUE; value: string }>
+  | Readonly<{ kind: typeof ARGUMENT_CHOICES; value: ReadonlyArray<string> | undefined }>;
 
 // Hard keywords only; soft keywords (match, case, type) are valid attribute names.
 const PYTHON_KEYWORDS = new Set(
@@ -234,6 +249,8 @@ function readCall(call: ParserSyntaxNode, code: string): UiUdfParameter | undefi
   let attributeName: string | undefined;
   let attributeType: AttributeType | undefined;
   let inputType: string | undefined;
+  let choices: ReadonlyArray<string> | undefined;
+  let sawChoices = false;
   const uiParameterArguments = readUiParameterArguments(argumentList, code);
   if (!uiParameterArguments) return undefined;
 
@@ -241,11 +258,14 @@ function readCall(call: ParserSyntaxNode, code: string): UiUdfParameter | undefi
     if (argument.kind === ARGUMENT_NAME && !attributeName) attributeName = argument.value;
     else if (argument.kind === ARGUMENT_TYPE && !attributeType) attributeType = argument.value;
     else if (argument.kind === ARGUMENT_VALUE && !inputType) inputType = argument.value;
-    else return undefined;
+    else if (argument.kind === ARGUMENT_CHOICES && !sawChoices) {
+      sawChoices = true;
+      choices = argument.value;
+    } else return undefined;
   }
 
   // What a resource parameter receives is a directory path, so it has to be a string.
-  return createUiParameter(attributeName, attributeType, inputType);
+  return createUiParameter(attributeName, attributeType, inputType, choices);
 }
 
 function readUiParameterArguments(argumentList: ParserSyntaxNode, code: string): UiParameterArgument[] | undefined {
@@ -283,7 +303,35 @@ function readUiParameterArgument(
     const inputType = readResource(value, code);
     return inputType ? { kind: ARGUMENT_VALUE, value: inputType } : undefined;
   }
+  if (key === ARGUMENT_CHOICES) {
+    // Deliberately never undefined: an unreadable set of choices is a parameter that renders
+    // as a plain text box, not a parameter that disappears. Returning undefined here would
+    // abort the whole call, and the row -- along with the value the user had already filled
+    // in -- is rebuilt from this parse.
+    return { kind: ARGUMENT_CHOICES, value: readChoices(value, code) };
+  }
   return undefined;
+}
+
+/**
+ * The strings in a `choices=[...]` (or `(...)`) literal, or undefined when this is anything
+ * else: a name, a comprehension, a half-typed list. Duplicates and blanks make the whole set
+ * unreadable rather than silently offering a broken dropdown; pytexera rejects the same sets.
+ */
+function readChoices(value: ParserSyntaxNode, code: string): ReadonlyArray<string> | undefined {
+  if (value.name !== PYTHON_NODE.ARRAY_EXPRESSION && value.name !== PYTHON_NODE.TUPLE_EXPRESSION) {
+    return undefined;
+  }
+  const elements = getChildren(value).filter(node => !CHOICES_DELIMITER_NODES.has(node.name));
+  if (elements.length === 0) return undefined;
+  const choices: string[] = [];
+  for (const element of elements) {
+    if (element.name !== PYTHON_NODE.STRING) return undefined;
+    const choice = readString(code.slice(element.from, element.to));
+    if (choice === undefined || choice.trim() === "") return undefined;
+    choices.push(choice);
+  }
+  return new Set(choices).size === choices.length ? choices : undefined;
 }
 
 function readArguments(argumentList: ParserSyntaxNode, code: string): ParsedArgument[] {
@@ -345,10 +393,54 @@ function readMemberPath(node: ParserSyntaxNode, code: string): string[] | undefi
   return parts.length ? parts : undefined;
 }
 
+/**
+ * The value of a Python str literal: prefix and quotes stripped and escapes decoded, so a choice
+ * reads here as the running UDF sees it -- `"caf\u00e9"` is `café` to pytexera, and a copy that
+ * kept the backslashes would never match the value the user picked. A raw string keeps its
+ * backslashes, as it does in Python; a bytes or f-string literal is not a str and reads as
+ * nothing, which is what pytexera makes of it too.
+ */
 function readString(input: string): string | undefined {
-  return input
+  const match = input
     .trim()
-    .match(/^[rRuU]*(?:"""([\s\S]*)"""|'''([\s\S]*)'''|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/)
-    ?.slice(1)
-    .find(value => value !== undefined);
+    .match(/^([rRuUbBfF]*)(?:"""([\s\S]*)"""|'''([\s\S]*)'''|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/);
+  if (!match) return undefined;
+  const prefix = match[1].toLowerCase();
+  if (prefix.includes("b") || prefix.includes("f")) return undefined;
+  // Exactly one of the four quoted groups matched; an empty literal matches as "", not undefined.
+  const body = match.slice(2).find(value => value !== undefined) as string;
+  return prefix.includes("r") ? body : decodePythonEscapes(body);
+}
+
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  a: "\x07",
+  b: "\b",
+  f: "\f",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+};
+
+/**
+ * Python's escape sequences in a non-raw str literal. An escape Python does not know keeps its
+ * backslash, as Python keeps it; `\N{NAME}` needs the Unicode name table and is left as written.
+ */
+function decodePythonEscapes(body: string): string {
+  return body.replace(
+    /\\(?:(x[0-9A-Fa-f]{2})|(u[0-9A-Fa-f]{4})|(U[0-9A-Fa-f]{8})|([0-7]{1,3})|(\r?\n)|(N\{[^}]*\})|([\s\S]))/g,
+    (whole, hex, u16, u32, octal, newline, named, other) => {
+      if (hex) return String.fromCharCode(parseInt(hex.slice(1), 16));
+      if (u16) return String.fromCharCode(parseInt(u16.slice(1), 16));
+      if (u32) return String.fromCodePoint(parseInt(u32.slice(1), 16));
+      if (octal) return String.fromCharCode(parseInt(octal, 8));
+      // A backslash before a line break joins the two lines.
+      if (newline) return "";
+      if (named) return whole;
+      return SIMPLE_ESCAPES[other] ?? whole;
+    }
+  );
 }
