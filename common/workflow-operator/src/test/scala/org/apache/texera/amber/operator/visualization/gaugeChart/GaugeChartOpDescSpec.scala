@@ -19,14 +19,15 @@
 
 package org.apache.texera.amber.operator.visualization.gaugeChart
 
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.verifyStandaloneChartCases
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class GaugeChartOpDescSpec extends AnyFlatSpec with Matchers {
+class GaugeChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   "GaugeChartOpDesc.operatorInfo" should
     "advertise the name and Financial visualization group" in {
@@ -49,9 +50,7 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with Matchers {
   "GaugeChartOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new GaugeChartOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "GaugeChartOpDesc.generatePythonCode" should "emit a Plotly Indicator figure" in {
@@ -125,5 +124,41 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with Matchers {
     d.steps shouldBe null
 
     d.generatePythonCode() should include("valid_steps = []")
+  }
+
+  // The operator draws inside a try and answers anything it did not foresee with
+  // a page. Without the same catch, a column that is not in the table reaches
+  // pandas as a KeyError and ends the whole exported run, not just this chart.
+  "GaugeChartOpDesc.generateStandaloneCode" should
+    "answer what it cannot draw the way the operator answers it" taggedAs NeedsPythonPackages in {
+    val d = new GaugeChartOpDesc
+    d.value = "score"
+    verifyStandaloneChartCases(
+      "gauge",
+      d.generateStandaloneCode(),
+      casesScript = """cases = {
+          |    "good": pd.DataFrame({"score": [42.0]}),
+          |    "missing": pd.DataFrame({"other": [42.0]}),
+          |    "empty": pd.DataFrame({"score": []}),
+          |    "nulls": pd.DataFrame({"score": [None, None]}),
+          |}""".stripMargin,
+      verdictBody = """    if "General error" in page:
+          |        verdict = "GENERAL_ERROR"
+          |    elif "Input table is empty" in page:
+          |        verdict = "EMPTY"
+          |    elif "No non-null rows" in page:
+          |        verdict = "NO_ROWS"
+          |    elif "Gauge chart is not available" in page:
+          |        verdict = "OTHER_PAGE"
+          |    else:
+          |        verdict = "CHART"""".stripMargin,
+      expectedVerdicts = Map(
+        "missing" -> "GENERAL_ERROR",
+        "empty" -> "EMPTY",
+        "nulls" -> "NO_ROWS",
+        "good" -> "CHART"
+      ),
+      timeoutMessage = "Gauge driver timed out after 120s"
+    )
   }
 }

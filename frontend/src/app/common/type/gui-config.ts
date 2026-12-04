@@ -46,10 +46,12 @@ export interface GuiConfig {
   activeTimeInMinutes: number;
   copilotEnabled: boolean;
   operatorRecommendationEnabled: boolean;
+  aiFixModel: string;
   limitColumns: number;
   attributionEnabled: boolean;
   pythonNotebookMigrationEnabled: boolean;
   pythonNotebookMigrationTimeoutMinutes: number;
+  rNotebookMigrationEnabled: boolean;
   deploymentVersionCheckEnabled: boolean;
 }
 

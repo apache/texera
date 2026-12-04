@@ -15,7 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import numbers
+
 import pandas
+import pyarrow as pa
 from pampy import match
 from typing import Iterator, TypeVar, List
 
@@ -24,7 +27,37 @@ from core.models import Tuple, TupleLike
 TableLike = TypeVar("TableLike", pandas.DataFrame, List[TupleLike])
 
 
+def _holds_integers_and_a_null(values) -> bool:
+    """Whether every value is an integer or None, with at least one of each.
+    A bool is an int in Python but not an integer column."""
+    holds_null = holds_integer = False
+    for value in values:
+        if value is None:
+            holds_null = True
+        elif isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            return False
+        else:
+            holds_integer = True
+    return holds_null and holds_integer
+
+
 class Table(pandas.DataFrame):
+    @staticmethod
+    def empty_of(schema) -> "Table":
+        """
+        The declared columns with no rows under them.
+
+        ``from_tuple_likes`` reads the column names off the tuples it is given,
+        so with none to read it produces a frame of no columns at all, and an
+        operator naming any of its own columns raises KeyError. A port that
+        carried no rows still has a schema, and this is what it looks like as a
+        table. Building it through Arrow gives each column the dtype it would
+        have had with rows in it.
+        """
+        return Table(
+            pa.Table.from_pylist([], schema=schema.as_arrow_schema()).to_pandas()
+        )
+
     @staticmethod
     def from_table(table):
         return table
@@ -50,7 +83,21 @@ class Table(pandas.DataFrame):
 
             records.append(tuple_.get_fields())
 
-        return pandas.DataFrame.from_records(records, columns=column_names)
+        df = pandas.DataFrame.from_records(records, columns=column_names)
+        # from_records turns an integer column holding a None into float64,
+        # which rounds every value past 2**53. Only such columns are rebuilt,
+        # as nullable Int64, so a column without a null keeps its int64. Only a
+        # float64 column can be one, so no other column is scanned.
+        for i, name in enumerate(column_names or []):
+            if df.dtypes.iloc[i] != "float64":
+                continue
+            values = [record[i] for record in records]
+            if _holds_integers_and_a_null(values):
+                try:
+                    df[name] = pandas.array(values, dtype="Int64")
+                except OverflowError:
+                    pass
+        return df
 
     def __init__(self, table_like):
         df: pandas.DataFrame
@@ -78,8 +125,7 @@ class Table(pandas.DataFrame):
     def __eq__(self, other: "Table") -> bool:
         if isinstance(other, Table):
             return all(a == b for a, b in zip(self.as_tuples(), other.as_tuples()))
-        else:
-            return super().__eq__(other).all()
+        return super().__eq__(other).all()
 
 
 def all_output_to_tuple(output) -> Iterator[Tuple]:

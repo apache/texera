@@ -55,10 +55,13 @@ export class MockGuiConfigService {
     activeTimeInMinutes: 15,
     copilotEnabled: false,
     operatorRecommendationEnabled: false,
+
+    aiFixModel: "claude-haiku-4.5",
     limitColumns: 15,
     attributionEnabled: false,
     pythonNotebookMigrationEnabled: false,
     pythonNotebookMigrationTimeoutMinutes: 10,
+    rNotebookMigrationEnabled: false,
     deploymentVersionCheckEnabled: false,
   };
 

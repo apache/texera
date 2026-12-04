@@ -20,6 +20,7 @@
 package org.apache.texera.service.util
 
 import io.fabric8.kubernetes.api.model.metrics.v1beta1.{
+  ContainerMetrics,
   ContainerMetricsBuilder,
   PodMetrics,
   PodMetricsBuilder,
@@ -29,6 +30,9 @@ import io.fabric8.kubernetes.api.model.metrics.v1beta1.{
 import io.fabric8.kubernetes.api.model.{
   Container,
   ContainerBuilder,
+  Node,
+  NodeList,
+  NodeListBuilder,
   Pod,
   PodBuilder,
   PodList,
@@ -37,6 +41,8 @@ import io.fabric8.kubernetes.api.model.{
   ResourceRequirementsBuilder
 }
 import io.fabric8.kubernetes.client.dsl.{
+  AnyNamespaceOperation,
+  FilterWatchListDeletable,
   MetricAPIGroupDSL,
   MixedOperation,
   NamespaceableResource,
@@ -121,18 +127,25 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
       .endMetadata()
       .build()
 
-  private def podMetrics(cuid: Int, cpu: String, memory: String): PodMetrics =
+  private def containerMetrics(name: String, cpu: String, memory: String): ContainerMetrics =
+    new ContainerMetricsBuilder()
+      .withName(name)
+      .withUsage(Map("cpu" -> new Quantity(cpu), "memory" -> new Quantity(memory)).asJava)
+      .build()
+
+  private def podMetricsOf(cuid: Int, containers: Seq[ContainerMetrics]): PodMetrics =
     new PodMetricsBuilder()
       .withNewMetadata()
       .withName(KubernetesClient.generatePodName(cuid))
       .endMetadata()
-      .addToContainers(
-        new ContainerMetricsBuilder()
-          .withName("main")
-          .withUsage(Map("cpu" -> new Quantity(cpu), "memory" -> new Quantity(memory)).asJava)
-          .build()
-      )
+      .addAllToContainers(containers.asJava)
       .build()
+
+  private def podMetrics(cuid: Int, cpu: String, memory: String): PodMetrics =
+    podMetricsOf(
+      cuid,
+      Seq(containerMetrics(KubernetesClient.ComputeUnitContainerName, cpu, memory))
+    )
 
   "generatePodName" should "prefix the cuid with computing-unit" in {
     KubernetesClient.generatePodName(42) shouldBe "computing-unit-42"
@@ -267,6 +280,18 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     metrics(KubernetesClient.generatePodName(1)) shouldBe Map("cpu" -> "250m", "memory" -> "128Mi")
   }
 
+  // A Linkerd proxy sidecar reports the same cpu/memory keys, so merging every container let
+  // whichever the metrics API listed last stand in for the unit.
+  it should "report only the computing unit's container, whatever order a sidecar comes in" in {
+    val unit = containerMetrics(KubernetesClient.ComputeUnitContainerName, "250m", "128Mi")
+    val proxy = containerMetrics("linkerd-proxy", "3m", "20Mi")
+    for (containers <- Seq(Seq(unit, proxy), Seq(proxy, unit))) {
+      val metrics = KubernetesClient.metricsByPodName(Seq(podMetricsOf(1, containers)))
+      metrics(KubernetesClient.generatePodName(1)) shouldBe
+        Map("cpu" -> "250m", "memory" -> "128Mi")
+    }
+  }
+
   // ── namespace-wide wrappers, driven through a stubbed fabric8 client ──
   // These pin the fabric8 fluent-chain plumbing (list() / top().pods().metrics()); the value
   // transform they delegate to is already pinned by the snapshotsByPodName / metricsByPodName
@@ -291,6 +316,43 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     k8s.getPodMetrics(1) shouldBe Map("cpu" -> "250m", "memory" -> "128Mi")
     k8s.getPodMetrics(999) shouldBe empty
   }
+
+  // ── cluster-wide capacity ──
+  // The stub answers only the all-namespace, unfinished-pod chain, so a wrapper that lists one
+  // namespace or skips the selectors fails; the arithmetic is pinned by ClusterCapacitySpec.
+
+  private def clusterClient(nodes: Seq[Node], pods: Seq[Pod]): Fabric8Client = {
+    val client = stubbedClient(Seq.empty, Seq.empty)
+
+    val nodeOp = mock(classOf[NonNamespaceOperation[_, _, _]])
+      .asInstanceOf[NonNamespaceOperation[Node, NodeList, Resource[Node]]]
+    when(client.nodes()).thenReturn(nodeOp)
+    when(nodeOp.list()).thenReturn(new NodeListBuilder().addAllToItems(nodes.asJava).build())
+
+    def filterable() =
+      mock(classOf[FilterWatchListDeletable[_, _, _]])
+        .asInstanceOf[FilterWatchListDeletable[Pod, PodList, PodResource]]
+    val podsAnywhere = mock(classOf[AnyNamespaceOperation[_, _, _]])
+      .asInstanceOf[AnyNamespaceOperation[Pod, PodList, PodResource]]
+    val notSucceeded = filterable()
+    val notFinished = filterable()
+    when(client.pods().inAnyNamespace()).thenReturn(podsAnywhere)
+    when(podsAnywhere.withoutField("status.phase", "Succeeded")).thenReturn(notSucceeded)
+    when(notSucceeded.withoutField("status.phase", "Failed")).thenReturn(notFinished)
+    when(notFinished.list()).thenReturn(new PodListBuilder().addAllToItems(pods.asJava).build())
+
+    client
+  }
+
+  "getClusterCapacity" should "aggregate every node against the unfinished pods of every namespace" in {
+    val node = ClusterCapacitySpec.node("node-1", cpu = "4", memory = "16Gi")
+    val systemPod = ClusterCapacitySpec.pod("coredns", Some("node-1"), Seq(Map("cpu" -> "100m")))
+
+    val capacity = new KubernetesClient(clusterClient(Seq(node), Seq(systemPod))).getClusterCapacity
+
+    capacity.cpu shouldBe ResourceCapacity(total = 4000, allocated = 100, available = 3900)
+  }
+
   // ── single-pod lookups, creation and deletion ──
   // These reach the rest of the fluent chain: withName(...).get() for the lookups,
   // resource(pod).inNamespace(...).create() for creation, and .delete() for removal. Everything
@@ -306,25 +368,33 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     (client, podResource)
   }
 
-  /** A pod carrying one container whose resource limits are set. */
-  private def podWithLimits(cuid: Int, limits: Map[String, String]): Pod =
+  private def containerWithLimits(name: String, limits: Map[String, String]): Container =
+    new ContainerBuilder()
+      .withName(name)
+      .withResources(
+        new ResourceRequirementsBuilder()
+          .withLimits(limits.map { case (k, v) => k -> new Quantity(v) }.asJava)
+          .build()
+      )
+      .build()
+
+  /** A pod whose containers, in this order, carry the given resource limits. */
+  private def podWithContainers(cuid: Int, containers: Seq[Container]): Pod =
     new PodBuilder()
       .withNewMetadata()
       .withName(KubernetesClient.generatePodName(cuid))
       .endMetadata()
       .withNewSpec()
-      .addToContainers(
-        new ContainerBuilder()
-          .withName("main")
-          .withResources(
-            new ResourceRequirementsBuilder()
-              .withLimits(limits.map { case (k, v) => k -> new Quantity(v) }.asJava)
-              .build()
-          )
-          .build()
-      )
+      .addAllToContainers(containers.asJava)
       .endSpec()
       .build()
+
+  /** A pod carrying only the computing unit container, with its resource limits set. */
+  private def podWithLimits(cuid: Int, limits: Map[String, String]): Pod =
+    podWithContainers(
+      cuid,
+      Seq(containerWithLimits(KubernetesClient.ComputeUnitContainerName, limits))
+    )
 
   "generatePodURI" should "address the pod through its headless service inside the namespace" in {
     // The URI is how a computing unit is reached once it is up, so every segment matters: a pod
@@ -352,7 +422,7 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     new KubernetesClient(clientWithNamedPod(name, null)._1).podExists(2) shouldBe false
   }
 
-  "getPodLimits" should "read the first container's limits and fall back to an empty map" in {
+  "getPodLimits" should "read the unit container's limits and fall back to an empty map" in {
     val name = KubernetesClient.generatePodName(3)
     val withLimits =
       clientWithNamedPod(name, podWithLimits(3, Map("cpu" -> "2", "memory" -> "4Gi")))._1
@@ -360,6 +430,23 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
 
     new KubernetesClient(withLimits).getPodLimits(3) shouldBe Map("cpu" -> "2", "memory" -> "4Gi")
     new KubernetesClient(missing).getPodLimits(3) shouldBe empty
+  }
+
+  // Without native sidecars, Linkerd puts its proxy first in the container list.
+  it should "read the unit container even when a sidecar comes first" in {
+    val name = KubernetesClient.generatePodName(3)
+    val sidecarFirst = podWithContainers(
+      3,
+      Seq(
+        containerWithLimits("linkerd-proxy", Map("cpu" -> "100m", "memory" -> "250Mi")),
+        containerWithLimits(
+          KubernetesClient.ComputeUnitContainerName,
+          Map("cpu" -> "2", "memory" -> "4Gi")
+        )
+      )
+    )
+    new KubernetesClient(clientWithNamedPod(name, sidecarFirst)._1).getPodLimits(3) shouldBe
+      Map("cpu" -> "2", "memory" -> "4Gi")
   }
 
   "createPod" should "refuse to overwrite a pod that already exists" in {
