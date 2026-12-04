@@ -2393,7 +2393,7 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
           operator === null
             ? of(null)
             : this.operatorRecommendationService
-                .getRecommendations(operator)
+                .getRecommendations(operator, operator.outputPorts[0]?.portID)
                 .pipe(map(recommendations => ({ operator, recommendations })))
         ),
         untilDestroyed(this)
@@ -2536,7 +2536,7 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
       newOperatorID = this.operatorRecommendationService.materialize(
         sourceOperator,
         this.nextOperatorSuggestion.sourceOutputPortID,
-        recommendation.operatorType
+        recommendation
       );
     }
     this.closeNextOperatorSuggestions();

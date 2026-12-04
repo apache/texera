@@ -27,12 +27,19 @@ import { JointUIService } from "../joint-ui/joint-ui.service";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 
 /**
- * A single operator suggestion returned by the agent-service `/api/recommend`
- * endpoint (apache/texera#5240). Mirrors the backend `OperatorRecommendation`.
+ * A single operator suggestion returned by the agent-service
+ * `/api/operator-recommendations` endpoint (apache/texera#5240). Mirrors the
+ * backend `OperatorRecommendation`.
  */
 export interface OperatorRecommendation {
-  /** Recommended operator type (validated against the live catalog when available). */
+  /** Recommended operator type, present in the backend's operator catalog. */
   operatorType: string;
+  /**
+   * Input port of the recommended operator that the source port should be wired
+   * to (`input-<index>`). Matters for multi-input operators such as Sklearn
+   * Prediction, whose first port takes a trained model and second takes data.
+   */
+  targetPortID: string;
   /** Confidence in `[0, 1]`, monotonically non-increasing down the list. */
   score: number;
   /** Short, human-readable rationale shown alongside the suggested operator. */
@@ -41,7 +48,7 @@ export interface OperatorRecommendation {
   userFriendlyName?: string;
 }
 
-interface RecommendationResponse {
+interface OperatorRecommendationResponse {
   recommendations: OperatorRecommendation[];
   strategy: "hardcoded" | "llm";
 }
@@ -59,7 +66,7 @@ interface RecommendationResponse {
   providedIn: "root",
 })
 export class OperatorRecommendationService {
-  private static readonly RECOMMEND_API_URL = "/api/recommend";
+  private static readonly RECOMMEND_API_URL = "/api/operator-recommendations";
 
   // Horizontal gap between the source operator and a materialized suggestion.
   private static readonly MATERIALIZE_GAP_X = 100;
@@ -80,29 +87,33 @@ export class OperatorRecommendationService {
    * Fetch ranked next-operator suggestions for the operator just added.
    *
    * Returns an empty list (never errors) when the feature is disabled, the
-   * operator has no output port to suggest from, or the backend call fails.
+   * operator has no output port to suggest from, or the backend call fails. The
+   * backend itself also answers with an empty list when it cannot check its
+   * suggestions, such as while its operator catalog is still loading.
    *
    * How many suggestions come back is the backend's call: it defaults to three and
    * clamps any larger requested limit, so there is nothing useful to send from here.
+   * The request carries the signed-in user's token, which the backend requires,
+   * through the app-wide JWT interceptor.
    *
    * @param operator the operator that was just added to the canvas
+   * @param sourceOutputPortID the output port suggestions will be wired from;
+   *   defaults to the operator's first output port
    */
-  public getRecommendations(operator: OperatorPredicate): Observable<OperatorRecommendation[]> {
+  public getRecommendations(
+    operator: OperatorPredicate,
+    sourceOutputPortID: string | undefined = operator.outputPorts[0]?.portID
+  ): Observable<OperatorRecommendation[]> {
     // An operator with no output ports has no port to anchor suggestions on,
     // so we skip the backend call.
-    if (!this.isEnabled() || operator.outputPorts.length === 0) {
+    if (!this.isEnabled() || sourceOutputPortID === undefined) {
       return of([]);
     }
 
-    const existingOperatorTypes = this.workflowActionService
-      .getTexeraGraph()
-      .getAllOperators()
-      .map(op => op.operatorType);
-
     return this.http
-      .post<RecommendationResponse>(OperatorRecommendationService.RECOMMEND_API_URL, {
+      .post<OperatorRecommendationResponse>(OperatorRecommendationService.RECOMMEND_API_URL, {
         operatorType: operator.operatorType,
-        existingOperatorTypes,
+        sourcePortID: sourceOutputPortID,
       })
       .pipe(
         map(response => response.recommendations ?? []),
@@ -113,25 +124,27 @@ export class OperatorRecommendationService {
 
   /**
    * Turn a chosen suggestion into a real operator: create it just to the right
-   * of the source operator and link the source's output port to the new
-   * operator's first input port. Added as a single undoable action.
+   * of the source operator and link the source's output port to the input port
+   * the backend named for it. Added as a single undoable action.
    *
-   * The backend only validates suggestions against the operator catalog when its
-   * own catalog is initialized, so an unknown `recommendedType` can reach us and
-   * make `getNewOperatorPredicate` throw. Materializing is a click on an ambient
-   * hint, not an action the user asked to be told about, so a failure leaves the
-   * canvas untouched and returns `undefined` rather than surfacing an error.
+   * The backend only suggests operators in its own catalog, but the frontend's
+   * catalog can still disagree with it (for example during a rolling deploy), so
+   * an unknown type can make `getNewOperatorPredicate` throw. Materializing is a
+   * click on an ambient hint, not an action the user asked to be told about, so a
+   * failure leaves the canvas untouched and returns `undefined` rather than
+   * surfacing an error.
    *
    * @param sourceOperator the operator the suggestion was made from
    * @param sourceOutputPortID the output port the suggestion was anchored on
-   * @param recommendedType the operator type the user clicked
+   * @param recommendation the suggestion the user clicked
    * @returns the new operator's ID, or `undefined` if it could not be created
    */
   public materialize(
     sourceOperator: OperatorPredicate,
     sourceOutputPortID: string,
-    recommendedType: string
+    recommendation: OperatorRecommendation
   ): string | undefined {
+    const recommendedType = recommendation.operatorType;
     try {
       const newOperator = this.workflowUtilService.getNewOperatorPredicate(recommendedType);
 
@@ -144,13 +157,17 @@ export class OperatorRecommendationService {
       };
 
       const links: OperatorLink[] = [];
-      // Every recommended successor has an input port, but guard defensively so a
-      // stale rule can never throw on the canvas.
-      if (newOperator.inputPorts.length > 0) {
+      // The backend only suggests operators with an input port, and names the one
+      // to wire to. Fall back to the first input port if this frontend's operator
+      // has no port by that ID, and guard against having none at all, so a
+      // catalog mismatch can never throw on the canvas.
+      const targetPort =
+        newOperator.inputPorts.find(port => port.portID === recommendation.targetPortID) ?? newOperator.inputPorts[0];
+      if (targetPort) {
         links.push({
           linkID: this.workflowUtilService.getLinkRandomUUID(),
           source: { operatorID: sourceOperator.operatorID, portID: sourceOutputPortID },
-          target: { operatorID: newOperator.operatorID, portID: newOperator.inputPorts[0].portID },
+          target: { operatorID: newOperator.operatorID, portID: targetPort.portID },
         });
       }
 

@@ -3191,7 +3191,9 @@ describe("Ambient Operator Recommender", () => {
   let dragDropService: DragDropService;
   let getRecommendationsSpy: MockInstance;
 
-  const mockRecommendations = [{ operatorType: "NlpSentiment", score: 0.9, reason: "Analyze the text" }];
+  const mockRecommendations: OperatorRecommendation[] = [
+    { operatorType: "NlpSentiment", targetPortID: "input-0", score: 0.9, reason: "Analyze the text" },
+  ];
 
   // The recommender listens to the drag-drop service's drop stream. Push the
   // dropped operator through directly rather than driving a real drag gesture,
