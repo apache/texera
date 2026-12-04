@@ -115,7 +115,7 @@ jobs:
           - os: windows-latest
             arch: x64
         node-version:
-          - 24.19.0
+          - 24.22.3
     steps:
       - name: Checkout Texera
         uses: actions/checkout@v7
@@ -1186,7 +1186,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        bun-version: ["1.3.3"]
+        bun-version: ["1.4.5"]
     defaults:
       run:
         working-directory: agent-service
@@ -1344,7 +1344,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           # Matches the frontend job's pinned Node.
-          node-version: 24.19.0
+          node-version: 24.22.3
       - name: Prepare Yarn 1.22.22
         # The package ships a classic (v1) lockfile; pin the matching Yarn
         # via corepack rather than relying on the runner image's bundled
