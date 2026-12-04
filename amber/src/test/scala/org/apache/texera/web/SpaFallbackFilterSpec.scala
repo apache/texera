@@ -19,7 +19,7 @@
 
 package org.apache.texera.web
 
-import org.apache.texera.web.SpaFallbackFilter.{isAppRoute, IndexPath}
+import org.apache.texera.web.SpaFallbackFilter.{contextRelativePath, isAppRoute, IndexPath}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -208,6 +208,22 @@ class SpaFallbackFilterSpec extends AnyFlatSpec with Matchers {
     )
 
     // The dispatcher resolves against the context, so the path handed to it stays `/index.html`.
+    dispatchedTo.toSeq shouldBe Seq(IndexPath)
+    forwarded.get() shouldBe true
+    chained.get() shouldBe false
+  }
+
+  // A request for the bare context (`/twitter`, no trailing slash) has a request URI equal to
+  // the context path, so the path within the context would be empty: it is the context's root.
+  it should "take the bare context path as the root, and forward it to the index" in {
+    val dispatchedTo = mutable.ListBuffer.empty[String]
+    val forwarded = new AtomicBoolean(false)
+    val chained = new AtomicBoolean(false)
+    val request = httpRequest("GET", "/twitter", dispatchedTo, forwarded, "/twitter")
+
+    contextRelativePath(request) shouldBe "/"
+    new SpaFallbackFilter().doFilter(request, httpResponse(), recordingChain(chained))
+
     dispatchedTo.toSeq shouldBe Seq(IndexPath)
     forwarded.get() shouldBe true
     chained.get() shouldBe false

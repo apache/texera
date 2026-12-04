@@ -55,12 +55,15 @@ object SpaFallbackFilter {
   }
 
   /**
-    * The request's path within the servlet context. `getRequestURI` carries the context path, and
-    * the web application can be mounted under one (`applicationContextPath` in web-config.yml),
-    * where `/<context>/api/...` would otherwise read as an app route.
+    * The request's path within the servlet context, always starting with `/`. `getRequestURI`
+    * carries the context path, and the web application can be mounted under one
+    * (`applicationContextPath` in web-config.yml), where `/<context>/api/...` would otherwise read
+    * as an app route; a request for the bare context (`/<context>`) is its root.
     */
-  def contextRelativePath(request: HttpServletRequest): String =
-    request.getRequestURI.substring(request.getContextPath.length)
+  def contextRelativePath(request: HttpServletRequest): String = {
+    val path = request.getRequestURI.substring(request.getContextPath.length)
+    if (path.isEmpty) "/" else path
+  }
 }
 
 /**
