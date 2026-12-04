@@ -355,5 +355,14 @@ lazy val TexeraProject = (project in file("."))
   )
   .settings(
     name := "texera",
-    publishMavenStyle := true
+    publishMavenStyle := true,
+    // Release artifacts without a Java distribution. Their Dockerfiles collect
+    // the bundled packages' metadata into license-inputs/ and run
+    // `licenseAssemble <image>`; see project/licensing/README.md.
+    licenseArtifacts += "agent-service" -> LicenseArtifact(
+      "the agent-service Docker image",
+      inventories = Seq(LicenseInventory(LicenseEcosystem.Npm, file("license-inputs/agent-service.json"))),
+      includeDist = false,
+      properties = Map("npmLocation" -> "npm packages are installed under node_modules/ and run by Bun.")
+    )
   )

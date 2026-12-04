@@ -1,0 +1,49 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Check component licenses
+description: >-
+  Fails if a component in a Python or npm inventory has a license the build's
+  license automation cannot resolve, or one the ASF does not allow, so a
+  dependency change is caught at PR time rather than when its image is built.
+  See project/licensing/README.md.
+
+inputs:
+  ecosystem:
+    description: "pypi or npm"
+    required: true
+  inventory:
+    description: "Path of the inventory, relative to the repository root"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Setup JDK
+      uses: actions/setup-java@v5
+      with:
+        distribution: "temurin"
+        java-version: 17
+    - name: Setup sbt launcher
+      uses: sbt/setup-sbt@67d461eba2c4753196c230e02da850757ba4775e # v1.5.14
+    - uses: coursier/cache-action@95e5b1029b6b86e7bac033ee44a0697d8a527d2d # v8.1.1
+      with:
+        extraSbtFiles: '["*.sbt", "project/**.{scala,sbt}", "project/build.properties" ]'
+    - name: Resolve the inventory's licenses
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: sbt "licenseCheckInventory ${{ inputs.ecosystem }} ${{ inputs.inventory }}"

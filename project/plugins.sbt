@@ -22,9 +22,11 @@ addSbtPlugin("ch.epfl.scala" % "sbt-scalafix" % "0.14.7")
 // per-Scala-version compiler plugin — scalac-scoverage-plugin only
 // publishes up to 2.13.16, but Texera builds on 2.13.18.
 addSbtPlugin("com.github.sbt" % "sbt-jacoco" % "3.5.0")
-// License reporting for dependency compliance auditing
-// See: https://github.com/sbt/sbt-license-report
-addSbtPlugin("com.github.sbt" % "sbt-license-report" % "1.7.0")
+// Template engine of the license automation in project/src/main/scala/org/apache/texera/sbt/license,
+// which generates each dist's LICENSE and NOTICE (templates in project/licensing/templates).
+libraryDependencies += "org.freemarker" % "freemarker" % "2.3.34"
+// Tests of that license automation: sbt "reload plugins" test
+libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.19" % Test
 
 libraryDependencies += "com.thesamet.scalapb" %% "compilerplugin" % "0.11.20"
 addSbtPlugin("com.github.sbt" % "sbt-native-packager" % "1.11.7")

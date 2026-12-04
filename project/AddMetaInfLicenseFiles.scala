@@ -34,22 +34,9 @@ object AddMetaInfLicenseFiles {
 
   private lazy val rootDir = LocalRootProject / baseDirectory
 
-  private val ThirdPartyHeader = "THIRD-PARTY DEPENDENCIES"
-
   /** Extract the Apache 2.0 license text (before the THIRD-PARTY section) from root LICENSE. */
-  private def apacheLicenseText(rootDir: File): String = {
-    val lines = IO.readLines(rootDir / "LICENSE")
-    val headerIndex = lines.indexWhere(_.trim == ThirdPartyHeader)
-    val cutoffIndex =
-      if (headerIndex >= 0) {
-        // Cut at the "---" delimiter line preceding the header
-        val delimiterIndex = lines.lastIndexWhere(_.startsWith("---"), headerIndex - 1)
-        if (delimiterIndex >= 0) delimiterIndex else headerIndex
-      } else {
-        lines.length
-      }
-    lines.take(cutoffIndex).mkString("\n").trim + "\n"
-  }
+  private def apacheLicenseText(rootDir: File): String =
+    org.apache.texera.sbt.license.RootLicenseFiles.apacheLicenseText(rootDir)
 
   /** The vendored code section for workflow-operator (mbknor-jackson-jsonschema). */
   private def workflowOperatorVendoredSection(rootDir: File): String = {
@@ -119,36 +106,33 @@ object AddMetaInfLicenseFiles {
     }.taskValue
   )
 
-  /** Ships the module's per-module LICENSE-binary, NOTICE-binary, DISCLAIMER
-   *  (if present), and licenses/ at the Universal zip's top level. The
-   *  per-module files describe only the third-party content actually
-   *  bundled in this module's dist zip; the licenses/ directory at the
-   *  repo root is shared by all dist zips. DISCLAIMER is optional (it
-   *  will be removed at graduation). */
+  /** Ships the distribution's generated LICENSE and NOTICE (see
+   *  org.apache.texera.sbt.license.LicenseAutomationPlugin), DISCLAIMER (if
+   *  present), and licenses/ at the Universal zip's top level. The generated
+   *  files describe only the third-party content actually bundled in this
+   *  module's dist zip; the licenses/ directory at the repo root is shared by
+   *  all dist zips. DISCLAIMER is optional (it will be removed at graduation).
+   *
+   *  @param generated the generated files, each shipped under its own file name */
   def distMappings(
     existing: Seq[(File, String)],
     rootDir: File,
-    licenseBinary: File,
-    noticeBinary: File
+    generated: Seq[File]
   ): Seq[(File, String)] = {
     val disclaimerFile = rootDir / "DISCLAIMER"
     val licensesDir = rootDir / "licenses"
 
-    require(licenseBinary.isFile,
-      s"LICENSE-binary not found at $licenseBinary; required for binary-distribution packaging.")
-    require(noticeBinary.isFile,
-      s"NOTICE-binary not found at $noticeBinary; required for binary-distribution packaging.")
     require(licensesDir.isDirectory,
       s"licenses/ directory not found at $licensesDir; required for binary-distribution packaging.")
 
-    val reserved = Set("LICENSE", "NOTICE", "DISCLAIMER")
+    val reserved = Set("LICENSE", "NOTICE", "DISCLAIMER") ++ generated.map(_.getName)
     val filtered = existing.filterNot {
       case (_, path) => reserved.contains(path) || path.startsWith("licenses/")
     }
 
     val licenseTexts = (licensesDir ** "*.txt").get.map(f => f -> s"licenses/${f.getName}")
 
-    val base = Seq(licenseBinary -> "LICENSE", noticeBinary -> "NOTICE")
+    val base = generated.map(f => f -> f.getName)
     val disclaimer =
       if (disclaimerFile.isFile) Seq(disclaimerFile -> "DISCLAIMER")
       else Seq.empty

@@ -20,17 +20,41 @@ name := "amber"
 
 enablePlugins(JavaAppPackaging)
 
-// Ship LICENSE-binary, NOTICE-binary, DISCLAIMER, and the licenses/
-// directory at the top of the Universal dist zip.
-// See project/AddMetaInfLicenseFiles.scala. The Universal zip is jar-only,
-// so we ship LICENSE-binary-java; the dockerfile merges in
-// LICENSE-binary-python at image build time for coordinator/runner.
+// Ship the generated LICENSE and NOTICE, DISCLAIMER, and the licenses/
+// directory at the top of the Universal dist zip. LICENSE and NOTICE are
+// generated from the jars the dist bundles; see project/licensing/README.md.
 Universal / mappings := AddMetaInfLicenseFiles.distMappings(
   (Universal / mappings).value,
   (ThisBuild / baseDirectory).value,
-  baseDirectory.value / "LICENSE-binary-java",
-  baseDirectory.value / "NOTICE-binary"
+  licenseGenerate.value
 )
+licenseTemplateProperties += "distribution" ->
+  ("the WorkflowExecutionService (shared by texera-dashboard-service, " +
+    "texera-workflow-execution-coordinator, and texera-workflow-execution-runner)")
+
+// The images that ship this dist together with Python or npm packages. Their
+// Dockerfiles collect those packages' metadata into license-inputs/ and run
+// `WorkflowExecutionService/licenseAssemble <image>`; see project/licensing/README.md.
+licenseArtifacts ++= {
+  val python = LicenseInventory(LicenseEcosystem.PyPI, file("license-inputs/python.json"))
+  Map(
+    "computing-unit-master" -> LicenseArtifact(
+      "the computing-unit-master Docker image (texera-workflow-execution-coordinator)",
+      inventories = Seq(python),
+      // ships amber/src/main/python, the Python worker sources
+      ownContent = Seq("org.apache.texera:pyamber")
+    ),
+    "computing-unit-worker" -> LicenseArtifact(
+      "the computing-unit-worker Docker image (texera-workflow-execution-runner)",
+      inventories = Seq(python)
+    ),
+    "texera-web-application" -> LicenseArtifact(
+      "the texera-web-application Docker image (texera-dashboard-service)",
+      inventories = Seq(LicenseInventory(LicenseEcosystem.Npm, file("license-inputs/frontend.json"))),
+      ownContent = Seq("org.apache.texera:frontend")
+    )
+  )
+}
 
 semanticdbEnabled := true
 semanticdbVersion := scalafixSemanticdb.revision

@@ -16,9 +16,9 @@
 # under the License.
 
 # Test- and dev-only Python dependencies. Installed in CI after the
-# LICENSE-binary snapshot is taken, so packages here never appear in
-# pip-licenses output and never need to be tracked in LICENSE-binary
-# / NOTICE-binary. Not installed by packaging.
+# license listing is taken, so packages here never appear in it (see
+# project/licensing/README.md). Not installed by packaging, so they never
+# appear in an image's LICENSE / NOTICE either.
 
 # pytest test runner and plugins.
 pytest==9.0.3

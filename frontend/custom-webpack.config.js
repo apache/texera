@@ -17,11 +17,29 @@
  * under the License.
  */
 
+const fs = require("fs");
 const path = require("path");
 const webpack = require("webpack");
 const { LicenseWebpackPlugin } = require("license-webpack-plugin");
 
 const nodeModule = (...segments) => path.resolve(__dirname, "node_modules", ...segments);
+// The text of a package's NOTICE file(s), for the generated NOTICE of the
+// images that ship this bundle (project/licensing/README.md). Apache-2.0
+// packages must have theirs passed on.
+const noticeText = (packageName) => {
+  const dir = nodeModule(...packageName.split("/"));
+  let names;
+  try {
+    names = fs.readdirSync(dir).filter((f) => /^notice(\.(txt|md))?$/i.test(f)).sort();
+  } catch {
+    return undefined;
+  }
+  const text = names
+    .map((f) => fs.readFileSync(path.join(dir, f), "utf8").replace(/\r\n?/g, "\n").trim())
+    .filter((t) => t.length > 0)
+    .join("\n\n");
+  return text || undefined;
+};
 const codingameCssRe = /node_modules[\\/](?:@codingame[\\/]monaco-vscode-[^\\/]+|monaco-editor|vscode)[\\/].*\.css$/;
 
 module.exports = {
@@ -111,6 +129,7 @@ module.exports = {
               name: m.packageJson.name,
               version: m.packageJson.version,
               license: m.licenseId,
+              notice: noticeText(m.packageJson.name),
             }))
             .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)),
           null,

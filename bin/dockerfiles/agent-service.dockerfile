@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/oven/bun:1.3.3-alpine@sha256:d2bc1fbc3afcd3d70afc2bb2544235bf559caae2a3084e9abed126e233797511
+FROM docker.io/oven/bun:1.3.3-alpine@sha256:d2bc1fbc3afcd3d70afc2bb2544235bf559caae2a3084e9abed126e233797511 AS app
 
 WORKDIR /app
 
@@ -38,8 +38,28 @@ RUN bun install --frozen-lockfile --production \
 COPY agent-service/src ./src
 COPY agent-service/tsconfig.json ./
 
-COPY agent-service/LICENSE-binary ./LICENSE
-COPY NOTICE ./NOTICE
+# List the installed npm packages with their license metadata, for the image's
+# LICENSE and NOTICE (project/licensing/README.md).
+FROM app AS npm-inventory
+COPY agent-service/bin/collect-licenses.ts ./bin/collect-licenses.ts
+RUN bun run bin/collect-licenses.ts > /tmp/agent-service.json
+
+# Assemble the image's LICENSE and NOTICE with the build's license automation.
+# Loading the build needs only its definition, not the modules' sources.
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-jammy-17.0.5_8_1.9.3_2.13.11@sha256:c20fad6183112843d6c87fd54bb9b507a424ab7893c6a570b1624acf2e0324c4 AS license
+WORKDIR /texera
+COPY project/ project/
+COPY build.sbt build.sbt
+COPY .jvmopts .jvmopts
+COPY LICENSE NOTICE ./
+COPY licenses/ licenses/
+COPY --from=npm-inventory /tmp/agent-service.json license-inputs/agent-service.json
+RUN sbt "licenseAssemble agent-service"
+
+FROM app
+
+COPY --from=license /texera/target/license/agent-service/LICENSE ./LICENSE
+COPY --from=license /texera/target/license/agent-service/NOTICE ./NOTICE
 COPY DISCLAIMER ./DISCLAIMER
 COPY licenses ./licenses
 
