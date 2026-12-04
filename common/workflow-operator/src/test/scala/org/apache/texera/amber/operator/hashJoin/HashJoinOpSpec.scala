@@ -26,6 +26,8 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
 class HashJoinOpSpec extends AnyFlatSpec {
+  import HashJoinTestFixtures._
+
   val build: Int = 0
   val probe: Int = 1
 
@@ -40,17 +42,9 @@ class HashJoinOpSpec extends AnyFlatSpec {
       .add(buildInputSchema)
   }
 
-  def tuple(name: String, n: Int, i: Option[Int]): Tuple = {
-    Tuple
-      .builder(schema(name, n))
-      .addSequentially(Array[Any](i.map(_.toString).orNull, i.map(_.toString).orNull))
-      .build()
-  }
-
-  def schema(name: String, n: Int = 1): Schema = {
-    Schema()
-      .add(new Attribute(name, AttributeType.STRING))
-      .add(new Attribute(name + "_" + n, AttributeType.STRING))
+  private def numberedTuple(name: String, suffix: Int, value: Option[Int]): Tuple = {
+    val cell = value.map(_.toString).orNull
+    row(name, cell, cell, suffix)
   }
 
   private def runJoin(
@@ -110,17 +104,14 @@ class HashJoinOpSpec extends AnyFlatSpec {
   }
 
   it should "work with basic two input streams with different buildAttributeName and probeAttributeName" in {
-    val opDesc = new HashJoinOpDesc[String]()
-    opDesc.buildAttributeName = "build_1"
-    opDesc.probeAttributeName = "probe_1"
-    opDesc.joinType = JoinType.INNER
+    val opDesc = descriptor(JoinType.INNER, "build_1", "probe_1")
     val inputSchemas = Map(PortIdentity() -> schema("build"), PortIdentity(1) -> schema("probe"))
 
     val result = runJoin(
       opDesc,
       inputSchemas,
-      buildTuples = (0 to 7).map(i => tuple("build", 1, Some(i))),
-      probeTuples = (5 to 9).map(i => tuple("probe", 1, Some(i)))
+      buildTuples = (0 to 7).map(i => numberedTuple("build", 1, Some(i))),
+      probeTuples = (5 to 9).map(i => numberedTuple("probe", 1, Some(i)))
     )
 
     assert(result.onFinishTuples.isEmpty)
@@ -129,18 +120,15 @@ class HashJoinOpSpec extends AnyFlatSpec {
   }
 
   it should "work with basic two input streams with the same buildAttributeName and probeAttributeName" in {
-    val opDesc = new HashJoinOpDesc[String]()
-    opDesc.buildAttributeName = "same"
-    opDesc.probeAttributeName = "same"
-    opDesc.joinType = JoinType.INNER
+    val opDesc = descriptor(JoinType.INNER, "same", "same")
     val inputSchemas =
       Map(PortIdentity() -> schema("same", 1), PortIdentity(1) -> schema("same", 2))
 
     val result = runJoin(
       opDesc,
       inputSchemas,
-      buildTuples = (0 to 7).map(i => tuple("same", 1, Some(i))),
-      probeTuples = (5 to 9).map(i => tuple("same", n = 2, Some(i)))
+      buildTuples = (0 to 7).map(i => numberedTuple("same", 1, Some(i))),
+      probeTuples = (5 to 9).map(i => numberedTuple("same", 2, Some(i)))
     )
 
     assert(result.onFinishTuples.isEmpty)
@@ -149,21 +137,34 @@ class HashJoinOpSpec extends AnyFlatSpec {
   }
 
   it should "work with basic two input streams with the same buildAttributeName and probeAttributeName with Full Outer Join" in {
-    val opDesc = new HashJoinOpDesc[String]()
-    opDesc.buildAttributeName = "same"
-    opDesc.probeAttributeName = "same"
-    opDesc.joinType = JoinType.FULL_OUTER
+    val opDesc = descriptor(JoinType.FULL_OUTER, "same", "same")
     val inputSchemas =
       Map(PortIdentity() -> schema("same", 1), PortIdentity(1) -> schema("same", 2))
 
     val result = runJoin(
       opDesc,
       inputSchemas,
-      buildTuples = (0 to 7).map(i => tuple("same", 1, Some(i))),
-      probeTuples = (5 to 9).map(_ => tuple("same", n = 2, None))
+      buildTuples = (0 to 7).map(i => numberedTuple("same", 1, Some(i))),
+      probeTuples = (5 to 9).map(_ => numberedTuple("same", 2, None))
     )
 
     assert(result.tuples.size == 5)
     assert(result.onFinishTuples.size == 8)
+  }
+}
+
+private[hashJoin] object HashJoinTestFixtures {
+  def schema(name: String, suffix: Int = 1): Schema =
+    Schema().add(name, AttributeType.STRING).add(s"${name}_$suffix", AttributeType.STRING)
+
+  def row(name: String, payload: String, key: String, suffix: Int = 1): Tuple =
+    Tuple.builder(schema(name, suffix)).addSequentially(Array[Any](payload, key)).build()
+
+  def descriptor(kind: JoinType, buildKey: String, probeKey: String): HashJoinOpDesc[String] = {
+    val desc = new HashJoinOpDesc[String]()
+    desc.buildAttributeName = buildKey
+    desc.probeAttributeName = probeKey
+    desc.joinType = kind
+    desc
   }
 }
