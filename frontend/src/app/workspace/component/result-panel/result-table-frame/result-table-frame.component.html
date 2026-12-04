@@ -18,13 +18,20 @@
 -->
 
 <div
-  *ngIf="(!currentResult || currentResult.length === 0) && !currentColumns?.length"
+  *ngIf="isReadRefused"
+  class="read-refused"
+  style="text-align: center">
+  <h4>Rows not available</h4>
+  <p>Another user started this run on a computing unit you cannot use, so its rows are not shown here.</p>
+</div>
+<div
+  *ngIf="!isReadRefused && (!currentResult || currentResult.length === 0) && !currentColumns?.length"
   style="text-align: center">
   <h4>Empty result set</h4>
   <p>Tip: enable the eye icon on the operator and execute the workflow to view its results.</p>
 </div>
 <div
-  [hidden]="!currentColumns"
+  [hidden]="isReadRefused || !currentColumns"
   class="result-table">
   <div
     class="column-search"

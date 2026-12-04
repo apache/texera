@@ -18,6 +18,7 @@
  */
 
 import { Injectable } from "@angular/core";
+import { HttpErrorResponse } from "@angular/common/http";
 import {
   isWebDataUpdate,
   isWebPaginationUpdate,
@@ -29,11 +30,11 @@ import {
 } from "../../types/execute-workflow.interface";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
-import { map, Observable, of, pairwise, ReplaySubject, Subject } from "rxjs";
-import { v4 as uuid } from "uuid";
+import { catchError, map, Observable, of, pairwise, ReplaySubject, Subject } from "rxjs";
 import { IndexableObject } from "../../types/result-table.interface";
 import { isDefined } from "../../../common/util/predicate";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
+import { StoredResultPageRequest, StoredResultService } from "./stored-result.service";
 
 /**
  * WorkflowResultService manages the result data of a workflow execution.
@@ -53,9 +54,15 @@ export class WorkflowResultService {
   private resultInitiateStream = new Subject<string>();
   // emits when clearResults() drops cached results, so the UI can drop stale frames
   private resultClearedStream = new Subject<void>();
+  // the execution the latest pushed update belongs to, whose pages are read from result-service
+  private executionId: number | undefined;
 
-  constructor(private wsService: WorkflowWebsocketService) {
+  constructor(
+    private wsService: WorkflowWebsocketService,
+    private storedResultService: StoredResultService
+  ) {
     this.wsService.subscribeToEvent("WebResultUpdateEvent").subscribe(event => {
+      this.executionId = event.executionId;
       this.handleResultUpdate(event.updates);
       this.handleTableStatsUpdate(event.tableStats);
     });
@@ -128,7 +135,12 @@ export class WorkflowResultService {
     const key = `${operatorID}:${portIndex}`;
     let service = this.otherPortResultServices.get(key);
     if (!service) {
-      service = new OperatorPaginationResultService(operatorID, this.wsService, portIndex);
+      service = new OperatorPaginationResultService(
+        operatorID,
+        this.storedResultService,
+        () => this.executionId,
+        portIndex
+      );
       this.otherPortResultServices.set(key, service);
     }
     return service;
@@ -147,6 +159,7 @@ export class WorkflowResultService {
     this.operatorResultServices.clear();
     this.paginatedResultServices.clear();
     this.otherPortResultServices.clear();
+    this.executionId = undefined;
     this.resultTableStats.next({});
     this.resultClearedStream.next();
   }
@@ -180,7 +193,7 @@ export class WorkflowResultService {
   private getOrInitPaginatedResultService(operatorID: string): OperatorPaginationResultService {
     let service = this.getPaginatedResultService(operatorID);
     if (!service) {
-      service = new OperatorPaginationResultService(operatorID, this.wsService);
+      service = new OperatorPaginationResultService(operatorID, this.storedResultService, () => this.executionId);
       this.paginatedResultServices.set(operatorID, service);
       this.resultInitiateStream.next(operatorID);
     }
@@ -264,29 +277,28 @@ export class OperatorResultService {
 
 /**
  * A column limit that asks for every column. The server reads the limit as a 32-bit Int, so it is
- * Int.MaxValue there; Number.MAX_SAFE_INTEGER fails to parse and the request is never answered.
+ * Int.MaxValue there; Number.MAX_SAFE_INTEGER fails to parse there and the page is not read.
  */
 export const ALL_COLUMNS = 2147483647;
 
 export class OperatorPaginationResultService {
-  private pendingRequests: Map<string, Subject<PaginatedResultEvent>> = new Map();
   private resultCache: Map<number, ReadonlyArray<object>> = new Map();
   private statsCache: Record<string, Record<string, number>> = {};
   private currentPageIndex: number = 1;
   private currentTotalNumTuples: number = 0;
   private schema: ReadonlyArray<SchemaAttribute> = [];
+  // an execution whose pages result-service refused this user, so they are not asked for again
+  private refusedExecutionId: number | undefined;
 
   constructor(
     public operatorID: string,
-    private workflowWebsocketService: WorkflowWebsocketService,
+    private storedResultService: StoredResultService,
+    // the execution whose pages it reads: the one the latest pushed update named
+    private executionId: () => number | undefined,
     // which output port it pages. The running execution reports only on the first, so any other
-    // port keeps no page cache and takes its row count from each reply.
+    // port keeps no page cache and takes its row count from each page it reads.
     public readonly portIndex: number = 0
-  ) {
-    this.workflowWebsocketService.subscribeToEvent("PaginatedResultEvent").subscribe(event => {
-      this.handlePaginationResult(event);
-    });
-  }
+  ) {}
 
   public getStats(): Record<string, Record<string, number>> {
     return this.statsCache;
@@ -302,6 +314,15 @@ export class OperatorPaginationResultService {
 
   public getSchema(): ReadonlyArray<SchemaAttribute> {
     return this.schema;
+  }
+
+  /**
+   * Whether result-service refuses this user the pages of the execution the latest update named,
+   * as it does when another user started the execution on a computing unit this user cannot use.
+   */
+  public isReadRefused(): boolean {
+    const executionId = this.executionId();
+    return executionId !== undefined && executionId === this.refusedExecutionId;
   }
 
   public selectTuple(
@@ -343,49 +364,27 @@ export class OperatorPaginationResultService {
       });
     } else {
       // fetch result data from server
-      const requestID = uuid();
-      const operatorID = this.operatorID;
-      this.workflowWebsocketService.send("ResultPaginationRequest", {
-        requestID,
-        operatorID,
-        pageIndex,
-        pageSize,
-        columnOffset,
-        columnLimit,
-        columnSearch,
-        ...this.portField(),
-      });
-      const pendingRequestSubject = new Subject<PaginatedResultEvent>();
-      this.pendingRequests.set(requestID, pendingRequestSubject);
-      return pendingRequestSubject;
+      return this.readPage({ pageIndex, pageSize, columnOffset, columnLimit, columnSearch });
     }
   }
 
   /**
    * The first rows of the result, for a glance at it. Unlike selectPage this leaves the page the
    * result table is on alone and never touches its cache, so a preview cannot move the table.
-   * Every column is asked for, so the schema the reply carries is the whole one, as a table
+   * Every column is asked for, so the schema the page carries is the whole one, as a table
    * page's would be.
    */
   public peekFirstRows(rowCount: number): Observable<PaginatedResultEvent> {
-    const requestID = uuid();
-    this.workflowWebsocketService.send("ResultPaginationRequest", {
-      requestID,
-      operatorID: this.operatorID,
+    return this.readPage({
       pageIndex: 1,
       pageSize: rowCount,
       columnOffset: 0,
       columnLimit: ALL_COLUMNS,
       columnSearch: "",
-      ...this.portField(),
     });
-    const pendingRequestSubject = new Subject<PaginatedResultEvent>();
-    this.pendingRequests.set(requestID, pendingRequestSubject);
-    return pendingRequestSubject;
   }
 
   public reset(): void {
-    this.pendingRequests.clear();
     this.resultCache.clear();
     this.currentPageIndex = 1;
     this.currentTotalNumTuples = 0;
@@ -402,24 +401,55 @@ export class OperatorPaginationResultService {
     this.statsCache = statsUpdate;
   }
 
-  // the first port is the server's default, so a request for it leaves the field out
-  private portField(): { portIndex?: number } {
-    return this.portIndex === 0 ? {} : { portIndex: this.portIndex };
+  /** Reads a page from result-service, of the execution the latest pushed update named. */
+  private readPage(request: StoredResultPageRequest): Observable<PaginatedResultEvent> {
+    const executionId = this.executionId();
+    // No update names an execution, as once the results are cleared, so there is nothing to read;
+    // or result-service refused this execution's pages, and asking again would be refused again.
+    if (executionId === undefined || executionId === this.refusedExecutionId) {
+      return of(this.emptyPage(request.pageIndex));
+    }
+    return this.storedResultService.getPage(executionId, this.operatorID, this.portIndex, request).pipe(
+      map((page): PaginatedResultEvent => {
+        this.schema = page.schema;
+        if (this.portIndex !== 0) {
+          this.currentTotalNumTuples = page.rowCount;
+        }
+        return {
+          requestID: "",
+          operatorID: this.operatorID,
+          pageIndex: request.pageIndex,
+          table: page.table,
+          schema: page.schema,
+          portIndex: this.portIndex,
+          totalTuples: page.rowCount,
+        };
+      }),
+      catchError((error: unknown) => {
+        // A 404 means the execution's results are gone, as when a new run on the same computing
+        // unit deletes the previous run's, so the result is emptied until an update names the new
+        // execution. A 403 means this user may not read them, so the execution is not asked for
+        // again. Any other failure gives an empty page and leaves the result as it was.
+        if (error instanceof HttpErrorResponse && error.status === 404) {
+          this.currentTotalNumTuples = 0;
+          this.schema = [];
+        } else if (error instanceof HttpErrorResponse && error.status === 403) {
+          this.refusedExecutionId = executionId;
+        }
+        return of(this.emptyPage(request.pageIndex));
+      })
+    );
   }
 
-  private handlePaginationResult(res: PaginatedResultEvent): void {
-    const pendingRequestSubject = this.pendingRequests.get(res.requestID);
-    if (!pendingRequestSubject) {
-      return;
-    }
-    // Every operator's and every port's replies arrive on one stream, so only a reply to this
-    // service's own request may set its schema.
-    this.schema = res.schema;
-    if (this.portIndex !== 0) {
-      this.currentTotalNumTuples = res.totalTuples;
-    }
-    pendingRequestSubject.next(res);
-    pendingRequestSubject.complete();
-    this.pendingRequests.delete(res.requestID);
+  private emptyPage(pageIndex: number): PaginatedResultEvent {
+    return {
+      requestID: "",
+      operatorID: this.operatorID,
+      pageIndex,
+      table: [],
+      schema: this.schema,
+      portIndex: this.portIndex,
+      totalTuples: this.currentTotalNumTuples,
+    };
   }
 }

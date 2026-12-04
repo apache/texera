@@ -53,7 +53,7 @@ import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzIconDirective } from "ng-zorro-antd/icon";
-import { asyncScheduler, filter, throttleTime } from "rxjs";
+import { asyncScheduler, filter, Subscription, throttleTime } from "rxjs";
 
 // how often, at most, a table on a port past the first asks for its page again while a run updates
 export const OTHER_PORT_REFRESH_MS = 1000;
@@ -112,6 +112,11 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
   isFrontPagination: boolean = true;
 
   isLoadingResult: boolean = false;
+  // the page read the table is waiting for
+  private pageRead?: Subscription;
+  // Result-service refuses this user the rows, as for a run another user started on a computing
+  // unit this user cannot use, so a note takes the table's place.
+  isReadRefused: boolean = false;
 
   // paginator section, used when displaying rows
 
@@ -491,7 +496,10 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
     // A reply can arrive after the table moved on to another operator or port; it is not theirs.
     const operatorId = this.operatorId;
     const portIndex = this.portIndex;
-    paginatedResultService
+    // Replies to page reads can arrive out of order, so the read this one replaces is dropped: its
+    // page or columns, arriving last, would replace the ones asked for now.
+    this.pageRead?.unsubscribe();
+    this.pageRead = paginatedResultService
       .selectPage(this.currentPageIndex, this.pageSize, this.currentColumnOffset, this.columnLimit, this.columnSearch)
       .pipe(untilDestroyed(this))
       .subscribe(pageData => {
@@ -502,6 +510,7 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
         ) {
           return;
         }
+        this.isReadRefused = paginatedResultService.isReadRefused();
         this.setupResultTable(pageData.table, paginatedResultService.getCurrentTotalNumTuples(), pageData.schema);
         this.changeDetectorRef.detectChanges();
         // the rows are drawn now, so a table in a window can measure what fits

@@ -18,14 +18,17 @@
  */
 
 import { TestBed } from "@angular/core/testing";
+import { HttpErrorResponse } from "@angular/common/http";
+import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
 import {
   ALL_COLUMNS,
   OperatorPaginationResultService,
   OperatorResultService,
   WorkflowResultService,
 } from "./workflow-result.service";
+import { RESULT_API_BASE_URL, StoredResultPage, StoredResultService } from "./stored-result.service";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
-import { firstValueFrom, of, Subject } from "rxjs";
+import { firstValueFrom, of, throwError } from "rxjs";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
 import { WebDataUpdate, WebPaginationUpdate } from "../../types/execute-workflow.interface";
 import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
@@ -53,6 +56,7 @@ describe("WorkflowResultService", () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
+      imports: [HttpClientTestingModule],
       providers: [WorkflowResultService, ...commonTestProviders],
     });
     service = TestBed.inject(WorkflowResultService);
@@ -140,6 +144,56 @@ describe("WorkflowResultService", () => {
       service.clearResults();
       pushWsEvent(ws, { type: "WebResultUpdateEvent", updates: { pagOp: paginationUpdate(3) }, tableStats: {} });
       expect(service.getPortPaginatedResultService("pagOp", 1)).not.toBe(second);
+    });
+  });
+
+  describe("paging", () => {
+    let http: HttpTestingController;
+    const pageUrl = (eid: number) => `${RESULT_API_BASE_URL}/executions/${eid}/operators/pagOp/pages`;
+    const pushUpdate = (executionId: number) =>
+      pushWsEvent(TestBed.inject(WorkflowWebsocketService), {
+        type: "WebResultUpdateEvent",
+        executionId,
+        updates: { pagOp: paginationUpdate(3) },
+        tableStats: {},
+      });
+
+    beforeEach(() => (http = TestBed.inject(HttpTestingController)));
+
+    afterEach(() => http.verify());
+
+    it("reads the pages of the execution the latest update names", () => {
+      pushUpdate(7);
+      const paginated = service.getPaginatedResultService("pagOp")!;
+      paginated.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(7)).flush({ table: [], schema: [], rowCount: 3 });
+
+      // a new run's updates name its execution, which the same service then reads
+      pushUpdate(8);
+      paginated.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(8)).flush({ table: [], schema: [], rowCount: 3 });
+    });
+
+    it("reads another output port of the same execution", () => {
+      pushUpdate(7);
+
+      service.getPortPaginatedResultService("pagOp", 1)!.selectPage(1, 10).subscribe();
+
+      const request = http.expectOne(req => req.url === pageUrl(7));
+      expect(request.request.params.get("port")).toBe("1");
+      request.flush({ table: [], schema: [], rowCount: 0 });
+    });
+
+    it("reads nothing once the results are cleared", () => {
+      pushUpdate(7);
+      const paginated = service.getPaginatedResultService("pagOp")!;
+      service.clearResults();
+
+      const pages: PaginatedResultEvent[] = [];
+      paginated.selectPage(1, 10).subscribe(page => pages.push(page));
+
+      http.expectNone(() => true);
+      expect(pages.map(page => page.table)).toEqual([[]]);
     });
   });
 
@@ -338,16 +392,22 @@ describe("WorkflowResultService", () => {
 
 describe("OperatorPaginationResultService", () => {
   let service: OperatorPaginationResultService;
-  let mockWorkflowWebsocketService: Mocked<WorkflowWebsocketService>;
+  let storedResultService: Mocked<StoredResultService>;
+  // the execution the latest pushed update named
+  let executionId: number | undefined;
+
+  const storedPage = (rowCount: number): StoredResultPage => ({
+    table: [{ id: 7 }],
+    schema: [{ attributeName: "id", attributeType: "integer" }],
+    rowCount,
+  });
 
   beforeEach(() => {
-    mockWorkflowWebsocketService = {
-      subscribeToEvent: vi.fn(),
-      send: vi.fn(),
-    } as unknown as Mocked<WorkflowWebsocketService>;
-    mockWorkflowWebsocketService.subscribeToEvent.mockReturnValue(new Subject());
+    storedResultService = { getPage: vi.fn() } as unknown as Mocked<StoredResultService>;
+    storedResultService.getPage.mockReturnValue(of(storedPage(1)));
+    executionId = 41;
 
-    service = new OperatorPaginationResultService("testOperator", mockWorkflowWebsocketService);
+    service = new OperatorPaginationResultService("testOperator", storedResultService, () => executionId);
   });
 
   describe("getSchema", () => {
@@ -432,7 +492,7 @@ describe("OperatorPaginationResultService", () => {
       let result: PaginatedResultEvent | undefined;
       service.selectPage(2, 10).subscribe(e => (result = e));
 
-      expect(mockWorkflowWebsocketService.send).not.toHaveBeenCalled();
+      expect(storedResultService.getPage).not.toHaveBeenCalled();
       expect(result).toEqual({
         requestID: "",
         operatorID: "testOperator",
@@ -445,41 +505,67 @@ describe("OperatorPaginationResultService", () => {
       expect(service.getCurrentPageIndex()).toBe(2);
     });
 
-    it("fetches from the server and resolves once the matching page event arrives", () => {
-      const eventSubject = mockWorkflowWebsocketService.subscribeToEvent.mock.results[0]
-        .value as unknown as Subject<PaginatedResultEvent>;
+    it("reads the page from result-service, of the execution the latest update named", () => {
       const received: PaginatedResultEvent[] = [];
       service.selectPage(3, 10).subscribe(e => received.push(e));
 
-      expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(
-        "ResultPaginationRequest",
-        expect.objectContaining({ operatorID: "testOperator", pageIndex: 3, pageSize: 10 })
-      );
-      expect(service.getCurrentPageIndex()).toBe(3);
-
-      const requestID = (mockWorkflowWebsocketService.send.mock.calls[0][1] as any).requestID;
-      const page: PaginatedResultEvent = {
-        requestID,
-        operatorID: "testOperator",
+      expect(storedResultService.getPage).toHaveBeenCalledWith(41, "testOperator", 0, {
         pageIndex: 3,
-        table: [{ id: 7 }],
-        schema: [{ attributeName: "id", attributeType: "integer" }],
-        portIndex: 0,
-        totalTuples: 1,
-      };
-      eventSubject.next(page);
-
-      expect(received).toEqual([page]);
-      // schema is refreshed from the event and the pending request is cleared once completed
+        pageSize: 10,
+        columnOffset: 0,
+        columnLimit: ALL_COLUMNS,
+        columnSearch: "",
+      });
+      expect(service.getCurrentPageIndex()).toBe(3);
+      expect(received).toEqual([
+        {
+          requestID: "",
+          operatorID: "testOperator",
+          pageIndex: 3,
+          table: [{ id: 7 }],
+          schema: [{ attributeName: "id", attributeType: "integer" }],
+          portIndex: 0,
+          totalTuples: 1,
+        },
+      ]);
+      // the schema is refreshed from the page
       expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
-      expect((service as any).pendingRequests.size).toBe(0);
+    });
+
+    it("reads the execution named when it reads, not when the service was made", () => {
+      executionId = 42;
+
+      service.selectPage(1, 10).subscribe();
+
+      expect(storedResultService.getPage).toHaveBeenCalledWith(42, "testOperator", 0, expect.anything());
+    });
+
+    it("reads nothing while no update names an execution", () => {
+      executionId = undefined;
+      const received: PaginatedResultEvent[] = [];
+
+      service.selectPage(1, 10).subscribe(e => received.push(e));
+
+      expect(storedResultService.getPage).not.toHaveBeenCalled();
+      expect(received.map(e => e.table)).toEqual([[]]);
+    });
+
+    it("leaves the first port's row count to the pushed updates", () => {
+      service.handleResultUpdate({ mode: { type: "PaginationMode" }, totalNumTuples: 55, dirtyPageIndices: [] });
+      storedResultService.getPage.mockReturnValue(of(storedPage(60)));
+
+      service.selectPage(1, 10).subscribe();
+
+      expect(service.getCurrentTotalNumTuples()).toBe(55);
     });
 
     it("asks for every column within the server's Int when no column limit is given", () => {
       service.selectPage(3, 10).subscribe();
 
-      expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(
-        "ResultPaginationRequest",
+      expect(storedResultService.getPage).toHaveBeenCalledWith(
+        41,
+        "testOperator",
+        0,
         expect.objectContaining({ columnLimit: ALL_COLUMNS })
       );
     });
@@ -488,10 +574,84 @@ describe("OperatorPaginationResultService", () => {
       (service as any).resultCache.set(2, [{ id: 1 }]);
       service.selectPage(2, 10, 5).subscribe();
 
-      expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(
-        "ResultPaginationRequest",
+      expect(storedResultService.getPage).toHaveBeenCalledWith(
+        41,
+        "testOperator",
+        0,
         expect.objectContaining({ pageIndex: 2, columnOffset: 5 })
       );
+    });
+  });
+
+  describe("when a page read fails", () => {
+    const failWith = (status: number) =>
+      storedResultService.getPage.mockReturnValue(throwError(() => new HttpErrorResponse({ status })));
+
+    beforeEach(() => {
+      service.handleResultUpdate({ mode: { type: "PaginationMode" }, totalNumTuples: 55, dirtyPageIndices: [] });
+      service["schema"] = [{ attributeName: "id", attributeType: "integer" }];
+    });
+
+    // as when a new run on the same computing unit deleted the previous run's results
+    it("empties the result once its execution's results are gone", () => {
+      failWith(404);
+      const received: PaginatedResultEvent[] = [];
+
+      service.selectPage(2, 10).subscribe(e => received.push(e));
+
+      expect(received).toEqual([
+        {
+          requestID: "",
+          operatorID: "testOperator",
+          pageIndex: 2,
+          table: [],
+          schema: [],
+          portIndex: 0,
+          totalTuples: 0,
+        },
+      ]);
+      expect(service.getCurrentTotalNumTuples()).toBe(0);
+      expect(service.getSchema()).toEqual([]);
+      expect(service.isReadRefused()).toBe(false);
+    });
+
+    // as when another user started the execution on a computing unit this user cannot use
+    it("asks no more for an execution result-service refused, until an update names another", () => {
+      failWith(403);
+      const received: PaginatedResultEvent[] = [];
+
+      service.selectPage(2, 10).subscribe(e => received.push(e));
+      service.peekFirstRows(5).subscribe(e => received.push(e));
+
+      expect(received.map(e => [e.pageIndex, e.table, e.totalTuples])).toEqual([
+        [2, [], 55],
+        [1, [], 55],
+      ]);
+      expect(service.isReadRefused()).toBe(true);
+      expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
+
+      executionId = 42;
+      expect(service.isReadRefused()).toBe(false);
+      service.selectPage(2, 10).subscribe();
+
+      expect(storedResultService.getPage.mock.calls.map(call => call[0])).toEqual([41, 42]);
+    });
+
+    it("gives an empty page but keeps the row count and schema on any other failure, and reads again", () => {
+      failWith(500);
+      const received: PaginatedResultEvent[] = [];
+
+      service.selectPage(2, 10).subscribe(e => received.push(e));
+      service.selectPage(2, 10).subscribe(e => received.push(e));
+
+      expect(received.map(e => [e.table, e.totalTuples])).toEqual([
+        [[], 55],
+        [[], 55],
+      ]);
+      expect(service.getCurrentTotalNumTuples()).toBe(55);
+      expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
+      expect(storedResultService.getPage).toHaveBeenCalledTimes(2);
+      expect(service.isReadRefused()).toBe(false);
     });
   });
 
@@ -499,38 +659,21 @@ describe("OperatorPaginationResultService", () => {
     // A hover preview asks for the first rows while the result table may be on any page; the
     // table's page and cache must come through untouched.
     it("fetches the first rows without moving the table's page or reading its cache", () => {
-      const eventSubject = mockWorkflowWebsocketService.subscribeToEvent.mock.results[0]
-        .value as unknown as Subject<PaginatedResultEvent>;
       (service as any).currentPageIndex = 4;
       (service as any).resultCache.set(1, [{ id: "cached" }]);
       const received: PaginatedResultEvent[] = [];
 
       service.peekFirstRows(5).subscribe(e => received.push(e));
 
-      expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(
-        "ResultPaginationRequest",
-        expect.objectContaining({
-          operatorID: "testOperator",
-          pageIndex: 1,
-          pageSize: 5,
-          columnOffset: 0,
-          // within the server's Int, which a larger number fails to parse as
-          columnLimit: 2147483647,
-        })
-      );
-      const requestID = (mockWorkflowWebsocketService.send.mock.calls[0][1] as any).requestID;
-      const page: PaginatedResultEvent = {
-        requestID,
-        operatorID: "testOperator",
+      expect(storedResultService.getPage).toHaveBeenCalledWith(41, "testOperator", 0, {
         pageIndex: 1,
-        table: [{ id: 1 }],
-        schema: [{ attributeName: "id", attributeType: "integer" }],
-        portIndex: 0,
-        totalTuples: 1,
-      };
-      eventSubject.next(page);
-
-      expect(received).toEqual([page]);
+        pageSize: 5,
+        columnOffset: 0,
+        // within the server's Int, which a larger number fails to parse as
+        columnLimit: 2147483647,
+        columnSearch: "",
+      });
+      expect(received.map(e => e.table)).toEqual([[{ id: 7 }]]);
       expect(service.getCurrentPageIndex()).toBe(4);
       expect((service as any).resultCache.get(1)).toEqual([{ id: "cached" }]);
     });
@@ -565,16 +708,14 @@ describe("OperatorPaginationResultService", () => {
   });
 
   describe("reset", () => {
-    it("clears caches, pending requests, page index and tuple total", () => {
+    it("clears caches, page index and tuple total", () => {
       (service as any).resultCache.set(1, [{ id: 1 }]);
-      (service as any).pendingRequests.set("req", new Subject());
       (service as any).currentPageIndex = 5;
       (service as any).currentTotalNumTuples = 99;
 
       service.reset();
 
       expect((service as any).resultCache.size).toBe(0);
-      expect((service as any).pendingRequests.size).toBe(0);
       expect(service.getCurrentPageIndex()).toBe(1);
       expect(service.getCurrentTotalNumTuples()).toBe(0);
     });
@@ -582,43 +723,27 @@ describe("OperatorPaginationResultService", () => {
 
   describe("for an output port past the first", () => {
     let secondPort: OperatorPaginationResultService;
-    let eventSubject: Subject<PaginatedResultEvent>;
-    const reply = (requestID: string, totalTuples: number): PaginatedResultEvent => ({
-      requestID,
-      operatorID: "testOperator",
-      pageIndex: 1,
-      table: [{ id: 1 }],
-      schema: [{ attributeName: "id", attributeType: "integer" }],
-      portIndex: 1,
-      totalTuples,
-    });
 
     beforeEach(() => {
-      secondPort = new OperatorPaginationResultService("testOperator", mockWorkflowWebsocketService, 1);
-      eventSubject = mockWorkflowWebsocketService.subscribeToEvent.mock.results[1]
-        .value as unknown as Subject<PaginatedResultEvent>;
+      secondPort = new OperatorPaginationResultService("testOperator", storedResultService, () => executionId, 1);
     });
 
-    it("names the port in every request, and the first port's service leaves it out", () => {
+    it("reads its own port, as the first port's service reads port 0", () => {
       secondPort.selectPage(1, 10).subscribe();
       secondPort.peekFirstRows(5).subscribe();
       service.selectPage(1, 10).subscribe();
 
-      const sent = mockWorkflowWebsocketService.send.mock.calls.map(call => call[1] as any);
-      expect(sent[0].portIndex).toBe(1);
-      expect(sent[1].portIndex).toBe(1);
-      expect("portIndex" in sent[2]).toBe(false);
+      expect(storedResultService.getPage.mock.calls.map(call => call[2])).toEqual([1, 1, 0]);
     });
 
-    it("takes its row count from each reply, as no live update reports on it", () => {
-      secondPort.selectPage(1, 10).subscribe();
-      const requestID = (mockWorkflowWebsocketService.send.mock.calls[0][1] as any).requestID;
+    it("takes its row count from each page it reads, as no live update reports on it", () => {
+      storedResultService.getPage.mockReturnValue(of(storedPage(37)));
 
-      eventSubject.next(reply(requestID, 37));
+      secondPort.selectPage(1, 10).subscribe();
 
       expect(secondPort.getCurrentTotalNumTuples()).toBe(37);
       expect(secondPort.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
-      // the first port's service did not ask, so the reply changes nothing there
+      // the first port's service did not read, so the page changes nothing there
       expect(service.getCurrentTotalNumTuples()).toBe(0);
       expect(service.getSchema()).toEqual([]);
     });
@@ -628,29 +753,7 @@ describe("OperatorPaginationResultService", () => {
 
       secondPort.selectPage(1, 10).subscribe();
 
-      expect(mockWorkflowWebsocketService.send).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe("incoming page events", () => {
-    // Every operator's and every port's replies arrive on one stream, so a reply to another
-    // service's request must not hand this one its columns.
-    it("ignores an event whose request id is not its own, schema included", () => {
-      const eventSubject = mockWorkflowWebsocketService.subscribeToEvent.mock.results[0]
-        .value as unknown as Subject<PaginatedResultEvent>;
-      const schema: SchemaAttribute[] = [{ attributeName: "name", attributeType: "string" }];
-
-      eventSubject.next({
-        requestID: "no-such-request",
-        operatorID: "testOperator",
-        pageIndex: 1,
-        table: [],
-        schema,
-        portIndex: 0,
-        totalTuples: 0,
-      });
-
-      expect(service.getSchema()).toEqual([]);
+      expect(storedResultService.getPage).toHaveBeenCalledTimes(1);
     });
   });
 });
