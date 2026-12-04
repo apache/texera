@@ -35,17 +35,23 @@
 #    template's required sections. Runs on opens and edits (and issue
 #    type changes) so the warning can resolve itself, and skips draft PRs.
 #
-# Uses `pull_request_target` so PRs from forks are handled; a
-# `pull_request` run from a fork gets a read-only token and could not
+# PRs are handled after PR Event (pr-event.yml explains why it is not
+# `pull_request_target`), on the `opened` and `edited` events it records;
+# a `pull_request` run from a fork gets a read-only token and could not
 # comment.
 name: Contributor welcome and template check
 on:
   issues:
     types: [opened, edited, typed, untyped]
-  pull_request_target:
-    types: [opened, edited]
+  workflow_run:
+    workflows:
+      - PR Event
+    types:
+      - completed
 
 permissions:
+  actions: read
+  contents: read
   issues: write
   pull-requests: write
 
@@ -55,33 +61,61 @@ jobs:
     # have sender.type == 'Bot', but Renovate runs under a regular User
     # account (`renovate-bot`, type: User) and would otherwise be nagged
     # for not following the template, so exclude it explicitly by login.
+    # For a PR the one who acted is the actor of the PR Event run.
     if: >-
-      github.event.sender.type != 'Bot' &&
-      github.event.sender.login != 'renovate-bot'
+      (github.event_name == 'issues'
+        && github.event.sender.type != 'Bot'
+        && github.event.sender.login != 'renovate-bot')
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.actor.type != 'Bot'
+        && github.event.workflow_run.actor.login != 'renovate-bot')
     runs-on: ubuntu-slim
     steps:
-      # pull_request_target and issues both resolve to the trusted base
-      # branch (never the fork head), so checking out the message
-      # templates below is safe. They live in .txt files so editing the
-      # wording does not touch workflow logic.
+      # workflow_run and issues both resolve to the trusted default branch
+      # (never the fork head), so checking out the message templates and
+      # script below is safe. The templates live in .txt files so editing
+      # the wording does not touch workflow logic.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: |
             .github/welcome-first-time-contributor.txt
             .github/template-compliance-warning.txt
+            .github/scripts/pr-event.js
           sparse-checkout-cone-mode: false
+
+      - name: Download the PR event
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: pr-event
+          path: pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Resolve the pull request
+        if: github.event_name == 'workflow_run'
+        id: pr
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { resolvePrEvent } = require('./.github/scripts/pr-event.js');
+            await resolvePrEvent({ github, context, core });
+
       # Step 1: welcome first-time contributors. Only on `opened`; the
       # other triggers exist for the template check (step 2).
       - name: Welcome first-time contributors
-        if: github.event.action == 'opened'
+        if: github.event.action == 'opened' || steps.pr.outputs.action == 'opened'
         uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const isPR = context.eventName === 'pull_request_target';
+            const isPR = context.eventName === 'workflow_run';
             const subject = isPR
-              ? context.payload.pull_request
+              ? require('./.github/scripts/pr-event.js').loadResolvedEvent().pr
               : context.payload.issue;
             const author = subject.user.login;
             const issue_number = subject.number;
@@ -162,13 +196,16 @@ jobs:
       # warning once it is. Runs on every trigger (open, edit, and issue
       # type changes) so it can resolve itself.
       - name: Warn when the template is not followed
+        if: >-
+          github.event_name == 'issues'
+          || contains(fromJSON('["opened","edited"]'), steps.pr.outputs.action)
         uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const isPR = context.eventName === 'pull_request_target';
+            const isPR = context.eventName === 'workflow_run';
             const subject = isPR
-              ? context.payload.pull_request
+              ? require('./.github/scripts/pr-event.js').loadResolvedEvent().pr
               : context.payload.issue;
 
             // Drafts are work-in-progress; don't nag until they're ready.
