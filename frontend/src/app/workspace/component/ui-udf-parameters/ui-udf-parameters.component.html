@@ -34,7 +34,10 @@
   <div
     class="ui-udf-parameter-list"
     *ngIf="model?.length || draftVisible">
-    <div class="ui-udf-parameter-row header">
+    <div
+      class="ui-udf-parameter-row header"
+      [style.grid-template-columns]="gridTemplate"
+      *ngIf="headerShown">
       <div
         class="field-cell"
         [class.dimmed]="columnHidden(column)"
@@ -51,8 +54,9 @@
               (input)="renameColumn(column, $event)"
               [attr.aria-label]="'Heading of the ' + column.label + ' column'"
               [title]="'Shown as this column\'s heading. Empty keeps ' + column.label" />
+            <!-- No eye over the value: it is the row itself, hidden row by row below. -->
             <button
-              *ngIf="controls['canHide'] !== false"
+              *ngIf="column.canHide && controls['canHide'] !== false"
               type="button"
               class="col-eye"
               [class.off]="controls['authorHidden'] === true"
@@ -75,6 +79,7 @@
 
     <div
       class="ui-udf-parameter-row draft"
+      [style.grid-template-columns]="gridTemplate"
       *ngIf="draftVisible">
       <div class="field-cell"></div>
       <div class="field-cell">
@@ -120,18 +125,62 @@
       </div>
     </div>
 
-    <div
-      class="ui-udf-parameter-row"
-      *ngFor="let parameter of (model || []); let i = index; trackBy: trackByParameterName">
-      <ng-container *ngIf="field.fieldGroup?.[i] as rowField">
-        <div
-          class="field-cell"
-          *ngFor="let column of columns">
-          <formly-field
-            *ngIf="getColumnField(rowField, column) as columnField"
-            [field]="columnField"></formly-field>
-        </div>
-      </ng-container>
-    </div>
+    <ng-container *ngFor="let parameter of (model || []); let i = index; trackBy: trackByParameterName">
+      <!-- On a Form View card the row is an input of its own (rowLabel): a row the author hid is left
+           out of a reader's form, and fades while authoring, so it can be brought back. -->
+      <div
+        class="ui-udf-parameter-row"
+        [class.titled]="rowLabel(i)"
+        [class.row-hidden]="rowFaded(i)"
+        [style.grid-template-columns]="gridTemplate"
+        *ngIf="rowShown(i)">
+        <ng-container *ngIf="field.fieldGroup?.[i] as rowField">
+          <div
+            class="field-cell"
+            *ngFor="let column of columns">
+            <!-- The row's own label control, the form's, over the row's value: the author's name box
+                 and eye, fed by the row's override; the author's title for a reader, naming the value
+                 as the form's static labels do. The locked name and type stay beside the value, so a
+                 reader sees which parameter of the code a title stands for. -->
+            <ng-container *ngIf="column === valueColumn && rowLabel(i) as row">
+              <div
+                class="row-controls"
+                *ngIf="row.override.authoring; else rowTitle">
+                <input
+                  class="row-title-input"
+                  [value]="row.override.name"
+                  [placeholder]="row.parameter"
+                  (input)="renameRow(row.override, $event)"
+                  [attr.aria-label]="'Title of the ' + row.parameter + ' parameter'"
+                  [title]="'Shown above this box. Empty keeps ' + row.parameter" />
+                <button
+                  type="button"
+                  class="row-eye"
+                  [class.off]="row.override.hidden"
+                  (click)="toggleRowHidden(row.override)"
+                  [attr.aria-pressed]="row.override.hidden === true"
+                  aria-label="Hide from the form"
+                  [title]="row.override.hidden ? 'Hidden from the form' : 'Shown on the form'">
+                  <span
+                    nz-icon
+                    [nzType]="row.override.hidden ? 'eye-invisible' : 'eye'"
+                    nzTheme="outline"></span>
+                </button>
+              </div>
+              <ng-template #rowTitle>
+                <label
+                  class="row-title"
+                  [attr.for]="valueCellId(rowField)"
+                  >{{ row.override.name || row.parameter }}</label
+                >
+              </ng-template>
+            </ng-container>
+            <formly-field
+              *ngIf="getColumnField(rowField, column) as columnField"
+              [field]="columnField"></formly-field>
+          </div>
+        </ng-container>
+      </div>
+    </ng-container>
   </div>
 </div>
