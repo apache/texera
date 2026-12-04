@@ -27,14 +27,10 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
 class HashJoinProbeOpExecSpec extends AnyFlatSpec {
+  import HashJoinTestFixtures._
+
   private val buildPort: Int = 0
   private val probePort: Int = 1
-
-  private def schema(name: String): Schema = {
-    Schema()
-      .add(new Attribute(name, AttributeType.STRING))
-      .add(new Attribute(name + "_1", AttributeType.STRING))
-  }
 
   private def internalHashTableSchema: Schema = {
     Schema()
@@ -42,21 +38,8 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
       .add(schema("build"))
   }
 
-  private def buildTuple(payload: String, key: String): Tuple = {
-    Tuple.builder(schema("build")).addSequentially(Array[Any](payload, key)).build()
-  }
-
-  private def probeTuple(payload: String, key: String): Tuple = {
-    Tuple.builder(schema("probe")).addSequentially(Array[Any](payload, key)).build()
-  }
-
-  private def descFor(joinType: JoinType): HashJoinOpDesc[String] = {
-    val desc = new HashJoinOpDesc[String]()
-    desc.buildAttributeName = "build_1"
-    desc.probeAttributeName = "probe_1"
-    desc.joinType = joinType
-    desc
-  }
+  private def buildTuple(payload: String, key: String): Tuple = row("build", payload, key)
+  private def probeTuple(payload: String, key: String): Tuple = row("probe", payload, key)
 
   /**
     * Runs the build side through HashJoinBuildOpExec and feeds its output into
@@ -67,7 +50,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
       joinType: JoinType,
       buildTuples: Seq[Tuple]
   ): HashJoinProbeOpExec[String] = {
-    val descString = objectMapper.writeValueAsString(descFor(joinType))
+    val descString = objectMapper.writeValueAsString(descriptor(joinType, "build_1", "probe_1"))
 
     val buildExec = new HashJoinBuildOpExec[String](descString)
     buildExec.open()
@@ -97,6 +80,12 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
 
   private def defaultBuildSide: Seq[Tuple] = (0 to 7).map(i => buildTuple(s"b$i", i.toString))
 
+  private def duplicateKeyBuildSide: Seq[Tuple] =
+    Seq(buildTuple("first", "dup"), buildTuple("second", "dup"), buildTuple("other", "solo"))
+
+  private def probeRows(exec: HashJoinProbeOpExec[String], keys: Range): Seq[Map[String, Any]] =
+    keys.flatMap(i => fieldMappingsOf(exec.processTuple(probeTuple(s"p$i", i.toString), probePort)))
+
   private def fieldMappingsOf(outputs: Iterator[TupleLike]): List[Map[String, Any]] = {
     outputs.map(_.asInstanceOf[MapTupleLike].fieldMappings).toList
   }
@@ -104,10 +93,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   "HashJoinProbeOpExec" should "emit only joined tuples for INNER join" in {
     val probeExec = probeExecWithBuildSide(JoinType.INNER, defaultBuildSide)
 
-    val outputs = (5 to 9)
-      .flatMap(i =>
-        fieldMappingsOf(probeExec.processTuple(probeTuple(s"p$i", i.toString), probePort))
-      )
+    val outputs = probeRows(probeExec, 5 to 9)
 
     assert(outputs.size == 3)
     assert(outputs.map(_("build_1")).toSet == Set("5", "6", "7"))
@@ -145,10 +131,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
     val probeExec = probeExecWithBuildSide(JoinType.RIGHT_OUTER, defaultBuildSide)
 
     // Unmatched probe tuples pass through unchanged under RIGHT_OUTER.
-    val unmatched = (8 to 9)
-      .flatMap(i =>
-        fieldMappingsOf(probeExec.processTuple(probeTuple(s"p$i", i.toString), probePort))
-      )
+    val unmatched = probeRows(probeExec, 8 to 9)
     assert(unmatched.size == 2)
     assert(unmatched.map(_("probe_1")).toSet == Set("8", "9"))
     unmatched.foreach(m => assert(m.keySet == Set("probe", "probe_1")))
@@ -166,10 +149,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   it should "emit both unmatched probe and unmatched build tuples for FULL_OUTER join" in {
     val probeExec = probeExecWithBuildSide(JoinType.FULL_OUTER, defaultBuildSide)
 
-    val probeOutputs = (5 to 9)
-      .flatMap(i =>
-        fieldMappingsOf(probeExec.processTuple(probeTuple(s"p$i", i.toString), probePort))
-      )
+    val probeOutputs = probeRows(probeExec, 5 to 9)
     // 3 joined tuples (keys 5-7) plus 2 unmatched probe tuples (keys 8-9).
     assert(probeOutputs.size == 5)
     assert(probeOutputs.count(_.keySet == Set("build", "build_1", "probe")) == 3)
@@ -198,12 +178,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   }
 
   it should "emit one joined tuple per build tuple sharing the probed key" in {
-    val buildSide = Seq(
-      buildTuple("first", "dup"),
-      buildTuple("second", "dup"),
-      buildTuple("other", "solo")
-    )
-    val probeExec = probeExecWithBuildSide(JoinType.INNER, buildSide)
+    val probeExec = probeExecWithBuildSide(JoinType.INNER, duplicateKeyBuildSide)
 
     val outputs = fieldMappingsOf(probeExec.processTuple(probeTuple("p", "dup"), probePort))
     assert(outputs.size == 2)
@@ -230,12 +205,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   }
 
   it should "emit every build tuple, including all rows of a shared key, when no probe tuple arrives" in {
-    val buildSide = Seq(
-      buildTuple("first", "dup"),
-      buildTuple("second", "dup"),
-      buildTuple("other", "solo")
-    )
-    val probeExec = probeExecWithBuildSide(JoinType.LEFT_OUTER, buildSide)
+    val probeExec = probeExecWithBuildSide(JoinType.LEFT_OUTER, duplicateKeyBuildSide)
 
     val unmatched = fieldMappingsOf(probeExec.onFinish(probePort))
     assert(unmatched.size == 3)
@@ -291,10 +261,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
       buildKey: String = "k",
       probeKey: String = "k"
   ): (List[String], List[List[Any]]) = {
-    val desc = new HashJoinOpDesc[String]()
-    desc.buildAttributeName = buildKey
-    desc.probeAttributeName = probeKey
-    desc.joinType = joinType
+    val desc = descriptor(joinType, buildKey, probeKey)
     val plan = desc.getPhysicalPlan(WorkflowIdentity(1L), ExecutionIdentity(1L))
     val build = plan.operators.find(_.id.layerName == "build").get
     val probe = plan.operators.find(_.id.layerName == "probe").get
