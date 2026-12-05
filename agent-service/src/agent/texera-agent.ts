@@ -32,6 +32,7 @@ import {
   INITIAL_STEP_ID,
 } from "../types/agent";
 import { buildSystemPrompt } from "./prompts";
+import { getSkills } from "./skills";
 import {
   createAddOperatorTool,
   createModifyOperatorTool,
@@ -60,6 +61,7 @@ import {
   TOOL_NAME_GET_OPERATOR_SCHEMA,
   TOOL_NAME_LIST_OPERATOR_TYPES,
 } from "./tools/operator-tools";
+import { createLoadSkillTool, TOOL_NAME_LOAD_SKILL } from "./tools/skill-tools";
 import { unexecutedToolCallsMessage } from "./util/context-utils";
 import { compileWorkflowAsync } from "../api/compile-api";
 import { createLogger } from "../logger";
@@ -74,6 +76,7 @@ const ALWAYS_ENABLED_TOOLS: ReadonlySet<string> = new Set([
   TOOL_NAME_GET_OPERATOR_RESULT,
   TOOL_NAME_LIST_OPERATOR_TYPES,
   TOOL_NAME_GET_OPERATOR_SCHEMA,
+  TOOL_NAME_LOAD_SKILL,
 ]);
 
 export interface TexeraAgentConfig {
@@ -300,11 +303,15 @@ export class TexeraAgent {
       getResultCharLimit: () => this.settings.maxOperatorResultCharLimit,
     };
 
+    // The system prompt lists the same skills, so it names load_skill only when the tool exists.
+    const skills = getSkills();
+
     const tools: Record<string, any> = {
       [TOOL_NAME_GET_WORKFLOW]: createGetWorkflowTool(readContext),
       [TOOL_NAME_GET_OPERATOR_RESULT]: createGetOperatorResultTool(readContext),
       [TOOL_NAME_LIST_OPERATOR_TYPES]: createListOperatorTypesTool(this.metadataStore),
       [TOOL_NAME_GET_OPERATOR_SCHEMA]: createGetOperatorSchemaTool(this.metadataStore),
+      ...(skills.length > 0 ? { [TOOL_NAME_LOAD_SKILL]: createLoadSkillTool(skills) } : {}),
       [TOOL_NAME_DELETE_OPERATOR]: createDeleteOperatorTool(this.workflowState, context),
       [TOOL_NAME_ADD_OPERATOR]: createAddOperatorTool(this.workflowState, operatorSchemas, context),
       [TOOL_NAME_MODIFY_OPERATOR]: createModifyOperatorTool(this.workflowState, context),
@@ -331,8 +338,8 @@ export class TexeraAgent {
 
   /**
    * Whether the model may call a tool: every tool except those in `settings.disabledTools`. The four
-   * read tools cannot be switched off, since nothing else shows the model the workflow, a result or
-   * an operator type.
+   * read tools and `load_skill` cannot be switched off, since nothing else shows the model the
+   * workflow, a result, an operator type or a skill's guide.
    */
   private isToolEnabled(name: string): boolean {
     return ALWAYS_ENABLED_TOOLS.has(name) || !this.settings.disabledTools.has(name);
