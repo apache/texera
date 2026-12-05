@@ -25,10 +25,7 @@ import { NzModalService } from "ng-zorro-antd/modal";
 import { NzMessageService } from "ng-zorro-antd/message";
 import { NzCardComponent } from "ng-zorro-antd/card";
 import { NzSpaceCompactItemDirective, NzSpaceCompactComponent } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { NzSelectComponent } from "ng-zorro-antd/select";
 import { FormsModule } from "@angular/forms";
 import { UserService } from "../../../../common/service/user/user.service";
@@ -53,10 +50,7 @@ import { EntityType } from "../../../../hub/service/hub.service";
     NzCardComponent,
     NzSpaceCompactItemDirective,
     NzSpaceCompactComponent,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconButtonImports,
     FiltersComponent,
     FiltersInstructionsComponent,
     SortButtonComponent,
