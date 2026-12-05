@@ -22,10 +22,12 @@ import {
   ALL_COLUMNS,
   OperatorPaginationResultService,
   OperatorResultService,
+  RestoredExecution,
   WorkflowResultService,
 } from "./workflow-result.service";
+import { StoredResultPage, StoredResultService } from "./stored-result.service";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
-import { firstValueFrom, of, Subject } from "rxjs";
+import { firstValueFrom, of, Subject, throwError } from "rxjs";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
 import { WebDataUpdate, WebPaginationUpdate } from "../../types/execute-workflow.interface";
 import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
@@ -333,6 +335,115 @@ describe("WorkflowResultService", () => {
     expect(service.determineOutputExtension("tblOp", "json")).toBe("json");
     // no result at all -> the (defaulted) extension is returned unchanged
     expect(service.determineOutputExtension("missing")).toBe("csv");
+  });
+
+  describe("restored results", () => {
+    const page: StoredResultPage = {
+      table: [{ a: 1 }],
+      schema: [{ attributeName: "a", attributeType: "integer" }],
+      rowCount: 30,
+    };
+    let ws: WorkflowWebsocketService;
+    let getPage: ReturnType<typeof vi.fn>;
+    let restoredFrom: RestoredExecution;
+
+    beforeEach(() => {
+      ws = TestBed.inject(WorkflowWebsocketService);
+      getPage = vi.fn(() => of(page));
+      restoredFrom = { executionId: 41, storedResultService: { getPage } as unknown as StoredResultService };
+    });
+
+    it("shows them as a push would, and pages their tables from result-service", async () => {
+      const send = vi.spyOn(ws, "send");
+      const updateEvents: Record<string, unknown>[] = [];
+      service.getResultUpdateStream().subscribe(u => updateEvents.push(u));
+      const updates = { tblOp: paginationUpdate(30), vizOp: snapshotUpdate([{ a: 1 }]) };
+
+      service.restoreResults(restoredFrom, updates, { tblOp: { a: { min: 1 } } });
+
+      expect(updateEvents).toEqual([updates]);
+      expect(service.hasRestoredResults()).toBe(true);
+      expect(service.getResultService("vizOp")!.getCurrentResultSnapshot()).toEqual([{ a: 1 }]);
+      const table = service.getPaginatedResultService("tblOp")!;
+      expect(table.getCurrentTotalNumTuples()).toBe(30);
+      expect(table.getStats()).toEqual({ a: { min: 1 } });
+
+      const reply = await firstValueFrom(table.selectPage(2, 10));
+
+      expect(getPage).toHaveBeenCalledWith(41, "tblOp", 0, {
+        pageIndex: 2,
+        pageSize: 10,
+        columnOffset: 0,
+        columnLimit: ALL_COLUMNS,
+        columnSearch: "",
+      });
+      expect(reply.table).toEqual(page.table);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("pages a restored table's other output ports from result-service too", async () => {
+      service.restoreResults(restoredFrom, { tblOp: paginationUpdate(30) }, {});
+
+      await firstValueFrom(service.getPortPaginatedResultService("tblOp", 1)!.selectPage(1, 10));
+
+      expect(getPage).toHaveBeenCalledWith(41, "tblOp", 1, expect.objectContaining({ pageIndex: 1, pageSize: 10 }));
+    });
+
+    it("replaces them all with the first result the computing unit pushes", () => {
+      service.restoreResults(restoredFrom, { tblOp: paginationUpdate(30), vizOp: snapshotUpdate([{ a: 1 }]) }, {});
+
+      pushWsEvent(ws, { type: "WebResultUpdateEvent", updates: { tblOp: paginationUpdate(3) }, tableStats: {} });
+
+      expect(service.hasRestoredResults()).toBe(false);
+      // the chart was another execution's, and this push says nothing about it
+      expect(service.hasAnyResult("vizOp")).toBe(false);
+      const table = service.getPaginatedResultService("tblOp")!;
+      expect(table.getCurrentTotalNumTuples()).toBe(3);
+      // the pushed table's pages are asked of the computing unit
+      const send = vi.spyOn(ws, "send");
+      table.selectPage(1, 10);
+      expect(send).toHaveBeenCalledWith("ResultPaginationRequest", expect.objectContaining({ operatorID: "tblOp" }));
+      expect(getPage).not.toHaveBeenCalled();
+    });
+
+    it("keeps them through a push that carries no result", () => {
+      service.restoreResults(restoredFrom, { tblOp: paginationUpdate(30) }, {});
+
+      pushWsEvent(ws, { type: "WebResultUpdateEvent", updates: {}, tableStats: {} });
+
+      expect(service.hasRestoredResults()).toBe(true);
+      expect(service.getPaginatedResultService("tblOp")!.getCurrentTotalNumTuples()).toBe(30);
+    });
+
+    it("does not restore over results the computing unit has already pushed", () => {
+      pushWsEvent(ws, { type: "WebResultUpdateEvent", updates: { tblOp: paginationUpdate(3) }, tableStats: {} });
+
+      service.restoreResults(restoredFrom, { tblOp: paginationUpdate(30), vizOp: snapshotUpdate([{ a: 1 }]) }, {});
+
+      expect(service.hasRestoredResults()).toBe(false);
+      expect(service.hasAnyResult("vizOp")).toBe(false);
+      expect(service.getPaginatedResultService("tblOp")!.getCurrentTotalNumTuples()).toBe(3);
+    });
+
+    it("restores again once the results are cleared, as when another workflow opens", () => {
+      pushWsEvent(ws, { type: "WebResultUpdateEvent", updates: { tblOp: paginationUpdate(3) }, tableStats: {} });
+      service.clearResults();
+
+      service.restoreResults(restoredFrom, { tblOp: paginationUpdate(30) }, {});
+
+      expect(service.hasRestoredResults()).toBe(true);
+      expect(service.getPaginatedResultService("tblOp")!.getCurrentTotalNumTuples()).toBe(30);
+    });
+
+    it("announces each push that carries a result, so a restore still loading can stop", () => {
+      let pushes = 0;
+      service.getResultPushStream().subscribe(() => pushes++);
+
+      pushWsEvent(ws, { type: "WebResultUpdateEvent", updates: {}, tableStats: {} });
+      pushWsEvent(ws, { type: "WebResultUpdateEvent", updates: { tblOp: paginationUpdate(3) }, tableStats: {} });
+
+      expect(pushes).toBe(1);
+    });
   });
 });
 
@@ -651,6 +762,76 @@ describe("OperatorPaginationResultService", () => {
       });
 
       expect(service.getSchema()).toEqual([]);
+    });
+  });
+
+  describe("for a restored result", () => {
+    const page: StoredResultPage = {
+      table: [{ id: 1 }],
+      schema: [{ attributeName: "id", attributeType: "integer" }],
+      rowCount: 12,
+    };
+    let getPage: ReturnType<typeof vi.fn>;
+    let restored: OperatorPaginationResultService;
+
+    beforeEach(() => {
+      getPage = vi.fn(() => of(page));
+      restored = new OperatorPaginationResultService("testOperator", mockWorkflowWebsocketService, 0, {
+        executionId: 41,
+        storedResultService: { getPage } as unknown as StoredResultService,
+      });
+    });
+
+    it("reads a page from result-service, and keeps its schema and the result's row count", async () => {
+      const reply = await firstValueFrom(restored.selectPage(2, 5, 1, 3, "na"));
+
+      expect(getPage).toHaveBeenCalledWith(41, "testOperator", 0, {
+        pageIndex: 2,
+        pageSize: 5,
+        columnOffset: 1,
+        columnLimit: 3,
+        columnSearch: "na",
+      });
+      expect(mockWorkflowWebsocketService.send).not.toHaveBeenCalled();
+      expect(reply).toEqual({
+        requestID: "",
+        operatorID: "testOperator",
+        pageIndex: 2,
+        table: page.table,
+        schema: page.schema,
+        portIndex: 0,
+        totalTuples: 12,
+      });
+      expect(restored.getCurrentPageIndex()).toBe(2);
+      expect(restored.getSchema()).toEqual(page.schema);
+      expect(restored.getCurrentTotalNumTuples()).toBe(12);
+    });
+
+    it("peeks at the first rows from result-service, leaving the page the table is on", async () => {
+      await firstValueFrom(restored.selectPage(3, 5));
+      getPage.mockClear();
+
+      await firstValueFrom(restored.peekFirstRows(5));
+
+      expect(getPage).toHaveBeenCalledWith(41, "testOperator", 0, {
+        pageIndex: 1,
+        pageSize: 5,
+        columnOffset: 0,
+        columnLimit: ALL_COLUMNS,
+        columnSearch: "",
+      });
+      expect(restored.getCurrentPageIndex()).toBe(3);
+    });
+
+    // As the computing unit answers for a result it no longer has; a table waiting on the page
+    // would otherwise stay loading.
+    it("answers a read that fails with an empty page", async () => {
+      getPage.mockReturnValue(throwError(() => new Error("404")));
+
+      const reply = await firstValueFrom(restored.selectPage(1, 5));
+
+      expect(reply.pageIndex).toBe(1);
+      expect(reply.table).toEqual([]);
     });
   });
 });

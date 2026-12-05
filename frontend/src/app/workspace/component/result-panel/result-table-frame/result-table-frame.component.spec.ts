@@ -1071,6 +1071,14 @@ describe("ResultTableFrameComponent", () => {
         renderOneRow(true);
         expect(fixture.debugElement.query(By.css("button.download-button"))).toBeNull();
       });
+
+      // The export reads the computing unit's own latest execution, which may not be the one the
+      // rows were restored from.
+      it("is not rendered on a result restored from result-service", () => {
+        vi.spyOn(workflowResultService, "hasRestoredResults").mockReturnValue(true);
+        renderOneRow(true);
+        expect(fixture.debugElement.query(By.css("button.download-button"))).toBeNull();
+      });
     });
   });
 
