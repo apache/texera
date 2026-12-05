@@ -96,15 +96,15 @@ The regular expression operator needs to take 3 properties from the user, namely
 The `@JsonProperty` annotation will let the system know that this property needs to come from the user input, and it will automatically generate the corresponding input form in the frontend. 
 Inside `@JsonProperty`, `required = true` tells the frontend that this property is required from the user. The property also needs to provide a user-friendly title (inside `@JsonSchemaTitle` annotation) and a detailed description (inside `@JsonPropertyDescription` annotation). `@AutofillAttributeName` annotation tells the frontend to provide autocomplete on attribute name (name of the column).
 
-This operator descriptor also needs to provide information about this operator, including a user-friendly name, description, the group it belongs to, and number of input/output ports.
+This operator descriptor also needs to provide information about this operator, including a user-friendly name, description, the group it belongs to, and its input/output ports.
 ```scala
   override def operatorInfo: OperatorInfo =
     OperatorInfo(
       userFriendlyName = "Regular Expression",
       operatorDescription = "Search a regular expression in a string column",
       operatorGroupName = OperatorGroupConstants.SEARCH_GROUP,
-      numInputPorts = 1,
-      numOutputPorts = 1
+      inputPorts = List(InputPort()),
+      outputPorts = List(OutputPort())
     )
 ```
 
@@ -190,8 +190,17 @@ public class SentimentAnalysisOpDesc extends MapOpDesc {
         return new OperatorInfo(
                 "Sentiment Analysis",
                 "analysis the sentiment of a text using machine learning",
-                OperatorGroupConstants.ANALYTICS_GROUP(),
-                1, 1
+                OperatorGroupConstants.MACHINE_LEARNING_GROUP(),
+                scala.jdk.javaapi.CollectionConverters.asScala(
+                        java.util.List.of(InputPort.defaultInstance())
+                ).toList(),
+                scala.jdk.javaapi.CollectionConverters.asScala(
+                        java.util.List.of(OutputPort.defaultInstance())
+                ).toList(),
+                false, // dynamicInputPorts
+                false, // dynamicOutputPorts
+                false, // supportReconfiguration
+                false // allowPortCustomization
         );
     }
 
