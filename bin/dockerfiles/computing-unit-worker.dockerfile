@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:b309b0b3ca79b88ecd533f6acd49e83a4f7e234d68403c2574a82e3b249adc13 AS build
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:7bdc58461f0c6e165953edadc1896ef599e84f74c45d4db431d37fa60bcdf213 AS build
 
 # Set working directory
 WORKDIR /texera
@@ -90,7 +90,7 @@ RUN python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined
 
 # Ubuntu 24.04 rather than the 22.04 of the other images: Python workers run
 # this image's python3, and 24.04's is 3.12, a version pyamber's CI tests.
-FROM docker.io/library/eclipse-temurin:17-jre-noble@sha256:42ffa997e9aa15aa80d1a1046a30f581ea4ad080180cf1aaefa2c0c78e8d18d2 AS runtime
+FROM docker.io/library/eclipse-temurin:17-jre-noble@sha256:115348f555cbf3025f5e4815e942538d642038a74976b6236cd6130f3b039004 AS runtime
 
 WORKDIR /texera/amber
 
