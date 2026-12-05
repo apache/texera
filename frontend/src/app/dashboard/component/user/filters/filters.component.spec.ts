@@ -313,6 +313,42 @@ describe("FiltersComponent", () => {
       });
     }
 
+    // The pattern accepts any day 01-31 in any month, and `new Date` rolls an
+    // impossible day into the next month, so the search silently ran over a
+    // different range from the one typed and the tag was rewritten to it.
+    for (const [desc, tag, field] of [
+      ["rejects a ctime tag whose start date does not exist", "ctime: 2023-02-29 ~ 2023-04-21", "selectedCtime"],
+      ["rejects an mtime tag whose end date does not exist", "mtime: 2022-01-22 ~ 2022-04-31", "selectedMtime"],
+      ["rejects February 30 even in a leap year", "ctime: 2024-02-30 ~ 2024-03-01", "selectedCtime"],
+    ] as const) {
+      it(desc, () => {
+        component.masterFilterList = [tag];
+        expect(errorSpy).toHaveBeenCalledWith("Date format is incorrect");
+        expect(component[field]).toEqual([]);
+        expect(component.masterFilterList).toEqual([]);
+      });
+    }
+
+    it("accepts February 29 in a leap year", () => {
+      component.masterFilterList = ["ctime: 2024-02-29 ~ 2024-03-01"];
+      expect(errorSpy).not.toHaveBeenCalled();
+      expectDateRange(component.selectedCtime, [2024, 1, 29], [2024, 2, 1]);
+      expect(component.masterFilterList).toEqual(["ctime: 2024-02-29 ~ 2024-03-01"]);
+    });
+
+    it("rejects a range whose start is after its end", () => {
+      component.masterFilterList = ["mtime: 2022-04-21 ~ 2022-01-22"];
+      expect(errorSpy).toHaveBeenCalledWith("The start date must not be after the end date");
+      expect(component.selectedMtime).toEqual([]);
+      expect(component.masterFilterList).toEqual([]);
+    });
+
+    it("accepts a range that starts and ends on the same day", () => {
+      component.masterFilterList = ["mtime: 2022-04-21 ~ 2022-04-21"];
+      expect(errorSpy).not.toHaveBeenCalled();
+      expectDateRange(component.selectedMtime, [2022, 3, 21], [2022, 3, 21]);
+    });
+
     for (const [desc, field] of [
       ["keeps only the first ctime tag when multiple are supplied", "ctime"],
       ["keeps only the first mtime tag when multiple are supplied", "mtime"],
