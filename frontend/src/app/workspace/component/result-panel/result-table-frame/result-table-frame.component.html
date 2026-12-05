@@ -26,9 +26,7 @@
 <div
   [hidden]="!currentColumns"
   class="result-table">
-  <div
-    class="column-search"
-    style="margin-bottom: 8px; display: flex; justify-content: flex-end">
+  <div style="margin-bottom: 8px; display: flex; justify-content: flex-end">
     <input
       nz-input
       placeholder="Search Columns"
@@ -36,7 +34,6 @@
       style="width: 200px" />
   </div>
   <div
-    class="column-navigation"
     style="margin-bottom: 8px; display: flex; justify-content: flex-end; gap: 8px"
     [hidden]="currentColumnOffset === 0 && (!currentColumns || currentColumns.length < columnLimit)">
     <button
@@ -78,7 +75,7 @@
       <thead>
         <tr>
           <th
-            *ngFor="let column of currentColumns; let i = index"
+            *ngFor="let column of currentColumns"
             ngClass="header-size"
             style="text-align: center"
             nzWidth="widthPercent">
