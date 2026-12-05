@@ -60,6 +60,14 @@ export const OTHER_PORT_REFRESH_MS = 1000;
 
 export type MediaCellType = "video" | "audio" | "image" | "text";
 
+// A page read a table is waiting for: what it asked for, and whether a refresh of that same page
+// came in meanwhile, so the page is read once more when it is back.
+interface PageRead {
+  readonly key: string;
+  again: boolean;
+  subscription?: Subscription;
+}
+
 /**
  * The Component will display the result in an excel table format,
  *  where each row represents a result from the workflow,
@@ -113,9 +121,9 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
 
   isLoadingResult: boolean = false;
   // the page read the table is waiting for
-  private pageRead?: Subscription;
+  private pageRead?: PageRead;
   // Result-service refuses this user the rows, as for a run another user started on a computing
-  // unit this user cannot use, so a note takes the table's place.
+  // unit this user cannot use, or a deleted run, so a note takes the table's place.
   isReadRefused: boolean = false;
 
   // paginator section, used when displaying rows
@@ -240,6 +248,20 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
       .pipe(
         filter(update => isDefined(this.operatorId) && this.portIndex !== 0 && isDefined(update[this.operatorId])),
         throttleTime(OTHER_PORT_REFRESH_MS, asyncScheduler, { leading: true, trailing: true }),
+        untilDestroyed(this)
+      )
+      .subscribe(() => this.changePaginatedResultData());
+
+    // The rows shown may be out of date with no page marked changed: an update named another
+    // execution, or a read found this result gone. The table reads its page again.
+    this.workflowResultService
+      .getResultChangedStream()
+      .pipe(
+        filter(
+          change =>
+            change.operatorID === undefined ||
+            (change.operatorID === this.operatorId && change.portIndex === this.portIndex)
+        ),
         untilDestroyed(this)
       )
       .subscribe(() => this.changePaginatedResultData());
@@ -492,17 +514,37 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
     if (!paginatedResultService) {
       return;
     }
-    this.isLoadingResult = true;
     // A reply can arrive after the table moved on to another operator or port; it is not theirs.
     const operatorId = this.operatorId;
     const portIndex = this.portIndex;
-    // Replies to page reads can arrive out of order, so the read this one replaces is dropped: its
-    // page or columns, arriving last, would replace the ones asked for now.
-    this.pageRead?.unsubscribe();
-    this.pageRead = paginatedResultService
+    const key = JSON.stringify([
+      operatorId,
+      portIndex,
+      this.currentPageIndex,
+      this.pageSize,
+      this.currentColumnOffset,
+      this.columnLimit,
+      this.columnSearch,
+    ]);
+    // A refresh of the page being read waits for that read, which then reads the page once more.
+    // Updates come every few seconds while a run goes on, and if each replaced the read before it,
+    // a read taking longer than that would never finish.
+    if (this.pageRead?.key === key) {
+      this.pageRead.again = true;
+      return;
+    }
+    this.isLoadingResult = true;
+    // Replies to page reads can arrive out of order, so a read of another page or other columns is
+    // dropped: its page or columns, arriving last, would replace the ones asked for now.
+    this.pageRead?.subscription?.unsubscribe();
+    const read: PageRead = { key, again: false };
+    this.pageRead = read;
+    read.subscription = paginatedResultService
       .selectPage(this.currentPageIndex, this.pageSize, this.currentColumnOffset, this.columnLimit, this.columnSearch)
       .pipe(untilDestroyed(this))
       .subscribe(pageData => {
+        // the page is back, so a refresh from here on reads it anew
+        if (this.pageRead === read) this.pageRead = undefined;
         if (
           this.operatorId !== operatorId ||
           this.portIndex !== portIndex ||
@@ -515,6 +557,8 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
         this.changeDetectorRef.detectChanges();
         // the rows are drawn now, so a table in a window can measure what fits
         if (isDefined(this.containerHeight)) this.fitPageSizeToContainer(this.containerHeight);
+        // the rows may have changed since this page was asked for
+        if (read.again) this.changePaginatedResultData();
       });
   }
 

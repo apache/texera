@@ -30,11 +30,34 @@ import {
 } from "../../types/execute-workflow.interface";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
-import { catchError, map, Observable, of, pairwise, ReplaySubject, Subject } from "rxjs";
+import { catchError, map, Observable, of, pairwise, ReplaySubject, Subject, switchMap } from "rxjs";
 import { IndexableObject } from "../../types/result-table.interface";
 import { isDefined } from "../../../common/util/predicate";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
-import { StoredResultPageRequest, StoredResultService } from "./stored-result.service";
+import { StoredResultPage, StoredResultPageRequest, StoredResultService } from "./stored-result.service";
+
+/**
+ * A result whose rows a table shows may be out of date, so the table reads its page again. One
+ * with no operator stands for every result, as when an update names another execution.
+ */
+export interface ResultChange {
+  readonly operatorID?: string;
+  readonly portIndex?: number;
+}
+
+/**
+ * What the paging services of a workflow share: the execution they read, and what result-service
+ * said of it. A refusal is the whole execution's, and a result found gone is gone for every view.
+ */
+export interface ResultReadContext {
+  // the execution the latest pushed update named, whose pages are read
+  executionId(): number | undefined;
+  // an execution whose pages result-service refused this user, so they are not asked for again
+  refusedExecutionId(): number | undefined;
+  refuse(executionId: number): void;
+  // a read found an operator port's result gone while it was shown
+  resultGone(operatorID: string, portIndex: number): void;
+}
 
 /**
  * WorkflowResultService manages the result data of a workflow execution.
@@ -54,17 +77,33 @@ export class WorkflowResultService {
   private resultInitiateStream = new Subject<string>();
   // emits when clearResults() drops cached results, so the UI can drop stale frames
   private resultClearedStream = new Subject<void>();
+  // emits when the rows a table shows may be out of date, so the table reads its page again
+  private resultChangedStream = new Subject<ResultChange>();
   // the execution the latest pushed update belongs to, whose pages are read from result-service
   private executionId: number | undefined;
+  // an execution whose pages result-service refused this user. The refusal is the execution's, so
+  // no operator or port of it is asked for again.
+  private refusedExecutionId: number | undefined;
+  private readContext: ResultReadContext = {
+    executionId: () => this.executionId,
+    refusedExecutionId: () => this.refusedExecutionId,
+    refuse: executionId => (this.refusedExecutionId = executionId),
+    resultGone: (operatorID, portIndex) => this.resultChangedStream.next({ operatorID, portIndex }),
+  };
 
   constructor(
     private wsService: WorkflowWebsocketService,
     private storedResultService: StoredResultService
   ) {
     this.wsService.subscribeToEvent("WebResultUpdateEvent").subscribe(event => {
+      const executionChanged = event.executionId !== this.executionId;
       this.executionId = event.executionId;
       this.handleResultUpdate(event.updates);
       this.handleTableStatsUpdate(event.tableStats);
+      // A table reads its page again on an update only when the page is marked changed, and a
+      // result with no rows has none marked, so a table could keep the rows, or the refusal, of the
+      // execution before.
+      if (executionChanged) this.resultChangedStream.next({});
     });
     this.resultTableStats.next({});
   }
@@ -117,6 +156,15 @@ export class WorkflowResultService {
     return this.resultClearedStream.asObservable();
   }
 
+  /**
+   * Emits when the rows a table shows may be out of date, so the table reads its page again: for
+   * every result when an update names another execution, or for one operator port when a read
+   * finds its result gone. Neither marks a page changed.
+   */
+  public getResultChangedStream(): Observable<ResultChange> {
+    return this.resultChangedStream.asObservable();
+  }
+
   public getPaginatedResultService(operatorID: string): OperatorPaginationResultService | undefined {
     return this.paginatedResultServices.get(operatorID);
   }
@@ -135,12 +183,7 @@ export class WorkflowResultService {
     const key = `${operatorID}:${portIndex}`;
     let service = this.otherPortResultServices.get(key);
     if (!service) {
-      service = new OperatorPaginationResultService(
-        operatorID,
-        this.storedResultService,
-        () => this.executionId,
-        portIndex
-      );
+      service = new OperatorPaginationResultService(operatorID, this.storedResultService, this.readContext, portIndex);
       this.otherPortResultServices.set(key, service);
     }
     return service;
@@ -193,7 +236,7 @@ export class WorkflowResultService {
   private getOrInitPaginatedResultService(operatorID: string): OperatorPaginationResultService {
     let service = this.getPaginatedResultService(operatorID);
     if (!service) {
-      service = new OperatorPaginationResultService(operatorID, this.storedResultService, () => this.executionId);
+      service = new OperatorPaginationResultService(operatorID, this.storedResultService, this.readContext);
       this.paginatedResultServices.set(operatorID, service);
       this.resultInitiateStream.next(operatorID);
     }
@@ -287,14 +330,13 @@ export class OperatorPaginationResultService {
   private currentPageIndex: number = 1;
   private currentTotalNumTuples: number = 0;
   private schema: ReadonlyArray<SchemaAttribute> = [];
-  // an execution whose pages result-service refused this user, so they are not asked for again
-  private refusedExecutionId: number | undefined;
 
   constructor(
     public operatorID: string,
     private storedResultService: StoredResultService,
-    // the execution whose pages it reads: the one the latest pushed update named
-    private executionId: () => number | undefined,
+    // the execution whose pages it reads, the one the latest pushed update named, and what
+    // result-service said of it, which the workflow's other paging services share
+    private context: ResultReadContext,
     // which output port it pages. The running execution reports only on the first, so any other
     // port keeps no page cache and takes its row count from each page it reads.
     public readonly portIndex: number = 0
@@ -318,11 +360,12 @@ export class OperatorPaginationResultService {
 
   /**
    * Whether result-service refuses this user the pages of the execution the latest update named,
-   * as it does when another user started the execution on a computing unit this user cannot use.
+   * as it does when another user started the execution on a computing unit this user cannot use,
+   * or when the execution was deleted.
    */
   public isReadRefused(): boolean {
-    const executionId = this.executionId();
-    return executionId !== undefined && executionId === this.refusedExecutionId;
+    const executionId = this.context.executionId();
+    return executionId !== undefined && executionId === this.context.refusedExecutionId();
   }
 
   public selectTuple(
@@ -403,42 +446,59 @@ export class OperatorPaginationResultService {
 
   /** Reads a page from result-service, of the execution the latest pushed update named. */
   private readPage(request: StoredResultPageRequest): Observable<PaginatedResultEvent> {
-    const executionId = this.executionId();
+    const executionId = this.context.executionId();
     // No update names an execution, as once the results are cleared, so there is nothing to read;
     // or result-service refused this execution's pages, and asking again would be refused again.
-    if (executionId === undefined || executionId === this.refusedExecutionId) {
+    if (executionId === undefined || executionId === this.context.refusedExecutionId()) {
       return of(this.emptyPage(request.pageIndex));
     }
     return this.storedResultService.getPage(executionId, this.operatorID, this.portIndex, request).pipe(
-      map((page): PaginatedResultEvent => {
-        this.schema = page.schema;
-        if (this.portIndex !== 0) {
-          this.currentTotalNumTuples = page.rowCount;
-        }
-        return {
-          requestID: "",
-          operatorID: this.operatorID,
-          pageIndex: request.pageIndex,
-          table: page.table,
-          schema: page.schema,
-          portIndex: this.portIndex,
-          totalTuples: page.rowCount,
-        };
-      }),
-      catchError((error: unknown) => {
-        // A 404 means the execution's results are gone, as when a new run on the same computing
-        // unit deletes the previous run's, so the result is emptied until an update names the new
-        // execution. A 403 means this user may not read them, so the execution is not asked for
-        // again. Any other failure gives an empty page and leaves the result as it was.
-        if (error instanceof HttpErrorResponse && error.status === 404) {
-          this.currentTotalNumTuples = 0;
-          this.schema = [];
-        } else if (error instanceof HttpErrorResponse && error.status === 403) {
-          this.refusedExecutionId = executionId;
-        }
-        return of(this.emptyPage(request.pageIndex));
+      map((page): { page: StoredResultPage } | { error: unknown } => ({ page })),
+      catchError((error: unknown) => of({ error })),
+      switchMap(reply => {
+        // An update named another execution while the page was read, so neither the page nor a
+        // failure is this result's any more: the page of the execution named now is read instead.
+        if (this.context.executionId() !== executionId) return this.readPage(request);
+        if ("page" in reply) return of(this.takePage(request, reply.page));
+        return of(this.takeFailure(request, executionId, reply.error));
       })
     );
+  }
+
+  private takePage(request: StoredResultPageRequest, page: StoredResultPage): PaginatedResultEvent {
+    this.schema = page.schema;
+    if (this.portIndex !== 0) {
+      this.currentTotalNumTuples = page.rowCount;
+    }
+    return {
+      requestID: "",
+      operatorID: this.operatorID,
+      pageIndex: request.pageIndex,
+      table: page.table,
+      schema: page.schema,
+      portIndex: this.portIndex,
+      totalTuples: page.rowCount,
+    };
+  }
+
+  /**
+   * A 404 means the execution's results are gone, as when a new run on the same computing unit
+   * deletes the previous run's, so the result is emptied until an update names the new execution,
+   * and the tables showing it read it again. A 403 means this user may not read them, so the
+   * execution is not asked for again. Any other failure gives an empty page and leaves the result
+   * as it was.
+   */
+  private takeFailure(request: StoredResultPageRequest, executionId: number, error: unknown): PaginatedResultEvent {
+    if (error instanceof HttpErrorResponse && error.status === 404) {
+      const shown = this.currentTotalNumTuples > 0 || this.schema.length > 0;
+      this.currentTotalNumTuples = 0;
+      this.schema = [];
+      // Told only as the result goes from shown to gone, so a table reading it again ends there.
+      if (shown) this.context.resultGone(this.operatorID, this.portIndex);
+    } else if (error instanceof HttpErrorResponse && error.status === 403) {
+      this.context.refuse(executionId);
+    }
+    return this.emptyPage(request.pageIndex);
   }
 
   private emptyPage(pageIndex: number): PaginatedResultEvent {

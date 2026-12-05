@@ -24,11 +24,13 @@ import {
   ALL_COLUMNS,
   OperatorPaginationResultService,
   OperatorResultService,
+  ResultChange,
+  ResultReadContext,
   WorkflowResultService,
 } from "./workflow-result.service";
 import { RESULT_API_BASE_URL, StoredResultPage, StoredResultService } from "./stored-result.service";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
-import { firstValueFrom, of, throwError } from "rxjs";
+import { firstValueFrom, of, Subject, throwError } from "rxjs";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
 import { WebDataUpdate, WebPaginationUpdate } from "../../types/execute-workflow.interface";
 import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
@@ -194,6 +196,57 @@ describe("WorkflowResultService", () => {
 
       http.expectNone(() => true);
       expect(pages.map(page => page.table)).toEqual([[]]);
+    });
+
+    it("asks no more for a refused execution from any operator or port, until an update names another", () => {
+      pushWsEvent(TestBed.inject(WorkflowWebsocketService), {
+        type: "WebResultUpdateEvent",
+        executionId: 7,
+        updates: { pagOp: paginationUpdate(3), otherOp: paginationUpdate(3) },
+        tableStats: {},
+      });
+      service.getPaginatedResultService("pagOp")!.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(7)).flush("refused", { status: 403, statusText: "Forbidden" });
+
+      const otherPort = service.getPortPaginatedResultService("pagOp", 1)!;
+      const otherOperator = service.getPaginatedResultService("otherOp")!;
+      otherPort.selectPage(1, 10).subscribe();
+      otherOperator.selectPage(1, 10).subscribe();
+
+      http.expectNone(() => true);
+      expect(otherPort.isReadRefused()).toBe(true);
+      expect(otherOperator.isReadRefused()).toBe(true);
+
+      pushUpdate(8);
+      otherPort.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(8)).flush({ table: [], schema: [], rowCount: 0 });
+    });
+
+    it("tells the tables to read again when an update names another execution", () => {
+      const changes: ResultChange[] = [];
+      service.getResultChangedStream().subscribe(change => changes.push(change));
+
+      pushUpdate(7);
+      pushUpdate(7);
+      pushUpdate(8);
+
+      expect(changes).toEqual([{}, {}]);
+    });
+
+    it("tells the tables showing an operator port when a read finds its result gone", () => {
+      pushUpdate(7);
+      const changes: ResultChange[] = [];
+      service.getResultChangedStream().subscribe(change => changes.push(change));
+      const paginated = service.getPaginatedResultService("pagOp")!;
+
+      // as when row details are read after the results were deleted
+      paginated.selectTuple(0, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(7)).flush("gone", { status: 404, statusText: "Not Found" });
+      // the tables read it again, and find it gone still
+      paginated.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(7)).flush("gone", { status: 404, statusText: "Not Found" });
+
+      expect(changes).toEqual([{ operatorID: "pagOp", portIndex: 0 }]);
     });
   });
 
@@ -395,6 +448,9 @@ describe("OperatorPaginationResultService", () => {
   let storedResultService: Mocked<StoredResultService>;
   // the execution the latest pushed update named
   let executionId: number | undefined;
+  // an execution result-service refused this user, which the workflow's paging services share
+  let refusedExecutionId: number | undefined;
+  let context: ResultReadContext;
 
   const storedPage = (rowCount: number): StoredResultPage => ({
     table: [{ id: 7 }],
@@ -406,8 +462,15 @@ describe("OperatorPaginationResultService", () => {
     storedResultService = { getPage: vi.fn() } as unknown as Mocked<StoredResultService>;
     storedResultService.getPage.mockReturnValue(of(storedPage(1)));
     executionId = 41;
+    refusedExecutionId = undefined;
+    context = {
+      executionId: () => executionId,
+      refusedExecutionId: () => refusedExecutionId,
+      refuse: refused => (refusedExecutionId = refused),
+      resultGone: vi.fn(),
+    };
 
-    service = new OperatorPaginationResultService("testOperator", storedResultService, () => executionId);
+    service = new OperatorPaginationResultService("testOperator", storedResultService, context);
   });
 
   describe("getSchema", () => {
@@ -613,6 +676,19 @@ describe("OperatorPaginationResultService", () => {
       expect(service.getCurrentTotalNumTuples()).toBe(0);
       expect(service.getSchema()).toEqual([]);
       expect(service.isReadRefused()).toBe(false);
+      // so the tables showing it read it again, not only the one that asked
+      expect(context.resultGone).toHaveBeenCalledTimes(1);
+      expect(context.resultGone).toHaveBeenCalledWith("testOperator", 0);
+    });
+
+    it("tells the tables once, as the result goes from shown to gone, so their reads end there", () => {
+      failWith(404);
+
+      service.selectPage(2, 10).subscribe();
+      service.selectPage(2, 10).subscribe();
+
+      expect(storedResultService.getPage).toHaveBeenCalledTimes(2);
+      expect(context.resultGone).toHaveBeenCalledTimes(1);
     });
 
     // as when another user started the execution on a computing unit this user cannot use
@@ -629,6 +705,8 @@ describe("OperatorPaginationResultService", () => {
       ]);
       expect(service.isReadRefused()).toBe(true);
       expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
+      // the refusal is the execution's, kept where the workflow's other paging services see it
+      expect(refusedExecutionId).toBe(41);
 
       executionId = 42;
       expect(service.isReadRefused()).toBe(false);
@@ -652,6 +730,41 @@ describe("OperatorPaginationResultService", () => {
       expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
       expect(storedResultService.getPage).toHaveBeenCalledTimes(2);
       expect(service.isReadRefused()).toBe(false);
+    });
+  });
+
+  // A read for row details or a report can come back after a new run's update named its execution.
+  describe("when an update names another execution while a page is read", () => {
+    let reply: Subject<StoredResultPage>;
+
+    beforeEach(() => {
+      reply = new Subject<StoredResultPage>();
+      storedResultService.getPage.mockReturnValueOnce(reply);
+      service.handleResultUpdate({ mode: { type: "PaginationMode" }, totalNumTuples: 55, dirtyPageIndices: [] });
+      service["schema"] = [{ attributeName: "name", attributeType: "string" }];
+    });
+
+    it("reads the page of the execution named now, not the one that comes back", () => {
+      const received: PaginatedResultEvent[] = [];
+      service.selectPage(1, 10).subscribe(e => received.push(e));
+      executionId = 42;
+
+      reply.next({ table: [{ id: 1 }], schema: [{ attributeName: "old", attributeType: "string" }], rowCount: 9 });
+
+      expect(storedResultService.getPage.mock.calls.map(call => call[0])).toEqual([41, 42]);
+      expect(received.map(e => e.table)).toEqual([[{ id: 7 }]]);
+      expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
+    });
+
+    it("leaves the result alone when the failure that comes back was the execution before's", () => {
+      service.selectPage(1, 10).subscribe();
+      executionId = 42;
+
+      reply.error(new HttpErrorResponse({ status: 404 }));
+
+      expect(storedResultService.getPage.mock.calls.map(call => call[0])).toEqual([41, 42]);
+      expect(service.getCurrentTotalNumTuples()).toBe(55);
+      expect(context.resultGone).not.toHaveBeenCalled();
     });
   });
 
@@ -725,7 +838,7 @@ describe("OperatorPaginationResultService", () => {
     let secondPort: OperatorPaginationResultService;
 
     beforeEach(() => {
-      secondPort = new OperatorPaginationResultService("testOperator", storedResultService, () => executionId, 1);
+      secondPort = new OperatorPaginationResultService("testOperator", storedResultService, context, 1);
     });
 
     it("reads its own port, as the first port's service reads port 0", () => {

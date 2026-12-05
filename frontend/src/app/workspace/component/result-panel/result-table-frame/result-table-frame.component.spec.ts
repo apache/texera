@@ -37,6 +37,7 @@ import { WorkflowActionService } from "../../../service/workflow-graph/model/wor
 import { isAudioUrl, isImageUrl, isVideoUrl } from "../../../../common/util/media-type.util";
 import {
   OperatorPaginationResultService,
+  ResultChange,
   WorkflowResultService,
 } from "../../../service/workflow-result/workflow-result.service";
 import { WorkflowStatusService } from "../../../service/workflow-status/workflow-status.service";
@@ -330,6 +331,30 @@ describe("ResultTableFrameComponent", () => {
       expect(component.currentResult).toEqual([searchRow]);
     });
 
+    // Updates come every few seconds while a run goes on, so a read taking longer must still end.
+    it("lets the read of a page finish when the page is refreshed meanwhile, then reads it once more", () => {
+      const first = new Subject<PaginatedResultEvent>();
+      const paginated = makePaginatedResultService({
+        selectPage: vi
+          .fn()
+          .mockReturnValueOnce(first)
+          .mockReturnValue(of(makePageEvent(1, [SAMPLE_ROW]))),
+      });
+      component.operatorId = "op1";
+
+      component.changePaginatedResultData();
+      component.changePaginatedResultData();
+      component.changePaginatedResultData();
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(1);
+      expect(first.observed).toBe(true);
+
+      first.next(makePageEvent(1, []));
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(2);
+      expect(component.currentResult).toEqual([SAMPLE_ROW]);
+    });
+
     describe("when result-service refuses the rows", () => {
       const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
       const resultTable = (): HTMLElement => host().querySelector<HTMLElement>(".result-table")!;
@@ -615,6 +640,44 @@ describe("ResultTableFrameComponent", () => {
 
       expect(component.isFrontPagination).toBe(true);
       expect(component.totalNumTuples).toBe(0);
+    });
+  });
+
+  describe("result changed stream", () => {
+    let changes: Subject<ResultChange>;
+
+    beforeEach(() => {
+      changes = new Subject<ResultChange>();
+      vi.spyOn(workflowResultService, "getResultChangedStream").mockReturnValue(changes.asObservable());
+    });
+
+    it("reads its page again when every result may have changed, or its own operator port's", () => {
+      const paginated = makePaginatedResultService();
+      recreateComponent("op1");
+      paginated.selectPage.mockClear();
+
+      changes.next({});
+      changes.next({ operatorID: "op1", portIndex: 0 });
+      changes.next({ operatorID: "op2", portIndex: 0 });
+      changes.next({ operatorID: "op1", portIndex: 1 });
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(2);
+    });
+
+    // as when a run this user may not read is followed by one of theirs with no rows yet
+    it("drops the refusal note when an update names another execution, though no page changed", () => {
+      const paginated = makePaginatedResultService({
+        selectPage: vi.fn().mockReturnValue(of(makePageEvent(1, []))),
+        isReadRefused: vi.fn().mockReturnValue(true),
+      });
+      recreateComponent("op1");
+      component.changePaginatedResultData();
+      expect(component.isReadRefused).toBe(true);
+
+      paginated.isReadRefused.mockReturnValue(false);
+      changes.next({});
+
+      expect(component.isReadRefused).toBe(false);
     });
   });
 
