@@ -24,6 +24,11 @@ frontend:
           # the frontend stack too, not only the `common` ones.
           - 'common/workflow-compiler/src/test/resources/loop-blocks.json'
 
+frontend-react:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'frontend-react/**'
+
 pyright-language-service:
   # Standalone Pyright LSP bridge served to the frontend code editor. It is
   # NOT part of the frontend yarn workspace (own classic-yarn lockfile) and

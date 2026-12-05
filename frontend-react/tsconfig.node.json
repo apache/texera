@@ -1,0 +1,14 @@
+{
+  // Type-checks the Vite config, which runs in Node.
+  "compilerOptions": {
+    // Keep the cache of `tsc -b` out of the source tree.
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+    // Types for Node's globals, such as process.env.
+    "types": ["node"],
+    // Type-check only; Vite loads its config itself.
+    "noEmit": true,
+    // Skip type-checking the declaration files of dependencies.
+    "skipLibCheck": true
+  },
+  "include": ["vite.config.ts"]
+}
