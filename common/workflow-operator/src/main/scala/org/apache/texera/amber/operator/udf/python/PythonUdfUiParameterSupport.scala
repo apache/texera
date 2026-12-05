@@ -19,9 +19,11 @@
 
 package org.apache.texera.amber.operator.udf.python
 
-import org.apache.texera.amber.operator.udf.UiUDFParameter
-
-import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
+import org.apache.texera.amber.operator.udf.{
+  UdfUiParameterSupport,
+  UiUDFParameter,
+  UiUdfParameterContract
+}
 
 /** Python code injection for the shared UDF UI-parameter and resource-binding contract. */
 trait PythonUdfUiParameterSupport extends UdfUiParameterSupport {
@@ -32,4 +34,16 @@ trait PythonUdfUiParameterSupport extends UdfUiParameterSupport {
     PythonUdfUiParameterInjector.inject(code, parameters)
 
   override protected def uiParameterLanguage: String = "python"
+
+  /**
+    * Every kind but a dataset file. A model or dataset parameter names a version, which is mounted
+    * as before; a dataset_file parameter names one file inside a version, and the UDF reads the
+    * path it was given through `DatasetFileDocument`, which every deployment has. A mount would
+    * swap that file for a directory, dropping what the user picked, and
+    * `FileResolver.resolveRepositoryVersion` refuses a file path outright.
+    */
+  override protected def mountedInputTypes: Set[String] =
+    UiUdfParameterContract.resourceInputTypeNames - UiUdfParameterContract.resourceInputTypes(
+      "DATASET_FILE"
+    )
 }

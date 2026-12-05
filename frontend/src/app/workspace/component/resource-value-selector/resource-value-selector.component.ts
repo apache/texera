@@ -28,8 +28,13 @@ import { NzIconDirective } from "ng-zorro-antd/icon";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { ModelSelectionModalComponent } from "../model-selection-modal/model-selection-modal.component";
 import { DatasetSelectionModalComponent } from "../dataset-selection-modal/dataset-selection-modal.component";
-import { DATASET_INPUT_TYPE, MODEL_INPUT_TYPE } from "../../service/code-editor/ui-udf-parameters-parser.service";
+import {
+  DATASET_FILE_INPUT_TYPE,
+  DATASET_INPUT_TYPE,
+  MODEL_INPUT_TYPE,
+} from "../../service/code-editor/ui-udf-parameters-parser.service";
 import { MODEL_ICON } from "../../../common/icon/model-icon";
+import { ResourceType } from "../../../common/type/resource-type";
 
 type ResourceBrowser = Readonly<{
   title: string;
@@ -51,15 +56,38 @@ const BROWSERS: Readonly<Record<string, ResourceBrowser>> = {
     icon: "database",
     emptyLabel: "Select dataset",
     component: DatasetSelectionModalComponent,
-    // A mount exposes a whole version, so the value is the version's path, not a file in it.
+    // A version is the whole answer here: the browser lists the files of the version being
+    // looked at, but picking one of them would be the other declaration's answer, so it
+    // hands none back.
     data: { fileMode: false },
+  },
+  [DATASET_FILE_INPUT_TYPE]: {
+    title: "Select a file in a dataset version",
+    icon: "file",
+    emptyLabel: "Select dataset file",
+    component: DatasetSelectionModalComponent,
+    // A file is the whole answer here: the version alone leaves the browser unconfirmable.
+    data: { fileMode: true },
   },
 };
 
 /**
- * Value editor for a UDF parameter declared with `value=Resource.MODEL` or `Resource.DATASET`.
- * The value is still a string — the chosen version's path, picked from that resource's browser
- * rather than typed.
+ * A picked path's segments, owner first, with the leading resource-type segment dropped when
+ * there is one: the browsers hand back paths that carry it (`/dataset/owner/name/version`), but
+ * a file path stored before the prefix existed does not, and the label must read the same way
+ * either way.
+ */
+function pathSegments(path: string): string[] {
+  const segments = path.split("/").filter(part => part.length > 0);
+  // TODO(dataset-prefix): drop this once every stored path carries the prefix.
+  return (Object.values(ResourceType) as string[]).includes(segments[0]) ? segments.slice(1) : segments;
+}
+
+/**
+ * Value editor for a UDF parameter declared with `value=Resource.MODEL`, `Resource.DATASET` or
+ * `Resource.DATASET_FILE`. The value is still a string — a path picked from that resource's
+ * browser rather than typed: a model version's, a dataset version's, or that of one file in a
+ * dataset version.
  */
 @UntilDestroy()
 @Component({
@@ -90,10 +118,16 @@ export class ResourceValueSelectorComponent extends FieldType<FieldTypeConfig> {
     return this.selectedPath || this.browser.title;
   }
 
-  /** Name and version only — the cell is narrow, and the full path is the tooltip. */
+  /**
+   * Name and version, with the file under it when the path names one — a version and a file in it
+   * are different values and must not read alike. The resource's owner is dropped: the cell is
+   * narrow, and the full path is the tooltip.
+   */
   get label(): string {
-    const parts = this.selectedPath.split("/").filter(part => part.length > 0);
-    return parts.length >= 4 ? `${parts[2]} · ${parts[3]}` : this.selectedPath || this.browser.emptyLabel;
+    const parts = pathSegments(this.selectedPath);
+    return parts.length >= 3
+      ? `${parts[1]} · ${parts.slice(2).join("/")}`
+      : this.selectedPath || this.browser.emptyLabel;
   }
 
   openPicker(): void {

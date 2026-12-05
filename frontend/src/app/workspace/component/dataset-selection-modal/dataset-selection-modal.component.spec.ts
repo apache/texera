@@ -59,7 +59,10 @@ const version: DatasetVersion = {
   fileNodes: undefined,
 };
 
-const fileNode: DatasetFileNode = { name: "a.csv", type: "file", parentDir: `/${OWNER}/myds/v1` };
+// A version's file nodes come back rooted at the resource-type node (LakeFSFileNode's
+// fromLakeFSRepositoryCommittedObjects; parentDir is the parent's getFilePath), so a real
+// node's path carries the prefix, and a dataset_file parameter is stored holding exactly that.
+const fileNode: DatasetFileNode = { name: "a.csv", type: "file", parentDir: `/dataset/${OWNER}/myds/v1` };
 
 describe("DatasetSelectionModalComponent", () => {
   let component: DatasetSelectionModalComponent;
@@ -157,13 +160,30 @@ describe("DatasetSelectionModalComponent", () => {
     expect(component.selectedPath).toBe(`/dataset/${OWNER}/myds/v1`);
   });
 
+  // The two kinds answer with different things: a version picker is answered by the version it
+  // is on, a file picker only by a file inside it.
+  it("onVersionChange leaves a file picker without a path until a file is clicked", () => {
+    modalData.fileMode = true;
+    build();
+
+    component.selectedDataset = dataset;
+    component.selectedVersion = version;
+    component.onVersionChange();
+
+    expect(component.selectedPath).toBeUndefined();
+
+    component.onFileSelected(fileNode);
+
+    expect(component.selectedPath).toBe(`/dataset/${OWNER}/myds/v1/a.csv`);
+  });
+
   it("onFileSelected sets selectedPath to the node's full path in file mode", () => {
     modalData.fileMode = true;
     build();
 
     component.onFileSelected(fileNode);
 
-    expect(component.selectedPath).toBe(`/${OWNER}/myds/v1/a.csv`);
+    expect(component.selectedPath).toBe(`/dataset/${OWNER}/myds/v1/a.csv`);
   });
 
   it("onConfirmSelection closes the modal with the selected path", () => {
@@ -351,6 +371,173 @@ describe("DatasetSelectionModalComponent", () => {
       expect(modalRef.close).toHaveBeenCalledWith(`/dataset/${OWNER}/myds/v1`);
     });
 
+    // A file picker's answer is a file: landing on a version is not one, so Select stays
+    // disabled until a row in the tree is clicked.
+    it("holds a file picker at the version until a file is clicked", () => {
+      modalData.fileMode = true;
+      build();
+
+      selects()[0].triggerEventHandler("ngModelChange", dataset);
+      selects()[1].triggerEventHandler("ngModelChange", version);
+      fixture.detectChanges();
+
+      expect(confirmButton().disabled).toBe(true);
+
+      fixture.debugElement
+        .query(By.directive(UserDatasetVersionFiletreeComponent))
+        .triggerEventHandler("selectedTreeNode", fileNode);
+      fixture.detectChanges();
+
+      expect(confirmButton().disabled).toBe(false);
+      confirmButton().click();
+      expect(modalRef.close).toHaveBeenCalledWith(`/dataset/${OWNER}/myds/v1/a.csv`);
+    });
+
+    /**
+     * The window picks one of two things, never both: the version a version picker is on,
+     * or one file for a file picker. It has to say which, and a click on a file where no
+     * file can be held must leave the answer alone.
+     */
+    describe("what Select will return", () => {
+      const summary = (): string | null => {
+        const line = fixture.nativeElement.querySelector(".selection-summary") as HTMLElement | null;
+        return line && line.textContent!.replace(/\s+/g, " ").trim();
+      };
+
+      const filetree = (): UserDatasetVersionFiletreeComponent =>
+        fixture.debugElement.query(By.directive(UserDatasetVersionFiletreeComponent))
+          .componentInstance as UserDatasetVersionFiletreeComponent;
+
+      function pickFile(): void {
+        fixture.debugElement
+          .query(By.directive(UserDatasetVersionFiletreeComponent))
+          .triggerEventHandler("selectedTreeNode", fileNode);
+        fixture.detectChanges();
+      }
+
+      /** A click on a file row, through the tree's own mouse dispatch. */
+      function clickFileRow(): void {
+        filetree().tree.treeModel.roots[0].mouseAction("click", new MouseEvent("click"));
+        fixture.detectChanges();
+      }
+
+      /** A dataset parameter: the version is the answer, its files only shown. */
+      function buildVersionPicker(): void {
+        build(); // fileMode false
+        selects()[0].triggerEventHandler("ngModelChange", dataset);
+        selects()[1].triggerEventHandler("ngModelChange", version);
+        fixture.detectChanges();
+      }
+
+      /** A dataset-file parameter: a file inside the version is the only answer. */
+      function buildFilePicker(): void {
+        modalData.fileMode = true;
+        build();
+        selects()[0].triggerEventHandler("ngModelChange", dataset);
+        selects()[1].triggerEventHandler("ngModelChange", version);
+        fixture.detectChanges();
+      }
+
+      it("says nothing while there is nothing to return", () => {
+        modalData.fileMode = true; // a file picker, with no file picked yet
+        build();
+
+        expect(summary()).toBeNull();
+      });
+
+      it("stands by a path handed in before a version is chosen, and names the file in it", () => {
+        // The caller's saved value arrives before the pickers settle. With no version to measure it
+        // against there is nothing to subtract, so the path stands as the file it names; the summary
+        // line stays hidden until a dataset and version are on.
+        modalData.fileMode = true;
+        build();
+        component.selectedPath = "/dataset/owner@x.com/myds/v1/a.csv";
+
+        expect(component.selectedFilePath).toBe("/dataset/owner@x.com/myds/v1/a.csv");
+        expect(component.selectedFileName).toBe("a.csv");
+        expect(summary()).toBeNull();
+      });
+
+      it("names no file while a version picker is on its version", () => {
+        buildVersionPicker();
+
+        expect(component.selectedFilePath).toBeUndefined();
+        expect(component.selectedFileName).toBe("");
+      });
+
+      it("names the version a version picker is on", () => {
+        buildVersionPicker();
+
+        expect(summary()).toBe("Selected: version v1 of myds");
+      });
+
+      it("names the file once a file picker is given one", () => {
+        buildFilePicker();
+
+        pickFile();
+
+        expect(summary()).toBe("Selected: a.csv in version v1 of myds");
+      });
+
+      // A version picker shows the files of the version it is on so they can be looked at;
+      // clicking one must not change what Select returns.
+      it("leaves the version the answer when a file row is clicked in a version picker", () => {
+        buildVersionPicker();
+
+        clickFileRow();
+
+        expect(component.selectedPath).toBe(`/dataset/${OWNER}/myds/v1`);
+        expect(summary()).toBe("Selected: version v1 of myds");
+        confirmButton().click();
+        expect(modalRef.close).toHaveBeenCalledWith(`/dataset/${OWNER}/myds/v1`);
+      });
+
+      it("picks that file when the same row is clicked in a file picker", () => {
+        buildFilePicker();
+
+        clickFileRow();
+
+        expect(component.selectedPath).toBe(`/dataset/${OWNER}/myds/v1/a.csv`);
+        expect(summary()).toBe("Selected: a.csv in version v1 of myds");
+      });
+
+      // The saved version may be gone, or the user may switch dataset before any
+      // version of the saved one is opened; either way the old file is not an answer.
+      it("drops the caller's file when the version holding it is not the one opened", () => {
+        datasetService.retrieveAccessibleDatasets.mockReturnValue(of([dataset, sharedDataset]));
+        datasetService.retrieveDatasetVersionList.mockReturnValue(of([{ ...version, name: "v2" }]));
+        modalData.fileMode = true;
+        modalData.selectedPath = `/dataset/${OWNER}/myds/v1/a.csv`;
+
+        build();
+
+        expect(component.selectedPath).toBeUndefined();
+        expect(summary()).toBeNull();
+        expect(confirmButton().disabled).toBe(true);
+      });
+
+      it("reopens on the file the caller arrived naming", () => {
+        modalData.fileMode = true;
+        modalData.selectedPath = `/dataset/${OWNER}/myds/v1/a.csv`;
+        build();
+
+        expect(component.selectedPath).toBe(`/dataset/${OWNER}/myds/v1/a.csv`);
+        expect(summary()).toBe("Selected: a.csv in version v1 of myds");
+      });
+
+      // FileResolver still takes the unprefixed dataset path, so a parameter saved before the
+      // prefix existed still names a real file; the window has to reopen on it like any other.
+      it("reopens on a legacy unprefixed file path too", () => {
+        modalData.fileMode = true;
+        modalData.selectedPath = `/${OWNER}/myds/v1/a.csv`;
+        build();
+
+        expect(summary()).toBe("Selected: a.csv in version v1 of myds");
+        confirmButton().click();
+        expect(modalRef.close).toHaveBeenCalledWith(`/${OWNER}/myds/v1/a.csv`);
+      });
+    });
+
     it("takes the path from the file tree's selection in file mode", () => {
       modalData.fileMode = true;
       modalData.selectedPath = `/dataset/${OWNER}/myds/v1`;
@@ -363,7 +550,7 @@ describe("DatasetSelectionModalComponent", () => {
 
       expect(confirmButton().disabled).toBe(false);
       confirmButton().click();
-      expect(modalRef.close).toHaveBeenCalledWith(`/${OWNER}/myds/v1/a.csv`);
+      expect(modalRef.close).toHaveBeenCalledWith(`/dataset/${OWNER}/myds/v1/a.csv`);
     });
   });
 });

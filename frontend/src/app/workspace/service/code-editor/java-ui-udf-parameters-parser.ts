@@ -110,7 +110,7 @@ export function parseJavaUiParameters(code: string): UiUdfParameter[] {
     const type = Object.entries(JAVA_UI_PARAMETER_TYPES).find(([, names]) =>
       (names as string[]).includes(nativeType)
     )?.[0] as keyof typeof JAVA_UI_PARAMETER_TYPES | undefined;
-    const parameter = createUiParameter(values.get("value")?.trim(), type, values.get("resource"));
+    const parameter = createUiParameter("java", values.get("value")?.trim(), type, values.get("resource"));
     if (parameter) result.push(parameter);
   }
   return result;
