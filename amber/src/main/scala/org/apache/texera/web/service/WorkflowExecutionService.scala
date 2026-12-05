@@ -22,13 +22,14 @@ package org.apache.texera.web.service
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.WorkflowContext
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanCodec, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
+import org.apache.texera.amber.operator.udf.UdfRepositoryDirectories
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
@@ -39,7 +40,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutions
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, WebsocketInput}
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
 
 import java.net.URI
 import scala.collection.mutable
@@ -52,6 +53,20 @@ object WorkflowExecutionService {
     WorkflowExecutionsResource
       .getLatestExecutionID(workflowId.id.toInt, computingUnitId)
       .map(eid => new ExecutionIdentity(eid.longValue()))
+  }
+
+  /**
+    * The execution that the text of a plan describes, as this computing unit executes it. The plan
+    * is not made for a particular unit, so the unit adds its own id, which its Python environments
+    * are found by, and the directories that it mounts datasets and models at.
+    *
+    * @throws IllegalArgumentException if the text is not a plan that this version can execute
+    */
+  def readPlan(text: String, computingUnitId: Option[Int]): ExecutionPlan = {
+    val execution = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(text))
+    execution.context.cuid = computingUnitId
+    val operators = execution.plan.operators.map(UdfRepositoryDirectories.putInto(_))
+    execution.copy(plan = execution.plan.copy(operators = operators))
   }
 }
 
@@ -116,10 +131,17 @@ class WorkflowExecutionService(
   // runtime failures arrive asynchronously through errorHandler and belong to later
   // execution work rather than this setup.
   def executeWorkflow(): Option[Throwable] = {
+    val repositories = FileResolver.repositoryVersionResolverForUser(uid)
     try {
-      val compilationResult = new WorkflowCompiler(workflowContext, FileResolver.forUser(uid))
-        .compile(request.logicalPlan, CompilationErrorHandling.Strict)
-      workflow = Workflow.fromCompilationResult(workflowContext, compilationResult)
+      val compiled = new WorkflowCompiler(
+        workflowContext,
+        CompileFor.Execution(FileResolver.forUser(uid), repositories)
+      ).compile(request.logicalPlan)
+      val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
+      // What is executed is the plan that the text holds, and not the one that was compiled. So
+      // the services can make the plan and send it here (#5012).
+      val execution = WorkflowExecutionService.readPlan(plan, workflowContext.cuid)
+      workflow = Workflow(execution.context, compiled.logicalPlan, execution.plan)
     } catch {
       case err: Throwable =>
         // stop here: `workflow` is still null, so falling through would NPE
@@ -128,14 +150,9 @@ class WorkflowExecutionService(
         return Some(err)
     }
 
-    client = ComputingUnitMaster.createAmberRuntime(
-      workflow.context,
-      workflow.physicalPlan,
-      coordinatorConfig,
-      errorHandler
-    )
+    client = createAmberRuntime()
     executionReconfigurationService =
-      new ExecutionReconfigurationService(client, executionStateStore, workflow)
+      new ExecutionReconfigurationService(client, executionStateStore, workflow, repositories)
     executionStatsService = new ExecutionStatsService(client, executionStateStore, workflow.context)
     executionRuntimeService = new ExecutionRuntimeService(
       client,
@@ -181,6 +198,15 @@ class WorkflowExecutionService(
       )
     None
   }
+
+  // Seam for unit testing without an engine to start.
+  protected def createAmberRuntime(): AmberClient =
+    ComputingUnitMaster.createAmberRuntime(
+      workflow.context,
+      workflow.physicalPlan,
+      coordinatorConfig,
+      errorHandler
+    )
 
   override def unsubscribeAll(): Unit = {
     super.unsubscribeAll()
