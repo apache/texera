@@ -133,7 +133,6 @@ export class ResultPanelComponent implements OnInit, OnDestroy {
 
   @HostListener("window:beforeunload")
   ngOnDestroy(): void {
-    localStorage.setItem("result-panel-width", String(this.width));
     localStorage.setItem("result-panel-height", String(this.height));
 
     const resultContainer = document.getElementById("result-container");

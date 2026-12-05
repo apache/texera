@@ -77,7 +77,6 @@ export function isLeavingWorkspace(router: Router, wid: number | undefined): boo
 }
 
 export const USER_DATASET = `${USER}/dataset`;
-export const USER_DATASET_CREATE = `${USER_DATASET}/create`;
 export const USER_MODEL = `${USER}/model`;
 export const USER_COMPUTING_UNIT = `${USER}/compute`;
 export const USER_WAREHOUSE = `${USER}/warehouse`;

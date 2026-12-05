@@ -156,7 +156,7 @@
             *ngFor="let column of currentColumns; let columnIndex = index"
             class="table-cell"
             nzEllipsis
-            (click)="open(i, row)">
+            (click)="open(i)">
             <span class="cell-content">
               <ng-container [ngSwitch]="getCellMediaType(row, columnIndex)">
                 <ng-container *ngSwitchCase="'video'">

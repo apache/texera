@@ -168,11 +168,11 @@ describe("WorkflowGraph", () => {
     expect(workflowGraph.getAllLinks().length).toEqual(0);
   });
 
-  it("should delete a link by source and target properly", () => {
+  it("should delete a resolved link by its ID properly", () => {
     workflowGraph.addOperator(mockScanPredicate);
     workflowGraph.addOperator(mockResultPredicate);
     workflowGraph.addLink(mockScanResultLink);
-    workflowGraph.deleteLink(mockScanResultLink.source, mockScanResultLink.target);
+    workflowGraph.deleteLinkWithID(workflowGraph.getLink(mockScanResultLink.source, mockScanResultLink.target).linkID);
 
     expect(workflowGraph.getAllLinks().length).toEqual(0);
   });
@@ -183,11 +183,13 @@ describe("WorkflowGraph", () => {
     }).toThrowError(new RegExp("does not exist"));
   });
 
-  it("should throw an error when trying to delete a link (by source and target) that doesn't exist", () => {
+  it("should throw an error when trying to resolve a link by missing endpoints that doesn't exist", () => {
     expect(() => {
-      workflowGraph.deleteLink(
-        { operatorID: "source", portID: "source port" },
-        { operatorID: "target", portID: "taret port" }
+      workflowGraph.deleteLinkWithID(
+        workflowGraph.getLink(
+          { operatorID: "source", portID: "source port" },
+          { operatorID: "target", portID: "taret port" }
+        ).linkID
       );
     }).toThrowError(new RegExp("does not exist"));
   });
@@ -247,11 +249,14 @@ describe("WorkflowGraph", () => {
 
     expect(workflowGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBe(true);
     expect(workflowGraph.isOperatorDisabled(mockResultPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(1);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([mockResultPredicate.operatorID]);
 
     workflowGraph.enableOperator(mockScanPredicate.operatorID);
     expect(workflowGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(0);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([
+      mockScanPredicate.operatorID,
+      mockResultPredicate.operatorID,
+    ]);
   });
 
   it("should calculate if link is disabled based on the disabled operator", () => {
@@ -275,7 +280,10 @@ describe("WorkflowGraph", () => {
 
     workflowGraph.unsetViewOperatorResult(mockScanPredicate.operatorID);
     expect(workflowGraph.isViewingResult(mockScanPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(0);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([
+      mockScanPredicate.operatorID,
+      mockResultPredicate.operatorID,
+    ]);
   });
 
   it("should ignore set the view result of the sink operator", () => {
@@ -652,10 +660,10 @@ describe("WorkflowGraph", () => {
       expect(() => workflowGraph.assertLinkNotDuplicated(mockScanResultLink)).not.toThrow();
     });
 
-    it("should throw from assertLinkWithIDExists and assertLinkExists for missing links", () => {
+    it("should reject missing links through ID assertions and endpoint lookup", () => {
       expect(() => workflowGraph.assertLinkWithIDExists("nonexist")).toThrowError(new RegExp("doesn't exist"));
       expect(() =>
-        workflowGraph.assertLinkExists({ operatorID: "1", portID: "output-0" }, { operatorID: "3", portID: "input-0" })
+        workflowGraph.getLink({ operatorID: "1", portID: "output-0" }, { operatorID: "3", portID: "input-0" })
       ).toThrow();
     });
 
