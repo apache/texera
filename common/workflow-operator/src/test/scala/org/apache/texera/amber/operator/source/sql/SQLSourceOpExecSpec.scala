@@ -529,6 +529,32 @@ class SQLSourceOpExecSpec extends AnyFlatSpec with Matchers with MockFactory {
     tuples.map(_.getField[Any]("name")) shouldBe List("a", null)
   }
 
+  for (
+    (caseName, jdbcValue, expected) <- Seq[(String, AnyRef, Any)](
+      ("NUMERIC", new java.math.BigDecimal("12.50"), 12.5),
+      ("SQL NULL", null, null),
+      ("DOUBLE", Double.box(4.25), 4.25)
+    )
+  ) {
+    it should s"stream a JDBC $caseName value into a DOUBLE field" in {
+      val (conn, statement, resultSet) = queryMocks(BASE + ";")()
+      inSequence {
+        (resultSet.next _).expects().returning(true)
+        (resultSet.getObject(_: String)).expects("amount").returning(jdbcValue)
+        (resultSet.next _).expects().returning(false)
+      }
+      (resultSet.close _).expects()
+      (statement.close _).expects()
+
+      val amountSchema = Schema(List(new Attribute("amount", AttributeType.DOUBLE)))
+      val exec = new TestSQLSourceOpExec(descJson(), conn, execSchema = amountSchema)
+      exec.open()
+      val tuples = exec.produceTuple().map(_.asInstanceOf[Tuple]).toList
+
+      tuples.map(_.getField[Any]("amount")) shouldBe List(expected)
+    }
+  }
+
   it should "bind the keyword, limit and offset parameters and skip the offset rows" in {
     val (conn, statement, resultSet) =
       queryMocks(BASE + " AND name @@ to_tsquery(?) LIMIT ? OFFSET ?;") { statement =>
