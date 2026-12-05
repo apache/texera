@@ -285,7 +285,7 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[AIAssistantResource],
       classOf[HuggingFaceModelResource],
       classOf[WarehouseResource],
-      // The account's saved Python environments: here, where the gateway's /api catch-all
+      // The account's saved Python environments: here, where the gateway's /api/pve/db rule
       // reaches them without a computing-unit id (#9767), not on the computing-unit master.
       classOf[UserPveResource]
     )

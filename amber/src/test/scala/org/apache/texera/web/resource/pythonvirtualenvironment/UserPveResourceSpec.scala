@@ -48,8 +48,8 @@ class UserPveResourceSpec
     with BeforeAndAfterEach
     with MockTexeraDB {
 
-  // Its own range, apart from PveResourceSpec's 8000-8999: the suites share one embedded
-  // database and run in parallel in one JVM.
+  // MockTexeraDB gives each suite a database of its own, so this range need not avoid another
+  // suite's.
   private val testUid = 9000 + scala.util.Random.nextInt(1000)
   private val resource = new UserPveResource
 

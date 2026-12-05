@@ -42,8 +42,8 @@ object UserPveResource {
 
 /**
   * The account's saved Python environments: a name and its pinned packages, kept in the
-  * `virtual_environments` table until they are installed into a computing unit (which goes through
-  * [[PveResource]] and the PVE websocket, on the unit). Served by the web application rather than by
+  * `virtual_environments` table until the account deletes them; installing one into a unit goes
+  * through [[PveResource]] and the PVE websocket. Served by the web application rather than by
   * a computing unit: a saved environment belongs to the account and involves no unit, and on
   * Kubernetes every request routed to a unit has to name one (`cuid`) to pass the gateway's
   * authorization -- which these cannot, the Environments page has no unit to name. Served from the
