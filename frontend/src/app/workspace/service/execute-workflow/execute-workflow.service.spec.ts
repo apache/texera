@@ -20,7 +20,12 @@
 import "zone.js/testing";
 
 import { DOCUMENT } from "@angular/core";
-import { ExecutionState, ExecutionStateInfo, LogicalPlan } from "../../types/execute-workflow.interface";
+import {
+  ExecutionState,
+  ExecutionStateInfo,
+  LogicalPlan,
+  ReplayExecutionInfo,
+} from "../../types/execute-workflow.interface";
 import { fakeAsync, flush, inject, TestBed, tick } from "@angular/core/testing";
 
 import { ExecuteWorkflowService, FORM_DEBOUNCE_TIME_MS } from "./execute-workflow.service";
@@ -37,10 +42,9 @@ import { NotificationService } from "../../../common/service/notification/notifi
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 
 import { mockLogicalPlan_scan_result, mockWorkflowPlan_scan_result } from "./mock-workflow-plan";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
+import { HttpClientTestingModule, HttpTestingController, TestRequest } from "@angular/common/http/testing";
 import { WorkflowUtilService } from "../workflow-graph/util/workflow-util.service";
 
-import { WorkflowSettings } from "src/app/common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
@@ -53,10 +57,11 @@ import { commonTestProviders } from "../../../common/testing/test-utils";
 import {
   RegionStateEvent,
   RegionUpdateEvent,
-  ReplayExecutionInfo,
   TexeraWebsocketEvent,
+  WorkflowFatalError,
 } from "../../types/workflow-websocket.interface";
 import { mockScanPredicate } from "../workflow-graph/model/mock-workflow-data";
+import { Workflow } from "../../../common/type/workflow";
 import { PAGINATION_INFO_STORAGE_KEY, ResultPaginationInfo } from "../../types/result-table.interface";
 import { sessionGetObject, sessionSetObject } from "../../../common/util/storage";
 
@@ -107,7 +112,7 @@ describe("ExecuteWorkflowService", () => {
   });
 
   afterEach(() => {
-    // sendExecutionRequest reads/writes sessionStorage; keep tests isolated
+    // requesting an execution reads/writes sessionStorage; keep tests isolated
     sessionStorage.clear();
   });
 
@@ -117,6 +122,25 @@ describe("ExecuteWorkflowService", () => {
   // avoids reaching into the service's private fields.
   const emitWsEvent = (event: TexeraWebsocketEvent): void => {
     (TestBed.inject(WorkflowWebsocketService).websocketEvent() as Subject<TexeraWebsocketEvent>).next(event);
+  };
+
+  const selectUnit = (cuid: number, status: DashboardWorkflowComputingUnit["status"] = "Running"): void => {
+    vi.spyOn(service["computingUnitStatusService"], "getSelectedComputingUnitValue").mockReturnValue({
+      computingUnit: { cuid },
+      status,
+    } as unknown as DashboardWorkflowComputingUnit);
+  };
+
+  const openWorkflow = (wid: number | undefined): void => {
+    vi.spyOn(service["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid } as Workflow);
+  };
+
+  /** Waits for the form debounce; then the requests to create an execution that were sent and not answered. */
+  const creationRequests = (): TestRequest[] => {
+    tick(FORM_DEBOUNCE_TIME_MS);
+    return TestBed.inject(HttpTestingController).match(
+      request => request.method === "POST" && request.url.endsWith("/executions")
+    );
   };
 
   it("should be created", inject([ExecuteWorkflowService], (injectedService: ExecuteWorkflowService) => {
@@ -425,16 +449,6 @@ describe("ExecuteWorkflowService", () => {
     expect(newLogicalPlan).toEqual(mockLogicalPlan_scan_result);
   });
 
-  it("should msg backend when executing workflow", fakeAsync(() => {
-    const logicalPlan: LogicalPlan = ExecuteWorkflowService.getLogicalPlanRequest(mockWorkflowPlan_scan_result);
-    const wsSendSpy = vi.spyOn((service as any).workflowWebsocketService, "send");
-    const settings = service["workflowActionService"].getWorkflowSettings();
-    service.sendExecutionRequest("", logicalPlan, settings, false, undefined);
-    tick(FORM_DEBOUNCE_TIME_MS + 1);
-    flush();
-    expect(wsSendSpy).toHaveBeenCalledTimes(1);
-  }));
-
   it("it should raise an error when pauseWorkflow() is called without an execution state", () => {
     (service as any).currentState = { state: ExecutionState.Uninitialized };
     expect(function () {
@@ -451,55 +465,6 @@ describe("ExecuteWorkflowService", () => {
     }).toThrowError(
       new RegExp("cannot resume workflow, the current execution state is " + (service as any).currentState.state)
     );
-  });
-
-  it("should execute workflow with email notification successfully", () => {
-    const executionName = "Test Execution";
-    const emailNotificationEnabled = true;
-    const targetOperatorId = "test-operator-id";
-
-    const logicalPlanSpy = vi.spyOn(ExecuteWorkflowService, "getLogicalPlanRequest").mockReturnValue({} as LogicalPlan);
-    const settingsSpy = vi
-      .spyOn(service["workflowActionService"], "getWorkflowSettings")
-      .mockReturnValue({} as WorkflowSettings);
-    const resetExecutionStateSpy = vi.spyOn(service, "resetExecutionState");
-    const resetStatusSpy = vi.spyOn(service["workflowStatusService"], "resetStatus");
-    const sendExecutionRequestSpy = vi.spyOn(service, "sendExecutionRequest");
-
-    service.executeWorkflowWithEmailNotification(executionName, emailNotificationEnabled, targetOperatorId);
-
-    expect(logicalPlanSpy).toHaveBeenCalledWith(service["workflowActionService"].getTexeraGraph(), targetOperatorId);
-    expect(settingsSpy).toHaveBeenCalled();
-    expect(resetExecutionStateSpy).toHaveBeenCalled();
-    expect(resetStatusSpy).toHaveBeenCalled();
-    expect(sendExecutionRequestSpy).toHaveBeenCalledWith(
-      executionName,
-      expect.any(Object),
-      expect.any(Object),
-      emailNotificationEnabled
-    );
-  });
-
-  it("should handle failure when executing workflow with email notification", () => {
-    const executionName = "Test Execution";
-    const emailNotificationEnabled = true;
-    const targetOperatorId = "test-operator-id";
-
-    const logicalPlanSpy = vi.spyOn(ExecuteWorkflowService, "getLogicalPlanRequest").mockImplementation(() => {
-      throw "Logical plan error";
-    });
-    const resetExecutionStateSpy = vi.spyOn(service, "resetExecutionState");
-    const resetStatusSpy = vi.spyOn(service["workflowStatusService"], "resetStatus");
-    const sendExecutionRequestSpy = vi.spyOn(service, "sendExecutionRequest");
-
-    expect(() => {
-      service.executeWorkflowWithEmailNotification(executionName, emailNotificationEnabled, targetOperatorId);
-    }).toThrowError("Logical plan error");
-
-    expect(logicalPlanSpy).toHaveBeenCalledWith(service["workflowActionService"].getTexeraGraph(), targetOperatorId);
-    expect(resetExecutionStateSpy).not.toHaveBeenCalled();
-    expect(resetStatusSpy).not.toHaveBeenCalled();
-    expect(sendExecutionRequestSpy).not.toHaveBeenCalled();
   });
 
   // ---- constructor: websocket-event routing --------------------------------------------------
@@ -541,23 +506,6 @@ describe("ExecuteWorkflowService", () => {
   });
 
   // ---- handleReconfigurationEvent ------------------------------------------------------------
-
-  it("handleReconfigurationEvent shows an error notification for an invalid ModifyLogicResponse", () => {
-    const errorSpy = vi.spyOn(service["notificationService"], "error").mockImplementation(() => undefined as any);
-    service.handleReconfigurationEvent({
-      type: "ModifyLogicResponse",
-      opId: "1",
-      isValid: false,
-      errorMessage: "boom",
-    });
-    expect(errorSpy).toHaveBeenCalledWith("boom");
-  });
-
-  it("handleReconfigurationEvent confirms a valid ModifyLogicResponse", () => {
-    const infoSpy = vi.spyOn(service["notificationService"], "info").mockImplementation(() => undefined as any);
-    service.handleReconfigurationEvent({ type: "ModifyLogicResponse", opId: "1", isValid: true, errorMessage: "" });
-    expect(infoSpy).toHaveBeenCalledWith("reconfiguration registered");
-  });
 
   it("handleReconfigurationEvent announces a ModifyLogicCompletedEvent with the operator ids", () => {
     const infoSpy = vi.spyOn(service["notificationService"], "info").mockImplementation(() => undefined as any);
@@ -656,218 +604,295 @@ describe("ExecuteWorkflowService", () => {
     expect(delegateSpy).toHaveBeenCalledWith("run-1", false, "op-9");
   });
 
-  it("executeWorkflowWithReplay builds a replay request and forwards the replay info", () => {
-    const logicalPlanSpy = vi.spyOn(ExecuteWorkflowService, "getLogicalPlanRequest").mockReturnValue({} as LogicalPlan);
-    const resetExecutionStateSpy = vi.spyOn(service, "resetExecutionState");
-    const resetStatusSpy = vi.spyOn(service["workflowStatusService"], "resetStatus");
-    const sendExecutionRequestSpy = vi.spyOn(service, "sendExecutionRequest").mockImplementation(() => {});
+  // ---- requesting an execution ---------------------------------------------------------------
+
+  describe("requesting an execution", () => {
     const replayInfo: ReplayExecutionInfo = { eid: 42, interaction: "step-3" };
+    const operatorError = (operatorId: string): WorkflowFatalError => ({
+      message: `${operatorId} has no input`,
+      details: "stack",
+      operatorId,
+      workerId: "",
+      type: { name: "COMPILATION_ERROR" },
+      timestamp: { nanos: 1, seconds: 2 },
+    });
 
-    service.executeWorkflowWithReplay(replayInfo);
+    beforeEach(() => {
+      openWorkflow(5);
+      selectUnit(7);
+    });
 
-    expect(logicalPlanSpy).toHaveBeenCalledWith(service["workflowActionService"].getTexeraGraph());
-    expect(resetExecutionStateSpy).toHaveBeenCalled();
-    expect(resetStatusSpy).toHaveBeenCalled();
-    expect(sendExecutionRequestSpy).toHaveBeenCalledWith(
-      "Replay run of 42 to step-3",
-      expect.any(Object),
-      expect.any(Object),
-      false,
-      replayInfo
-    );
-  });
+    it("sends the workflow, and how to execute it, to the Dashboard Service once the form has settled", fakeAsync(() => {
+      const plan = { operators: [], links: [] } as LogicalPlan;
+      const planSpy = vi.spyOn(ExecuteWorkflowService, "getLogicalPlanRequest").mockReturnValue(plan);
+      const settings = service["workflowActionService"].getWorkflowSettings();
 
-  // ---- sendExecutionRequest branches ---------------------------------------------------------
+      expect(service.executeWorkflowWithEmailNotification("my run", true, "op-9")).toBe(true);
 
-  it("sendExecutionRequest includes the selected computing unit id in the request", fakeAsync(() => {
-    vi.spyOn(service["computingUnitStatusService"], "getSelectedComputingUnitValue").mockReturnValue({
-      computingUnit: { cuid: 99 },
-    } as any);
-    const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
-    const settings = service["workflowActionService"].getWorkflowSettings();
+      TestBed.inject(HttpTestingController).expectNone(() => true);
+      const [request, ...others] = creationRequests();
+      expect(others).toEqual([]);
+      expect(request.request.body).toEqual({
+        wid: 5,
+        computingUnitId: 7,
+        logicalPlan: plan,
+        engineVersion: expect.any(String),
+        executionName: "my run",
+        workflowSettings: settings,
+        emailNotificationEnabled: true,
+        warehouseId: undefined,
+        replayFromExecution: undefined,
+      });
+      expect(planSpy).toHaveBeenCalledWith(service["workflowActionService"].getTexeraGraph(), "op-9");
+    }));
 
-    service.sendExecutionRequest("exec", {} as LogicalPlan, settings, true, undefined);
-    tick(FORM_DEBOUNCE_TIME_MS + 1);
-    flush();
+    it("names the execution to replay", fakeAsync(() => {
+      service.executeWorkflowWithReplay(replayInfo);
 
-    expect(wsSendSpy).toHaveBeenCalledWith(
-      "WorkflowExecuteRequest",
-      expect.objectContaining({ computingUnitId: 99, emailNotificationEnabled: true, executionName: "exec" })
-    );
-  }));
+      expect(creationRequests()[0].request.body).toEqual(
+        expect.objectContaining({
+          executionName: "Replay run of 42 to step-3",
+          emailNotificationEnabled: false,
+          replayFromExecution: replayInfo,
+        })
+      );
+    }));
 
-  it("a refused run leaves the previous execution's state untouched (#7817)", () => {
-    TestBed.inject(GuiConfigService).env.warehouseEnabled = true;
-    try {
-      TestBed.inject(WarehouseService).selectWarehouse(undefined);
-      const resetSpy = vi.spyOn(service, "resetExecutionState");
+    it("names the picked warehouse (#7817)", fakeAsync(() => {
+      TestBed.inject(WarehouseService).selectWarehouse(9);
+
+      service.executeWorkflow("exec");
+
+      expect(creationRequests()[0].request.body.warehouseId).toBe(9);
+    }));
+
+    it("starts from a clean state, and shows that the execution is on its way", fakeAsync(() => {
       const statusResetSpy = vi.spyOn(TestBed.inject(WorkflowStatusService), "resetStatus");
-      vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Completed, executionId: 1 });
 
-      service.executeWorkflowWithEmailNotification("exec", false);
+      service.executeWorkflow("exec");
+      expect(service.getExecutionState().state).toBe(ExecutionState.Uninitialized);
+      expect(statusResetSpy).toHaveBeenCalled();
 
-      expect(resetSpy).not.toHaveBeenCalled();
-      expect(statusResetSpy).not.toHaveBeenCalled();
-    } finally {
-      TestBed.inject(GuiConfigService).env.warehouseEnabled = false;
-    }
-  });
+      const [request] = creationRequests();
+      expect(service.getExecutionState().state).toBe(ExecutionState.Initializing);
 
-  it("refuses to run without a warehouse while the deployment requires one (#7817)", fakeAsync(() => {
-    // Paths that bypass the menu gate (form view, run-up-to, replay) all funnel
-    // through sendExecutionRequest; the shared storage must not catch them.
-    TestBed.inject(GuiConfigService).env.warehouseEnabled = true;
-    try {
-      TestBed.inject(WarehouseService).selectWarehouse(undefined);
-      const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
-      const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
+      // the computing unit has started it, and reports on it from now on
+      request.flush({ eid: 2 });
+      expect(service.getExecutionState().state).toBe(ExecutionState.Initializing);
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Running, executionId: 2 });
+      expect(service.getExecutionState().state).toBe(ExecutionState.Running);
+    }));
 
-      service.executeWorkflowWithEmailNotification("exec", false);
-      tick(FORM_DEBOUNCE_TIME_MS + 1);
-      flush();
+    it("requests one execution when it is asked for two before the form has settled", fakeAsync(() => {
+      service.executeWorkflow("first");
+      service.executeWorkflow("second");
 
-      expect(wsSendSpy).not.toHaveBeenCalledWith("WorkflowExecuteRequest", expect.anything());
-      expect(errorSpy).toHaveBeenCalledWith("Create or select a warehouse before running.");
-    } finally {
-      TestBed.inject(GuiConfigService).env.warehouseEnabled = false;
-    }
-  }));
+      expect(creationRequests().map(request => request.request.body.executionName)).toEqual(["second"]);
+    }));
 
-  // ---- refusing to run on a unit that cannot accept work -------------------------------------
+    it("flags stored pagination info as belonging to a new execution", fakeAsync(() => {
+      sessionSetObject(PAGINATION_INFO_STORAGE_KEY, { newWorkflowExecuted: false });
 
-  describe("refusing to run on a computing unit that cannot accept work", () => {
-    // Run-up-to and Time Travel replay bypass the run buttons and call this service directly,
-    // so the service itself must refuse, before it resets the results on screen.
-    const selectUnitWithStatus = (status: DashboardWorkflowComputingUnit["status"]): void => {
-      vi.spyOn(service["computingUnitStatusService"], "getSelectedComputingUnitValue").mockReturnValue({
-        computingUnit: { cuid: 7 },
-        status,
-      } as unknown as DashboardWorkflowComputingUnit);
-    };
+      service.executeWorkflow("exec");
+      creationRequests();
 
-    const replayInfo: ReplayExecutionInfo = { eid: 42, interaction: "step-3" };
+      expect(sessionGetObject<ResultPaginationInfo>(PAGINATION_INFO_STORAGE_KEY)?.newWorkflowExecuted).toBe(true);
+    }));
 
-    const entryPoints: { name: string; run: () => void }[] = [
-      {
-        name: "executeWorkflowWithEmailNotification",
-        run: () => service.executeWorkflowWithEmailNotification("e", false),
-      },
-      { name: "executeWorkflowWithReplay", run: () => service.executeWorkflowWithReplay(replayInfo) },
-    ];
-
-    for (const entryPoint of entryPoints) {
-      it(`${entryPoint.name} refuses a terminating unit and keeps the previous results on screen`, fakeAsync(() => {
-        selectUnitWithStatus("Terminating");
-        const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
-        const resetSpy = vi.spyOn(service, "resetExecutionState");
-        const statusResetSpy = vi.spyOn(TestBed.inject(WorkflowStatusService), "resetStatus");
-        const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
-
-        entryPoint.run();
-        tick(FORM_DEBOUNCE_TIME_MS + 1);
-        flush();
-
-        expect(wsSendSpy).not.toHaveBeenCalledWith("WorkflowExecuteRequest", expect.anything());
-        expect(resetSpy).not.toHaveBeenCalled();
-        expect(statusResetSpy).not.toHaveBeenCalled();
-        expect(errorSpy).toHaveBeenCalledWith(
-          "The selected computing unit is shutting down. Wait for it to finish, then select or create another one."
-        );
-      }));
-
-      it.each(["Failed", "Unknown"] as const)(
-        `${entryPoint.name} refuses a %s unit and keeps the previous results on screen`,
-        status => {
-          selectUnitWithStatus(status);
-          const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
-          const resetSpy = vi.spyOn(service, "resetExecutionState");
-          const statusResetSpy = vi.spyOn(TestBed.inject(WorkflowStatusService), "resetStatus");
-          const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
-
-          entryPoint.run();
-
-          expect(wsSendSpy).not.toHaveBeenCalledWith("WorkflowExecuteRequest", expect.anything());
-          expect(resetSpy).not.toHaveBeenCalled();
-          expect(statusResetSpy).not.toHaveBeenCalled();
-          expect(errorSpy).toHaveBeenCalledWith(
-            "The selected computing unit is unavailable. Select a running unit or create a new one."
-          );
-        }
+    it("fails with the error of each operator of a workflow that has errors", fakeAsync(() => {
+      service.executeWorkflow("exec");
+      const errors = { filter: operatorError("filter"), join: operatorError("join") };
+      creationRequests()[0].flush(
+        { code: 400, message: "2 operators have an error.", operatorErrors: errors },
+        { status: 400, statusText: "Bad Request" }
       );
 
-      it.each(["Running", "Pending"] as const)(`${entryPoint.name} still runs on a %s unit`, status => {
-        // Pending is still starting up, so it must not be blocked.
-        selectUnitWithStatus(status);
-        const sendExecutionRequestSpy = vi.spyOn(service, "sendExecutionRequest").mockImplementation(() => {});
-        const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
-
-        entryPoint.run();
-
-        expect(sendExecutionRequestSpy).toHaveBeenCalled();
-        expect(errorSpy).not.toHaveBeenCalled();
+      expect(service.getExecutionState()).toEqual({
+        state: ExecutionState.Failed,
+        errorMessages: [errors.filter, errors.join],
       });
+    }));
+
+    // it.each does not run in the zone that fakeAsync needs
+    for (const [name, status, answer] of [
+      ["a workflow that has an error as a whole", 400, { message: "The links form a cycle.", operatorErrors: {} }],
+      ["a refusal", 403, { message: "You have no write access to computing unit 7." }],
+      ["a unit that does not start it", 503, { message: "The computing unit could not be reached." }],
+    ] as const) {
+      it(`fails with the reason of the Dashboard Service, for ${name}`, fakeAsync(() => {
+        service.executeWorkflow("exec");
+        creationRequests()[0].flush(answer, { status, statusText: "Error" });
+
+        expect(service.getExecutionState().state).toBe(ExecutionState.Failed);
+        expect(service.getErrorMessages()).toEqual([
+          expect.objectContaining({
+            message: answer.message,
+            type: { name: "EXECUTION_FAILURE" },
+            operatorId: "unknown operator",
+          }),
+        ]);
+      }));
     }
 
-    it("refuses on the unit before the warehouse, since a warehouse cannot rescue a dead unit", () => {
-      TestBed.inject(GuiConfigService).env.warehouseEnabled = true;
-      try {
-        TestBed.inject(WarehouseService).selectWarehouse(undefined);
-        selectUnitWithStatus("Failed");
-        const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
+    it("fails with the status when the answer is not one of the Dashboard Service", fakeAsync(() => {
+      service.executeWorkflow("exec");
+      creationRequests()[0].flush("<html>too long</html>", { status: 504, statusText: "Gateway Timeout" });
 
-        service.executeWorkflowWithEmailNotification("e", false);
+      expect(service.getErrorMessages()[0].message).toContain("504 Gateway Timeout");
+    }));
 
-        expect(errorSpy).toHaveBeenCalledTimes(1);
-        expect(errorSpy).toHaveBeenCalledWith(
-          "The selected computing unit is unavailable. Select a running unit or create a new one."
-        );
-      } finally {
+    it("keeps what the computing unit has reported since, and says why the request failed", fakeAsync(() => {
+      // It reports on the execution that it could not start, or on one that somebody else started meanwhile.
+      const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
+      const error = operatorError("udf");
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Completed, executionId: 1 });
+      service.executeWorkflow("exec");
+      const [request] = creationRequests();
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Initializing, executionId: 2 });
+      emitWsEvent({ type: "WorkflowErrorEvent", fatalErrors: [error] });
+      request.flush({ message: "udf has no input" }, { status: 502, statusText: "Bad Gateway" });
+
+      expect(service.getErrorMessages()).toEqual([error]);
+      expect(errorSpy).toHaveBeenCalledWith("udf has no input");
+    }));
+
+    it("still fails when the computing unit only repeats the state of the execution before", fakeAsync(() => {
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Completed, executionId: 1 });
+      service.executeWorkflow("exec");
+      const [request] = creationRequests();
+      // what a computing unit says when the socket is opened again
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Uninitialized });
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Completed, executionId: 1 });
+      request.flush({ message: "no" }, { status: 503, statusText: "Service Unavailable" });
+
+      expect(service.getExecutionState().state).toBe(ExecutionState.Failed);
+    }));
+
+    it("kills an execution that is on its way once it has started, not the one before it", fakeAsync(() => {
+      const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
+      service.executeWorkflow("exec");
+      const [request] = creationRequests();
+
+      service.killWorkflow();
+      expect(wsSendSpy).not.toHaveBeenCalled();
+
+      request.flush({ eid: 2 });
+      expect(wsSendSpy).toHaveBeenCalledTimes(1);
+      expect(wsSendSpy).toHaveBeenCalledWith("WorkflowKillRequest", {});
+    }));
+
+    it("kills nothing when the execution that was to be killed does not start", fakeAsync(() => {
+      const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
+      service.executeWorkflow("exec");
+      const [request] = creationRequests();
+      service.killWorkflow();
+      request.flush({ message: "no" }, { status: 503, statusText: "Service Unavailable" });
+
+      // nor does the next one inherit the wish
+      service.executeWorkflow("exec");
+      creationRequests()[0].flush({ eid: 2 });
+
+      expect(wsSendSpy).not.toHaveBeenCalled();
+    }));
+
+    it("does not care for the answer any more once the workspace is left", fakeAsync(() => {
+      service.executeWorkflow("exec");
+      const [request] = creationRequests();
+
+      service.resetExecutionAndWorkers();
+
+      expect(request.cancelled).toBe(true);
+      expect(service.getExecutionState().state).toBe(ExecutionState.Uninitialized);
+    }));
+
+    // Run-up-to, the form view and Time Travel replay bypass the run buttons and call this service directly,
+    // so the service itself must refuse, before it resets the results on screen.
+    describe("refuses, and keeps the previous results on screen,", () => {
+      const entryPoints: [string, () => void][] = [
+        ["executeWorkflowWithEmailNotification", () => service.executeWorkflowWithEmailNotification("e", false)],
+        ["executeWorkflowWithReplay", () => service.executeWorkflowWithReplay(replayInfo)],
+      ];
+      let resetSpy: ReturnType<typeof vi.spyOn>;
+      let statusResetSpy: ReturnType<typeof vi.spyOn>;
+      let errorSpy: ReturnType<typeof vi.spyOn>;
+
+      beforeEach(() => {
+        resetSpy = vi.spyOn(service, "resetExecutionState");
+        statusResetSpy = vi.spyOn(TestBed.inject(WorkflowStatusService), "resetStatus");
+        errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
+      });
+
+      afterEach(() => {
         TestBed.inject(GuiConfigService).env.warehouseEnabled = false;
-      }
-    });
+      });
 
-    it("runs normally when no unit is selected at all, leaving that to the existing warning", () => {
-      // No unit selected is not a terminal state; sendExecutionRequest already warns about it.
-      const sendExecutionRequestSpy = vi.spyOn(service, "sendExecutionRequest").mockImplementation(() => {});
+      const expectRefusal = (message: string): void => {
+        expect(creationRequests()).toEqual([]);
+        expect(resetSpy).not.toHaveBeenCalled();
+        expect(statusResetSpy).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        expect(errorSpy).toHaveBeenCalledWith(message);
+      };
 
-      service.executeWorkflowWithEmailNotification("e", false);
+      describe.each(entryPoints)("%s", (_, run) => {
+        it("a terminating unit", fakeAsync(() => {
+          selectUnit(7, "Terminating");
+          run();
+          expectRefusal(
+            "The selected computing unit is shutting down. Wait for it to finish, then select or create another one."
+          );
+        }));
 
-      expect(sendExecutionRequestSpy).toHaveBeenCalled();
+        for (const status of ["Failed", "Unknown"] as const) {
+          it(`a ${status} unit`, fakeAsync(() => {
+            selectUnit(7, status);
+            run();
+            expectRefusal("The selected computing unit is unavailable. Select a running unit or create a new one.");
+          }));
+        }
+
+        it("no unit", fakeAsync(() => {
+          vi.spyOn(service["computingUnitStatusService"], "getSelectedComputingUnitValue").mockReturnValue(null);
+          run();
+          expectRefusal("Create or select a computing unit before running.");
+        }));
+
+        for (const wid of [undefined, 0]) {
+          it(`a workflow that is not saved yet (wid ${wid})`, fakeAsync(() => {
+            openWorkflow(wid);
+            run();
+            expectRefusal("Create or select a computing unit before running.");
+          }));
+        }
+
+        it("no warehouse while the deployment requires one (#7817)", fakeAsync(() => {
+          TestBed.inject(GuiConfigService).env.warehouseEnabled = true;
+          TestBed.inject(WarehouseService).selectWarehouse(undefined);
+          run();
+          expectRefusal("Create or select a warehouse before running.");
+        }));
+
+        // A pending unit is still starting up, so it must not be refused.
+        for (const status of ["Running", "Pending"] as const) {
+          it(`but not a ${status} unit`, fakeAsync(() => {
+            selectUnit(7, status);
+            run();
+            expect(creationRequests().length).toBe(1);
+            expect(errorSpy).not.toHaveBeenCalled();
+          }));
+        }
+      });
+
+      it("the unit before the warehouse, since a warehouse cannot rescue a dead unit", fakeAsync(() => {
+        TestBed.inject(GuiConfigService).env.warehouseEnabled = true;
+        TestBed.inject(WarehouseService).selectWarehouse(undefined);
+        selectUnit(7, "Failed");
+        service.executeWorkflow("e");
+        expectRefusal("The selected computing unit is unavailable. Select a running unit or create a new one.");
+      }));
     });
   });
-
-  it("sendExecutionRequest carries the picked warehouse id, and none when unset (#7817)", fakeAsync(() => {
-    const warehouseService = TestBed.inject(WarehouseService);
-    const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
-    const settings = service["workflowActionService"].getWorkflowSettings();
-
-    warehouseService.selectWarehouse(7);
-    service.sendExecutionRequest("exec", {} as LogicalPlan, settings, false, undefined);
-    tick(FORM_DEBOUNCE_TIME_MS + 1);
-    flush();
-    expect(wsSendSpy).toHaveBeenLastCalledWith("WorkflowExecuteRequest", expect.objectContaining({ warehouseId: 7 }));
-
-    warehouseService.selectWarehouse(undefined);
-    service.sendExecutionRequest("exec", {} as LogicalPlan, settings, false, undefined);
-    tick(FORM_DEBOUNCE_TIME_MS + 1);
-    flush();
-    expect(wsSendSpy).toHaveBeenLastCalledWith(
-      "WorkflowExecuteRequest",
-      expect.objectContaining({ warehouseId: undefined })
-    );
-  }));
-
-  it("sendExecutionRequest flags stored pagination info as belonging to a new execution", fakeAsync(() => {
-    sessionSetObject(PAGINATION_INFO_STORAGE_KEY, { newWorkflowExecuted: false });
-    const settings = service["workflowActionService"].getWorkflowSettings();
-
-    service.sendExecutionRequest("exec", {} as LogicalPlan, settings, false, undefined);
-    tick(FORM_DEBOUNCE_TIME_MS + 1);
-    flush();
-
-    const stored = sessionGetObject<ResultPaginationInfo>(PAGINATION_INFO_STORAGE_KEY);
-    expect(stored?.newWorkflowExecuted).toBe(true);
-  }));
 
   // ---- control commands ----------------------------------------------------------------------
 
@@ -931,18 +956,87 @@ describe("ExecuteWorkflowService", () => {
     expect(wsSendSpy).toHaveBeenCalledWith("RetryRequest", { workers: ["w9"] });
   });
 
-  it("modifyOperatorLogic requires a paused state and sends the operator logic", () => {
-    (service as any).currentState = { state: ExecutionState.Running };
-    expect(() => service.modifyOperatorLogic("1")).toThrowError(
-      "cannot modify logic, the current execution state is Running"
-    );
+  describe("modifyOperatorLogic", () => {
+    const plan = { operators: [{ operatorID: "1", operatorType: "Limit", limit: 5 }], links: [] } as LogicalPlan;
+    let infoSpy: ReturnType<typeof vi.spyOn>;
+    let errorSpy: ReturnType<typeof vi.spyOn>;
 
-    (service as any).currentState = { state: ExecutionState.Paused };
-    vi.spyOn(service["workflowActionService"].getTexeraGraph(), "getOperator").mockReturnValue(mockScanPredicate);
-    const wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
-    service.modifyOperatorLogic("1");
-    expect(wsSendSpy).toHaveBeenCalledWith("ModifyLogicRequest", {
-      operator: { operatorID: "1", operatorType: "ScanSource" },
+    beforeEach(() => {
+      vi.spyOn(ExecuteWorkflowService, "getLogicalPlanRequest").mockReturnValue(plan);
+      infoSpy = vi.spyOn(TestBed.inject(NotificationService), "info").mockReturnValue(undefined as never);
+      errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
+    });
+
+    const changeRequest = (): TestRequest =>
+      TestBed.inject(HttpTestingController).expectOne(request => request.url.endsWith("/executions/12/updates"));
+
+    it("has the Dashboard Service change the operator of the execution that is paused", () => {
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Paused, executionId: 12 });
+
+      service.modifyOperatorLogic("1");
+
+      const request = changeRequest();
+      expect(request.request.method).toBe("POST");
+      expect(request.request.body).toEqual({ operatorId: "1", logicalPlan: plan });
+      request.flush(null);
+      expect(infoSpy).toHaveBeenCalledWith("reconfiguration registered");
+    });
+
+    it("says why the operator cannot be changed", () => {
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Paused, executionId: 12 });
+
+      service.modifyOperatorLogic("1");
+      changeRequest().flush(
+        { code: 400, message: "Limit refers to loop variables." },
+        { status: 400, statusText: "Bad Request" }
+      );
+
+      expect(errorSpy).toHaveBeenCalledWith("Limit refers to loop variables.");
+      expect(infoSpy).not.toHaveBeenCalled();
+    });
+
+    // Resuming goes straight to the computing unit. It would get there before the change, which is compiled first.
+    describe("that is on its way when the execution is resumed", () => {
+      let wsSendSpy: ReturnType<typeof vi.spyOn>;
+
+      beforeEach(() => {
+        wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
+        emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Paused, executionId: 12 });
+        service.modifyOperatorLogic("1");
+        service.resumeWorkflow();
+        service.resumeWorkflow();
+        expect(wsSendSpy).not.toHaveBeenCalled();
+      });
+
+      it("is made first", () => {
+        changeRequest().flush(null);
+        expect(wsSendSpy.mock.calls).toEqual([["WorkflowResumeRequest", {}]]);
+      });
+
+      it("does not keep the execution paused when it is refused", () => {
+        changeRequest().flush({ message: "no" }, { status: 400, statusText: "Bad Request" });
+        expect(wsSendSpy.mock.calls).toEqual([["WorkflowResumeRequest", {}]]);
+      });
+
+      it("resumes nothing that is not paused any more", () => {
+        emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Killed, executionId: 12 });
+        changeRequest().flush(null);
+        expect(wsSendSpy).not.toHaveBeenCalled();
+      });
+    });
+
+    it("requires a paused execution", () => {
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Running, executionId: 12 });
+      expect(() => service.modifyOperatorLogic("1")).toThrowError(
+        "cannot modify logic, the current execution state is Running"
+      );
+
+      // the computing unit forgot about it, for example because it was started again
+      emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Paused });
+      expect(() => service.modifyOperatorLogic("1")).toThrowError(
+        "cannot modify logic, the paused execution is not known"
+      );
+      TestBed.inject(HttpTestingController).expectNone(() => true);
     });
   });
 });

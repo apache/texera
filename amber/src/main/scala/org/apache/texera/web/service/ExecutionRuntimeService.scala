@@ -34,7 +34,6 @@ import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.{SubscriptionManager, WebsocketInput}
 
-import java.net.URI
 import java.util.UUID
 
 class ExecutionRuntimeService(
@@ -43,23 +42,11 @@ class ExecutionRuntimeService(
     wsInput: WebsocketInput,
     reconfigurationService: ExecutionReconfigurationService,
     logConf: Option[FaultToleranceConfig],
-    workflowId: Long,
-    emailNotificationEnabled: Boolean,
-    userEmailOpt: Option[String],
-    sessionUri: URI
+    emailNotifier: Option[EmailNotifier]
 ) extends SubscriptionManager
     with LazyLogging {
 
-  private val emailNotificationService = for {
-    email <- userEmailOpt
-    if emailNotificationEnabled
-  } yield new EmailNotificationService(
-    new WorkflowEmailNotifier(
-      workflowId,
-      email,
-      sessionUri
-    )
-  )
+  private val emailNotificationService = emailNotifier.map(new EmailNotificationService(_))
 
   //Receive skip tuple
   addSubscription(wsInput.subscribe((req: SkipTupleRequest, uidOpt) => {
@@ -90,10 +77,11 @@ class ExecutionRuntimeService(
 
   // Receive Resume
   addSubscription(wsInput.subscribe((req: WorkflowResumeRequest, uidOpt) => {
-    reconfigurationService.performReconfigurationOnResume()
+    // From here on, no operator can be changed until the next pause.
     stateStore.metadataStore.updateState(metadataStore =>
       updateWorkflowState(RESUMING, metadataStore)
     )
+    reconfigurationService.performReconfigurationOnResume()
     client.coordinatorInterface
       .resumeWorkflow(EmptyRequest(), ())
       .onSuccess(_ =>

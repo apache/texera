@@ -23,7 +23,13 @@ import { createErrorResult, formatOperatorOutput, getOperatorErrorText } from ".
 import type { WorkflowState } from "../workflow-state";
 import { getBackendConfig } from "../../api/backend-api";
 import { env } from "../../config/env";
-import { adaptLegacySyncExecutionResult, type LogicalPlan, type LogicalLink } from "../../api/execution-api";
+import {
+  adaptExecutionNotCreated,
+  adaptLegacySyncExecutionResult,
+  parseExecutionCreated,
+  type LogicalPlan,
+  type LogicalLink,
+} from "../../api/execution-api";
 import {
   OperatorState,
   WorkflowFatalErrorType,
@@ -248,10 +254,35 @@ function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string
   };
 }
 
+/**
+ * What `work` comes to, unless the signal aborts before. The work goes on then, so it is not started when the
+ * signal has aborted already.
+ */
+async function untilAborted<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return work();
+  }
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([work(), aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/**
+ * Executes a workflow as the user: the Dashboard Service creates the execution and has the computing unit start
+ * it, and the unit answers with the results once it has ended.
+ *
+ * The unit ends the execution after the time limit, but only while this waits for it there. So nothing here is
+ * aborted halfway.
+ */
 async function executeWorkflowHttp(
   config: ExecutionConfig,
-  logicalPlan: LogicalPlan,
-  options: { abortSignal?: AbortSignal } = {}
+  logicalPlan: LogicalPlan
 ): Promise<WorkflowExecutionSummary> {
   const backendConfig = getBackendConfig();
 
@@ -263,47 +294,51 @@ async function executeWorkflowHttp(
     ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(computingUnitId))
     : backendConfig.executionEndpoint;
 
-  const url = `${executionEndpoint}/api/execution/${workflowId}/${computingUnitId}/run`;
-
   const timeoutSeconds = config.executionTimeoutMs
     ? Math.ceil(config.executionTimeoutMs / 1000)
     : Math.ceil(DEFAULT_AGENT_SETTINGS.executionTimeoutMs / 1000);
 
-  const request = {
-    executionName: "agent-execution",
-    logicalPlan: {
-      operators: logicalPlan.operators,
-      links: logicalPlan.links,
-      opsToViewResult: logicalPlan.opsToViewResult || [],
-      opsToReuseResult: [],
-    },
-    targetOperatorIds: logicalPlan.opsToViewResult || [],
-    timeoutSeconds,
-    maxOperatorResultCharLimit: config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,
-    maxOperatorResultCellCharLimit:
-      config.maxOperatorResultCellCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCellCharLimit,
-    ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
-  };
-
-  log.debug(
-    {
-      url,
-      maxOperatorResultCharLimit: request.maxOperatorResultCharLimit,
-      maxOperatorResultCellCharLimit: request.maxOperatorResultCellCharLimit,
-    },
-    "executing workflow"
-  );
-
-  try {
-    const response = await fetch(url, {
+  const post = (url: string, body: object): Promise<Response> =>
+    fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${config.userToken}`,
       },
-      body: JSON.stringify(request),
-      signal: options.abortSignal,
+      body: JSON.stringify(body),
     });
+
+  try {
+    log.debug({ workflowId, computingUnitId }, "creating execution");
+    const creation = await post(`${backendConfig.apiEndpoint}/api/executions`, {
+      wid: workflowId,
+      computingUnitId,
+      logicalPlan: {
+        operators: logicalPlan.operators,
+        links: logicalPlan.links,
+        opsToViewResult: logicalPlan.opsToViewResult || [],
+        opsToReuseResult: [],
+      },
+      engineVersion: "1.0",
+      executionName: "agent-execution",
+      ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
+    });
+    if (!creation.ok) {
+      return adaptExecutionNotCreated(creation.status, await creation.text());
+    }
+
+    const url = `${executionEndpoint}/api/execution/${workflowId}/${computingUnitId}/run`;
+    const request = {
+      executionId: parseExecutionCreated(await creation.json()),
+      targetOperatorIds: logicalPlan.opsToViewResult || [],
+      timeoutSeconds,
+      maxOperatorResultCharLimit:
+        config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,
+      maxOperatorResultCellCharLimit:
+        config.maxOperatorResultCellCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCellCharLimit,
+    };
+    log.debug({ url, ...request }, "waiting for execution");
+    const response = await post(url, request);
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -312,9 +347,6 @@ async function executeWorkflowHttp(
 
     return adaptLegacySyncExecutionResult(await response.json());
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw error;
-    }
     log.error({ err: error }, "execution failed");
     return {
       state: WorkflowExecutionState.ERROR,
@@ -338,7 +370,7 @@ function formatExecutionError(
   if (compilationErrors.length > 0) {
     lines.push("Compilation error:");
     for (const error of compilationErrors) {
-      lines.push(`  ${error.message}`);
+      lines.push(`  ${error.operatorId}: ${error.message}`);
     }
   }
 
@@ -404,9 +436,10 @@ export async function executeOperatorAndFormat(
       }
     }
 
-    const result: WorkflowExecutionSummary = await executeWorkflowHttp(config, logicalPlan, {
-      abortSignal: options.abortSignal,
-    });
+    const result: WorkflowExecutionSummary = await untilAborted(
+      () => executeWorkflowHttp(config, logicalPlan),
+      options.abortSignal
+    );
 
     if (result.state !== WorkflowExecutionState.COMPLETED) {
       const operatorErrors =

@@ -1742,6 +1742,7 @@ describe("delegate mode", () => {
         return { ok: true, json: async () => ({ operatorOutputSchemas: {}, operatorErrors: {} }) } as any;
       if (url.includes("/api/workflow/persist")) return { ok: true, json: async () => wfBody([]) } as any;
       if (url.includes("/api/workflow/")) return { ok: true, json: async () => wfBody([seed]) } as any;
+      if (url.endsWith("/api/executions")) return { ok: true, json: async () => ({ eid: 12 }) } as any;
       return { ok: true, json: async () => execBody } as any;
     }) as any);
   }

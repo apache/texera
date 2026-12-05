@@ -20,7 +20,11 @@
 import { TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
 import { WORKFLOW_EXECUTIONS_API_BASE_URL, WorkflowExecutionsService } from "./workflow-executions.service";
-import { ExecutionState } from "../../../../workspace/types/execute-workflow.interface";
+import {
+  CreateExecutionRequest,
+  ExecutionState,
+  LogicalPlan,
+} from "../../../../workspace/types/execute-workflow.interface";
 import { WorkflowExecutionsEntry } from "../../../type/workflow-executions-entry";
 import { WorkflowRuntimeStatistics } from "../../../type/workflow-runtime-statistics";
 
@@ -39,6 +43,28 @@ describe("WorkflowExecutionsService", () => {
 
   afterEach(() => {
     httpMock.verify();
+  });
+
+  it("createExecution issues POST with the workflow to execute, and answers the id of the execution", () => {
+    let result: { eid: number } | undefined;
+    const request = { wid: 1, computingUnitId: 5 } as CreateExecutionRequest;
+    service.createExecution(request).subscribe(res => (result = res));
+
+    const req = httpMock.expectOne(WORKFLOW_EXECUTIONS_API_BASE_URL);
+    expect(req.request.method).toBe("POST");
+    expect(req.request.body).toBe(request);
+    req.flush({ eid: 10 });
+    expect(result).toEqual({ eid: 10 });
+  });
+
+  it("changeOperator issues POST with the operator and the workflow that has its change", () => {
+    const logicalPlan = { operators: [], links: [] } as LogicalPlan;
+    service.changeOperator(10, "udf-1", logicalPlan).subscribe();
+
+    const req = httpMock.expectOne(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/10/updates`);
+    expect(req.request.method).toBe("POST");
+    expect(req.request.body).toEqual({ operatorId: "udf-1", logicalPlan });
+    req.flush(null);
   });
 
   it("retrieveLatestWorkflowExecution issues GET to the latest url", () => {
