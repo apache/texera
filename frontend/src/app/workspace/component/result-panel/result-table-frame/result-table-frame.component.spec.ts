@@ -37,6 +37,7 @@ import { WorkflowActionService } from "../../../service/workflow-graph/model/wor
 import { isAudioUrl, isImageUrl, isVideoUrl } from "../../../../common/util/media-type.util";
 import {
   OperatorPaginationResultService,
+  ResultChange,
   WorkflowResultService,
 } from "../../../service/workflow-result/workflow-result.service";
 import { WorkflowStatusService } from "../../../service/workflow-status/workflow-status.service";
@@ -81,6 +82,7 @@ describe("ResultTableFrameComponent", () => {
       getCurrentPageIndex: vi.fn().mockReturnValue(1),
       getStats: vi.fn().mockReturnValue({ name: { min: 1 } }),
       selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+      isReadRefused: vi.fn().mockReturnValue(false),
       ...overrides,
     };
     vi.spyOn(workflowResultService, "getPaginatedResultService").mockReturnValue(
@@ -209,6 +211,7 @@ describe("ResultTableFrameComponent", () => {
         getCurrentPageIndex: vi.fn().mockReturnValue(1),
         getStats: vi.fn().mockReturnValue({}),
         selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+        isReadRefused: vi.fn().mockReturnValue(false),
       };
       const getPortService = vi
         .spyOn(workflowResultService, "getPortPaginatedResultService")
@@ -235,6 +238,7 @@ describe("ResultTableFrameComponent", () => {
           getCurrentPageIndex: vi.fn().mockReturnValue(1),
           getStats: vi.fn().mockReturnValue({}),
           selectPage: vi.fn().mockReturnValue(replies),
+          isReadRefused: vi.fn().mockReturnValue(false),
         };
         return { service, replies };
       };
@@ -307,6 +311,89 @@ describe("ResultTableFrameComponent", () => {
       expect(paginated.selectPage).toHaveBeenCalledTimes(1);
       expect(component.currentResult).toEqual([]);
       expect(component.isLoadingResult).toBe(true);
+    });
+
+    // A column search keeps the page index, so the guard above cannot tell its reads apart.
+    it("drops the read a newer one replaces, so its reply cannot arrive last and win", () => {
+      const searchRow: IndexableObject = { _id: 0, name: "alice" };
+      const replaced = new Subject<PaginatedResultEvent>();
+      const current = new Subject<PaginatedResultEvent>();
+      makePaginatedResultService({ selectPage: vi.fn().mockReturnValueOnce(replaced).mockReturnValueOnce(current) });
+      component.operatorId = "op1";
+
+      component.changePaginatedResultData();
+      component.columnSearch = "name";
+      component.changePaginatedResultData();
+
+      expect(replaced.observed).toBe(false);
+      current.next(makePageEvent(1, [searchRow]));
+      replaced.next(makePageEvent(1, [SAMPLE_ROW]));
+      expect(component.currentResult).toEqual([searchRow]);
+    });
+
+    // Updates come every few seconds while a run goes on, so a read taking longer must still end.
+    it("lets the read of a page finish when the page is refreshed meanwhile, then reads it once more", () => {
+      const first = new Subject<PaginatedResultEvent>();
+      const paginated = makePaginatedResultService({
+        selectPage: vi
+          .fn()
+          .mockReturnValueOnce(first)
+          .mockReturnValue(of(makePageEvent(1, [SAMPLE_ROW]))),
+      });
+      component.operatorId = "op1";
+
+      component.changePaginatedResultData();
+      component.changePaginatedResultData();
+      component.changePaginatedResultData();
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(1);
+      expect(first.observed).toBe(true);
+
+      first.next(makePageEvent(1, []));
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(2);
+      expect(component.currentResult).toEqual([SAMPLE_ROW]);
+    });
+
+    describe("when result-service refuses the rows", () => {
+      const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
+      const resultTable = (): HTMLElement => host().querySelector<HTMLElement>(".result-table")!;
+
+      it("says the rows are not available, not that the result is empty", () => {
+        makePaginatedResultService({
+          selectPage: vi.fn().mockReturnValue(of(makePageEvent(1, []))),
+          isReadRefused: vi.fn().mockReturnValue(true),
+        });
+        component.operatorId = "op1";
+
+        component.changePaginatedResultData();
+        fixture.detectChanges();
+
+        expect(host().querySelector(".read-refused")?.textContent).toContain("Rows not available");
+        expect(host().textContent).not.toContain("Empty result set");
+      });
+
+      it("hides the rows shown before, and shows rows again once a read is not refused", () => {
+        const paginated = makePaginatedResultService({
+          selectPage: vi.fn().mockReturnValue(of(makePageEvent(1, []))),
+          isReadRefused: vi.fn().mockReturnValue(true),
+        });
+        component.operatorId = "op1";
+        component.setupResultTable([SAMPLE_ROW], 1);
+
+        component.changePaginatedResultData();
+        fixture.detectChanges();
+        expect(resultTable().hidden).toBe(true);
+
+        paginated.isReadRefused.mockReturnValue(false);
+        paginated.selectPage.mockReturnValue(of(makePageEvent(1)));
+        component.changePaginatedResultData();
+        fixture.detectChanges();
+
+        expect(host().querySelector(".read-refused")).toBeNull();
+        expect(resultTable().hidden).toBe(false);
+        expect(component.currentResult).toEqual([SAMPLE_ROW]);
+      });
     });
   });
 
@@ -418,6 +505,7 @@ describe("ResultTableFrameComponent", () => {
       const secondPort = {
         getCurrentTotalNumTuples: vi.fn().mockReturnValue(6),
         selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+        isReadRefused: vi.fn().mockReturnValue(false),
       };
       vi.spyOn(workflowResultService, "getPortPaginatedResultService").mockReturnValue(
         secondPort as unknown as OperatorPaginationResultService
@@ -496,13 +584,14 @@ describe("ResultTableFrameComponent", () => {
     });
 
     describe("on a port past the first", () => {
-      let secondPort: { getCurrentTotalNumTuples: Mock; selectPage: Mock };
+      let secondPort: { getCurrentTotalNumTuples: Mock; selectPage: Mock; isReadRefused: Mock };
 
       beforeEach(() => {
         vi.useFakeTimers();
         secondPort = {
           getCurrentTotalNumTuples: vi.fn().mockReturnValue(5),
           selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+          isReadRefused: vi.fn().mockReturnValue(false),
         };
         vi.spyOn(workflowResultService, "getPortPaginatedResultService").mockReturnValue(
           secondPort as unknown as OperatorPaginationResultService
@@ -551,6 +640,44 @@ describe("ResultTableFrameComponent", () => {
 
       expect(component.isFrontPagination).toBe(true);
       expect(component.totalNumTuples).toBe(0);
+    });
+  });
+
+  describe("result changed stream", () => {
+    let changes: Subject<ResultChange>;
+
+    beforeEach(() => {
+      changes = new Subject<ResultChange>();
+      vi.spyOn(workflowResultService, "getResultChangedStream").mockReturnValue(changes.asObservable());
+    });
+
+    it("reads its page again when every result may have changed, or its own operator port's", () => {
+      const paginated = makePaginatedResultService();
+      recreateComponent("op1");
+      paginated.selectPage.mockClear();
+
+      changes.next({});
+      changes.next({ operatorID: "op1", portIndex: 0 });
+      changes.next({ operatorID: "op2", portIndex: 0 });
+      changes.next({ operatorID: "op1", portIndex: 1 });
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(2);
+    });
+
+    // as when a run this user may not read is followed by one of theirs with no rows yet
+    it("drops the refusal note when an update names another execution, though no page changed", () => {
+      const paginated = makePaginatedResultService({
+        selectPage: vi.fn().mockReturnValue(of(makePageEvent(1, []))),
+        isReadRefused: vi.fn().mockReturnValue(true),
+      });
+      recreateComponent("op1");
+      component.changePaginatedResultData();
+      expect(component.isReadRefused).toBe(true);
+
+      paginated.isReadRefused.mockReturnValue(false);
+      changes.next({});
+
+      expect(component.isReadRefused).toBe(false);
     });
   });
 
