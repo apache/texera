@@ -354,6 +354,80 @@ class EndToEndPython(unittest.TestCase):
         self.assertEqual(rc, 0)
 
 
+# Synthetic combined LICENSE-binary with the sections of all three npm bundles.
+SYNTHETIC_NPM_LB = textwrap.dedent("""\
+    Apache header etc.
+
+    --------------------------------------------------------------------------------
+    Dependencies under the MIT License
+    --------------------------------------------------------------------------------
+
+    Angular / npm packages:
+      - zone.js@0.15.1
+
+    React / npm packages:
+      - @tanstack/react-query@5.108.4
+      - scheduler@0.28.0
+
+    Agent service npm packages:
+      - pino@10.4.0
+""")
+
+
+class EndToEndReactNpm(unittest.TestCase):
+    """The React bundle is checked against its own section, and its direct
+    dependencies are those of its own package.json."""
+
+    def _run(self, packages: dict[str, str], *flags: str) -> int:
+        import json as _json
+        manifest = Path(tempfile.mkstemp(suffix=".json")[1])
+        manifest.write_text(_json.dumps(
+            [{"name": name, "version": version} for name, version in packages.items()]
+        ))
+        argv_save = sys.argv
+        sys.argv = [
+            "x", "--license-binary", str(_write_lb(SYNTHETIC_NPM_LB)), *flags,
+            "react-npm", str(manifest),
+        ]
+        loader_save = cbd.load_direct_npm
+        cbd.load_direct_npm = {"frontend-react/package.json": {"@tanstack/react-query"}}.__getitem__
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                return cbd.main()
+        finally:
+            sys.argv = argv_save
+            cbd.load_direct_npm = loader_save
+
+    def test_packages_of_its_own_section_pass(self):
+        self.assertEqual(self._run({"@tanstack/react-query": "5.108.4", "scheduler": "0.28.0"}), 0)
+
+    def test_package_claimed_only_by_another_bundle_fails(self):
+        self.assertEqual(
+            self._run({"@tanstack/react-query": "5.108.4", "scheduler": "0.28.0", "pino": "10.4.0"}), 1
+        )
+
+    def test_package_no_longer_bundled_fails(self):
+        self.assertEqual(self._run({"@tanstack/react-query": "5.108.4"}), 1)
+
+    def test_only_direct_dependencies_keep_their_version_with_flag(self):
+        flag = "--ignore-transitive-version"
+        self.assertEqual(self._run({"@tanstack/react-query": "5.108.4", "scheduler": "0.29.0"}, flag), 0)
+        self.assertEqual(self._run({"@tanstack/react-query": "5.109.0", "scheduler": "0.28.0"}, flag), 1)
+
+
+class CombinedLicenseBinaryKeepsNpmSections(unittest.TestCase):
+    """concat_license_binary retains every npm bundle section listed in NPM_BUNDLES."""
+
+    def test_every_npm_bundle_keeps_its_packages(self):
+        combined = cbd.build_default_license_binary()
+        for kind in cbd.NPM_BUNDLES:
+            with self.subTest(kind):
+                own = cbd._repo_root() / cbd.DEFAULT_TARGET_FILE[kind]
+                claimed = cbd.parse_prose(own, kind)
+                self.assertTrue(claimed)
+                self.assertEqual(cbd.parse_prose(combined, kind), claimed)
+
+
 class CollectNpmReturnsLicenses(unittest.TestCase):
     """`collect_npm` parses 3rdpartylicenses.json into (items, licenses).
     The license string is what the failure report quotes back to the user
@@ -374,6 +448,15 @@ class CollectNpmReturnsLicenses(unittest.TestCase):
         self.assertEqual(items, {"react@18.2.0", "@angular/core@18.0.0"})
         self.assertEqual(licenses["react@18.2.0"], "MIT")
         self.assertEqual(licenses["@angular/core@18.0.0"], "MIT")
+
+    def test_returns_the_license_that_vite_writes(self):
+        # `build.license` of Vite names the field after the SPDX identifier.
+        p = self._write_json([
+            {"name": "react", "version": "19.3.1", "identifier": "MIT", "text": "MIT License ..."},
+        ])
+        items, licenses = cbd.collect_npm(p)
+        self.assertEqual(items, {"react@19.3.1"})
+        self.assertEqual(licenses["react@19.3.1"], "MIT")
 
     def test_missing_license_field_omitted(self):
         # No 'license' key — the entry is still bundled (we must surface

@@ -138,6 +138,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     "WorkflowStateEvent" -> WorkflowStateEvent("Running"),
     "OperatorStatisticsUpdateEvent" -> OperatorStatisticsUpdateEvent(Map("op-stats" -> metrics)),
     "WebResultUpdateEvent" -> WebResultUpdateEvent(
+      26L,
       Map("op-page" -> WebPaginationUpdate(PaginationMode(), 7L, List(1, 3))),
       Map("op-page" -> Map("city" -> Map[String, Any]("distinct" -> 2)))
     ),
@@ -268,7 +269,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     // subsumes NON_NULL but is NOT NON_EMPTY.
     // The Angular WorkflowResultUpdateEvent reads `updates` and `tableStats`
     // unconditionally, so tightening the inclusion rule would break the result panel.
-    val json = objectMapper.readTree(write(WebResultUpdateEvent(Map.empty, Map.empty)))
+    val json = objectMapper.readTree(write(WebResultUpdateEvent(27L, Map.empty, Map.empty)))
     json.get("type").asText() shouldBe "WebResultUpdateEvent"
     json.has("updates") shouldBe true
     json.get("updates").isObject shouldBe true
@@ -277,12 +278,21 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     json.get("tableStats").size() shouldBe 0
   }
 
+  it should "carry the id of the execution its updates belong to" in {
+    // The browser reads that execution's pages from result-service by this id, under the name the
+    // Angular WorkflowResultUpdateEvent declares.
+    val json = objectMapper.readTree(write(WebResultUpdateEvent(28L, Map.empty, Map.empty)))
+    json.get("executionId").isIntegralNumber shouldBe true
+    json.get("executionId").asLong() shouldBe 28L
+  }
+
   it should "tag each nested WebResultUpdate mode with its @JsonTypeName" in {
     // WebOutputMode has its own @JsonTypeInfo(Id.NAME) with @JsonTypeName on each
     // subtype, so the nested "type" is the annotated name, not the class name.
     val paginated = objectMapper.readTree(
       write(
         WebResultUpdateEvent(
+          29L,
           Map("op-page" -> WebPaginationUpdate(PaginationMode(), 7L, List(1, 3))),
           Map.empty
         )
@@ -296,6 +306,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     val delta = objectMapper.readTree(
       write(
         WebResultUpdateEvent(
+          30L,
           Map("op-delta" -> WebDataUpdate(SetDeltaMode(), List.empty)),
           Map.empty
         )

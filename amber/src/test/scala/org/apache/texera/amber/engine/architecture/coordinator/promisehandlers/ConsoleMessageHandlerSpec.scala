@@ -71,12 +71,15 @@ class ConsoleMessageHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixtu
     message = "Traceback (most recent call last)"
   )
 
+  private def reportMessage() =
+    invokeCoordinator(
+      _.consoleMessageTriggered(ConsoleMessageTriggeredRequest(consoleMessage), rpcContext)
+    )
+
   behavior of "ConsoleMessageHandler"
 
   it should "put the message on the client channel and nowhere else" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    init.consoleMessageTriggered(ConsoleMessageTriggeredRequest(consoleMessage), rpcContext)
+    val (_, sent) = reportMessage()
 
     // Exactly one message: the console is a browser-facing feed, so relaying a copy back to a
     // worker would be both useless and, for a paused worker, extra queued work.
@@ -85,9 +88,7 @@ class ConsoleMessageHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixtu
   }
 
   it should "hand the client the reported message unchanged" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    init.consoleMessageTriggered(ConsoleMessageTriggeredRequest(consoleMessage), rpcContext)
+    val (_, sent) = reportMessage()
 
     // The coordinator knows nothing about console formatting; the browser renders these fields
     // directly, so the relayed payload has to be the reported one, field for field.
@@ -95,10 +96,7 @@ class ConsoleMessageHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixtu
   }
 
   it should "acknowledge the reporting worker" in {
-    val (init, _) = createCoordinatorFixture()
-
-    val response =
-      init.consoleMessageTriggered(ConsoleMessageTriggeredRequest(consoleMessage), rpcContext)
+    val (response, _) = reportMessage()
 
     // The worker treats this as a plain RPC and its promise stays unfulfilled until the reply
     // comes back; the console is best-effort, so the reply cannot depend on the client.
