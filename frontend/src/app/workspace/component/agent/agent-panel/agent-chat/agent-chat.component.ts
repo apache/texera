@@ -32,7 +32,7 @@ import {
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { Subject } from "rxjs";
 import { distinctUntilChanged, filter, pairwise, startWith, takeUntil } from "rxjs/operators";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../../service/agent/agent-types";
 import { AgentInfo, AgentService } from "../../../../service/agent/agent.service";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
@@ -108,6 +108,7 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
   public systemPrompt: string = "";
   public availableTools: Array<{ name: string; description: string; inputSchema: any }> = [];
   public agentState: AgentState = AgentState.UNAVAILABLE;
+  public connectionState: AgentConnectionState = AgentConnectionState.CONNECTING;
 
   // Current HEAD step ID in the version tree
   public currentHeadId: string | null = null;
@@ -165,6 +166,14 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
         this.cdr.detectChanges();
       });
 
+    this.agentService
+      .getConnectionStateObservable(this.agentInfo.id)
+      .pipe(untilDestroyed(this))
+      .subscribe(connectionState => {
+        this.connectionState = connectionState;
+        this.cdr.detectChanges();
+      });
+
     // Subscribe to ReActSteps
     this.agentService
       .getReActStepsObservable(this.agentInfo.id)
@@ -215,11 +224,9 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
           this.disabledAutoPersist = true;
         }
 
-        // When agent finishes (becomes AVAILABLE from GENERATING/STOPPING), re-enable auto-persist
-        if (
-          currentState === AgentState.AVAILABLE &&
-          (previousState === AgentState.GENERATING || previousState === AgentState.STOPPING)
-        ) {
+        // Re-enable on any AVAILABLE after a disable: a run that ends while the socket is down
+        // reaches AVAILABLE from UNAVAILABLE, not from GENERATING or STOPPING.
+        if (currentState === AgentState.AVAILABLE && this.disabledAutoPersist) {
           this.workflowPersistService.setWorkflowPersistFlag(true);
           this.disabledAutoPersist = false;
         }
@@ -529,6 +536,14 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
 
   public isConnected(): boolean {
     return this.agentState !== AgentState.UNAVAILABLE;
+  }
+
+  public isConnectionLost(): boolean {
+    return this.connectionState === AgentConnectionState.LOST;
+  }
+
+  public reconnect(): void {
+    this.agentService.reconnectAgent(this.agentInfo.id);
   }
 
   public isStopping(): boolean {
