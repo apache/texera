@@ -32,9 +32,7 @@
           nzTheme="outline"></i>
         <span>Create Workflow</span>
       </button>
-      <nz-space-compact
-        class="utility-button-group"
-        ngbDropdown>
+      <nz-space-compact>
         <texera-sort-button (sortMethodChange)="sortMethod = $event; search()"></texera-sort-button>
         <nz-upload [nzBeforeUpload]="onClickUploadExistingWorkflowFromLocal">
           <button
@@ -139,7 +137,7 @@
     </div>
   </nz-card>
 
-  <div class="section-search-bar workflow-search-bar">
+  <div class="section-search-bar">
     <texera-filters-instructions></texera-filters-instructions>
     <nz-select
       class="search-input-box"
@@ -158,7 +156,6 @@
     #workflowCardTpl
     let-entry>
     <texera-card-item
-      class="workflow-card-item"
       [entry]="entry"
       [currentUid]="currentUid"
       [isPrivateSearch]="true"

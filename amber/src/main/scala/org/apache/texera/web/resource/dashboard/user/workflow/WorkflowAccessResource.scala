@@ -121,7 +121,8 @@ class WorkflowAccessResource() {
       @PathParam("privilege") privilege: String,
       @Auth user: SessionUser
   ): Unit = {
-    val isModifyingOwnAccess = email.equals(user.getEmail)
+    val granteeUid = OwnerAccess.registeredUid(context, email)
+    val isModifyingOwnAccess = granteeUid.contains(user.getUid)
     val currentPrivilege = getPrivilege(wid, user.getUid)
     val hasExistingAccess = !currentPrivilege.eq(PrivilegeEnum.NONE)
 
@@ -135,9 +136,8 @@ class WorkflowAccessResource() {
       throw new ForbiddenException(s"You do not have permission to modify workflow $wid")
     }
 
-    val userUid = OwnerAccess
-      .registeredUid(context, email)
-      .getOrElse(throw new BadRequestException(s"No registered user with email $email"))
+    val userUid =
+      granteeUid.getOrElse(throw new BadRequestException(s"No registered user with email $email"))
     if (isOwner(wid, userUid)) {
       // amber is on javax JAX-RS, so it raises its own ForbiddenException with the shared message.
       throw new ForbiddenException(OwnerAccess.ownerChangeRefused)
@@ -172,12 +172,9 @@ class WorkflowAccessResource() {
       @Auth user: SessionUser
   ): Unit = {
     try {
-      val targetUserUid = context
-        .select(USER.UID)
-        .from(USER)
-        .where(USER.EMAIL.eq(email))
-        .fetchOne()
-        .value1()
+      val targetUserUid = OwnerAccess
+        .registeredUid(context, email)
+        .getOrElse(throw new BadRequestException(s"User $email Not Found!"))
 
       // Prevent owner from revoking their own access
       if (isOwner(wid, targetUserUid)) {

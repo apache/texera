@@ -34,11 +34,7 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   UserDao,
   WorkflowComputingUnitDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  ComputingUnitUserAccess,
-  User,
-  WorkflowComputingUnit
-}
+import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
 
 /**
   * Spec for [[ComputingUnitAccessResource]] with sharing ENABLED, backed by an embedded
@@ -54,29 +50,11 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   */
 class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
 
-  private val ownerUser: User = {
-    val user = new User
-    user.setName("cu_owner")
-    user.setEmail("cu_owner@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
+  import ComputingUnitManagingResourceSpec.{accessGrant, testUser}
 
-  private val granteeUser: User = {
-    val user = new User
-    user.setName("cu_grantee")
-    user.setEmail("cu_grantee@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
-  private val strangerUser: User = {
-    val user = new User
-    user.setName("cu_stranger")
-    user.setEmail("cu_stranger@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
+  private val ownerUser = testUser("cu_owner", "cu_owner@test.com")
+  private val granteeUser = testUser("cu_grantee", "cu_grantee@test.com")
+  private val strangerUser = testUser("cu_stranger", "cu_stranger@test.com")
 
   private val ownedUnit: WorkflowComputingUnit = {
     val unit = new WorkflowComputingUnit
@@ -109,13 +87,9 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
     )
 
   /** Inserts an access row directly, bypassing the grant endpoint, to set up helper tests. */
-  private def grantDirectly(uid: Integer, privilege: PrivilegeEnum): Unit = {
-    val access = new ComputingUnitUserAccess
-    access.setCuid(cuid)
-    access.setUid(uid)
-    access.setPrivilege(privilege)
-    new ComputingUnitUserAccessDao(getDSLContext.configuration()).insert(access)
-  }
+  private def grantDirectly(uid: Integer, privilege: PrivilegeEnum): Unit =
+    new ComputingUnitUserAccessDao(getDSLContext.configuration())
+      .insert(accessGrant(cuid, uid, privilege))
 
   override protected def onBeforeAll(): Unit = {
     val userDao = new UserDao(getDSLContext.configuration())
@@ -131,6 +105,28 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
   override protected def cleanup(): Unit =
     getDSLContext.deleteFrom(COMPUTING_UNIT_USER_ACCESS).execute()
 
+  private def grant(
+      email: String,
+      privilege: PrivilegeEnum = PrivilegeEnum.READ,
+      caller: SessionUser = ownerSession
+  ): Unit =
+    accessResource.grantAccess(caller, cuid, email, privilege)
+
+  private def grantedPrivileges: List[(String, org.jooq.EnumType)] =
+    accessResource.getComputingUnitAccessList(ownerSession, cuid).map(e => (e.email, e.privilege))
+
+  private def badRequest(request: => Any): BadRequestException = {
+    val ex = intercept[BadRequestException](request)
+    ex.getResponse.getStatus shouldEqual 400
+    ex
+  }
+
+  private def forbidden(request: => Any): ForbiddenException = {
+    val ex = intercept[ForbiddenException](request)
+    ex.getResponse.getStatus shouldEqual 403
+    ex
+  }
+
   "the test environment" should "have computing-unit sharing enabled" in {
     // guards against a silent misconfiguration that would make every case below
     // short-circuit in ensureSharingIsEnabled rather than test the intended paths
@@ -142,68 +138,42 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
   // ===========================================================================
 
   "grantAccess" should "add a grantee that appears in the access list" in {
-    accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.READ)
+    grant(granteeUser.getEmail)
 
-    val entries = accessResource.getComputingUnitAccessList(ownerSession, cuid)
-    entries should have size 1
-    entries.head.email shouldEqual granteeUser.getEmail
-    entries.head.privilege shouldEqual PrivilegeEnum.READ
+    grantedPrivileges shouldBe List((granteeUser.getEmail, PrivilegeEnum.READ))
   }
 
   it should "reject an unknown email with a 400 instead of crashing" in {
-    val ex = intercept[BadRequestException] {
-      accessResource.grantAccess(ownerSession, cuid, nonExistentEmail, PrivilegeEnum.READ)
-    }
-    ex.getResponse.getStatus shouldEqual 400
+    val ex = badRequest(grant(nonExistentEmail))
     ex.getMessage should include("User with the given email does not exist")
     accessEmails(cuid) shouldBe empty
   }
 
   it should "reject granting to a placeholder account with a 400" in {
-    val placeholder = new User
-    placeholder.setName("cu_placeholder")
-    placeholder.setEmail("cu-placeholder@test.com")
-    placeholder.setRole(UserRoleEnum.INACTIVE)
+    val placeholder = testUser("cu_placeholder", "cu-placeholder@test.com", UserRoleEnum.INACTIVE)
     placeholder.setIsPlaceholder(true)
     new UserDao(getDSLContext.configuration()).insert(placeholder)
 
-    val ex = intercept[BadRequestException] {
-      accessResource.grantAccess(ownerSession, cuid, "cu-placeholder@test.com", PrivilegeEnum.READ)
-    }
-    ex.getResponse.getStatus shouldEqual 400
+    badRequest(grant("cu-placeholder@test.com"))
     accessEmails(cuid) shouldBe empty
   }
 
   it should "update the privilege in place when re-granting with a different privilege" in {
-    accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.READ)
-    accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.WRITE)
+    grant(granteeUser.getEmail)
+    grant(granteeUser.getEmail, PrivilegeEnum.WRITE)
 
-    val entries = accessResource.getComputingUnitAccessList(ownerSession, cuid)
-    entries should have size 1
-    entries.head.email shouldEqual granteeUser.getEmail
-    entries.head.privilege shouldEqual PrivilegeEnum.WRITE
+    grantedPrivileges shouldBe List((granteeUser.getEmail, PrivilegeEnum.WRITE))
   }
 
   it should "refuse to change the owner's privilege" in {
     grantDirectly(granteeUser.getUid, PrivilegeEnum.WRITE)
 
-    val ex = intercept[ForbiddenException] {
-      accessResource.grantAccess(
-        new SessionUser(granteeUser),
-        cuid,
-        ownerUser.getEmail,
-        PrivilegeEnum.READ
-      )
-    }
-    ex.getResponse.getStatus shouldEqual 403
+    forbidden(grant(ownerUser.getEmail, caller = new SessionUser(granteeUser)))
     accessRow(ownerUser.getUid) shouldBe None
   }
 
   it should "reject a caller without write access with a 403" in {
-    val ex = intercept[ForbiddenException] {
-      accessResource.grantAccess(strangerSession, cuid, granteeUser.getEmail, PrivilegeEnum.READ)
-    }
-    ex.getResponse.getStatus shouldEqual 403
+    val ex = forbidden(grant(granteeUser.getEmail, caller = strangerSession))
     ex.getMessage should include("does not have permission to grant access")
   }
 
@@ -212,7 +182,7 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
   // ===========================================================================
 
   "revokeAccess" should "remove the grantee from the access list" in {
-    accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.READ)
+    grant(granteeUser.getEmail)
     accessEmails(cuid) should contain(granteeUser.getEmail)
 
     accessResource.revokeAccess(ownerSession, cuid, granteeUser.getEmail)
@@ -221,10 +191,7 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
   }
 
   it should "reject an unknown email with a 400 instead of crashing" in {
-    val ex = intercept[BadRequestException] {
-      accessResource.revokeAccess(ownerSession, cuid, nonExistentEmail)
-    }
-    ex.getResponse.getStatus shouldEqual 400
+    val ex = badRequest(accessResource.revokeAccess(ownerSession, cuid, nonExistentEmail))
     ex.getMessage should include("User with the given email does not exist")
   }
 
@@ -232,20 +199,14 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
     grantDirectly(granteeUser.getUid, PrivilegeEnum.WRITE)
     grantDirectly(ownerUser.getUid, PrivilegeEnum.WRITE)
 
-    val ex = intercept[ForbiddenException] {
-      accessResource.revokeAccess(new SessionUser(granteeUser), cuid, ownerUser.getEmail)
-    }
-    ex.getResponse.getStatus shouldEqual 403
+    forbidden(accessResource.revokeAccess(new SessionUser(granteeUser), cuid, ownerUser.getEmail))
     accessRow(ownerUser.getUid) shouldBe Some(PrivilegeEnum.WRITE)
   }
 
   it should "reject a caller without write access with a 403" in {
-    accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.READ)
+    grant(granteeUser.getEmail)
 
-    val ex = intercept[ForbiddenException] {
-      accessResource.revokeAccess(strangerSession, cuid, granteeUser.getEmail)
-    }
-    ex.getResponse.getStatus shouldEqual 403
+    val ex = forbidden(accessResource.revokeAccess(strangerSession, cuid, granteeUser.getEmail))
     ex.getMessage should include("does not have permission to revoke access")
   }
 
@@ -265,10 +226,7 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
   }
 
   it should "be forbidden for a user who cannot see the unit" in {
-    val ex = intercept[ForbiddenException] {
-      accessResource.getComputingUnitAccessList(strangerSession, cuid)
-    }
-    ex.getResponse.getStatus shouldEqual 403
+    forbidden(accessResource.getComputingUnitAccessList(strangerSession, cuid))
   }
 
   it should "be forbidden for a unit that does not exist" in {

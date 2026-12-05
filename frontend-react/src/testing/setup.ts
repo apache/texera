@@ -16,3 +16,17 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+
+import "@testing-library/jest-dom/vitest";
+import { cleanup } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
+
+// Stub window.scrollTo because jsdom has no layout and TanStack Router scrolls on navigation.
+window.scrollTo = () => {};
+
+// Reset what a test may have changed: the rendered DOM, localStorage and fake timers.
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.useRealTimers();
+});
