@@ -46,6 +46,19 @@ case class ConfigSettingPojo(
     @JsonProperty("value") settingValue: String
 )
 
+object ConfigResource {
+
+  /**
+    * Whether the login page should offer Google sign-in. The flag alone is not enough: Google
+    * rejects a sign-in that has no client ID with "Missing required parameter: client_id", and
+    * `user-sys.google.clientId` ships empty while `gui.login.google-login` ships on. Taken as
+    * parameters for the same reason as `OrcidAuthResource.missingSettings`: the config objects are
+    * resolved once per JVM, so a test could not otherwise reach both outcomes.
+    */
+  private[resource] def googleLoginShown(enabled: Boolean, clientId: String): Boolean =
+    enabled && clientId != null && !clientId.isBlank
+}
+
 @Path("/config")
 @Produces(Array(MediaType.APPLICATION_JSON))
 class ConfigResource {
@@ -62,7 +75,16 @@ class ConfigResource {
   def getPreLoginConfig: Map[String, Any] =
     Map(
       "localLogin" -> GuiConfig.guiLoginLocalLogin,
+<<<<<<< HEAD
       "googleLogin" -> GuiConfig.guiLoginGoogleLogin,
+=======
+      "googleLogin" -> ConfigResource.googleLoginShown(
+        GuiConfig.guiLoginGoogleLogin,
+        UserSystemConfig.googleClientId
+      ),
+      "orcidLogin" -> GuiConfig.guiLoginOrcidLogin,
+      "appleLogin" -> GuiConfig.guiLoginAppleLogin,
+>>>>>>> dce8e192d (fix(config-service): hide Google sign-in without a client ID (#9762))
       "defaultLocalUser" -> Map(
         "username" -> GuiConfig.guiLoginDefaultLocalUserUsername,
         "password" -> GuiConfig.guiLoginDefaultLocalUserPassword
