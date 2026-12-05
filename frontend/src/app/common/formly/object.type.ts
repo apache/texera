@@ -14,7 +14,7 @@ import { NgIf, NgFor } from "@angular/common";
 @Component({
   // selector: 'formly-object-type',
   template: `
-    <div>
+    <div class="mb-3">
       <legend *ngIf="props.label">{{ props.label }}</legend>
       <p *ngIf="props.description">{{ props.description }}</p>
       <div
