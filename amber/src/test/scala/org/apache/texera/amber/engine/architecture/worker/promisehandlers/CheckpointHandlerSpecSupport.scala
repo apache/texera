@@ -23,26 +23,17 @@ import com.twitter.util.{Await, Duration, Future}
 import org.apache.pekko.actor.{ActorSystem, Props}
 import org.apache.pekko.testkit.{TestActorRef, TestKit}
 import org.apache.texera.amber.clustering.SingleNodeListener
-import org.apache.texera.amber.core.executor.OperatorExecutor
-import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
   ChannelIdentity,
   EmbeddedControlMessageIdentity
 }
-import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
-  AsyncRPCContext,
-  EmptyRequest
-}
+import org.apache.texera.amber.engine.architecture.RpcHandlerFixture
+import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.rpc.workerservice.WorkerServiceGrpc.METHOD_QUERY_STATISTICS
 import org.apache.texera.amber.engine.architecture.scheduling.config.WorkerConfig
-import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
-  DPInputQueueElement,
-  MainThreadDelegateMessage,
-  WorkerReplayInitialization
-}
+import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.WorkerReplayInitialization
 import org.apache.texera.amber.engine.architecture.worker.{
-  DataProcessor,
   DataProcessorRPCHandlerInitializer,
   WorkflowWorker
 }
@@ -53,8 +44,6 @@ import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 
-import java.util.concurrent.LinkedBlockingQueue
-
 abstract class CheckpointHandlerSpecSupport(
     actorSystemName: String,
     workerName: String,
@@ -62,10 +51,10 @@ abstract class CheckpointHandlerSpecSupport(
     timeoutSeconds: Int
 ) extends TestKit(ActorSystem(actorSystemName, AmberRuntime.pekkoConfig))
     with AnyFlatSpecLike
-    with BeforeAndAfterAll {
+    with BeforeAndAfterAll
+    with RpcHandlerFixture.Worker {
 
   protected val workerId: ActorVirtualIdentity = ActorVirtualIdentity(workerName)
-  protected val rpcContext: AsyncRPCContext = AsyncRPCContext(COORDINATOR, workerId)
   protected val checkpointId: EmbeddedControlMessageIdentity =
     EmbeddedControlMessageIdentity(checkpointName)
   private val awaitTimeout = Duration.fromSeconds(timeoutSeconds)
@@ -79,28 +68,17 @@ abstract class CheckpointHandlerSpecSupport(
 
   protected def await[T](future: Future[T]): T = Await.result(future, awaitTimeout)
 
-  protected def newDpHandler(
-      executor: OperatorExecutor,
-      outputHandler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit = _ => (),
-      inputQueue: LinkedBlockingQueue[DPInputQueueElement] =
-        new LinkedBlockingQueue[DPInputQueueElement]()
-  ): DataProcessorRPCHandlerInitializer = {
-    val dp = new DataProcessor(workerId, outputHandler, inputQueue)
-    dp.executor = executor
-    new DataProcessorRPCHandlerInitializer(dp)
-  }
-
   /**
-    * A live worker, so the main-thread hand-off is delivered as in production
-    * (`logManager.sendCommitted` -> `self !` -> `handleTriggerClosure`).
+    * A live worker and a handler on the worker's own DP, so the main-thread hand-off is delivered
+    * as in production (`logManager.sendCommitted` -> `self !` -> `handleTriggerClosure`).
     */
-  protected def liveWorker(): TestActorRef[WorkflowWorker] = {
+  protected def liveHandler(): (WorkflowWorker, DataProcessorRPCHandlerInitializer) = {
     val worker = TestActorRef(
       new WorkflowWorker(WorkerConfig(workerId), WorkerReplayInitialization())
-    )
+    ).underlyingActor
     // The DP thread would otherwise race the assertions on the worker's queue and recorded inputs.
-    worker.underlyingActor.dpThread.stop()
-    worker
+    worker.dpThread.stop()
+    (worker, new DataProcessorRPCHandlerInitializer(worker.dp))
   }
 
   protected def queryStatisticsMessage(seq: Long): WorkflowFIFOMessage =
@@ -109,12 +87,4 @@ abstract class CheckpointHandlerSpecSupport(
       seq,
       ControlInvocation(METHOD_QUERY_STATISTICS, EmptyRequest(), rpcContext, seq)
     )
-}
-
-object CheckpointHandlerSpecSupport {
-
-  /** Not `CheckpointSupport`, so estimate and serializeState take their skip branches. */
-  class PlainExecutor extends OperatorExecutor {
-    override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
-  }
 }

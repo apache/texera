@@ -37,10 +37,19 @@ class ComputingUnitIdleCleanupSchedulerSpec extends AnyFlatSpec with Matchers {
 
   private val service = new ComputingUnitManagingService()
 
-  /** The IdleComputingUnitCleanupJob instances registered on an environment's lifecycle. */
-  private def registeredCleanupJobs(
-      environment: Environment
-  ): Seq[IdleComputingUnitCleanupJob] =
+  /** Registers the cleanup on a fresh environment and returns the jobs it put on the lifecycle. */
+  private def registerCleanup(
+      enabled: Boolean,
+      idleTimeoutMinutes: Long = 1440,
+      intervalMinutes: Long = 60
+  ): Seq[IdleComputingUnitCleanupJob] = {
+    val environment = new Environment("test-computing-unit-managing-service")
+    service.registerIdleComputingUnitCleanup(
+      environment,
+      enabled,
+      idleTimeoutMinutes,
+      intervalMinutes
+    )
     environment
       .lifecycle()
       .getManagedObjects
@@ -51,41 +60,21 @@ class ComputingUnitIdleCleanupSchedulerSpec extends AnyFlatSpec with Matchers {
           managed.getManaged.asInstanceOf[IdleComputingUnitCleanupJob]
       }
       .toSeq
+  }
 
   "registerIdleComputingUnitCleanup" should "manage an IdleComputingUnitCleanupJob on the lifecycle when enabled" in {
-    val environment = new Environment("test-computing-unit-managing-service")
-    service.registerIdleComputingUnitCleanup(
-      environment,
-      enabled = true,
-      idleTimeoutMinutes = 1440,
-      intervalMinutes = 60
-    )
-    registeredCleanupJobs(environment) should have size 1
+    registerCleanup(enabled = true) should have size 1
   }
 
   it should "register nothing when disabled" in {
-    val environment = new Environment("test-computing-unit-managing-service")
-    service.registerIdleComputingUnitCleanup(
-      environment,
-      enabled = false,
-      idleTimeoutMinutes = 1440,
-      intervalMinutes = 60
-    )
-    registeredCleanupJobs(environment) shouldBe empty
+    registerCleanup(enabled = false) shouldBe empty
   }
 
   it should "not construct the job (so not throw) when disabled even with invalid config" in {
     // idleTimeoutMinutes/intervalMinutes are invalid (0), but because enabled = false the job is
     // never constructed, so IdleComputingUnitCleanupJob's require(...) is never evaluated and
     // nothing throws. This pins that the enabled check guards construction, not just registration.
-    val environment = new Environment("test-computing-unit-managing-service")
-    service.registerIdleComputingUnitCleanup(
-      environment,
-      enabled = false,
-      idleTimeoutMinutes = 0,
-      intervalMinutes = 0
-    )
-    registeredCleanupJobs(environment) shouldBe empty
+    registerCleanup(enabled = false, idleTimeoutMinutes = 0, intervalMinutes = 0) shouldBe empty
   }
 
   it should "skip the sweep rather than abort startup when enabled with a non-positive timeout or interval" in {
@@ -94,14 +83,7 @@ class ComputingUnitIdleCleanupSchedulerSpec extends AnyFlatSpec with Matchers {
     // the job's require(...) take the whole service down at startup.
     Seq((0L, 60L), (-1L, 60L), (1440L, 0L), (1440L, -1L)).foreach {
       case (idleTimeoutMinutes, intervalMinutes) =>
-        val environment = new Environment("test-computing-unit-managing-service")
-        noException should be thrownBy service.registerIdleComputingUnitCleanup(
-          environment,
-          enabled = true,
-          idleTimeoutMinutes = idleTimeoutMinutes,
-          intervalMinutes = intervalMinutes
-        )
-        registeredCleanupJobs(environment) shouldBe empty
+        registerCleanup(enabled = true, idleTimeoutMinutes, intervalMinutes) shouldBe empty
     }
   }
 }

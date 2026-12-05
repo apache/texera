@@ -19,6 +19,7 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { TexeraAgent } from "./texera-agent";
+import { buildSystemPrompt } from "./prompts";
 import { AgentState, INITIAL_STEP_ID, type ReActStep } from "../types/agent";
 import { MockLanguageModelV4 } from "ai/test";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
@@ -34,6 +35,7 @@ function makeAgent(): TexeraAgent {
     model: {} as any,
     modelType: "test-model",
     agentId: "agent-1",
+    agentName: "Agent 1",
     userToken: "user-token",
     ownerUid: 1,
   });
@@ -106,20 +108,6 @@ describe("TexeraAgent", () => {
       expect(agent.getHead()).toBe(INITIAL_STEP_ID);
       expect(agent.getAllSteps()).toEqual([]);
       expect(agent.getVisibleReActSteps()).toEqual([]);
-    });
-
-    test("falls back to a name derived from the id", () => {
-      expect(makeAgent().agentName).toBe("Agent-agent-1");
-      expect(
-        new TexeraAgent({
-          model: {} as any,
-          modelType: "m",
-          agentId: "a",
-          agentName: "Named",
-          userToken: "t",
-          ownerUid: 1,
-        }).agentName
-      ).toBe("Named");
     });
   });
 
@@ -286,15 +274,6 @@ describe("TexeraAgent", () => {
       expect(enabled.get_workflow).toBe(true);
       expect(enabled.get_operator_result).toBe(true);
     });
-
-    test("restricting the allowed operator types rewrites the system prompt", () => {
-      const before = agent.getSystemInfo().systemPrompt;
-
-      agent.updateSettings({ allowedOperatorTypes: ["CSVFileScan"] });
-
-      expect(agent.getSystemInfo().systemPrompt).not.toBe(before);
-      expect(agent.getSettings().allowedOperatorTypes).toEqual(["CSVFileScan"]);
-    });
   });
 
   describe("clients", () => {
@@ -344,15 +323,23 @@ describe("TexeraAgent", () => {
       expect(agent.getState()).toBe(AgentState.STOPPING);
     });
 
-    test("destroy drops the steps and the subscribers", () => {
+    test("destroy drops the steps, the results and the subscribers", () => {
       addStep(agent, makeStep("a", INITIAL_STEP_ID));
+      agent.getWorkflowResultState().set("op-1", INITIAL_STEP_ID, completedSummary([{ a: 1 }]));
       agent.addClient({ id: 1 });
 
       agent.destroy();
 
       expect(agent.getAllSteps()).toEqual([]);
       expect(agent.getReActSteps()).toEqual([]);
+      expect(agent.getWorkflowResultState().getAllVisible().size).toBe(0);
       expect(agent.getClients().size).toBe(0);
+    });
+
+    test("destroy on an idle agent leaves it available", () => {
+      agent.destroy();
+
+      expect(agent.getState()).toBe(AgentState.AVAILABLE);
     });
   });
 });
@@ -516,6 +503,7 @@ function makeAgentWith(model: any): TexeraAgent {
     model,
     modelType: "test-model",
     agentId: "agent-1",
+    agentName: "Agent 1",
     systemPrompt: "SYS-XYZ",
     userToken: "user-token",
     ownerUid: 1,
@@ -555,6 +543,29 @@ afterEach(() => {
   // Destroy before restoring the spy — destruction is what cancels a pending auto-persist.
   for (const agent of liveAgents.splice(0)) agent.destroy();
   fetchSpy.mockRestore();
+});
+
+describe("initialize", () => {
+  let saved: unknown;
+
+  beforeEach(() => {
+    // An operator metadata store that has not loaded yet, so initialize() fetches it.
+    saved = (WorkflowSystemMetadata as any).instance;
+    (WorkflowSystemMetadata as any).instance = undefined;
+  });
+
+  afterEach(() => {
+    (WorkflowSystemMetadata as any).instance = saved;
+  });
+
+  test("sets the system prompt even when the operator metadata cannot be fetched", async () => {
+    // The fetch tripwire makes the metadata request fail, as when the backend is briefly down.
+    const agent = makeAgent();
+    await agent.initialize();
+    expect(WorkflowSystemMetadata.getInstance().isInitialized()).toBe(false);
+    expect(agent.getSystemInfo().systemPrompt).toBe(buildSystemPrompt());
+    expect(agent.getSettings().systemPrompt).toBe(buildSystemPrompt());
+  });
 });
 
 /**
@@ -610,6 +621,8 @@ describe("sendMessage", () => {
     expect(call.tools.map((t: any) => t.name)).toEqual([
       "get_workflow",
       "get_operator_result",
+      "list_operator_types",
+      "get_operator_schema",
       "deleteOperator",
       "addOperator",
       "modifyOperator",
@@ -919,12 +932,16 @@ describe("sendMessage", () => {
     expect(call.tools.map((t: any) => t.name)).toEqual([
       "get_workflow",
       "get_operator_result",
+      "list_operator_types",
+      "get_operator_schema",
       "deleteOperator",
       "addOperator",
     ]);
     expect(agent.getSystemInfo().tools.map(t => [t.name, t.enabled])).toEqual([
       ["get_workflow", true],
       ["get_operator_result", true],
+      ["list_operator_types", true],
+      ["get_operator_schema", true],
       ["deleteOperator", true],
       ["addOperator", true],
       ["modifyOperator", false],
@@ -1123,6 +1140,123 @@ describe("sendMessage", () => {
       const prompt = promptOf((model as any).doGenerateCalls[2]);
       expect(prompt.slice(-2)).toEqual([{ assistant: [notice("2 steps")] }, { user: "continue" }]);
       expect(JSON.stringify(prompt).split(notice("2 steps")).length).toBe(2);
+    });
+  });
+
+  test("the two operator tools cannot be switched off", async () => {
+    // The prompt sends the model to them, and nothing else describes an operator type.
+    const model = textModel("ok");
+    const agent = makeAgentWith(model);
+    agent.updateSettings({ disabledTools: new Set(["list_operator_types", "get_operator_schema", "addOperator"]) });
+    await agent.sendMessage("go");
+    const call = (model as any).doGenerateCalls[0];
+    expect(call.tools.map((t: any) => t.name)).toEqual([
+      "get_workflow",
+      "get_operator_result",
+      "list_operator_types",
+      "get_operator_schema",
+      "deleteOperator",
+      "modifyOperator",
+    ]);
+    expect(
+      agent
+        .getSystemInfo()
+        .tools.filter(t => !t.enabled)
+        .map(t => t.name)
+    ).toEqual(["addOperator"]);
+  });
+
+  describe("operator types", () => {
+    const op = (operatorType: string, description: string) => ({
+      operatorType,
+      jsonSchema: { type: "object", properties: {} },
+      additionalMetadata: {
+        userFriendlyName: operatorType,
+        operatorDescription: description,
+        inputPorts: [],
+        outputPorts: [{}],
+      },
+    });
+    let saved: unknown;
+
+    beforeEach(() => {
+      saved = (WorkflowSystemMetadata as any).instance;
+      (WorkflowSystemMetadata as any).instance = undefined;
+      WorkflowSystemMetadata.getInstance().loadFromMetadata({
+        operators: [op("Split", "Split data to two different ports"), op("CSVFileScan", "Read a CSV file")],
+      } as any);
+    });
+
+    afterEach(() => {
+      (WorkflowSystemMetadata as any).instance = saved;
+    });
+
+    test("an agent with default settings lists the types, then looks up and adds any of them", async () => {
+      // No list of allowed types stands between the agent and the metadata.
+      const agent = makeAgentWith(
+        scriptedModel([
+          { call: "list_operator_types", input: {} },
+          { call: "get_operator_schema", input: { operatorTypes: ["Split"] } },
+          { call: "addOperator", input: { operatorId: "op1", operatorType: "Split", properties: {}, summary: "s" } },
+          "done",
+        ])
+      );
+      compileOk();
+      await agent.sendMessage("split the data");
+      const [listed, lookedUp, added] = agent.getAllSteps().slice(1, 4);
+      expect(listed.toolResults?.[0]?.output).toBe(
+        "CSVFileScan: Read a CSV file\nSplit: Split data to two different ports"
+      );
+      expect(JSON.parse(String(lookedUp.toolResults?.[0]?.output))).toEqual({
+        Split: { description: "Split data to two different ports", properties: {}, required: [] },
+      });
+      expect(added.toolResults?.[0]?.isError).toBeFalsy();
+      expect(
+        agent
+          .getWorkflowState()
+          .getAllOperators()
+          .map(o => o.operatorType)
+      ).toEqual(["Split"]);
+    });
+
+    test("the lookup and the add tool refuse a type that does not exist", async () => {
+      const agent = makeAgentWith(
+        scriptedModel([
+          { call: "get_operator_schema", input: { operatorTypes: ["Pivot"] } },
+          { call: "addOperator", input: { operatorId: "op1", operatorType: "Pivot", properties: {}, summary: "s" } },
+          "done",
+        ])
+      );
+      await agent.sendMessage("pivot the data");
+      const [lookedUp, added] = agent.getAllSteps().slice(1, 3);
+      // Both answer in the same shape, as every tool does.
+      expect(lookedUp.toolResults?.[0]).toMatchObject({
+        isError: true,
+        output: "[ERROR] No such operator types: Pivot. list_operator_types names the types that exist.",
+      });
+      expect(added.toolResults?.[0]?.isError).toBe(true);
+      expect(String(added.toolResults?.[0]?.output)).toStartWith(
+        '[ERROR] Unknown operator type: "Pivot". list_operator_types names the types that exist.'
+      );
+      expect(agent.getWorkflowState().getAllOperators()).toEqual([]);
+    });
+
+    test("a lookup of more than 20 types is refused with a hint to ask again", async () => {
+      const model = scriptedModel([
+        { call: "get_operator_schema", input: { operatorTypes: Array.from({ length: 21 }, () => "Split") } },
+        "done",
+      ]);
+      const agent = makeAgentWith(model);
+      await agent.sendMessage("look up everything");
+      const lookedUp = agent.getAllSteps()[1];
+      expect(lookedUp.toolResults?.[0]?.isError).toBe(true);
+      expect(String(lookedUp.toolResults?.[0]?.output)).toContain(
+        "Ask for at most 20 operator types in one call, then call again for the rest."
+      );
+      // The model reads the hint in the next call, and no schema came back.
+      const nextPrompt = JSON.stringify(promptOf((model as any).doGenerateCalls[1]));
+      expect(nextPrompt).toContain("Ask for at most 20 operator types in one call, then call again for the rest.");
+      expect(nextPrompt).not.toContain("Split data to two different ports");
     });
   });
 
@@ -1471,6 +1605,42 @@ describe("sendMessage", () => {
     expect(agent.getHead()).toBe(agent.getAllSteps()[2].id);
   });
 
+  test("destroy() mid-run aborts the run and prevents the next model call", async () => {
+    // Deleting an agent destroys it. A run still in flight must not go on calling the model and
+    // executing operators with the user's token after the agent is gone.
+    let agent!: TexeraAgent;
+    let signal: AbortSignal | undefined;
+    const announced: string[] = [];
+    const model = new MockLanguageModelV4({
+      doGenerate: async ({ abortSignal }) => {
+        signal = abortSignal;
+        agent.destroy();
+        return {
+          content: [
+            { type: "tool-call", toolCallId: "c1", toolName: "deleteOperator", input: '{"operatorId":"ghost"}' },
+          ],
+          finishReason: finish("tool-calls"),
+          usage: usage(5, 5),
+          warnings: [],
+        } as any;
+      },
+    });
+    agent = makeAgentWith(model);
+    agent.setStepCallback(step => announced.push(step.content));
+    const deleteExecute = spyOn((agent as any).tools.deleteOperator, "execute");
+    const res = await agent.sendMessage("go");
+    expect(signal?.aborted).toBe(true);
+    expect(model.doGenerateCalls).toHaveLength(1);
+    expect(res.stopped).toBe(true);
+    expect(res.messages).toEqual([]);
+    // The tool call in the answer that raced the destroy does not run.
+    expect(deleteExecute).not.toHaveBeenCalled();
+    // Steps the run records after the destroy reach no subscriber and are not kept.
+    expect(announced).toEqual(["go"]);
+    expect(agent.getAllSteps()).toEqual([]);
+    expect(agent.getState()).toBe(AgentState.AVAILABLE);
+  });
+
   test("mid-run state is GENERATING", async () => {
     let release!: () => void;
     const gate = new Promise<void>(r => (release = r));
@@ -1755,6 +1925,62 @@ describe("delegate mode", () => {
     } finally {
       vSpy.mockRestore();
     }
+  });
+
+  test("destroying the agent while the changed operator executes aborts the execution", async () => {
+    let agent!: TexeraAgent;
+    dispatch(okExec);
+    const routed = fetchSpy.getMockImplementation()!;
+    // The execution request hangs until its signal aborts, so the run ends only if destroy()
+    // reaches the in-flight request.
+    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
+      if (!String(u).includes("/api/execution/")) return routed(u, init);
+      urls.push(String(u));
+      setTimeout(() => agent.destroy(), 0);
+      return new Promise((_, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }))
+        )
+      );
+    }) as any);
+    const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
+      isValid: true,
+    } as any);
+    try {
+      const model = scriptedModel([{ call: "modifyOperator", input: { operatorId: "op-1", summary: "renamed" } }, "d"]);
+      agent = makeAgentWith(model);
+      agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+      const res = await agent.sendMessage("modify it");
+      expect(res.stopped).toBe(true);
+      expect(model.doGenerateCalls).toHaveLength(1);
+      expect(urls.filter(u => u.includes("/api/execution/"))).toHaveLength(1);
+    } finally {
+      vSpy.mockRestore();
+    }
+  });
+
+  test("destroying the agent during the first turn's workflow refresh ends the turn before any model call", async () => {
+    let agent!: TexeraAgent;
+    let refreshSignal: AbortSignal | undefined;
+    dispatch(okExec);
+    const routed = fetchSpy.getMockImplementation()!;
+    // The refresh resolves after the destroy, as a backend that ignores the abort would.
+    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
+      if (String(u).endsWith("/api/workflow/7")) {
+        refreshSignal = init?.signal ?? undefined;
+        agent.destroy();
+      }
+      return routed(u, init);
+    }) as any);
+    const model = scriptedModel(["never"]);
+    agent = makeAgentWith(model);
+    agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+    const res = await agent.sendMessage("go");
+    expect(refreshSignal?.aborted).toBe(true);
+    expect(res.stopped).toBe(true);
+    expect(model.doGenerateCalls).toHaveLength(0);
+    expect(agent.getWorkflowState().getWorkflowContent().operators).toEqual([]);
+    expect(agent.getAllSteps()).toEqual([]);
   });
 
   test("executeOperator tool keys its result at the current head (the user step)", async () => {

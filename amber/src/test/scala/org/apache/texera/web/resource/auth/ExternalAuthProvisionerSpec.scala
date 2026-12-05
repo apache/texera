@@ -21,7 +21,7 @@ package org.apache.texera.web.resource.auth
 
 import org.apache.texera.dao.jooq.generated.Tables.AUTH_PROVIDER
 import org.apache.texera.dao.jooq.generated.enums.{ProviderTypeEnum, UserRoleEnum}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{AuthProvider, User}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 
 /**
   * Integration spec for [[ExternalAuthProvisioner]] against embedded Postgres
@@ -76,21 +76,9 @@ class ExternalAuthProvisionerSpec extends AuthDatabaseSpec("@provisioner-test.co
 
   /** Seed a user row at a verbatim address, for the casing tests. */
   private def seedUserWithEmail(name: String, email: String): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(email)
-    user.setRole(UserRoleEnum.REGULAR)
+    val user = userRow(name, email, UserRoleEnum.REGULAR)
     userDao.insert(user)
     user
-  }
-
-  /** Seed an external (non-LOCAL) provider row for an existing user. */
-  private def seedExternalProvider(uid: Integer, pt: ProviderTypeEnum, providerId: String): Unit = {
-    val auth = new AuthProvider
-    auth.setUid(uid)
-    auth.setProviderType(pt)
-    auth.setProviderId(providerId)
-    authDao.insert(auth)
   }
 
   private def providerRowCount(uid: Integer): Int =
@@ -355,7 +343,7 @@ class ExternalAuthProvisionerSpec extends AuthDatabaseSpec("@provisioner-test.co
 
   it should "update the stored provider id when the same user returns with a new one" in {
     val existing = seedUser("Rotating", "rotate")
-    seedExternalProvider(existing.getUid, ProviderTypeEnum.GOOGLE, "old-sub")
+    insertProvider(existing.getUid, ProviderTypeEnum.GOOGLE, "old-sub")
 
     ExternalAuthProvisioner.loginOrProvision(
       profile("new-sub", "Rotating", "rotate" + emailDomain)

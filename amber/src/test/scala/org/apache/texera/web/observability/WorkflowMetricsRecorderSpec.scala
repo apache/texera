@@ -27,8 +27,10 @@ import io.opentelemetry.sdk.metrics.`export`.{MetricExporter, PeriodicMetricRead
 import io.opentelemetry.sdk.metrics.data.{AggregationTemporality, MetricData}
 import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.observability.WorkflowMetrics
 import org.apache.texera.observability.WorkflowMetrics.WorkflowKind
+import org.apache.texera.observability.WorkflowMetrics.WorkflowKind.{Interactive, Scheduled}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -69,94 +71,74 @@ class WorkflowMetricsRecorderSpec extends AnyFlatSpec with Matchers with BeforeA
     GlobalOpenTelemetry.resetForTest()
   }
 
-  // Cumulative total of a counter, summed over all attribute points.
-  private def counter(name: String): Long = {
+  // Flushes, then reads `name` from the latest export through `sum`; 0 if it was not exported.
+  private def cumulativeMetric(name: String)(sum: MetricData => Long): Long = {
     provider.forceFlush().join(5, TimeUnit.SECONDS)
-    exporter.latest.asScala
-      .find(_.getName == name)
-      .map(_.getLongSumData.getPoints.asScala.map(_.getValue.longValue()).sum)
-      .getOrElse(0L)
+    exporter.latest.asScala.find(_.getName == name).map(sum).getOrElse(0L)
   }
 
+  // Cumulative total of a counter, summed over all attribute points.
+  private def counter(name: String): Long =
+    cumulativeMetric(name)(_.getLongSumData.getPoints.asScala.map(_.getValue.longValue()).sum)
+
   // Cumulative sample count of a histogram, summed over all attribute points.
-  private def histogramCount(name: String): Long = {
-    provider.forceFlush().join(5, TimeUnit.SECONDS)
-    exporter.latest.asScala
-      .find(_.getName == name)
-      .map(_.getHistogramData.getPoints.asScala.map(_.getCount).sum)
-      .getOrElse(0L)
+  private def histogramCount(name: String): Long =
+    cumulativeMetric(name)(_.getHistogramData.getPoints.asScala.map(_.getCount).sum)
+
+  private def start(kind: WorkflowKind): ExecutionIdentity = {
+    val id = newId()
+    WorkflowMetricsRecorder.onStart(id, kind)
+    id
+  }
+
+  private def assertTerminalMetrics(
+      target: WorkflowAggregatedState,
+      kind: WorkflowKind,
+      terminalCounter: String,
+      durationSamples: Long
+  ): Unit = {
+    val id = start(kind)
+    val beforeCounter = counter(terminalCounter)
+    val beforeDurations = histogramCount("texera.workflow.duration")
+    WorkflowMetricsRecorder.onStateChange(id, RUNNING, target)
+    counter(terminalCounter) shouldBe beforeCounter + 1L
+    histogramCount("texera.workflow.duration") shouldBe beforeDurations + durationSamples
+  }
+
+  private def assertNoCompletion(
+      from: WorkflowAggregatedState,
+      to: WorkflowAggregatedState
+  ): Unit = {
+    val id = start(Interactive)
+    val before = counter("texera.workflow.completions")
+    WorkflowMetricsRecorder.onStateChange(id, from, to)
+    counter("texera.workflow.completions") shouldBe before
   }
 
   "onStart" should "increment texera.workflow.starts" in {
     val before = counter("texera.workflow.starts")
-    WorkflowMetricsRecorder.onStart(newId(), WorkflowKind.Interactive)
+    start(Interactive)
     counter("texera.workflow.starts") shouldBe before + 1
   }
 
   "onStateChange into COMPLETED" should "record a completion and a duration sample" in {
-    val id = newId()
-    WorkflowMetricsRecorder.onStart(id, WorkflowKind.Interactive)
-    val beforeCompletions = counter("texera.workflow.completions")
-    val beforeDurations = histogramCount("texera.workflow.duration")
-    WorkflowMetricsRecorder.onStateChange(
-      id,
-      WorkflowAggregatedState.RUNNING,
-      WorkflowAggregatedState.COMPLETED
-    )
-    counter("texera.workflow.completions") shouldBe beforeCompletions + 1
-    histogramCount("texera.workflow.duration") shouldBe beforeDurations + 1
+    assertTerminalMetrics(COMPLETED, Interactive, "texera.workflow.completions", 1L)
   }
 
   "onStateChange into FAILED" should "record a completion (outcome=failure) and a duration sample" in {
-    val id = newId()
-    WorkflowMetricsRecorder.onStart(id, WorkflowKind.Scheduled)
-    val beforeCompletions = counter("texera.workflow.completions")
-    val beforeDurations = histogramCount("texera.workflow.duration")
-    WorkflowMetricsRecorder.onStateChange(
-      id,
-      WorkflowAggregatedState.RUNNING,
-      WorkflowAggregatedState.FAILED
-    )
-    counter("texera.workflow.completions") shouldBe beforeCompletions + 1
-    histogramCount("texera.workflow.duration") shouldBe beforeDurations + 1
+    assertTerminalMetrics(FAILED, Scheduled, "texera.workflow.completions", 1L)
   }
 
   "onStateChange into KILLED" should "record a cancellation and no duration sample" in {
-    val id = newId()
-    WorkflowMetricsRecorder.onStart(id, WorkflowKind.Interactive)
-    val beforeCancellations = counter("texera.workflow.cancellations")
-    val beforeDurations = histogramCount("texera.workflow.duration")
-    WorkflowMetricsRecorder.onStateChange(
-      id,
-      WorkflowAggregatedState.RUNNING,
-      WorkflowAggregatedState.KILLED
-    )
-    counter("texera.workflow.cancellations") shouldBe beforeCancellations + 1
-    histogramCount("texera.workflow.duration") shouldBe beforeDurations
+    assertTerminalMetrics(KILLED, Interactive, "texera.workflow.cancellations", 0L)
   }
 
   "onStateChange to a non-terminal state" should "record nothing" in {
-    val id = newId()
-    WorkflowMetricsRecorder.onStart(id, WorkflowKind.Interactive)
-    val before = counter("texera.workflow.completions")
-    WorkflowMetricsRecorder.onStateChange(
-      id,
-      WorkflowAggregatedState.RUNNING,
-      WorkflowAggregatedState.PAUSED
-    )
-    counter("texera.workflow.completions") shouldBe before
+    assertNoCompletion(RUNNING, PAUSED)
   }
 
   "onStateChange whose old state is already terminal" should "record nothing (dedup)" in {
-    val id = newId()
-    WorkflowMetricsRecorder.onStart(id, WorkflowKind.Interactive)
-    val before = counter("texera.workflow.completions")
-    WorkflowMetricsRecorder.onStateChange(
-      id,
-      WorkflowAggregatedState.COMPLETED,
-      WorkflowAggregatedState.FAILED
-    )
-    counter("texera.workflow.completions") shouldBe before
+    assertNoCompletion(COMPLETED, FAILED)
   }
 }
 

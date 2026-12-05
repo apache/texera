@@ -57,6 +57,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       run_frontend: ${{ needs.precheck.outputs.run_frontend == 'true' }}
+      run_frontend_react: ${{ needs.precheck.outputs.run_frontend_react == 'true' }}
       run_amber: ${{ needs.precheck.outputs.run_amber == 'true' }}
       run_amber_integration: ${{ needs.precheck.outputs.run_amber_integration == 'true' }}
       run_platform: ${{ needs.precheck.outputs.run_platform == 'true' }}

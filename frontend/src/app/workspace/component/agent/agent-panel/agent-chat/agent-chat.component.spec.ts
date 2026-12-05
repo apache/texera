@@ -28,7 +28,7 @@ import { BehaviorSubject, Observable, of, throwError } from "rxjs";
 import { AgentChatComponent } from "./agent-chat.component";
 import { ReActStepDetailModalComponent } from "../react-step-detail-modal/react-step-detail-modal.component";
 import { AgentInfo, AgentService, AgentSettingsApi } from "../../../../service/agent/agent.service";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../../service/agent/agent-types";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../../../common/service/workflow-persist/workflow-persist.service";
@@ -48,8 +48,13 @@ class MockAgentService {
   public stepsSubject = new BehaviorSubject<ReActStep[]>([]);
   public headIdSubject = new BehaviorSubject<string | null>(null);
   public workflowSubject = new BehaviorSubject<Workflow | null>(null);
+  public connectionSubject = new BehaviorSubject<AgentConnectionState>(AgentConnectionState.CONNECTED);
 
   public ensureWorkflowPolling = vi.fn();
+  public getConnectionStateObservable = vi.fn(
+    (): Observable<AgentConnectionState> => this.connectionSubject.asObservable()
+  );
+  public reconnectAgent = vi.fn();
   public getAgentState = vi.fn((): Observable<AgentState> => of(this.stateSubject.getValue()));
   public getAgentStateObservable = vi.fn((): Observable<AgentState> => this.stateSubject.asObservable());
   public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => this.stepsSubject.asObservable());
@@ -67,7 +72,6 @@ class MockAgentService {
     }> => of({ systemPrompt: "", tools: [] })
   );
   public getAgentSettings = vi.fn((): Observable<AgentSettingsApi> => of({}));
-  public getAvailableOperatorTypes = vi.fn((): Observable<Array<{ type: string; description: string }>> => of([]));
   public updateAgentSettings = vi.fn(
     (_agentId: string, settings: Partial<AgentSettingsApi>): Observable<AgentSettingsApi> =>
       of(settings as AgentSettingsApi)
@@ -221,6 +225,25 @@ describe("AgentChatComponent", () => {
 
       agentService.stateSubject.next(AgentState.AVAILABLE);
       expect(persist.setWorkflowPersistFlag).toHaveBeenLastCalledWith(true);
+    });
+
+    it("re-enables persistence when a run ends while the connection is down", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.GENERATING);
+      // The drop marks the agent UNAVAILABLE, and the snapshot after the reconnect says AVAILABLE.
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenCalledTimes(1);
+
+      agentService.stateSubject.next(AgentState.AVAILABLE);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenLastCalledWith(true);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves the flag alone when an idle agent reconnects", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      agentService.stateSubject.next(AgentState.AVAILABLE);
+      expect(persist.setWorkflowPersistFlag).not.toHaveBeenCalled();
     });
 
     it("re-enables persistence on destroy if it was left disabled", () => {
@@ -465,17 +488,11 @@ describe("AgentChatComponent", () => {
   });
 
   describe("showSystemInfo / refreshSystemInfo", () => {
-    it("populates prompt and tools, applies default settings, and sorts operator types", () => {
+    it("populates prompt and tools, and applies default settings", () => {
       createComponent();
       const tool = { name: "createOperator", description: "Creates an operator", inputSchema: {}, enabled: true };
       agentService.getSystemInfo.mockReturnValue(of({ systemPrompt: "SYSTEM PROMPT TEXT", tools: [tool] }));
       agentService.getAgentSettings.mockReturnValue(of({}));
-      agentService.getAvailableOperatorTypes.mockReturnValue(
-        of([
-          { type: "PythonUDF", description: "Runs Python code" },
-          { type: "CSVScan", description: "Reads a CSV file" },
-        ])
-      );
 
       component.showSystemInfo();
 
@@ -488,9 +505,6 @@ describe("AgentChatComponent", () => {
       expect(component.settingsToolTimeoutSeconds).toBe(120);
       expect(component.settingsExecutionTimeoutMinutes).toBe(10);
       expect(component.settingsMaxSteps).toBe(10);
-      expect(component.settingsAllowedOperatorTypes).toEqual([]);
-      // Operator types come back sorted alphabetically:
-      expect(component.allAvailableOperatorTypes.map(t => t.type)).toEqual(["CSVScan", "PythonUDF"]);
     });
 
     it("applies explicit settings values from the server", () => {
@@ -502,7 +516,6 @@ describe("AgentChatComponent", () => {
           toolTimeoutSeconds: 33,
           executionTimeoutMinutes: 4,
           maxSteps: 5,
-          allowedOperatorTypes: ["CSVScan"],
         })
       );
 
@@ -513,7 +526,6 @@ describe("AgentChatComponent", () => {
       expect(component.settingsToolTimeoutSeconds).toBe(33);
       expect(component.settingsExecutionTimeoutMinutes).toBe(4);
       expect(component.settingsMaxSteps).toBe(5);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan"]);
     });
 
     it("closeSystemInfoModal hides the modal", () => {
@@ -579,65 +591,6 @@ describe("AgentChatComponent", () => {
       agentService.updateAgentSettings.mockReturnValue(throwError(() => new Error("nope")));
       component.saveMaxCharLimit();
       expect(notification.success).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("operator type selection", () => {
-    const csv = { type: "CSVScan", description: "Reads a CSV file" };
-    const python = { type: "PythonUDF", description: "Runs Python code" };
-
-    it("toggling on adds without duplicates and saves; toggling off removes", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-      component.settingsAllowedOperatorTypes = ["CSVScan"];
-
-      component.toggleOperatorType("PythonUDF", true);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-      expect(agentService.updateAgentSettings).toHaveBeenLastCalledWith(AGENT_ID, {
-        allowedOperatorTypes: ["CSVScan", "PythonUDF"],
-      });
-      expect(notification.success).toHaveBeenLastCalledWith("2 operators enabled");
-
-      // Enabling an already-enabled type must not duplicate it.
-      component.toggleOperatorType("PythonUDF", true);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-
-      component.toggleOperatorType("CSVScan", false);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["PythonUDF"]);
-      expect(component.isOperatorTypeEnabled("PythonUDF")).toBe(true);
-      expect(component.isOperatorTypeEnabled("CSVScan")).toBe(false);
-    });
-
-    it("enableAllOperatorTypes selects every known type; deselectAllOperatorTypes clears", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-
-      component.enableAllOperatorTypes();
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-      expect(notification.success).toHaveBeenLastCalledWith("2 operators enabled");
-
-      component.deselectAllOperatorTypes();
-      expect(component.settingsAllowedOperatorTypes).toEqual([]);
-      // An empty allow-list means "all operators enabled".
-      expect(notification.success).toHaveBeenLastCalledWith("All operators enabled");
-      expect(agentService.updateAgentSettings).toHaveBeenLastCalledWith(AGENT_ID, { allowedOperatorTypes: [] });
-    });
-
-    it("filters operator types by type or description, case-insensitively", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-
-      component.operatorTypeSearchQuery = "";
-      expect(component.getFilteredOperatorTypes()).toEqual([csv, python]);
-
-      component.operatorTypeSearchQuery = "PYTHON";
-      expect(component.getFilteredOperatorTypes()).toEqual([python]);
-
-      component.operatorTypeSearchQuery = "csv file";
-      expect(component.getFilteredOperatorTypes()).toEqual([csv]);
-
-      component.operatorTypeSearchQuery = "zzz";
-      expect(component.getFilteredOperatorTypes()).toEqual([]);
     });
   });
 
@@ -1010,14 +963,16 @@ describe("AgentChatComponent", () => {
       expect(fixture.nativeElement.querySelector(".loading-message").textContent).toContain("Stopping...");
     });
 
-    it("shows the disconnected banner and hides the clear button when unavailable", () => {
+    it("shows the connecting banner and hides the clear button when unavailable", () => {
       createComponent();
+      agentService.connectionSubject.next(AgentConnectionState.CONNECTING);
       agentService.stateSubject.next(AgentState.UNAVAILABLE);
       fixture.detectChanges();
 
       const warning = fixture.nativeElement.querySelector(".connection-warning");
       expect(warning).toBeTruthy();
-      expect(warning.textContent).toContain("Agent is disconnected. Please check your connection.");
+      expect(warning.textContent).toContain("Connecting to the agent...");
+      expect(warning.querySelector(".reconnect-button")).toBeNull();
       // Clear button (*ngIf isAvailable) is gone: only info + export remain.
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(2);
 
@@ -1025,6 +980,19 @@ describe("AgentChatComponent", () => {
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector(".connection-warning")).toBeNull();
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(3);
+    });
+
+    it("says the connection is lost and reconnects from the banner's button", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      agentService.connectionSubject.next(AgentConnectionState.LOST);
+      fixture.detectChanges();
+
+      const warning = fixture.nativeElement.querySelector(".connection-warning");
+      expect(warning.textContent).toContain("Could not reconnect to the agent service.");
+      warning.querySelector(".reconnect-button").click();
+
+      expect(agentService.reconnectAgent).toHaveBeenCalledWith(AGENT_ID);
     });
 
     it("disables the send button until there is input and the agent is available", () => {
@@ -1076,14 +1044,6 @@ describe("AgentChatComponent", () => {
         flushOverlay();
       };
 
-      const buttonWithText = (label: string): HTMLButtonElement => {
-        const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-          candidate => (candidate.textContent ?? "").trim() === label
-        );
-        expect(button, `expected a button labelled "${label}"`).toBeTruthy();
-        return button!;
-      };
-
       beforeEach(() => {
         createComponent();
         agentService.getSystemInfo.mockReturnValue(
@@ -1092,15 +1052,9 @@ describe("AgentChatComponent", () => {
             tools: [{ name: "createOperator", description: "Creates an operator", inputSchema: {}, enabled: true }],
           })
         );
-        agentService.getAvailableOperatorTypes.mockReturnValue(
-          of([
-            { type: "PythonUDF", description: "Runs Python code" },
-            { type: "CSVScan", description: "Reads a CSV file" },
-          ])
-        );
       });
 
-      it("opens from the toolbar info button and renders all four tab headers", async () => {
+      it("opens from the toolbar info button and renders its three tab headers", async () => {
         const infoButton = fixture.nativeElement.querySelector(".chat-toolbar button") as HTMLButtonElement;
         infoButton.click();
         fixture.detectChanges();
@@ -1112,12 +1066,12 @@ describe("AgentChatComponent", () => {
         expect(bodyText).toContain("System Prompt");
         expect(bodyText).toContain("Tools (1)");
         expect(bodyText).toContain("Parameters");
-        expect(bodyText).toContain("Operators");
+        expect(document.querySelectorAll(".ant-tabs-tab").length).toBe(3);
         // The first tab is active by default and shows the fetched prompt.
         expect(bodyText).toContain("SYSTEM PROMPT TEXT");
       });
 
-      it("renders the tools list, parameter inputs, and sorted operator toggles per tab", async () => {
+      it("renders the tools list and the parameter inputs per tab", async () => {
         component.showSystemInfo();
         fixture.detectChanges();
         await flushAsyncRendering();
@@ -1135,19 +1089,6 @@ describe("AgentChatComponent", () => {
         expect(paramsText).toContain("Tool Execution Timeout (seconds)");
         expect(paramsText).toContain("Workflow Execution Timeout (minutes)");
         expect(paramsText).toContain("Max Steps per Message");
-
-        clickTab("Operators");
-        expect(document.querySelectorAll("nz-switch").length).toBe(2);
-        const operatorsText = document.body.textContent ?? "";
-        // Sorted alphabetically: CSVScan renders before PythonUDF.
-        expect(operatorsText.indexOf("CSVScan")).toBeGreaterThan(-1);
-        expect(operatorsText.indexOf("CSVScan")).toBeLessThan(operatorsText.indexOf("PythonUDF"));
-
-        // A query with no matches renders the empty-state hint instead of rows.
-        component.operatorTypeSearchQuery = "nomatch-xyz";
-        flushOverlay();
-        expect(document.querySelectorAll("nz-switch").length).toBe(0);
-        expect(document.body.textContent).toContain('No operators match "nomatch-xyz"');
       });
 
       it("edits and saves every parameter from the Parameters tab", async () => {
@@ -1188,48 +1129,6 @@ describe("AgentChatComponent", () => {
         expect(component.settingsToolTimeoutSeconds).toBe(300);
         expect(component.settingsExecutionTimeoutMinutes).toBe(25);
         expect(component.settingsMaxSteps).toBe(7);
-      });
-
-      it("toggles, bulk-selects and searches operator types from the Operators tab", async () => {
-        component.showSystemInfo();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
-        clickTab("Operators");
-
-        // Nothing is allowed yet, so every switch starts off and the first click turns
-        // its row on. Doing this before the bulk buttons keeps the assertion independent
-        // of when ngModel pushes the new checked state back into nz-switch.
-        const switches = Array.from(document.querySelectorAll<HTMLElement>("nz-switch"));
-        expect(switches.length).toBe(2);
-        switches[0].click(); // rows are sorted, so this is CSVScan
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan"]);
-        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { allowedOperatorTypes: ["CSVScan"] });
-        expect(notification.success).toHaveBeenCalledWith("1 operators enabled");
-
-        await flushAsyncRendering();
-        flushOverlay();
-
-        buttonWithText("Select All").click();
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-        expect(notification.success).toHaveBeenCalledWith("2 operators enabled");
-
-        buttonWithText("Deselect All").click();
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual([]);
-        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { allowedOperatorTypes: [] });
-        expect(notification.success).toHaveBeenCalledWith("All operators enabled");
-
-        const search = document.querySelector("input[placeholder='Search operators...']") as HTMLInputElement;
-        search.value = "python";
-        search.dispatchEvent(new Event("input"));
-        flushOverlay();
-
-        expect(component.operatorTypeSearchQuery).toBe("python");
-        expect(document.querySelectorAll("nz-switch").length).toBe(1);
-        expect(document.body.textContent).toContain("PythonUDF");
       });
 
       // nz-modal emits nzVisibleChange when it closes on its own (NzModalService.closeAll,
