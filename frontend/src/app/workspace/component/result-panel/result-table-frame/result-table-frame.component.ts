@@ -253,7 +253,7 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
       .subscribe(() => this.changePaginatedResultData());
 
     // The rows shown may be out of date with no page marked changed: an update named another
-    // execution, or a read found this result gone. The table reads its page again.
+    // execution, or a read was refused or found this result gone. The table reads its page again.
     this.workflowResultService
       .getResultChangedStream()
       .pipe(

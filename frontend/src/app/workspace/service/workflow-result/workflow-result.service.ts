@@ -87,7 +87,11 @@ export class WorkflowResultService {
   private readContext: ResultReadContext = {
     executionId: () => this.executionId,
     refusedExecutionId: () => this.refusedExecutionId,
-    refuse: executionId => (this.refusedExecutionId = executionId),
+    refuse: executionId => {
+      if (this.refusedExecutionId === executionId) return;
+      this.refusedExecutionId = executionId;
+      this.resultChangedStream.next({});
+    },
     resultGone: (operatorID, portIndex) => this.resultChangedStream.next({ operatorID, portIndex }),
   };
 
@@ -98,6 +102,10 @@ export class WorkflowResultService {
     this.wsService.subscribeToEvent("WebResultUpdateEvent").subscribe(event => {
       const executionChanged = event.executionId !== this.executionId;
       this.executionId = event.executionId;
+      if (executionChanged) {
+        this.paginatedResultServices.forEach(service => service.reset());
+        this.otherPortResultServices.forEach(service => service.reset());
+      }
       this.handleResultUpdate(event.updates);
       this.handleTableStatsUpdate(event.tableStats);
       // A table reads its page again on an update only when the page is marked changed, and a
@@ -158,8 +166,8 @@ export class WorkflowResultService {
 
   /**
    * Emits when the rows a table shows may be out of date, so the table reads its page again: for
-   * every result when an update names another execution, or for one operator port when a read
-   * finds its result gone. Neither marks a page changed.
+   * every result when an update names another execution or a read is first refused, or for one
+   * operator port when a read finds its result gone. None marks a page changed.
    */
   public getResultChangedStream(): Observable<ResultChange> {
     return this.resultChangedStream.asObservable();
@@ -203,6 +211,7 @@ export class WorkflowResultService {
     this.paginatedResultServices.clear();
     this.otherPortResultServices.clear();
     this.executionId = undefined;
+    this.refusedExecutionId = undefined;
     this.resultTableStats.next({});
     this.resultClearedStream.next();
   }
@@ -329,6 +338,8 @@ export class OperatorPaginationResultService {
   private statsCache: Record<string, Record<string, number>> = {};
   private currentPageIndex: number = 1;
   private currentTotalNumTuples: number = 0;
+  // how many updates were pushed for the result, so a read can tell whether one came meanwhile
+  private updateCount: number = 0;
   private schema: ReadonlyArray<SchemaAttribute> = [];
 
   constructor(
@@ -434,6 +445,7 @@ export class OperatorPaginationResultService {
   }
 
   public handleResultUpdate(update: WebPaginationUpdate): void {
+    this.updateCount++;
     this.currentTotalNumTuples = update.totalNumTuples;
     update.dirtyPageIndices.forEach(dirtyPage => {
       this.resultCache.delete(dirtyPage);
@@ -452,6 +464,7 @@ export class OperatorPaginationResultService {
     if (executionId === undefined || executionId === this.context.refusedExecutionId()) {
       return of(this.emptyPage(request.pageIndex));
     }
+    const updateCount = this.updateCount;
     return this.storedResultService.getPage(executionId, this.operatorID, this.portIndex, request).pipe(
       map((page): { page: StoredResultPage } | { error: unknown } => ({ page })),
       catchError((error: unknown) => of({ error })),
@@ -460,6 +473,9 @@ export class OperatorPaginationResultService {
         // failure is this result's any more: the page of the execution named now is read instead.
         if (this.context.executionId() !== executionId) return this.readPage(request);
         if ("page" in reply) return of(this.takePage(request, reply.page));
+        // An update for the result came while it was read, so a 404 can be older than the result.
+        const notFound = reply.error instanceof HttpErrorResponse && reply.error.status === 404;
+        if (notFound && this.updateCount !== updateCount) return this.readPage(request);
         return of(this.takeFailure(request, executionId, reply.error));
       })
     );

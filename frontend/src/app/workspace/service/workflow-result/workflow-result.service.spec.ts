@@ -222,6 +222,43 @@ describe("WorkflowResultService", () => {
       http.expectOne(req => req.url === pageUrl(8)).flush({ table: [], schema: [], rowCount: 0 });
     });
 
+    // The service outlives the workspace, and the next user to open the execution may read it.
+    it("forgets a refused execution once the results are cleared", () => {
+      pushUpdate(7);
+      service.getPaginatedResultService("pagOp")!.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(7)).flush("refused", { status: 403, statusText: "Forbidden" });
+
+      service.clearResults();
+      pushUpdate(7);
+      service.getPaginatedResultService("pagOp")!.selectPage(1, 10).subscribe();
+
+      http.expectOne(req => req.url === pageUrl(7)).flush({ table: [], schema: [], rowCount: 3 });
+    });
+
+    it("drops the row counts of the execution before when an update names another", () => {
+      pushUpdate(7);
+      const otherPort = service.getPortPaginatedResultService("pagOp", 1)!;
+      otherPort.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(7)).flush({ table: [], schema: [], rowCount: 5 });
+      const pushNoResult = (executionId: number) =>
+        pushWsEvent(TestBed.inject(WorkflowWebsocketService), {
+          type: "WebResultUpdateEvent",
+          executionId,
+          updates: {},
+          tableStats: {},
+        });
+
+      // an update leaves out the results it does not change
+      pushNoResult(7);
+      expect(service.getPaginatedResultService("pagOp")!.getCurrentTotalNumTuples()).toBe(3);
+      expect(otherPort.getCurrentTotalNumTuples()).toBe(5);
+
+      // as a new run's first update, which names no result
+      pushNoResult(8);
+      expect(service.getPaginatedResultService("pagOp")!.getCurrentTotalNumTuples()).toBe(0);
+      expect(otherPort.getCurrentTotalNumTuples()).toBe(0);
+    });
+
     it("tells the tables to read again when an update names another execution", () => {
       const changes: ResultChange[] = [];
       service.getResultChangedStream().subscribe(change => changes.push(change));
@@ -247,6 +284,22 @@ describe("WorkflowResultService", () => {
       http.expectOne(req => req.url === pageUrl(7)).flush("gone", { status: 404, statusText: "Not Found" });
 
       expect(changes).toEqual([{ operatorID: "pagOp", portIndex: 0 }]);
+    });
+
+    it("tells the tables to read again when an execution is first refused", () => {
+      pushUpdate(7);
+      const changes: ResultChange[] = [];
+      service.getResultChangedStream().subscribe(change => changes.push(change));
+      const paginated = service.getPaginatedResultService("pagOp")!;
+
+      // a table's read and a row details read, both refused
+      paginated.selectPage(1, 10).subscribe();
+      paginated.selectTuple(0, 10).subscribe();
+      http
+        .match(req => req.url === pageUrl(7))
+        .forEach(request => request.flush("refused", { status: 403, statusText: "Forbidden" }));
+
+      expect(changes).toEqual([{}]);
     });
   });
 
@@ -713,6 +766,20 @@ describe("OperatorPaginationResultService", () => {
       service.selectPage(2, 10).subscribe();
 
       expect(storedResultService.getPage.mock.calls.map(call => call[0])).toEqual([41, 42]);
+    });
+
+    // as when a table reads a new run's result just before the run stores it
+    it("reads again a 404 that an update for the result came during", () => {
+      const reply = new Subject<StoredResultPage>();
+      storedResultService.getPage.mockReturnValueOnce(reply);
+      service.selectPage(1, 10).subscribe();
+      service.handleResultUpdate({ mode: { type: "PaginationMode" }, totalNumTuples: 60, dirtyPageIndices: [1] });
+
+      reply.error(new HttpErrorResponse({ status: 404 }));
+
+      expect(storedResultService.getPage).toHaveBeenCalledTimes(2);
+      expect(service.getCurrentTotalNumTuples()).toBe(60);
+      expect(context.resultGone).not.toHaveBeenCalled();
     });
 
     it("gives an empty page but keeps the row count and schema on any other failure, and reads again", () => {
