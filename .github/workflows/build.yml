@@ -749,6 +749,9 @@ jobs:
           # so the JVM knob can stay WARN here.
           TEXERA_SERVICE_LOG_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARN' }}
           UDF_PYTHON_LOG_STREAMHANDLER_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARNING' }}
+          # The provisioned interpreter, as the compiling-service job sets it.
+          # Without it WorkflowParitySpec's script runner looks for python3.12.
+          UDF_PYTHON_PATH: python
         run: |
           sbt scalafmtCheckAll \
               "scalafixAll --check" \
