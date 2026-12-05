@@ -104,7 +104,7 @@
               nz-icon
               [nzType]="response.role === 'user' ? 'user' : 'robot'"
               nzTheme="outline"></i>
-            <span class="message-role">{{ response.role === 'user' ? 'You' : agentInfo.name }}</span>
+            <span>{{ response.role === 'user' ? 'You' : agentInfo.name }}</span>
           </div>
 
           <!-- Message content with hover button -->
@@ -154,7 +154,7 @@
               nz-icon
               nzType="robot"
               nzTheme="outline"></i>
-            <span class="message-role">{{ agentInfo.name }}</span>
+            <span>{{ agentInfo.name }}</span>
           </div>
           <div class="message-content">
             <nz-spin
@@ -173,7 +173,7 @@
               nz-icon
               nzType="robot"
               nzTheme="outline"></i>
-            <span class="message-role">{{ agentInfo.name }}</span>
+            <span>{{ agentInfo.name }}</span>
           </div>
           <div class="message-content">
             <nz-spin
