@@ -445,5 +445,153 @@ describe("DashboardComponent", () => {
       // backend /config/settings/public is the single source of the real values.
       expect(Object.values(component.sidebarTabs).every(enabled => enabled === false)).toBe(true);
     });
+
+    // Regression tests for apache/texera#9659: `index.html` ships versioned
+    // `apple-touch-icon`, 32x32 and 16x16 `icon`, and `manifest` links, while
+    // `common/config/src/main/resources/default.conf` sets `gui.logo.favicon`
+    // to the unversioned `"assets/logos/favicon-32x32.png"`.
+    describe("favicon link updates (#9659)", () => {
+      let addedLinks: HTMLLinkElement[];
+
+      const appendHeadLink = (rel: string, href: string, sizes?: string): HTMLLinkElement => {
+        const link = document.createElement("link");
+        link.setAttribute("rel", rel);
+        link.setAttribute("href", href);
+        if (sizes) {
+          link.setAttribute("sizes", sizes);
+        }
+        document.head.appendChild(link);
+        addedLinks.push(link);
+        return link;
+      };
+
+      const seedIndexHtmlLinks = () => ({
+        appleTouchIcon: appendHeadLink("apple-touch-icon", "assets/logos/apple-touch-icon.png?v=2", "180x180"),
+        icon32: appendHeadLink("icon", "assets/logos/favicon-32x32.png?v=2", "32x32"),
+        icon16: appendHeadLink("icon", "assets/logos/favicon-16x16.png?v=2", "16x16"),
+        manifest: appendHeadLink("manifest", "assets/logos/site.webmanifest?v=2"),
+      });
+
+      const mockFaviconSetting = (value: string | null) => {
+        (adminSettingsServiceMock.getPublicSetting as Mock).mockImplementation((key: string) =>
+          of(key === "favicon" ? value : null)
+        );
+      };
+
+      beforeEach(() => {
+        addedLinks = [];
+      });
+
+      afterEach(() => {
+        addedLinks.forEach(link => link.remove());
+      });
+
+      it("updates only link[rel='icon'] for a custom favicon, leaving apple-touch-icon and manifest untouched", () => {
+        // Expected per #9659: custom favicon (as uploaded via AdminSettingsComponent
+        // FileReader.readAsDataURL) replaces only `link[rel='icon']`, not
+        // `link[rel='apple-touch-icon']` or `link[rel='manifest']`.
+        const { appleTouchIcon, icon32, icon16, manifest } = seedIndexHtmlLinks();
+        const customFavicon = "data:image/png;base64,iVBORw0KGgo=";
+        mockFaviconSetting(customFavicon);
+
+        component.loadLogos();
+
+        expect(icon32.getAttribute("href")).toBe(customFavicon);
+        expect(icon16.getAttribute("href")).toBe(customFavicon);
+        expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
+        expect(manifest.getAttribute("href")).toBe("assets/logos/site.webmanifest?v=2");
+      });
+
+      it("skips rewriting icon links when the setting matches the shipped default icon", () => {
+        // Expected per #9659 and default.conf (`gui.logo.favicon = "assets/logos/favicon-32x32.png"`):
+        // when the setting matches an existing shipped icon (unversioned, with a
+        // leading slash, or exact versioned match), keep `?v=2` and the 16x16 icon intact.
+        const { appleTouchIcon, icon32, icon16, manifest } = seedIndexHtmlLinks();
+
+        for (const defaultValue of [
+          "assets/logos/favicon-32x32.png",
+          "/assets/logos/favicon-32x32.png",
+          "assets/logos/favicon-32x32.png?v=2",
+        ]) {
+          mockFaviconSetting(defaultValue);
+          component.loadLogos();
+
+          expect(icon32.getAttribute("href")).toBe("assets/logos/favicon-32x32.png?v=2");
+          expect(icon16.getAttribute("href")).toBe("assets/logos/favicon-16x16.png?v=2");
+          expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
+          expect(manifest.getAttribute("href")).toBe("assets/logos/site.webmanifest?v=2");
+        }
+      });
+
+      it("updates link[rel='icon'] when the setting carries an explicit new query string", () => {
+        // Expected: an explicit version bump (e.g. via GUI_LOGO_FAVICON) differs
+        // from index.html's `?v=2` and should not be skipped as an unversioned default.
+        const { appleTouchIcon, icon32, icon16 } = seedIndexHtmlLinks();
+        mockFaviconSetting("assets/logos/favicon-32x32.png?v=3");
+
+        component.loadLogos();
+
+        expect(icon32.getAttribute("href")).toBe("assets/logos/favicon-32x32.png?v=3");
+        expect(icon16.getAttribute("href")).toBe("assets/logos/favicon-32x32.png?v=3");
+        expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
+      });
+
+      it("updates link[rel='icon'] for a cross-origin URL even if the pathname matches", () => {
+        // Expected: a different origin points to an external asset rather than
+        // the shipped icon and must still update `link[rel='icon']`.
+        const { appleTouchIcon, icon32, icon16 } = seedIndexHtmlLinks();
+        const externalFavicon = "https://cdn.example.com/assets/logos/favicon-32x32.png";
+        mockFaviconSetting(externalFavicon);
+
+        component.loadLogos();
+
+        expect(icon32.getAttribute("href")).toBe(externalFavicon);
+        expect(icon16.getAttribute("href")).toBe(externalFavicon);
+        expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
+      });
+
+      it("updates link[rel='icon'] when the setting includes a URL hash fragment", () => {
+        // Expected: an explicit fragment differs from the unversioned default path
+        // and must not be treated as a no-op match.
+        const { appleTouchIcon, icon32, icon16 } = seedIndexHtmlLinks();
+        const hashedFavicon = "assets/logos/favicon-32x32.png#custom";
+        mockFaviconSetting(hashedFavicon);
+
+        component.loadLogos();
+
+        expect(icon32.getAttribute("href")).toBe(hashedFavicon);
+        expect(icon16.getAttribute("href")).toBe(hashedFavicon);
+        expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
+      });
+
+      it("falls back to updating link[rel='icon'] without throwing on a malformed URL", () => {
+        // Expected: malformed URL input hits the catch fallback instead of
+        // aborting `loadLogos()` while still scoping writes to `link[rel='icon']`.
+        const { appleTouchIcon, icon32, icon16 } = seedIndexHtmlLinks();
+        const malformedFavicon = "http://[invalid";
+        mockFaviconSetting(malformedFavicon);
+
+        expect(() => component.loadLogos()).not.toThrow();
+
+        expect(icon32.getAttribute("href")).toBe(malformedFavicon);
+        expect(icon16.getAttribute("href")).toBe(malformedFavicon);
+        expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
+      });
+
+      it("restores the default path if icon links currently hold a custom favicon", () => {
+        // Expected: matching against the current DOM links avoids getting stuck on
+        // a previously applied custom favicon if settings revert without a reload.
+        const { appleTouchIcon, icon32, icon16 } = seedIndexHtmlLinks();
+        mockFaviconSetting("data:image/png;base64,iVBORw0KGgo=");
+        component.loadLogos();
+
+        mockFaviconSetting("assets/logos/favicon-32x32.png");
+        component.loadLogos();
+
+        expect(icon32.getAttribute("href")).toBe("assets/logos/favicon-32x32.png");
+        expect(icon16.getAttribute("href")).toBe("assets/logos/favicon-32x32.png");
+        expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
+      });
+    });
   });
 });
