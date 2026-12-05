@@ -36,10 +36,7 @@ import {
 } from "../../../../../../common/type/datasetVersionFileTree";
 import { ITreeOptions, KEYS, TREE_ACTIONS, TreeModule } from "@ali-hm/angular-tree-component";
 import { NgIf } from "@angular/common";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
+import { iconImports, compactButtonBaseImports } from "../../../../../../common/component/ng-zorro-imports";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".gif", ".webp"] as const;
@@ -66,15 +63,7 @@ function countNodes(nodes: DatasetFileNode[]): number {
   selector: "texera-user-dataset-version-filetree",
   templateUrl: "./user-dataset-version-filetree.component.html",
   styleUrls: ["./user-dataset-version-filetree.component.scss"],
-  imports: [
-    TreeModule,
-    NgIf,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzTooltipDirective,
-  ],
+  imports: [TreeModule, NgIf, ...iconImports, ...compactButtonBaseImports, NzTooltipDirective],
 })
 export class UserDatasetVersionFiletreeComponent implements AfterViewInit, OnDestroy {
   private ngZone = inject(NgZone);
