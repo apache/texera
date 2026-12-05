@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796474636006,
+  "lastUpdate": 1796474638803,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -94022,6 +94022,433 @@ window.BENCHMARK_DATA = {
           {
             "name": "latency p99 / bs=1000 sw=50 sl=512",
             "value": 1458349.524,
+            "unit": "us"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "04022e48c4aed16201c9f4bbe68a95fe738a97c4",
+          "message": "refactor(frontend): remove template markup and styles that nothing reads (#9875)\n\n### What changes were proposed in this PR?\n\nRemove template markup and style rules that compile and render but that\nnothing in the app or its libraries reads (**+39/−179 lines in 35\nfiles**, all templates, stylesheets and one spec comment):\n\n- **ng-bootstrap leftovers.** `ngbDropdown` and `ngbDropdownToggle` on\nthe dashboard's sort button, filter buttons and their button groups, and\na commented-out test in the workflow list spec that opens an\nng-bootstrap modal. #2366 removed `@ng-bootstrap/ng-bootstrap`, and no\ninstalled package defines either selector, so Angular rendered them as\nplain attributes. These dropdowns open through ng-zorro's `nz-dropdown`,\nwhich stays.\n- **25 class names, in 36 places, that no stylesheet selects and no\nscript looks up**, Bootstrap's `dropdown-item` among them. A finder\ncompiled all component stylesheets with Sass, added the selectors of the\nshipped global stylesheet, and parsed all 127 templates with Angular's\ncompiler. On main it reports 32 such names; this PR removes 22 of them,\nplus three whose words appear in scripts only as ordinary words\n(`autocomplete`, `choosing`, `operator`). It leaves `language-json` (a\nsyntax-highlighting convention), the About page's four (#9529 rewrites\nthat page), three state classes that read like styling still to come,\nand Bootstrap's `card-body` and `mb-3` in the vendored formly templates,\nwhich `frontend/AGENTS.md` keeps as they came.\n- **Attributes and bindings that reach nothing:**\n  - `nzCentered` on two `nz-select` elements, which have no such input;\n  - `nzBordered` on an `nz-menu`, which has no such input;\n- `nzType=\"default\"` on two preset-wrapper buttons, each overridden by\nthe `nzType=\"primary\"` after it;\n- `[attr.disabled]` beside `[disabled]` on an `nz-button`, which\nreflects `disabled` itself;\n- `nzcol` and `nz-span` on a console `div`, which match nothing in\nng-zorro's grid;\n- `display=\"none\"` and `ng-show=\"false\"` on the comment editor's\ntextarea and button, where the `hidden` attribute does the hiding;\n- four inputs set to their default values (`[nzActive]` and\n`[nzDisabled]` on a console panel, `[nzItemLayout]` and `[nzNoFlex]` on\nthe comment list);\n- three loop aliases (`let i = index`, `let idx = index`) that nothing\nreads.\n- **Styles that apply to nothing:**\n  - five menu rules for ids and classes that no template produces;\n- a result-panel rule for a modal body the panel does not render, and a\nSass colour map that nothing reads;\n- a file-tree rule for a class no template uses, and a `:hover` copy of\nthe active-row selector that the plain selector already covers;\n- four `-webkit-user-select` lines that the build generates anyway from\nthe `user-select` beside them, and a `word-wrap` beside the\n`overflow-wrap` it aliases;\n- the user icon's and the co-editor user icon's stylesheets, which hold\nonly the licence header, with their `styleUrls` lines.\n\nThere is no behaviour change.\n\nCompared with a build of main, `main.js` is 1,955 bytes smaller. The\ncompiled templates lose exactly the removed attribute and class strings\nfrom their constant arrays, and the compiled component styles lose the\nremoved declarations; the rest of the difference is renumbered constant\nindexes and identifiers that the minifier named differently. The\nconsole's compiled styles keep all their `-webkit-user-select` prefixes,\nwhich the build adds itself. Every other output file is byte-identical,\napart from the build number, the hashed names in `index.html` and the\nruntime chunk, and the absolute build path that two Monaco chunks and a\nservice worker embed.\n\n| Event | PR / Commit |\n| --- | --- |\n| `ngbDropdown` attributes kept when the sort menu moved to\n`nz-dropdown` | #1269 (2021-08-01); later PRs copied them onto the\nfilter buttons |\n| ng-bootstrap removed, attributes and Bootstrap class names left |\n#2366 (2024-02-07) |\n| `display` and `ng-show` written on the comment editor | #1485\n(2022-06-18) |\n| `nzcol nz-span` written on the console `div` | #2665 (2024-05-22) |\n| `nzCentered` written on the two selects | #4902 (2026-05-12), #5577\n(2026-06-12) |\n\n### Any related issues, documentation, discussions?\n\nCloses #9874.\n\n### How was this PR tested?\n\nRan on this branch (Windows 11, Node 24.15.0), from `frontend/` unless\nnoted:\n\n```bash\nyarn install --immutable --mode=skip-build\nyarn dedupe --check @angular/cdk\nyarn format:ci\nnpx tsc --noEmit -p src/tsconfig.app.json\nnpx tsc --noEmit -p src/tsconfig.spec.json\nyarn build\n./bin/licensing/check_binary_deps.py --ignore-transitive-version npm frontend/dist/3rdpartylicenses.json  # from the repo root\nyarn test\nyarn ng run gui:test-browser\n```\n\n- Install, dedupe check, `format:ci`, both typechecks and `yarn build`\npass.\n- The licence check reports `OK: 134 npm packages match\nLICENSE-binary.`, as it does on main.\n- `yarn test`: 257 test files, 7,534 tests: 7,533 pass and 1 is skipped.\nThe JUnit report lists the same cases with the same outcomes as the same\nrun on main.\n- `gui:test-browser`: 3 test files, 25 tests pass in Chromium, as on\nmain.\n- Served without a backend (a stub answers only the pre-login config),\nthis build and a build of main were opened on 20 routes: About, login\nand 18 signed-in pages with a made-up admin token, from the workflow,\ndataset, model, compute, warehouse, environment and quota pages through\nthe six admin pages, search, the hub and the workflow editor. Leaving\nout the transient error toasts, each page ends on the same route with\nthe same element count, the same ng-zorro and Texera components and the\nsame text (the build number masked). The class and attribute names in\nuse differ only by removed ones: `autocomplete`, `filter-button-group`,\n`utility-button-group`, `search-operators-button`,\n`workflow-search-bar`, `ngbdropdown` and `ngbdropdowntoggle` appear on\nmain's pages and not on this branch's. Right-clicking the editor's\ncanvas opens the same context menu on both, and the console shows the\nsame errors on each page, every one a failed request to the stub.\n\nTo re-check, these return no hits on this branch:\n\n```bash\ngit grep -n -i -E 'ngbdropdown|ng-bootstrap' -- . ':!frontend/.yarn' ':!frontend/yarn.lock'\ngrep -rli --include='*.mjs' --include='*.js' 'ngbDropdown' frontend/node_modules  # after yarn install\n```\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (Claude Opus 5.5)",
+          "timestamp": "2026-12-05T04:49:08Z",
+          "url": "https://github.com/apache/texera/commit/04022e48c4aed16201c9f4bbe68a95fe738a97c4"
+        },
+        "date": 1796474638281,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=8",
+            "value": 10194.224,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=8",
+            "value": 12602.68,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=8",
+            "value": 16138.66,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=8",
+            "value": 57194.451,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=8",
+            "value": 65451.704,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=8",
+            "value": 77027.77,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=8",
+            "value": 527813.207,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=8",
+            "value": 559744.562,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=8",
+            "value": 587802.435,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=64",
+            "value": 8290.583,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=64",
+            "value": 10209.652,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=64",
+            "value": 14004.897,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=64",
+            "value": 55130.921,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=64",
+            "value": 59320.949,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=64",
+            "value": 65701.395,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=64",
+            "value": 517282.487,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=64",
+            "value": 553254.203,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=64",
+            "value": 568631.493,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=512",
+            "value": 8092.674,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=512",
+            "value": 10664.305,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=512",
+            "value": 13723.501,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=512",
+            "value": 55623.276,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=512",
+            "value": 63296.722,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=512",
+            "value": 73522.246,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=512",
+            "value": 524184.45,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=512",
+            "value": 561015.116,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=512",
+            "value": 572282.452,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=8",
+            "value": 9005.586,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=8",
+            "value": 12488.34,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=8",
+            "value": 16593.278,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=8",
+            "value": 67450.67,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=8",
+            "value": 75556.584,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=8",
+            "value": 92235.698,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=8",
+            "value": 664615.16,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=8",
+            "value": 703578.522,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=8",
+            "value": 753036.854,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=64",
+            "value": 9408.248,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=64",
+            "value": 12183.227,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=64",
+            "value": 14317.252,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=64",
+            "value": 68411.295,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=64",
+            "value": 73920.421,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=64",
+            "value": 83714.256,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=64",
+            "value": 677079.605,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=64",
+            "value": 708387.686,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=64",
+            "value": 742734.262,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=512",
+            "value": 9205.847,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=512",
+            "value": 11118.003,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=512",
+            "value": 13379.095,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=512",
+            "value": 69110.549,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=512",
+            "value": 77619.632,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=512",
+            "value": 86093.116,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=512",
+            "value": 681563.316,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=512",
+            "value": 734247.97,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=512",
+            "value": 761572.647,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=8",
+            "value": 15000.639,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=8",
+            "value": 17596.346,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=8",
+            "value": 19499.292,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=8",
+            "value": 130873.534,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=8",
+            "value": 141635.932,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=8",
+            "value": 162099.295,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=8",
+            "value": 1278824.551,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=8",
+            "value": 1336378.519,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=8",
+            "value": 1398527.134,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=64",
+            "value": 15654.898,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=64",
+            "value": 17841.124,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=64",
+            "value": 20933.125,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=64",
+            "value": 131056.799,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=64",
+            "value": 140305.91,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=64",
+            "value": 158380.48,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=64",
+            "value": 1372806.784,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=64",
+            "value": 1434107.141,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=64",
+            "value": 1449828.961,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=512",
+            "value": 16223.528,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=512",
+            "value": 18801.283,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=512",
+            "value": 20749.056,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=512",
+            "value": 136890.308,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=512",
+            "value": 145592.166,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=512",
+            "value": 155658.738,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=512",
+            "value": 1372664.831,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=512",
+            "value": 1419825.292,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=512",
+            "value": 1427125.114,
             "unit": "us"
           }
         ]
