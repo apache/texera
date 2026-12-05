@@ -42,7 +42,15 @@ export interface WorkflowCompilationResponse {
   operatorErrors: Record<string, WorkflowFatalError>;
 }
 
+<<<<<<< HEAD
 export async function compileWorkflowAsync(logicalPlan: LogicalPlan): Promise<WorkflowCompilationResponse | null> {
+=======
+export async function compileWorkflowAsync(
+  logicalPlan: LogicalPlan,
+  token?: string,
+  signal?: AbortSignal
+): Promise<WorkflowCompilationResponse | null> {
+>>>>>>> a0b42233b (fix(agent-service): abort the in-flight run when an agent is deleted (#9864))
   const config = getBackendConfig();
   const url = `${config.compileEndpoint}/api/compile`;
 
@@ -58,6 +66,7 @@ export async function compileWorkflowAsync(logicalPlan: LogicalPlan): Promise<Wo
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!response.ok) {
@@ -68,6 +77,8 @@ export async function compileWorkflowAsync(logicalPlan: LogicalPlan): Promise<Wo
 
     return (await response.json()) as WorkflowCompilationResponse;
   } catch (error) {
+    // A run stopped or deleted mid-compile aborts the request; that is not a compile failure.
+    if (signal?.aborted) return null;
     log.warn({ err: error }, "compile workflow API error");
     return null;
   }
