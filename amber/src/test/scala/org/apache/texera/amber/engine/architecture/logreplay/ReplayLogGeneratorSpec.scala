@@ -20,33 +20,27 @@
 package org.apache.texera.amber.engine.architecture.logreplay
 
 import org.apache.commons.io.FileUtils
-import org.apache.texera.amber.core.virtualidentity.{
-  ActorVirtualIdentity,
-  ChannelIdentity,
-  EmbeddedControlMessageIdentity
-}
+import org.apache.texera.amber.core.virtualidentity.EmbeddedControlMessageIdentity
 import org.apache.texera.amber.engine.common.AmberSerdeTestSupport
-import org.apache.texera.amber.engine.common.ambermessage.{DataFrame, WorkflowFIFOMessage}
+import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.storage.{SequentialRecordStorage, VFSRecordStorage}
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Files
 
-class ReplayLogGeneratorSpec extends AnyFlatSpec with AmberSerdeTestSupport {
+class ReplayLogGeneratorSpec
+    extends AnyFlatSpec
+    with AmberSerdeTestSupport
+    with ReplayLogWriterFixtures.Messages {
 
   // ---------------------------------------------------------------------------
   // Fixtures
   // ---------------------------------------------------------------------------
 
-  private val cid: ChannelIdentity =
-    ChannelIdentity(ActorVirtualIdentity("from"), ActorVirtualIdentity("to"), isControl = false)
   private val destA: EmbeddedControlMessageIdentity = EmbeddedControlMessageIdentity("dest-A")
   private val destB: EmbeddedControlMessageIdentity = EmbeddedControlMessageIdentity("dest-B")
 
-  private def step(seq: Long): ProcessingStep = ProcessingStep(cid, seq)
-
-  private def msg(seq: Long): WorkflowFIFOMessage =
-    WorkflowFIFOMessage(cid, seq, DataFrame(Array.empty))
+  private def step(seq: Long): ProcessingStep = ProcessingStep(channel, seq)
 
   private def generateFrom(records: ReplayLogRecord*) = {
     val root = Files.createTempDirectory("replay-log-generator-spec-")
@@ -104,7 +98,7 @@ class ReplayLogGeneratorSpec extends AnyFlatSpec with AmberSerdeTestSupport {
   }
 
   it should "enqueue all MessageContent records into the messages queue (preserving order)" in {
-    val (m1, m2) = (msg(1L), msg(2L))
+    val (m1, m2) = (fifo(1L), fifo(2L))
     // The pair is round-tripped through Kryo; the message reference is
     // not preserved (a fresh deserialized copy comes back) — so compare
     // by case-class equality, not `eq`.
@@ -113,7 +107,7 @@ class ReplayLogGeneratorSpec extends AnyFlatSpec with AmberSerdeTestSupport {
 
   it should
     "partition steps and messages independently when records are interleaved" in {
-    val (s1, s2, m1, m2) = (step(1L), step(2L), msg(1L), msg(2L))
+    val (s1, s2, m1, m2) = (step(1L), step(2L), fifo(1L), fifo(2L))
     assertGenerated(Seq(s1, s2), Seq(m1, m2))(
       s1,
       MessageContent(m1),
@@ -128,19 +122,19 @@ class ReplayLogGeneratorSpec extends AnyFlatSpec with AmberSerdeTestSupport {
 
   it should
     "short-circuit at the matching ReplayDestination, ignoring records that follow it" in {
-    val (s1, m1) = (step(1L), msg(1L))
+    val (s1, m1) = (step(1L), fifo(1L))
     assertGenerated(Seq(s1), Seq(m1))(
       s1,
       MessageContent(m1),
       ReplayDestination(destA), // <-- replayTo target; iteration stops here
-      MessageContent(msg(2L)), // must NOT appear in the result
+      MessageContent(fifo(2L)), // must NOT appear in the result
       step(99L) // must NOT appear either
     )
   }
 
   it should
     "silently skip a ReplayDestination whose id does not match replayTo (iteration continues)" in {
-    val (s1, m1) = (step(1L), msg(1L))
+    val (s1, m1) = (step(1L), fifo(1L))
     assertGenerated(Seq(s1), Seq(m1))(
       s1,
       ReplayDestination(destB), // <-- different id; skipped
@@ -179,7 +173,7 @@ class ReplayLogGeneratorSpec extends AnyFlatSpec with AmberSerdeTestSupport {
 
   it should "handle a realistic mix of steps + messages + non-matching destinations" in {
     val (s1, s2, s3) = (step(10L), step(20L), step(30L))
-    val (m1, m2) = (msg(1L), msg(2L))
+    val (m1, m2) = (fifo(1L), fifo(2L))
     assertGenerated(Seq(s1, s2, s3), Seq(m1, m2))(
       s1,
       MessageContent(m1),

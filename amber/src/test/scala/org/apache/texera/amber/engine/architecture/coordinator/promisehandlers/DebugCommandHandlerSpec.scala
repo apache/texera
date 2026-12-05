@@ -57,12 +57,12 @@ class DebugCommandHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixture
 
   private val request = DebugCommandRequest(targetWorkerId.name, "break 12")
 
+  private def sendCommand() = invokeCoordinator(_.debugCommand(request, rpcContext))
+
   behavior of "DebugCommandHandler"
 
   it should "address the command to the worker the request names, not to the sender" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    init.debugCommand(request, rpcContext)
+    val (_, sent) = sendCommand()
 
     val invocations = controlInvocationsNamed(sent, "debugCommand")
     assert(invocations.size == 1)
@@ -73,9 +73,7 @@ class DebugCommandHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixture
   }
 
   it should "relay the request body verbatim" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    init.debugCommand(request, rpcContext)
+    val (_, sent) = sendCommand()
 
     // The worker-side handler parses `cmd` itself, so nothing may be rewritten, reordered or
     // dropped on the way out.
@@ -83,9 +81,7 @@ class DebugCommandHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixture
   }
 
   it should "answer without waiting for the worker to run the command" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    val response = init.debugCommand(request, rpcContext)
+    val (response, sent) = sendCommand()
 
     // The worker's own reply is still outstanding — a worker sitting at a breakpoint answers only
     // once it resumes — yet the coordinator has already answered its caller.
