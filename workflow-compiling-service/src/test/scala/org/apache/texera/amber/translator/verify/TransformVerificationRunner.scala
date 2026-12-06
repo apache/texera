@@ -1204,8 +1204,7 @@ object TransformVerificationRunner {
         opDesc = opDesc,
         inputs = standaloneInputs,
         outputPortCount = opDesc.operatorInfo.outputPorts.size,
-        workDir = workDir,
-        exactIntegers = !pathAIsPython
+        workDir = workDir
       )
     }
     // A script that is never generated, does not compile, or stops at an import
@@ -1257,9 +1256,6 @@ object TransformVerificationRunner {
       objectMapper
         .readValue(objectMapper.writeValueAsString(opDesc), opClass)
         .asInstanceOf[LogicalOp]
-    // A Python Path A builds its table with pandas, so a holed integer column is
-    // a float on that side too and the script must match it. A JVM Path A holds
-    // the tuple, and there the script has to be given the value back exactly.
     val pathAIsPython = classOf[PythonOperatorDescriptor].isAssignableFrom(opClass)
     val (pathAOutputs, pathAOutputSchemas): (Map[PortIdentity, Path], Map[PortIdentity, Schema]) =
       if (pathAIsPython) {
@@ -1285,7 +1281,6 @@ object TransformVerificationRunner {
       inputs = standaloneInputs,
       outputPortCount = outputPortCount,
       workDir = workDir,
-      exactIntegers = !pathAIsPython,
       // What the run declared its output columns to be, so the script writes an
       // integral column the way the engine's writer wrote it.
       outputSchemas = pathAOutputSchemas
