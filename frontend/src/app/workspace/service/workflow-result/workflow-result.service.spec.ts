@@ -566,6 +566,29 @@ describe("WorkflowResultService", () => {
       http.expectOne(req => req.url === pageUrl(42, "tblOp")).flush({ table: [], schema: [], rowCount: 3 });
     });
 
+    // A table shown goes on paging the service it read from before the push, and a page it asked
+    // of the restored execution can be back only after the push.
+    it("has the tables shown read again on the first push, and reads a restored page back late for the pushed execution", () => {
+      service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
+      const changes: ResultChange[] = [];
+      service.getResultChangedStream().subscribe(change => changes.push(change));
+      const pages: PaginatedResultEvent[] = [];
+      service
+        .getPaginatedResultService("tblOp")!
+        .selectPage(1, 10)
+        .subscribe(page => pages.push(page));
+      const restoredRead = http.expectOne(req => req.url === pageUrl(41, "tblOp"));
+
+      push(42, { tblOp: paginationUpdate(3) });
+      restoredRead.flush({ table: [{ a: "restored" }], schema: [], rowCount: 30 });
+      http
+        .expectOne(req => req.url === pageUrl(42, "tblOp"))
+        .flush({ table: [{ a: "pushed" }], schema: [], rowCount: 3 });
+
+      expect(changes).toEqual([{}]);
+      expect(pages.map(page => page.table)).toEqual([[{ a: "pushed" }]]);
+    });
+
     it("keeps them through a push that carries no result, and reads them still", () => {
       service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
 

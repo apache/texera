@@ -150,11 +150,12 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
   ngOnInit() {
     this.workflowActionService.setHighlightingEnabled(true);
     // Clear session state when the user switches computing units in-canvas, so
-    // the previous unit's status/console/results don't linger.
+    // the previous unit's status/console/results don't linger. Results restored from
+    // result-service are not the previous unit's but the workflow's latest finished run, so they stay.
     this.computingUnitStatusService
       .getConnectionResetStream()
       .pipe(untilDestroyed(this))
-      .subscribe(() => this.resetWorkflowSessionState());
+      .subscribe(() => this.resetWorkflowSessionState(this.workflowResultService.hasRestoredResults()));
   }
 
   ngAfterViewInit(): void {
@@ -242,10 +243,12 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
    * Clear websocket-derived session state (execution status, console, results).
    * Shared by workspace teardown and in-canvas unit switches.
    */
-  private resetWorkflowSessionState(): void {
+  private resetWorkflowSessionState(keepResults: boolean = false): void {
     this.executeWorkflowService.resetExecutionAndWorkers();
     this.workflowConsoleService.clearConsoleMessages();
-    this.workflowResultService.clearResults();
+    if (!keepResults) {
+      this.workflowResultService.clearResults();
+    }
   }
 
   registerAutoPersistWorkflow(): void {
@@ -317,14 +320,9 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
             .subscribe({
               error: (err: unknown) => console.error("Failed to restore heat-map statistics:", err),
             });
-          // Best-effort as well, and for the same reason an error here is logged: show the results
-          // of the user's latest finished run until the computing unit pushes results of its own.
-          this.resultRestoreService
-            .restoreLatestResults()
-            .pipe(untilDestroyed(this))
-            .subscribe({
-              error: (err: unknown) => console.error("Failed to restore results:", err),
-            });
+          // Best-effort as well: show the results of the user's latest finished run until the
+          // computing unit pushes results of its own.
+          this.resultRestoreService.restoreLatestResults();
           // set the URL fragment to previous value
           // because reloadWorkflow will highlight/unhighlight all elements
           // which will change the URL fragment

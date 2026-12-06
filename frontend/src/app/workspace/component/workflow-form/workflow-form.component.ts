@@ -684,14 +684,8 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
           this.workflowActionService.reloadWorkflow(workflow);
           this.settleIntoForm();
           // As the operator canvas does on opening a workflow: show the results of the user's
-          // latest finished run until the computing unit pushes results of its own. Best-effort,
-          // so an error arriving here is a bug in applying them, and is logged.
-          this.resultRestoreService
-            .restoreLatestResults()
-            .pipe(untilDestroyed(this))
-            .subscribe({
-              error: (err: unknown) => console.error("Failed to restore results:", err),
-            });
+          // latest finished run until the computing unit pushes results of its own.
+          this.resultRestoreService.restoreLatestResults();
         },
         // The load can fail for many reasons (no access, a network or server error, the
         // metadata call): a neutral message covers them without claiming it was permissions.

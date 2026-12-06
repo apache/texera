@@ -18,19 +18,16 @@
  */
 
 import { Injectable } from "@angular/core";
-import { defer, EMPTY, forkJoin, Observable } from "rxjs";
-import { catchError, map, switchMap, takeUntil, tap } from "rxjs/operators";
+import { defer, EMPTY, forkJoin, Observable, of, Subscription } from "rxjs";
+import { catchError, filter, map, switchMap, takeUntil, tap } from "rxjs/operators";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { ALL_COLUMNS, WorkflowResultService } from "./workflow-result.service";
-import { StoredResult, StoredResultService } from "./stored-result.service";
+import { StoredResult, StoredResultPageRequest, StoredResultService } from "./stored-result.service";
 import {
   WebResultUpdate,
   WorkflowResultTableStats,
   WorkflowResultUpdate,
 } from "../../types/execute-workflow.interface";
-
-// the most rows result-service sends in a page, which is the whole of a visualization
-export const VISUALIZATION_PAGE_SIZE = 1000;
 
 /** One operator's restored result: its update as a push carries it, and a table's statistics. */
 interface RestoredResult {
@@ -47,6 +44,10 @@ interface RestoredResult {
   providedIn: "root",
 })
 export class ResultRestoreService {
+  // The restore under way. It is the open workflow's rather than a view's: the canvas and the Form
+  // View hand a workflow over to each other, and the view arriving does not restore again.
+  private restoring?: Subscription;
+
   constructor(
     private storedResultService: StoredResultService,
     private workflowActionService: WorkflowActionService,
@@ -57,13 +58,22 @@ export class ResultRestoreService {
    * Reads what the computing unit's push carries for the latest finished execution, which is
    * which operators have results, each table's row count and column statistics, and each
    * visualization, and hands it to WorkflowResultService. A table's rows are read only when a view
-   * pages them. Cold: nothing happens until subscribed. Skips silently (restoring is best-effort)
-   * when:
+   * pages them. A restore under way is dropped for this one. Skips silently (restoring is
+   * best-effort) when:
    * - the workflow has never been saved (no wid),
    * - the user has no finished execution of it, or a read fails,
-   * - the computing unit pushes a result first: its results are the ones shown.
+   * - the computing unit pushes a result first: its results are the ones shown,
+   * - the workflow is no longer open once the reads are back.
    */
-  public restoreLatestResults(): Observable<void> {
+  public restoreLatestResults(): void {
+    this.restoring?.unsubscribe();
+    this.restoring = this.readLatestResults().subscribe({
+      // only the reads are best-effort, so an error here is a bug in applying what they read
+      error: (err: unknown) => console.error("Failed to restore results:", err),
+    });
+  }
+
+  private readLatestResults(): Observable<void> {
     return defer(() => {
       const wid = this.workflowActionService.getWorkflowMetadata()?.wid;
       if (wid === undefined) {
@@ -79,6 +89,8 @@ export class ResultRestoreService {
         // Only the reads are best-effort. Placed above the tap so a failure to apply what they
         // read still surfaces instead of looking like an execution with nothing to restore.
         catchError(() => EMPTY),
+        // the workflow was left, or another one opened, while the reads were in flight
+        filter(() => this.workflowActionService.getWorkflowMetadata()?.wid === wid),
         tap(({ eid, restored }) => {
           const updates: WorkflowResultUpdate = {};
           const tableStats: WorkflowResultTableStats = {};
@@ -101,31 +113,27 @@ export class ResultRestoreService {
   /**
    * Reads each operator's result as the computing unit's push carries it. A push is about each
    * operator's first output port, so only those are read here; a view pages any other port itself.
-   * With nothing to read it completes without a value, so an execution that stored no results
-   * restores nothing.
+   * A result with no recorded output mode, as one stored before modes were recorded, is left out:
+   * nothing tells whether it is a visualization, and result-service sends a visualization whole only
+   * when its mode says so. With nothing to read it completes without a value, so an execution that
+   * stored no results restores nothing.
    */
   private readResults(eid: number, results: ReadonlyArray<StoredResult>): Observable<RestoredResult[]> {
-    return forkJoin(results.filter(result => result.portIndex === 0).map(result => this.readResult(eid, result)));
+    return forkJoin(
+      results
+        .filter(result => result.portIndex === 0 && result.outputMode !== null)
+        .map(result => this.readResult(eid, result))
+    );
   }
 
   private readResult(eid: number, result: StoredResult): Observable<RestoredResult> {
     const operatorId = result.operatorId;
-    // The output mode decides, as it does for the push: a visualization is sent whole, and a table
-    // as its row count, with its column statistics beside it.
+    // The output mode decides, as it does for the push: a visualization is sent as the row a view
+    // draws, and a table as its row count, with its column statistics beside it.
     if (result.outputMode === "SINGLE_SNAPSHOT") {
-      return this.storedResultService
-        .getPage(eid, operatorId, 0, {
-          pageIndex: 1,
-          pageSize: VISUALIZATION_PAGE_SIZE,
-          columnOffset: 0,
-          columnLimit: ALL_COLUMNS,
-          columnSearch: "",
-        })
-        .pipe(
-          map(
-            (page): RestoredResult => ({ operatorId, update: { mode: { type: "SetSnapshotMode" }, table: page.table } })
-          )
-        );
+      return this.readLastRow(eid, operatorId).pipe(
+        map((table): RestoredResult => ({ operatorId, update: { mode: { type: "SetSnapshotMode" }, table } }))
+      );
     }
     return this.storedResultService.getStatistics(eid, operatorId, 0).pipe(
       map(
@@ -137,4 +145,25 @@ export class ResultRestoreService {
       )
     );
   }
+
+  /**
+   * The row of a visualization that a view draws, its last. A visualization can store a row for each
+   * of its inputs, so the first read finds how many there are.
+   */
+  private readLastRow(eid: number, operatorId: string): Observable<ReadonlyArray<object>> {
+    return this.storedResultService
+      .getPage(eid, operatorId, 0, oneRow(1))
+      .pipe(
+        switchMap(page =>
+          page.rowCount > 1
+            ? this.storedResultService.getPage(eid, operatorId, 0, oneRow(page.rowCount)).pipe(map(last => last.table))
+            : of(page.table)
+        )
+      );
+  }
+}
+
+/** A page of the one row at `rowNumber`, counted from 1, with every column. */
+function oneRow(rowNumber: number): StoredResultPageRequest {
+  return { pageIndex: rowNumber, pageSize: 1, columnOffset: 0, columnLimit: ALL_COLUMNS, columnSearch: "" };
 }

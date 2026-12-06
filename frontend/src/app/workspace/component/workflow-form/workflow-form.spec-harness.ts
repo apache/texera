@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { BehaviorSubject, EMPTY, of, Subject } from "rxjs";
+import { BehaviorSubject, of, Subject } from "rxjs";
 import { vi } from "vitest";
 
 import { DefaultView } from "../../../dashboard/type/workflow-metadata.interface";
@@ -342,7 +342,7 @@ export function setupHarness() {
     getResultService: (id: string) => ({ getCurrentResultSnapshot: () => snapshotById.get(id) }),
   };
   // Restores the latest finished run's results when a workflow opens; here there is none to restore.
-  const resultRestoreService = { restoreLatestResults: vi.fn(() => EMPTY) };
+  const resultRestoreService = { restoreLatestResults: vi.fn() };
   const panelResizeService = { changePanelSize: vi.fn() };
   const notificationService = { error: vi.fn() };
   // Not logged in by default so opening a workflow does not save; the save tests log in.

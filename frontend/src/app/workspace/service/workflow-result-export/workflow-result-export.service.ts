@@ -113,7 +113,11 @@ export class WorkflowResultExportService {
         .getExecutionStateStream()
         .pipe(filter(({ previous, current }) => current.state === ExecutionState.Completed)),
       this.workflowActionService.getJointGraphWrapper().getJointOperatorHighlightStream(),
-      this.workflowActionService.getJointGraphWrapper().getJointOperatorUnhighlightStream()
+      this.workflowActionService.getJointGraphWrapper().getJointOperatorUnhighlightStream(),
+      // Results come and go apart from the execution state: the first push replaces restored
+      // results, which are not offered, and may arrive after the execution has completed.
+      this.workflowResultService.getResultUpdateStream(),
+      this.workflowResultService.getResultClearedStream()
     ).subscribe(() => {
       this.updateExportAvailabilityFlags();
     });

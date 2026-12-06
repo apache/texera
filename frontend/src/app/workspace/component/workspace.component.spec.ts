@@ -176,8 +176,8 @@ describe("WorkspaceComponent", () => {
       reapplyExecutionLock: vi.fn(),
     };
     workflowConsoleService = { clearConsoleMessages: vi.fn() };
-    workflowResultService = { clearResults: vi.fn() };
-    resultRestoreService = { restoreLatestResults: vi.fn(() => EMPTY) };
+    workflowResultService = { clearResults: vi.fn(), hasRestoredResults: vi.fn(() => false) };
+    resultRestoreService = { restoreLatestResults: vi.fn() };
     workflowVersionService = { discardOpenVersionDisplay: vi.fn() };
 
     // Drop the standalone component's child imports and allow unknown elements via
@@ -703,6 +703,30 @@ describe("WorkspaceComponent", () => {
       connectionResetSubject.next();
       expect(executeWorkflowService.resetExecutionAndWorkers).toHaveBeenCalled();
       expect(workflowConsoleService.clearConsoleMessages).toHaveBeenCalled();
+      expect(workflowResultService.clearResults).toHaveBeenCalled();
+    });
+
+    // They are the workflow's latest finished run, not the unit's switched away from.
+    it("keeps results restored from result-service when the computing unit is switched in-canvas", async () => {
+      await createFixture();
+      fixture.detectChanges();
+      workflowResultService.hasRestoredResults.mockReturnValue(true);
+
+      connectionResetSubject.next();
+
+      expect(executeWorkflowService.resetExecutionAndWorkers).toHaveBeenCalled();
+      expect(workflowConsoleService.clearConsoleMessages).toHaveBeenCalled();
+      expect(workflowResultService.clearResults).not.toHaveBeenCalled();
+    });
+
+    it("clears restored results too when leaving the workspace", async () => {
+      await createFixture();
+      fixture.detectChanges();
+      workflowResultService.hasRestoredResults.mockReturnValue(true);
+      routerMock.getCurrentNavigation.mockReturnValue({ finalUrl: workspaceFormUrl(43) });
+
+      component.ngOnDestroy();
+
       expect(workflowResultService.clearResults).toHaveBeenCalled();
     });
   });

@@ -19,16 +19,26 @@
 
 import { TestBed } from "@angular/core/testing";
 import { of, Subject, throwError } from "rxjs";
-import type { Mocked } from "vitest";
-import { ResultRestoreService, VISUALIZATION_PAGE_SIZE } from "./result-restore.service";
+import type { Mocked, MockInstance } from "vitest";
+import { ResultRestoreService } from "./result-restore.service";
 import { StoredResult, StoredResultService } from "./stored-result.service";
 import { ALL_COLUMNS, WorkflowResultService } from "./workflow-result.service";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 
 const TABLE: StoredResult = { operatorId: "table", portIndex: 0, outputMode: "SET_SNAPSHOT", rowCount: 25 };
+// result-service records no row count for a visualization
 const CHART: StoredResult = { operatorId: "chart", portIndex: 0, outputMode: "SINGLE_SNAPSHOT", rowCount: null };
 const TABLE_STATS = { city: { distinct: 2 } };
 const CHART_ROWS = [{ "html-content": "<p>chart</p>" }];
+
+// a page of the one row at rowNumber, counted from 1, with every column
+const oneRow = (rowNumber: number) => ({
+  pageIndex: rowNumber,
+  pageSize: 1,
+  columnOffset: 0,
+  columnLimit: ALL_COLUMNS,
+  columnSearch: "",
+});
 
 describe("ResultRestoreService", () => {
   let service: ResultRestoreService;
@@ -36,6 +46,7 @@ describe("ResultRestoreService", () => {
   let actionService: Mocked<WorkflowActionService>;
   let resultService: Mocked<WorkflowResultService>;
   let pushes: Subject<void>;
+  let consoleError: MockInstance<typeof console.error>;
 
   beforeEach(() => {
     // Default arrangement: a saved workflow whose latest finished execution stored a table and a chart.
@@ -55,6 +66,8 @@ describe("ResultRestoreService", () => {
       restoreResults: vi.fn(),
       getResultPushStream: vi.fn(() => pushes.asObservable()),
     } as unknown as Mocked<WorkflowResultService>;
+    // A failure to apply what was read is logged, and a skipped restore logs nothing.
+    consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
     TestBed.configureTestingModule({
       providers: [
@@ -67,8 +80,10 @@ describe("ResultRestoreService", () => {
     service = TestBed.inject(ResultRestoreService);
   });
 
+  afterEach(() => consoleError.mockRestore());
+
   it("restores the latest finished execution's results as the computing unit's push carries them", () => {
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
     expect(storedResultService.getLatestExecutionId).toHaveBeenCalledWith(42);
     expect(storedResultService.getResults).toHaveBeenCalledWith(41);
@@ -86,44 +101,58 @@ describe("ResultRestoreService", () => {
   it("reads a table's column statistics but none of its rows, which a view pages when it shows them", () => {
     storedResultService.getResults.mockReturnValue(of([TABLE]));
 
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
     expect(storedResultService.getStatistics).toHaveBeenCalledWith(41, "table", 0);
     expect(storedResultService.getPage).not.toHaveBeenCalled();
   });
 
-  it("reads a visualization whole, and no statistics for it", () => {
+  it("reads a visualization's one row, and no statistics for it", () => {
     storedResultService.getResults.mockReturnValue(of([CHART]));
 
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
-    expect(storedResultService.getPage).toHaveBeenCalledWith(41, "chart", 0, {
-      pageIndex: 1,
-      pageSize: VISUALIZATION_PAGE_SIZE,
-      columnOffset: 0,
-      columnLimit: ALL_COLUMNS,
-      columnSearch: "",
-    });
+    expect(storedResultService.getPage).toHaveBeenCalledTimes(1);
+    expect(storedResultService.getPage).toHaveBeenCalledWith(41, "chart", 0, oneRow(1));
     expect(storedResultService.getStatistics).not.toHaveBeenCalled();
   });
 
-  // As result-service itself does: a result with no recorded output mode is not a visualization.
-  it("restores a result with no recorded output mode or row count as a table of no rows yet", () => {
-    storedResultService.getResults.mockReturnValue(of([{ ...TABLE, outputMode: null, rowCount: null }]));
+  // A visualization can store a row for each of its inputs, and a view draws the last.
+  it("reads the last row of a visualization that stored many, the one a view draws", () => {
+    storedResultService.getResults.mockReturnValue(of([CHART]));
+    const lastRow = [{ "html-content": "<p>last</p>" }];
+    storedResultService.getPage
+      .mockReturnValueOnce(of({ table: CHART_ROWS, schema: [], rowCount: 1001 }))
+      .mockReturnValueOnce(of({ table: lastRow, schema: [], rowCount: 1001 }));
 
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
-    expect(resultService.restoreResults).toHaveBeenCalledWith(
-      expect.anything(),
-      { table: { mode: { type: "PaginationMode" }, totalNumTuples: 0, dirtyPageIndices: [] } },
-      { table: TABLE_STATS }
+    expect(storedResultService.getPage).toHaveBeenLastCalledWith(41, "chart", 0, oneRow(1001));
+    expect(resultService.restoreResults.mock.calls[0][1]).toEqual({
+      chart: { mode: { type: "SetSnapshotMode" }, table: lastRow },
+    });
+  });
+
+  // Nothing tells whether such a result is a visualization, and result-service sends a
+  // visualization whole only when its mode says so.
+  it("leaves out a result with no recorded output mode, as one stored before modes were recorded", () => {
+    storedResultService.getResults.mockReturnValue(
+      of([TABLE, { operatorId: "legacy", portIndex: 0, outputMode: null, rowCount: null }])
     );
+
+    service.restoreLatestResults();
+
+    expect(storedResultService.getStatistics).toHaveBeenCalledTimes(1);
+    expect(storedResultService.getPage).not.toHaveBeenCalled();
+    expect(resultService.restoreResults.mock.calls[0][1]).toEqual({
+      table: { mode: { type: "PaginationMode" }, totalNumTuples: 25, dirtyPageIndices: [] },
+    });
   });
 
   it("reads only each operator's first output port, which is what a push is about", () => {
     storedResultService.getResults.mockReturnValue(of([TABLE, { ...TABLE, portIndex: 1, rowCount: 7 }]));
 
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
     expect(storedResultService.getStatistics).toHaveBeenCalledTimes(1);
     expect(storedResultService.getStatistics).toHaveBeenCalledWith(41, "table", 0);
@@ -135,7 +164,7 @@ describe("ResultRestoreService", () => {
   it("restores nothing when the execution stored no results", () => {
     storedResultService.getResults.mockReturnValue(of([]));
 
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
     expect(resultService.restoreResults).not.toHaveBeenCalled();
   });
@@ -143,49 +172,55 @@ describe("ResultRestoreService", () => {
   it("does nothing for an unsaved workflow (no wid)", () => {
     actionService.getWorkflowMetadata.mockReturnValue({ wid: undefined } as never);
 
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
     expect(storedResultService.getLatestExecutionId).not.toHaveBeenCalled();
     expect(resultService.restoreResults).not.toHaveBeenCalled();
   });
 
-  it("is cold: reads nothing until subscribed", () => {
-    const pending = service.restoreLatestResults();
+  // The restore is the workflow's: a view going away, as on a switch between the canvas and the
+  // Form View, does not end it. A restore started again, as on reopening the workflow, does.
+  it("drops a restore still reading when another starts", () => {
+    const firstLatest = new Subject<number>();
+    storedResultService.getLatestExecutionId.mockReturnValueOnce(firstLatest.asObservable());
+    service.restoreLatestResults();
 
-    expect(actionService.getWorkflowMetadata).not.toHaveBeenCalled();
-    expect(storedResultService.getLatestExecutionId).not.toHaveBeenCalled();
+    service.restoreLatestResults();
+    firstLatest.next(40);
 
-    pending.subscribe();
-
-    expect(storedResultService.getLatestExecutionId).toHaveBeenCalledWith(42);
+    expect(resultService.restoreResults).toHaveBeenCalledTimes(1);
+    expect(resultService.restoreResults.mock.calls[0][0]).toBe(41);
   });
 
-  // The error paths are pinned via an explicit { error, complete } observer. RxJS 7 reports an
-  // unhandled error asynchronously instead of rethrowing from subscribe(), so a not.toThrow()
-  // assertion would pass with catchError deleted.
+  it("restores nothing when the workflow is no longer open once the reads are back", () => {
+    const latest = new Subject<number>();
+    storedResultService.getLatestExecutionId.mockReturnValue(latest.asObservable());
+    service.restoreLatestResults();
+
+    // leaving a workflow resets the metadata to the default workflow's, whose wid is 0
+    actionService.getWorkflowMetadata.mockReturnValue({ wid: 0 } as never);
+    latest.next(41);
+
+    expect(resultService.restoreResults).not.toHaveBeenCalled();
+  });
+
   it("skips silently when the user has no finished execution of the workflow", () => {
     storedResultService.getLatestExecutionId.mockReturnValue(throwError(() => new Error("404")));
-    const onError = vi.fn();
-    const onComplete = vi.fn();
 
-    service.restoreLatestResults().subscribe({ error: onError, complete: onComplete });
+    service.restoreLatestResults();
 
-    expect(onError).not.toHaveBeenCalled();
-    expect(onComplete).toHaveBeenCalledTimes(1);
     expect(storedResultService.getResults).not.toHaveBeenCalled();
     expect(resultService.restoreResults).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
   });
 
   it("restores nothing, and skips silently, when reading one of the results fails", () => {
     storedResultService.getStatistics.mockReturnValue(throwError(() => new Error("503")));
-    const onError = vi.fn();
-    const onComplete = vi.fn();
 
-    service.restoreLatestResults().subscribe({ error: onError, complete: onComplete });
+    service.restoreLatestResults();
 
-    expect(onError).not.toHaveBeenCalled();
-    expect(onComplete).toHaveBeenCalledTimes(1);
     expect(resultService.restoreResults).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
   });
 
   it("drops the restore when the computing unit pushes a result while the reads are in flight", () => {
@@ -194,19 +229,19 @@ describe("ResultRestoreService", () => {
       return of([TABLE, CHART]);
     });
 
-    service.restoreLatestResults().subscribe();
+    service.restoreLatestResults();
 
     expect(resultService.restoreResults).not.toHaveBeenCalled();
   });
 
-  it("surfaces a failure to apply what it read instead of swallowing it as a skipped restore", () => {
+  it("logs a failure to apply what it read instead of swallowing it as a skipped restore", () => {
+    const failure = new Error("apply failed");
     resultService.restoreResults.mockImplementation(() => {
-      throw new Error("apply failed");
+      throw failure;
     });
-    const onError = vi.fn();
 
-    service.restoreLatestResults().subscribe({ error: onError });
+    service.restoreLatestResults();
 
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "apply failed" }));
+    expect(consoleError).toHaveBeenCalledWith("Failed to restore results:", failure);
   });
 });
