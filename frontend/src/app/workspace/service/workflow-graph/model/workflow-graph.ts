@@ -780,6 +780,7 @@ export class WorkflowGraph {
    * @param linkID link ID
    */
   public deleteLinkWithID(linkID: string): void {
+    // throws for a missing ID; operatorLinkMap.delete alone would ignore it
     this.getLinkWithID(linkID);
     this.sharedModel.operatorLinkMap.delete(linkID);
   }

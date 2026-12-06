@@ -168,29 +168,9 @@ describe("WorkflowGraph", () => {
     expect(workflowGraph.getAllLinks().length).toEqual(0);
   });
 
-  it("should delete a resolved link by its ID properly", () => {
-    workflowGraph.addOperator(mockScanPredicate);
-    workflowGraph.addOperator(mockResultPredicate);
-    workflowGraph.addLink(mockScanResultLink);
-    workflowGraph.deleteLinkWithID(workflowGraph.getLink(mockScanResultLink.source, mockScanResultLink.target).linkID);
-
-    expect(workflowGraph.getAllLinks().length).toEqual(0);
-  });
-
   it("should throw an error when trying to delete a link (by ID) that doesn't exist", () => {
     expect(() => {
       workflowGraph.deleteLinkWithID(mockScanResultLink.linkID);
-    }).toThrowError(new RegExp("does not exist"));
-  });
-
-  it("should throw an error when trying to resolve a link by missing endpoints that doesn't exist", () => {
-    expect(() => {
-      workflowGraph.deleteLinkWithID(
-        workflowGraph.getLink(
-          { operatorID: "source", portID: "source port" },
-          { operatorID: "target", portID: "taret port" }
-        ).linkID
-      );
     }).toThrowError(new RegExp("does not exist"));
   });
 

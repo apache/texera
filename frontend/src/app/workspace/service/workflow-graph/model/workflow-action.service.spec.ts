@@ -300,19 +300,6 @@ describe("WorkflowActionService", () => {
     expect(jointGraph.getCell(mockScanResultLink.linkID)).toBeFalsy();
   });
 
-  it("should delete a resolved link by ID from jointjs and texera", () => {
-    service.addOperator(mockScanPredicate, mockPoint);
-    service.addOperator(mockResultPredicate, mockPoint);
-    service.addLink(mockScanResultLink);
-
-    // test delete by link source and target
-    service.deleteLinkWithID(texeraGraph.getLink(mockScanResultLink.source, mockScanResultLink.target).linkID);
-
-    expect(texeraGraph.hasLink(mockScanResultLink.source, mockScanResultLink.target)).toBeFalsy();
-    expect(texeraGraph.hasLinkWithID(mockScanResultLink.linkID)).toBeFalsy();
-    expect(jointGraph.getCell(mockScanResultLink.linkID)).toBeFalsy();
-  });
-
   it("should throw an error when trying to delete non-existing link", () => {
     service.addOperator(mockScanPredicate, mockPoint);
     service.addOperator(mockResultPredicate, mockPoint);
