@@ -674,7 +674,36 @@ describe("DownloadService", () => {
       expect((form.querySelector('input[name="token"]') as HTMLInputElement).value).toBe("");
     });
 
-    it("targets the cuid-scoped endpoint for a kubernetes computing unit", () => {
+    // On Kubernetes the gateway's authorization check reads the token from the query string (it
+    // never sees the form body), so for a kubernetes unit the token rides in the URL as well as in
+    // the form, under the parameter the websockets use (#9724).
+    it("targets the cuid-scoped endpoint for a kubernetes computing unit, with the token in the query", () => {
+      downloadService.exportWorkflowResultToLocal(
+        "csv",
+        1,
+        "WF",
+        EXPORT_OPERATORS,
+        0,
+        0,
+        "out.csv",
+        computingUnit("kubernetes", 9)
+      );
+
+      const form = document.querySelector('form[target="download-iframe"]') as HTMLFormElement;
+      expect(form.getAttribute("action")).toBe(
+        `${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local?cuid=9&access-token=tok-123`
+      );
+      // The resource itself still reads the token from the form.
+      expect((form.querySelector('input[name="token"]') as HTMLInputElement).value).toBe("tok-123");
+    });
+
+    it("sends only the cuid for a kubernetes computing unit when no token is stored", () => {
+      vi.stubGlobal("localStorage", {
+        getItem: vi.fn().mockReturnValue(null),
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+      });
+
       downloadService.exportWorkflowResultToLocal(
         "csv",
         1,
@@ -688,6 +717,24 @@ describe("DownloadService", () => {
 
       const form = document.querySelector('form[target="download-iframe"]') as HTMLFormElement;
       expect(form.getAttribute("action")).toBe(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local?cuid=9`);
+    });
+
+    // The token is only for the gateway: a local unit is reached directly, so nothing goes in
+    // the URL for it.
+    it("keeps the token out of the URL for a local computing unit", () => {
+      downloadService.exportWorkflowResultToLocal(
+        "csv",
+        1,
+        "WF",
+        EXPORT_OPERATORS,
+        0,
+        0,
+        "out.csv",
+        computingUnit("local", 5)
+      );
+
+      const form = document.querySelector('form[target="download-iframe"]') as HTMLFormElement;
+      expect(form.getAttribute("action")).toBe(`${WORKFLOW_EXECUTIONS_API_BASE_URL}/${EXPORT_BASE_URL}/local`);
     });
   });
 });
