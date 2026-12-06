@@ -37,8 +37,7 @@ import { NgClass, NgIf } from "@angular/common";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
+import { compactButtonBaseImports } from "../../../common/component/ng-zorro-imports";
 import { NzTabsComponent, NzTabComponent } from "ng-zorro-antd/tabs";
 import { AiFixFrameComponent } from "./ai-fix/ai-fix-frame.component";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
@@ -69,8 +68,7 @@ export const DEFAULT_HEIGHT = 500;
     NzMenuDividerDirective,
     CdkDrag,
     NzResizableDirective,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
+    ...compactButtonBaseImports,
     CdkDragHandle,
     ConsoleFrameComponent,
     NzResizeHandlesComponent,
