@@ -494,6 +494,143 @@ describe("WorkflowResultService", () => {
     // no result at all -> the (defaulted) extension is returned unchanged
     expect(service.determineOutputExtension("missing")).toBe("csv");
   });
+
+  describe("restored results", () => {
+    let ws: WorkflowWebsocketService;
+    let http: HttpTestingController;
+    const pageUrl = (eid: number, operatorId: string) =>
+      `${RESULT_API_BASE_URL}/executions/${eid}/operators/${operatorId}/pages`;
+    const push = (executionId: number, updates: Record<string, unknown>) =>
+      pushWsEvent(ws, { type: "WebResultUpdateEvent", executionId, updates, tableStats: {} });
+
+    beforeEach(() => {
+      ws = TestBed.inject(WorkflowWebsocketService);
+      http = TestBed.inject(HttpTestingController);
+    });
+
+    afterEach(() => http.verify());
+
+    it("shows them as a push would, and pages their tables from the restored execution", () => {
+      const updateEvents: Record<string, unknown>[] = [];
+      service.getResultUpdateStream().subscribe(u => updateEvents.push(u));
+      const updates = { tblOp: paginationUpdate(30), vizOp: snapshotUpdate([{ a: 1 }]) };
+
+      service.restoreResults(41, updates, { tblOp: { a: { min: 1 } } });
+
+      expect(updateEvents).toEqual([updates]);
+      expect(service.hasRestoredResults()).toBe(true);
+      expect(service.getResultService("vizOp")!.getCurrentResultSnapshot()).toEqual([{ a: 1 }]);
+      const table = service.getPaginatedResultService("tblOp")!;
+      expect(table.getCurrentTotalNumTuples()).toBe(30);
+      expect(table.getStats()).toEqual({ a: { min: 1 } });
+
+      const pages: PaginatedResultEvent[] = [];
+      table.selectPage(2, 10).subscribe(page => pages.push(page));
+      const request = http.expectOne(req => req.url === pageUrl(41, "tblOp"));
+      expect(request.request.params.get("pageIndex")).toBe("2");
+      request.flush({ table: [{ a: 1 }], schema: [{ attributeName: "a", attributeType: "integer" }], rowCount: 30 });
+
+      expect(pages.map(page => page.table)).toEqual([[{ a: 1 }]]);
+    });
+
+    it("pages a restored table's other output ports from the restored execution too", () => {
+      service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
+
+      service.getPortPaginatedResultService("tblOp", 1)!.selectPage(1, 10).subscribe();
+
+      const request = http.expectOne(req => req.url === pageUrl(41, "tblOp"));
+      expect(request.request.params.get("port")).toBe("1");
+      request.flush({ table: [], schema: [], rowCount: 0 });
+    });
+
+    it("tells the tables shown to read again, as no page of a restored result is marked changed", () => {
+      const changes: ResultChange[] = [];
+      service.getResultChangedStream().subscribe(change => changes.push(change));
+
+      service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
+
+      expect(changes).toEqual([{}]);
+    });
+
+    it("replaces them all with the first result the computing unit pushes, paged from its execution", () => {
+      service.restoreResults(41, { tblOp: paginationUpdate(30), vizOp: snapshotUpdate([{ a: 1 }]) }, {});
+
+      push(42, { tblOp: paginationUpdate(3) });
+
+      expect(service.hasRestoredResults()).toBe(false);
+      // the chart was another execution's, and this push says nothing about it
+      expect(service.hasAnyResult("vizOp")).toBe(false);
+      const table = service.getPaginatedResultService("tblOp")!;
+      expect(table.getCurrentTotalNumTuples()).toBe(3);
+      table.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(42, "tblOp")).flush({ table: [], schema: [], rowCount: 3 });
+    });
+
+    // A table shown goes on paging the service it read from before the push, and a page it asked
+    // of the restored execution can be back only after the push.
+    it("has the tables shown read again on the first push, and reads a restored page back late for the pushed execution", () => {
+      service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
+      const changes: ResultChange[] = [];
+      service.getResultChangedStream().subscribe(change => changes.push(change));
+      const pages: PaginatedResultEvent[] = [];
+      service
+        .getPaginatedResultService("tblOp")!
+        .selectPage(1, 10)
+        .subscribe(page => pages.push(page));
+      const restoredRead = http.expectOne(req => req.url === pageUrl(41, "tblOp"));
+
+      push(42, { tblOp: paginationUpdate(3) });
+      restoredRead.flush({ table: [{ a: "restored" }], schema: [], rowCount: 30 });
+      http
+        .expectOne(req => req.url === pageUrl(42, "tblOp"))
+        .flush({ table: [{ a: "pushed" }], schema: [], rowCount: 3 });
+
+      expect(changes).toEqual([{}]);
+      expect(pages.map(page => page.table)).toEqual([[{ a: "pushed" }]]);
+    });
+
+    it("keeps them through a push that carries no result, and reads them still", () => {
+      service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
+
+      push(42, {});
+
+      expect(service.hasRestoredResults()).toBe(true);
+      const table = service.getPaginatedResultService("tblOp")!;
+      expect(table.getCurrentTotalNumTuples()).toBe(30);
+      table.selectPage(1, 10).subscribe();
+      http.expectOne(req => req.url === pageUrl(41, "tblOp")).flush({ table: [], schema: [], rowCount: 30 });
+    });
+
+    it("does not restore over results the computing unit has already pushed", () => {
+      push(42, { tblOp: paginationUpdate(3) });
+
+      service.restoreResults(41, { tblOp: paginationUpdate(30), vizOp: snapshotUpdate([{ a: 1 }]) }, {});
+
+      expect(service.hasRestoredResults()).toBe(false);
+      expect(service.hasAnyResult("vizOp")).toBe(false);
+      expect(service.getPaginatedResultService("tblOp")!.getCurrentTotalNumTuples()).toBe(3);
+    });
+
+    it("restores again once the results are cleared, as when another workflow opens", () => {
+      push(42, { tblOp: paginationUpdate(3) });
+      service.clearResults();
+
+      service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
+
+      expect(service.hasRestoredResults()).toBe(true);
+      expect(service.getPaginatedResultService("tblOp")!.getCurrentTotalNumTuples()).toBe(30);
+    });
+
+    it("announces each push that carries a result, so a restore still loading can stop", () => {
+      let pushes = 0;
+      service.getResultPushStream().subscribe(() => pushes++);
+
+      push(42, {});
+      push(42, { tblOp: paginationUpdate(3) });
+
+      expect(pushes).toBe(1);
+    });
+  });
 });
 
 describe("OperatorPaginationResultService", () => {

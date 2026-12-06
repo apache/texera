@@ -47,6 +47,8 @@ describe("WorkflowResultExportService", () => {
 
   let jointGraphWrapperSpy: Mocked<JointGraphWrapper>;
   let texeraGraphSpy: Mocked<WorkflowGraph>;
+  let resultUpdates: Subject<object>;
+  let resultsCleared: Subject<void>;
 
   beforeEach(() => {
     // Create spies for the required services
@@ -90,7 +92,16 @@ describe("WorkflowResultExportService", () => {
     ewSpy.getExecutionStateStream.mockReturnValue(of({ previous: {}, current: { state: ExecutionState.Completed } }));
     ewSpy.getExecutionState.mockReturnValue({ state: ExecutionState.Completed });
 
-    const wrSpy = { hasAnyResult: vi.fn(), getResultService: vi.fn(), getPaginatedResultService: vi.fn() };
+    resultUpdates = new Subject<object>();
+    resultsCleared = new Subject<void>();
+    const wrSpy = {
+      hasAnyResult: vi.fn(),
+      getResultService: vi.fn(),
+      getPaginatedResultService: vi.fn(),
+      hasRestoredResults: vi.fn().mockReturnValue(false),
+      getResultUpdateStream: vi.fn(() => resultUpdates.asObservable()),
+      getResultClearedStream: vi.fn(() => resultsCleared.asObservable()),
+    };
     const downloadSpy = {
       downloadOperatorsResult: vi.fn(),
       getWorkflowResultDownloadability: vi.fn(),
@@ -564,6 +575,39 @@ describe("WorkflowResultExportService", () => {
 
     it("keeps results non-exportable while a workflow is still executing", () => {
       setupAvailabilityCheck(ExecutionState.Running, true);
+
+      expect(service.hasResultToExportOnHighlightedOperators).toBe(false);
+      expect(service.hasResultToExportOnAllOperators.value).toBe(false);
+    });
+
+    // An export runs on the computing unit and reads its own latest execution, which may not be
+    // the one the results were restored from.
+    it("keeps results restored from result-service non-exportable", () => {
+      workflowResultServiceSpy.hasRestoredResults.mockReturnValue(true);
+      setupAvailabilityCheck(ExecutionState.Completed, true);
+
+      expect(service.hasResultToExportOnHighlightedOperators).toBe(false);
+      expect(service.hasResultToExportOnAllOperators.value).toBe(false);
+    });
+
+    // The first push replaces restored results and can arrive after the execution has completed.
+    it("works the flags out again when results the computing unit pushes replace restored ones", () => {
+      workflowResultServiceSpy.hasRestoredResults.mockReturnValue(true);
+      setupAvailabilityCheck(ExecutionState.Completed, true);
+
+      workflowResultServiceSpy.hasRestoredResults.mockReturnValue(false);
+      resultUpdates.next({});
+
+      expect(service.hasResultToExportOnHighlightedOperators).toBe(true);
+      expect(service.hasResultToExportOnAllOperators.value).toBe(true);
+    });
+
+    it("works the flags out again when the results are cleared", () => {
+      setupAvailabilityCheck(ExecutionState.Completed, true);
+
+      workflowResultServiceSpy.hasAnyResult.mockReturnValue(false);
+      workflowResultServiceSpy.getResultService.mockReturnValue(undefined);
+      resultsCleared.next();
 
       expect(service.hasResultToExportOnHighlightedOperators).toBe(false);
       expect(service.hasResultToExportOnAllOperators.value).toBe(false);
