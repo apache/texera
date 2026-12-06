@@ -23,7 +23,12 @@ import jakarta.annotation.security.RolesAllowed
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs._
 import org.apache.texera.auth.SessionUser
+<<<<<<< HEAD
 import org.apache.texera.config.ComputingUnitConfig
+=======
+import org.apache.texera.auth.util.{ComputingUnitAccess, OwnerAccess}
+import org.apache.texera.common.config.ComputingUnitConfig
+>>>>>>> 22dcfcfb2 (fix(computing-unit, access-control): ignore computing-unit grants while sharing is disabled (#9234))
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.SqlServer.withTransaction
 import org.apache.texera.dao.jooq.generated.Tables.COMPUTING_UNIT_USER_ACCESS
@@ -53,10 +58,7 @@ object ComputingUnitAccessResource {
     * @return boolean value indicating yes/no
     */
   def hasReadAccess(cuid: Integer, uid: Integer): Boolean = {
-    isOwner(cuid, uid) || getPrivilege(cuid, uid).eq(PrivilegeEnum.READ) || hasWriteAccess(
-      cuid,
-      uid
-    )
+    ComputingUnitAccess.getComputingUnitAccess(cuid, uid) != PrivilegeEnum.NONE
   }
 
   /**
@@ -67,7 +69,7 @@ object ComputingUnitAccessResource {
     * @return boolean value indicating yes/no
     */
   def hasWriteAccess(cuid: Integer, uid: Integer): Boolean = {
-    isOwner(cuid, uid) || getPrivilege(cuid, uid).eq(PrivilegeEnum.WRITE)
+    ComputingUnitAccess.getComputingUnitAccess(cuid, uid) == PrivilegeEnum.WRITE
   }
 
   /**
@@ -81,19 +83,6 @@ object ComputingUnitAccessResource {
     val workflowComputingUnitDao = new WorkflowComputingUnitDao(context.configuration())
     val unit = workflowComputingUnitDao.fetchOneByCuid(cuid)
     unit != null && unit.getUid.equals(uid)
-  }
-
-  def getPrivilege(cuid: Integer, uid: Integer): PrivilegeEnum = {
-    val computingUnitUserAccessDao = new ComputingUnitUserAccessDao(context.configuration())
-    val accessList = computingUnitUserAccessDao
-      .fetchByUid(uid)
-      .asScala
-      .find(_.getCuid.equals(cuid))
-
-    accessList match {
-      case Some(access) => access.getPrivilege
-      case None         => null
-    }
   }
 
   case class AccessEntry(email: String, name: String, privilege: EnumType) {}

@@ -134,6 +134,7 @@ lazy val AccessControlService = (project in file("access-control-service"))
   )
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test")
+  .settings(computingUnitSharingTestSettings)
 
 //This Scala module defines a pyb"..." macro-based DSL for composing Python code templates as an immutable PythonTemplateBuilder.
 //Used mainly for Python Native Operators
@@ -147,6 +148,30 @@ lazy val WorkflowCore = (project in file("common/workflow-core"))
   .dependsOn(DAO, Config, PyBuilder)
   .configs(Test)
   .dependsOn(DAO % "test->test") // test scope dependency
+// Fork the test JVM so the computing-unit sharing flag can be enabled: ComputingUnitConfig
+// reads computing-unit.conf's sharing.enabled as a load-time val (default false, overridable
+// only via the COMPUTING_UNIT_SHARING_ENABLED env var), and grant-based tests need it on. Also
+// run from the repo root so MockTexeraDB can resolve sql/texera_ddl.sql by relative path.
+// Each suite whose name ends with "SharingDisabledSpec" gets its own forked JVM without the
+// env var, since a load-time val cannot be switched off per test; all other suites share one.
+lazy val computingUnitSharingTestSettings = Seq(
+  Test / fork := true,
+  Test / envVars += "COMPUTING_UNIT_SHARING_ENABLED" -> "true",
+  Test / forkOptions := (Test / forkOptions).value
+    .withWorkingDirectory((ThisBuild / baseDirectory).value),
+  Test / testGrouping := {
+    val opts = (Test / forkOptions).value
+    val (disabled, enabled) =
+      (Test / definedTests).value.partition(_.name.endsWith("SharingDisabledSpec"))
+    val enabledGroup = Tests.Group("sharing-enabled", enabled, Tests.SubProcess(opts))
+    val disabledGroups = disabled.map { suite =>
+      val disabledOpts = opts.withEnvVars(opts.envVars - "COMPUTING_UNIT_SHARING_ENABLED")
+      Tests.Group(suite.name, Seq(suite), Tests.SubProcess(disabledOpts))
+    }
+    enabledGroup +: disabledGroups
+  }
+)
+
 lazy val ComputingUnitManagingService = (project in file("computing-unit-managing-service"))
   .dependsOn(WorkflowCore, Auth, Config)
   .settings(asfLicensingSettings)
@@ -162,6 +187,7 @@ lazy val ComputingUnitManagingService = (project in file("computing-unit-managin
       "com.fasterxml.jackson.core" % "jackson-databind" % jacksonVersion
     ) ++ nettyDependencyOverrides
   )
+  .settings(computingUnitSharingTestSettings)
 lazy val FileService = (project in file("file-service"))
   .settings(asfLicensingSettings)
   .dependsOn(WorkflowCore, Auth, Config)
@@ -214,6 +240,46 @@ lazy val WorkflowExecutionService = (project in file("amber"))
   )
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test") // test scope dependency
+<<<<<<< HEAD
+=======
+  .settings(
+    // WorkflowMetricsRecorderSpec asserts exact counts on the process-wide WorkflowMetrics
+    // instruments; run suites serially so a concurrent execution suite does not record into
+    // them mid-assertion.
+    Test / parallelExecution := false
+  )
+lazy val NotebookMigrationService = (project in file("notebook-migration-service"))
+  .dependsOn(Auth, Config, DAO, Resource, Observability)
+  .settings(commonModuleSettings)
+  .settings(
+    dependencyOverrides ++= Seq(
+      // override it as io.dropwizard 4 require 2.16.1 or higher
+      "com.fasterxml.jackson.module" %% "jackson-module-scala" % jacksonVersion
+    )
+  )
+  .dependsOn(DAO % "test->test") // test scope dependency
+
+lazy val ResultService = (project in file("result-service"))
+  .dependsOn(WorkflowCore, Auth, Config, Resource, Observability)
+  .settings(commonModuleSettings)
+  .configs(Test)
+  .dependsOn(DAO % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(WorkflowCore % "test->test") // reuse LocalHadoopIcebergCatalog in tests
+  .settings(
+    dependencyOverrides ++= Seq(
+      // override it as io.dropwizard 4 require 2.16.1 or higher
+      "com.fasterxml.jackson.module" %% "jackson-module-scala" % jacksonVersion,
+      "com.fasterxml.jackson.core" % "jackson-databind" % jacksonVersion,
+      "org.glassfish.jersey.core" % "jersey-common" % "3.0.12"
+    ) ++ nettyDependencyOverrides
+  )
+  .settings(computingUnitSharingTestSettings)
+
+// Regenerates docs/reference/operators/ from the operator descriptors.
+lazy val OperatorReferenceGenerator = (project in file("docs/operator-reference"))
+  .settings(coverageReportSettings)
+  .dependsOn(WorkflowOperator)
+>>>>>>> 22dcfcfb2 (fix(computing-unit, access-control): ignore computing-unit grants while sharing is disabled (#9234))
 
 // root project definition
 lazy val TexeraProject = (project in file("."))
