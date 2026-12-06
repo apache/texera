@@ -324,6 +324,7 @@ lazy val ResultService = (project in file("result-service"))
       "org.glassfish.jersey.core" % "jersey-common" % "3.0.12"
     ) ++ nettyDependencyOverrides
   )
+  .settings(computingUnitSharingTestSettings)
 
 // Regenerates docs/reference/operators/ from the operator descriptors.
 lazy val OperatorReferenceGenerator = (project in file("docs/operator-reference"))
