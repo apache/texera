@@ -38,7 +38,12 @@ import { catchError, concatMap, debounceTime, finalize, observeOn, takeUntil, ta
 import { CdkDragDrop, DragDropModule } from "@angular/cdk/drag-drop";
 import { isLeavingWorkspace, USER_WORKFLOW, workspaceCanvasUrl } from "../../../app-routing.constant";
 import { EditableLabelWrapperComponent } from "../../../common/formly/editable-label-wrapper/editable-label-wrapper.component";
-import { SUB_FIELD_VIEW_PROP, SubFieldView } from "../../../common/formly/sub-field-view";
+import {
+  FormRowOverride,
+  ROW_OVERRIDE_READER_PROP,
+  SUB_FIELD_VIEW_PROP,
+  SubFieldView,
+} from "../../../common/formly/sub-field-view";
 import { FormFieldBinding, Workflow, WorkflowContent } from "../../../common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
@@ -1322,8 +1327,10 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * and an eye on every row would be that many copies of one control, none following the others.
    * The first row this walk meets for a path carries the controls; later rows show the same name
    * and hidden state statically and follow the controls' edits (followersByPath), so the rows agree
-   * without a rebuild. A scalar array's rows are walked as rows, never as the input's root, so the
-   * input's own title box appears once, above them.
+   * without a rebuild. A section whose widget tells its rows apart also gets a per-row reader
+   * (props.rowOverrideOf), so each row may carry a name and an eye of its own, stored under
+   * `<section path>[<row id>]`. A scalar array's rows are walked as rows, never as the input's
+   * root, so the input's own title box appears once, above them.
    */
   private applyFieldOverrides(field: FormlyFieldConfig, binding: FormFieldBinding, schemaLabel: string): void {
     for (const key of [...this.followersByPath.keys()]) {
@@ -1429,6 +1436,14 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
           // applies; it is only hidden).
           node.resetOnHide = false;
         }
+      }
+      // A section whose widget tells its rows apart (the UDF parameter table, by parameter name)
+      // may name and hide each row on its own. The walk below cannot: it keys overrides by path
+      // with the row index dropped, so one entry covers every row, and the rows exist only once the
+      // widget has built them. So the section gets a reader instead, and the widget asks for each
+      // row's override itself and draws the controls (see FormRowOverride).
+      if (node.fieldArray) {
+        node.props = { ...node.props, [ROW_OVERRIDE_READER_PROP]: this.rowOverrideReader(binding, path) };
       }
       // A repeated section may build its row template on demand, once per row. Decorating the
       // object it returns is pointless -- the next row gets a fresh one. Wrap the builder instead,
@@ -1959,6 +1974,29 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     for (const node of this.followersByPath.get(WorkflowFormComponent.followerKey(bindingId, path)) ?? []) {
       node.props = { ...(node.props ?? {}), authorHidden: hidden };
     }
+  }
+
+  /**
+   * How a repeated section's widget reads and writes one row's override (props.rowOverrideOf, see
+   * applyFieldOverrides): the row's entry is keyed `<section path>[<row id>]`, beside the per-column
+   * ones, and goes through the same writers. While authoring the handle carries the form's own
+   * rename and hide writers for that path; a reader gets the stored name and hidden state and
+   * nothing to call.
+   */
+  private rowOverrideReader(binding: FormFieldBinding, sectionPath: string): (rowId: string) => FormRowOverride {
+    return (rowId: string) => {
+      const rowPath = `${sectionPath}[${rowId}]`;
+      const override = binding.overrides?.[rowPath] ?? {};
+      return {
+        authoring: this.authoring,
+        name: override.displayName ?? "",
+        hidden: override.hidden === true,
+        rename: this.authoring ? (name: string) => this.onSubFieldNamed(binding.id, rowPath, name) : undefined,
+        setHidden: this.authoring
+          ? (hidden: boolean) => this.onSubFieldHiddenAt(binding.id, rowPath, hidden)
+          : undefined,
+      };
+    };
   }
 
   /**

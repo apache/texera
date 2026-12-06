@@ -21,6 +21,7 @@ import { FormControl, FormGroup, UntypedFormArray } from "@angular/forms";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { FormlyFieldConfig } from "@ngx-formly/core";
+import type { FormRowOverride } from "../../../common/formly/sub-field-view";
 import type { Mock } from "vitest";
 import { vi as vitest } from "vitest";
 import { NotificationService } from "../../../common/service/notification/notification.service";
@@ -346,6 +347,9 @@ describe("UiUdfParametersComponent", () => {
       expect(component.columns).toBe(component.fieldColumns);
       expect(component.columnLabel(component.fieldColumns[1])).toBe("Name");
       expect(component.columnControls(component.fieldColumns[1])).toBeUndefined();
+      expect(component.headerShown).toBe(true);
+      expect(component.gridTemplate).toBeNull();
+      expect(component.rowLabel(0)).toBeUndefined();
       (component as any).field = { props: { operatorID: "op-form" } };
       expect(component.onFormView).toBe(true);
     });
@@ -441,10 +445,14 @@ describe("UiUdfParametersComponent", () => {
       populate(field);
       fixture.detectChanges();
 
-      // One name box and one eye per column, in the header, seeded from the first row.
+      // One name box per column, in the header, seeded from the first row; an eye for the two
+      // locked columns only -- the value is the row itself, hidden row by row (see rowLabel).
       expect(headerBoxes().map(box => box.value)).toEqual(["", "Parameter", ""]);
       expect(headerBoxes().map(box => box.placeholder)).toEqual(["Value", "Name", "Type"]);
-      expect(headerEyes()).toHaveLength(3);
+      expect(headerEyes().map(eye => eye.getAttribute("aria-label"))).toEqual([
+        "Hide the Name column from the form",
+        "Hide the Type column from the form",
+      ]);
       expect(fixture.nativeElement.querySelectorAll(".ui-udf-parameter-row.header .col-title")).toHaveLength(0);
       // Every cell of every row is told the label lives in the header, and is named as the heading
       // reads, not as the schema does ("Type", not "Attribute Type").
@@ -471,14 +479,14 @@ describe("UiUdfParametersComponent", () => {
 
       // The eye hides through that column's own callback; the column fades and stays in view (the
       // form publishes every column shown for an author); the eye says so; a second click un-hides.
-      headerEyes()[2].click();
+      headerEyes()[1].click();
       fixture.detectChanges();
       expect(type.props?.["setFieldHidden"]).toHaveBeenCalledWith(true);
       expect(type.props?.["authorHidden"]).toBe(true);
       expect(name.props?.["setFieldHidden"]).not.toHaveBeenCalled();
       expect(component.columns).toHaveLength(3);
       expect(fixture.nativeElement.querySelectorAll(".ui-udf-parameter-row.header .field-cell.dimmed")).toHaveLength(1);
-      const eye = headerEyes()[2];
+      const eye = headerEyes()[1];
       expect(eye.getAttribute("aria-pressed")).toBe("true");
       expect(eye.classList.contains("off")).toBe(true);
       expect(eye.getAttribute("title")).toBe("Hidden from the form");
@@ -486,8 +494,8 @@ describe("UiUdfParametersComponent", () => {
       fixture.detectChanges();
       expect(type.props?.["setFieldHidden"]).toHaveBeenLastCalledWith(false);
       expect(type.props?.["authorHidden"]).toBe(false);
-      expect(headerEyes()[2].getAttribute("aria-pressed")).toBe("false");
-      expect(headerEyes()[2].getAttribute("title")).toBe("Shown on the form");
+      expect(headerEyes()[1].getAttribute("aria-pressed")).toBe("false");
+      expect(headerEyes()[1].getAttribute("title")).toBe("Shown on the form");
       expect(fixture.nativeElement.querySelectorAll(".ui-udf-parameter-row.header .field-cell.dimmed")).toHaveLength(0);
     });
 
@@ -693,6 +701,328 @@ describe("UiUdfParametersComponent", () => {
 
       const first = component.columns;
       expect(component.columns).toBe(first);
+    });
+
+    // --- each row on its own: the form's label control over the row's value (rowLabel) ---
+
+    describe("titles and hides each row on its own, through the per-row reader the form leaves", () => {
+      const rowsNamed = (...names: string[]) => names.map(name => ({ attribute: { attributeName: name } }));
+
+      /**
+       * The form's per-row reader: every row alike, bar `stored` (what the author set for a row
+       * id), with the form's writers while authoring and nothing to call for a reader.
+       */
+      function reader(authoring: boolean, stored: Record<string, { name?: string; hidden?: boolean }> = {}) {
+        const rename = vitest.fn();
+        const setHidden = vitest.fn();
+        const rowOverrideOf = (rowId: string): FormRowOverride => ({
+          authoring,
+          name: stored[rowId]?.name ?? "",
+          hidden: stored[rowId]?.hidden === true,
+          rename: authoring ? rename : undefined,
+          setHidden: authoring ? setHidden : undefined,
+        });
+        return { rowOverrideOf, rename, setHidden };
+      }
+
+      /** A card's field as formly hands it to the widget: the rows are built from the template on populate. */
+      function card(
+        rows: object[],
+        rowOverrideOf: (rowId: string) => FormRowOverride,
+        template: () => FormlyFieldConfig = row
+      ): FormlyFieldConfig {
+        return { model: rows, props: { operatorID: "op-form", rowOverrideOf }, fieldArray: template, fieldGroup: [] };
+      }
+
+      const bodyRows = () =>
+        Array.from(
+          fixture.nativeElement.querySelectorAll(
+            ".ui-udf-parameter-row:not(.header):not(.draft)"
+          ) as NodeListOf<HTMLElement>
+        );
+      const rowBoxes = () =>
+        Array.from(fixture.nativeElement.querySelectorAll(".row-title-input") as NodeListOf<HTMLInputElement>);
+      const rowEyes = () =>
+        Array.from(fixture.nativeElement.querySelectorAll(".row-eye") as NodeListOf<HTMLButtonElement>);
+      const rowTitles = () =>
+        Array.from(fixture.nativeElement.querySelectorAll(".row-title") as NodeListOf<HTMLLabelElement>).map(title =>
+          title.textContent?.trim()
+        );
+
+      it("keeps a row's label on the row's field, so the widget formly renders finds what a detached populate recorded", () => {
+        // formly populates a field through a detached instance of its type before the rendered one
+        // exists; what that populate keeps on the instance never reaches the widget drawing the rows.
+        const field = card(rowsNamed("a"), reader(true, { a: { name: "Title" } }).rowOverrideOf);
+        TestBed.createComponent(UiUdfParametersComponent).componentInstance.onPopulate(field);
+        (component as any).field = field;
+        expect(component.rowLabel(0)).toEqual({ parameter: "a", override: expect.objectContaining({ name: "Title" }) });
+      });
+
+      it("drops a row's label once the row no longer names a parameter", () => {
+        const field = card(rowsNamed("a"), reader(true).rowOverrideOf);
+        populate(field);
+        expect(component.rowLabel(0)).toBeDefined();
+        (field as { model: unknown }).model = [{ value: "3" }];
+        populate(field);
+        expect(component.rowLabel(0)).toBeUndefined();
+      });
+
+      it("reads each row's override by its parameter's name, and leaves a row without one, and the panel, untitled", () => {
+        const { rowOverrideOf } = reader(true, { n_hvg: { name: "Genes", hidden: true } });
+        populate(card([...rowsNamed("n_hvg", "input_file"), { value: "3" }], rowOverrideOf));
+
+        expect(component.rowLabel(0)).toEqual({
+          parameter: "n_hvg",
+          override: expect.objectContaining({ authoring: true, name: "Genes", hidden: true }),
+        });
+        expect(component.rowLabel(1)).toEqual({
+          parameter: "input_file",
+          override: expect.objectContaining({ name: "", hidden: false }),
+        });
+        // A row without a parameter name has no id to read by; past the rows there is nothing.
+        expect(component.rowLabel(2)).toBeUndefined();
+        expect(component.rowLabel(3)).toBeUndefined();
+
+        // The panel leaves no reader, so its rows are the parameters, named by their Name cell.
+        populate({ model: rowsNamed("n_hvg"), fieldArray: row, fieldGroup: [] });
+        expect(component.rowLabel(0)).toBeUndefined();
+      });
+
+      it("leaves a row whose template declares no value cell as it is: titled, with nothing to put the title on", () => {
+        // The cells come from the operator's schema; a template without a value cell has no input
+        // for the title to name and no cell for the value guard to keep in view.
+        const nameOnly = (): FormlyFieldConfig => ({
+          fieldGroup: [{ key: "attribute", fieldGroup: [{ key: "attributeName" }, { key: "attributeType" }] }],
+        });
+        const field = card(rowsNamed("a"), reader(false).rowOverrideOf, nameOnly);
+        expect(() => populate(field)).not.toThrow();
+        expect(component.rowLabel(0)).toEqual({ parameter: "a", override: expect.objectContaining({ name: "" }) });
+        expect(component.valueCellId(field.fieldGroup![0])).toBeUndefined();
+      });
+
+      it("keeps a hidden row on screen, faded, for its author, and out of a reader's form", () => {
+        populate(card(rowsNamed("a", "b"), reader(true, { b: { hidden: true } }).rowOverrideOf));
+        expect([0, 1].map(index => component.rowShown(index))).toEqual([true, true]);
+        expect([0, 1].map(index => component.rowFaded(index))).toEqual([false, true]);
+
+        populate(card(rowsNamed("a", "b"), reader(false, { b: { hidden: true } }).rowOverrideOf));
+        expect([0, 1].map(index => component.rowShown(index))).toEqual([true, false]);
+        expect([0, 1].map(index => component.rowFaded(index))).toEqual([false, false]);
+
+        // A row with no override to read -- the panel's -- is shown, and never fades.
+        populate({ model: rowsNamed("a"), fieldArray: row, fieldGroup: [] });
+        expect(component.rowShown(0)).toBe(true);
+        expect(component.rowFaded(0)).toBe(false);
+      });
+
+      it("writes a row's title and hidden state onto its override first, then through the form's writers", () => {
+        const { rowOverrideOf, rename, setHidden } = reader(true);
+        populate(card(rowsNamed("a"), rowOverrideOf));
+        const { override } = component.rowLabel(0)!;
+
+        component.renameRow(override, { target: { value: "Alpha" } } as unknown as Event);
+        expect(override.name).toBe("Alpha");
+        expect(rename).toHaveBeenCalledWith("Alpha");
+
+        component.toggleRowHidden(override);
+        expect(override.hidden).toBe(true);
+        expect(setHidden).toHaveBeenCalledWith(true);
+        expect(component.rowFaded(0)).toBe(true);
+        component.toggleRowHidden(override);
+        expect(override.hidden).toBe(false);
+        expect(setHidden).toHaveBeenLastCalledWith(false);
+
+        // A reader's override has nothing to call; a write still lands on it and nothing breaks.
+        const readOnly = reader(false).rowOverrideOf("a");
+        component.renameRow(readOnly, { target: { value: "Beta" } } as unknown as Event);
+        component.toggleRowHidden(readOnly);
+        expect(readOnly).toEqual(expect.objectContaining({ name: "Beta", hidden: true }));
+      });
+
+      it("keeps the author's edits on a row populated again in the same mode, and reads afresh when the mode flips or the parameter changes", () => {
+        // A write replaces the binding the form's reader reads from, so a populate between full
+        // re-reads must not put the stored state back over what the author just typed.
+        const field = card(rowsNamed("a"), reader(true, { a: { name: "Stored" } }).rowOverrideOf);
+        populate(field);
+        component.renameRow(component.rowLabel(0)!.override, { target: { value: "Alpha" } } as unknown as Event);
+        component.toggleRowHidden(component.rowLabel(0)!.override);
+
+        populate(field);
+        expect(component.rowLabel(0)!.override).toEqual(expect.objectContaining({ name: "Alpha", hidden: true }));
+        expect(component.rowFaded(0)).toBe(true);
+
+        // Done: the mode flips, and a reader sees the stored state the form hands out now.
+        field.props = { ...field.props, rowOverrideOf: reader(false, { a: { name: "Stored" } }).rowOverrideOf };
+        populate(field);
+        expect(component.rowLabel(0)!.override).toEqual(
+          expect.objectContaining({ authoring: false, name: "Stored", hidden: false })
+        );
+        expect(component.rowFaded(0)).toBe(false);
+
+        // The parameter in this row is renamed in the code: its override starts afresh, in the
+        // same mode, rather than carrying the old parameter's title.
+        Object.assign(field, { model: rowsNamed("b") });
+        populate(field);
+        expect(component.rowLabel(0)).toEqual({ parameter: "b", override: expect.objectContaining({ name: "" }) });
+      });
+
+      it("draws the form's name box and eye over each row's value while authoring, and hides the row through them", () => {
+        const { rowOverrideOf, rename, setHidden } = reader(true, { n_hvg: { name: "Genes" } });
+        populate(card(rowsNamed("n_hvg", "input_file"), rowOverrideOf));
+        fixture.detectChanges();
+
+        expect(bodyRows().map(r => r.classList.contains("titled"))).toEqual([true, true]);
+        expect(rowBoxes().map(box => box.value)).toEqual(["Genes", ""]);
+        expect(rowBoxes().map(box => box.placeholder)).toEqual(["n_hvg", "input_file"]);
+        expect(rowEyes()).toHaveLength(2);
+        // Over the row's value, and nowhere else; no static title while authoring.
+        expect(bodyRows()[0].querySelectorAll(".field-cell:first-child .row-title-input")).toHaveLength(1);
+        expect(bodyRows()[0].querySelectorAll(".field-cell:not(:first-child) .row-title-input")).toHaveLength(0);
+        expect(rowTitles()).toEqual([]);
+        expect(bodyRows().map(r => r.querySelectorAll("formly-field").length)).toEqual([3, 3]);
+
+        const box = rowBoxes()[1];
+        box.value = "Input file";
+        box.dispatchEvent(new Event("input"));
+        expect(rename).toHaveBeenCalledWith("Input file");
+        expect(component.rowLabel(1)!.override.name).toBe("Input file");
+
+        const eye = rowEyes()[1];
+        expect(eye.getAttribute("aria-pressed")).toBe("false");
+        expect(eye.getAttribute("title")).toBe("Shown on the form");
+        eye.click();
+        fixture.detectChanges();
+        expect(setHidden).toHaveBeenCalledWith(true);
+        expect(rowEyes()[1].getAttribute("aria-pressed")).toBe("true");
+        expect(rowEyes()[1].classList.contains("off")).toBe(true);
+        expect(rowEyes()[1].getAttribute("title")).toBe("Hidden from the form");
+        // Hidden while authoring: the row stays, faded as a whole; the other row does not fade.
+        expect(bodyRows().map(r => r.classList.contains("row-hidden"))).toEqual([false, true]);
+        rowEyes()[1].click();
+        fixture.detectChanges();
+        expect(setHidden).toHaveBeenLastCalledWith(false);
+        expect(bodyRows()[1].classList.contains("row-hidden")).toBe(false);
+      });
+
+      it("shows a reader the author's title over each row, else the parameter's name, and no hidden row at all", () => {
+        const { rowOverrideOf } = reader(false, { n_hvg: { name: "Genes" }, model: { hidden: true } });
+        const field = card(rowsNamed("n_hvg", "input_file", "model"), rowOverrideOf);
+        populate(field);
+        // formly gives each cell an id; the title names the row's value by it, as the form's labels do.
+        component.getColumnField(field.fieldGroup![0], component.fieldColumns[0])!.id = "formly_1_value_0";
+        fixture.detectChanges();
+
+        expect(bodyRows()).toHaveLength(2);
+        expect(rowTitles()).toEqual(["Genes", "input_file"]);
+        expect(rowBoxes()).toHaveLength(0);
+        expect(rowEyes()).toHaveLength(0);
+        expect((fixture.nativeElement.querySelector(".row-title") as HTMLLabelElement).getAttribute("for")).toBe(
+          "formly_1_value_0"
+        );
+        expect(bodyRows().map(r => r.querySelectorAll("formly-field").length)).toEqual([3, 3]);
+      });
+
+      it("gives a form's rows tracks of their own, following the columns in view, and the panel the stylesheet's", () => {
+        const field = card(rowsNamed("a"), reader(false).rowOverrideOf);
+        field.props = { ...field.props, subFieldView: allShownForAuthor };
+        populate(field);
+        fixture.detectChanges();
+        expect(component.gridTemplate).toBe("minmax(240px, 1fr) 200px 160px");
+        const header = fixture.nativeElement.querySelector(".ui-udf-parameter-row.header") as HTMLElement;
+        expect(header.style.gridTemplateColumns).toBe("minmax(240px, 1fr) 200px 160px");
+        expect(bodyRows()[0].style.gridTemplateColumns).toBe("minmax(240px, 1fr) 200px 160px");
+
+        // A hidden column leaves no gap: the tracks follow the columns in view...
+        field.props = { ...field.props, subFieldView: renamedAndHidden };
+        expect(component.gridTemplate).toBe("minmax(240px, 1fr) 200px");
+        // ...and the draft row, which draws all three cells, gets all three tracks.
+        component.draftVisible = true;
+        fixture.detectChanges();
+        expect(component.gridTemplate).toBe("minmax(240px, 1fr) 200px 160px");
+        const draft = fixture.nativeElement.querySelector(".ui-udf-parameter-row.draft") as HTMLElement;
+        expect(draft.style.gridTemplateColumns).toBe("minmax(240px, 1fr) 200px 160px");
+        component.draftVisible = false;
+
+        populate({ model: rowsNamed("a"), fieldArray: row, fieldGroup: [] });
+        fixture.detectChanges();
+        expect(component.gridTemplate).toBeNull();
+        expect(bodyRows()[0].style.gridTemplateColumns).toBe("");
+      });
+
+      it("drops the heading when a reader is left with the value alone, since every row is titled", () => {
+        const valueAlone = {
+          value: { label: "", shown: true },
+          "attribute.attributeName": { label: "", shown: false },
+          "attribute.attributeType": { label: "", shown: false },
+        };
+        const field = card(rowsNamed("a"), reader(false).rowOverrideOf);
+        field.props = { ...field.props, subFieldView: valueAlone };
+        populate(field);
+        fixture.detectChanges();
+        expect(component.columns).toHaveLength(1);
+        expect(component.headerShown).toBe(false);
+        expect(fixture.nativeElement.querySelector(".ui-udf-parameter-row.header")).toBeNull();
+        expect(rowTitles()).toEqual(["a"]);
+
+        // With a locked column back in view there is a table to head again.
+        field.props = { ...field.props, subFieldView: renamedAndHidden };
+        fixture.detectChanges();
+        expect(component.headerShown).toBe(true);
+        expect(fixture.nativeElement.querySelector(".ui-udf-parameter-row.header")).not.toBeNull();
+
+        // Rows that are not titled -- no reader was left -- keep their heading over the lone column.
+        populate({
+          model: rowsNamed("a"),
+          props: { operatorID: "op-form", subFieldView: valueAlone },
+          fieldArray: row,
+          fieldGroup: [],
+        });
+        expect(component.headerShown).toBe(true);
+      });
+
+      it("never hides the value, which is the row itself: no eye on its heading, and an override hiding it is not followed", () => {
+        // An author: the walk marked the value cells hidden (an override stored while the heading
+        // still offered an eye). The mark is lifted, and the heading offers no eye to put it back.
+        const first = authoredRow();
+        const later = authoredRow(false);
+        for (const r of [first, later]) r.fieldGroup![0].props!["authorHidden"] = true;
+        populate({
+          model: [...model, { value: "7", attribute: { attributeName: "limit", attributeType: "integer" } }],
+          props: { operatorID: "op-form", subFieldView: allShownForAuthor, rowOverrideOf: reader(true).rowOverrideOf },
+          fieldArray: () => first,
+          fieldGroup: [first, later],
+        });
+        fixture.detectChanges();
+        expect(headerBoxes()).toHaveLength(3);
+        expect(headerEyes().map(eye => eye.getAttribute("aria-label"))).toEqual([
+          "Hide the Name column from the form",
+          "Hide the Type column from the form",
+        ]);
+        expect(component.columnHidden(component.fieldColumns[0])).toBe(false);
+        expect([first, later].map(r => r.fieldGroup![0].props!["authorHidden"])).toEqual([false, false]);
+        expect(fixture.nativeElement.querySelectorAll(".ui-udf-parameter-row.header .field-cell.dimmed")).toHaveLength(
+          0
+        );
+
+        // A reader: the form published the value out of view and hid its cells. The column stays,
+        // first, under one identity while nothing changes, and its cells are drawn.
+        const hiddenValue = () => {
+          const r = row();
+          r.fieldGroup![0].hide = true;
+          return r;
+        };
+        const readerCard = card(rowsNamed("threshold"), reader(false).rowOverrideOf, hiddenValue);
+        readerCard.props = {
+          ...readerCard.props,
+          subFieldView: { ...renamedAndHidden, value: { label: "", shown: false } },
+        };
+        expect(populate(readerCard)).toEqual(["Value", "Parameter"]);
+        expect(component.columns).toBe(component.columns);
+        expect(readerCard.fieldGroup![0].fieldGroup![0].hide).toBe(false);
+        fixture.detectChanges();
+        expect(bodyRows()[0].querySelectorAll("formly-field")).toHaveLength(2);
+        expect(rowTitles()).toEqual(["threshold"]);
+      });
     });
 
     it("locks the value cells of a read-only reader's card", () => {

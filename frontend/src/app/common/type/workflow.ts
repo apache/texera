@@ -43,7 +43,9 @@ export interface FormFieldBinding {
   displayName: string;
   helpText?: string;
   /** Per-sub-field overrides within the property, keyed by field path (`alias`, `predicates.value`
-   *  -- array indices dropped, so one entry covers every row). Only where the author changed it. */
+   *  -- array indices dropped, so one entry covers every row), or by `<section path>[<row id>]` for
+   *  one row of a repeated section whose widget tells its rows apart (the UDF parameter table, by
+   *  parameter name; see FormRowOverride in sub-field-view). Only where the author changed it. */
   overrides?: { [path: string]: FormFieldOverride };
 }
 
