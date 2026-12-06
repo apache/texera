@@ -1,0 +1,333 @@
+{
+  "formatVersion": 1,
+  "workflowId": {
+    "id": "7"
+  },
+  "executionId": {
+    "id": "42"
+  },
+  "settings": {
+    "dataTransferBatchSize": 100,
+    "executionMode": "MATERIALIZED",
+    "outputPortsNeedingStorage": [
+      {
+        "opId": {
+          "logicalOpId": {
+            "id": "agg"
+          },
+          "layerName": "globalAgg"
+        }
+      },
+      {
+        "opId": {
+          "logicalOpId": {
+            "id": "udf"
+          },
+          "layerName": "main"
+        }
+      }
+    ]
+  },
+  "warehouse": "my-warehouse",
+  "schemas": [
+    {
+      "attributes": [
+        {
+          "attributeName": "Key",
+          "attributeType": "STRING"
+        }
+      ]
+    },
+    {
+      "attributes": [
+        {
+          "attributeName": "Ünïcode STRING",
+          "attributeType": "STRING"
+        },
+        {
+          "attributeName": "Ünïcode INTEGER",
+          "attributeType": "INTEGER"
+        },
+        {
+          "attributeName": "Ünïcode LONG",
+          "attributeType": "LONG"
+        },
+        {
+          "attributeName": "Ünïcode DOUBLE",
+          "attributeType": "DOUBLE"
+        },
+        {
+          "attributeName": "Ünïcode BOOLEAN",
+          "attributeType": "BOOLEAN"
+        },
+        {
+          "attributeName": "Ünïcode TIMESTAMP",
+          "attributeType": "TIMESTAMP"
+        },
+        {
+          "attributeName": "Ünïcode BINARY",
+          "attributeType": "BINARY"
+        },
+        {
+          "attributeName": "Ünïcode LARGE_BINARY",
+          "attributeType": "LARGE_BINARY"
+        },
+        {
+          "attributeName": "Ünïcode ANY",
+          "attributeType": "ANY"
+        }
+      ]
+    }
+  ],
+  "operators": [
+    {
+      "id": {
+        "logicalOpId": {
+          "id": "agg"
+        },
+        "layerName": "globalAgg"
+      },
+      "opExecInitInfo": {
+        "opExecWithClassName": {
+          "className": "org.example.OpExec",
+          "descString": "{}"
+        }
+      },
+      "parallelizable": true,
+      "partitionRequirement": [
+        {
+          "partition": {
+            "single": {}
+          }
+        }
+      ],
+      "outputPartitionRule": {
+        "firstInput": {}
+      },
+      "inputPorts": [
+        {
+          "port": {
+            "id": {
+              "internal": true
+            }
+          },
+          "schema": 0
+        }
+      ],
+      "outputPorts": [
+        {
+          "port": {
+            "mode": "SINGLE_SNAPSHOT",
+            "reuseStorage": true
+          },
+          "schema": 0
+        }
+      ]
+    },
+    {
+      "id": {
+        "logicalOpId": {
+          "id": "agg"
+        },
+        "layerName": "localAgg"
+      },
+      "opExecInitInfo": {
+        "opExecWithClassName": {
+          "className": "org.example.OpExec",
+          "descString": "{}"
+        }
+      },
+      "parallelizable": true,
+      "outputPartitionRule": {
+        "keepKeyedInput": {}
+      },
+      "inputPorts": [
+        {
+          "port": {},
+          "schema": 0
+        }
+      ],
+      "outputPorts": [
+        {
+          "port": {
+            "id": {
+              "internal": true
+            }
+          },
+          "schema": 0
+        }
+      ],
+      "requiresMaterializedExecution": true,
+      "isLoopStart": true
+    },
+    {
+      "id": {
+        "logicalOpId": {
+          "id": "scan"
+        },
+        "layerName": "main"
+      },
+      "opExecInitInfo": {
+        "opExecWithClassName": {
+          "className": "org.example.ScanOpExec",
+          "descString": "{\"file\":\"résumé.csv\"}"
+        }
+      },
+      "locationPreference": "PREFER_COORDINATOR",
+      "outputPartitionRule": {
+        "firstInput": {}
+      },
+      "outputPorts": [
+        {
+          "port": {
+            "displayName": "rows"
+          },
+          "schema": 1
+        }
+      ]
+    },
+    {
+      "id": {
+        "logicalOpId": {
+          "id": "udf"
+        },
+        "layerName": "main"
+      },
+      "opExecInitInfo": {
+        "opExecWithCode": {
+          "code": "print('héllo')\nyield tuple_\n",
+          "language": "python"
+        }
+      },
+      "parallelizable": true,
+      "locationPreference": "ROUND_ROBIN",
+      "partitionRequirement": [
+        {
+          "partition": {
+            "hash": {
+              "attributeNames": [
+                "Key"
+              ]
+            }
+          }
+        },
+        {}
+      ],
+      "outputPartitionRule": {
+        "fixed": {
+          "range": {
+            "attributeNames": [
+              "Key"
+            ],
+            "rangeMin": "-9223372036854775808",
+            "rangeMax": "9223372036854775807"
+          }
+        }
+      },
+      "inputPorts": [
+        {
+          "port": {
+            "displayName": "left",
+            "disallowMultiLinks": true
+          },
+          "schema": 1
+        },
+        {
+          "port": {
+            "id": {
+              "id": 1
+            },
+            "displayName": "right",
+            "dependencies": [
+              {}
+            ]
+          },
+          "schema": 1
+        }
+      ],
+      "outputPorts": [
+        {
+          "port": {
+            "blocking": true,
+            "mode": "SET_DELTA"
+          },
+          "schema": 0
+        }
+      ],
+      "isOneToManyOp": true,
+      "suggestedWorkerNum": 3,
+      "repositoryMounts": [
+        "dataset-1:d4t4",
+        "model-1:m0d3l"
+      ],
+      "pveName": "my-env"
+    }
+  ],
+  "links": [
+    {
+      "fromOpId": {
+        "logicalOpId": {
+          "id": "agg"
+        },
+        "layerName": "localAgg"
+      },
+      "fromPortId": {
+        "internal": true
+      },
+      "toOpId": {
+        "logicalOpId": {
+          "id": "agg"
+        },
+        "layerName": "globalAgg"
+      },
+      "toPortId": {
+        "internal": true
+      }
+    },
+    {
+      "fromOpId": {
+        "logicalOpId": {
+          "id": "scan"
+        },
+        "layerName": "main"
+      },
+      "toOpId": {
+        "logicalOpId": {
+          "id": "udf"
+        },
+        "layerName": "main"
+      },
+      "toPortId": {
+        "id": 1
+      }
+    },
+    {
+      "fromOpId": {
+        "logicalOpId": {
+          "id": "scan"
+        },
+        "layerName": "main"
+      },
+      "toOpId": {
+        "logicalOpId": {
+          "id": "udf"
+        },
+        "layerName": "main"
+      }
+    },
+    {
+      "fromOpId": {
+        "logicalOpId": {
+          "id": "udf"
+        },
+        "layerName": "main"
+      },
+      "toOpId": {
+        "logicalOpId": {
+          "id": "agg"
+        },
+        "layerName": "localAgg"
+      }
+    }
+  ]
+}

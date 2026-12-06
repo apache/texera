@@ -21,7 +21,7 @@ package org.apache.texera.web.service
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.state.StateReferencing.literalReferences
-import org.apache.texera.amber.core.storage.RepositoryMountManager
+import org.apache.texera.amber.core.storage.{RepositoryMountManager, RepositoryVersionResolver}
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
 import org.apache.texera.amber.engine.architecture.coordinator.{UpdateExecutorCompleted, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
@@ -30,6 +30,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.udf.{UdfRepositoryDirectories, UdfUiParameterSupport}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.web.SubscriptionManager
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
@@ -40,13 +41,16 @@ import org.apache.texera.web.model.websocket.response.{
 }
 import org.apache.texera.web.storage.{ExecutionReconfigurationStore, ExecutionStateStore}
 
+import java.nio.file.Path
 import java.util.UUID
 import scala.util.{Failure, Success, Try}
 
 class ExecutionReconfigurationService(
     client: AmberClient,
     stateStore: ExecutionStateStore,
-    workflow: Workflow
+    workflow: Workflow,
+    // looks up the datasets and models that a changed UDF names
+    repositories: RepositoryVersionResolver
 ) extends SubscriptionManager {
 
   // monitors notification from the engine that a reconfiguration on a worker is completed
@@ -75,14 +79,24 @@ class ExecutionReconfigurationService(
       // An operator that throws instead of returning Failure, such as one without a
       // runtimeReconfiguration override, is reported as a rejected edit the same way.
       val reconfiguredPhysicalOp =
-        Try(
-          currentOp.runtimeReconfiguration(
-            workflow.context.workflowId,
-            workflow.context.executionId,
-            currentOp,
-            newOp
-          )
-        ).flatten
+        Try {
+          // The changed operator joins a plan that names everything, so what it names is looked up.
+          newOp match {
+            case udf: UdfUiParameterSupport => udf.lookUpResources(repositories)
+            case _                          =>
+          }
+          currentOp
+            .runtimeReconfiguration(
+              workflow.context.workflowId,
+              workflow.context.executionId,
+              currentOp,
+              newOp
+            )
+            .map {
+              case (op, stateTransferFunc) =>
+                (UdfRepositoryDirectories.putInto(op, directoryOf), stateTransferFunc)
+            }
+        }.flatten
       reconfiguredPhysicalOp match {
         case Failure(exception) =>
           val reason = Option(exception.getMessage).getOrElse(exception.toString)
@@ -125,8 +139,8 @@ class ExecutionReconfigurationService(
     val updateExecutorRequests = reconfigurations.map {
       case (op, _) =>
         // An edited UDF may now name a repository, and its code already refers to the mount.
-        ensureMounted(op.mountLocators)
-        UpdateExecutorRequest(op.id, op.executableOpExecInitInfo)
+        op.repositoryMounts.foreach(mounts => ensureMounted(mounts.locators))
+        UpdateExecutorRequest(op.id, op.opExecInitInfo)
     }
     dispatch(
       WorkflowReconfigureRequest(
@@ -141,7 +155,8 @@ class ExecutionReconfigurationService(
     )
   }
 
-  // Seam for unit testing without a computing unit to mount into.
+  // Seams for unit testing without a computing unit to mount into.
+  protected def directoryOf(locator: String): Path = RepositoryMountManager.mountPointOf(locator)
   protected def ensureMounted(locators: Set[String]): Unit =
     RepositoryMountManager.ensureAllMounted(locators)
 

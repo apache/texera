@@ -17,19 +17,15 @@
  * under the License.
  */
 
-package org.apache.texera.common.compiler
+package org.apache.texera.amber.core.storage
 
-/**
-  * Controls how the compiler reacts to a per-operator compilation error.
-  *
-  *   - [[CompilationErrorHandling.Lenient]] collects every error and returns them in the result,
-  *     with `physicalPlan = None` when any error occurred. Used for editing-time validation.
-  *   - [[CompilationErrorHandling.Strict]] throws on the first error — during file resolution,
-  *     logical-to-physical expansion, and schema propagation. Used before execution.
-  */
-sealed trait CompilationErrorHandling
+/** Looks up the repository that holds a version of a dataset or model. */
+trait RepositoryVersionResolver {
 
-object CompilationErrorHandling {
-  case object Lenient extends CompilationErrorHandling
-  case object Strict extends CompilationErrorHandling
+  /**
+    * @param versionPath /<dataset|model>/ownerEmail/resourceName/versionName
+    * @return the name of the repository, and the hash of the version's commit
+    * @throws org.apache.commons.vfs2.FileNotFoundException if the path does not resolve to a version
+    */
+  def resolve(versionPath: String): (String, String)
 }

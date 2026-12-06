@@ -19,21 +19,8 @@
 
 package org.apache.texera.amber.core.workflow
 
-import org.apache.texera.amber.core.executor.OpExecInitInfo
-
 /**
-  * Setup an operator leaves until its execution starts.
-  *
-  * Compilation runs again on every edit of a workflow, so anything expensive there is paid far
-  * more often than the workflow is run; and some answers — a directory inside the computing unit
-  * that will run the operator — only exist at run time. Implementations must be idempotent: the
-  * engine may ask more than once, and a region that re-executes asks again.
+  * An execution as the engine gets it: the physical plan, and the workflow, the settings and the
+  * warehouse that it is executed with. [[PhysicalPlanCodec]] writes it as text and reads it back.
   */
-trait ExecutionTimeBinding {
-
-  /** Executor initialization info with every late-bound value in place. */
-  def opExecInitInfo: OpExecInitInfo
-
-  /** Repositories, as "<repositoryName>:<commitHash>", to mount before the operator runs. */
-  def mountLocators: Set[String]
-}
+final case class ExecutionPlan(context: WorkflowContext, plan: PhysicalPlan)
