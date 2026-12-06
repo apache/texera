@@ -1,0 +1,237 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Deploys the Helm chart into a k3d cluster and drives one user flow through the
+# gateway: upload a dataset, create a workflow, run it on a Kubernetes computing
+# unit, and check its result. A pull request builds the images it deploys from its
+# own checkout; the nightly and manual runs deploy published images.
+name: K8s integration test
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_registry:
+        description: 'Registry prefix of the Texera images (e.g., ghcr.io/apache, docker.io/apache)'
+        required: false
+        default: 'ghcr.io/apache'
+        type: string
+      image_tag:
+        description: 'Tag of the Texera images'
+        required: false
+        default: 'latest'
+        type: string
+  # Once the nightly build has published fresh ghcr.io/apache/*:latest images.
+  workflow_run:
+    workflows: ['Build and push images']
+    types: [completed]
+  pull_request:
+    paths:
+      - 'bin/k8s/**'
+      - '.github/workflows/k8s-integration-test.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  K3D_VERSION: v5.9.0
+  HELM_VERSION: v4.3.0
+  KUBECTL_VERSION: v1.35.5
+  # Where a pull request's own images are tagged. Not a real registry: the k3d job
+  # imports them into the cluster, and the chart's IfNotPresent then never pulls.
+  CI_IMAGE_REGISTRY: texera-ci
+  CI_IMAGE_TAG: pr
+
+jobs:
+  # The images import common/dao's generated JOOQ code, so generate it once for every
+  # image build, as build-and-push-images.yml does.
+  generate-jooq:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      JAVA_OPTS: -Xms2048M -Xmx2048M -Xss6M -XX:ReservedCodeCacheSize=256M -Dfile.encoding=UTF-8
+      JVM_OPTS: -Xms2048M -Xmx2048M -Xss6M -XX:ReservedCodeCacheSize=256M -Dfile.encoding=UTF-8
+    steps:
+      - name: Checkout Texera
+        uses: actions/checkout@v7
+
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: 17
+
+      - name: Setup sbt launcher
+        uses: sbt/setup-sbt@67d461eba2c4753196c230e02da850757ba4775e # v1.5.14
+
+      - uses: coursier/cache-action@95e5b1029b6b86e7bac033ee44a0697d8a527d2d # v8.1.1
+        with:
+          extraSbtFiles: '["*.sbt", "project/**.{scala,sbt}", "project/build.properties" ]'
+
+      - name: Start PostgreSQL
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo sed -i 's/host    all             all             127.0.0.1\/32            scram-sha-256/host    all             all             127.0.0.1\/32            md5/' /etc/postgresql/*/main/pg_hba.conf
+          sudo systemctl restart postgresql
+          sleep 2
+
+      - name: Create databases
+        run: |
+          PGPASSWORD=postgres psql -h localhost -U postgres -f sql/texera_ddl.sql
+          PGPASSWORD=postgres psql -h localhost -U postgres -f sql/iceberg_postgres_catalog.sql
+          PGPASSWORD=postgres psql -h localhost -U postgres -f sql/texera_lakefs.sql
+
+      - name: Generate JOOQ code
+        run: sbt DAO/jooqGenerate
+
+      - name: Upload JOOQ generated code
+        uses: actions/upload-artifact@v7
+        with:
+          name: jooq-code
+          path: common/dao/src/main/scala/org/apache/texera/dao/jooq/generated/
+          retention-days: 1
+
+  # Builds the images the CI values deploy (helm template with values-ci.yaml lists
+  # them) from the pull request's code, and hands them to the k3d job as archives.
+  build-images:
+    if: github.event_name == 'pull_request'
+    needs: generate-jooq
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { dockerfile: texera-web-application, image: texera-dashboard-service }
+          - { dockerfile: computing-unit-master, image: texera-workflow-execution-coordinator }
+          - { dockerfile: access-control-service, image: texera-access-control-service }
+          - { dockerfile: config-service, image: texera-config-service }
+          - { dockerfile: file-service, image: texera-file-service }
+          - { dockerfile: result-service, image: texera-result-service }
+          - { dockerfile: workflow-compiling-service, image: texera-workflow-compiling-service }
+          - { dockerfile: workflow-computing-unit-managing-service, image: texera-workflow-computing-unit-managing-service }
+    steps:
+      - name: Checkout Texera
+        uses: actions/checkout@v7
+
+      - name: Download JOOQ generated code
+        uses: actions/download-artifact@v8
+        with:
+          name: jooq-code
+          path: common/dao/src/main/scala/org/apache/texera/dao/jooq/generated/
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.33.1
+
+      # Reads the nightly build's layer cache but never writes it, so a pull request
+      # cannot evict or overwrite what the published images are built from.
+      - name: Build ${{ matrix.image }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: bin/dockerfiles/${{ matrix.dockerfile }}.dockerfile
+          platforms: linux/amd64
+          tags: ${{ env.CI_IMAGE_REGISTRY }}/${{ matrix.image }}:${{ env.CI_IMAGE_TAG }}
+          outputs: type=docker,dest=${{ runner.temp }}/${{ matrix.image }}.tar
+          cache-from: type=gha,scope=${{ matrix.image }}-amd64
+
+      - name: Upload ${{ matrix.image }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}/${{ matrix.image }}.tar
+          compression-level: 0
+          retention-days: 1
+
+  k3d:
+    needs: build-images
+    runs-on: ubuntu-latest
+    # A pull request runs only on the images it built. A manually dispatched image
+    # build pushes some other tag, so only the nightly one leaves `latest` worth testing.
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'pull_request' && needs.build-images.result == 'success') ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'schedule' &&
+         github.event.workflow_run.conclusion == 'success'))
+    timeout-minutes: 60
+    env:
+      DIAGNOSTICS_DIR: ${{ github.workspace }}/k8s-integration-diagnostics
+    steps:
+      - name: Checkout Texera
+        uses: actions/checkout@v7
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
+          df -h /
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install test dependencies
+        run: python -m pip install -r bin/k8s/tests/integration/requirements.txt
+
+      - name: Install k3d, kubectl and helm
+        run: |
+          bin_dir="$RUNNER_TEMP/k8s-tools"
+          mkdir -p "$bin_dir"
+          curl -fsSL --retry 5 -o "$bin_dir/k3d" \
+            "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          curl -fsSL --retry 5 -o "$bin_dir/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 5 "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
+            | tar -xz -C "$bin_dir" --strip-components=1 linux-amd64/helm
+          chmod +x "$bin_dir/k3d" "$bin_dir/kubectl" "$bin_dir/helm"
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+      - name: Download the pull request's images
+        if: github.event_name == 'pull_request'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+
+      - name: Deploy to k3d and run the integration test
+        env:
+          IMAGE_REGISTRY: ${{ github.event_name == 'pull_request' && env.CI_IMAGE_REGISTRY || github.event.inputs.image_registry || 'ghcr.io/apache' }}
+          IMAGE_TAG: ${{ github.event_name == 'pull_request' && env.CI_IMAGE_TAG || github.event.inputs.image_tag || 'latest' }}
+          IMAGE_ARCHIVES_DIR: ${{ github.event_name == 'pull_request' && format('{0}/images', runner.temp) || '' }}
+        run: bin/k8s/tests/integration/run_k3d_integration_test.sh
+
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: k8s-integration-diagnostics
+          path: ${{ env.DIAGNOSTICS_DIR }}
+          retention-days: 7
