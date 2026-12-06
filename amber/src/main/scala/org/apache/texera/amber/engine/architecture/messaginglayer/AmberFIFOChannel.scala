@@ -87,6 +87,9 @@ class AmberFIFOChannel(val channelId: ChannelIdentity) extends AmberLogging {
 
   def hasMessage: Boolean = fifoQueue.nonEmpty
 
+  /** Whether a message is queued, or stashed ahead of a gap, so this channel is not drained yet. */
+  def hasPendingMessage: Boolean = fifoQueue.nonEmpty || ofoMap.nonEmpty
+
   def enable(isEnabled: Boolean): Unit = {
     this.enabled = isEnabled
   }
