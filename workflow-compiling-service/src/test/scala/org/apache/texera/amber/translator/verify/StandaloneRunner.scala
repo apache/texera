@@ -80,7 +80,6 @@ object StandaloneRunner extends LazyLogging {
       outputPortCount: Int,
       workDir: Path,
       pythonExe: String = resolvePython(),
-      exactIntegers: Boolean = false,
       outputSchemas: Map[PortIdentity, Schema] = Map.empty
   ): Result = {
     val gen = opDesc match {
@@ -110,7 +109,6 @@ object StandaloneRunner extends LazyLogging {
         gen.standaloneHelpers() ++ gen.standaloneInputAdapter().map(_.definition),
         gen.standaloneInputAdapter().map(_.name),
         gen.standaloneImports(),
-        exactIntegers,
         declaredOutputColumns(outputSchemas, outputPaths.keys.toSeq, IntegralTypes),
         declaredOutputColumns(outputSchemas, outputPaths.keys.toSeq, Set(AttributeType.DOUBLE)),
         gen.standaloneSourceName()
@@ -154,7 +152,6 @@ object StandaloneRunner extends LazyLogging {
         Seq.empty,
         None,
         Seq.empty,
-        exactIntegers = false,
         declaredOutputColumns(schemas, outputPaths.keys.toSeq, IntegralTypes),
         declaredOutputColumns(schemas, outputPaths.keys.toSeq, Set(AttributeType.DOUBLE)),
         None
@@ -236,7 +233,6 @@ object StandaloneRunner extends LazyLogging {
       helpers: Seq[String],
       inputAdapter: Option[String],
       imports: Seq[String],
-      exactIntegers: Boolean,
       integralOutputs: Map[Int, Seq[String]],
       doubleOutputs: Map[Int, Seq[String]],
       sourceFileName: Option[String]
@@ -334,9 +330,8 @@ object StandaloneRunner extends LazyLogging {
     // Both paths have to be handed the same numbers. `read_json` parses a column
     // holding a null through float64, so a LONG of 9007199254740993 arrives as
     // 9007199254740992 while the engine still has the tuple. Python's json reads
-    // it exactly. Only for a JVM Path A: a Python operator's own table goes
-    // through pandas too, so there the float is what BOTH sides see.
-    if (exactIntegers) {
+    // it exactly. A Python operator's own table keeps such a column as Int64 too.
+    if (inputs.nonEmpty) {
       sb.append("def _texera_exact_ints(_path, _columns):\n")
       sb.append("    _values = {_c: [] for _c in _columns}\n")
       sb.append("    with open(_path, 'r', encoding='utf-8') as _f:\n")
@@ -573,7 +568,7 @@ object StandaloneRunner extends LazyLogging {
         // Only where the reader lost the value: a column with no holes already
         // came back exact, and replacing it would hand the operator a nullable
         // dtype the run never had.
-        if (exactIntegers) integerColumns(path) match {
+        integerColumns(path) match {
           case Seq() => ()
           case cols =>
             val names = cols.map(py).mkString(", ")
