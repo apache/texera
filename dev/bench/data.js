@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796474638803,
+  "lastUpdate": 1796561643236,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -25698,6 +25698,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 728.3666909841953,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kary Zheng",
+            "username": "kz930",
+            "email": "150742834+kz930@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "2865b3e74ea622749874474287ec2e5033292571",
+          "message": "docs: say what a new operator owes beyond its own code (#8459)\n\n### What changes were proposed in this PR?\n\nA page for contributors adding an operator, covering what the existing\nJava and\nPython guides do not: declaring the output schema, stating a constraint\non every\nconfig property, writing the standalone Python fragment the exporter\nneeds,\ngetting a green verification run, and recording a run that cannot\nhappen.\n\nTwo diagrams carry the shape of the translation and of the two compared\npaths.\n\n`AGENTS.md` gains a line on the same footing: the Python venv has to be\nrebuilt from the requirement files when they change, since CI builds its\ninterpreter from them on every run and a stale one tests versions the\nproduct\nnever sees.\n\nEach rule here was read out of the code rather than recalled, which\ncorrected\nthree things a reader would otherwise have been told wrong. Numeric\nbounds come\nfrom a field's `@JsonSchemaInject`, not from `@Min` and `@Max`, which\nnothing in\nthe repository uses and whose upper bound the configuration generator\nnever\nreads. A `pattern` is read both by the browser and by that generator,\nand only\nthe second matches whole strings, so an unanchored one does not mean the\nsame\nthing to both. And `WCS_TEST_FILTER` is how CI splits its two jobs, not\nsomething a local run sets.\n\n### Any related issues, documentation, discussions?\n\nPart of #8325, 27 of 27; that issue lists the set in order.\n\nCloses #8458, the task this change is the whole of.\n\nThe two guides this one sits beside are\n`guide-to-implement-java-operator` and\n`guide-to-implement-python-operator`;\nthey cover the operator's own logic, and stop there. `getOutputSchemas`\nappears\nin neither, although every operator must implement it, and a schema that\ndisagrees with what the executor emits fails at run time rather than at\ncompile\ntime.\n\n### How was this PR tested?\n\nDocumentation only, so there is nothing to run. Every claim in it was\nchecked\nagainst the code it describes rather than against memory: the annotation\nnames\nagainst their declarations, the fill rules against `ConfigGenerator`,\nthe\nenvironment variables against `build.sbt` and the CI workflow, and the\ntwo\nimage references and two internal links against the files they name.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (Opus 5)\n\n---------\n\nCo-authored-by: Claude Opus 5 (1M context) <noreply@anthropic.com>",
+          "timestamp": "2026-12-06T05:54:41Z",
+          "url": "https://github.com/apache/texera/commit/2865b3e74ea622749874474287ec2e5033292571"
+        },
+        "date": 1796561642536,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 659.2576629303126,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1324.9479378137191,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1457.2223780205416,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 833.7014927861671,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1356.6566519715198,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1480.753642661922,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 886.6229096774912,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1408.556855053832,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1464.7028382169622,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 769.2893624509409,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1096.5776727189573,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1149.5850082132022,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 824.0586283235439,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1122.0154679295333,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1157.3921426843388,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 833.6956616363588,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1094.8977057255242,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1122.5400870838578,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 500.43807811387154,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 594.6258261381105,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 602.4850876492309,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 485.8324821845818,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 592.3032339653898,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 591.0577098270668,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 481.3242522438581,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 554.6655914555528,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 560.6720476663014,
             "unit": "tuples/sec"
           }
         ]
