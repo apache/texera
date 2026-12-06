@@ -51,6 +51,53 @@ export interface LogicalPlan {
   opsToReuseResult?: string[];
 }
 
+const executionCreatedSchema = z.object({ eid: z.number().int() });
+
+// The Dashboard Service writes each operator's error as a WorkflowFatalError; only its message is read.
+const executionNotCreatedSchema = z.object({
+  message: z.string(),
+  operatorErrors: z.record(z.object({ message: z.string() })).nullish(),
+});
+
+/** The id of the execution that the Dashboard Service created, from its answer. */
+export function parseExecutionCreated(input: unknown): number {
+  const parsed = executionCreatedSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new Error(`Invalid create-execution response: ${parsed.error.message}`);
+  }
+  return parsed.data.eid;
+}
+
+/**
+ * The summary of an execution that the Dashboard Service did not create, or that the computing unit did not
+ * start, from the body of the answer. For a workflow with errors, that is the error of each operator.
+ */
+export function adaptExecutionNotCreated(status: number, body: string): WorkflowExecutionSummary {
+  let answer: unknown;
+  try {
+    answer = JSON.parse(body);
+  } catch {
+    // Not an answer of the Dashboard Service, but for example the error page of a proxy.
+  }
+  const parsed = executionNotCreatedSchema.safeParse(answer);
+  const operatorErrors = Object.entries(parsed.data?.operatorErrors ?? {});
+  if (operatorErrors.length > 0) {
+    return {
+      state: WorkflowExecutionState.COMPILATION_FAILED,
+      operators: {},
+      errors: operatorErrors.map(([operatorId, error]) =>
+        makeWorkflowError(WorkflowFatalErrorType.COMPILATION_ERROR, error.message, operatorId)
+      ),
+    };
+  }
+  const reason = parsed.data?.message ?? `${status} - ${body}`;
+  return {
+    state: WorkflowExecutionState.ERROR,
+    operators: {},
+    errors: [makeWorkflowError(WorkflowFatalErrorType.EXECUTION_FAILURE, reason, "")],
+  };
+}
+
 /**
  * TEMPORARY BACKEND COMPATIBILITY LAYER.
  *
@@ -97,7 +144,6 @@ const legacySyncExecutionResultSchema = z.object({
   success: z.boolean(),
   state: z.string(),
   operators: z.record(legacyOperatorInfoSchema),
-  compilationErrors: z.record(z.string()).nullish(),
   errors: z.array(z.string()).nullish(),
 });
 
@@ -213,16 +259,8 @@ export function adaptLegacySyncExecutionResult(input: unknown): WorkflowExecutio
     ])
   );
 
-  const compilationMessages = new Set(Object.values(legacy.compilationErrors ?? {}));
-  const allMessages = [...compilationMessages, ...(legacy.errors ?? [])];
-  const errors = [...new Set(allMessages)].map(message =>
-    makeWorkflowError(
-      legacy.state === WorkflowExecutionState.COMPILATION_FAILED || compilationMessages.has(message)
-        ? WorkflowFatalErrorType.COMPILATION_ERROR
-        : WorkflowFatalErrorType.EXECUTION_FAILURE,
-      message,
-      ""
-    )
+  const errors = [...new Set(legacy.errors ?? [])].map(message =>
+    makeWorkflowError(WorkflowFatalErrorType.EXECUTION_FAILURE, message, "")
   );
 
   return {

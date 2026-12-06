@@ -49,6 +49,7 @@ import org.apache.texera.web.model.http.request.result.ResultExportRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource._
 import org.apache.texera.web.service.ResultExportService
 import org.jooq.DSLContext
+import org.jooq.impl.DSL
 import play.api.libs.json.Json
 
 import java.net.URI
@@ -120,27 +121,27 @@ object WorkflowExecutionsResource {
   }
 
   /**
-    * This function retrieves the latest execution id of a workflow
+    * This function retrieves the id of the latest execution of a workflow that a computing unit started.
+    *
+    * An execution is created before the unit starts it, and the unit may fail to. It has no results
+    * then, and those of the execution before are still there. The unit records a table of statistics
+    * for each execution that it starts, which is how this tells them apart.
     *
     * @param wid workflow id
+    * @param cuid computing unit id
     * @return Integer
     */
-  def getLatestExecutionID(wid: Integer, cuid: Integer): Option[Integer] = {
-    val executions = context
-      .select(WORKFLOW_EXECUTIONS.EID)
-      .from(WORKFLOW_EXECUTIONS)
-      .join(WORKFLOW_VERSION)
-      .on(WORKFLOW_EXECUTIONS.VID.eq(WORKFLOW_VERSION.VID))
-      .where(WORKFLOW_VERSION.WID.eq(wid).and(WORKFLOW_EXECUTIONS.CUID.eq(cuid)))
-      .fetchInto(classOf[Integer])
-      .asScala
-      .toList
-    if (executions.isEmpty) {
-      None
-    } else {
-      Some(executions.max)
-    }
-  }
+  def getLatestExecutionID(wid: Integer, cuid: Integer): Option[Integer] =
+    Option(
+      context
+        .select(DSL.max(WORKFLOW_EXECUTIONS.EID))
+        .from(WORKFLOW_EXECUTIONS)
+        .join(WORKFLOW_VERSION)
+        .on(WORKFLOW_EXECUTIONS.VID.eq(WORKFLOW_VERSION.VID))
+        .where(WORKFLOW_VERSION.WID.eq(wid).and(WORKFLOW_EXECUTIONS.CUID.eq(cuid)))
+        .and(WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI.isNotNull)
+        .fetchOneInto(classOf[Integer])
+    )
 
   /**
     * Computes which operators in a workflow are restricted due to dataset access controls.

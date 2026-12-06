@@ -18,22 +18,36 @@
  */
 
 import { Inject, Injectable, DOCUMENT } from "@angular/core";
-import { BehaviorSubject, combineLatest, interval, Observable, Subject, Subscription } from "rxjs";
+import { HttpErrorResponse } from "@angular/common/http";
+import {
+  BehaviorSubject,
+  combineLatest,
+  finalize,
+  first,
+  interval,
+  Observable,
+  Subject,
+  Subscription,
+  switchMap,
+  tap,
+  timer,
+} from "rxjs";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { WorkflowGraphReadonly } from "../workflow-graph/model/workflow-graph";
 import {
+  CreateExecutionRequest,
   ExecutionState,
   ExecutionStateInfo,
   LogicalLink,
   LogicalOperator,
   LogicalPlan,
+  ReplayExecutionInfo,
 } from "../../types/execute-workflow.interface";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import {
   OperatorCurrentTuples,
   RegionStateEvent,
   RegionUpdateEvent,
-  ReplayExecutionInfo,
   TexeraWebsocketEvent,
   WorkflowFatalError,
 } from "../../types/workflow-websocket.interface";
@@ -45,19 +59,47 @@ import { NotificationService } from "src/app/common/service/notification/notific
 import { exhaustiveGuard } from "../../../common/util/switch";
 import { WorkflowStatusService } from "../workflow-status/workflow-status.service";
 import { intersection } from "../../../common/util/set";
-import { WorkflowSettings } from "../../../common/type/workflow";
 
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { unavailableComputingUnitReason } from "../../../common/util/computing-unit.util";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
+import { WorkflowExecutionsService } from "../../../dashboard/service/user/workflow-executions/workflow-executions.service";
 
 // TODO: change this declaration
 export const FORM_DEBOUNCE_TIME_MS = 150;
 
+/** Why the Dashboard Service did not do what it was asked for. */
+function reasonOf(failure: unknown): string {
+  const { error, message } = failure as HttpErrorResponse;
+  // an answer that is not one of the service, such as the error page of a proxy, has no message
+  return error?.message ?? message;
+}
+
+/** The errors of an execution that was not created, or not started: one for each operator that has one. */
+function errorsOf(failure: unknown): ReadonlyArray<WorkflowFatalError> {
+  const { error } = failure as HttpErrorResponse;
+  const operatorErrors = Object.values<WorkflowFatalError>(error?.operatorErrors ?? {});
+  if (operatorErrors.length > 0) {
+    return operatorErrors;
+  }
+  const now = Date.now();
+  return [
+    {
+      type: { name: "EXECUTION_FAILURE" },
+      timestamp: { seconds: Math.floor(now / 1000), nanos: (now % 1000) * 1_000_000 },
+      message: reasonOf(failure),
+      details: "",
+      operatorId: "unknown operator",
+      workerId: "",
+    },
+  ];
+}
+
 /**
- * ExecuteWorkflowService sends the current workflow data to the backend
- *  for execution, then receives backend's response and broadcast it to other components.
+ * ExecuteWorkflowService sends the current workflow data to the Dashboard Service for execution. It
+ *  receives what happens in the execution from the computing unit, over the websocket, and broadcasts it
+ *  to other components.
  *
  * ExecuteWorkflowService transforms the frontend workflow graph
  *  into backend API compatible workflow graph before sending the request.
@@ -107,6 +149,16 @@ export class ExecuteWorkflowService {
   private readonly executionDuration = new BehaviorSubject<number>(0);
   private durationTicker?: Subscription;
 
+  /** The execution whose state the computing unit reported last. */
+  private executionId?: number;
+  /** The request for an execution; closed once the execution has started or failed to. */
+  private startRequest = Subscription.EMPTY;
+  /** Whether the execution is to be killed as soon as it has started. */
+  private killOnceStarted = false;
+  /** How many changes of operators are not answered yet. */
+  private readonly pendingChanges = new BehaviorSubject(0);
+  private resumeRequest = Subscription.EMPTY;
+
   constructor(
     private workflowActionService: WorkflowActionService,
     private workflowWebsocketService: WorkflowWebsocketService,
@@ -115,7 +167,8 @@ export class ExecuteWorkflowService {
     @Inject(DOCUMENT) private document: Document,
     private computingUnitStatusService: ComputingUnitStatusService,
     private warehouseService: WarehouseService,
-    private config: GuiConfigService
+    private config: GuiConfigService,
+    private workflowExecutionsService: WorkflowExecutionsService
   ) {
     workflowWebsocketService.websocketEvent().subscribe(event => {
       switch (event.type) {
@@ -154,22 +207,15 @@ export class ExecuteWorkflowService {
   }
 
   public handleReconfigurationEvent(event: TexeraWebsocketEvent) {
-    switch (event.type) {
-      case "ModifyLogicResponse":
-        if (!event.isValid) {
-          this.notificationService.error(event.errorMessage);
-        } else {
-          this.notificationService.info("reconfiguration registered");
-        }
-        return;
-      case "ModifyLogicCompletedEvent":
-        this.notificationService.info("reconfiguration on operator(s) " + event.opIds + " complete");
+    if (event.type === "ModifyLogicCompletedEvent") {
+      this.notificationService.info("reconfiguration on operator(s) " + event.opIds + " complete");
     }
   }
 
   public handleExecutionEvent(event: TexeraWebsocketEvent): ExecutionStateInfo | undefined {
     switch (event.type) {
       case "WorkflowStateEvent":
+        this.executionId = event.executionId;
         let newState = ExecutionState[event.state];
         switch (newState) {
           case ExecutionState.Paused:
@@ -270,10 +316,10 @@ export class ExecuteWorkflowService {
   }
 
   /**
-   * Returns whether the request was sent, so a caller that reports on it does not have to
+   * Returns whether the execution was requested, so a caller that reports on it does not have to
    * repeat the refusal conditions. False means this method turned the run down locally --
-   * no computing unit, no warehouse -- and showed its own toast. True only means the request
-   * left the browser: the deployment can still reject it, which arrives on the execution
+   * no computing unit, no warehouse -- and showed its own toast. True only means that the
+   * request is on its way: the deployment can still reject it, which arrives on the execution
    * state stream. Callers that only fire and forget can keep ignoring the result.
    */
   public executeWorkflowWithEmailNotification(
@@ -285,42 +331,100 @@ export class ExecuteWorkflowService {
       this.workflowActionService.getTexeraGraph(),
       targetOperatorId
     );
-    const settings = this.workflowActionService.getWorkflowSettings();
-    if (this.refuseToRunOnUnavailableUnit()) {
-      return false;
-    }
-    if (this.refuseToRunWithoutWarehouse()) {
-      return false;
-    }
-    this.resetExecutionState();
-    this.workflowStatusService.resetStatus();
-    this.sendExecutionRequest(executionName, logicalPlan, settings, emailNotificationEnabled);
-    return true;
+    return this.requestExecution(executionName, logicalPlan, emailNotificationEnabled);
   }
 
-  /** Returns whether the request was sent; see executeWorkflowWithEmailNotification. */
+  /** Returns whether the execution was requested; see executeWorkflowWithEmailNotification. */
   public executeWorkflow(executionName: string, targetOperatorId?: string): boolean {
     return this.executeWorkflowWithEmailNotification(executionName, false, targetOperatorId);
   }
 
   public executeWorkflowWithReplay(replayExecutionInfo: ReplayExecutionInfo): void {
-    const logicalPlan = ExecuteWorkflowService.getLogicalPlanRequest(this.workflowActionService.getTexeraGraph());
-    const settings = this.workflowActionService.getWorkflowSettings();
-    if (this.refuseToRunOnUnavailableUnit()) {
-      return;
-    }
-    if (this.refuseToRunWithoutWarehouse()) {
-      return;
-    }
-    this.resetExecutionState();
-    this.workflowStatusService.resetStatus();
-    this.sendExecutionRequest(
+    this.requestExecution(
       `Replay run of ${replayExecutionInfo.eid} to ${replayExecutionInfo.interaction}`,
-      logicalPlan,
-      settings,
+      ExecuteWorkflowService.getLogicalPlanRequest(this.workflowActionService.getTexeraGraph()),
       false,
       replayExecutionInfo
     );
+  }
+
+  /**
+   * Has the Dashboard Service execute `logicalPlan` on the selected computing unit. What can be refused here is
+   * refused before the results on screen are reset. Returns whether it was not.
+   */
+  private requestExecution(
+    executionName: string,
+    logicalPlan: LogicalPlan,
+    emailNotificationEnabled: boolean,
+    replayFromExecution?: ReplayExecutionInfo
+  ): boolean {
+    if (this.refuseToRunOnUnavailableUnit()) {
+      return false;
+    }
+    // Only a workflow that is saved can have a unit selected, so the unit is what to ask for either way.
+    const wid = this.workflowActionService.getWorkflowMetadata().wid;
+    const computingUnitId = this.computingUnitStatusService.getSelectedComputingUnitValue()?.computingUnit.cuid;
+    if (!wid || computingUnitId === undefined) {
+      this.notificationService.error("Create or select a computing unit before running.");
+      return false;
+    }
+    if (this.refuseToRunWithoutWarehouse()) {
+      return false;
+    }
+    this.resetExecutionState();
+    this.workflowStatusService.resetStatus();
+    this.createExecution({
+      wid,
+      computingUnitId,
+      logicalPlan,
+      engineVersion: version.buildNumber,
+      executionName,
+      workflowSettings: this.workflowActionService.getWorkflowSettings(),
+      emailNotificationEnabled,
+      warehouseId: this.warehouseService.getSelectedWarehouseIdValue(),
+      replayFromExecution,
+    });
+
+    // add flag for new execution of workflow
+    // so when next time the result panel is displayed, it will use new data
+    // instead of those stored in the session storage
+    const resultPaginationInfo = sessionGetObject<ResultPaginationInfo>(PAGINATION_INFO_STORAGE_KEY);
+    if (resultPaginationInfo) {
+      sessionSetObject(PAGINATION_INFO_STORAGE_KEY, {
+        ...resultPaginationInfo,
+        newWorkflowExecuted: true,
+      });
+    }
+    return true;
+  }
+
+  private createExecution(request: CreateExecutionRequest): void {
+    this.startRequest.unsubscribe();
+    this.killOnceStarted = false;
+    const executionBefore = this.executionId ?? 0;
+    // wait for the form debounce to complete, then send
+    this.startRequest = timer(FORM_DEBOUNCE_TIME_MS)
+      .pipe(
+        tap(() => this.updateExecutionState({ state: ExecutionState.Initializing })),
+        switchMap(() => this.workflowExecutionsService.createExecution(request))
+      )
+      .subscribe({
+        // From here on the computing unit reports on the execution, over the websocket.
+        complete: () => {
+          if (this.killOnceStarted) {
+            this.workflowWebsocketService.send("WorkflowKillRequest", {});
+          }
+        },
+        error: (failure: unknown) => {
+          if ((this.executionId ?? 0) <= executionBefore) {
+            this.updateExecutionState({ state: ExecutionState.Failed, errorMessages: errorsOf(failure) });
+          } else {
+            // The computing unit has reported on this execution, and knows more about the failure. Or somebody
+            // else has started one meanwhile.
+            this.notificationService.error(reasonOf(failure));
+          }
+        },
+      });
   }
 
   /**
@@ -361,54 +465,6 @@ export class ExecuteWorkflowService {
     return true;
   }
 
-  public sendExecutionRequest(
-    executionName: string,
-    logicalPlan: LogicalPlan,
-    workflowSettings: WorkflowSettings,
-    emailNotificationEnabled: boolean,
-    replayExecutionInfo: ReplayExecutionInfo | undefined = undefined
-  ): void {
-    // Get the current computing unit ID from the status service
-    const selectedUnit = this.computingUnitStatusService.getSelectedComputingUnitValue();
-    const computingUnitId = selectedUnit?.computingUnit.cuid;
-
-    // The warehouse this execution writes to (#7817); undefined serializes away,
-    // which the backend today reads as the shared default storage (#7751
-    // tightens that to a rejection while the feature is enabled).
-    const warehouseId = this.warehouseService.getSelectedWarehouseIdValue();
-
-    // Log a warning if no computing unit is selected
-    if (computingUnitId === undefined) {
-      console.warn("No computing unit selected for workflow execution");
-    }
-
-    const workflowExecuteRequest = {
-      executionName: executionName,
-      engineVersion: version.buildNumber,
-      logicalPlan: logicalPlan,
-      replayFromExecution: replayExecutionInfo,
-      workflowSettings: workflowSettings,
-      emailNotificationEnabled: emailNotificationEnabled,
-      computingUnitId: computingUnitId, // Include the computing unit ID
-      warehouseId: warehouseId,
-    };
-    // wait for the form debounce to complete, then send
-    window.setTimeout(() => {
-      this.workflowWebsocketService.send("WorkflowExecuteRequest", workflowExecuteRequest);
-    }, FORM_DEBOUNCE_TIME_MS);
-
-    // add flag for new execution of workflow
-    // so when next time the result panel is displayed, it will use new data
-    // instead of those stored in the session storage
-    const resultPaginationInfo = sessionGetObject<ResultPaginationInfo>(PAGINATION_INFO_STORAGE_KEY);
-    if (resultPaginationInfo) {
-      sessionSetObject(PAGINATION_INFO_STORAGE_KEY, {
-        ...resultPaginationInfo,
-        newWorkflowExecuted: true,
-      });
-    }
-  }
-
   public pauseWorkflow(): void {
     if (this.currentState === undefined || this.currentState.state !== ExecutionState.Running) {
       throw new Error("cannot pause workflow, the current execution state is " + this.currentState?.state);
@@ -422,6 +478,11 @@ export class ExecuteWorkflowService {
       this.currentState.state === ExecutionState.Completed
     ) {
       throw new Error("cannot kill workflow, the current execution state is " + this.currentState.state);
+    }
+    if (!this.startRequest.closed) {
+      // The computing unit still has the execution before: it is not the one to kill.
+      this.killOnceStarted = true;
+      return;
     }
     this.workflowWebsocketService.send("WorkflowKillRequest", {});
   }
@@ -440,7 +501,13 @@ export class ExecuteWorkflowService {
     if (this.currentState.state !== ExecutionState.Paused) {
       throw new Error("cannot resume workflow, the current execution state is " + this.currentState.state);
     }
-    this.workflowWebsocketService.send("WorkflowResumeRequest", {});
+    // A change goes through the Dashboard Service, and is refused once the execution goes on.
+    this.resumeRequest.unsubscribe();
+    this.resumeRequest = this.pendingChanges.pipe(first(pending => pending === 0)).subscribe(() => {
+      if (this.currentState.state === ExecutionState.Paused) {
+        this.workflowWebsocketService.send("WorkflowResumeRequest", {});
+      }
+    });
   }
 
   public skipTuples(workers: ReadonlyArray<string>): void {
@@ -461,13 +528,18 @@ export class ExecuteWorkflowService {
     if (this.currentState.state !== ExecutionState.Paused) {
       throw new Error("cannot modify logic, the current execution state is " + this.currentState.state);
     }
-    const op = this.workflowActionService.getTexeraGraph().getOperator(operatorID);
-    const operator: LogicalOperator = {
-      ...op.operatorProperties,
-      operatorID: op.operatorID,
-      operatorType: op.operatorType,
-    };
-    this.workflowWebsocketService.send("ModifyLogicRequest", { operator });
+    if (this.executionId === undefined) {
+      throw new Error("cannot modify logic, the paused execution is not known");
+    }
+    const workflow = ExecuteWorkflowService.getLogicalPlanRequest(this.workflowActionService.getTexeraGraph());
+    this.pendingChanges.next(this.pendingChanges.value + 1);
+    this.workflowExecutionsService
+      .changeOperator(this.executionId, operatorID, workflow)
+      .pipe(finalize(() => this.pendingChanges.next(this.pendingChanges.value - 1)))
+      .subscribe({
+        next: () => this.notificationService.info("reconfiguration registered"),
+        error: (failure: unknown) => this.notificationService.error(reasonOf(failure)),
+      });
   }
 
   public getExecutionStateStream(): Observable<{
@@ -499,6 +571,10 @@ export class ExecuteWorkflowService {
    * executionStateStream so subscribers drop the previous unit's status.
    */
   public resetExecutionAndWorkers(): void {
+    // What becomes of a request that is still open is no longer of interest here.
+    this.startRequest.unsubscribe();
+    this.resumeRequest.unsubscribe();
+    this.executionId = undefined;
     this.updateExecutionState({ state: ExecutionState.Uninitialized });
     this.assignedWorkerIds.clear();
     // Leaving the workspace takes this path, not resetExecutionState, so the clock has to be

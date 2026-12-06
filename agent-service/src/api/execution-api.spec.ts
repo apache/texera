@@ -18,8 +18,68 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { adaptLegacySyncExecutionResult } from "./execution-api";
+import { adaptExecutionNotCreated, adaptLegacySyncExecutionResult, parseExecutionCreated } from "./execution-api";
 import { ConsoleMessageType, OperatorState, WorkflowExecutionState, WorkflowFatalErrorType } from "../types/execution";
+
+describe("parseExecutionCreated", () => {
+  test("reads the id of the execution", () => {
+    expect(parseExecutionCreated({ eid: 12 })).toBe(12);
+  });
+
+  test("rejects an answer without one", () => {
+    for (const answer of [{}, { eid: "12" }, { eid: null }, null, "12"]) {
+      expect(() => parseExecutionCreated(answer)).toThrow("Invalid create-execution response");
+    }
+  });
+});
+
+describe("adaptExecutionNotCreated", () => {
+  test("turns the error of each operator into a compilation error", () => {
+    const summary = adaptExecutionNotCreated(
+      400,
+      JSON.stringify({
+        code: 400,
+        message: "2 operators have an error.",
+        operatorErrors: {
+          scan: { message: "no file selected", details: "stack", operatorId: "scan" },
+          filter: { message: "no input" },
+        },
+      })
+    );
+
+    expect(summary.state).toBe(WorkflowExecutionState.COMPILATION_FAILED);
+    expect(summary.operators).toEqual({});
+    expect(summary.errors.map(error => [error.type.name, error.operatorId, error.message])).toEqual([
+      [WorkflowFatalErrorType.COMPILATION_ERROR, "scan", "no file selected"],
+      [WorkflowFatalErrorType.COMPILATION_ERROR, "filter", "no input"],
+    ]);
+  });
+
+  test("keeps the reason of the Dashboard Service when no operator has an error", () => {
+    const answers = [
+      { code: 400, message: "The links form a cycle.", operatorErrors: {} },
+      { code: 503, message: "The computing unit could not be reached." },
+      { code: 503, message: "The computing unit could not be reached.", operatorErrors: null },
+    ];
+    for (const answer of answers) {
+      const summary = adaptExecutionNotCreated(answer.code, JSON.stringify(answer));
+
+      expect(summary.state).toBe(WorkflowExecutionState.ERROR);
+      expect(summary.errors).toHaveLength(1);
+      expect(summary.errors[0]).toMatchObject({
+        type: { name: WorkflowFatalErrorType.EXECUTION_FAILURE },
+        message: answer.message,
+        operatorId: "",
+      });
+    }
+  });
+
+  test("gives the status and the body of an answer that is not one of the Dashboard Service", () => {
+    for (const body of ["<html>Bad Gateway</html>", "[]", "{}", ""]) {
+      expect(adaptExecutionNotCreated(502, body).errors[0].message).toBe(`502 - ${body}`);
+    }
+  });
+});
 
 describe("adaptLegacySyncExecutionResult", () => {
   test("normalizes sampled table rows, row gaps, counts, and console messages", () => {
@@ -170,21 +230,16 @@ describe("adaptLegacySyncExecutionResult", () => {
     expect(summary.state).toBe(WorkflowExecutionState.FAILED);
   });
 
-  test("deduplicates the legacy compilation error projections", () => {
+  test("lists an error once that several workers report", () => {
     const summary = adaptLegacySyncExecutionResult({
       success: false,
-      state: "CompilationFailed",
+      state: "Failed",
       operators: {},
-      compilationErrors: { error: "bad schema" },
-      errors: ["bad schema"],
+      errors: ["out of memory", "out of memory", "connection lost"],
     });
 
-    expect(summary.state).toBe(WorkflowExecutionState.COMPILATION_FAILED);
-    expect(summary.errors).toHaveLength(1);
-    expect(summary.errors[0]).toMatchObject({
-      type: { name: WorkflowFatalErrorType.COMPILATION_ERROR },
-      message: "bad schema",
-    });
+    expect(summary.state).toBe(WorkflowExecutionState.FAILED);
+    expect(summary.errors.map(error => error.message)).toEqual(["out of memory", "connection lost"]);
   });
 
   test("keeps an absent materialized result absent and defaults optional errors to empty", () => {

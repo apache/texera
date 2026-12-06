@@ -20,6 +20,7 @@
 package org.apache.texera.web.service
 
 import io.reactivex.rxjava3.disposables.Disposable
+import io.reactivex.rxjava3.subjects.BehaviorSubject
 import org.apache.texera.amber.core.storage.VFSURIFactory
 import org.apache.texera.amber.core.storage.result.{OperatorResultMetadata, WorkflowResultStore}
 import org.apache.texera.amber.core.virtualidentity.{
@@ -27,15 +28,18 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.{WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlan, WorkflowContext}
+import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
+import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
+  FAILED,
   PAUSED,
   RUNNING
 }
 import org.apache.texera.amber.engine.common.Utils
-import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
+import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.{
   OPERATOR_EXECUTIONS,
@@ -48,32 +52,27 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   UserDao,
   WorkflowComputingUnitDao,
   WorkflowDao,
-  WorkflowExecutionsDao,
   WorkflowVersionDao
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
   User,
   Workflow,
   WorkflowComputingUnit,
-  WorkflowExecutions,
   WorkflowVersion
 }
 import org.apache.texera.web.model.websocket.event.ExecutionDurationUpdateEvent
-import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.WorkflowLifecycleManager
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WebResultUpdateEvent,
+  WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.net.URI
 import java.sql.Timestamp
 import java.util.UUID
 import scala.collection.mutable.ArrayBuffer
@@ -96,20 +95,12 @@ import scala.collection.mutable.ArrayBuffer
   *     `ExecutionResultService` holds no subscriptions until `attachToExecution` gives it a live
   *     Amber client, so "unsubscribed" would be indistinguishable from "never called".
   *
-  * Executions are real `WorkflowExecutionService` instances with `coordinatorConfig`/`resultService`
-  * passed as `null` (the pattern `WorkflowExecutionServiceSpec` establishes: construction does no
-  * external work), so the events observed here travel through the production diff handler.
+  * Executions are real `WorkflowExecutionService` instances with `resultService` passed as `null`
+  * (the pattern `WorkflowExecutionServiceSpec` establishes: construction does no external work), so
+  * the events observed here travel through the production diff handler.
   *
-  * Two cases run `initExecutionService` end to end against `MockTexeraDB`, for the previous-run
-  * clean-up it performs before inserting the new execution row. Both are steered into a
-  * compilation failure (a CSV scan with no file selected, the recipe `SyncExecutionResourceSpec`
-  * establishes) so the method stops inside `executeWorkflow` and never reaches
-  * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
-  * `AmberRuntime.actorSystem` — null outside a started coordinator. That stopping point is
-  * asserted rather than assumed: it rests entirely on `executeWorkflow`'s early `return`, and
-  * without the assertion, removing that `return` would send this "unit" test into
-  * `createAmberRuntime` on whatever actor system another suite left installed in the shared JVM,
-  * still green, because `initExecutionService`'s catch-all absorbs the fallout.
+  * `startExecution` runs against `MockTexeraDB`, for the previous-run clean-up it performs. The
+  * executions it makes have no engine to start (`NoEngine`), so it ends with the failure of the setup.
   *
   * `clearExecutionResources` reaches real storage, so only part of it is observable in process.
   * Pinned here: which execution it selects (workflow *and* computing unit, newest only), that it
@@ -134,22 +125,11 @@ import scala.collection.mutable.ArrayBuffer
   *
   * Not a contract, and deliberately not pinned as one: `WarehouseReadGuard.skipWhileDisabled` and
   * `WorkflowExecutionsResource`'s `URI.create` both sit *outside* the per-URI catch, so a single
-  * registry row whose URI does not decode aborts `initExecutionService` before the new execution
-  * row is even inserted — after which the user can start no run at all of that workflow.
-  * Best-effort clean-up should survive an undecodable row; this is a robustness gap worth fixing.
-  * The read-order case below uses it only as the one in-process witness that the reads happen
+  * registry row whose URI does not decode keeps every later execution of that workflow from
+  * starting. Best-effort clean-up should survive an undecodable row; this is a robustness gap worth
+  * fixing. The read-order case below uses it only as the one in-process witness that the reads happen
   * while the rows still exist. If the gap is ever closed, re-point that case at whatever new
   * evidence shows the read happened — do not delete it, the ordering it pins is real.
-  *
-  * Deliberately not covered:
-  *   - the replay block of `initExecutionService`. It only mutates a local `CoordinatorConfig`
-  *     whose `stateRestoreConfOpt` is read past the compilation failure, so on every path a unit
-  *     test can reach it has no observable effect at all; pinning it would mean reflecting into
-  *     `WorkflowExecutionService`'s private field.
-  *   - the fault-tolerance block of `initExecutionService`, gated on
-  *     `ApplicationConfig.faultToleranceLogRootFolder`: a `val` on a Scala `object` with no
-  *     override seam, read at class-initialization time in a JVM shared with every other suite.
-  *   - `resolveLakekeeperWarehouseName`, owned by `WorkflowServiceWarehouseSpec`.
   */
 class WorkflowServiceSpec
     extends AnyFlatSpec
@@ -185,11 +165,11 @@ class WorkflowServiceSpec
       * The real one subscribes to the store's state observable, which replays the current state
       * to a new subscriber straight away; the resulting deadline is scheduled through
       * `AmberRuntime`'s actor system, null outside a started coordinator. Left in place, every
-      * state update during `initExecutionService` raises an NPE inside an RxJava consumer.
+      * state update during `startExecution` raises an NPE inside an RxJava consumer.
       *
       * Recorded rather than discarded, because this call is the single statement that arms the
       * whole deferred clean-up: stubbed to a no-op it would also be unkillable, and a build in
-      * which `initExecutionService` never registers the deadline would look identical.
+      * which `startExecution` never registers the deadline would look identical.
       */
     override def registerCleanUpOnStateChange(stateStore: ExecutionStateStore): Unit =
       registeredStores += stateStore
@@ -208,8 +188,20 @@ class WorkflowServiceSpec
     }
   }
 
+  private final class NoEngine extends RuntimeException("there is no engine here")
+
   private final class TestWorkflowService(id: Long, cuid: Int = 1)
       extends WorkflowService(WorkflowIdentity(id), computingUnitId = cuid, cleanUpTimeoutSecs) {
+    override protected def newExecutionService(
+        execution: ExecutionPlan,
+        stateStore: ExecutionStateStore,
+        errorHandler: Throwable => Unit,
+        emailNotifier: Option[EmailNotifier]
+    ): WorkflowExecutionService =
+      new WorkflowExecutionService(execution, results, stateStore, errorHandler, emailNotifier) {
+        override protected def createAmberRuntime(config: CoordinatorConfig): AmberClient =
+          throw new NoEngine
+      }
     val lifecycle = new RecordingLifecycleManager
     override val lifeCycleManager: WorkflowLifecycleManager = lifecycle
     val results = new RecordingResultService(workflowId, computingUnitId, stateStore)
@@ -217,15 +209,14 @@ class WorkflowServiceSpec
   }
 
   // ---------------------------------------------------------------------------
-  // Fixtures for the previous-run clean-up case. `initExecutionService` needs the whole
-  // user / workflow / workflow_version / workflow_computing_unit chain before it can insert
-  // its own execution row: workflow_executions.uid, .vid and .cuid are all foreign keys.
+  // Fixtures for the previous-run clean-up case. They need the whole user / workflow /
+  // workflow_version / workflow_computing_unit chain: workflow_executions.uid, .vid and .cuid are
+  // all foreign keys.
   // ---------------------------------------------------------------------------
 
   // Four id domains, four different literals. `getLatestExecutionID(wid, cuid)` binds two bare
-  // `Integer`s into one predicate and `insertNewExecution` takes wid and uid side by side, so a
-  // fixture that reused one number for all of them would make every transposition of those
-  // arguments produce byte-identical SQL.
+  // `Integer`s into one predicate, so a fixture that reused one number for all of them would make a
+  // transposition of those arguments produce byte-identical SQL.
   private val testWid = 9411
 
   /** A second workflow that shares `testCuid`, so the WID leg of the predicate is not vacuous. */
@@ -269,20 +260,24 @@ class WorkflowServiceSpec
   /** The read-before-delete case's execution; the only fixture with a registry URI. */
   private val probeEid = 941104
 
-  private val fixtureEids: Seq[Integer] =
-    Seq(olderEid, previousEid, otherUnitEid, otherWorkflowEid, probeEid).map(Integer.valueOf)
+  /** A later execution of (`testWid`, `testCuid`) that was created, but that the unit did not start. */
+  private val neverStartedEid = 941105
 
-  private var executingUser: User = _
+  /** The execution that a case starts. The Dashboard Service has created it. */
+  private val newEid = 941106
+
+  /** The same of the read-before-delete case. */
+  private val newProbeEid = 941107
 
   override protected def beforeAll(): Unit = {
     initializeDBAndReplaceDSLContext()
     val cfg = getDSLContext.configuration()
 
-    executingUser = new User
-    executingUser.setUid(testUid)
-    executingUser.setName("workflow_service_spec_user")
-    executingUser.setEmail(s"workflow-service-${UUID.randomUUID()}@example.com")
-    new UserDao(cfg).insert(executingUser)
+    val user = new User
+    user.setUid(testUid)
+    user.setName("workflow_service_spec_user")
+    user.setEmail(s"workflow-service-${UUID.randomUUID()}@example.com")
+    new UserDao(cfg).insert(user)
 
     val workflowDao = new WorkflowDao(cfg)
     val versionDao = new WorkflowVersionDao(cfg)
@@ -320,35 +315,14 @@ class WorkflowServiceSpec
         unitDao.insert(unit)
     }
 
-    insertExecution(olderEid, testWid, testCuid, "older-run")
-    insertExecution(previousEid, testWid, testCuid, "previous-run")
-    insertExecution(otherUnitEid, testWid, otherCuid, "other-unit-run")
-    insertExecution(otherWorkflowEid, otherWid, testCuid, "other-workflow-run")
-    insertExecution(probeEid, testWid, probeCuid, "probe-run")
-    WorkflowExecutionsResource.updateRuntimeStatsUri(
-      testWid,
-      previousEid,
-      VFSURIFactory.createRuntimeStatisticsURI(
-        WorkflowIdentity(testWid),
-        ExecutionIdentity(previousEid)
-      )
-    )
-
-    // Keep the SERIAL sequence ahead of our explicit fixture ids, so the execution that
-    // production inserts below cannot land on eid 1 -- LargeBinaryManager's DEFAULT_EXECUTION_ID
-    // sentinel, whose `objects/1/` prefix is shared rather than owned (see the header).
-    //
-    // The table name is qualified from the generated metadata rather than written bare:
-    // `pg_get_serial_sequence` resolves its argument through the connection's search_path, and
-    // only the throwaway connection that ran the DDL had `texera_db` on it. Every other statement
-    // in this fixture goes through jOOQ, which qualifies for us -- a bare name here raises
-    // `relation "workflow_executions" does not exist` and aborts the suite.
-    getDSLContext.execute(
-      "select setval(pg_get_serial_sequence(?, ?), ?, true)",
-      s"${WORKFLOW_EXECUTIONS.getSchema.getName}.${WORKFLOW_EXECUTIONS.getName}",
-      WORKFLOW_EXECUTIONS.EID.getName,
-      Integer.valueOf(probeEid)
-    )
+    insertExecution(olderEid, testWid, testCuid, started = true)
+    insertExecution(previousEid, testWid, testCuid, started = true)
+    insertExecution(otherUnitEid, testWid, otherCuid, started = true)
+    insertExecution(otherWorkflowEid, otherWid, testCuid, started = true)
+    insertExecution(probeEid, testWid, probeCuid, started = true)
+    insertExecution(neverStartedEid, testWid, testCuid, started = false)
+    insertExecution(newEid, testWid, testCuid, started = false)
+    insertExecution(newProbeEid, testWid, probeCuid, started = false)
 
     // A different row count per execution, so a clean-up that took the wrong one cannot be
     // mistaken for one that took the right one.
@@ -382,7 +356,8 @@ class WorkflowServiceSpec
       .where(WORKFLOW_VERSION.WID.eq(wid))
       .fetchOneInto(classOf[Integer])
 
-  private def insertExecution(eid: Int, wid: Int, cuid: Int, name: String): Unit =
+  /** @param started whether the unit started it, so that it has a table of statistics */
+  private def insertExecution(eid: Int, wid: Int, cuid: Int, started: Boolean): Unit =
     getDSLContext
       .insertInto(WORKFLOW_EXECUTIONS)
       .set(WORKFLOW_EXECUTIONS.EID, Integer.valueOf(eid))
@@ -398,8 +373,17 @@ class WorkflowServiceSpec
         WORKFLOW_EXECUTIONS.STATUS,
         java.lang.Short.valueOf(Utils.maptoStatusCode(COMPLETED).toShort)
       )
-      .set(WORKFLOW_EXECUTIONS.NAME, name)
+      .set(WORKFLOW_EXECUTIONS.NAME, s"execution-$eid")
       .set(WORKFLOW_EXECUTIONS.ENVIRONMENT_VERSION, "test")
+      .set(
+        WORKFLOW_EXECUTIONS.RUNTIME_STATS_URI,
+        // There is no such table, so that the clean-up finds nothing to expire in it.
+        if (started)
+          VFSURIFactory
+            .createRuntimeStatisticsURI(WorkflowIdentity(wid), ExecutionIdentity(eid))
+            .toString
+        else null
+      )
       .execute()
 
   /** A console-message registry row. The URI column stays NULL: see the header comment. */
@@ -419,19 +403,6 @@ class WorkflowServiceSpec
       .set(OPERATOR_PORT_EXECUTIONS.RESULT_URI, resultUri)
       .execute()
 
-  /** Executions this fixture did not seed: after a run, exactly the ones production inserted. */
-  private def executionsOutsideFixture: Int =
-    getDSLContext.fetchCount(WORKFLOW_EXECUTIONS, WORKFLOW_EXECUTIONS.EID.notIn(fixtureEids: _*))
-
-  private def insertedExecution(): WorkflowExecutions =
-    new WorkflowExecutionsDao(getDSLContext.configuration()).fetchOneByEid(
-      getDSLContext
-        .select(WORKFLOW_EXECUTIONS.EID)
-        .from(WORKFLOW_EXECUTIONS)
-        .where(WORKFLOW_EXECUTIONS.EID.notIn(fixtureEids: _*))
-        .fetchOneInto(classOf[Integer])
-    )
-
   private def operatorRowCount(eid: Int): Int =
     getDSLContext.fetchCount(
       OPERATOR_EXECUTIONS,
@@ -447,29 +418,23 @@ class WorkflowServiceSpec
   private def executionRowCount(eid: Int): Int =
     getDSLContext.fetchCount(WORKFLOW_EXECUTIONS, WORKFLOW_EXECUTIONS.EID.eq(eid))
 
-  private def newExecution(): WorkflowExecutionService = {
-    val request = WorkflowExecuteRequest(
-      executionName = "test",
-      engineVersion = "test",
-      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = 1,
-      warehouseId = None
+  private def planOf(wid: Int, eid: Int, cuid: Int): ExecutionPlan =
+    ExecutionPlan(
+      new WorkflowContext(
+        WorkflowIdentity(wid),
+        ExecutionIdentity(eid),
+        cuid = Some(cuid)
+      ),
+      PhysicalPlan(Set.empty, Set.empty)
     )
+
+  private def newExecution(): WorkflowExecutionService =
     new WorkflowExecutionService(
+      planOf(1, 1, 1),
       null,
-      new WorkflowContext(),
-      null,
-      request,
       new ExecutionStateStore(),
-      (_: Throwable) => (),
-      Integer.valueOf(1), // uid; these tests never resolve a file
-      None,
-      new URI("vfs:///test")
+      (_: Throwable) => ()
     )
-  }
 
   /** Collects the events an execution's metadata store emits, in subscription order. */
   private def collectExecutionEvents(
@@ -603,121 +568,35 @@ class WorkflowServiceSpec
     events shouldBe empty
   }
 
-  it should "refuse an invalid warehouse pick before detaching the previous execution" in {
-    // The pick is resolved before the teardown: an agent (or a stale client)
-    // asking for a warehouse the deployment will reject must not take the
-    // execution already running down with it (#7751). With the feature off,
-    // any explicit pick is refused (#6930), which is the cheapest way to make
-    // resolution fail here.
-    val service = new TestWorkflowService(9L)
-    val previous = newExecution()
-    service.executionService.onNext(previous)
-    val events = collectExecutionEvents(previous)
-    val request = WorkflowExecuteRequest(
-      executionName = "test",
-      engineVersion = "test",
-      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = 1,
-      warehouseId = Some(1)
-    )
-
-    val error = intercept[IllegalArgumentException] {
-      service.initExecutionService(request, Some(executingUser), new URI("vfs:///session"))
-    }
-    error.getMessage should include("warehouse")
-
-    previous.executionStateStore.metadataStore.updateState(_.withState(RUNNING))
-    events should not be empty
-  }
-
-  it should "refuse to start an execution with no user id, leaving the previous one attached" in {
-    val service = new TestWorkflowService(6L)
-    val previous = newExecution()
-    service.executionService.onNext(previous)
-    val events = collectExecutionEvents(previous)
-    val request = WorkflowExecuteRequest(
-      executionName = "test",
-      engineVersion = "test",
-      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = 1,
-      warehouseId = None
-    )
-
-    // uid is NOT NULL in the DB, so this has to fail before the execution row is inserted.
-    val error = intercept[IllegalArgumentException] {
-      service.initExecutionService(request, None, new URI("vfs:///session"))
-    }
-    error.getMessage should include("user id")
-
-    // A request that is going to be refused must not take the running execution
-    // with it: its subscriptions are still live.
-    previous.executionStateStore.metadataStore.updateState(_.withState(RUNNING))
-    events should not be empty
-  }
-
   it should "clear the previous run's storage registry, on its computing unit only, before starting a new execution" in {
     // Registered result and console documents outlive the run that produced them; starting a new
     // execution is what drops them (there is no cache yet), so if the registry rows survive here
     // every re-run leaks a result table and a console-message document with no owner left to
     // delete them.
     //
-    // The service is built on `otherCuid` while the request names `testCuid`. Production reads
-    // the REQUEST's unit here, and the two really do diverge in the field: `getOrCreate` keys its
-    // registry on the workflow id alone, so a second opener's computing unit is dropped and the
-    // cached service's field goes stale while the request stays right (#7676). Collapsing them
-    // into one value would make the scoping this test is named for unobservable.
+    // The service is built on `otherCuid` while the execution is for `testCuid`, and the latter is
+    // what counts. The two really do diverge in the field: `getOrCreate` keys its registry on the
+    // workflow id alone, so a second opener's computing unit is dropped and the cached service's
+    // field goes stale (#7676). Collapsing them into one value would make the scoping this test is
+    // named for unobservable.
     val service = new TestWorkflowService(testWid.toLong, otherCuid)
-    val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan-op")
-    val request = WorkflowExecuteRequest(
-      executionName = "cleanup-spec-run",
-      engineVersion = "test",
-      // A CSV scan with no file selected: compilation rejects it, so this reaches the clean-up
-      // and the execution insert for real, then stops inside executeWorkflow without needing a
-      // coordinator to come up.
-      logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = testCuid,
-      warehouseId = None
-    )
 
     operatorRowCount(previousEid) shouldBe 2
     portRowCount(previousEid) shouldBe 2
-    executionsOutsideFixture shouldBe 0
 
-    service.initExecutionService(request, Some(executingUser), new URI("vfs:///session"))
+    a[NoEngine] should be thrownBy service.startExecution(planOf(testWid, newEid, testCuid))
 
-    val execution = service.executionService.getValue
-    // Stopped exactly where the header says it stops: one fatal error, the compiler's. A second
-    // one would mean the run fell through into `createAmberRuntime` on a null workflow.
-    val fatalErrors = execution.executionStateStore.metadataStore.getState.fatalErrors
-    fatalErrors should have size 1
-    fatalErrors.head.message should include("No file selected")
-
-    // The clean-up deadline is armed, with this execution's own store. Nothing else in the method
-    // touches `lifeCycleManager`, so without this the one statement that wires deferred clean-up
-    // could be deleted from production unnoticed.
-    service.lifecycle.registeredStores should have size 1
-    service.lifecycle.registeredStores.head should be theSameInstanceAs
-      execution.executionStateStore
-
+    // Neither the new execution nor the one that never started is "the previous run", although both
+    // are newer and on the same unit: neither has anything to clear.
     operatorRowCount(previousEid) shouldBe 0
     portRowCount(previousEid) shouldBe 0
     // The execution record itself stays. Both registry tables cascade on workflow_executions, so
     // deleting the row would empty them too -- while also erasing the run from the user's history.
     executionRowCount(previousEid) shouldBe 1
 
-    // Scoped to the computing unit this REQUEST runs on. `otherUnitEid` is a newer execution of
-    // the same workflow on another unit, so a clean-up that ignored the unit -- or that followed
-    // the service's stale field instead -- would take these rows and leave the previous run's.
+    // Scoped to the computing unit of the execution. `otherUnitEid` is a newer execution of the same
+    // workflow on another unit, so a clean-up that ignored the unit -- or that followed the service's
+    // stale field instead -- would take these rows and leave the previous run's.
     operatorRowCount(otherUnitEid) shouldBe 1
     portRowCount(otherUnitEid) shouldBe 1
 
@@ -733,20 +612,6 @@ class WorkflowServiceSpec
     // "up to this execution" would take every earlier run's registry with it.
     operatorRowCount(olderEid) shouldBe 3
     portRowCount(olderEid) shouldBe 3
-
-    // The new execution row, recorded after the clean-up rather than deleted by it, and derived
-    // from the request throughout.
-    executionsOutsideFixture shouldBe 1
-    val newRow = insertedExecution()
-    newRow.getName shouldBe "cleanup-spec-run"
-    newRow.getCuid.intValue() shouldBe testCuid
-    newRow.getUid.intValue() shouldBe testUid
-    newRow.getVid shouldBe versionIdOf(testWid)
-    newRow.getEnvironmentVersion shouldBe """{"engine_version":"test"}"""
-    // Past every fixture id, i.e. the sequence bump in `beforeAll` reached the sequence. A
-    // `setval` that quietly resolved to NULL would leave the SERIAL at 1 -- the id whose S3
-    // prefix `LargeBinaryManager` treats as a shared sentinel (see the header).
-    newRow.getEid.intValue() should be > fixtureEids.map(_.intValue()).max
   }
 
   it should "read the previous run's registered URIs before it deletes the rows that hold them" in {
@@ -759,26 +624,13 @@ class WorkflowServiceSpec
     // proves the read happened while the row still existed. That the rejection escapes the whole
     // method is a robustness gap in production, not a contract -- see the header.
     val service = new TestWorkflowService(testWid.toLong, probeCuid)
-    val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan-op")
-    val request = WorkflowExecuteRequest(
-      executionName = "probe-spec-run",
-      engineVersion = "test",
-      logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = probeCuid,
-      warehouseId = None
-    )
 
     portRowCount(probeEid) shouldBe 1
     operatorRowCount(probeEid) shouldBe 1
 
     val error = intercept[IllegalArgumentException] {
-      service.initExecutionService(request, Some(executingUser), new URI("vfs:///session"))
+      service.startExecution(planOf(testWid, newProbeEid, probeCuid))
     }
-    // From the decoder, not from the uid check the sibling case above exercises.
     error.getMessage should include("Invalid URI scheme")
 
     // ...and the registry rows are already gone by then, which is what places the read before the
@@ -787,9 +639,64 @@ class WorkflowServiceSpec
     operatorRowCount(probeEid) shouldBe 0
   }
 
-  it should "record the engine version as a JSON object" in {
-    // Persisted as the execution's environment version, so the key is part of the stored format.
-    new TestWorkflowService(7L).convertToJson("1.2.3") shouldBe """{"engine_version":"1.2.3"}"""
+  it should "put a new execution in the place of the one before, also when it cannot be set up" in {
+    val service = new TestWorkflowService(testWid.toLong, otherCuid)
+    val events = ArrayBuffer.empty[TexeraWebSocketEvent]
+    service.connectToExecution(events += _)
+    val previous = newExecution()
+    service.executionService.onNext(previous)
+    val previousEvents = collectExecutionEvents(previous)
+
+    // The caller is told, as it has to answer why the execution did not start.
+    a[NoEngine] should be thrownBy service.startExecution(planOf(testWid, newEid, testCuid))
+
+    previous.executionStateStore.metadataStore.updateState(_.withState(RUNNING))
+    previousEvents shouldBe empty
+
+    // So is everybody who has the workflow open ...
+    val execution = service.executionService.getValue
+    execution.workflowContext.executionId shouldBe ExecutionIdentity(newEid)
+    events.collect { case e: WorkflowStateEvent => e } shouldBe
+      Seq(WorkflowStateEvent("Failed", Some(newEid.toLong)))
+    val Seq(error) = execution.executionStateStore.metadataStore.getState.fatalErrors: @unchecked
+    events.collect { case e: WorkflowErrorEvent => e } shouldBe Seq(WorkflowErrorEvent(Seq(error)))
+    error.`type` shouldBe EXECUTION_FAILURE
+    error.message should include("there is no engine here")
+    error.details should include("NoEngine")
+    // ... and the list of executions says so.
+    getDSLContext
+      .select(WORKFLOW_EXECUTIONS.STATUS)
+      .from(WORKFLOW_EXECUTIONS)
+      .where(WORKFLOW_EXECUTIONS.EID.eq(newEid))
+      .fetchOneInto(classOf[Integer]) shouldBe Utils.maptoStatusCode(FAILED).toInt
+
+    // The clean-up deadline is armed, with this execution's own store. Nothing else in the method
+    // touches `lifeCycleManager`, so without this the one statement that wires deferred clean-up
+    // could be deleted from production unnoticed.
+    service.lifecycle.registeredStores should have size 1
+    service.lifecycle.registeredStores.head should be theSameInstanceAs
+      execution.executionStateStore
+  }
+
+  it should "not let an execution take the place of one that was created later" in {
+    // The compilation of the later one was faster. It stays, and is the latest one in the database too.
+    val service = new TestWorkflowService(testWid.toLong, testCuid)
+    val later = new WorkflowExecutionService(
+      planOf(testWid, newEid + 1, testCuid),
+      null,
+      new ExecutionStateStore(),
+      _ => ()
+    )
+    service.executionService.onNext(later)
+    val events = collectExecutionEvents(later)
+
+    the[WorkflowService.AlreadyReplaced] thrownBy
+      service.startExecution(planOf(testWid, newEid, testCuid)) should have message
+      s"Execution ${newEid + 1} of this workflow was started in the meantime."
+
+    service.executionService.getValue should be theSameInstanceAs later
+    later.executionStateStore.metadataStore.updateState(_.withState(RUNNING))
+    events should not be empty
   }
 
   "WorkflowService.getOrCreate" should "reuse one service per workflow and publish it in the registry" in {
@@ -808,6 +715,20 @@ class WorkflowServiceSpec
     val other =
       WorkflowService.getOrCreate(WorkflowIdentity(9L), computingUnitId = 2, cleanUpTimeoutSecs)
     other should not be theSameInstanceAs(service)
+  }
+
+  "WorkflowService.findExecution" should
+    "find the execution that a workflow has on a computing unit" in {
+    val service = WorkflowService.getOrCreate(WorkflowIdentity(10L), 2, cleanUpTimeoutSecs)
+    val execution =
+      new WorkflowExecutionService(planOf(10, 941199, 2), null, new ExecutionStateStore(), _ => ())
+    service.executionService.onNext(execution)
+    try {
+      WorkflowService.findExecution(ExecutionIdentity(941199), 2) shouldBe Some(execution)
+      WorkflowService.findExecution(ExecutionIdentity(941198), 2) shouldBe None
+      // Locally, the units are one process. A user of one of them has nothing to do with the others.
+      WorkflowService.findExecution(ExecutionIdentity(941199), 3) shouldBe None
+    } finally service.executionService = BehaviorSubject.create()
   }
 
   "WorkflowService.mkWorkflowStateId" should "key the registry by workflow id alone" in {

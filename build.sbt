@@ -249,11 +249,12 @@ lazy val FileService = (project in file("file-service"))
 
 lazy val WorkflowOperator = (project in file("common/workflow-operator")).settings(commonModuleSettingsWithVendored).dependsOn(WorkflowCore)
   .configs(Test)
-  .dependsOn(DAO % "test->test") // MockTexeraDB, to force a UDF's execution-time binding
+  .dependsOn(WorkflowCore % "test->test") // PhysicalPlanRoundTrip
 lazy val WorkflowCompiler = (project in file("common/workflow-compiler"))
   .settings(commonModuleSettings)
   .configs(Test)
   .dependsOn(WorkflowOperator)
+  .dependsOn(WorkflowCore % "test->test") // PhysicalPlanRoundTrip
 lazy val WorkflowCompilingService = (project in file("workflow-compiling-service"))
   .dependsOn(WorkflowCompiler, Auth, Config, Resource, Observability)
   .configs(Test)
@@ -272,8 +273,9 @@ lazy val WorkflowCompilingService = (project in file("workflow-compiling-service
     Test / parallelExecution := false
   )
 
+// The Workflow Compiling Service compiles the workflows that are executed here.
 lazy val WorkflowExecutionService = (project in file("amber"))
-  .dependsOn(WorkflowCompiler, Auth, Config, Observability)
+  .dependsOn(WorkflowOperator, Auth, Config, Observability)
   .settings(commonModuleSettings)
   .settings(
     // The workflow-level parity spec runs the export's translator and verify's
@@ -307,6 +309,7 @@ lazy val WorkflowExecutionService = (project in file("amber"))
   )
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test") // test scope dependency
+  .dependsOn(WorkflowCompiler % Test) // specs compile the workflows that they execute
   .settings(
     // WorkflowMetricsRecorderSpec asserts exact counts on the process-wide WorkflowMetrics
     // instruments; run suites serially so a concurrent execution suite does not record into

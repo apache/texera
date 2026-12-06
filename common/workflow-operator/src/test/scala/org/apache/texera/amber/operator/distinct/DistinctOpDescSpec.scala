@@ -26,7 +26,12 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   runPassing
 }
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.workflow.{HashPartition, SinglePartition, UnknownPartition}
+import org.apache.texera.amber.core.workflow.{
+  HashPartition,
+  PartitionRule,
+  SinglePartition,
+  UnknownPartition
+}
 import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 
@@ -72,9 +77,11 @@ class DistinctOpDescSpec extends OperatorDescSpec {
     // derived output partition stays hash even when upstream inputs
     // report differing partition kinds.
     val physical = (new DistinctOpDesc).getPhysicalOp(workflowId, executionId)
-    physical.derivePartition(List(SinglePartition())) shouldBe HashPartition()
-    physical.derivePartition(List(UnknownPartition())) shouldBe HashPartition()
-    physical.derivePartition(List(HashPartition(List("col-a")))) shouldBe HashPartition()
+    val rule = physical.outputPartitionRule
+    rule shouldBe PartitionRule.Fixed(HashPartition())
+    rule.outputPartition(List(SinglePartition())) shouldBe HashPartition()
+    rule.outputPartition(List(UnknownPartition())) shouldBe HashPartition()
+    rule.outputPartition(List(HashPartition(List("col-a")))) shouldBe HashPartition()
   }
 
   it should "preserve the one input / one blocking output port shape from operatorInfo" in {
