@@ -17,6 +17,7 @@
 
 package org.apache.texera.auth.util
 
+import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
@@ -33,6 +34,7 @@ object ComputingUnitAccess {
       .getInstance()
       .createDSLContext()
 
+<<<<<<< HEAD
   def getComputingUnitAccess(cuid: Integer, uid: Integer): PrivilegeEnum = {
     val workflowComputingUnitDao = new WorkflowComputingUnitDao(context.configuration())
     val unit = workflowComputingUnitDao.fetchOneByCuid(cuid)
@@ -50,6 +52,35 @@ object ComputingUnitAccess {
     accessOpt match {
       case Some(access) => access.getPrivilege
       case None         => PrivilegeEnum.NONE
+=======
+  /** While sharing is disabled only the owner has access; grants are kept but not honored. */
+  def getComputingUnitAccess(
+      cuid: Integer,
+      uid: Integer,
+      sharingEnabled: Boolean = ComputingUnitConfig.sharingComputingUnitEnabled
+  ): PrivilegeEnum = {
+    // At most one row: cuid is the PK of workflow_computing_unit and (cuid, uid)
+    // is the PK of computing_unit_user_access, so the left join cannot fan out.
+    val record = context
+      .select(WORKFLOW_COMPUTING_UNIT.UID, COMPUTING_UNIT_USER_ACCESS.PRIVILEGE)
+      .from(WORKFLOW_COMPUTING_UNIT)
+      .leftJoin(COMPUTING_UNIT_USER_ACCESS)
+      .on(
+        COMPUTING_UNIT_USER_ACCESS.CUID
+          .eq(WORKFLOW_COMPUTING_UNIT.CUID)
+          .and(COMPUTING_UNIT_USER_ACCESS.UID.eq(uid))
+      )
+      .where(WORKFLOW_COMPUTING_UNIT.CUID.eq(cuid))
+      .fetchOne()
+
+    if (record == null) {
+      PrivilegeEnum.NONE // no such unit
+    } else {
+      OwnerAccess.privilege(
+        record.value1().equals(uid),
+        if (sharingEnabled) record.value2() else PrivilegeEnum.NONE
+      )
+>>>>>>> 22dcfcfb2 (fix(computing-unit, access-control): ignore computing-unit grants while sharing is disabled (#9234))
     }
   }
 }
