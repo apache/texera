@@ -681,6 +681,36 @@ describe("ResultTableFrameComponent", () => {
     });
   });
 
+  describe("result cleared stream", () => {
+    let cleared: Subject<void>;
+
+    beforeEach(() => {
+      cleared = new Subject<void>();
+      vi.spyOn(workflowResultService, "getResultClearedStream").mockReturnValue(cleared.asObservable());
+    });
+
+    // as when the first push replaces restored results, and the read of the pushed execution's page fails
+    it("drops the rows shown and the read under way, so a failed read cannot leave them on show", () => {
+      const pending = new Subject<PaginatedResultEvent>();
+      const paginated = makePaginatedResultService({ selectPage: vi.fn().mockReturnValue(pending) });
+      recreateComponent("op1");
+      component.setupResultTable([SAMPLE_ROW], 1);
+      component.changePaginatedResultData();
+
+      cleared.next();
+
+      expect(pending.observed).toBe(false);
+      expect(component.isLoadingResult).toBe(false);
+      expect(component.currentResult).toEqual([]);
+      expect(component.currentColumns).toBeUndefined();
+
+      // the read of the page again fails, which gives an empty page of a result that has rows
+      paginated.selectPage.mockReturnValue(of(makePageEvent(1, [])));
+      component.changePaginatedResultData();
+      expect(component.currentResult).toEqual([]);
+    });
+  });
+
   describe("result table stats stream", () => {
     let statsStream: Subject<[OperatorStatsMap, OperatorStatsMap]>;
 

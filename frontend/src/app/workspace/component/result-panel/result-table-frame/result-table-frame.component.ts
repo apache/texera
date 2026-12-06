@@ -271,6 +271,21 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
       )
       .subscribe(() => this.changePaginatedResultData());
 
+    // The results were cleared, as when the computing unit's first push replaces restored ones, so
+    // the rows shown are no longer the result's. They go now rather than with the next read of the
+    // page, which can fail and leave them on show beside an export of another execution's rows.
+    this.workflowResultService
+      .getResultClearedStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(() => {
+        this.pageRead?.subscription?.unsubscribe();
+        this.pageRead = undefined;
+        this.isLoadingResult = false;
+        this.currentResult = [];
+        this.currentColumns = undefined;
+        this.changeDetectorRef.detectChanges();
+      });
+
     this.workflowResultService
       .getResultTableStats()
       .pipe(untilDestroyed(this))

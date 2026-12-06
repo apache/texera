@@ -135,11 +135,16 @@ export class ResultRestoreService {
         map((table): RestoredResult => ({ operatorId, update: { mode: { type: "SetSnapshotMode" }, table } }))
       );
     }
-    return this.storedResultService.getStatistics(eid, operatorId, 0).pipe(
+    // The row count is read off the stored table, as the push's is: the count recorded beside the
+    // result can be behind it, or missing, as for a run that was killed, which records no final one.
+    return forkJoin([
+      this.storedResultService.getPage(eid, operatorId, 0, oneRow(1)),
+      this.storedResultService.getStatistics(eid, operatorId, 0),
+    ]).pipe(
       map(
-        (tableStats): RestoredResult => ({
+        ([page, tableStats]): RestoredResult => ({
           operatorId,
-          update: { mode: { type: "PaginationMode" }, totalNumTuples: result.rowCount ?? 0, dirtyPageIndices: [] },
+          update: { mode: { type: "PaginationMode" }, totalNumTuples: page.rowCount, dirtyPageIndices: [] },
           tableStats,
         })
       )

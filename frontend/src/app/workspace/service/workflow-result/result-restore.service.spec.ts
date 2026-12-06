@@ -30,6 +30,9 @@ const TABLE: StoredResult = { operatorId: "table", portIndex: 0, outputMode: "SE
 const CHART: StoredResult = { operatorId: "chart", portIndex: 0, outputMode: "SINGLE_SNAPSHOT", rowCount: null };
 const TABLE_STATS = { city: { distinct: 2 } };
 const CHART_ROWS = [{ "html-content": "<p>chart</p>" }];
+// one row of each stored result, with the stored result's row count
+const TABLE_PAGE = { table: [{ city: "Irvine" }], schema: [], rowCount: 25 };
+const CHART_PAGE = { table: CHART_ROWS, schema: [], rowCount: 1 };
 
 // a page of the one row at rowNumber, counted from 1, with every column
 const oneRow = (rowNumber: number) => ({
@@ -54,7 +57,9 @@ describe("ResultRestoreService", () => {
       getLatestExecutionId: vi.fn(() => of(41)),
       getResults: vi.fn(() => of([TABLE, CHART])),
       getStatistics: vi.fn(() => of(TABLE_STATS)),
-      getPage: vi.fn(() => of({ table: CHART_ROWS, schema: [], rowCount: 1 })),
+      getPage: vi.fn((_eid: number, operatorId: string) =>
+        of(operatorId === TABLE.operatorId ? TABLE_PAGE : CHART_PAGE)
+      ),
     } as unknown as Mocked<StoredResultService>;
     actionService = {
       getWorkflowMetadata: vi.fn(() => ({ wid: 42 })),
@@ -98,13 +103,26 @@ describe("ResultRestoreService", () => {
     );
   });
 
-  it("reads a table's column statistics but none of its rows, which a view pages when it shows them", () => {
+  it("reads a table's column statistics and one row for its count, leaving the rest to a view that pages it", () => {
     storedResultService.getResults.mockReturnValue(of([TABLE]));
 
     service.restoreLatestResults();
 
     expect(storedResultService.getStatistics).toHaveBeenCalledWith(41, "table", 0);
-    expect(storedResultService.getPage).not.toHaveBeenCalled();
+    expect(storedResultService.getPage).toHaveBeenCalledTimes(1);
+    expect(storedResultService.getPage).toHaveBeenCalledWith(41, "table", 0, oneRow(1));
+  });
+
+  // A killed run records no final count, so the one beside its result can be behind its table, or
+  // missing when the run was killed before the first count was recorded.
+  it("takes a table's row count off the stored table, not the count recorded beside it", () => {
+    storedResultService.getResults.mockReturnValue(of([{ ...TABLE, rowCount: 3 }]));
+
+    service.restoreLatestResults();
+
+    expect(resultService.restoreResults.mock.calls[0][1]).toEqual({
+      table: { mode: { type: "PaginationMode" }, totalNumTuples: 25, dirtyPageIndices: [] },
+    });
   });
 
   it("reads a visualization's one row, and no statistics for it", () => {
@@ -143,7 +161,7 @@ describe("ResultRestoreService", () => {
     service.restoreLatestResults();
 
     expect(storedResultService.getStatistics).toHaveBeenCalledTimes(1);
-    expect(storedResultService.getPage).not.toHaveBeenCalled();
+    expect(storedResultService.getPage.mock.calls.map(call => call[1])).toEqual(["table"]);
     expect(resultService.restoreResults.mock.calls[0][1]).toEqual({
       table: { mode: { type: "PaginationMode" }, totalNumTuples: 25, dirtyPageIndices: [] },
     });
@@ -156,6 +174,7 @@ describe("ResultRestoreService", () => {
 
     expect(storedResultService.getStatistics).toHaveBeenCalledTimes(1);
     expect(storedResultService.getStatistics).toHaveBeenCalledWith(41, "table", 0);
+    expect(storedResultService.getPage).toHaveBeenCalledTimes(1);
     expect(resultService.restoreResults.mock.calls[0][1]).toEqual({
       table: { mode: { type: "PaginationMode" }, totalNumTuples: 25, dirtyPageIndices: [] },
     });
