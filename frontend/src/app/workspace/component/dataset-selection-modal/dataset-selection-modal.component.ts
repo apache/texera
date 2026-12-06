@@ -29,12 +29,39 @@ import { NzRowDirective, NzColDirective } from "ng-zorro-antd/grid";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzSelectComponent, NzOptionComponent } from "ng-zorro-antd/select";
 import { FormsModule } from "@angular/forms";
-import { NgFor } from "@angular/common";
+import { NgFor, NgIf } from "@angular/common";
 import { UserDatasetVersionFiletreeComponent } from "../../../dashboard/component/user/user-dataset/user-dataset-explorer/user-dataset-version-filetree/user-dataset-version-filetree.component";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { filterDatasetOption } from "./dataset-search.util";
+
+// owner / dataset name / version name -- everything a version's own path holds,
+// so anything longer names a file inside that version.
+const VERSION_PATH_SEGMENT_COUNT = 3;
+
+// TODO(dataset-prefix): require the prefix once all ml model support PRs are done.
+function pathSegments(path: string): string[] {
+  const segments = path.split("/").filter(part => part.length > 0);
+  if ((Object.values(ResourceType) as string[]).includes(segments[0])) {
+    segments.shift();
+  }
+  return segments;
+}
+
+function versionPathOf(dataset: DashboardDataset, version: DatasetVersion): string {
+  return `/${ResourceType.Dataset}/${dataset.ownerEmail}/${dataset.dataset.name}/${version.name}`;
+}
+
+// The caller's file is still the answer only while the version holding it is the one open:
+// the saved version may be gone, or the user may have switched dataset first.
+function isFileUnder(path: string, versionPath: string): boolean {
+  const segments = pathSegments(path);
+  return (
+    segments.length > VERSION_PATH_SEGMENT_COUNT &&
+    segments.slice(0, VERSION_PATH_SEGMENT_COUNT).join("/") === pathSegments(versionPath).join("/")
+  );
+}
 
 @UntilDestroy()
 @Component({
@@ -47,6 +74,7 @@ import { filterDatasetOption } from "./dataset-search.util";
     NzColDirective,
     FormsModule,
     NgFor,
+    NgIf,
     NzOptionComponent,
     UserDatasetVersionFiletreeComponent,
     NzButtonComponent,
@@ -55,6 +83,9 @@ import { filterDatasetOption } from "./dataset-search.util";
   ],
 })
 export class DatasetSelectionModalComponent implements OnInit {
+  // The two things this window picks, and nothing between them: with `fileMode` off it answers
+  // with a version's own path, and a file in that version is only there to be looked at; with it
+  // on the answer is one file, and the version alone leaves Select disabled.
   private readonly data = inject(NZ_MODAL_DATA) as {
     fileMode: boolean;
     selectedPath?: string | null;
@@ -66,6 +97,11 @@ export class DatasetSelectionModalComponent implements OnInit {
   selectedDataset?: DashboardDataset;
   selectedVersion?: DatasetVersion;
   selectedPath?: string;
+
+  // The file the caller arrived naming, consumed by the first onVersionChange so that
+  // reopening on a parameter that already names a file reopens on that file, not on
+  // its version. Later version switches land on a different version's files.
+  private savedFilePath?: string;
 
   constructor(
     private modalRef: NzModalRef,
@@ -84,12 +120,11 @@ export class DatasetSelectionModalComponent implements OnInit {
         this.datasets = datasets;
         const selectedPath = this.data.selectedPath;
         if (selectedPath) {
-          const segments = selectedPath.split("/").filter(part => part.length > 0);
-          // TODO(dataset-prefix): require the prefix once all ml model support PRs are done.
-          if ((Object.values(ResourceType) as string[]).includes(segments[0])) {
-            segments.shift();
-          }
+          const segments = pathSegments(selectedPath);
           const [ownerEmail, datasetName, versionName] = segments;
+          if (this.data.fileMode && segments.length > VERSION_PATH_SEGMENT_COUNT) {
+            this.savedFilePath = selectedPath;
+          }
           this.selectedDataset = this.datasets.find(
             dataset => dataset.ownerEmail === ownerEmail && dataset.dataset.name === datasetName
           );
@@ -120,14 +155,20 @@ export class DatasetSelectionModalComponent implements OnInit {
   onVersionChange() {
     if (this.selectedDataset?.dataset.did !== undefined && this.selectedVersion?.dvid !== undefined) {
       this.selectedPath = undefined;
+      const savedFilePath = this.savedFilePath;
+      this.savedFilePath = undefined;
       this.datasetService
         .retrieveDatasetVersionFileTree(this.selectedDataset.dataset.did, this.selectedVersion.dvid)
         .pipe(untilDestroyed(this))
         .subscribe(data => {
           this.fileTree = data.fileNodes;
         });
+      const versionPath = versionPathOf(this.selectedDataset, this.selectedVersion);
       if (!this.data.fileMode) {
-        this.selectedPath = `/${ResourceType.Dataset}/${this.selectedDataset.ownerEmail}/${this.selectedDataset.dataset.name}/${this.selectedVersion.name}`;
+        this.selectedPath = versionPath;
+      }
+      if (savedFilePath && isFileUnder(savedFilePath, versionPath)) {
+        this.selectedPath = savedFilePath;
       }
     }
   }
@@ -145,5 +186,23 @@ export class DatasetSelectionModalComponent implements OnInit {
 
   onConfirmSelection() {
     this.modalRef.close(this.selectedPath);
+  }
+
+  private get versionPath(): string | undefined {
+    return this.selectedDataset && this.selectedVersion
+      ? versionPathOf(this.selectedDataset, this.selectedVersion)
+      : undefined;
+  }
+
+  // The answer when it is a file rather than the whole version: in file mode the version's
+  // own path is never the answer, and every other value sits under it.
+  get selectedFilePath(): string | undefined {
+    return this.selectedPath && this.selectedPath !== this.versionPath ? this.selectedPath : undefined;
+  }
+
+  // The file as the user picked it out of the tree: its path inside the version.
+  get selectedFileName(): string {
+    const filePath = this.selectedFilePath;
+    return filePath ? pathSegments(filePath).slice(VERSION_PATH_SEGMENT_COUNT).join("/") : "";
   }
 }

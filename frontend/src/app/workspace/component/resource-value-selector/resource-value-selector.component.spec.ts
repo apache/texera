@@ -45,10 +45,22 @@ describe("ResourceValueSelectorComponent", () => {
     modalService = { create: vitest.fn() };
   });
 
-  it("labels a chosen version by name and version, and an empty one by what to pick", () => {
+  it("labels a chosen version by name and version, a chosen file by the file under it", () => {
     expect(selector("model", "/model/owner@x.com/resnet/v2").label).toBe("resnet · v2");
+    // A version and a file inside it are different values, so they must not read alike.
+    expect(selector("dataset", "/dataset/owner@x.com/reads/v1").label).toBe("reads · v1");
+    expect(selector("dataset_file", "/dataset/owner@x.com/reads/v1/sub/query.h5ad").label).toBe(
+      "reads · v1/sub/query.h5ad"
+    );
+    // A file path stored before the prefix existed carries no resource-type segment, so the
+    // dataset's name sits one place earlier in it; the label must still read the same way.
+    expect(selector("dataset_file", "/owner@x.com/reads/v1/query.h5ad").label).toBe("reads · v1/query.h5ad");
+  });
+
+  it("labels an empty field by what there is to pick", () => {
     expect(selector("model").label).toBe("Select model");
     expect(selector("dataset").label).toBe("Select dataset");
+    expect(selector("dataset_file").label).toBe("Select dataset file");
   });
 
   it("opens the model browser and stores the version it returns", () => {
@@ -64,15 +76,44 @@ describe("ResourceValueSelectorComponent", () => {
     expect(component.formControl.dirty).toBe(true);
   });
 
-  it("opens the dataset browser on whole versions rather than files", () => {
+  // A dataset parameter's answer is a version. The browser still lists that version's files,
+  // but it is opened out of file mode, so clicking one picks nothing.
+  it("opens the dataset browser on versions, with no file to pick", () => {
     const component = selector("dataset");
-    modalService.create.mockReturnValue({ afterClose: of(undefined) });
+    modalService.create.mockReturnValue({ afterClose: of("/dataset/owner@x.com/reads/v1") });
 
     component.openPicker();
 
     const options = modalService.create.mock.calls[0][0];
     expect(options.nzContent).toBe(DatasetSelectionModalComponent);
+    expect(options.nzTitle).toBe("Select a dataset version");
     expect(options.nzData).toEqual({ fileMode: false, selectedPath: null });
+    expect(component.formControl.value).toBe("/dataset/owner@x.com/reads/v1");
+  });
+
+  // The other dataset kind: the same browser, in the mode where one file is the answer.
+  it("opens the dataset browser in file mode for a dataset-file parameter", () => {
+    const component = selector("dataset_file", "/owner@x.com/reads/v1/old.h5ad");
+    modalService.create.mockReturnValue({ afterClose: of("/owner@x.com/reads/v1/query.h5ad") });
+
+    component.openPicker();
+
+    const options = modalService.create.mock.calls[0][0];
+    expect(options.nzContent).toBe(DatasetSelectionModalComponent);
+    expect(options.nzTitle).toBe("Select a file in a dataset version");
+    expect(options.nzData).toEqual({ fileMode: true, selectedPath: "/owner@x.com/reads/v1/old.h5ad" });
+    expect(component.formControl.value).toBe("/owner@x.com/reads/v1/query.h5ad");
+  });
+
+  it("opens the model browser on model versions, with no file mode to ask for", () => {
+    const component = selector("model");
+    modalService.create.mockReturnValue({ afterClose: of(undefined) });
+
+    component.openPicker();
+
+    const options = modalService.create.mock.calls[0][0];
+    expect(options.nzContent).toBe(ModelSelectionModalComponent);
+    expect(options.nzData).toEqual({ selectedPath: null });
     expect(component.formControl.value).toBe("");
   });
 

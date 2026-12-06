@@ -48,15 +48,19 @@ for (const language of ["python", "r", "java"] as const) {
             : language === "python"
               ? `class ProcessTupleOperator(UDFOperatorV2):\n    def open(self):\n        ${call}\n`
               : `function() { ${call} }`;
-        const expected = example.attributeType
-          ? [
-              {
-                attribute: { attributeName: example.name, attributeType: example.attributeType },
-                value: "",
-                ...(example.inputType ? { inputType: example.inputType } : {}),
-              },
-            ]
-          : [];
+        // A declaration only some languages can make (a file in a dataset is Python-only) yields
+        // no parameter for the others, the way a resource they do not know does.
+        const declared = !example.languages || example.languages.includes(language);
+        const expected =
+          declared && example.attributeType
+            ? [
+                {
+                  attribute: { attributeName: example.name, attributeType: example.attributeType },
+                  value: "",
+                  ...(example.inputType ? { inputType: example.inputType } : {}),
+                },
+              ]
+            : [];
         expect(parser.parse(code, language)).toEqual(expected);
       });
     });

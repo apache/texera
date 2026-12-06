@@ -192,7 +192,7 @@ function readParameter(arguments_: Token[][]): UiUdfParameter | undefined {
   const resource = args.has("value") ? member(args.get("value")!, "Resource") : undefined;
   const inputType = resource ? INPUT_TYPES_BY_RESOURCE_TOKEN[resource] : undefined;
   if (args.has("value") && !inputType) return undefined;
-  return createUiParameter(attributeName, attributeType, inputType);
+  return createUiParameter("r", attributeName, attributeType, inputType);
 }
 
 export function parseRUiParameters(code: string): UiUdfParameter[] {
