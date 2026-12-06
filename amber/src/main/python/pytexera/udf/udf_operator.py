@@ -39,12 +39,45 @@ class Resource(Enum):
     DATASET = "dataset"
 
 
+def _normalise_ui_parameter_choices(name: str, choices: Any) -> Optional[tuple]:
+    """
+    Validate a UiParameter's choices and return them as a tuple, or None when absent.
+
+    A list and a tuple are both accepted: the frontend reads this same declaration out
+    of the UDF source, and rejecting one of the two there but not here would let a
+    parameter raise in Python while silently rendering as a plain text box.
+    """
+    if choices is None:
+        return None
+    if isinstance(choices, (str, bytes)) or not isinstance(choices, (list, tuple)):
+        raise TypeError(
+            f"UiParameter '{name}' choices must be a list or tuple of strings, "
+            f"got {choices!r}."
+        )
+    if not choices:
+        raise ValueError(f"UiParameter '{name}' choices cannot be empty.")
+    for choice in choices:
+        if not isinstance(choice, str):
+            raise TypeError(
+                f"UiParameter '{name}' choices must all be strings, got {choice!r}. "
+                f"The stored value is a string whatever the parameter's type."
+            )
+        # The frontend drops a declaration with a blank option instead of offering
+        # an empty dropdown entry, so the same declaration must not pass here.
+        if not choice.strip():
+            raise ValueError(f"UiParameter '{name}' choices cannot be blank.")
+    if len(set(choices)) != len(choices):
+        raise ValueError(f"UiParameter '{name}' choices contain a duplicate.")
+    return tuple(choices)
+
+
 @dataclass(frozen=True)
 class _UiParameterValue:
     name: str
     type: AttributeType
     value: Any
     resource: Optional[Resource] = None
+    choices: Optional[tuple] = None
 
 
 class _UiParameterSupport:
@@ -122,6 +155,13 @@ class _UiParameterSupport:
         Pass value=Resource.MODEL or value=Resource.DATASET to have it name a version
         of that resource; the parameter must then be a string.
 
+        Pass choices=["a", "b"] to offer a fixed set of values: the property panel
+        shows a dropdown instead of a text box. The options are written as strings
+        whatever the parameter's type, because the stored value is a string and is
+        parsed into attr_type here. A list or a tuple is accepted. choices and
+        value=Resource.* are mutually exclusive: a resource's value is picked in
+        its browser, so a fixed set of values could never match it.
+
         Re-reading the same name with the same type is idempotent. Reusing a
         name with a different type is rejected because the parsed value would be
         ambiguous.
@@ -132,6 +172,16 @@ class _UiParameterSupport:
             attr_type = kwargs.pop("type")
 
         resource = kwargs.pop("value", None)
+        raw_choices = kwargs.pop("choices", None)
+        # A resource is named with value=, which opens its browser; choices= is only
+        # ever a fixed list, so catch the mix-up with a message that says where to go.
+        if isinstance(raw_choices, Resource):
+            raise TypeError(
+                f"UiParameter '{name}' cannot take choices={raw_choices!r}: a "
+                f"resource is named with value=Resource.{raw_choices.name}, which "
+                f"opens its browser; choices only takes a fixed list of strings."
+            )
+        choices = _normalise_ui_parameter_choices(name, raw_choices)
 
         if kwargs:
             unexpected_arguments = ", ".join(sorted(kwargs))
@@ -159,6 +209,12 @@ class _UiParameterSupport:
                     f"UiParameter '{name}' names a {resource.name.lower()}, so its type "
                     f"must be AttributeType.STRING, not {attr_type.name}."
                 )
+            if choices is not None:
+                raise TypeError(
+                    f"UiParameter '{name}' cannot combine choices with "
+                    f"value={resource!r}: the value is picked in that resource's "
+                    f"browser, which no fixed set of choices can contain."
+                )
 
         self._ensure_ui_parameter_state()
         existing_type = self._ui_parameter_name_types.get(name)
@@ -184,6 +240,7 @@ class _UiParameterSupport:
             type=attr_type,
             value=self._parse(raw_value, attr_type),
             resource=resource,
+            choices=choices,
         )
 
     @staticmethod
