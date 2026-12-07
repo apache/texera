@@ -21,16 +21,8 @@ import { Component, inject, OnInit } from "@angular/core";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { ExecutionQuota, File, Workflow, WorkflowQuota } from "../../../../common/type/user";
 import { DatasetQuota } from "src/app/dashboard/type/quota-statistic.interface";
-import {
-  NzTableSortFn,
-  NzTableComponent,
-  NzTheadComponent,
-  NzTrDirective,
-  NzTableCellDirective,
-  NzThMeasureDirective,
-  NzThAddOnComponent,
-  NzTbodyComponent,
-} from "ng-zorro-antd/table";
+import { sortableTableImports, buttonWaveImports } from "../../../../common/component/ng-zorro-imports";
+import { NzTableSortFn } from "ng-zorro-antd/table";
 import { UserQuotaService } from "src/app/dashboard/service/user/quota/user-quota.service";
 import { AdminUserService } from "src/app/dashboard/service/admin/user/admin-user.service";
 import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
@@ -41,8 +33,6 @@ import { NzTabsComponent, NzTabComponent } from "ng-zorro-antd/tabs";
 import { NzCollapseComponent, NzCollapsePanelComponent } from "ng-zorro-antd/collapse";
 import { NgFor } from "@angular/common";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { NzPopconfirmDirective } from "ng-zorro-antd/popconfirm";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
@@ -61,16 +51,9 @@ type UserServiceType = AdminUserService | UserQuotaService;
     NzCollapseComponent,
     NgFor,
     NzCollapsePanelComponent,
-    NzTableComponent,
-    NzTheadComponent,
-    NzTrDirective,
-    NzTableCellDirective,
-    NzThMeasureDirective,
-    NzThAddOnComponent,
-    NzTbodyComponent,
+    ...sortableTableImports,
     NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
+    ...buttonWaveImports,
     NzPopconfirmDirective,
     ɵNzTransitionPatchDirective,
     NzTooltipDirective,

@@ -22,18 +22,9 @@ import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { NgFor, NgIf, DatePipe } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { NzCardComponent } from "ng-zorro-antd/card";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
+import { buttonWaveImports, tableImports } from "../../../../common/component/ng-zorro-imports";
 import { NzInputDirective } from "ng-zorro-antd/input";
 import { NzIconDirective } from "ng-zorro-antd/icon";
-import {
-  NzTableComponent,
-  NzTheadComponent,
-  NzTrDirective,
-  NzTableCellDirective,
-  NzThMeasureDirective,
-  NzTbodyComponent,
-} from "ng-zorro-antd/table";
 import { NzMessageService } from "ng-zorro-antd/message";
 import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
 import { FeedbackService } from "../../../service/user/feedback/feedback.service";
@@ -57,16 +48,10 @@ import { Feedback } from "../../../type/feedback.interface";
     DatePipe,
     FormsModule,
     NzCardComponent,
-    NzButtonComponent,
-    NzWaveDirective,
+    ...buttonWaveImports,
     NzInputDirective,
     NzIconDirective,
-    NzTableComponent,
-    NzTheadComponent,
-    NzTrDirective,
-    NzTableCellDirective,
-    NzThMeasureDirective,
-    NzTbodyComponent,
+    ...tableImports,
   ],
 })
 export class FeedbackComponent implements OnInit {

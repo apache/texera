@@ -58,15 +58,13 @@ class RetryWorkflowHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixtur
   /** The retry comes from the client, so a handler that reused `ctx` would be visible. */
   private val rpcContext = AsyncRPCContext(CLIENT, COORDINATOR)
 
+  private def retry(workers: ActorVirtualIdentity*) =
+    invokeCoordinator(_.retryWorkflow(RetryWorkflowRequest(workers), rpcContext))
+
   behavior of "RetryWorkflowHandler"
 
   it should "send a retry to every worker the request names" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    init.retryWorkflow(
-      RetryWorkflowRequest(Seq(firstWorkerId, secondWorkerId)),
-      rpcContext
-    )
+    val (_, sent) = retry(firstWorkerId, secondWorkerId)
 
     val retries = controlInvocationsNamed(sent, "retryCurrentTuple")
     assert(retries.size == 2)
@@ -79,9 +77,7 @@ class RetryWorkflowHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixtur
   }
 
   it should "resume the workflow through the coordinator itself" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    val response = init.retryWorkflow(RetryWorkflowRequest(Seq(firstWorkerId)), rpcContext)
+    val (response, sent) = retry(firstWorkerId)
 
     val resumes = controlInvocationsNamed(sent, "resumeWorkflow")
     assert(resumes.size == 1)
@@ -97,12 +93,7 @@ class RetryWorkflowHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixtur
   }
 
   it should "prepare every worker before resuming the workflow" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    init.retryWorkflow(
-      RetryWorkflowRequest(Seq(firstWorkerId, secondWorkerId)),
-      rpcContext
-    )
+    val (_, sent) = retry(firstWorkerId, secondWorkerId)
 
     // A resume dispatched ahead of a retry would let a worker run past the tuple it failed on
     // before it was told to re-run it.
@@ -113,9 +104,7 @@ class RetryWorkflowHandlerSpec extends AnyFlatSpec with CoordinatorMessageFixtur
   }
 
   it should "dispatch only the resume when the request names no workers" in {
-    val (init, sent) = createCoordinatorFixture()
-
-    init.retryWorkflow(RetryWorkflowRequest(Seq.empty), rpcContext)
+    val (_, sent) = retry()
 
     // The worker list drives the fan-out; an empty one still resumes, because "retry" on an
     // execution whose workers all completed is just a resume.
