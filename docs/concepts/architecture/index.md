@@ -31,7 +31,7 @@ A Texera deployment has three layers.
 2. **Services and computing units:** the services answer requests, and the computing units execute workflows.
 3. **Storage:** the databases and the object store that keep the data.
 
-In the diagram, a box with a solid border is a deployment that is always running, and a box with a dashed border is a computing unit, which is created on demand. In the Storage section, a cylinder inside PostgreSQL is a database, a bucket inside RustFS is a bucket of the object store, and a cylinder below a storage system is the volume that keeps its data. The arrows show which part calls which.
+In the diagram, a box with a solid border is a deployment that is always running, and a box with a dashed border is a computing unit, which is created on demand. In the Storage section, a cylinder inside PostgreSQL is a database, and a bucket inside RustFS is a bucket of the object store. The arrows show which part calls which.
 
 ## Gateway
 
@@ -41,7 +41,7 @@ Requests for a computing unit, such as the WebSocket of an execution, go to that
 
 ## Services and Computing Units
 
-Each box in the Services section is one deployment. The diagram groups the services by what they are for: resources, workflow editing, and AI and execution. The table lists them in the same order.
+Each box in the Services section is one deployment. The diagram groups the services by what they are for: resources, workflow editing, AI, and computing resource management. The table lists them in the same order.
 
 | Service | Code | What it does |
 |---|---|---|
@@ -70,7 +70,7 @@ The dashed boxes are computing units. On Kubernetes they are not fixed deploymen
 | Lakekeeper | The Iceberg catalog. Its tables hold what executions produce: results, console messages and statistics. The table files are in the object store. |
 | RustFS | The S3-compatible object store. The diagram shows its two main buckets: one holds the dataset and model files, and one holds the Iceberg tables. A third bucket holds the large binary values that executions produce. |
 
-PostgreSQL and RustFS keep their data on persistent volumes. lakeFS and Lakekeeper have no volume of their own: they keep their data in PostgreSQL and RustFS.
+PostgreSQL and RustFS keep their data on persistent volumes.
 
 ## Deployments
 
