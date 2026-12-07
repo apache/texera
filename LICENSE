@@ -451,8 +451,11 @@ build:
 BSD 3-Clause License
 --------------------------------------
 
-This product includes the Project Jupyter logo, drawn into a diagram:
+This product includes the Project Jupyter logo, drawn into two diagrams and shown in a
+screenshot of one of them:
   - frontend/src/assets/notebook_migration_tool/tool_popup_diagram.png
+  - frontend/src/assets/notebook_migration_tool/r_notebook_diagram.png
+  - docs/tutorials/llm-migration/dialog.png
   Copyright (c) 2014, Project Jupyter
   Source: https://github.com/jupyter/design
   License: BSD 3-Clause License (licenses/LICENSE-BSD-3-Clause.txt)
