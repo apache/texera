@@ -197,7 +197,6 @@ describe("AgentService", () => {
                   },
                 ],
               ],
-              totalTuplesCount: 1,
             },
           },
         },

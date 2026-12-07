@@ -31,10 +31,7 @@ import {
 } from "../../../service/user/file-resource/file-resource-endpoint";
 import { forkJoin } from "rxjs";
 import { NzCardComponent } from "ng-zorro-antd/card";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { compactButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { NgFor, NgIf, DecimalPipe } from "@angular/common";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 import { NzSwitchComponent } from "ng-zorro-antd/switch";
@@ -82,10 +79,7 @@ const uploadGroup = (endpoint: FileResourceEndpoint): UploadSettingsGroup => ({
   styleUrls: ["./admin-settings.component.scss"],
   imports: [
     NzCardComponent,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
+    ...compactButtonImports,
     NgIf,
     NgFor,
     NzIconDirective,

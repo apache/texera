@@ -95,7 +95,6 @@ function makeComputingUnit(
       uid: 1,
       name,
       creationTime: 0,
-      terminateTime: undefined,
       type,
       uri,
       resource: {

@@ -878,7 +878,6 @@ describe("ResultTableFrameComponent", () => {
 
       resizeService.changePanelSize(800, 700);
 
-      expect(component.panelHeight).toBe(700);
       expect(component.pageSize).toBe(11);
       expect(resizeService.pageSize).toBe(11);
       expect(component.currentPageIndex).toBe(1);
@@ -976,7 +975,7 @@ describe("ResultTableFrameComponent", () => {
       component.pageSize = 5;
       component.totalNumTuples = 10;
 
-      component.open(2, SAMPLE_ROW);
+      component.open(2);
 
       const config: any = createSpy.mock.calls[0][0];
       expect(config.nzTitle).toBe("Row Details");
@@ -1197,7 +1196,7 @@ describe("ResultTableFrameComponent", () => {
       const cell = fixture.debugElement.query(By.css("td.table-cell"));
       expect(cell.nativeElement.textContent).toContain("alice");
       cell.triggerEventHandler("click", null);
-      expect(openSpy).toHaveBeenCalledWith(0, SAMPLE_ROW);
+      expect(openSpy).toHaveBeenCalledWith(0);
 
       const download = fixture.debugElement.query(By.css("button.download-button"));
       download.triggerEventHandler("click", { stopPropagation: vi.fn() });

@@ -429,10 +429,7 @@ def _texera_agg_ts_min(series):
     return _texera_agg_ts_pick(series, lambda a, b: a < b)
 
 def _texera_agg_ts_max(series):
-    pick = _texera_agg_ts_pick(series, lambda a, b: a > b)
-    if pd.isna(pick) or _texera_agg_ts_epoch_ms(pd.Series([pick])).iloc[0] <= 0:
-        return pd.NaT
-    return pick
+    return _texera_agg_ts_pick(series, lambda a, b: a > b)
 
 def _texera_agg_double_values(series):
     return [float(v) for v in series.dropna()]

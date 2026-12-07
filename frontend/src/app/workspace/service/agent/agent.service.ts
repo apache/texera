@@ -129,7 +129,6 @@ export interface OperatorResultSummary {
   readonly resultMode: WebOutputMode;
   // Sampled output tuples paired with their original row indices.
   readonly sampleTuples: ReadonlyArray<IndexedTuple>;
-  readonly totalTuplesCount: number;
 }
 
 // One operator's entry in agent-service's `/operator-results` payload: the
@@ -165,14 +164,10 @@ interface ApiReActStepsResponse {
 
 interface LiteLLMModel {
   id: string;
-  object: string;
-  created: number;
-  owned_by: string;
 }
 
 interface LiteLLMModelsResponse {
   data: LiteLLMModel[];
-  object: string;
 }
 
 /**

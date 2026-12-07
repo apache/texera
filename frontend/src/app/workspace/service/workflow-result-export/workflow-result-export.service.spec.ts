@@ -20,7 +20,6 @@
 import { TestBed } from "@angular/core/testing";
 import { WorkflowResultDownloadability, WorkflowResultExportService } from "./workflow-result-export.service";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { ExecuteWorkflowService } from "../execute-workflow/execute-workflow.service";
@@ -80,8 +79,6 @@ describe("WorkflowResultExportService", () => {
     texeraGraphSpy.getDisabledOperatorsChangedStream.mockReturnValue(of());
     texeraGraphSpy.getAllLinks.mockReturnValue([]);
 
-    const wsSpy = { subscribeToEvent: vi.fn(), send: vi.fn() };
-    wsSpy.subscribeToEvent.mockReturnValue(of()); // Return an empty observable
     const waSpy = { getJointGraphWrapper: vi.fn(), getTexeraGraph: vi.fn(), getWorkflow: vi.fn() };
     waSpy.getJointGraphWrapper.mockReturnValue(jointGraphWrapperSpy);
     waSpy.getTexeraGraph.mockReturnValue(texeraGraphSpy);
@@ -117,7 +114,6 @@ describe("WorkflowResultExportService", () => {
       imports: [HttpClientTestingModule],
       providers: [
         WorkflowResultExportService,
-        { provide: WorkflowWebsocketService, useValue: wsSpy },
         { provide: WorkflowActionService, useValue: waSpy },
         { provide: NotificationService, useValue: ntSpy },
         { provide: ExecuteWorkflowService, useValue: ewSpy },
@@ -130,7 +126,6 @@ describe("WorkflowResultExportService", () => {
 
     // Inject the service and spies
     service = TestBed.inject(WorkflowResultExportService);
-    TestBed.inject(WorkflowWebsocketService) as unknown as Mocked<WorkflowWebsocketService>;
     workflowActionServiceSpy = TestBed.inject(WorkflowActionService) as unknown as Mocked<WorkflowActionService>;
     notificationServiceSpy = TestBed.inject(NotificationService) as unknown as Mocked<NotificationService>;
     executeWorkflowServiceSpy = TestBed.inject(ExecuteWorkflowService) as unknown as Mocked<ExecuteWorkflowService>;

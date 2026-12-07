@@ -18,7 +18,6 @@
  */
 
 import { Injectable } from "@angular/core";
-import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { BehaviorSubject, merge, Observable, of } from "rxjs";
 import { NotificationService } from "../../../common/service/notification/notification.service";
@@ -96,7 +95,6 @@ export class WorkflowResultExportService {
   hasResultToExportOnHighlightedOperators: boolean = false;
   hasResultToExportOnAllOperators = new BehaviorSubject<boolean>(false);
   constructor(
-    private workflowWebsocketService: WorkflowWebsocketService,
     private workflowActionService: WorkflowActionService,
     private notificationService: NotificationService,
     private executeWorkflowService: ExecuteWorkflowService,

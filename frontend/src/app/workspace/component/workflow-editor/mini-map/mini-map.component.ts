@@ -25,11 +25,7 @@ import * as joint from "jointjs";
 import { JointGraphWrapper } from "../../../service/workflow-graph/model/joint-graph-wrapper";
 import { PanelService } from "../../../service/panel/panel.service";
 import { CdkDrag } from "@angular/cdk/drag-drop";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactIconButtonImports } from "../../../../common/component/ng-zorro-imports";
 
 /** The main paper's events that move or resize its viewport, which is what the navigator tracks. */
 const MAIN_PAPER_EVENTS = ["translate", "scale", "resize"] as const;
@@ -39,14 +35,7 @@ const MAIN_PAPER_EVENTS = ["translate", "scale", "resize"] as const;
   selector: "texera-mini-map",
   templateUrl: "mini-map.component.html",
   styleUrls: ["mini-map.component.scss"],
-  imports: [
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
-    CdkDrag,
-  ],
+  imports: [...compactIconButtonImports, CdkDrag],
 })
 export class MiniMapComponent implements AfterViewInit, OnDestroy {
   @ViewChild("navigatorDrag", { static: false }) navigatorDrag!: CdkDrag;
