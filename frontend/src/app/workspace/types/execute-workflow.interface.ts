@@ -107,6 +107,7 @@ export interface OperatorStatsUpdate
 export type PaginationMode = { type: "PaginationMode" };
 export type SetSnapshotMode = { type: "SetSnapshotMode" };
 export type SetDeltaMode = { type: "SetDeltaMode" };
+export type WebOutputMode = PaginationMode | SetSnapshotMode | SetDeltaMode;
 
 export interface WebPaginationUpdate
   extends Readonly<{
@@ -128,6 +129,8 @@ export type WorkflowResultTableStats = Record<string, Record<string, Record<stri
 
 export interface WorkflowResultUpdateEvent
   extends Readonly<{
+    // the execution these updates belong to, whose pages result-service serves by this id
+    executionId: number;
     updates: WorkflowResultUpdate;
     tableStats: WorkflowResultTableStats;
   }> {}

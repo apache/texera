@@ -19,8 +19,9 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { SimpleChange } from "@angular/core";
+import type { Mock } from "vitest";
 
-import { ResultTableFrameComponent } from "./result-table-frame.component";
+import { OTHER_PORT_REFRESH_MS, ResultTableFrameComponent } from "./result-table-frame.component";
 import { OperatorMetadataService } from "../../../service/operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "../../../service/operator-metadata/stub-operator-metadata.service";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
@@ -36,6 +37,7 @@ import { WorkflowActionService } from "../../../service/workflow-graph/model/wor
 import { isAudioUrl, isImageUrl, isVideoUrl } from "../../../../common/util/media-type.util";
 import {
   OperatorPaginationResultService,
+  ResultChange,
   WorkflowResultService,
 } from "../../../service/workflow-result/workflow-result.service";
 import { WorkflowStatusService } from "../../../service/workflow-status/workflow-status.service";
@@ -80,6 +82,7 @@ describe("ResultTableFrameComponent", () => {
       getCurrentPageIndex: vi.fn().mockReturnValue(1),
       getStats: vi.fn().mockReturnValue({ name: { min: 1 } }),
       selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+      isReadRefused: vi.fn().mockReturnValue(false),
       ...overrides,
     };
     vi.spyOn(workflowResultService, "getPaginatedResultService").mockReturnValue(
@@ -208,6 +211,7 @@ describe("ResultTableFrameComponent", () => {
         getCurrentPageIndex: vi.fn().mockReturnValue(1),
         getStats: vi.fn().mockReturnValue({}),
         selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+        isReadRefused: vi.fn().mockReturnValue(false),
       };
       const getPortService = vi
         .spyOn(workflowResultService, "getPortPaginatedResultService")
@@ -234,6 +238,7 @@ describe("ResultTableFrameComponent", () => {
           getCurrentPageIndex: vi.fn().mockReturnValue(1),
           getStats: vi.fn().mockReturnValue({}),
           selectPage: vi.fn().mockReturnValue(replies),
+          isReadRefused: vi.fn().mockReturnValue(false),
         };
         return { service, replies };
       };
@@ -306,6 +311,89 @@ describe("ResultTableFrameComponent", () => {
       expect(paginated.selectPage).toHaveBeenCalledTimes(1);
       expect(component.currentResult).toEqual([]);
       expect(component.isLoadingResult).toBe(true);
+    });
+
+    // A column search keeps the page index, so the guard above cannot tell its reads apart.
+    it("drops the read a newer one replaces, so its reply cannot arrive last and win", () => {
+      const searchRow: IndexableObject = { _id: 0, name: "alice" };
+      const replaced = new Subject<PaginatedResultEvent>();
+      const current = new Subject<PaginatedResultEvent>();
+      makePaginatedResultService({ selectPage: vi.fn().mockReturnValueOnce(replaced).mockReturnValueOnce(current) });
+      component.operatorId = "op1";
+
+      component.changePaginatedResultData();
+      component.columnSearch = "name";
+      component.changePaginatedResultData();
+
+      expect(replaced.observed).toBe(false);
+      current.next(makePageEvent(1, [searchRow]));
+      replaced.next(makePageEvent(1, [SAMPLE_ROW]));
+      expect(component.currentResult).toEqual([searchRow]);
+    });
+
+    // Updates come every few seconds while a run goes on, so a read taking longer must still end.
+    it("lets the read of a page finish when the page is refreshed meanwhile, then reads it once more", () => {
+      const first = new Subject<PaginatedResultEvent>();
+      const paginated = makePaginatedResultService({
+        selectPage: vi
+          .fn()
+          .mockReturnValueOnce(first)
+          .mockReturnValue(of(makePageEvent(1, [SAMPLE_ROW]))),
+      });
+      component.operatorId = "op1";
+
+      component.changePaginatedResultData();
+      component.changePaginatedResultData();
+      component.changePaginatedResultData();
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(1);
+      expect(first.observed).toBe(true);
+
+      first.next(makePageEvent(1, []));
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(2);
+      expect(component.currentResult).toEqual([SAMPLE_ROW]);
+    });
+
+    describe("when result-service refuses the rows", () => {
+      const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
+      const resultTable = (): HTMLElement => host().querySelector<HTMLElement>(".result-table")!;
+
+      it("says the rows are not available, not that the result is empty", () => {
+        makePaginatedResultService({
+          selectPage: vi.fn().mockReturnValue(of(makePageEvent(1, []))),
+          isReadRefused: vi.fn().mockReturnValue(true),
+        });
+        component.operatorId = "op1";
+
+        component.changePaginatedResultData();
+        fixture.detectChanges();
+
+        expect(host().querySelector(".read-refused")?.textContent).toContain("Rows not available");
+        expect(host().textContent).not.toContain("Empty result set");
+      });
+
+      it("hides the rows shown before, and shows rows again once a read is not refused", () => {
+        const paginated = makePaginatedResultService({
+          selectPage: vi.fn().mockReturnValue(of(makePageEvent(1, []))),
+          isReadRefused: vi.fn().mockReturnValue(true),
+        });
+        component.operatorId = "op1";
+        component.setupResultTable([SAMPLE_ROW], 1);
+
+        component.changePaginatedResultData();
+        fixture.detectChanges();
+        expect(resultTable().hidden).toBe(true);
+
+        paginated.isReadRefused.mockReturnValue(false);
+        paginated.selectPage.mockReturnValue(of(makePageEvent(1)));
+        component.changePaginatedResultData();
+        fixture.detectChanges();
+
+        expect(host().querySelector(".read-refused")).toBeNull();
+        expect(resultTable().hidden).toBe(false);
+        expect(component.currentResult).toEqual([SAMPLE_ROW]);
+      });
     });
   });
 
@@ -410,6 +498,39 @@ describe("ResultTableFrameComponent", () => {
       stateStream.next({ otherOp: OperatorState.Completed });
       expect(component.isOperatorFinished).toBe(false);
     });
+
+    it("asks once more for a port past the first when the operator completes, as no update may follow", () => {
+      const stateStream = new Subject<Record<string, OperatorState>>();
+      vi.spyOn(workflowStatusService, "getStateUpdateStream").mockReturnValue(stateStream.asObservable());
+      const secondPort = {
+        getCurrentTotalNumTuples: vi.fn().mockReturnValue(6),
+        selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+        isReadRefused: vi.fn().mockReturnValue(false),
+      };
+      vi.spyOn(workflowResultService, "getPortPaginatedResultService").mockReturnValue(
+        secondPort as unknown as OperatorPaginationResultService
+      );
+      recreateComponent("op1");
+      component.portIndex = 1;
+
+      stateStream.next({ op1: OperatorState.Running });
+      stateStream.next({ op1: OperatorState.Completed });
+      stateStream.next({ op1: OperatorState.Completed });
+
+      expect(secondPort.selectPage).toHaveBeenCalledTimes(1);
+      expect(component.totalNumTuples).toBe(6);
+    });
+
+    it("leaves the first port to its updates when the operator completes", () => {
+      const stateStream = new Subject<Record<string, OperatorState>>();
+      vi.spyOn(workflowStatusService, "getStateUpdateStream").mockReturnValue(stateStream.asObservable());
+      const paginated = makePaginatedResultService();
+      recreateComponent("op1");
+
+      stateStream.next({ op1: OperatorState.Completed });
+
+      expect(paginated.selectPage).not.toHaveBeenCalled();
+    });
   });
 
   describe("result update stream", () => {
@@ -462,16 +583,54 @@ describe("ResultTableFrameComponent", () => {
       expect(component.totalNumTuples).toBe(0);
     });
 
-    it("leaves a port past the first alone, as the updates are about the first port", () => {
-      const paginated = makePaginatedResultService();
-      recreateComponent("op1");
-      component.portIndex = 1;
-      component.totalNumTuples = 5;
+    describe("on a port past the first", () => {
+      let secondPort: { getCurrentTotalNumTuples: Mock; selectPage: Mock; isReadRefused: Mock };
 
-      resultUpdates.next({ op1: paginationUpdate(63, [1]) });
+      beforeEach(() => {
+        vi.useFakeTimers();
+        secondPort = {
+          getCurrentTotalNumTuples: vi.fn().mockReturnValue(5),
+          selectPage: vi.fn().mockReturnValue(of(makePageEvent(1))),
+          isReadRefused: vi.fn().mockReturnValue(false),
+        };
+        vi.spyOn(workflowResultService, "getPortPaginatedResultService").mockReturnValue(
+          secondPort as unknown as OperatorPaginationResultService
+        );
+        recreateComponent("op1");
+        component.portIndex = 1;
+      });
 
-      expect(component.totalNumTuples).toBe(5);
-      expect(paginated.selectPage).not.toHaveBeenCalled();
+      afterEach(() => vi.useRealTimers());
+
+      it("asks for its page again on its operator's update, as the update counts the first port only", () => {
+        component.totalNumTuples = 3;
+
+        resultUpdates.next({ op1: paginationUpdate(63, [4]) });
+
+        expect(secondPort.selectPage).toHaveBeenCalledTimes(1);
+        // the count is the port's own, from the reply, not the first port's
+        expect(component.totalNumTuples).toBe(5);
+      });
+
+      it("ignores another operator's update", () => {
+        resultUpdates.next({ otherOp: paginationUpdate(9, [1]) });
+        vi.advanceTimersByTime(OTHER_PORT_REFRESH_MS);
+
+        expect(secondPort.selectPage).not.toHaveBeenCalled();
+      });
+
+      it("asks at most once a second while a run updates, and always for the last update", () => {
+        resultUpdates.next({ op1: paginationUpdate(1, [1]) });
+        resultUpdates.next({ op1: paginationUpdate(2, [1]) });
+        resultUpdates.next({ op1: paginationUpdate(3, [1]) });
+        expect(secondPort.selectPage).toHaveBeenCalledTimes(1);
+
+        vi.advanceTimersByTime(OTHER_PORT_REFRESH_MS);
+        expect(secondPort.selectPage).toHaveBeenCalledTimes(2);
+
+        vi.advanceTimersByTime(OTHER_PORT_REFRESH_MS);
+        expect(secondPort.selectPage).toHaveBeenCalledTimes(2);
+      });
     });
 
     it("ignores updates when the frame has no operator", () => {
@@ -481,6 +640,44 @@ describe("ResultTableFrameComponent", () => {
 
       expect(component.isFrontPagination).toBe(true);
       expect(component.totalNumTuples).toBe(0);
+    });
+  });
+
+  describe("result changed stream", () => {
+    let changes: Subject<ResultChange>;
+
+    beforeEach(() => {
+      changes = new Subject<ResultChange>();
+      vi.spyOn(workflowResultService, "getResultChangedStream").mockReturnValue(changes.asObservable());
+    });
+
+    it("reads its page again when every result may have changed, or its own operator port's", () => {
+      const paginated = makePaginatedResultService();
+      recreateComponent("op1");
+      paginated.selectPage.mockClear();
+
+      changes.next({});
+      changes.next({ operatorID: "op1", portIndex: 0 });
+      changes.next({ operatorID: "op2", portIndex: 0 });
+      changes.next({ operatorID: "op1", portIndex: 1 });
+
+      expect(paginated.selectPage).toHaveBeenCalledTimes(2);
+    });
+
+    // as when a run this user may not read is followed by one of theirs with no rows yet
+    it("drops the refusal note when an update names another execution, though no page changed", () => {
+      const paginated = makePaginatedResultService({
+        selectPage: vi.fn().mockReturnValue(of(makePageEvent(1, []))),
+        isReadRefused: vi.fn().mockReturnValue(true),
+      });
+      recreateComponent("op1");
+      component.changePaginatedResultData();
+      expect(component.isReadRefused).toBe(true);
+
+      paginated.isReadRefused.mockReturnValue(false);
+      changes.next({});
+
+      expect(component.isReadRefused).toBe(false);
     });
   });
 
@@ -648,7 +845,6 @@ describe("ResultTableFrameComponent", () => {
 
       resizeService.changePanelSize(800, 700);
 
-      expect(component.panelHeight).toBe(700);
       expect(component.pageSize).toBe(11);
       expect(resizeService.pageSize).toBe(11);
       expect(component.currentPageIndex).toBe(1);
@@ -663,6 +859,48 @@ describe("ResultTableFrameComponent", () => {
 
       expect(component.pageSize).toBe(1);
       expect(component.currentPageIndex).toBe(3);
+    });
+
+    // A table in a pinned window fills that window instead of the result panel.
+    it("falls back to the panel's rule for the height it is given while no row is drawn", () => {
+      component.totalNumTuples = 30;
+      const paginated = makePaginatedResultService();
+      component.operatorId = "op1";
+      component.containerHeight = 700;
+
+      component.ngOnChanges({ containerHeight: new SimpleChange(undefined, 700, false) });
+
+      // the same 700 the result panel was given above, so the same 11 rows
+      expect(component.pageSize).toBe(11);
+      // a new height alone resizes the page; the table asks for the rows itself, as on a panel resize
+      expect(paginated.selectPage).not.toHaveBeenCalled();
+
+      resizeService.changePanelSize(800, 300);
+      expect(component.pageSize).toBe(11);
+    });
+
+    it("fits as many rows as the height leaves under what it measures around the drawn rows", () => {
+      component.totalNumTuples = 30;
+      component.operatorId = "op1";
+      // the server pages the rows, so both rows given are drawn
+      component.isFrontPagination = false;
+      component.setupResultTable([SAMPLE_ROW, { _id: 1, name: "bob", score: 75 }], 30);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      const rows = Array.from(host.querySelectorAll<HTMLElement>("tbody tr.ant-table-row"));
+      expect(rows.length).toBe(2);
+      // the drawn table is 200px tall, its two rows 40px each, so 120px sit around the rows
+      const setHeight = (element: HTMLElement, height: number) =>
+        Object.defineProperty(element, "offsetHeight", { configurable: true, get: () => height });
+      setHeight(host.querySelector<HTMLElement>(".result-table")!, 200);
+      rows.forEach(row => setHeight(row, 40));
+      component.containerHeight = 450;
+
+      component.ngOnChanges({ containerHeight: new SimpleChange(undefined, 450, false) });
+
+      // (450 - 120) / 40 rounds down to 8 rows, where the panel's rule would give 4
+      expect(component.pageSize).toBe(8);
+      expect(resizeService.pageSize).toBe(8);
     });
   });
 
@@ -704,7 +942,7 @@ describe("ResultTableFrameComponent", () => {
       component.pageSize = 5;
       component.totalNumTuples = 10;
 
-      component.open(2, SAMPLE_ROW);
+      component.open(2);
 
       const config: any = createSpy.mock.calls[0][0];
       expect(config.nzTitle).toBe("Row Details");
@@ -866,6 +1104,20 @@ describe("ResultTableFrameComponent", () => {
       expect(fixture.nativeElement.querySelector(".result-table").hidden).toBe(true);
     });
 
+    // Statistics come only with the first output port, and only once they arrive; an empty row of
+    // them would be a grey bar with nothing in it.
+    it("renders no statistics row while no column has statistics", () => {
+      component.operatorId = "op1";
+      component.setupResultTable([SAMPLE_ROW], 1);
+      component.isFrontPagination = false;
+      component.tableStats = {};
+      component.prevTableStats = {};
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelector(".result-table").hidden).toBe(false);
+      expect(fixture.nativeElement.querySelector(".custom-stats-row")).toBeNull();
+    });
+
     it("renders headers, per-column stats, and clickable row cells once results arrive", () => {
       // The download click below needs a rendered button, and the button is gated on the switch.
       setExport(true);
@@ -911,7 +1163,7 @@ describe("ResultTableFrameComponent", () => {
       const cell = fixture.debugElement.query(By.css("td.table-cell"));
       expect(cell.nativeElement.textContent).toContain("alice");
       cell.triggerEventHandler("click", null);
-      expect(openSpy).toHaveBeenCalledWith(0, SAMPLE_ROW);
+      expect(openSpy).toHaveBeenCalledWith(0);
 
       const download = fixture.debugElement.query(By.css("button.download-button"));
       download.triggerEventHandler("click", { stopPropagation: vi.fn() });
@@ -937,6 +1189,12 @@ describe("ResultTableFrameComponent", () => {
 
       it("is not rendered when result export is off", () => {
         renderOneRow(false);
+        expect(fixture.debugElement.query(By.css("button.download-button"))).toBeNull();
+      });
+
+      it("is not rendered on a port past the first, as a cell export reads the first port", () => {
+        component.portIndex = 1;
+        renderOneRow(true);
         expect(fixture.debugElement.query(By.css("button.download-button"))).toBeNull();
       });
     });

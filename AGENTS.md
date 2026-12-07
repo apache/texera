@@ -22,15 +22,16 @@
 ## Architecture Map
 
 Apache Texera: Scala/sbt backend services + the Amber workflow execution
-engine, an Angular UI, and the agent service. JVM modules wired in
-[`build.sbt`](build.sbt).
+engine, two frontends (Angular and React), and the agent service. JVM
+modules wired in [`build.sbt`](build.sbt).
 
 | Area | Path | Detail |
 | --- | --- | --- |
 | Workflow execution engine (Amber) | `amber/` | [amber/README.md](amber/README.md) |
-| Backend services | `config-service/`, `access-control-service/`, `file-service/`, `computing-unit-managing-service/`, `workflow-compiling-service/`, `notebook-migration-service/` | `build.sbt` |
+| Backend services | `config-service/`, `access-control-service/`, `file-service/`, `computing-unit-managing-service/`, `workflow-compiling-service/`, `notebook-migration-service/`, `result-service/` | `build.sbt` |
 | Shared Scala libs | `common/` (`auth`, `config`, `dao`, `util`, `workflow-core`, `workflow-operator`, `pybuilder`) | `build.sbt` |
-| Frontend (Angular) | `frontend/` | [frontend/README.md](frontend/README.md) |
+| Frontend (Angular, main UI) | `frontend/` | [frontend/README.md](frontend/README.md) |
+| Frontend (React, pages under `/experimental/`) | `frontend-react/` | [frontend-react/README.md](frontend-react/README.md) |
 | Agent service (Bun/TS, LLM agents) | `agent-service/` | `agent-service/package.json` |
 | Pyright language service | `pyright-language-service/` | [pyright-language-service/README.md](pyright-language-service/README.md) |
 | Deploy scripts / Dockerfiles | `bin/` | [README](bin/README.md) / [k8s](bin/k8s/README.md) / [single-node](bin/single-node/README.md) |
@@ -43,6 +44,22 @@ engine, an Angular UI, and the agent service. JVM modules wired in
 | `amber/src/main/scala` | Pekko actors, scheduler, reconfiguration, fault tolerance, gRPC/proto |
 | `amber/src/main/python/pyamber` | Python engine (`pyamber`) — bridge to the Scala engine |
 | `amber/src/main/python/pytexera` | Python operator SDK exposed to UDFs |
+
+### Two frontends
+
+Texera has two frontends and one backend. Both run side by side; the React
+frontend does not replace the Angular frontend.
+
+| Frontend | Path | Start | Dev server | Answers |
+| --- | --- | --- | --- | --- |
+| Angular (main UI) | `frontend/` | `bin/local-dev.sh up` | `localhost:4200` | Every page outside `/experimental/`, including sign-in. Forwards `/api/…` to the backend services. |
+| React | `frontend-react/` | `yarn dev` in `frontend-react/` | `localhost:5173` | Pages under `/experimental/`. Passes every other address on to `localhost:4200`. |
+
+The React frontend relies on the Angular frontend. It has no sign-in page
+and does not call the backend directly: `/login` and `/api/…` on port 5173
+are passed on to port 4200. So run both, and sign in at
+`localhost:5173/login`. Picture and launch steps:
+[frontend-react/README.md](frontend-react/README.md#two-frontends).
 
 ## Where Things Live
 
@@ -118,6 +135,13 @@ Tests that spawn Python workers need an interpreter path. Edit `python.path`
 in [`udf.conf`](common/config/src/main/resources/udf.conf) or
 `export UDF_PYTHON_PATH="$(pwd)/../venv312/bin/python"` (env var overrides).
 Without it, `sbt` Python-integration tests fail to launch a worker.
+
+Reinstall from those requirement files whenever they change. CI builds its
+interpreter from them on every run, so a venv left behind runs the tests
+against library versions the product never sees. A test that fails only there
+reads like a defect in the code rather than in the venv. `pip install
+--upgrade -r amber/requirements.txt -r amber/operator-requirements.txt`
+brings one back in line.
 
 [`.jvmopts`](.jvmopts) holds every `--add-opens` flag Texera needs for
 JDK 17+, with each group annotated by its upstream source (Kryo,

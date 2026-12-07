@@ -24,7 +24,7 @@ import io.dropwizard.auth.Auth
 import jakarta.annotation.security.{PermitAll, RolesAllowed}
 import jakarta.ws.rs.core.{MediaType, Response}
 import jakarta.ws.rs.{Consumes, GET, POST, PUT, Path, PathParam, Produces}
-import org.apache.texera.auth.SessionUser
+import org.apache.texera.auth.{InviteOnly, SessionUser}
 import org.apache.texera.common.config.{
   ApplicationConfig,
   ComputingUnitConfig,
@@ -47,6 +47,19 @@ case class ConfigSettingPojo(
     @JsonProperty("value") settingValue: String
 )
 
+object ConfigResource {
+
+  /**
+    * Whether the login page should offer Google sign-in. The flag alone is not enough: Google
+    * rejects a sign-in that has no client ID with "Missing required parameter: client_id", and
+    * `user-sys.google.clientId` ships empty while `gui.login.google-login` ships on. Taken as
+    * parameters for the same reason as `OrcidAuthResource.missingSettings`: the config objects are
+    * resolved once per JVM, so a test could not otherwise reach both outcomes.
+    */
+  private[resource] def googleLoginShown(enabled: Boolean, clientId: String): Boolean =
+    enabled && clientId != null && !clientId.isBlank
+}
+
 @Path("/config")
 @Produces(Array(MediaType.APPLICATION_JSON))
 class ConfigResource {
@@ -56,14 +69,17 @@ class ConfigResource {
   // Anonymous endpoint loaded by the frontend's APP_INITIALIZER before any user has
   // logged in. Only fields that the login page (or the logged-out branches of the
   // dashboard shell) actually need belong here — anything else lives on /gui or
-  // /user-system, both of which require authentication.
+  // /amber, both of which require authentication.
   @GET
   @PermitAll
   @Path("/pre-login")
   def getPreLoginConfig: Map[String, Any] =
     Map(
       "localLogin" -> GuiConfig.guiLoginLocalLogin,
-      "googleLogin" -> GuiConfig.guiLoginGoogleLogin,
+      "googleLogin" -> ConfigResource.googleLoginShown(
+        GuiConfig.guiLoginGoogleLogin,
+        UserSystemConfig.googleClientId
+      ),
       "orcidLogin" -> GuiConfig.guiLoginOrcidLogin,
       "appleLogin" -> GuiConfig.guiLoginAppleLogin,
       "defaultLocalUser" -> Map(
@@ -72,7 +88,9 @@ class ConfigResource {
       ),
       "attributionEnabled" -> GuiConfig.guiAttributionEnabled,
       "deploymentVersionCheckEnabled" -> GuiConfig.guiDeploymentVersionCheckEnabled,
-      "inviteOnly" -> UserSystemConfig.inviteOnly,
+      // Read per request: admins switch it on the settings page, and the sign-up form uses it to
+      // say whether a new account has to wait for an admin.
+      "inviteOnly" -> InviteOnly.enabled,
       // The sign-up form decides whether to expect a code step before anyone has a token, so this
       // has to be readable anonymously.
       "emailVerification" -> UserSystemConfig.emailVerification
@@ -104,7 +122,8 @@ class ConfigResource {
       "aiFixModel" -> GuiConfig.guiWorkflowWorkspaceAiFixModel,
       "limitColumns" -> GuiConfig.guiWorkflowWorkspaceLimitColumns,
       "pythonNotebookMigrationEnabled" -> GuiConfig.guiWorkflowWorkspacePythonNotebookMigrationEnabled,
-      "pythonNotebookMigrationTimeoutMinutes" -> GuiConfig.guiWorkflowWorkspacePythonNotebookMigrationTimeoutMinutes
+      "pythonNotebookMigrationTimeoutMinutes" -> GuiConfig.guiWorkflowWorkspacePythonNotebookMigrationTimeoutMinutes,
+      "rNotebookMigrationEnabled" -> GuiConfig.guiWorkflowWorkspaceRNotebookMigrationEnabled
     )
 
   // Engine configs.
@@ -114,15 +133,6 @@ class ConfigResource {
   def getAmberConfig: Map[String, Any] =
     Map(
       "defaultDataTransferBatchSize" -> ApplicationConfig.defaultDataTransferBatchSize
-    )
-
-  @GET
-  @RolesAllowed(Array("REGULAR", "ADMIN"))
-  @Path("/user-system")
-  def getUserSystemConfig: Map[String, Any] =
-    Map(
-      // flags from the user-system.conf
-      "inviteOnly" -> UserSystemConfig.inviteOnly
     )
 
   // The site_settings keys that non-admin pages consume: dashboard branding,
