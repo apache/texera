@@ -487,6 +487,10 @@ describe("AgentChatComponent", () => {
     });
   });
 
+  function numericSetting(key: string): AgentChatComponent["numericSettings"][number] {
+    return component.numericSettings.find(setting => setting.key === key)!;
+  }
+
   describe("showSystemInfo / refreshSystemInfo", () => {
     it("populates prompt and tools, and applies default settings", () => {
       createComponent();
@@ -500,11 +504,11 @@ describe("AgentChatComponent", () => {
       expect(component.systemPrompt).toBe("SYSTEM PROMPT TEXT");
       expect(component.availableTools).toEqual([tool]);
       // ?? defaults for a settings payload with no fields set:
-      expect(component.settingsMaxCharLimit).toBe(20000);
-      expect(component.settingsMaxCellCharLimit).toBe(4000);
-      expect(component.settingsToolTimeoutSeconds).toBe(120);
-      expect(component.settingsExecutionTimeoutMinutes).toBe(10);
-      expect(component.settingsMaxSteps).toBe(10);
+      expect(numericSetting("maxOperatorResultCharLimit").value).toBe(20000);
+      expect(numericSetting("maxOperatorResultCellCharLimit").value).toBe(4000);
+      expect(numericSetting("toolTimeoutSeconds").value).toBe(120);
+      expect(numericSetting("executionTimeoutMinutes").value).toBe(10);
+      expect(numericSetting("maxSteps").value).toBe(10);
     });
 
     it("applies explicit settings values from the server", () => {
@@ -521,11 +525,11 @@ describe("AgentChatComponent", () => {
 
       component.showSystemInfo();
 
-      expect(component.settingsMaxCharLimit).toBe(111);
-      expect(component.settingsMaxCellCharLimit).toBe(222);
-      expect(component.settingsToolTimeoutSeconds).toBe(33);
-      expect(component.settingsExecutionTimeoutMinutes).toBe(4);
-      expect(component.settingsMaxSteps).toBe(5);
+      expect(numericSetting("maxOperatorResultCharLimit").value).toBe(111);
+      expect(numericSetting("maxOperatorResultCellCharLimit").value).toBe(222);
+      expect(numericSetting("toolTimeoutSeconds").value).toBe(33);
+      expect(numericSetting("executionTimeoutMinutes").value).toBe(4);
+      expect(numericSetting("maxSteps").value).toBe(5);
     });
 
     it("closeSystemInfoModal hides the modal", () => {
@@ -536,60 +540,31 @@ describe("AgentChatComponent", () => {
     });
   });
 
-  describe("settings save methods", () => {
+  describe("saveNumericSetting", () => {
     const saveCases = [
-      {
-        method: "saveMaxCharLimit",
-        prop: "settingsMaxCharLimit",
-        key: "maxOperatorResultCharLimit",
-        value: 31000,
-        toast: "Max character limit saved",
-      },
-      {
-        method: "saveMaxCellCharLimit",
-        prop: "settingsMaxCellCharLimit",
-        key: "maxOperatorResultCellCharLimit",
-        value: 512,
-        toast: "Max cell character limit saved",
-      },
-      {
-        method: "saveToolTimeout",
-        prop: "settingsToolTimeoutSeconds",
-        key: "toolTimeoutSeconds",
-        value: 90,
-        toast: "Tool timeout saved",
-      },
-      {
-        method: "saveExecutionTimeout",
-        prop: "settingsExecutionTimeoutMinutes",
-        key: "executionTimeoutMinutes",
-        value: 5,
-        toast: "Execution timeout saved",
-      },
-      {
-        method: "saveMaxSteps",
-        prop: "settingsMaxSteps",
-        key: "maxSteps",
-        value: 25,
-        toast: "Max steps saved",
-      },
+      ["maxOperatorResultCharLimit", 31000, "Max character limit saved"],
+      ["maxOperatorResultCellCharLimit", 512, "Max cell character limit saved"],
+      ["toolTimeoutSeconds", 90, "Tool timeout saved"],
+      ["executionTimeoutMinutes", 5, "Execution timeout saved"],
+      ["maxSteps", 25, "Max steps saved"],
     ] as const;
 
-    saveCases.forEach(({ method, prop, key, value, toast }) => {
-      it(`${method} sends only { ${key} } and toasts "${toast}"`, () => {
+    for (const [key, value, toast] of saveCases) {
+      it(`sends only { ${key} } and toasts "${toast}"`, () => {
         createComponent();
-        (component as any)[prop] = value;
-        (component as any)[method]();
+        const setting = numericSetting(key);
+        setting.value = value;
+        component.saveNumericSetting(setting);
         expect(agentService.updateAgentSettings).toHaveBeenCalledTimes(1);
         expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { [key]: value });
         expect(notification.success).toHaveBeenCalledWith(toast);
       });
-    });
+    }
 
     it("stays silent when the settings update errors (service already notified)", () => {
       createComponent();
       agentService.updateAgentSettings.mockReturnValue(throwError(() => new Error("nope")));
-      component.saveMaxCharLimit();
+      component.saveNumericSetting(numericSetting("maxOperatorResultCharLimit"));
       expect(notification.success).not.toHaveBeenCalled();
     });
   });
@@ -697,10 +672,14 @@ describe("AgentChatComponent", () => {
         fixture.detectChanges();
       };
 
-      const renderMessage = async (content: string, role: "user" | "agent" = "agent"): Promise<void> => {
-        createComponent();
+      const updateMessage = (content: string, role: "user" | "agent" = "agent"): Promise<void> => {
         agentService.stepsSubject.next([makeStep({ messageId: "m1", stepId: 1, role, content, isBegin: true })]);
-        await flushMarkdown();
+        return flushMarkdown();
+      };
+
+      const renderMessage = (content: string, role?: "user" | "agent"): Promise<void> => {
+        createComponent();
+        return updateMessage(content, role);
       };
 
       const links = (): HTMLAnchorElement[] =>
@@ -833,29 +812,11 @@ describe("AgentChatComponent", () => {
         expect(links()).toEqual([]);
 
         // The same step arrives again with more text.
-        agentService.stepsSubject.next([
-          makeStep({
-            messageId: "m1",
-            stepId: 1,
-            role: "agent",
-            content: "Looking it up. Found the [guide](https://texera.apache.org/docs/latest/tutorials/).",
-            isBegin: true,
-          }),
-        ]);
-        await flushMarkdown();
+        await updateMessage("Looking it up. Found the [guide](https://texera.apache.org/docs/latest/tutorials/).");
         expect(opensInNewTab(linkNamed("guide"))).toBe(true);
 
         // A later render turns the link into a mail link: the new-tab marks must not stick.
-        agentService.stepsSubject.next([
-          makeStep({
-            messageId: "m1",
-            stepId: 1,
-            role: "agent",
-            content: "Ask [guide](mailto:dev@texera.apache.org).",
-            isBegin: true,
-          }),
-        ]);
-        await flushMarkdown();
+        await updateMessage("Ask [guide](mailto:dev@texera.apache.org).");
         expect(untouched(linkNamed("guide"))).toBe(true);
       });
 
@@ -1031,6 +992,13 @@ describe("AgentChatComponent", () => {
       // without depending on full zone stability while the overlay is open.
       const flushAsyncRendering = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
 
+      const openSystemInfo = async (open: () => void = () => component.showSystemInfo()): Promise<void> => {
+        open();
+        fixture.detectChanges();
+        await flushAsyncRendering();
+        flushOverlay();
+      };
+
       const clickTab = (label: string): void => {
         // Prefer the innermost [role="tab"] node: HTMLElement.click() bubbles,
         // so this reaches the tab's click listener wherever nz-tabs attached it.
@@ -1056,10 +1024,7 @@ describe("AgentChatComponent", () => {
 
       it("opens from the toolbar info button and renders its three tab headers", async () => {
         const infoButton = fixture.nativeElement.querySelector(".chat-toolbar button") as HTMLButtonElement;
-        infoButton.click();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
+        await openSystemInfo(() => infoButton.click());
 
         const bodyText = document.body.textContent ?? "";
         expect(bodyText).toContain("Agent System Information");
@@ -1072,10 +1037,7 @@ describe("AgentChatComponent", () => {
       });
 
       it("renders the tools list and the parameter inputs per tab", async () => {
-        component.showSystemInfo();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
+        await openSystemInfo();
 
         clickTab("Tools (1)");
         expect(document.body.textContent).toContain("createOperator");
@@ -1092,10 +1054,7 @@ describe("AgentChatComponent", () => {
       });
 
       it("edits and saves every parameter from the Parameters tab", async () => {
-        component.showSystemInfo();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
+        await openSystemInfo();
         clickTab("Parameters");
 
         const items = Array.from(document.querySelectorAll<HTMLElement>(".settings-param-item"));
@@ -1124,11 +1083,11 @@ describe("AgentChatComponent", () => {
           expect(notification.success).toHaveBeenCalledWith(toast);
         });
 
-        expect(component.settingsMaxCharLimit).toBe(35000);
-        expect(component.settingsMaxCellCharLimit).toBe(5000);
-        expect(component.settingsToolTimeoutSeconds).toBe(300);
-        expect(component.settingsExecutionTimeoutMinutes).toBe(25);
-        expect(component.settingsMaxSteps).toBe(7);
+        expect(numericSetting("maxOperatorResultCharLimit").value).toBe(35000);
+        expect(numericSetting("maxOperatorResultCellCharLimit").value).toBe(5000);
+        expect(numericSetting("toolTimeoutSeconds").value).toBe(300);
+        expect(numericSetting("executionTimeoutMinutes").value).toBe(25);
+        expect(numericSetting("maxSteps").value).toBe(7);
       });
 
       // nz-modal emits nzVisibleChange when it closes on its own (NzModalService.closeAll,
