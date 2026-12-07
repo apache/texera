@@ -76,7 +76,8 @@ export class ResultRestoreService {
   private readLatestResults(): Observable<void> {
     return defer(() => {
       const wid = this.workflowActionService.getWorkflowMetadata()?.wid;
-      if (wid === undefined) {
+      // a workflow never saved has the default metadata, whose wid is 0
+      if (!wid) {
         return EMPTY;
       }
       return this.storedResultService.getLatestExecutionId(wid).pipe(

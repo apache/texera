@@ -110,7 +110,11 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
     this.workflowResultService
       .getResultChangedStream()
       .pipe(
-        filter(change => change.operatorID === undefined || change.operatorID === this.operatorId),
+        // the preview is of the first output port, so a change about another port leaves it alone
+        filter(
+          change =>
+            change.operatorID === undefined || (change.operatorID === this.operatorId && (change.portIndex ?? 0) === 0)
+        ),
         untilDestroyed(this)
       )
       .subscribe(() => this.loadRows(true));

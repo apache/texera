@@ -566,6 +566,21 @@ describe("WorkflowResultService", () => {
       http.expectOne(req => req.url === pageUrl(42, "tblOp")).flush({ table: [], schema: [], rowCount: 3 });
     });
 
+    // as on reopening a workflow whose computing unit still holds the run restored
+    it("keeps them through a first push of the restored execution, as results it pushed", () => {
+      service.restoreResults(41, { tblOp: paginationUpdate(30), vizOp: snapshotUpdate([{ a: 1 }]) }, {});
+      const table = service.getPaginatedResultService("tblOp");
+      let clears = 0;
+      service.getResultClearedStream().subscribe(() => clears++);
+
+      push(41, { tblOp: paginationUpdate(30) });
+
+      expect(clears).toBe(0);
+      expect(service.hasRestoredResults()).toBe(false);
+      expect(service.hasAnyResult("vizOp")).toBe(true);
+      expect(service.getPaginatedResultService("tblOp")).toBe(table);
+    });
+
     // A table shown goes on paging the service it read from before the push, and a page it asked
     // of the restored execution can be back only after the push.
     it("has the tables shown read again on the first push, and reads a restored page back late for the pushed execution", () => {

@@ -281,6 +281,7 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
         this.pageRead?.subscription?.unsubscribe();
         this.pageRead = undefined;
         this.isLoadingResult = false;
+        this.isReadRefused = false;
         this.currentResult = [];
         this.currentColumns = undefined;
         this.changeDetectorRef.detectChanges();

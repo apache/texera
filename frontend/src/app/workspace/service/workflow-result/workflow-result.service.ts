@@ -112,7 +112,7 @@ export class WorkflowResultService {
         return;
       }
       if (pushed) {
-        this.handleResultPushed();
+        this.handleResultPushed(event.executionId);
       }
       const executionChanged = event.executionId !== this.executionId;
       this.executionId = event.executionId;
@@ -135,7 +135,7 @@ export class WorkflowResultService {
    * pushed them: `updates` and `tableStats` carry what its push carries, and each table pages the
    * execution from result-service, as a pushed one does. Results the computing unit pushes always
    * win: this does nothing once it has pushed one, and the first one it pushes later replaces all
-   * of these.
+   * of these, unless it is of the same execution.
    */
   public restoreResults(
     executionId: number,
@@ -266,12 +266,13 @@ export class WorkflowResultService {
     this.resultClearedStream.next();
   }
 
-  private handleResultPushed(): void {
-    // Restored results are of an earlier execution, and a push names only the operators whose
-    // results changed, so the first one replaces them all rather than mixing in among them.
-    if (this.restored) {
+  private handleResultPushed(executionId: number): void {
+    // Restored results of another execution are replaced, since a push names only the operators
+    // whose results changed. A push of the restored execution itself carries the same rows.
+    if (this.restored && executionId !== this.executionId) {
       this.clearResults();
     }
+    this.restored = false;
     this.resultPushed = true;
     this.resultPushStream.next();
   }

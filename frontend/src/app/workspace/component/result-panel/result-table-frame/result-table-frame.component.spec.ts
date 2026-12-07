@@ -696,11 +696,14 @@ describe("ResultTableFrameComponent", () => {
       recreateComponent("op1");
       component.setupResultTable([SAMPLE_ROW], 1);
       component.changePaginatedResultData();
+      // as for a table that showed a deleted run's "Rows not available"
+      component.isReadRefused = true;
 
       cleared.next();
 
       expect(pending.observed).toBe(false);
       expect(component.isLoadingResult).toBe(false);
+      expect(component.isReadRefused).toBe(false);
       expect(component.currentResult).toEqual([]);
       expect(component.currentColumns).toBeUndefined();
 

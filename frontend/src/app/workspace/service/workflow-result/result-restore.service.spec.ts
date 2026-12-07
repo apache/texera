@@ -188,8 +188,8 @@ describe("ResultRestoreService", () => {
     expect(resultService.restoreResults).not.toHaveBeenCalled();
   });
 
-  it("does nothing for an unsaved workflow (no wid)", () => {
-    actionService.getWorkflowMetadata.mockReturnValue({ wid: undefined } as never);
+  it("does nothing for a workflow never saved, whose wid is 0", () => {
+    actionService.getWorkflowMetadata.mockReturnValue({ wid: 0 } as never);
 
     service.restoreLatestResults();
 

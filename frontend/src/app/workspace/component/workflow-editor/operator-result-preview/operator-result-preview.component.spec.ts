@@ -324,6 +324,7 @@ describe("OperatorResultPreviewComponent", () => {
 
     const peek = withRows(1, [{ col0: "pushed" }]);
     changes.next({ operatorID: "another-op", portIndex: 0 });
+    changes.next({ operatorID: id, portIndex: 1 });
     expect(peek).not.toHaveBeenCalled();
     changes.next({});
     expect(component.rows).toEqual([["pushed"]]);
