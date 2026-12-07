@@ -32,7 +32,7 @@ import { AgentPanelComponent } from "./agent-panel.component";
 import { AgentRegistrationComponent } from "./agent-registration/agent-registration.component";
 import { AgentChatComponent } from "./agent-chat/agent-chat.component";
 import { AgentInfo, AgentService, ModelType } from "../../../service/agent/agent.service";
-import { AgentState, ReActStep } from "../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../service/agent/agent-types";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../../common/service/workflow-persist/workflow-persist.service";
@@ -729,6 +729,9 @@ describe("AgentPanelComponent", () => {
       public ensureWorkflowPolling = vi.fn();
       public getAgentState = vi.fn((): Observable<AgentState> => of(AgentState.AVAILABLE));
       public getAgentStateObservable = vi.fn((): Observable<AgentState> => of(AgentState.AVAILABLE));
+      public getConnectionStateObservable = vi.fn(
+        (): Observable<AgentConnectionState> => of(AgentConnectionState.CONNECTED)
+      );
       public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => of([]));
       public getHeadIdObservable = vi.fn((): Observable<string | null> => of(null));
       public getWorkflowObservable = vi.fn((): Observable<Workflow | null> => of(null));
@@ -737,6 +740,7 @@ describe("AgentPanelComponent", () => {
       // agent-registration
       public fetchModelTypes = vi.fn((): Observable<ModelType[]> => of([MODEL]));
       public createAgent = vi.fn();
+      public nextDefaultAgentName = vi.fn(() => "Agent 1");
     }
 
     let service: FullMockAgentService;
