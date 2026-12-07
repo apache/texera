@@ -19,10 +19,10 @@
 
 package org.apache.texera.amber.engine.architecture.worker.promisehandlers
 
-import org.apache.pekko.testkit.TestActorRef
 import org.apache.texera.amber.core.executor.OperatorExecutor
 import org.apache.texera.amber.core.tuple.{Schema, Tuple, TupleLike}
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.engine.architecture.RpcHandlerFixture.PlainExecutor
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   EmptyRequest,
   PrepareCheckpointRequest
@@ -34,11 +34,7 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
   MainThreadDelegateMessage,
   TimerBasedControlElement
 }
-import org.apache.texera.amber.engine.architecture.worker.promisehandlers.CheckpointHandlerSpecSupport.PlainExecutor
-import org.apache.texera.amber.engine.architecture.worker.{
-  DataProcessorRPCHandlerInitializer,
-  WorkflowWorker
-}
+import org.apache.texera.amber.engine.architecture.worker.DataProcessorRPCHandlerInitializer
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.rpc.AsyncRPCClient.ControlInvocation
 import org.apache.texera.amber.engine.common.{CheckpointState, CheckpointSupport, SerializedState}
@@ -100,26 +96,8 @@ class PrepareCheckpointHandlerSpec
       executor: OperatorExecutor
   ): (DataProcessorRPCHandlerInitializer, OutputRecorder) = {
     val recorder = new OutputRecorder
-    (newDpHandler(executor, recorder.handle), recorder)
+    (bareHandler(executor, recorder.handle), recorder)
   }
-
-  /**
-    * A handler whose DP shares the worker's input queue and routes main-thread hand-offs to it,
-    * which is the wiring `WorkflowWorker` builds for its own DP
-    * (`WorkflowActor.sendMessageFromLogWriterToActor`).
-    */
-  private def newHandlerOn(
-      worker: TestActorRef[WorkflowWorker],
-      executor: OperatorExecutor
-  ): DataProcessorRPCHandlerInitializer =
-    newDpHandler(
-      executor,
-      {
-        case Left(delegate) => worker ! delegate
-        case Right(_)       => ()
-      },
-      worker.underlyingActor.inputQueue
-    )
 
   private def prepare(handler: DataProcessorRPCHandlerInitializer, estimateOnly: Boolean): Unit =
     assert(
@@ -201,13 +179,13 @@ class PrepareCheckpointHandlerSpec
   }
 
   it should "save the worker's queued input and start recording what arrives next" in {
-    val worker = liveWorker()
-    val handler = newHandlerOn(worker, new PlainExecutor)
+    val (worker, handler) = liveHandler()
+    handler.dp.executor = new PlainExecutor
     val queued = queryStatisticsMessage(7L)
-    worker.underlyingActor.inputQueue.put(FIFOMessageElement(queued))
+    worker.inputQueue.put(FIFOMessageElement(queued))
     // Not a message from anywhere: the timer re-issues it after a restore, so checkpointing it
     // would replay a statistics query the coordinator never sent.
-    worker.underlyingActor.inputQueue.put(
+    worker.inputQueue.put(
       TimerBasedControlElement(
         ControlInvocation(METHOD_QUERY_STATISTICS, EmptyRequest(), rpcContext, 8L)
       )
@@ -229,7 +207,7 @@ class PrepareCheckpointHandlerSpec
     assert(checkpoint.load[Array[WorkflowFIFOMessage]](SerializedState.OUTPUT_MSG_KEY).isEmpty)
     // The hand-off ends by opening this buffer, and `finalizeCheckpoint` folds it in: without it,
     // every message arriving between the two halves of the checkpoint would be lost on restore.
-    assert(worker.underlyingActor.recordedInputs.keySet == Set(checkpointId))
+    assert(worker.recordedInputs.keySet == Set(checkpointId))
   }
 }
 
@@ -246,10 +224,8 @@ object PrepareCheckpointHandlerSpec {
   class MainThreadHandOffReached
       extends RuntimeException("output handler reached the main-thread hand-off")
 
-  class CheckpointAwareExecutor extends OperatorExecutor with CheckpointSupport {
+  class CheckpointAwareExecutor extends PlainExecutor with CheckpointSupport {
     var receivedOutputState: List[(TupleLike, Option[PortIdentity])] = Nil
-
-    override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
 
     override def serializeState(
         currentIteratorState: Iterator[(TupleLike, Option[PortIdentity])],

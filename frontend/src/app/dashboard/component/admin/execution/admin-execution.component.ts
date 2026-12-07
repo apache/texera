@@ -23,26 +23,14 @@ import { forkJoin, interval, Observable } from "rxjs";
 import { switchMap } from "rxjs/operators";
 import { AdminExecutionService } from "../../../service/admin/execution/admin-execution.service";
 import { Execution } from "../../../../common/type/execution";
-import {
-  NzTableQueryParams,
-  NzTableComponent,
-  NzTheadComponent,
-  NzTrDirective,
-  NzTableCellDirective,
-  NzThMeasureDirective,
-  NzThAddOnComponent,
-  NzTbodyComponent,
-} from "ng-zorro-antd/table";
+import { sortableTableImports, compactButtonImports } from "../../../../common/component/ng-zorro-imports";
+import { NzTableQueryParams } from "ng-zorro-antd/table";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { WorkflowExecutionHistoryComponent } from "../../user/user-workflow/ngbd-modal-workflow-executions/workflow-execution-history.component";
 import { WorkflowWebsocketService } from "../../../../workspace/service/workflow-websocket/workflow-websocket.service";
 import { GuiConfigService } from "../../../../common/service/gui-config.service";
 import { NzCardComponent } from "ng-zorro-antd/card";
 import { NgFor, NgIf, NgStyle } from "@angular/common";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
@@ -90,20 +78,11 @@ interface ExecutionAction {
   styleUrls: ["./admin-execution.component.scss"],
   imports: [
     NzCardComponent,
-    NzTableComponent,
-    NzTheadComponent,
-    NzTrDirective,
-    NzTableCellDirective,
-    NzThMeasureDirective,
-    NzThAddOnComponent,
-    NzTbodyComponent,
+    ...sortableTableImports,
     NgFor,
     NgIf,
     NgStyle,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
+    ...compactButtonImports,
     NzTooltipDirective,
     NzIconDirective,
     NzSpinComponent,

@@ -17,10 +17,6 @@
  * under the License.
  */
 
-.file-display-padding {
-  width: 20px;
-}
-
 /* Delete / set-cover buttons: ng-zorro's .ant-btn defaults to 32px tall,
    which would bleed into the neighboring fixed-height row. */
 .icon-button {
@@ -67,10 +63,8 @@
    fill the dashboard's selected list rows and the workspace's selected cards share, with ant's
    primary blue as the ring, as the workspace's selected cards ring. The name is ant's blue-8: the
    primary blue reads at 2.95:1 on this fill, under the 4.5:1 that text needs (WCAG 1.4.3), while
-   blue-8 reads at 6.8:1. The :hover copy keeps this fill on the picked row rather than the
-   library's hover tint. */
-:host ::ng-deep .file-tree-container .node-content-wrapper.node-content-wrapper-active,
-:host ::ng-deep .file-tree-container .node-content-wrapper.node-content-wrapper-active:hover {
+   blue-8 reads at 6.8:1. */
+:host ::ng-deep .file-tree-container .node-content-wrapper.node-content-wrapper-active {
   background-color: #e6f7ff;
   color: #0050b3;
   /* An inset shadow rather than a border: with the row's height pinned to --tree-node-height for
