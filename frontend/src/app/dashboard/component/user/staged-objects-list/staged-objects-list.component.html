@@ -25,7 +25,6 @@
        expand (remeasureViewport). -->
   <cdk-virtual-scroll-viewport
     *ngIf="stagedObjects.length > 0"
-    class="staged-object-viewport"
     [itemSize]="STAGED_ROW_HEIGHT_PX"
     [minBufferPx]="STAGED_LIST_MAX_HEIGHT_PX"
     [maxBufferPx]="2 * STAGED_LIST_MAX_HEIGHT_PX"
