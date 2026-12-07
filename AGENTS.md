@@ -61,6 +61,40 @@ are passed on to port 4200. So run both, and sign in at
 `localhost:5173/login`. Picture and launch steps:
 [frontend-react/README.md](frontend-react/README.md#two-frontends).
 
+### Architecture diagram
+
+[`architecture.drawio.svg`](docs/concepts/architecture/architecture.drawio.svg)
+is the picture of the whole system: the gateway, every service, the
+computing unit pool, and the storage systems. The docs page beside it,
+[docs/concepts/architecture/index.md](docs/concepts/architecture/index.md),
+says what each part does and where its code is.
+
+**Keep both up to date.** A PR that changes the architecture updates the
+diagram and that page in the same PR. That is any PR that:
+
+- adds, removes, or renames a service or a storage system;
+- replaces a third-party part, such as the gateway or the object store;
+- moves a responsibility from one service to another;
+- adds a part to, or removes one from, the Kubernetes or single-node
+  deployment.
+
+The file is a draw.io editable SVG: the picture and its draw.io source in
+one file. Never edit the SVG markup by hand, because the picture and the
+source would no longer match. Take the source out, edit it, and export it
+again with the draw.io desktop CLI (macOS path shown):
+
+```bash
+DRAWIO=/Applications/draw.io.app/Contents/MacOS/draw.io
+SVG=docs/concepts/architecture/architecture.drawio.svg
+"$DRAWIO" --export --format xml --uncompressed --output /tmp/architecture.drawio "$SVG"
+# Edit /tmp/architecture.drawio. Copy an existing <mxCell> to add a box.
+"$DRAWIO" --export --format svg --embed-diagram --uncompressed --border 12 --output "$SVG" /tmp/architecture.drawio
+"$DRAWIO" --export --format png --output /tmp/architecture.png "$SVG"  # look at the result
+```
+
+Without draw.io, leave the file as it is and say in the PR description
+that the diagram needs an update.
+
 ## Where Things Live
 
 | Topic | Source of truth |
