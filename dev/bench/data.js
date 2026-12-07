@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796561647038,
+  "lastUpdate": 1796647619980,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -25855,6 +25855,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 560.6720476663014,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Meng Wang",
+            "username": "mengw15",
+            "email": "mengw15@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "25b38f0287826cd3451bc5e8ef648d410acb8cf4",
+          "message": "fix(workflow-operator): let Aggregate's max return timestamps before 1970 (#9772)\n\n### What changes were proposed in this PR?\n\nAggregate's `max` on a TIMESTAMP column started from the epoch, so a\ngroup whose values were all before 1970 never moved off it and came back\n`null`. It now starts from the earliest timestamp (`Long.MinValue`\nmilliseconds), as `min` already starts from `Long.MaxValue`. A group of\nonly nulls still returns `null`.\n\nThe Python export had copied the old behavior (`_texera_agg_ts_max`\nreturned `NaT` at or before the epoch). That check is removed so the\nexport still matches the engine.\n\n### Any related issues, documentation, discussions?\n\nCloses #9771.\n\n### How was this PR tested?\n\nAdded `AggregationOperationSpec` cases for a group of only pre-1970\nvalues (fails on main with `null did not equal 1965-07-12`) and a group\nof only nulls. The engine-vs-export test \"pick a timestamp MIN and MAX\nby the millisecond as the engine does\" now checks group `d` against a\nreal value, and fails if only one side is changed.\n`AttributeTypeUtilsSpec`, `AggregationOperationSpec`,\n`AggregateOpDescSpec` and `AggregateOpSpec` pass locally, as do scalafmt\nand scalafix.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (claude-opus-5-5)",
+          "timestamp": "2026-12-07T02:04:24Z",
+          "url": "https://github.com/apache/texera/commit/25b38f0287826cd3451bc5e8ef648d410acb8cf4"
+        },
+        "date": 1796647619055,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 937.8497502558166,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1744.924195047495,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1910.8993817347098,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1261.939863738573,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1817.297737691506,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1945.3537811698,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1314.2959682726535,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1822.1517803530126,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1926.7844906489327,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 1070.110447024883,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1441.2652350026217,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1488.956041061283,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 1104.7797387267067,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1451.9397744929497,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1493.3232820395363,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 1116.5546094786748,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1418.9939573376141,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1454.60365192578,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 656.5928622256129,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 777.2050901785667,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 760.5192648394092,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 660.9589073317637,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 769.9183510327304,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 761.9920932031646,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 625.9845522205158,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 724.9150107919675,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 728.4443121739828,
             "unit": "tuples/sec"
           }
         ]
