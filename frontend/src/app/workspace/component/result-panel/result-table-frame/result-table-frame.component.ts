@@ -137,7 +137,6 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
   currentColumnOffset = 0;
   columnLimit = 25;
   columnSearch = "";
-  panelHeight = 0;
   tableStats: Record<string, Record<string, number>> = {};
   prevTableStats: Record<string, Record<string, number>> = {};
 
@@ -398,7 +397,6 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
 
   /** As many rows to a page as fill the result panel, keeping the page within the result. */
   private fitPageSize(height: number): void {
-    this.panelHeight = height;
     this.adjustPageSizeBasedOnPanelSize(height);
     this.keepPageWithinResult();
   }
@@ -454,7 +452,7 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
    *  pretty json format when clicked. User can view the details
    *  in a larger, expanded format.
    */
-  open(indexInPage: number, rowData: IndexableObject): void {
+  open(indexInPage: number): void {
     const currentRowIndex = indexInPage + (this.currentPageIndex - 1) * this.pageSize;
     // open the modal component
     const modalRef: NzModalRef<RowModalComponent> = this.modalService.create({
