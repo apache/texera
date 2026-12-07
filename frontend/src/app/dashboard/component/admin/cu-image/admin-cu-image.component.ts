@@ -23,10 +23,7 @@ import { FormsModule } from "@angular/forms";
 import { NgIf, NgFor } from "@angular/common";
 import { HttpErrorResponse } from "@angular/common/http";
 import { NzCardComponent } from "ng-zorro-antd/card";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { NzInputDirective } from "ng-zorro-antd/input";
 import { NzTableModule } from "ng-zorro-antd/table";
 import { NzTagComponent } from "ng-zorro-antd/tag";
@@ -56,10 +53,7 @@ const DIGEST_CHARACTERS_SHOWN = 12;
     NgIf,
     NgFor,
     NzCardComponent,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconButtonImports,
     NzInputDirective,
     NzTableModule,
     NzTagComponent,

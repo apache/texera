@@ -26,11 +26,7 @@ import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { ComputingUnitActionsService } from "../../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import { interval } from "rxjs";
 import { NzCardComponent } from "ng-zorro-antd/card";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactIconButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { ɵɵCdkVirtualScrollViewport, ɵɵCdkFixedSizeVirtualScroll, ɵɵCdkVirtualForOf } from "@angular/cdk/overlay";
 import { NzListComponent } from "ng-zorro-antd/list";
 import { UserComputingUnitListItemComponent } from "./user-computing-unit-list-item/user-computing-unit-list-item.component";
@@ -43,11 +39,7 @@ import { ComputingUnitCreateModalComponent } from "../../../../common/component/
   styleUrls: ["user-computing-unit.component.scss"],
   imports: [
     NzCardComponent,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...compactIconButtonImports,
     ɵɵCdkVirtualScrollViewport,
     ɵɵCdkFixedSizeVirtualScroll,
     NzListComponent,

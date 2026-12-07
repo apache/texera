@@ -44,14 +44,11 @@ import { GuiConfigService } from "../../../../common/service/gui-config.service"
 import { replaceOneImmutable } from "../../../../common/util/array-utils";
 import { NzCardComponent } from "ng-zorro-antd/card";
 import { NzTagComponent } from "ng-zorro-antd/tag";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconImports, buttonWaveImports } from "../../../../common/component/ng-zorro-imports";
 import { NzDropdownMenuComponent } from "ng-zorro-antd/dropdown";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzInputDirective } from "ng-zorro-antd/input";
 import { FormsModule } from "@angular/forms";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { NgFor, NgClass, NgIf, NgTemplateOutlet, DatePipe } from "@angular/common";
 import { UserAvatarComponent } from "../../user/user-avatar/user-avatar.component";
 import { NzSelectComponent, NzOptionComponent } from "ng-zorro-antd/select";
@@ -73,14 +70,12 @@ type AdminSearchField = "name" | "email" | "comment";
     NzThMeasureDirective,
     NzThAddOnComponent,
     NzFilterTriggerComponent,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconImports,
     NzDropdownMenuComponent,
     NzSpaceCompactItemDirective,
     NzInputDirective,
     FormsModule,
-    NzButtonComponent,
-    NzWaveDirective,
+    ...buttonWaveImports,
     NzTbodyComponent,
     NgFor,
     UserAvatarComponent,
