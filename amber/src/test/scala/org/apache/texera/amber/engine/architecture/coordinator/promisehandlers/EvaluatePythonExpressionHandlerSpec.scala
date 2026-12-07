@@ -21,7 +21,6 @@ package org.apache.texera.amber.engine.architecture.coordinator.promisehandlers
 
 import com.twitter.util.Await
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
-import org.apache.texera.amber.core.workflow.{PhysicalOp, PhysicalPlan}
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorAsyncRPCHandlerInitializer
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   AsyncRPCContext,
@@ -52,28 +51,29 @@ class EvaluatePythonExpressionHandlerSpec extends AnyFlatSpec with CoordinatorMe
 
   private val rpcContext = AsyncRPCContext(COORDINATOR, COORDINATOR)
 
+  /** The single physical operator of the logical operator `udf`, which the fan-out cases target. */
+  private val udfOp = mkPhysicalOp("udf")
+
   /**
-    * Register a region execution that owns `physicalOp` with the given workers. Region executions
-    * are stored in creation order, and the handler resolves the operator through the *last* one
-    * that knows it, so the call order of this helper is what decides which workers are "latest".
+    * Register a region execution that owns `udfOp` with the given workers. Region executions are
+    * stored in creation order, and the handler resolves the operator through the *last* one that
+    * knows it, so the call order of this helper is what decides which workers are "latest".
     */
-  private def seedOperatorExecution(
+  private def seedUdfExecution(
       init: CoordinatorAsyncRPCHandlerInitializer,
       regionId: Long,
-      physicalOp: PhysicalOp,
-      workerIds: Seq[ActorVirtualIdentity]
+      workerIds: ActorVirtualIdentity*
   ): Unit = {
     val operatorExecution = init.cp.workflowExecution
-      .initRegionExecution(Region(RegionIdentity(regionId), Set(physicalOp), Set.empty))
-      .initOperatorExecution(physicalOp.id)
+      .initRegionExecution(Region(RegionIdentity(regionId), Set(udfOp), Set.empty))
+      .initOperatorExecution(udfOp.id)
     workerIds.foreach(operatorExecution.initWorkerExecution)
   }
 
   behavior of "EvaluatePythonExpressionHandler"
 
   it should "refuse a logical operator that has no physical operator in the plan" in {
-    val (init, sent) =
-      createCoordinatorFixture(Some(PhysicalPlan(Set(mkPhysicalOp("present")), Set.empty)))
+    val (init, sent) = coordinatorWithOperators(mkPhysicalOp("present"))
 
     val ex = intercept[RuntimeException] {
       init.evaluatePythonExpression(
@@ -90,13 +90,9 @@ class EvaluatePythonExpressionHandlerSpec extends AnyFlatSpec with CoordinatorMe
   it should "refuse a logical operator that expanded into several physical operators" in {
     // A logical operator with more than one physical layer has no unambiguous worker set; the
     // handler must not silently evaluate against `physicalOps.head`.
-    val (init, sent) = createCoordinatorFixture(
-      Some(
-        PhysicalPlan(
-          Set(mkPhysicalOp("expanded", "first"), mkPhysicalOp("expanded", "second")),
-          Set.empty
-        )
-      )
+    val (init, sent) = coordinatorWithOperators(
+      mkPhysicalOp("expanded", "first"),
+      mkPhysicalOp("expanded", "second")
     )
 
     val ex = intercept[RuntimeException] {
@@ -111,10 +107,9 @@ class EvaluatePythonExpressionHandlerSpec extends AnyFlatSpec with CoordinatorMe
   }
 
   it should "forward the request unchanged to every worker of the operator" in {
-    val physicalOp = mkPhysicalOp("udf")
-    val (init, sent) = createCoordinatorFixture(Some(PhysicalPlan(Set(physicalOp), Set.empty)))
-    val workerIds = Seq(mkWorkerId(physicalOp, 0), mkWorkerId(physicalOp, 1))
-    seedOperatorExecution(init, regionId = 1, physicalOp, workerIds)
+    val (init, sent) = coordinatorWithOperators(udfOp)
+    val workerIds = Seq(mkWorkerId(udfOp, 0), mkWorkerId(udfOp, 1))
+    seedUdfExecution(init, regionId = 1, workerIds: _*)
     val request = EvaluatePythonExpressionRequest("tuple_['x']", "udf")
 
     init.evaluatePythonExpression(request, rpcContext)
@@ -128,14 +123,13 @@ class EvaluatePythonExpressionHandlerSpec extends AnyFlatSpec with CoordinatorMe
   }
 
   it should "target the workers of the operator's latest execution, not an earlier one" in {
-    val physicalOp = mkPhysicalOp("udf")
-    val (init, sent) = createCoordinatorFixture(Some(PhysicalPlan(Set(physicalOp), Set.empty)))
-    val staleWorkerId = mkWorkerId(physicalOp, 0)
-    val liveWorkerId = mkWorkerId(physicalOp, 1)
+    val (init, sent) = coordinatorWithOperators(udfOp)
+    val staleWorkerId = mkWorkerId(udfOp, 0)
+    val liveWorkerId = mkWorkerId(udfOp, 1)
     // The operator was re-run: region 2's execution superseded region 1's, and region 1's worker
     // no longer exists.
-    seedOperatorExecution(init, regionId = 1, physicalOp, Seq(staleWorkerId))
-    seedOperatorExecution(init, regionId = 2, physicalOp, Seq(liveWorkerId))
+    seedUdfExecution(init, regionId = 1, staleWorkerId)
+    seedUdfExecution(init, regionId = 2, liveWorkerId)
 
     init.evaluatePythonExpression(EvaluatePythonExpressionRequest("1", "udf"), rpcContext)
 
@@ -146,19 +140,11 @@ class EvaluatePythonExpressionHandlerSpec extends AnyFlatSpec with CoordinatorMe
   }
 
   it should "not answer before every targeted worker has replied" in {
-    val physicalOp = mkPhysicalOp("udf")
-    val (init, sent) = createCoordinatorFixture(Some(PhysicalPlan(Set(physicalOp), Set.empty)))
-    seedOperatorExecution(
-      init,
-      regionId = 1,
-      physicalOp,
-      Seq(mkWorkerId(physicalOp, 0), mkWorkerId(physicalOp, 1))
-    )
+    val (init, sent) = coordinatorWithOperators(udfOp)
+    seedUdfExecution(init, regionId = 1, mkWorkerId(udfOp, 0), mkWorkerId(udfOp, 1))
 
-    val response = init.evaluatePythonExpression(
-      EvaluatePythonExpressionRequest("1", "udf"),
-      rpcContext
-    )
+    val response =
+      init.evaluatePythonExpression(EvaluatePythonExpressionRequest("1", "udf"), rpcContext)
 
     // Both worker invocations are outstanding, so the aggregate response must still be pending —
     // the UI panel shows one row per worker and a partial answer would be wrong.
@@ -167,14 +153,11 @@ class EvaluatePythonExpressionHandlerSpec extends AnyFlatSpec with CoordinatorMe
   }
 
   it should "answer immediately with no values when the operator has no workers" in {
-    val physicalOp = mkPhysicalOp("udf")
-    val (init, sent) = createCoordinatorFixture(Some(PhysicalPlan(Set(physicalOp), Set.empty)))
-    seedOperatorExecution(init, regionId = 1, physicalOp, Seq.empty)
+    val (init, sent) = coordinatorWithOperators(udfOp)
+    seedUdfExecution(init, regionId = 1)
 
-    val response = init.evaluatePythonExpression(
-      EvaluatePythonExpressionRequest("1", "udf"),
-      rpcContext
-    )
+    val response =
+      init.evaluatePythonExpression(EvaluatePythonExpressionRequest("1", "udf"), rpcContext)
 
     // Nothing to ask, so the handler must not stall on an empty collect.
     assert(controlInvocationsNamed(sent, "evaluatePythonExpression").isEmpty)

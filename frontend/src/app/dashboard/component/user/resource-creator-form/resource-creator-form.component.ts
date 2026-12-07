@@ -22,9 +22,7 @@ import { FormGroup, FormsModule } from "@angular/forms";
 import { FormlyFieldConfig, FormlyModule } from "@ngx-formly/core";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
 import { NzSwitchComponent } from "ng-zorro-antd/switch";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { buttonImports } from "../../../../common/component/ng-zorro-imports";
 
 /** Builds fresh required `name` and optional `description` Formly configs for resource creator modals. */
 export function resourceNameAndDescriptionFields(): FormlyFieldConfig[] {
@@ -43,15 +41,7 @@ export function resourceNameAndDescriptionFields(): FormlyFieldConfig[] {
   selector: "texera-resource-creator-form",
   templateUrl: "./resource-creator-form.component.html",
   styleUrls: ["./resource-creator-form.component.scss"],
-  imports: [
-    NzSpinComponent,
-    FormlyModule,
-    NzSwitchComponent,
-    FormsModule,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-  ],
+  imports: [NzSpinComponent, FormlyModule, NzSwitchComponent, FormsModule, ...buttonImports],
 })
 export class ResourceCreatorFormComponent {
   @Input({ required: true }) form!: FormGroup;

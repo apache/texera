@@ -40,6 +40,10 @@ on:
         required: false
         type: boolean
         default: true
+      run_frontend_react:
+        required: false
+        type: boolean
+        default: true
       run_amber:
         required: false
         type: boolean
@@ -119,7 +123,7 @@ jobs:
           - os: windows-latest
             arch: x64
         node-version:
-          - 24.19.0
+          - 24.22.3
     steps:
       - name: Checkout Texera
         uses: actions/checkout@v7
@@ -200,6 +204,59 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./frontend/junit-browser.xml
           flags: frontend
+          report_type: test_results
+          disable_search: true
+          fail_ci_if_error: false
+
+  frontend-react:
+    # Skip on backport builds: release branches do not include frontend-react/.
+    if: ${{ inputs.run_frontend_react && inputs.backport_target_branch == '' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-react
+    steps:
+      - name: Checkout Texera
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          # Matches the frontend job's pinned Node.
+          node-version: 24.19.0
+      - name: Prepare Yarn
+        run: corepack enable
+      - name: Install dependencies
+        run: yarn install --immutable
+      - name: Check formatting
+        run: yarn format:ci
+      - name: Lint
+        run: yarn lint
+      - name: Typecheck
+        run: yarn typecheck
+      - name: Build
+        # Fail if yarn build modifies the committed src/routeTree.gen.ts.
+        run: yarn build && git diff --exit-code src/routeTree.gen.ts
+      - name: Check bundled frontend-react packages against per-module LICENSE-binary files
+        run: ../bin/licensing/check_binary_deps.py ${{ inputs.mode == 'PR' && '--ignore-transitive-version' || '' }} react-npm dist/3rdpartylicenses.json
+      - name: Run unit tests with coverage
+        run: yarn test:ci
+      - name: Upload frontend-react coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./frontend-react/coverage/lcov.info
+          flags: frontend-react
+          fail_ci_if_error: false
+      - name: Upload frontend-react test results to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./frontend-react/junit.xml
+          flags: frontend-react
           report_type: test_results
           disable_search: true
           fail_ci_if_error: false
@@ -692,6 +749,9 @@ jobs:
           # so the JVM knob can stay WARN here.
           TEXERA_SERVICE_LOG_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARN' }}
           UDF_PYTHON_LOG_STREAMHANDLER_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARNING' }}
+          # The provisioned interpreter, as the compiling-service job sets it.
+          # Without it WorkflowParitySpec's script runner looks for python3.12.
+          UDF_PYTHON_PATH: python
         run: |
           sbt scalafmtCheckAll \
               "scalafixAll --check" \
@@ -1269,7 +1329,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        bun-version: ["1.3.3"]
+        bun-version: ["1.4.5"]
     defaults:
       run:
         working-directory: agent-service
@@ -1435,7 +1495,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           # Matches the frontend job's pinned Node.
-          node-version: 24.19.0
+          node-version: 24.22.3
       - name: Prepare Yarn 1.22.22
         # The package ships a classic (v1) lockfile; pin the matching Yarn
         # via corepack rather than relying on the runner image's bundled

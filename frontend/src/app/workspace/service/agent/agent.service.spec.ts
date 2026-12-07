@@ -21,7 +21,7 @@ import { TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
 import { Observable, of, take, throwError } from "rxjs";
 import { AgentService, AgentInfo, AgentSettingsApi, ModelType, OperatorExecutionSummary } from "./agent.service";
-import { AgentState, ReActStep, ToolOperatorAccess } from "./agent-types";
+import { AgentConnectionState, AgentState, ReActStep, ToolOperatorAccess } from "./agent-types";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
@@ -53,6 +53,7 @@ class FakeWebSocket {
   public onmessage: ((event: { data: string }) => void) | null = null;
   public onerror: ((event: unknown) => void) | null = null;
   public onclose: ((event: { code: number }) => void) | null = null;
+  public onopen: (() => void) | null = null;
   public send = vi.fn();
   public close = vi.fn(() => {
     this.readyState = FakeWebSocket.CLOSED;
@@ -196,7 +197,6 @@ describe("AgentService", () => {
                   },
                 ],
               ],
-              totalTuplesCount: 1,
             },
           },
         },
@@ -285,6 +285,22 @@ describe("AgentService", () => {
 
       expect(states[states.length - 1]).toBe(AgentState.GENERATING);
       expect(changes).toBe(0);
+    });
+  });
+
+  describe("nextDefaultAgentName", () => {
+    it("is the first Agent N none of the user's agents uses", () => {
+      expect(service.nextDefaultAgentName()).toBe("Agent 1");
+
+      for (const [id, name] of [
+        ["agent-1", "Agent 1"],
+        ["agent-2", "Agent 3"],
+      ]) {
+        service.createAgent("gpt-5-mini").subscribe();
+        httpMock.expectOne(r => r.method === "POST" && r.url === "/api/agents").flush({ ...apiAgent, id, name });
+      }
+
+      expect(service.nextDefaultAgentName()).toBe("Agent 2");
     });
   });
 
@@ -624,6 +640,146 @@ describe("AgentService", () => {
         expect((service as any).agentStateTracking.get("agent-1").websocket).toBe(current);
         expect(states).toEqual([AgentState.AVAILABLE]);
       });
+
+      it("ignores a message from a socket that has already been replaced", () => {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const stale = FakeWebSocket.latest();
+        const states: AgentState[] = [];
+        service.getAgentStateObservable("agent-1").subscribe(s => states.push(s));
+
+        service.deactivateAgent("agent-1");
+        service.activateAgent("agent-1");
+
+        stale.onmessage!({ data: JSON.stringify({ type: "WsServerStatusEvent", state: "GENERATING" }) });
+
+        expect(states).toEqual([AgentState.AVAILABLE]);
+      });
+    });
+
+    describe("reconnecting", () => {
+      const connectionStates = (): AgentConnectionState[] => {
+        const states: AgentConnectionState[] = [];
+        service.getConnectionStateObservable("agent-1").subscribe(s => states.push(s));
+        return states;
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
+
+      it("reports the socket connected once it opens", () => {
+        seedAgent("agent-1");
+        const states = connectionStates();
+
+        service.activateAgent("agent-1");
+        FakeWebSocket.latest().onopen!();
+
+        expect(states).toEqual([
+          AgentConnectionState.CONNECTING,
+          AgentConnectionState.CONNECTING,
+          AgentConnectionState.CONNECTED,
+        ]);
+      });
+
+      it("ignores an open event from a socket that has already been replaced", () => {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const stale = FakeWebSocket.latest();
+        service.deactivateAgent("agent-1");
+        service.activateAgent("agent-1");
+        const states = connectionStates();
+
+        stale.onopen!();
+
+        expect(states).toEqual([AgentConnectionState.CONNECTING]);
+      });
+
+      it("reopens a dropped socket with growing delays, then gives up", () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const states = connectionStates();
+
+        for (const [i, delay] of AgentService.RECONNECT_DELAYS_MS.entries()) {
+          FakeWebSocket.latest().onclose!({ code: 1006 });
+          expect(warnSpy).toHaveBeenLastCalledWith(
+            `Agent agent-1 WebSocket closed (code 1006); reconnect ${i + 1} of 5 in ${delay} ms`
+          );
+          vi.advanceTimersByTime(delay - 1);
+          expect(FakeWebSocket.instances.length).toBe(i + 1);
+          vi.advanceTimersByTime(1);
+          expect(FakeWebSocket.instances.length).toBe(i + 2);
+        }
+
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.runAllTimers();
+
+        expect(FakeWebSocket.instances.length).toBe(6);
+        expect(errSpy).toHaveBeenCalledWith("Agent agent-1 WebSocket closed (code 1006); gave up after 5 reconnects");
+        expect(states[states.length - 1]).toBe(AgentConnectionState.LOST);
+      });
+
+      it("starts the delays over after a reconnect succeeds", () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+        FakeWebSocket.latest().onopen!();
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+
+        expect(FakeWebSocket.instances.length).toBe(3);
+      });
+
+      it("drops a pending reconnect when the agent is deactivated or removed", () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        seedAgent("agent-2");
+        service.activateAgent("agent-1");
+        service.activateAgent("agent-2");
+        FakeWebSocket.instances[0].onclose!({ code: 1006 });
+        FakeWebSocket.instances[1].onclose!({ code: 1006 });
+
+        service.deactivateAgent("agent-1");
+        service.getAllAgents().subscribe();
+        httpMock.expectOne(r => r.method === "GET" && r.url === "/api/agents").flush({ agents: [] });
+        vi.runAllTimers();
+
+        expect(FakeWebSocket.instances.length).toBe(2);
+      });
+
+      it("reconnects on demand only for an active agent without a socket", () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        service.reconnectAgent("nope");
+        seedAgent("agent-1");
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(0);
+
+        service.activateAgent("agent-1");
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(1);
+
+        // Use up every attempt, then reconnect by hand: the delays start over.
+        for (const delay of AgentService.RECONNECT_DELAYS_MS) {
+          FakeWebSocket.latest().onclose!({ code: 1006 });
+          vi.advanceTimersByTime(delay);
+        }
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        const states = connectionStates();
+        expect(states).toEqual([AgentConnectionState.LOST]);
+
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(7);
+        expect(states[states.length - 1]).toBe(AgentConnectionState.CONNECTING);
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+        expect(FakeWebSocket.instances.length).toBe(8);
+      });
     });
 
     describe("sendMessage", () => {
@@ -632,10 +788,70 @@ describe("AgentService", () => {
         expect(notification.error).toHaveBeenCalledWith("Agent with ID nope not found");
       });
 
-      it("reports when no websocket connection is available", () => {
+      it("tells the user to open the tab of an agent that is not active", () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
         seedAgent("agent-1");
+
         service.sendMessage("agent-1", "hi");
-        expect(notification.error).toHaveBeenCalledWith("WebSocket connection not available");
+
+        expect(warnSpy).toHaveBeenCalledWith("Message to agent agent-1 not sent: WebSocket is not open");
+        expect(notification.error).toHaveBeenCalledWith(
+          '"Bob" is not connected. Open its tab in the agent panel to connect.'
+        );
+        expect(FakeWebSocket.instances.length).toBe(0);
+      });
+
+      it("reconnects an active agent whose socket dropped and asks the user to resend", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        expect(FakeWebSocket.instances.length).toBe(1);
+
+        service.sendMessage("agent-1", "hi");
+
+        expect(FakeWebSocket.instances.length).toBe(2);
+        expect(notification.warning).toHaveBeenCalledWith(
+          'Reconnecting to "Bob". Send the message again once it is connected.'
+        );
+      });
+
+      it("replaces a socket that is closing instead of waiting for its close event", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const closing = FakeWebSocket.latest();
+        closing.readyState = FakeWebSocket.CLOSING;
+        const tracking = (service as any).agentStateTracking.get("agent-1");
+        tracking.wsWorkflowActive = true;
+
+        service.sendMessage("agent-1", "hi");
+
+        expect(FakeWebSocket.instances.length).toBe(2);
+        expect(tracking.websocket).toBe(FakeWebSocket.latest());
+        expect(tracking.wsWorkflowActive).toBe(false);
+        expect(notification.warning).toHaveBeenCalledWith(
+          'Reconnecting to "Bob". Send the message again once it is connected.'
+        );
+
+        // The old socket's close event no longer schedules a second retry.
+        closing.onclose!({ code: 1006 });
+        vi.runAllTimers();
+        expect(FakeWebSocket.instances.length).toBe(2);
+      });
+
+      it("leaves a socket that is still opening alone", () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+
+        service.sendMessage("agent-1", "hi");
+
+        expect(warnSpy).toHaveBeenCalledWith("Message to agent agent-1 not sent: WebSocket is in readyState 0");
+        expect(FakeWebSocket.instances.length).toBe(1);
+        expect(FakeWebSocket.latest().send).not.toHaveBeenCalled();
       });
 
       it("carries the warehouse picked right now, not the one fixed at agent creation", () => {
@@ -819,6 +1035,8 @@ describe("AgentService", () => {
       });
 
       it("marks the agent UNAVAILABLE only on abnormal socket close", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
         seedAgent("agent-1");
         service.activateAgent("agent-1");
         const states: AgentState[] = [];
@@ -969,6 +1187,40 @@ describe("AgentService", () => {
         workflowPersist.retrieveWorkflow.mockClear();
         vi.advanceTimersByTime(3000);
         expect(workflowPersist.retrieveWorkflow).not.toHaveBeenCalled();
+
+        service.deactivateAgent("agent-1");
+      });
+
+      it("polls again after an unexpected close, since the reconnect snapshot carries no workflow", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1", 42);
+        service.activateAgent("agent-1");
+        let workflow: Workflow | null = null;
+        service.getWorkflowObservable("agent-1").subscribe(w => (workflow = w));
+
+        // A live step with workflow content suppresses the poll.
+        FakeWebSocket.latest().onmessage!({
+          data: JSON.stringify({
+            type: "WsServerStepEvent",
+            step: {
+              messageId: "m1",
+              stepId: 1,
+              id: "s1",
+              timestamp: "2026-06-11T00:00:01.000Z",
+              afterWorkflowContent: { operators: [1] },
+            },
+          }),
+        });
+        workflowPersist.retrieveWorkflow.mockClear();
+        vi.advanceTimersByTime(1000);
+        expect(workflowPersist.retrieveWorkflow).not.toHaveBeenCalled();
+
+        // The socket drops, so the canvas follows what the agent saved to the database.
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+        expect(workflowPersist.retrieveWorkflow).toHaveBeenCalledWith(42);
+        expect(workflow).toBe(stubWorkflow);
 
         service.deactivateAgent("agent-1");
       });
