@@ -18,7 +18,6 @@
  */
 
 import { TestBed } from "@angular/core/testing";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { firstValueFrom, of, throwError } from "rxjs";
 import { ResourceRegistryService } from "./resource-registry.service";
 import { DashboardEntry } from "../../../type/dashboard-entry";
@@ -87,7 +86,6 @@ describe("ResourceRegistryService", () => {
     };
 
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
       providers: [
         { provide: DownloadService, useValue: downloadService },
         { provide: HubService, useValue: hubService },
@@ -295,7 +293,6 @@ describe("ResourceRegistryService", () => {
   const registryWithModelAs = (descriptor: ResourceDescriptor): ResourceRegistryService => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
       providers: [
         { provide: DownloadService, useValue: downloadService },
         { provide: WorkflowPersistService, useValue: workflowPersistService },

@@ -22,9 +22,7 @@ import { NgModel } from "@angular/forms";
 import { CdkVirtualScrollViewport } from "@angular/cdk/scrolling";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { CuImage, CuImageService } from "../../../dashboard/service/admin/cu-image/cu-image.service";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { NzModalService } from "ng-zorro-antd/modal";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { of, throwError } from "rxjs";
 import { HttpErrorResponse } from "@angular/common/http";
 import type { Mocked } from "vitest";
@@ -127,7 +125,7 @@ describe("ComputingUnitCreateModalComponent", () => {
         { provide: ComputingUnitStatusService, useClass: MockComputingUnitStatusService },
         ...commonTestProviders,
       ],
-      imports: [ComputingUnitCreateModalComponent, HttpClientTestingModule, NoopAnimationsModule],
+      imports: [ComputingUnitCreateModalComponent],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ComputingUnitCreateModalComponent);

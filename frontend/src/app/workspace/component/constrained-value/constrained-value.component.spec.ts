@@ -21,7 +21,6 @@ import { FormControl } from "@angular/forms";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { FormlyFieldConfig } from "@ngx-formly/core";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { ValueRuleSet } from "../../types/custom-json-schema.interface";
 import { ConstrainedValueComponent } from "./constrained-value.component";
 
@@ -60,7 +59,7 @@ describe("ConstrainedValueComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [ConstrainedValueComponent, NoopAnimationsModule],
+      imports: [ConstrainedValueComponent],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ConstrainedValueComponent);

@@ -20,7 +20,6 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { UserQuotaComponent } from "./user-quota.component";
 import { UserQuotaService } from "../../../service/user/quota/user-quota.service";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { of } from "rxjs";
 import { By } from "@angular/platform-browser";
@@ -88,7 +87,7 @@ function createQuotaComponent(extraProviders: unknown[] = []): {
 } {
   TestBed.configureTestingModule({
     providers: [...extraProviders, ...commonTestProviders],
-    imports: [UserQuotaComponent, HttpClientTestingModule],
+    imports: [UserQuotaComponent],
   });
   const fixture = TestBed.createComponent(UserQuotaComponent);
   return { fixture, component: fixture.componentInstance };

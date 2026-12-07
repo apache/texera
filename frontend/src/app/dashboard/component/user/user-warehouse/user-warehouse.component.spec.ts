@@ -19,7 +19,6 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { CloudServerOutline, DeleteOutline, FileAddOutline } from "@ant-design/icons-angular/icons";
 import { NzIconModule } from "ng-zorro-antd/icon";
 import { NzModalService } from "ng-zorro-antd/modal";
@@ -75,11 +74,7 @@ describe("UserWarehouseComponent", () => {
     consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await TestBed.configureTestingModule({
-      imports: [
-        UserWarehouseComponent,
-        NoopAnimationsModule,
-        NzIconModule.forChild([FileAddOutline, CloudServerOutline, DeleteOutline]),
-      ],
+      imports: [UserWarehouseComponent, NzIconModule.forChild([FileAddOutline, CloudServerOutline, DeleteOutline])],
       providers: [
         NzModalService,
         { provide: WarehouseService, useValue: warehouseServiceSpy as unknown as WarehouseService },

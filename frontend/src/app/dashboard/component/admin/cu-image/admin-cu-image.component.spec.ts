@@ -19,7 +19,6 @@
 
 import { ComponentFixture, TestBed, fakeAsync, tick, discardPeriodicTasks } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { NZ_ICONS } from "ng-zorro-antd/icon";
 import {
   DeleteOutline,
@@ -53,7 +52,7 @@ describe("AdminCuImageComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [AdminCuImageComponent, HttpClientTestingModule, NoopAnimationsModule],
+      imports: [AdminCuImageComponent, HttpClientTestingModule],
       providers: [
         // Registered so nz-icon renders inline instead of fetching each SVG over HTTP.
         {

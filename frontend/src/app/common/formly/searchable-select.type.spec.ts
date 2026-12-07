@@ -18,10 +18,10 @@
  */
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { FormControl, ReactiveFormsModule } from "@angular/forms";
+import { FormControl } from "@angular/forms";
 import { FormlyModule } from "@ngx-formly/core";
 import { By } from "@angular/platform-browser";
-import { NzSelectComponent, NzSelectModule } from "ng-zorro-antd/select";
+import { NzSelectComponent } from "ng-zorro-antd/select";
 import { SearchableSelectTypeComponent } from "./searchable-select.type";
 
 describe("SearchableSelectTypeComponent", () => {
@@ -29,7 +29,7 @@ describe("SearchableSelectTypeComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [SearchableSelectTypeComponent, ReactiveFormsModule, FormlyModule.forRoot(), NzSelectModule],
+      imports: [SearchableSelectTypeComponent, FormlyModule.forRoot()],
     }).compileComponents();
   });
 

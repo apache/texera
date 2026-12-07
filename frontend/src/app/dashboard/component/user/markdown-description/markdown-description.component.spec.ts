@@ -308,7 +308,6 @@ describe("MarkdownDescriptionComponent", () => {
 
     it("renders the parsed markdown through the innerHTML binding", async () => {
       const fixture = await render({ description: "hello" });
-      const component = fixture.componentInstance;
       await fixture.whenStable();
       fixture.detectChanges();
 
