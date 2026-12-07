@@ -160,6 +160,9 @@ describe("getCompactSchema", () => {
 
     expect(compact.required).toEqual(["code"]);
     expect(compact.properties.workers).toEqual({ type: "integer", default: 1 });
+    // Inside a nested object too: validation fills attributeType (see "fills defaults inside nested
+    // $ref objects" above), so only attributeName is required there.
+    expect(compact.properties.outputColumns.items.required).toEqual(["attributeName"]);
     expect(formatCompactSchemaForError(compact)).toBe('required: [code], properties: {"code":{"type":"string"}}');
   });
 
@@ -187,6 +190,72 @@ describe("getCompactSchema", () => {
       properties: { mode: "fast", level: "low" },
     });
   });
+});
+
+// Shaped like the ML trainers' HyperParameters rows: `source` has a default, but an `if` tests it,
+// and Ajv evaluates the `if` before it fills the default.
+const CONDITIONAL_SCHEMA = {
+  type: "object",
+  properties: { rows: { type: "array", items: { $ref: "#/definitions/Row" } } },
+  required: ["rows"],
+  definitions: {
+    Row: {
+      type: "object",
+      allOf: [
+        {
+          if: { properties: { source: { const: true } } },
+          then: { required: ["attribute"] },
+          else: { required: ["value"] },
+        },
+      ],
+      properties: {
+        name: { type: "string" },
+        source: { type: "boolean", default: false },
+        attribute: { type: "string" },
+        value: { type: "string" },
+      },
+      required: ["name", "source"],
+    },
+  },
+};
+
+describe("getCompactSchema with conditions", () => {
+  test("keeps a defaulted key required when an if tests it, since omitting it takes the wrong branch", () => {
+    const store = udfStore(CONDITIONAL_SCHEMA);
+
+    expect(store.getCompactSchema("UdfLike")!.properties.rows.items.required).toEqual(["name", "source"]);
+    // Why: omitted, the condition sees no `source` and takes the `then` branch, although the default is false.
+    expect(store.validateOperatorProperties("UdfLike", { rows: [{ name: "C", value: "1" }] }).isValid).toBe(false);
+    expect(
+      store.validateOperatorProperties("UdfLike", { rows: [{ name: "C", source: false, value: "1" }] }).isValid
+    ).toBe(true);
+  });
+});
+
+// Shaped like Scorer at the top level: the `if` requires `isRegression`, so an omitted one matches
+// neither branch and the run's required flag is never asked for.
+const TOP_LEVEL_CONDITIONAL_SCHEMA = {
+  type: "object",
+  allOf: [
+    {
+      if: { required: ["isRegression"], properties: { isRegression: { const: false } } },
+      then: { required: ["classificationFlag"] },
+    },
+  ],
+  properties: { isRegression: { type: "boolean", default: false }, classificationFlag: { type: "array" } },
+  required: ["isRegression"],
+};
+
+test("getCompactSchema keeps a top-level defaulted key required when an if tests it", () => {
+  const store = udfStore(TOP_LEVEL_CONDITIONAL_SCHEMA);
+
+  expect(store.getCompactSchema("UdfLike")!.required).toEqual(["isRegression"]);
+  // Why: omitted, it is accepted and filled as false, without the flag a false one requires.
+  expect(store.validateOperatorProperties("UdfLike", {})).toEqual({
+    isValid: true,
+    properties: { isRegression: false },
+  });
+  expect(store.validateOperatorProperties("UdfLike", { isRegression: false }).isValid).toBe(false);
 });
 
 describe("formatValidationErrors", () => {

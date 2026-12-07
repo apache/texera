@@ -61,6 +61,35 @@ function filterObjectKeys(obj: any, keysToExclude: string[]): any {
   return filtered;
 }
 
+/** The property names an object schema's `if` conditions test, through allOf/anyOf/oneOf. */
+function keysTestedByConditions(schema: any, keys: Set<string> = new Set()): Set<string> {
+  if (!schema || typeof schema !== "object") return keys;
+  if (schema.if && typeof schema.if === "object") {
+    for (const key of Object.keys(schema.if.properties || {})) keys.add(key);
+    for (const key of schema.if.required || []) keys.add(key);
+  }
+  for (const combinator of ["allOf", "anyOf", "oneOf"]) {
+    for (const branch of Array.isArray(schema[combinator]) ? schema[combinator] : []) {
+      keysTestedByConditions(branch, keys);
+    }
+  }
+  return keys;
+}
+
+/**
+ * The keys of an object schema's `required` that validation does not fill. Ajv fills a missing
+ * property only from a default declared on the property itself, not from one on a definition it
+ * references, so this reads the properties as declared, before any $ref is inlined. A defaulted key
+ * an `if` tests stays required too: Ajv evaluates the condition before it fills the default, so an
+ * omitted key would take the wrong branch.
+ */
+function requiredWithoutDefaults(schema: any): string[] {
+  const tested = keysTestedByConditions(schema);
+  return (schema.required || []).filter(
+    (key: string) => schema.properties?.[key]?.default === undefined || tested.has(key)
+  );
+}
+
 function inlineRefs(schema: any, definitions: Record<string, any>): any {
   if (!schema || typeof schema !== "object") {
     return schema;
@@ -95,6 +124,10 @@ function inlineRefs(schema: any, definitions: Record<string, any>): any {
       result[key] = value;
     }
   }
+  // Ajv fills defaults inside a nested object too, so its defaulted keys are optional as well.
+  if (Array.isArray(schema.required)) {
+    result.required = requiredWithoutDefaults(schema);
+  }
   return result;
 }
 
@@ -108,14 +141,10 @@ function getCompactSchema(jsonSchema: any): CompactOperatorSchema | null {
       compactProperties[propName] = inlineRefs(propSchema, definitions);
     }
 
-    // A required property with a default is filled in by validation, so the agent may omit it. Ajv
-    // fills only a default declared on the property itself, not one on a definition it references,
-    // so this reads the property as declared, before its $ref is inlined.
+    // A required property with a default is filled in by validation, so the agent may omit it.
     return {
       properties: compactProperties,
-      required: (jsonSchema.required || []).filter(
-        (key: string) => jsonSchema.properties?.[key]?.default === undefined
-      ),
+      required: requiredWithoutDefaults(jsonSchema),
     };
   } catch {
     return null;
