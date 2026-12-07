@@ -88,7 +88,7 @@ DRAWIO=/Applications/draw.io.app/Contents/MacOS/draw.io
 SVG=docs/concepts/architecture/architecture.drawio.svg
 "$DRAWIO" --export --format xml --uncompressed --output /tmp/architecture.drawio "$SVG"
 # Edit /tmp/architecture.drawio. Copy an existing <mxCell> to add a box.
-"$DRAWIO" --export --format svg --embed-diagram --uncompressed --border 12 --output "$SVG" /tmp/architecture.drawio
+"$DRAWIO" --export --format svg --embed-diagram --uncompressed --output "$SVG" /tmp/architecture.drawio
 "$DRAWIO" --export --format png --output /tmp/architecture.png "$SVG"  # look at the result
 ```
 

@@ -28,8 +28,10 @@ weight: 10
 A Texera deployment has three layers.
 
 1. **Gateway:** the single entry point for the browser.
-2. **Computation:** the services that answer requests, and the computing units that execute workflows.
+2. **Services and computing units:** the services answer requests, and the computing units execute workflows.
 3. **Storage:** the databases and the object store that keep the data.
+
+In the diagram, a box with a solid border is a deployment that is always running, and a box with a dashed border is a computing unit, which is created on demand. In the Storage section, a cylinder inside PostgreSQL is a database, a bucket inside RustFS is a bucket of the object store, and a cylinder below a storage system is the volume that keeps its data. The arrows show which part calls which.
 
 ## Gateway
 
@@ -37,16 +39,16 @@ The gateway forwards each request to a service by its path. For example, `/api/d
 
 Requests for a computing unit, such as the WebSocket of an execution, go to that unit. On Kubernetes, the gateway first asks the Access Control Service whether the user may use the unit.
 
-## Computation
+## Services and Computing Units
 
-Each blue box in the diagram is one deployment.
+Each box in the Services section is one deployment. The diagram groups the services by what they are for: resources, workflow editing, and AI and execution. The table lists them in the same order.
 
 | Service | Code | What it does |
 |---|---|---|
-| Config Service | `config-service/` | Serves the system configuration to the web UI. |
 | Dashboard Service | `amber/` (`TexeraWebApplication`) | Serves the web UI. Handles sign-in and community resources such as users, workflows and projects. |
 | File Service | `file-service/` | Manages datasets and models: their files, versions and access. |
 | Result Service | `result-service/` | Serves the results of executions, so they can be read without a computing unit. |
+| Config Service | `config-service/` | Serves the system configuration to the web UI. |
 | Workflow Compiling Service | `workflow-compiling-service/` | Checks a workflow while it is edited: propagates schemas and reports errors. |
 | Shared Editing Service | `bin/y-websocket-server/` | Keeps a workflow in sync between the users who edit it together. |
 | Python Language Service | `bin/pylsp/` | Gives code completion and error checks in the Python UDF editor. |
@@ -63,12 +65,12 @@ The dashed boxes are computing units. On Kubernetes they are not fixed deploymen
 
 | System | What it keeps |
 |---|---|
-| PostgreSQL | One server with several databases: community resources and access control, the metadata of lakeFS, the catalog data of Lakekeeper, and the keys and usage of LiteLLM. |
+| PostgreSQL | One server with several databases. The diagram shows the three main ones: the Texera database, which holds community resources and access control, the metadata of lakeFS, and the catalog data of Lakekeeper. LiteLLM also keeps its keys and usage there. |
 | lakeFS | The versions of datasets and models. The files are in the object store. |
 | Lakekeeper | The Iceberg catalog. Its tables hold what executions produce: results, console messages and statistics. The table files are in the object store. |
-| RustFS | The S3-compatible object store. It holds the dataset and model files and the Iceberg tables. |
+| RustFS | The S3-compatible object store. The diagram shows its two main buckets: one holds the dataset and model files, and one holds the Iceberg tables. A third bucket holds the large binary values that executions produce. |
 
-PostgreSQL and RustFS keep their data on persistent volumes.
+PostgreSQL and RustFS keep their data on persistent volumes. lakeFS and Lakekeeper have no volume of their own: they keep their data in PostgreSQL and RustFS.
 
 ## Deployments
 
