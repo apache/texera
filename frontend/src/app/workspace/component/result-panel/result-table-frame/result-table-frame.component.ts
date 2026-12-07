@@ -283,6 +283,15 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
         this.isReadRefused = false;
         this.currentResult = [];
         this.currentColumns = undefined;
+        // The next result can have fewer rows or columns, and a page past its end would leave the
+        // table hidden, pager and all, so it is read from its first page and column.
+        this.currentPageIndex = 1;
+        this.currentColumnOffset = 0;
+        this.totalNumTuples = 0;
+        // A push carries statistics only for the operators whose results changed, so the ones shown
+        // go here rather than on a push that has none for this operator.
+        this.tableStats = {};
+        this.prevTableStats = {};
         this.changeDetectorRef.detectChanges();
       });
 

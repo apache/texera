@@ -103,14 +103,14 @@ describe("ResultRestoreService", () => {
     );
   });
 
-  it("reads a table's column statistics and one row for its count, leaving the rest to a view that pages it", () => {
+  it("reads a table's column statistics and its row count alone, leaving its rows to a view that pages it", () => {
     storedResultService.getResults.mockReturnValue(of([TABLE]));
 
     service.restoreLatestResults();
 
     expect(storedResultService.getStatistics).toHaveBeenCalledWith(41, "table", 0);
     expect(storedResultService.getPage).toHaveBeenCalledTimes(1);
-    expect(storedResultService.getPage).toHaveBeenCalledWith(41, "table", 0, oneRow(1));
+    expect(storedResultService.getPage).toHaveBeenCalledWith(41, "table", 0, { ...oneRow(1), columnLimit: 0 });
   });
 
   // A killed run records no final count, so the one beside its result can be behind its table, or
@@ -233,8 +233,21 @@ describe("ResultRestoreService", () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
-  it("restores nothing, and skips silently, when reading one of the results fails", () => {
+  it("restores the other results, and skips silently, when reading one of them fails", () => {
     storedResultService.getStatistics.mockReturnValue(throwError(() => new Error("503")));
+
+    service.restoreLatestResults();
+
+    expect(resultService.restoreResults).toHaveBeenCalledWith(
+      41,
+      { chart: { mode: { type: "SetSnapshotMode" }, table: CHART_ROWS } },
+      {}
+    );
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("restores nothing, and skips silently, when no result can be read", () => {
+    storedResultService.getPage.mockReturnValue(throwError(() => new Error("503")));
 
     service.restoreLatestResults();
 

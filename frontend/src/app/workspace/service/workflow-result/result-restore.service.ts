@@ -28,6 +28,7 @@ import {
   WorkflowResultTableStats,
   WorkflowResultUpdate,
 } from "../../types/execute-workflow.interface";
+import { isDefined } from "../../../common/util/predicate";
 
 /** One operator's restored result: its update as a push carries it, and a table's statistics. */
 interface RestoredResult {
@@ -58,10 +59,10 @@ export class ResultRestoreService {
    * Reads what the computing unit's push carries for the latest finished execution, which is
    * which operators have results, each table's row count and column statistics, and each
    * visualization, and hands it to WorkflowResultService. A table's rows are read only when a view
-   * pages them. A restore under way is dropped for this one. Skips silently (restoring is
-   * best-effort) when:
+   * pages them. A result that cannot be read is left out. A restore under way is dropped for this
+   * one. Skips silently (restoring is best-effort) when:
    * - the workflow has never been saved (no wid),
-   * - the user has no finished execution of it, or a read fails,
+   * - the user has no finished execution of it, or no result of it can be read,
    * - the computing unit pushes a result first: its results are the ones shown,
    * - the workflow is no longer open once the reads are back.
    */
@@ -116,14 +117,18 @@ export class ResultRestoreService {
    * operator's first output port, so only those are read here; a view pages any other port itself.
    * A result with no recorded output mode, as one stored before modes were recorded, is left out:
    * nothing tells whether it is a visualization, and result-service sends a visualization whole only
-   * when its mode says so. With nothing to read it completes without a value, so an execution that
-   * stored no results restores nothing.
+   * when its mode says so. A result that cannot be read is left out too, and the others are still
+   * restored. With none read it completes without a value, so an execution that stored no results,
+   * or none that can be read, restores nothing.
    */
   private readResults(eid: number, results: ReadonlyArray<StoredResult>): Observable<RestoredResult[]> {
     return forkJoin(
       results
         .filter(result => result.portIndex === 0 && result.outputMode !== null)
-        .map(result => this.readResult(eid, result))
+        .map(result => this.readResult(eid, result).pipe(catchError(() => of(undefined))))
+    ).pipe(
+      map(restored => restored.filter(isDefined)),
+      filter(restored => restored.length > 0)
     );
   }
 
@@ -138,8 +143,9 @@ export class ResultRestoreService {
     }
     // The row count is read off the stored table, as the push's is: the count recorded beside the
     // result can be behind it, or missing, as for a run that was killed, which records no final one.
+    // Only the count is used, so the page asks for no columns.
     return forkJoin([
-      this.storedResultService.getPage(eid, operatorId, 0, oneRow(1)),
+      this.storedResultService.getPage(eid, operatorId, 0, { ...oneRow(1), columnLimit: 0 }),
       this.storedResultService.getStatistics(eid, operatorId, 0),
     ]).pipe(
       map(

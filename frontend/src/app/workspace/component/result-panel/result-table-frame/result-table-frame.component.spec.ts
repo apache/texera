@@ -712,6 +712,33 @@ describe("ResultTableFrameComponent", () => {
       component.changePaginatedResultData();
       expect(component.currentResult).toEqual([]);
     });
+
+    // as when the next run has fewer rows or columns than the page and the columns shown
+    it("reads the next result from its first page and column", () => {
+      const paginated = makePaginatedResultService();
+      recreateComponent("op1");
+      component.currentPageIndex = 3;
+      component.currentColumnOffset = 25;
+      component.totalNumTuples = 15;
+
+      cleared.next();
+
+      expect(component.totalNumTuples).toBe(0);
+      component.changePaginatedResultData();
+      expect(paginated.selectPage).toHaveBeenLastCalledWith(1, component.pageSize, 0, component.columnLimit, "");
+    });
+
+    it("drops the statistics shown, which a push with none for this operator would leave", () => {
+      makePaginatedResultService();
+      recreateComponent("op1");
+      component.tableStats = { city: { distinct: 2 } };
+      component.prevTableStats = { city: { distinct: 1 } };
+
+      cleared.next();
+
+      expect(component.tableStats).toEqual({});
+      expect(component.prevTableStats).toEqual({});
+    });
   });
 
   describe("result table stats stream", () => {
