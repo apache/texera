@@ -207,10 +207,145 @@ class AggregationOperationSpec extends AnyFlatSpec {
   "AveragePartialObj" should "expose its sum and count fields and support value equality" in {
     val a = AveragePartialObj(10.0, 4)
     val b = AveragePartialObj(10.0, 4)
+<<<<<<< HEAD
     assert(a.sum == 10.0)
     assert(a.count == 4)
     assert(a == b)
     assert(a.hashCode == b.hashCode)
+=======
+    assert(a.sum == 10.0 && a.count == 4 && a == b && a.hashCode == b.hashCode)
+  }
+
+  private val supportedAggTypes = Seq(
+    AttributeType.INTEGER,
+    AttributeType.DOUBLE,
+    AttributeType.LONG,
+    AttributeType.TIMESTAMP
+  )
+
+  private val guardedAggregations = Seq(
+    AggregationFunction.SUM -> "sum",
+    AggregationFunction.MIN -> "min",
+    AggregationFunction.MAX -> "max"
+  )
+
+  it should "accept every supported attribute type on SUM, MIN and MAX" in {
+    for ((func, name) <- guardedAggregations; t <- supportedAggTypes)
+      assert(op(func).getAggFunc(t) != null, s"$name should accept $t")
+  }
+
+  it should "reject unsupported attribute types on SUM, MIN and MAX, naming the aggregation and the type" in {
+    val unsupported = Seq(AttributeType.STRING, AttributeType.BOOLEAN, AttributeType.BINARY)
+    for ((func, name) <- guardedAggregations; t <- unsupported) {
+      val ex = intercept[UnsupportedOperationException](op(func).getAggFunc(t))
+      assert(ex.getMessage == s"Unsupported attribute type for $name aggregation: $t")
+    }
+  }
+
+  private val earlier = Timestamp.valueOf("2020-03-05 10:00:00")
+  private val later = Timestamp.valueOf("2020-03-05 11:00:00")
+  private val midpointMillis = (earlier.getTime + later.getTime) / 2.0
+
+  "AVERAGE over a TIMESTAMP column" should "average the values' epoch milliseconds" in {
+    assert(
+      runSingleAttrAgg(
+        AggregationFunction.AVERAGE,
+        "v",
+        AttributeType.TIMESTAMP,
+        Seq(earlier, later)
+      ).asInstanceOf[java.lang.Double] == midpointMillis
+    )
+  }
+
+  it should "combine per-worker partials through merge" in {
+    val agg = op(AggregationFunction.AVERAGE).getAggFunc(AttributeType.TIMESTAMP)
+    val p1 = partialOf(agg, "v", AttributeType.TIMESTAMP, Seq(earlier))
+    val p2 = partialOf(agg, "v", AttributeType.TIMESTAMP, Seq(later))
+    assert(agg.finalAgg(agg.merge(p1, p2)).asInstanceOf[java.lang.Double] == midpointMillis)
+  }
+
+  it should "ignore null timestamps and return null when every value is null" in {
+    assert(
+      runSingleAttrAgg(
+        AggregationFunction.AVERAGE,
+        "v",
+        AttributeType.TIMESTAMP,
+        Seq(earlier, null, later)
+      ).asInstanceOf[java.lang.Double] == midpointMillis
+    )
+    assert(
+      runSingleAttrAgg(
+        AggregationFunction.AVERAGE,
+        "v",
+        AttributeType.TIMESTAMP,
+        Seq(null)
+      ) == null
+    )
+  }
+
+  "MAX over a TIMESTAMP column" should "return the latest value when every value is before 1970" in {
+    val birthdays =
+      Seq(Timestamp.valueOf("1950-03-01 00:00:00"), Timestamp.valueOf("1965-07-12 00:00:00"))
+    assert(
+      runSingleAttrAgg(AggregationFunction.MAX, "v", AttributeType.TIMESTAMP, birthdays) ==
+        Timestamp.valueOf("1965-07-12 00:00:00")
+    )
+  }
+
+  it should "return null when every value is null" in {
+    assert(
+      runSingleAttrAgg(AggregationFunction.MAX, "v", AttributeType.TIMESTAMP, Seq(null)) == null
+    )
+  }
+
+  "SUM aggregation merge" should "add two partials, matching a single-pass SUM" in {
+    val agg = op(AggregationFunction.SUM).getAggFunc(AttributeType.LONG)
+    val left = Seq[AnyRef](Long.box(1L), Long.box(2L))
+    val right = Seq[AnyRef](Long.box(10L), Long.box(20L))
+    val p1 = partialOf(agg, "v", AttributeType.LONG, left)
+    val p2 = partialOf(agg, "v", AttributeType.LONG, right)
+
+    assert(agg.finalAgg(agg.merge(p1, p2)) == Long.box(33L))
+    assert(
+      agg.finalAgg(agg.merge(p1, p2)) == runSingleAttrAgg(
+        AggregationFunction.SUM,
+        "v",
+        AttributeType.LONG,
+        left ++ right
+      )
+    )
+    assert(agg.finalAgg(agg.merge(p1, agg.init())) == Long.box(3L))
+  }
+
+  "COUNT aggregation merge" should "add the per-worker counts" in {
+    val agg = op(AggregationFunction.COUNT).getAggFunc(AttributeType.INTEGER)
+    val p1 = partialOf(agg, "v", AttributeType.INTEGER, Seq(Int.box(1), null, Int.box(3)))
+    val p2 = partialOf(agg, "v", AttributeType.INTEGER, Seq(Int.box(4)))
+
+    assert(agg.finalAgg(agg.merge(p1, p2)) == Int.box(3))
+    assert(agg.finalAgg(agg.merge(agg.init(), agg.init())) == Int.box(0))
+  }
+
+  "MIN and MAX aggregation merge" should "pick the smaller and larger partial respectively" in {
+    val minAgg = op(AggregationFunction.MIN).getAggFunc(AttributeType.DOUBLE)
+    val maxAgg = op(AggregationFunction.MAX).getAggFunc(AttributeType.DOUBLE)
+    val left = Seq[AnyRef](Double.box(4.0), Double.box(9.0))
+    val right = Seq[AnyRef](Double.box(-1.5), Double.box(2.0))
+
+    val minL = partialOf(minAgg, "v", AttributeType.DOUBLE, left)
+    val minR = partialOf(minAgg, "v", AttributeType.DOUBLE, right)
+    assert(minAgg.finalAgg(minAgg.merge(minL, minR)) == Double.box(-1.5))
+    assert(minAgg.finalAgg(minAgg.merge(minR, minL)) == Double.box(-1.5))
+
+    val maxL = partialOf(maxAgg, "v", AttributeType.DOUBLE, left)
+    val maxR = partialOf(maxAgg, "v", AttributeType.DOUBLE, right)
+    assert(maxAgg.finalAgg(maxAgg.merge(maxL, maxR)) == Double.box(9.0))
+    assert(maxAgg.finalAgg(maxAgg.merge(maxR, maxL)) == Double.box(9.0))
+  }
+
+  "MIN aggregation merge" should "stay neutral when one side saw no values" in {
+    assertNeutralMergeWithEmptyPartial(AggregationFunction.MIN, Int.box(7))
+>>>>>>> 25b38f028 (fix(workflow-operator): let Aggregate's max return timestamps before 1970 (#9772))
   }
 
   "MAX aggregation merge" should "stay neutral when one side saw no values" in {
