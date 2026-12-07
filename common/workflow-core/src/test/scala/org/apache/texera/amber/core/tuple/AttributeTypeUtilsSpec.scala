@@ -367,11 +367,11 @@ class AttributeTypeUtilsSpec extends AnyFunSuite {
     assert(doubleMin == java.lang.Double.NEGATIVE_INFINITY)
   }
 
-  test("minValue returns timestamp epoch and empty binary array, and fails for unsupported types") {
+  test("minValue returns minimum timestamp and empty binary array, fails for unsupported types") {
     val timestampMin = minValue(TIMESTAMP).asInstanceOf[java.sql.Timestamp]
     val binaryMin = minValue(BINARY).asInstanceOf[Array[Byte]]
 
-    assert(timestampMin.getTime == 0L)
+    assert(timestampMin.getTime == Long.MinValue)
 
     assert(binaryMin.isEmpty)
 
