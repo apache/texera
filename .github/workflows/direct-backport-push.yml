@@ -148,6 +148,10 @@ jobs:
               return null;
             }
 
+            function listAll(endpoint, params) {
+              return github.paginate(endpoint, { owner, repo, per_page: 100, ...params });
+            }
+
             // Collect the backport build legs for the PR head. They run in
             // Backport Checks now; during rollout, older PRs still have their
             // legs (and the old apply-check job) in Required Checks, so gather
@@ -158,22 +162,15 @@ jobs:
               for (const wf of workflowFiles) {
                 let runs = [];
                 try {
-                  runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
-                    owner,
-                    repo,
-                    workflow_id: wf,
-                    head_sha: pullRequest.head.sha,
-                    per_page: 100,
+                  runs = await listAll(github.rest.actions.listWorkflowRuns, {
+                    workflow_id: wf, head_sha: pullRequest.head.sha,
                   });
                 } catch (e) {
                   core.info(`No ${wf} runs for ${pullRequest.head.sha} (${e.status ?? "?"}).`);
                   continue;
                 }
                 for (const run of runs) {
-                  const jobs = await github.paginate(
-                    github.rest.actions.listJobsForWorkflowRun,
-                    { owner, repo, run_id: run.id, per_page: 100 }
-                  );
+                  const jobs = await listAll(github.rest.actions.listJobsForWorkflowRun, { run_id: run.id });
                   allJobs.push(...jobs);
                 }
               }
@@ -185,12 +182,7 @@ jobs:
             // conflict. Read the PR head's check runs to find them.
             async function checkRunsForPr(pullRequest) {
               try {
-                return await github.paginate(github.rest.checks.listForRef, {
-                  owner,
-                  repo,
-                  ref: pullRequest.head.sha,
-                  per_page: 100,
-                });
+                return await listAll(github.rest.checks.listForRef, { ref: pullRequest.head.sha });
               } catch (e) {
                 core.warning(`listForRef ${pullRequest.head.sha} failed: ${e.message}`);
                 return [];
@@ -241,15 +233,11 @@ jobs:
                   apply = isGreen(applyJob) ? "clean" : "conflict";
                 }
 
-                if (apply === "conflict") {
-                  pr.push(target); // cherry-pick conflicts
+                // A conflict or a completed failing build needs manual work.
+                if (apply === "conflict" || buildJobs.some((job) => isDone(job) && !isGreen(job))) {
+                  pr.push(target);
                   continue;
                 }
-                if (buildJobs.some((job) => isDone(job) && !isGreen(job))) {
-                  pr.push(target); // applies but does not build
-                  continue;
-                }
-
                 const anyBuildDone = buildJobs.some(isDone);
                 // Normal path: apply finished clean. The `unknown` + build-legs
                 // clause keeps older runs (before the apply signal existed)
@@ -326,23 +314,16 @@ jobs:
               // `clean` only changes what the pull request says and whether it
               // opens as a draft: a clean cherry-pick needs nobody to touch the
               // code, a conflicted one is still its author's to finish.
-              for (const target of push) {
-                prEntries.push({
-                  pr_number: pullRequest.number,
-                  merge_sha: commit.sha,
-                  target,
-                  manager: releaseManagers.get(target) || "",
-                  clean: "true",
-                });
-              }
-              for (const target of pr) {
-                prEntries.push({
-                  pr_number: pullRequest.number,
-                  merge_sha: commit.sha,
-                  target,
-                  manager: releaseManagers.get(target) || "",
-                  clean: "false",
-                });
+              for (const [targets, clean] of [[push, "true"], [pr, "false"]]) {
+                for (const target of targets) {
+                  prEntries.push({
+                    pr_number: pullRequest.number,
+                    merge_sha: commit.sha,
+                    target,
+                    manager: releaseManagers.get(target) || "",
+                    clean,
+                  });
+                }
               }
             }
 
@@ -890,32 +871,39 @@ jobs:
             const runUrl =
               `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
 
+            async function bestEffort(description, operation) {
+              try {
+                return await operation();
+              } catch (e) {
+                core.warning(`${description}: ${e.message}`);
+              }
+            }
+
+            function commentOn(issueNumber, body, failure = `Could not comment on #${issueNumber}`) {
+              return bestEffort(failure, () =>
+                github.rest.issues.createComment({ owner, repo, issue_number: issueNumber, body }));
+            }
+
+            function setBackportStatus(state, description, targetUrl) {
+              return bestEffort("Could not set commit status", () => github.rest.repos.createCommitStatus({
+                owner, repo, sha: MERGE_SHA, state,
+                context: `backport/${TARGET_BRANCH}`, description,
+                ...(targetUrl === undefined ? {} : { target_url: targetUrl }),
+              }));
+            }
+
             // The branch step skipped this target: the fix changes only files
             // that don't exist on the release branch, so there is nothing to
             // backport. Record it on the original PR instead of opening a PR.
             if (FEATURE_ABSENT === "true") {
               core.info(`Feature absent on ${TARGET_BRANCH}; not opening a backport PR.`);
-              try {
-                await github.rest.issues.createComment({
-                  owner, repo, issue_number: prNumber,
-                  body:
-                    `Not backported to \`${TARGET_BRANCH}\`: the files this fix ` +
-                    `changes do not exist there (the feature is not on that ` +
-                    `release). Add \`no-backport-needed\` to silence this for ` +
-                    `future targets.`,
-                });
-              } catch (e) {
-                core.warning(`Could not comment on #${prNumber}: ${e.message}`);
-              }
-              try {
-                await github.rest.repos.createCommitStatus({
-                  owner, repo, sha: MERGE_SHA, state: "success",
-                  context: `backport/${TARGET_BRANCH}`,
-                  description: "Skipped: feature not on release branch",
-                });
-              } catch (e) {
-                core.warning(`Could not set commit status: ${e.message}`);
-              }
+              await commentOn(prNumber,
+                `Not backported to \`${TARGET_BRANCH}\`: the files this fix ` +
+                `changes do not exist there (the feature is not on that ` +
+                `release). Add \`no-backport-needed\` to silence this for ` +
+                `future targets.`,
+              );
+              await setBackportStatus("success", "Skipped: feature not on release branch");
               return;
             }
 
@@ -961,23 +949,11 @@ jobs:
                   `${wanted} — it is not, and what it says above no longer ` +
                   `describes its branch. Check the branch before reviewing: ` +
                   `[automation run](${runUrl}).`;
-                try {
-                  await github.rest.issues.createComment({
-                    owner, repo, issue_number: pr.number, body: note,
-                  });
-                } catch (e) {
-                  core.warning(`Could not comment on #${pr.number}: ${e.message}`);
-                }
-                try {
-                  await github.rest.repos.createCommitStatus({
-                    owner, repo, sha: MERGE_SHA, state: "failure",
-                    context: `backport/${TARGET_BRANCH}`,
-                    description: `Backport PR #${pr.number} no longer matches its branch`,
-                    target_url: `${context.serverUrl}/${owner}/${repo}/pull/${pr.number}`,
-                  });
-                } catch (e) {
-                  core.warning(`Could not set commit status: ${e.message}`);
-                }
+                await commentOn(pr.number, note);
+                await setBackportStatus("failure",
+                  `Backport PR #${pr.number} no longer matches its branch`,
+                  `${context.serverUrl}/${owner}/${repo}/pull/${pr.number}`,
+                );
                 core.setFailed(
                   `#${pr.number} is ${pr.draft ? "a draft" : "ready for review"} but the ` +
                   `re-run cherry-pick is ${clean ? "clean" : "conflicted"}; it needs a look.`
@@ -1098,36 +1074,20 @@ jobs:
               const statusComment = conflictList
                 ? `${statusLine}\n\n**Conflicting files:**\n${conflictList}`
                 : statusLine;
-              try {
-                await github.rest.issues.createComment({
-                  owner, repo, issue_number: pr.number, body: statusComment,
-                });
-              } catch (e) {
-                core.warning(`Could not comment on backport PR #${pr.number}: ${e.message}`);
-              }
+              await commentOn(pr.number, statusComment, `Could not comment on backport PR #${pr.number}`);
             }
 
             // Assign the original author (best-effort: external authors may not
             // be assignable) and label the PR with the target branch.
-            let author = "";
-            try {
-              author = (await github.rest.pulls.get({
-                owner, repo, pull_number: prNumber,
-              })).data.user?.login || "";
-            } catch (e) {
-              core.warning(`Could not fetch PR #${prNumber} author: ${e.message}`);
-            }
+            const author = await bestEffort(`Could not fetch PR #${prNumber} author`, async () =>
+              (await github.rest.pulls.get({ owner, repo, pull_number: prNumber })).data.user?.login);
             // Only a backport somebody has to finish gets assigned. A clean
             // one is the release manager's to review, and assigning its author
             // would tell them they have work they do not have.
             if (author && !clean) {
-              try {
-                await github.rest.issues.addAssignees({
-                  owner, repo, issue_number: pr.number, assignees: [author],
-                });
-              } catch (e) {
-                core.warning(`Could not assign ${author}: ${e.message}`);
-              }
+              await bestEffort(`Could not assign ${author}`, () => github.rest.issues.addAssignees({
+                owner, repo, issue_number: pr.number, assignees: [author],
+              }));
             }
             // The backport PR is owned by github-actions[bot], so the source
             // author is not its author and the guard below only exists to keep
@@ -1136,13 +1096,9 @@ jobs:
             // be asked even when they wrote the fix -- otherwise a fix authored
             // by the release manager notifies nobody at all.
             if (MANAGER && (clean || MANAGER !== author)) {
-              try {
-                await github.rest.pulls.requestReviewers({
-                  owner, repo, pull_number: pr.number, reviewers: [MANAGER],
-                });
-              } catch (e) {
-                core.warning(`Could not request review from ${MANAGER}: ${e.message}`);
-              }
+              await bestEffort(`Could not request review from ${MANAGER}`, () => github.rest.pulls.requestReviewers({
+                owner, repo, pull_number: pr.number, reviewers: [MANAGER],
+              }));
             }
 
             // Link the backport PR back from the original PR so it is not lost.
@@ -1150,24 +1106,18 @@ jobs:
             const reason = hadConflict
               ? "the cherry-pick conflicts"
               : "the backported tree failed its pre-merge build";
-            try {
-              await github.rest.issues.createComment({
-                owner, repo, issue_number: prNumber,
-                body: clean
-                  ? `Backport PR opened: #${pr.number} (${prUrl}) to ` +
-                    `\`${TARGET_BRANCH}\` — the cherry-pick was clean, so it is ` +
-                    `ready for review` +
-                    (MANAGER ? `, waiting on @${MANAGER}` : "") +
-                    `. It needs to be reopened once to start its checks; the PR ` +
-                    `says how.`
-                  : `Backport PR opened: draft #${pr.number} (${prUrl}) to ` +
-                    `\`${TARGET_BRANCH}\`` +
-                    (author ? `, assigned to @${author}` : "") +
-                    ` — needs manual work because ${reason}.`,
-              });
-            } catch (e) {
-              core.warning(`Could not comment on #${prNumber}: ${e.message}`);
-            }
+            await commentOn(prNumber, clean
+                ? `Backport PR opened: #${pr.number} (${prUrl}) to ` +
+                  `\`${TARGET_BRANCH}\` — the cherry-pick was clean, so it is ` +
+                  `ready for review` +
+                  (MANAGER ? `, waiting on @${MANAGER}` : "") +
+                  `. It needs to be reopened once to start its checks; the PR ` +
+                  `says how.`
+                : `Backport PR opened: draft #${pr.number} (${prUrl}) to ` +
+                  `\`${TARGET_BRANCH}\`` +
+                  (author ? `, assigned to @${author}` : "") +
+                  ` — needs manual work because ${reason}.`,
+            );
 
             // A failure commit status on the merge commit keeps the "needs
             // backport" signal visible on main next to the successful ones.
@@ -1182,15 +1132,9 @@ jobs:
             // Settling it needs a handler on the backport PR closing, which
             // belongs with the removal of push-backports -- the only place in
             // the repository that writes a success for this context.
-            try {
-              await github.rest.repos.createCommitStatus({
-                owner, repo, sha: MERGE_SHA, state: "failure",
-                context: `backport/${TARGET_BRANCH}`,
-                description: clean
-                  ? `Backport PR #${pr.number} open, awaiting review`
-                  : `Draft backport PR #${pr.number} opened`,
-                target_url: prUrl,
-              });
-            } catch (e) {
-              core.warning(`Could not set commit status: ${e.message}`);
-            }
+            await setBackportStatus("failure",
+              clean
+                ? `Backport PR #${pr.number} open, awaiting review`
+                : `Draft backport PR #${pr.number} opened`,
+              prUrl,
+            );

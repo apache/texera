@@ -20,6 +20,7 @@
 import { DatePipe } from "@angular/common";
 import { CdkDropList } from "@angular/cdk/drag-drop";
 import { FormGroup } from "@angular/forms";
+import { CdkScrollable, ScrollDispatcher } from "@angular/cdk/scrolling";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { ActivatedRoute, Router } from "@angular/router";
@@ -34,10 +35,13 @@ import {
   StopOutline,
   WarningOutline,
   LoadingOutline,
-  LockOutline,
+  EyeOutline,
+  EyeInvisibleOutline,
   MinusOutline,
   PlusOutline,
   UpOutline,
+  FullscreenOutline,
+  FullscreenExitOutline,
 } from "@ant-design/icons-angular/icons";
 import { EMPTY, of, Subject } from "rxjs";
 
@@ -51,6 +55,7 @@ import { OperatorMetadataService } from "../../service/operator-metadata/operato
 import { FormBindingService } from "../../service/form-binding/form-binding.service";
 import { DynamicSchemaService } from "../../service/dynamic-schema/dynamic-schema.service";
 import { WorkflowCompilingService } from "../../service/compile-workflow/workflow-compiling.service";
+import { UiUdfParametersSyncService } from "../../service/code-editor/ui-udf-parameters-sync.service";
 import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
 import { WorkflowResultService } from "../../service/workflow-result/workflow-result.service";
 import { NotificationService } from "../../../common/service/notification/notification.service";
@@ -65,6 +70,7 @@ import { PropertyEditorComponent } from "../property-editor/property-editor.comp
 import { ResultTableFrameComponent } from "../result-panel/result-table-frame/result-table-frame.component";
 import { VisualizationFrameContentComponent } from "../visualization-panel-content/visualization-frame-content.component";
 import { PanelResizeService } from "../../service/workflow-result/panel-resize/panel-resize.service";
+import { ResultRestoreService } from "../../service/workflow-result/result-restore.service";
 import { WorkflowComputingUnitManagingService } from "../../../common/service/computing-unit/workflow-computing-unit/workflow-computing-unit-managing.service";
 import { WorkflowExecutionsService } from "../../../dashboard/service/user/workflow-executions/workflow-executions.service";
 import { ComputingUnitActionsService } from "../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
@@ -205,7 +211,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             }),
             resolveFields: () => [],
             readValue: () => undefined,
-            writeValue: vi.fn(),
+            // What a card's write-back calls; a rendered test that edits a card lands here.
+            writeProperties: vi.fn(),
             // Author-mode writes the rendered controls reach.
             updateConfig: vi.fn(),
             toggleShownResult: vi.fn(),
@@ -218,6 +225,7 @@ describe("WorkflowFormComponent (rendered template)", () => {
           provide: WorkflowCompilingService,
           useValue: { getCompilationStateInfoChangedStream: () => EMPTY },
         },
+        { provide: UiUdfParametersSyncService, useValue: { uiParametersChanged$: EMPTY } },
         {
           provide: ExecuteWorkflowService,
           useValue: {
@@ -241,6 +249,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             getResultService: () => undefined,
           },
         },
+        // Opening a workflow restores its latest results, which these tests do not read.
+        { provide: ResultRestoreService, useValue: { restoreLatestResults: vi.fn() } },
         { provide: PanelResizeService, useValue: { changePanelSize: vi.fn() } },
         { provide: NotificationService, useValue: { error: vi.fn() } },
         { provide: UserService, useValue: { getCurrentUser: () => undefined, isLogin: () => false } },
@@ -281,10 +291,13 @@ describe("WorkflowFormComponent (rendered template)", () => {
             StopOutline,
             WarningOutline,
             LoadingOutline,
-            LockOutline,
+            EyeOutline,
+            EyeInvisibleOutline,
             MinusOutline,
             PlusOutline,
             UpOutline,
+            FullscreenOutline,
+            FullscreenExitOutline,
           ],
         },
         DatePipe,
@@ -302,6 +315,18 @@ describe("WorkflowFormComponent (rendered template)", () => {
 
   beforeEach(configure);
   afterEach(() => vi.restoreAllMocks());
+
+  // An overlay opened inside follows the page's scrolling only once the scroller is registered
+  // with the CDK's ScrollDispatcher -- the registration, not the directive's presence, is what a
+  // reposition strategy consults. A list a select opens also closes once its control is out of
+  // view; one nz-dropdown or nzAutocomplete opens only follows, since those bypass the app's
+  // connected-overlay strategy.
+  it("registers its scrolling container with the CDK", () => {
+    fixture.detectChanges(); // ngOnInit: the host directive registers there
+    const scroller = fixture.debugElement.injector.get(CdkScrollable);
+
+    expect(TestBed.inject(ScrollDispatcher).scrollContainers.has(scroller)).toBe(true);
+  });
 
   it("renders the workflow's avatar and name in the title row", async () => {
     fixture.detectChanges(); // ngOnInit -> load()
@@ -327,6 +352,44 @@ describe("WorkflowFormComponent (rendered template)", () => {
     input.dispatchEvent(new Event("change"));
 
     expect(spy).toHaveBeenCalled();
+  });
+
+  // Closing an nz-select leaves the focus in its search box, so no focusout fires inside the page:
+  // a rebuild held while the list was open is flushed by the click itself (Copilot on #8839). The
+  // host binding is what makes that true, so it is exercised through a real event on the host.
+  it("flushes a held rebuild when a click reaches the page, not only on focusout", async () => {
+    fixture.detectChanges();
+    finishLoad();
+    const spy = vi.spyOn(fixture.componentInstance, "onInteraction");
+
+    fixture.nativeElement.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    fixture.nativeElement.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  // The options of a dropdown are drawn in the CDK's overlay container, outside this page, so the
+  // click that picks one never bubbles through the host. Picking the option already chosen changes
+  // no value and moves no focus either, so nothing else would end the hold (Copilot on #8839).
+  it("flushes a held rebuild when the click lands in a dropdown's overlay, outside the page", async () => {
+    fixture.detectChanges();
+    finishLoad();
+    const spy = vi.spyOn(fixture.componentInstance, "onInteraction");
+
+    const overlay = document.createElement("div");
+    overlay.className = "cdk-overlay-container";
+    const option = document.createElement("div");
+    option.className = "ant-select-item-option";
+    overlay.appendChild(option);
+    document.body.appendChild(overlay);
+    try {
+      expect(fixture.nativeElement.contains(option)).toBe(false);
+      option.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    } finally {
+      overlay.remove();
+    }
+
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it("switches to the operator canvas when the Canvas control is clicked", () => {
@@ -556,19 +619,28 @@ describe("WorkflowFormComponent (rendered template)", () => {
     // A reader with nothing to choose from gets no section.
     expect(el(".respick")).toBeNull();
 
-    // A reader with candidates gets the picker, worded as their own view.
+    // A reader with candidates gets the picker: a name to reach a result, an eye to hide it.
     c.resultChoices = [{ operatorID: "last", label: "Limit", shown: true }];
     fixture.detectChanges();
     expect(el(".respick")).not.toBeNull();
-    expect(el(".respick p")?.textContent).toContain("only your view");
-    expect(el(".respick .pill")?.textContent?.trim()).toBe("Limit");
+    expect(el(".respick h3")?.textContent?.trim()).toBe("Results shown here");
+    expect(el(".respick p")?.textContent).toContain("hides a result from your page");
+    expect(el(".respick .pill-name")?.textContent?.trim()).toBe("Limit");
+    // One constant name, the state on aria-pressed: a name that changed with it would announce the
+    // opposite of what the state says.
+    expect(el(".respick .pill-eye")?.getAttribute("aria-label")).toBe("Show Limit");
+    expect(el(".respick .pill-eye")?.getAttribute("aria-pressed")).toBe("true");
+    c.resultChoices = [{ operatorID: "last", label: "Limit", shown: false }];
+    fixture.detectChanges();
+    expect(el(".respick .pill-eye")?.getAttribute("aria-label")).toBe("Show Limit");
+    expect(el(".respick .pill-eye")?.getAttribute("aria-pressed")).toBe("false");
 
     // An author always gets it, with the hint on how to add steps, worded as the default for all.
     c.authoring = true;
     c.resultChoices = [];
     fixture.detectChanges();
     expect(el(".respick")).not.toBeNull();
-    expect(el(".respick p")?.textContent).toContain("What everyone sees");
+    expect(el(".respick p")?.textContent).toContain("sets whether its result shows for everyone");
     expect(el(".respick .hint")?.textContent).toContain("No steps to choose from yet");
 
     c.resultChoices = [
@@ -576,27 +648,40 @@ describe("WorkflowFormComponent (rendered template)", () => {
       { operatorID: "viz", label: "Chart", shown: true },
     ];
     fixture.detectChanges();
+    const click = vi.spyOn(c, "onChoiceClick").mockImplementation(() => {});
     const toggle = vi.spyOn(c, "onToggleResult").mockImplementation(() => {});
-    const pills = Array.from(fixture.nativeElement.querySelectorAll(".respick .pill")) as HTMLButtonElement[];
-    expect(pills.map(p => p.textContent?.trim())).toEqual(["Filter", "Chart"]);
-    // The pressed state is exposed to assistive tech as well as styled.
-    expect(pills.map(p => p.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
+    const pills = Array.from(fixture.nativeElement.querySelectorAll(".respick .pill")) as HTMLElement[];
+    const names = Array.from(fixture.nativeElement.querySelectorAll(".respick .pill-name")) as HTMLButtonElement[];
+    const eyes = Array.from(fixture.nativeElement.querySelectorAll(".respick .pill-eye")) as HTMLButtonElement[];
+    expect(names.map(p => p.textContent?.trim())).toEqual(["Filter", "Chart"]);
+    // A hidden result's name is not pressable: no card to bring up, and it says so. Marked rather
+    // than disabled, so it keeps its place in the tab order when the eye beside it is pressed.
+    expect(names.map(p => p.getAttribute("aria-disabled"))).toEqual(["true", "false"]);
+    expect(names.map(p => p.getAttribute("title"))).toEqual(["Hidden. Turn its eye on to show this result.", null]);
+    expect(names.every(p => !p.disabled)).toBe(true);
+    // The eye is the toggle, and its pressed state is exposed to assistive tech as well as styled.
+    expect(eyes.map(p => p.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
     expect(pills[1].classList.contains("on")).toBe(true);
     expect(el(".respick .hint")).toBeNull();
-    pills[0].click();
+
+    // Two targets, two meanings: the name reaches the result, the eye decides whether it shows.
+    names[1].click();
+    expect(click).toHaveBeenCalledWith(c.resultChoices[1]);
+    expect(toggle).not.toHaveBeenCalled();
+    eyes[0].click();
     expect(toggle).toHaveBeenCalledWith(c.resultChoices[0]);
 
     // A toggle re-reads the config and rebuilds the choices as new objects. The pill just pressed
     // must be the same element afterwards (tracked by step), or the keyboard focus on it is lost.
-    pills[0].focus();
+    eyes[0].focus();
     c.resultChoices = [
       { operatorID: "mid", label: "Filter", shown: true },
       { operatorID: "viz", label: "Chart", shown: true },
     ];
     fixture.detectChanges();
-    const after = Array.from(fixture.nativeElement.querySelectorAll(".respick .pill")) as HTMLButtonElement[];
-    expect(after[0]).toBe(pills[0]);
-    expect(document.activeElement).toBe(pills[0]);
+    const after = Array.from(fixture.nativeElement.querySelectorAll(".respick .pill-eye")) as HTMLButtonElement[];
+    expect(after[0]).toBe(eyes[0]);
+    expect(document.activeElement).toBe(eyes[0]);
     expect(after[0].getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -813,6 +898,132 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".results-empty")).toBeNull();
     expect(el(".result .result-head")).not.toBeNull();
     expect(el(".result .result-body")).not.toBeNull();
+  });
+
+  it("offers a drawn result full screen, on its own card, only where the browser can", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+    const wrs: any = TestBed.inject(WorkflowResultService);
+    wrs.hasNonEmptyResult = () => true;
+    wrs.getResultService = () => ({ getCurrentResultSnapshot: () => [{ "html-content": "<div></div>" }] });
+    const toggle = vi.spyOn(c, "toggleFullScreen").mockImplementation(() => {});
+    const fullScreenButton = () => el('.result-zoom button[aria-label="Full screen"]');
+    c.shownResultIds = ["op-1"];
+    try {
+      // No full screen to give (as on an iPhone): the zoom controls show, a dead button does not.
+      // Set explicitly rather than left to jsdom, so this checks the page and not the environment.
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false });
+      fixture.detectChanges();
+      expect(el(".result-zoom")).not.toBeNull();
+      expect(fullScreenButton()).toBeNull();
+
+      // With one, the button sends its own card, the element that carries the step's id.
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
+      fixture.detectChanges();
+      const card = el(".result")!;
+      expect(card.dataset.resultId).toBe("op-1");
+      fullScreenButton()!.click();
+      expect(toggle).toHaveBeenCalledWith(card);
+
+      // Once that card is full screen, the same button offers the way back.
+      vi.spyOn(c as any, "fitVisualisations").mockImplementation(() => {});
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, value: card });
+      c.onFullScreenChange();
+      fixture.detectChanges();
+      expect(fullScreenButton()).toBeNull();
+      const exitButton = el('.result-zoom button[aria-label="Exit full screen"]');
+      expect(exitButton).not.toBeNull();
+      expect(exitButton!.querySelector("i")!.classList).toContain("anticon-fullscreen-exit");
+    } finally {
+      delete (document as any).fullscreenEnabled;
+      delete (document as any).fullscreenElement;
+    }
+  });
+
+  it("keeps the picker between the preview and the results", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+    c.resultChoices = [{ operatorID: "last", label: "Limit", shown: true }];
+    fixture.detectChanges();
+
+    const preview = el(".wf")!;
+    const picker = el(".respick")!;
+    const results = el(".results")!;
+    expect(preview.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(picker.compareDocumentPosition(results) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("rings the lead result card and that step's pill, and only those", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+    const wrs: any = TestBed.inject(WorkflowResultService);
+    wrs.hasNonEmptyResult = () => true;
+    c.shownResultIds = ["op-1", "op-2"];
+    c.resultChoices = [
+      { operatorID: "op-1", label: "Filter", shown: true },
+      { operatorID: "op-2", label: "Chart", shown: true },
+    ];
+    fixture.detectChanges();
+    const cards = () => Array.from(fixture.nativeElement.querySelectorAll(".result")) as HTMLElement[];
+    const pills = () => Array.from(fixture.nativeElement.querySelectorAll(".respick .pill")) as HTMLElement[];
+    const names = () => Array.from(fixture.nativeElement.querySelectorAll(".respick .pill-name")) as HTMLElement[];
+    expect(cards().map(e => e.classList.contains("lead-result"))).toEqual([false, false]);
+    expect(names().map(e => e.getAttribute("aria-current"))).toEqual(["false", "false"]);
+
+    // The cards sit in the saved order in the document, and are laid out by `order`: moving them
+    // would move a chart's iframe and reload it (see resultOrder).
+    const titles = () => cards().map(e => e.querySelector(".result-head span")?.textContent?.trim());
+    const laidOut = () => cards().map(e => e.style.order);
+    expect(titles()).toEqual(["op-1", "op-2"]);
+    expect(laidOut()).toEqual(["0", "0"]);
+
+    // op-2 pointed at: it is laid out first and ringed, so is its pill; nothing else is.
+    c.selectedOperatorId = "op-2";
+    fixture.detectChanges();
+
+    expect(titles()).toEqual(["op-1", "op-2"]);
+    expect(laidOut()).toEqual(["0", "-1"]);
+    expect(cards().map(e => e.classList.contains("lead-result"))).toEqual([false, true]);
+    expect(pills().map(e => e.classList.contains("lead-result"))).toEqual([false, true]);
+    // The ring has a programmatic twin, for a reader who cannot see it.
+    expect(names().map(e => e.getAttribute("aria-current"))).toEqual(["false", "true"]);
+  });
+
+  // What the result-update subscription claims: an update for a chart already on the page reaches
+  // the frame that is there, it does not get the frame rebuilt. A per-result key meant to do that
+  // used to sit on the frame; this is the assertion that would fail if one came back.
+  it("keeps the same chart frame across that step's result updates", () => {
+    const updates = new Subject<Record<string, unknown>>();
+    const wrs: any = TestBed.inject(WorkflowResultService);
+    wrs.getResultUpdateStream = () => updates.asObservable();
+    wrs.hasNonEmptyResult = () => true;
+    // A snapshot with a picture takes the visualisation branch. The frame's template is blanked
+    // above, so what is instantiated is the component instance alone, with no iframe to run.
+    wrs.getResultService = () => ({ getCurrentResultSnapshot: () => [{ "html-content": "<div>chart</div>" }] });
+    // An update re-reads the shown set from the graph (refreshShownResults), so op-1 has to be a
+    // step that is on it: with no downstream link it is a final step, shown by default.
+    const actions: any = TestBed.inject(WorkflowActionService);
+    const graph = actions.getTexeraGraph();
+    graph.getAllOperators = () => [{ operatorID: "op-1" }];
+    actions.getTexeraGraph = () => graph;
+    fixture.detectChanges();
+    finishLoad();
+    vi.spyOn(fixture.componentInstance as any, "fitVisualisations").mockImplementation(() => {});
+
+    const frame = () => fixture.debugElement.query(By.directive(VisualizationFrameContentComponent));
+    const first = frame();
+    expect(first).not.toBeNull();
+
+    updates.next({ "op-1": {} });
+    fixture.detectChanges();
+    updates.next({ "op-1": {} });
+    fixture.detectChanges();
+
+    expect(frame().componentInstance).toBe(first.componentInstance);
+    expect(frame().nativeElement).toBe(first.nativeElement);
   });
 
   it("mounts the step panel from the start, hidden until a step is selected", () => {

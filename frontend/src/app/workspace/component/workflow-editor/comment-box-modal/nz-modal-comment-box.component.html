@@ -18,10 +18,8 @@
 -->
 
 <div class="modal-body">
-  <nz-list [nzItemLayout]="'horizontal'">
-    <nz-list-item
-      *ngFor="let item of commentBox.get('comments')"
-      [nzNoFlex]="false">
+  <nz-list>
+    <nz-list-item *ngFor="let item of commentBox.get('comments')">
       <nz-comment
         [nzAuthor]="item['creatorName']"
         [nzDatetime]="toRelative(item.creationTime)">
@@ -34,9 +32,7 @@
             nzSearch
             [nzAddOnAfter]="suffixIconButton">
             <textarea
-              display="none"
               hidden="hidden"
-              ng-show="false"
               [attr.id]="'txarea' + item['creatorName'] + item.creationTime"
               type="text"
               placeholder="edit comment"
@@ -48,9 +44,7 @@
           <ng-template #suffixIconButton>
             <button
               [attr.id]="'editbtn' + item['creatorName'] + item.creationTime"
-              display="none"
               hidden="hidden"
-              ng-show="false"
               nz-button
               nzType="primary"
               [nzLoading]="submitting"

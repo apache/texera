@@ -64,6 +64,12 @@
       semanticCommitScope: 'deps, frontend',
     },
     {
+      matchFileNames: ['frontend-react/**'],
+      semanticCommitScope: 'deps, frontend-react',
+      // Match npmMinimalAgeGate in frontend-react/.yarnrc.yml so Renovate doesn't open PRs Yarn rejects.
+      minimumReleaseAge: '7 days',
+    },
+    {
       matchFileNames: ['pyright-language-service/**'],
       semanticCommitScope: 'deps, pyright-language-service',
     },
@@ -117,6 +123,11 @@
       groupName: 'frontend patch updates',
     },
     {
+      matchFileNames: ['frontend-react/**'],
+      matchUpdateTypes: ['patch'],
+      groupName: 'frontend-react patch updates',
+    },
+    {
       matchFileNames: ['pyright-language-service/**'],
       matchUpdateTypes: ['patch'],
       groupName: 'pyright-language-service patch updates',
@@ -141,6 +152,11 @@
       matchFileNames: ['frontend/**'],
       matchUpdateTypes: ['minor'],
       groupName: 'frontend minor updates',
+    },
+    {
+      matchFileNames: ['frontend-react/**'],
+      matchUpdateTypes: ['minor'],
+      groupName: 'frontend-react minor updates',
     },
     {
       matchFileNames: ['pyright-language-service/**'],

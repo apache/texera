@@ -40,6 +40,8 @@ describe("AgentRegistrationComponent", () => {
   let fetchModelTypes: ReturnType<typeof vi.fn>;
   let createAgent: ReturnType<typeof vi.fn>;
   let notifyError: ReturnType<typeof vi.fn>;
+  let notifyInfo: ReturnType<typeof vi.fn>;
+  let nextDefaultAgentName: ReturnType<typeof vi.fn>;
   let getWorkflowMetadata: ReturnType<typeof vi.fn>;
   let getStatus: ReturnType<typeof vi.fn>;
 
@@ -49,14 +51,16 @@ describe("AgentRegistrationComponent", () => {
     fetchModelTypes = vi.fn().mockReturnValue(of([MODEL]));
     createAgent = vi.fn();
     notifyError = vi.fn();
+    notifyInfo = vi.fn();
+    nextDefaultAgentName = vi.fn().mockReturnValue("Agent 3");
     getWorkflowMetadata = vi.fn().mockReturnValue({ wid: 123 });
     getStatus = vi.fn().mockReturnValue(of(ComputingUnitState.Pending));
 
     await TestBed.configureTestingModule({
       imports: [AgentRegistrationComponent, BrowserAnimationsModule, HttpClientTestingModule],
       providers: [
-        { provide: AgentService, useValue: { fetchModelTypes, createAgent } },
-        { provide: NotificationService, useValue: { error: notifyError, success: vi.fn() } },
+        { provide: AgentService, useValue: { fetchModelTypes, createAgent, nextDefaultAgentName } },
+        { provide: NotificationService, useValue: { error: notifyError, info: notifyInfo, success: vi.fn() } },
         { provide: WorkflowActionService, useValue: { getWorkflowMetadata } },
         { provide: ComputingUnitStatusService, useValue: { getStatus } },
         ...commonTestProviders,
@@ -67,10 +71,18 @@ describe("AgentRegistrationComponent", () => {
     component = fixture.componentInstance;
   });
 
-  it("should create and default customAgentName to 'Texera Agent'", () => {
+  it("should create with an empty name box", () => {
     fixture.detectChanges();
     expect(component).toBeTruthy();
-    expect(component.customAgentName).toBe("Texera Agent");
+    expect(component.customAgentName).toBe("");
+  });
+
+  it("shows the name an agent created without one would get", () => {
+    fixture.detectChanges();
+
+    const input = fixture.debugElement.query(By.css("input[nz-input]")).nativeElement as HTMLInputElement;
+    expect(input.placeholder).toBe("Agent 3");
+    expect(fixture.nativeElement.querySelector(".agent-name-hint").textContent).toContain('name it "Agent 3"');
   });
 
   describe("ngOnInit", () => {
@@ -80,7 +92,6 @@ describe("AgentRegistrationComponent", () => {
 
       expect(component.modelTypes).toEqual([MODEL]);
       expect(component.isLoadingModels).toBe(false);
-      expect(component.hasLoadingError).toBe(false);
     });
 
     it("flags an error and notifies when no models are returned", () => {
@@ -88,7 +99,6 @@ describe("AgentRegistrationComponent", () => {
       fixture.detectChanges();
 
       expect(component.isLoadingModels).toBe(false);
-      expect(component.hasLoadingError).toBe(true);
       expect(notifyError).toHaveBeenCalledWith(expect.stringContaining("No models available"));
     });
 
@@ -97,7 +107,6 @@ describe("AgentRegistrationComponent", () => {
       fixture.detectChanges();
 
       expect(component.isLoadingModels).toBe(false);
-      expect(component.hasLoadingError).toBe(true);
       expect(notifyError).toHaveBeenCalledWith("Failed to fetch models: boom");
     });
 
@@ -108,7 +117,6 @@ describe("AgentRegistrationComponent", () => {
       fetchModelTypes.mockReturnValue(throwError(() => "backend unreachable"));
       fixture.detectChanges();
 
-      expect(component.hasLoadingError).toBe(true);
       expect(notifyError).toHaveBeenCalledWith("Failed to fetch models: backend unreachable");
     });
 
@@ -135,26 +143,69 @@ describe("AgentRegistrationComponent", () => {
   describe("createAgent", () => {
     it("emits agentCreated with the new id and resets the form on success", () => {
       component.selectedModelType = "gpt";
-      createAgent.mockReturnValue(of({ id: "agent-1" }));
+      component.customAgentName = "  Analyst ";
+      createAgent.mockReturnValue(of({ id: "agent-1", name: "Analyst" }));
       const emitted: string[] = [];
       component.agentCreated.subscribe(id => emitted.push(id));
 
       component.createAgent();
 
-      expect(createAgent).toHaveBeenCalledWith("gpt", "Texera Agent", 123);
+      expect(createAgent).toHaveBeenCalledWith("gpt", "Analyst", 123);
       expect(emitted).toEqual(["agent-1"]);
+      expect(notifyInfo).not.toHaveBeenCalled();
       expect(component.selectedModelType).toBeNull();
       expect(component.isCreating).toBe(false);
     });
 
     it("passes undefined as the name when customAgentName is blank", () => {
       component.selectedModelType = "gpt";
-      component.customAgentName = "";
-      createAgent.mockReturnValue(of({ id: "agent-2" }));
+      component.customAgentName = "   ";
+      createAgent.mockImplementation(() => {
+        // The service caches the new agent before next() runs, which moves the default on.
+        nextDefaultAgentName.mockReturnValue("Agent 4");
+        return of({ id: "agent-2", name: "Agent 3" });
+      });
 
       component.createAgent();
 
       expect(createAgent).toHaveBeenCalledWith("gpt", undefined, 123);
+      expect(notifyInfo).not.toHaveBeenCalled();
+    });
+
+    it("says so when a blank name gets another default than the form showed", () => {
+      // Another tab created an agent this tab's list has not seen.
+      component.selectedModelType = "gpt";
+      createAgent.mockReturnValue(of({ id: "agent-2", name: "Agent 4" }));
+
+      component.createAgent();
+
+      expect(notifyInfo).toHaveBeenCalledWith(
+        'This agent is named "Agent 4" because your agents changed since the form suggested "Agent 3".'
+      );
+    });
+
+    it("does not claim the shown default exists when the agent service fills an earlier gap", () => {
+      // Another tab deleted "Agent 1", so the agent service reuses it.
+      component.selectedModelType = "gpt";
+      createAgent.mockReturnValue(of({ id: "agent-2", name: "Agent 1" }));
+
+      component.createAgent();
+
+      expect(notifyInfo).toHaveBeenCalledWith(
+        'This agent is named "Agent 1" because your agents changed since the form suggested "Agent 3".'
+      );
+    });
+
+    it("says so when the agent service renamed a name already in use", () => {
+      component.selectedModelType = "gpt";
+      component.customAgentName = "Analyst";
+      createAgent.mockReturnValue(of({ id: "agent-2", name: "Analyst (2)" }));
+
+      component.createAgent();
+
+      expect(notifyInfo).toHaveBeenCalledWith(
+        'An agent named "Analyst" already exists, so this one is named "Analyst (2)".'
+      );
     });
 
     it("does nothing when no model type is selected", () => {
@@ -242,7 +293,7 @@ describe("AgentRegistrationComponent", () => {
 
       const input = fixture.debugElement.query(By.css("input[nz-input]")).nativeElement as HTMLInputElement;
       expect(input.disabled).toBe(false);
-      expect(input.value).toBe("Texera Agent");
+      expect(input.value).toBe("");
 
       // Typed rather than assigned -- the write-back is the untested direction.
       input.value = "My Analyst";
