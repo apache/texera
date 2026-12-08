@@ -24,24 +24,15 @@ import ch.qos.logback.classic.{Level, Logger => LogbackLogger}
 import ch.qos.logback.core.read.ListAppender
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.dropwizard.jersey.errors.LoggingExceptionMapper
-import org.apache.texera.auth.{InviteOnly, JwtAuth, SessionUser}
+import org.apache.texera.auth.{JwtAuth, SessionUser}
 import org.apache.texera.common.config.UserSystemConfig
-import org.apache.texera.dao.{MockTexeraDB, SiteSettings}
-import org.apache.texera.dao.jooq.generated.Tables.{
-  AUTH_PROVIDER,
-  SITE_SETTINGS,
-  USER,
-  USER_LAST_ACTIVE_TIME
-}
+import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.jooq.generated.Tables.{AUTH_PROVIDER, USER, USER_LAST_ACTIVE_TIME}
 import org.apache.texera.dao.jooq.generated.enums.{ProviderTypeEnum, UserRoleEnum}
-import org.apache.texera.dao.jooq.generated.tables.daos.{AuthProviderDao, UserDao}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{AuthProvider, User}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.resource.EmailMessage
 import org.apache.texera.web.model.http.request.auth.{UserLoginRequest, UserRegistrationRequest}
 import org.jasypt.util.password.StrongPasswordEncryptor
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
 import org.slf4j.LoggerFactory
 
 import java.time.{Instant, OffsetDateTime}
@@ -51,11 +42,8 @@ import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters._
 
 class AuthResourceSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach
-    with MockTexeraDB {
+    extends DatabaseFlatSpec(cleanupBeforeEach = false, cleanupAfterEach = true)
+    with AuthDatabaseFixtures {
 
   // Random suffix keeps this suite's rows from colliding with data other suites may
   // have left in the shared (singleton) embedded DB; suites run sequentially.
@@ -63,8 +51,6 @@ class AuthResourceSpec
   // jasypt verifies a plain password against a stored hash; a fresh instance works fine.
   private val encryptor = new StrongPasswordEncryptor()
 
-  private var userDao: UserDao = _
-  private var authDao: AuthProviderDao = _
   private var resource: AuthResource = _
 
   /** Every message the verifying resource below handed its sender, newest last. */
@@ -81,13 +67,8 @@ class AuthResourceSpec
 
   private def uemail(tag: String): String = s"authspec_${tag}_$runId@example.com"
 
-  override protected def beforeAll(): Unit = initializeDBAndReplaceDSLContext()
-
-  override protected def afterAll(): Unit = shutdownDB()
-
-  override protected def beforeEach(): Unit = {
-    userDao = new UserDao(getDSLContext.configuration())
-    authDao = new AuthProviderDao(getDSLContext.configuration())
+  override protected def onBeforeEach(): Unit = {
+    initializeAuthDaos()
     // Pinned rather than inherited: `emailVerificationRequired` reads `UserSystemConfig`, an
     // object val resolved once per JVM, so a developer with USER_SYS_EMAIL_VERIFICATION=true
     // exported would otherwise send every test below down the code path and fail a dozen of them
@@ -111,18 +92,13 @@ class AuthResourceSpec
     cleanup()
   }
 
-  override protected def afterEach(): Unit = cleanup()
-
   // The auth_provider FK is ON DELETE CASCADE, so deleting the user clears its credential rows.
-  private def cleanup(): Unit = {
+  override protected def cleanup(): Unit = {
     // startsWith escapes SQL LIKE wildcards, so the literal "authspec_" prefix is matched exactly.
     getDSLContext.deleteFrom(USER).where(USER.NAME.startsWith("authspec_")).execute()
     // createAdminUser() seeds the configured admin — remove it too so the test starts clean.
     getDSLContext.deleteFrom(USER).where(USER.NAME.eq(UserSystemConfig.adminUsername)).execute()
-    getDSLContext
-      .deleteFrom(SITE_SETTINGS)
-      .where(SITE_SETTINGS.KEY.eq(InviteOnly.SettingKey))
-      .execute()
+    cleanupInviteOnlySetting()
   }
 
   /**
@@ -130,7 +106,7 @@ class AuthResourceSpec
     * so a test that depends on the switch sets it rather than inheriting default.conf's value.
     */
   private def setInviteOnly(on: Boolean): Unit =
-    SiteSettings.upsert(getDSLContext, InviteOnly.SettingKey, on.toString, "authspec_admin")
+    setInviteOnly(on, "authspec_admin")
 
   /**
     * Seed a user plus the LOCAL auth_provider row it logs in with, mirroring
@@ -141,30 +117,13 @@ class AuthResourceSpec
       password: String,
       role: UserRoleEnum = UserRoleEnum.REGULAR
   ): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(s"$name@example.com")
-    user.setRole(role)
+    val user = userRow(name, s"$name@example.com", role)
     userDao.insert(user)
 
-    val auth = new AuthProvider
-    auth.setUid(user.getUid)
-    auth.setProviderType(ProviderTypeEnum.LOCAL)
     // The login handle is the provider id, not the (mutable) display name.
-    auth.setProviderId(name)
-    auth.setPassword(encryptor.encryptPassword(password))
-    authDao.insert(auth)
+    seedLocalProvider(user.getUid, name, password)
     user
   }
-
-  /** The external id `uid` authenticates with at `providerType`, if it has one. */
-  private def providerIdOf(uid: Integer, providerType: ProviderTypeEnum): String =
-    getDSLContext
-      .select(AUTH_PROVIDER.PROVIDER_ID)
-      .from(AUTH_PROVIDER)
-      .where(AUTH_PROVIDER.UID.eq(uid))
-      .and(AUTH_PROVIDER.PROVIDER_TYPE.eq(providerType))
-      .fetchOne(AUTH_PROVIDER.PROVIDER_ID)
 
   /** The stored LOCAL password hash for a login handle. */
   private def storedPasswordOf(handle: String): String =
@@ -250,7 +209,7 @@ class AuthResourceSpec
   // that carried the handle under that name would be handing the handle out.
   it should "carry the account's Google identity in the token of a local sign-in" in {
     val user = seedUser(uname("dual"), "pw")
-    seedExternalProvider(user.getUid, ProviderTypeEnum.GOOGLE, s"google-dual-$runId")
+    insertProvider(user.getUid, ProviderTypeEnum.GOOGLE, s"google-dual-$runId")
 
     val response = resource.login(UserLoginRequest(uname("dual"), "pw"))
 
@@ -269,10 +228,16 @@ class AuthResourceSpec
 
   // ─── register ─────────────────────────────────────────────────────────────
 
+  private def registration(tag: String): UserRegistrationRequest =
+    UserRegistrationRequest(uname(tag), uemail(tag), "pw")
+
+  private def registrationError(request: UserRegistrationRequest): String =
+    intercept[NotAcceptableException](resource.register(request)).getMessage
+
   "register" should "persist an INACTIVE user with a hashed password and issue a token while invite-only is on" in {
     setInviteOnly(on = true)
 
-    val response = resource.register(UserRegistrationRequest(uname("reg"), uemail("reg"), "pw"))
+    val response = resource.register(registration("reg"))
 
     subjectOf(response.accessToken) shouldBe uname("reg")
     roleClaimOf(response.accessToken) shouldBe "INACTIVE"
@@ -293,7 +258,7 @@ class AuthResourceSpec
   it should "persist a REGULAR user and issue a REGULAR token while invite-only is off" in {
     setInviteOnly(on = false)
 
-    val response = resource.register(UserRegistrationRequest(uname("open"), uemail("open"), "pw"))
+    val response = resource.register(registration("open"))
 
     userDao.fetchByName(uname("open")).get(0).getRole shouldBe UserRoleEnum.REGULAR
     roleClaimOf(response.accessToken) shouldBe "REGULAR"
@@ -303,125 +268,74 @@ class AuthResourceSpec
   // a restart.
   it should "apply an invite-only change to the very next registration" in {
     setInviteOnly(on = true)
-    resource.register(UserRegistrationRequest(uname("before"), uemail("before"), "pw"))
+    resource.register(registration("before"))
     setInviteOnly(on = false)
-    resource.register(UserRegistrationRequest(uname("after"), uemail("after"), "pw"))
+    resource.register(registration("after"))
 
     userDao.fetchByName(uname("before")).get(0).getRole shouldBe UserRoleEnum.INACTIVE
     userDao.fetchByName(uname("after")).get(0).getRole shouldBe UserRoleEnum.REGULAR
   }
 
-  it should "reject an empty username" in {
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest("   ", uemail("eu"), "pw"))
+  // The "missing" rows: all three fields of the request are plain Strings, so a body that omits
+  // any of them arrives null, and each has to be read null-safely before anything asks it a
+  // question. Otherwise a half-filled body gets a 500 out of a NullPointerException instead of
+  // the 406 naming the field. The intercept is the whole assertion: every guard runs before every
+  // write in `register`, so "nothing was persisted" cannot fail once the exception escaped.
+  Seq(
+    ("reject an empty username", registration("eu").copy(username = "   "), "Username"),
+    ("reject an empty email", registration("ee").copy(email = "  "), "Email cannot be empty"),
+    (
+      "reject a malformed email",
+      registration("mf").copy(email = "not-an-email"),
+      "Email format is invalid"
+    ),
+    ("reject an empty password", registration("ep").copy(password = ""), "Password"),
+    (
+      "reject a missing username",
+      registration("mu").copy(username = null),
+      "Username cannot be empty"
+    ),
+    ("reject a missing email", registration("me").copy(email = null), "Email cannot be empty"),
+    (
+      "reject a missing password",
+      registration("mp").copy(password = null),
+      "Password cannot be empty"
     )
-    ex.getMessage should include("Username")
-  }
-
-  it should "reject an empty email" in {
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("ee"), "  ", "pw"))
-    )
-    ex.getMessage should include("Email cannot be empty")
-  }
-
-  it should "reject a malformed email" in {
-    val ex =
-      intercept[NotAcceptableException](
-        resource.register(UserRegistrationRequest(uname("mf"), "not-an-email", "pw"))
-      )
-    ex.getMessage should include("Email format is invalid")
-  }
-
-  it should "reject an empty password" in {
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("ep"), uemail("ep"), ""))
-    )
-    ex.getMessage should include("Password")
-  }
-
-  // All three fields of the request are plain Strings, so a body that omits any of them arrives
-  // null, and each has to be read null-safely before anything asks it a question. Otherwise a
-  // half-filled body gets a 500 out of a NullPointerException instead of the 406 naming the field.
-  // The intercept is the whole assertion: every guard runs before every write in `register`, so
-  // "nothing was persisted" cannot fail once the exception escaped.
-  it should "reject a missing username" in {
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(null, uemail("mu"), "pw"))
-    )
-    ex.getMessage should include("Username cannot be empty")
-  }
-
-  it should "reject a missing email" in {
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("me"), null, "pw"))
-    )
-    ex.getMessage should include("Email cannot be empty")
-  }
-
-  it should "reject a missing password" in {
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("mp"), uemail("mp"), null))
-    )
-    ex.getMessage should include("Password cannot be empty")
+  ).foreach {
+    case (name, request, message) =>
+      it should name in {
+        registrationError(request) should include(message)
+      }
   }
 
   it should "reject a duplicate username" in {
     seedUser(uname("dupu"), "pw")
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("dupu"), uemail("dupu_other"), "pw2"))
-    )
-    ex.getMessage should include("Username exists")
+    registrationError(
+      UserRegistrationRequest(uname("dupu"), uemail("dupu_other"), "pw2")
+    ) should include("Username exists")
   }
 
   it should "reject a duplicate email" in {
     val existing = seedUser(uname("dupeowner"), "pw")
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("dupenew"), existing.getEmail, "pw2"))
-    )
-    ex.getMessage should include("Email exists")
+    registrationError(
+      UserRegistrationRequest(uname("dupenew"), existing.getEmail, "pw2")
+    ) should include("Email exists")
   }
 
   // ─── register: placeholder claiming ─────────────────────────────────────────
 
   private def seedPlaceholder(name: String, email: String): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(email)
-    user.setRole(UserRoleEnum.INACTIVE)
+    val user = userRow(name, email, UserRoleEnum.INACTIVE)
     user.setIsPlaceholder(true)
     user.setComment("Auto-created as contributor of dataset 1")
     userDao.insert(user)
     user
   }
 
-  /**
-    * Seed an external (non-LOCAL) credential for an existing user. ck_provider_credential
-    * requires a password for LOCAL and only for LOCAL, so this leaves it null.
-    */
-  private def seedExternalProvider(
-      uid: Integer,
-      providerType: ProviderTypeEnum,
-      providerId: String
-  ): Unit = {
-    val auth = new AuthProvider
-    auth.setUid(uid)
-    auth.setProviderType(providerType)
-    auth.setProviderId(providerId)
-    authDao.insert(auth)
-  }
-
-  /**
-    * Seed a LOCAL credential for an existing user. Unlike [[seedExternalProvider]] this must carry
-    * a password: ck_provider_credential requires one for LOCAL and only for LOCAL.
-    */
-  private def seedLocalProvider(uid: Integer, handle: String): Unit = {
-    val auth = new AuthProvider
-    auth.setUid(uid)
-    auth.setProviderType(ProviderTypeEnum.LOCAL)
-    auth.setProviderId(handle)
-    auth.setPassword(encryptor.encryptPassword("pw"))
-    authDao.insert(auth)
+  /** Seed a LOCAL credential for an existing user. */
+  private def seedLocalProvider(uid: Integer, handle: String, password: String = "pw"): Unit = {
+    val hash = encryptor.encryptPassword(password)
+    insertProvider(uid, ProviderTypeEnum.LOCAL, handle, Some(hash))
   }
 
   /** Whether `uid` holds a credential of the given kind. */
@@ -473,17 +387,13 @@ class AuthResourceSpec
   }
 
   it should "not claim an INACTIVE account that has credentials" in {
-    val real = new User
-    real.setName(uname("real"))
-    real.setEmail(uemail("real"))
-    real.setRole(UserRoleEnum.INACTIVE)
+    val real = userRow(uname("real"), uemail("real"), UserRoleEnum.INACTIVE)
     userDao.insert(real)
-    seedExternalProvider(real.getUid, ProviderTypeEnum.GOOGLE, s"google-$runId")
+    insertProvider(real.getUid, ProviderTypeEnum.GOOGLE, s"google-$runId")
 
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("attacker"), uemail("real"), "attacker-pw"))
-    )
-    ex.getMessage should include("Email exists")
+    registrationError(
+      UserRegistrationRequest(uname("attacker"), uemail("real"), "attacker-pw")
+    ) should include("Email exists")
 
     val untouched = userDao.fetchOneByEmail(uemail("real"))
     untouched.getIsPlaceholder shouldBe false
@@ -498,16 +408,12 @@ class AuthResourceSpec
   // a takeover gated on "holds no credential" would hand every pre-provisioned account to the
   // first stranger who registers its address.
   it should "reject an address owned by a credential-less account that is not a placeholder" in {
-    val provisioned = new User
-    provisioned.setName(uname("provisioned"))
-    provisioned.setEmail(uemail("provisioned"))
-    provisioned.setRole(UserRoleEnum.INACTIVE)
+    val provisioned = userRow(uname("provisioned"), uemail("provisioned"), UserRoleEnum.INACTIVE)
     userDao.insert(provisioned)
 
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("takeover"), uemail("provisioned"), "pw"))
-    )
-    ex.getMessage should include("Email exists")
+    registrationError(
+      UserRegistrationRequest(uname("takeover"), uemail("provisioned"), "pw")
+    ) should include("Email exists")
 
     // Nothing was grafted onto it: still no way to sign in, and still under its own name.
     hasProvider(provisioned.getUid, ProviderTypeEnum.LOCAL) shouldBe false
@@ -518,10 +424,9 @@ class AuthResourceSpec
     seedUser(uname("taken"), "pw")
     seedPlaceholder(uname("ghost3"), uemail("clash"))
 
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("taken"), uemail("clash"), "pw2"))
-    )
-    ex.getMessage should include("Username exists")
+    registrationError(
+      UserRegistrationRequest(uname("taken"), uemail("clash"), "pw2")
+    ) should include("Username exists")
 
     userDao.fetchOneByEmail(uemail("clash")).getIsPlaceholder shouldBe true
   }
@@ -531,12 +436,9 @@ class AuthResourceSpec
     existing.setEmail(s"MixedCase_$runId@Example.com")
     userDao.update(existing)
 
-    val ex = intercept[NotAcceptableException](
-      resource.register(
-        UserRegistrationRequest(uname("casenew"), s"mixedcase_$runId@example.com", "pw2")
-      )
-    )
-    ex.getMessage should include("Email exists")
+    registrationError(
+      UserRegistrationRequest(uname("casenew"), s"mixedcase_$runId@example.com", "pw2")
+    ) should include("Email exists")
   }
 
   // The taken-handle check has to ask auth_provider, not "user".name: an external login rewrites
@@ -548,10 +450,9 @@ class AuthResourceSpec
     owner.setName(uname("drift_renamed_by_google"))
     userDao.update(owner)
 
-    val ex = intercept[NotAcceptableException](
-      resource.register(UserRegistrationRequest(uname("drift"), uemail("drift_other"), "pw2"))
-    )
-    ex.getMessage should include("Username exists")
+    registrationError(
+      UserRegistrationRequest(uname("drift"), uemail("drift_other"), "pw2")
+    ) should include("Username exists")
   }
 
   // The mirror case: a display name that is not a handle must not block registration.
@@ -653,11 +554,12 @@ class AuthResourceSpec
   // stands down.
   it should "not create an admin whose username is already someone's email address" in {
     val adminHandle = s"authspec_adminhandle_$runId@example.com"
-    val owner = new User
-    owner.setName(uname("addressowner"))
     // Registration stores an address as the user typed it, so the casings provably differ.
-    owner.setEmail(s"AuthSpec_AdminHandle_$runId@Example.com")
-    owner.setRole(UserRoleEnum.REGULAR)
+    val owner = userRow(
+      uname("addressowner"),
+      s"AuthSpec_AdminHandle_$runId@Example.com",
+      UserRoleEnum.REGULAR
+    )
     userDao.insert(owner)
 
     val warnings = warningsDuring(AuthResource.createAdminUser(adminHandle, "bootstrap-pw"))
@@ -683,17 +585,10 @@ class AuthResourceSpec
     * method that authenticates someone without asserting an address.
     */
   private def seedEmaillessUser(tag: String, role: UserRoleEnum = UserRoleEnum.INACTIVE): User = {
-    val user = new User
-    user.setName(uname(tag))
-    user.setRole(role)
+    val user = userRow(uname(tag), email = null, role = role)
     userDao.insert(user)
 
-    val auth = new AuthProvider
-    auth.setUid(user.getUid)
-    auth.setProviderType(ProviderTypeEnum.LOCAL)
-    auth.setProviderId(uname(tag))
-    auth.setPassword(encryptor.encryptPassword("pw"))
-    authDao.insert(auth)
+    seedLocalProvider(user.getUid, uname(tag))
     user
   }
 
@@ -701,6 +596,13 @@ class AuthResourceSpec
     JwtAuth.jwtConsumer.processToClaims(token).getClaimValue("email")
 
   private def statusOf(thrown: WebApplicationException): Int = thrown.getResponse.getStatus
+
+  private def expectEmailConflict(email: String, user: User): Unit = {
+    val thrown = intercept[WebApplicationException] {
+      resource.setEmail(SetEmailRequest(email), new SessionUser(user))
+    }
+    statusOf(thrown) shouldBe 409
+  }
 
   "setEmail" should "store the address and reissue a token carrying it" in {
     val user = seedEmaillessUser("fill")
@@ -783,11 +685,7 @@ class AuthResourceSpec
   it should "refuse to replace an address that is already set" in {
     val user = seedUser(uname("has"), "pw")
 
-    val thrown = intercept[WebApplicationException] {
-      resource.setEmail(SetEmailRequest(uemail("other")), new SessionUser(user))
-    }
-
-    statusOf(thrown) shouldBe 409
+    expectEmailConflict(uemail("other"), user)
     userDao.fetchOneByUid(user.getUid).getEmail shouldBe s"${uname("has")}@example.com"
   }
 
@@ -797,11 +695,7 @@ class AuthResourceSpec
     val owner = seedUser(uname("owner"), "pw")
     val caller = seedEmaillessUser("intruder")
 
-    val thrown = intercept[WebApplicationException] {
-      resource.setEmail(SetEmailRequest(s"${uname("owner")}@example.com"), new SessionUser(caller))
-    }
-
-    statusOf(thrown) shouldBe 409
+    expectEmailConflict(s"${uname("owner")}@example.com", caller)
     userDao.fetchOneByUid(caller.getUid).getEmail shouldBe null
     // Neither account's credential moved.
     providerIdOf(owner.getUid, ProviderTypeEnum.LOCAL) shouldBe uname("owner")
@@ -906,11 +800,7 @@ class AuthResourceSpec
     seedLocalProvider(placeholder.getUid, uname("credited_signin"))
     val caller = seedEmaillessUser("wouldadopt")
 
-    val thrown = intercept[WebApplicationException] {
-      resource.setEmail(SetEmailRequest(uemail("credited")), new SessionUser(caller))
-    }
-
-    statusOf(thrown) shouldBe 409
+    expectEmailConflict(uemail("credited"), caller)
     // Both accounts hold a credential here, so this fixture cannot say *whose* the check reads —
     // that is pinned by the two adoption tests above, which fail if it reads the caller's. What it
     // pins is that holding one at all is what stops the adoption. The post-state below is likewise
@@ -929,11 +819,7 @@ class AuthResourceSpec
     val placeholder = seedPlaceholder(uname("kept"), uemail("kept"))
     val caller = seedEmaillessUser("regular", role = UserRoleEnum.REGULAR)
 
-    val thrown = intercept[WebApplicationException] {
-      resource.setEmail(SetEmailRequest(uemail("kept")), new SessionUser(caller))
-    }
-
-    statusOf(thrown) shouldBe 409
+    expectEmailConflict(uemail("kept"), caller)
     userDao.fetchOneByUid(caller.getUid) should not be null
     userDao.fetchOneByUid(placeholder.getUid).getIsPlaceholder shouldBe true
   }
@@ -947,6 +833,13 @@ class AuthResourceSpec
   private def mailedCode: String = {
     val body = mailed.lastOption.getOrElse(fail("no code was mailed"))._1.content
     "\\d{6}".r.findFirstIn(body).getOrElse(fail(s"no six-digit code in: $body"))
+  }
+
+  /** Starts a verified sign-up and returns its request, for `registerVerify` to complete. */
+  private def requestVerification(username: String, email: String): UserRegistrationRequest = {
+    val request = UserRegistrationRequest(username, email, "secret")
+    verifying.register(request)
+    request
   }
 
   "register with verification on" should "mail a code and create nothing" in {
@@ -963,11 +856,9 @@ class AuthResourceSpec
 
   "register/verify" should "create the account when the mailed code comes back" in {
     setInviteOnly(on = true)
-    verifying.register(UserRegistrationRequest(uname("done"), uemail("done"), "secret"))
+    val request = requestVerification(uname("done"), uemail("done"))
 
-    val response = verifying.registerVerify(
-      UserRegistrationRequest(uname("done"), uemail("done"), "secret", mailedCode)
-    )
+    val response = verifying.registerVerify(request.copy(code = mailedCode))
 
     subjectOf(response.accessToken) shouldBe uname("done")
     val created = AuthResource.fetchUserByEmailIgnoreCase(uemail("done"))
@@ -980,13 +871,11 @@ class AuthResourceSpec
   }
 
   it should "refuse a wrong code and create nothing" in {
-    verifying.register(UserRegistrationRequest(uname("wrong"), uemail("wrong"), "secret"))
+    val request = requestVerification(uname("wrong"), uemail("wrong"))
     val wrong = if (mailedCode == "000000") "111111" else "000000"
 
     intercept[NotAcceptableException] {
-      verifying.registerVerify(
-        UserRegistrationRequest(uname("wrong"), uemail("wrong"), "secret", wrong)
-      )
+      verifying.registerVerify(request.copy(code = wrong))
     }
 
     AuthResource.fetchUserByEmailIgnoreCase(uemail("wrong")) shouldBe null
@@ -994,23 +883,21 @@ class AuthResourceSpec
   }
 
   it should "refuse a missing code" in {
-    verifying.register(UserRegistrationRequest(uname("nocode"), uemail("nocode"), "secret"))
+    val request = requestVerification(uname("nocode"), uemail("nocode"))
 
     intercept[NotAcceptableException] {
-      verifying.registerVerify(UserRegistrationRequest(uname("nocode"), uemail("nocode"), "secret"))
+      verifying.registerVerify(request)
     }
 
     AuthResource.fetchUserByEmailIgnoreCase(uemail("nocode")) shouldBe null
   }
 
   it should "refuse a code minted for a different address" in {
-    verifying.register(UserRegistrationRequest(uname("swap"), uemail("swap"), "secret"))
+    val request = requestVerification(uname("swap"), uemail("swap"))
     val code = mailedCode
 
     intercept[NotAcceptableException] {
-      verifying.registerVerify(
-        UserRegistrationRequest(uname("swap"), uemail("elsewhere"), "secret", code)
-      )
+      verifying.registerVerify(request.copy(email = uemail("elsewhere"), code = code))
     }
 
     AuthResource.fetchUserByEmailIgnoreCase(uemail("elsewhere")) shouldBe null
@@ -1018,11 +905,9 @@ class AuthResourceSpec
 
   it should "still claim a placeholder that owns the verified address" in {
     val placeholder = seedPlaceholder(uname("ph"), uemail("ph"))
-    verifying.register(UserRegistrationRequest(uname("phclaim"), uemail("ph"), "secret"))
+    val request = requestVerification(uname("phclaim"), uemail("ph"))
 
-    val response = verifying.registerVerify(
-      UserRegistrationRequest(uname("phclaim"), uemail("ph"), "secret", mailedCode)
-    )
+    val response = verifying.registerVerify(request.copy(code = mailedCode))
 
     subjectOf(response.accessToken) shouldBe uname("phclaim")
     // The placeholder keeps its uid, so contributor rows pointing at it stay valid.

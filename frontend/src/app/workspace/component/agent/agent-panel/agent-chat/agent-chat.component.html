@@ -104,7 +104,7 @@
               nz-icon
               [nzType]="response.role === 'user' ? 'user' : 'robot'"
               nzTheme="outline"></i>
-            <span class="message-role">{{ response.role === 'user' ? 'You' : agentInfo.name }}</span>
+            <span>{{ response.role === 'user' ? 'You' : agentInfo.name }}</span>
           </div>
 
           <!-- Message content with hover button -->
@@ -154,7 +154,7 @@
               nz-icon
               nzType="robot"
               nzTheme="outline"></i>
-            <span class="message-role">{{ agentInfo.name }}</span>
+            <span>{{ agentInfo.name }}</span>
           </div>
           <div class="message-content">
             <nz-spin
@@ -173,7 +173,7 @@
               nz-icon
               nzType="robot"
               nzTheme="outline"></i>
-            <span class="message-role">{{ agentInfo.name }}</span>
+            <span>{{ agentInfo.name }}</span>
           </div>
           <div class="message-content">
             <nz-spin
@@ -222,11 +222,27 @@
   <div
     *ngIf="!isConnected()"
     class="connection-warning">
-    <i
-      nz-icon
-      nzType="warning"
-      nzTheme="fill"></i>
-    <span>Agent is disconnected. Please check your connection.</span>
+    <ng-container *ngIf="isConnectionLost(); else connecting">
+      <i
+        nz-icon
+        nzType="warning"
+        nzTheme="fill"></i>
+      <span>Could not reconnect to the agent service. Check that it is running, then try again.</span>
+      <button
+        nz-button
+        nzType="link"
+        nzSize="small"
+        class="reconnect-button"
+        (click)="reconnect()">
+        Reconnect
+      </button>
+    </ng-container>
+    <ng-template #connecting>
+      <i
+        nz-icon
+        nzType="loading"></i>
+      <span>Connecting to the agent...</span>
+    </ng-template>
   </div>
 </div>
 
