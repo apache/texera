@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796647623623,
+  "lastUpdate": 1796734953572,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -26012,6 +26012,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 728.4443121739828,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Meng Wang",
+            "username": "mengw15",
+            "email": "mengw15@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "2d8f89ee120b8ad658f3e4633049b92bb94ccd1e",
+          "message": "feat(frontend): restore the latest results when a workflow opens (#9859)\n\n### What changes were proposed in this PR?\n\nOpening a workflow now shows the results of the user's latest finished\nexecution, read from result-service, until the computing unit pushes\nresults of its own. `ResultRestoreService` reads what a push would carry\n(each table's row count and column statistics, and the last row of each\nvisualization, the one drawn) and hands it to\n`WorkflowResultService.restoreResults`, which shows it the way it shows\na push; a restored table pages that execution from result-service. The\ncanvas and the Form View both start the restore after opening a\nworkflow; the service owns it, so a switch between the two does not cut\nit short.\n\nPushed results win: nothing is restored after a push, a push during the\nreads drops the restore, and the first push afterwards replaces all\nrestored results unless it is of the restored execution itself. A\ncomputing unit switch keeps restored results, and leaving the workflow\nclears them. Restored results are not offered for export, which runs on\nthe computing unit and reads its own latest execution. Results stored\nbefore migration 52 have no recorded output mode and are not restored.\nThe hover preview on the canvas reads rows by the columns they were\nstored with, as a restored run can be of an earlier version of the\nworkflow.\n\n### Any related issues, documentation, discussions?\n\nCloses #9856. Part of #8996.\n\n### How was this PR tested?\n\n- `ResultRestoreService`: a new spec covers what is read for tables and\nvisualizations, the cases it skips (unsaved workflow, no finished\nexecution, no result that can be read, no recorded output mode, a\nworkflow no longer open), a failed read leaving out only its result, a\npush arriving mid-restore, and a restore started again.\n- `StoredResultService`: new cases pin the URLs and query parameters of\nthe endpoints added here.\n- `WorkflowResultService`: new cases cover showing and paging restored\nresults, and pushes replacing or keeping them.\n- Export service, result table frame, workspace and Form View specs: new\ncases keep export off for restored results and recompute it as results\nchange, drop a table's rows, page and statistics when results are\ncleared, keep restored results through a computing unit switch, and\ncheck the restore on open.\n- Hover preview: new cases read the rows by the columns they were stored\nwith, and read them again when an update names another execution.\n- From `frontend/`: `npx ng test --watch=false` for the whole suite (259\nfiles, 7625 passed, 1 skipped), `npx tsc -p tsconfig.json --noEmit` and\n`npx tsc -p src/tsconfig.spec.json --noEmit`, and `npx prettier-eslint\n--list-different` and `npx eslint` on the changed files.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (claude-opus-5-5)",
+          "timestamp": "2026-12-08T02:21:55Z",
+          "url": "https://github.com/apache/texera/commit/2d8f89ee120b8ad658f3e4633049b92bb94ccd1e"
+        },
+        "date": 1796734952724,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 581.4852329313081,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1137.9118867119164,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1226.4477939358285,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 776.2169031732104,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1180.5225741281768,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1239.412070853798,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 797.4872678655569,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1184.6900857526907,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1227.430298332929,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 695.9976545602879,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 943.990788682881,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 997.4999516418632,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 735.035980307088,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 954.7861687222371,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 993.0286867275162,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 750.6382865948785,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 958.1702263332788,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 975.0701053932296,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 469.92525887864724,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 542.966195647347,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 550.171942186388,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 457.58804491782814,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 536.0531336923212,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 537.6777010259725,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 434.6394541442721,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 514.4159017082445,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 518.2170931107562,
             "unit": "tuples/sec"
           }
         ]
