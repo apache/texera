@@ -151,13 +151,6 @@ spec:
     - matches:
         - path:
             type: PathPrefix
-            value: /python-language-server
-      backendRefs:
-        - name: python-language-server-svc
-          port: 3000
-    - matches:
-        - path:
-            type: PathPrefix
             value: /api
         - path:
             type: PathPrefix
