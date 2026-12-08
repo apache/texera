@@ -16,16 +16,20 @@
 # under the License.
 
 # Reusable pre-flight that both Required Checks (main build) and Backport
-# Checks (backport preflight/build) call, so the label -> stack mapping and
-# the labeler-wait live in exactly one place. On PR events it waits for the
-# Pull Request Labeler to finish, and fails if it does not finish in time or
-# does not succeed: it never proceeds without the labels. It then maps the
-# PR's labels to the build stacks each requires and to the release/* backport
-# targets. Push and workflow_dispatch events run every stack. Merge groups resolve the PRs in
-# the group and either skip every stack (group tree identical to a PR head
-# that already passed Required Checks) or apply the same label -> stack
-# filter using the union of the group's PR labels; resolution failures fall
-# open to a full run. Non-PR events request no backports.
+# Checks (backport preflight/build) call, so the change -> stack mapping lives
+# in exactly one place. It reports which build stacks an event needs and, on
+# PR events, which release/* branches the PR nominates for a backport.
+#
+# A PR builds the stacks its changed files need, matched against the rules in
+# .github/labeler.yml (.github/scripts/ci-stacks.js), plus the stacks of every
+# label already on the PR, so a label added by hand asks for more. It does not
+# wait for Pull Request Labeler: the labels that workflow applies are for
+# people to read, and the files are read here directly.
+#
+# A merge group builds the stacks its own diff (base..head) needs, plus those
+# of its PRs' labels, and skips every stack when its tree is identical to a PR
+# head that already passed Required Checks. Push and workflow_dispatch events
+# build every stack, and so does any event whose changed files cannot be read.
 name: Precheck
 
 on:
@@ -81,296 +85,167 @@ jobs:
       run_pyright_language_service: ${{ steps.decide.outputs.run_pyright_language_service }}
       backport_targets: ${{ steps.decide.outputs.backport_targets }}
     steps:
-      - name: Wait for Pull Request Labeler
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v9
+      # The PR's own copy of the rules and the matcher, like the rest of the
+      # build it runs: a PR that edits either is labeled `ci`, which builds
+      # every stack.
+      - name: Checkout the stack rules
+        uses: actions/checkout@v7
         with:
-          script: |
-            // Fail closed. The labels decide which stacks build, so going on
-            // without them skips every stack and lets Required Checks pass
-            // without building the change. The labeler now runs on
-            // workflow_run behind PR Event, and under a busy queue it can take
-            // far longer than this wait, so a timeout is an expected outcome:
-            // re-run this job once the `labeler` check on the PR head is green.
-            //
-            // 12 minutes, because ubuntu-slim caps a job at 15.
-            const ref = context.payload.pull_request.head.sha;
-            const maxAttempts = 72;
-            for (let i = 0; i < maxAttempts; i++) {
-              const { data } = await github.rest.checks.listForRef({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                ref,
-                check_name: "labeler",
-              });
-              const check = data.check_runs[0];
-              if (check && check.status === "completed") {
-                if (check.conclusion === "success") {
-                  core.info("labeler succeeded");
-                  return;
-                }
-                core.setFailed(
-                  `labeler concluded ${check.conclusion}, so this PR's labels are not known ` +
-                    "and the stacks to build cannot be chosen. Fix or re-run Pull Request " +
-                    "Labeler, then re-run this job.",
-                );
-                return;
-              }
-              core.info(`labeler not ready (attempt ${i + 1}/${maxAttempts})`);
-              await new Promise((r) => setTimeout(r, 10000));
-            }
-            core.setFailed(
-              "labeler did not complete within 12 minutes. Building without its labels would " +
-                "skip every stack, so this check fails instead. Re-run this job once the " +
-                "`labeler` check on the PR head has completed.",
-            );
+          persist-credentials: false
+          sparse-checkout: |
+            .github/labeler.yml
+            .github/scripts/ci-stacks.js
+          sparse-checkout-cone-mode: false
+
+      # A merge group's head is its base plus the queued squash commits, so
+      # the files between the two are exactly what the group changes. Only
+      # trees are needed for the comparison, not file contents.
+      - name: List the merge group's changed files
+        if: github.event_name == 'merge_group'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA"
+          git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/changed-files.txt") changed file(s)"
 
       - name: Decide which jobs to run
         id: decide
         uses: actions/github-script@v9
         with:
           script: |
+            const fs = require("fs");
+            const path = require("path");
+            const { STACKS, parseLabelerConfig, labelsForFiles, stacksForLabels } =
+              require("./.github/scripts/ci-stacks.js");
+            const { owner, repo } = context.repo;
             const eventName = context.eventName;
+
+            // null means "build everything".
+            let stacks = null;
+            // The live labels of the PR(s), for the hand-added stacks and the
+            // backport targets.
             let labels = [];
 
-            // When true, the LABEL_STACKS filter below applies to `labels`;
-            // when false the event runs every stack.
-            let applyLabelFilter = false;
-
-            // Merge-queue path, two tiers, evaluated per group:
-            //
-            //  1. Fast path — a merge group whose squash result has the same
-            //     git tree as a PR head that already passed Required Checks
-            //     would re-validate byte-identical content: skip every stack.
-            //     Tree equality only holds for a single-entry group whose PR
-            //     was based on the then-current main (or a stacked PR that
-            //     contains the group's other entries), so the skip is
-            //     content-exact rather than heuristic.
-            //  2. Label union — otherwise, resolve every PR in the group from
-            //     its squash commit message (PR_TITLE_AND_DESC squash titles
-            //     end with "(#N)", same convention direct-backport-push.yml
-            //     relies on) and apply the same label -> stack filter a PR
-            //     event gets, using the union of all the group's PR labels.
-            //
-            // Any resolution failure falls open to a full run.
-            let mergeGroupAlreadyValidated = false;
-            if (eventName === "merge_group") {
-              try {
-                const { owner, repo } = context.repo;
-                const mg = context.payload.merge_group;
-                const { data: comparison } = await github.rest.repos.compareCommits({
-                  owner,
-                  repo,
-                  base: mg.base_sha,
-                  head: mg.head_sha,
-                });
-                const prNumbers = comparison.commits.map((c) => {
-                  const m = c.commit.message.split("\n", 1)[0].match(/\(#(\d+)\)\s*$/);
-                  if (!m) throw new Error(`no PR number in the message of ${c.sha}`);
-                  return Number(m[1]);
-                });
-                if (prNumbers.length === 0) {
-                  throw new Error(`no commits between ${mg.base_sha} and ${mg.head_sha}`);
-                }
-                const pullRequests = [];
-                for (const pullNumber of prNumbers) {
-                  const { data: pr } = await github.rest.pulls.get({
-                    owner,
-                    repo,
-                    pull_number: pullNumber,
-                  });
-                  pullRequests.push(pr);
-                }
-
-                // Tier 1: tree match against the newest entry's PR head.
-                const headPr = pullRequests[pullRequests.length - 1];
-                const mgTree = (
-                  await github.rest.git.getCommit({ owner, repo, commit_sha: mg.head_sha })
-                ).data.tree.sha;
-                const prTree = (
-                  await github.rest.git.getCommit({ owner, repo, commit_sha: headPr.head.sha })
-                ).data.tree.sha;
-                if (mgTree === prTree) {
-                  // The aggregator job in required-checks.yml publishes the
-                  // "Required Checks" check run on the PR head.
-                  const { data: checkData } = await github.rest.checks.listForRef({
-                    owner,
-                    repo,
-                    ref: headPr.head.sha,
-                    check_name: "Required Checks",
-                  });
-                  const check = checkData.check_runs[0];
-                  if (check && check.status === "completed" && check.conclusion === "success") {
-                    mergeGroupAlreadyValidated = true;
-                    core.info(
-                      `Merge group tree matches PR #${headPr.number} head ${headPr.head.sha}, which already passed Required Checks; skipping all stacks.`
-                    );
-                  }
-                }
-
-                // Tier 2: label union across the group's PRs.
-                if (!mergeGroupAlreadyValidated) {
-                  labels = [...new Set(pullRequests.flatMap((pr) => pr.labels.map((l) => l.name)))];
-                  applyLabelFilter = true;
-                  core.info(
-                    `Merge group PRs: ${prNumbers.map((n) => `#${n}`).join(", ")}; label union: ${labels.join(", ") || "(none)"}`
-                  );
-                }
-              } catch (e) {
-                core.warning(`Merge-group PR resolution failed (${e.message}); running all stacks.`);
-                labels = [];
-                applyLabelFilter = false;
-                mergeGroupAlreadyValidated = false;
-              }
+            function stacksForChange(files, prLabels) {
+              const rules = parseLabelerConfig(fs.readFileSync(".github/labeler.yml", "utf8"));
+              const fromFiles = labelsForFiles(rules, files);
+              core.info(`Changed files: ${files.length}; labels they match: ${fromFiles.join(", ") || "(none)"}`);
+              core.info(`Labels on the PR: ${prLabels.join(", ") || "(none)"}`);
+              return stacksForLabels([...new Set([...fromFiles, ...prLabels])]);
             }
 
             if (eventName === "pull_request") {
-              // Re-fetch labels: the labeler may have just added some.
-              const { data: pr } = await github.rest.pulls.get({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: context.payload.pull_request.number,
-              });
+              const number = context.payload.pull_request.number;
+              const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
               labels = pr.labels.map((l) => l.name);
-              applyLabelFilter = true;
-              core.info(`PR labels: ${labels.join(", ") || "(none)"}`);
+              try {
+                const listed = await github.paginate(github.rest.pulls.listFiles, {
+                  owner, repo, pull_number: number, per_page: 100,
+                });
+                // The API lists at most 3000 files; past that the list is cut
+                // short, and the stacks of the missing files would be skipped.
+                if (listed.length >= 3000) throw new Error(`${listed.length} files listed, the API's limit`);
+                // A rename counts for both paths: moving a file out of a
+                // component changes that component too.
+                const files = listed.flatMap((f) =>
+                  f.previous_filename ? [f.filename, f.previous_filename] : [f.filename],
+                );
+                stacks = stacksForChange(files, labels);
+              } catch (e) {
+                core.warning(`Could not choose stacks from the PR's files (${e.message}); building every stack.`);
+              }
             }
 
-            // Map each labeler-applied label to the stacks it requires. The
-            // run set is the union across all PR labels. Labels not listed
-            // here (release/*, feature, fix, refactor) contribute no stacks.
-            // dependencies is intentionally a no-op: every dep manifest the
-            // labeler matches lives under a component dir and is already
-            // covered by that component's label — including
-            // pyright-language-service/package.json, kept honest by the
-            // `pyright-language-service` component label below.
-            //
-            // `frontend-react`, `infra` and `pyright-language-service` are 1:1
-            // self-mapping labels (each fires only its own like-named stack);
-            // they are omitted from the illustrative table below to keep it
-            // narrow.
-            //
-            // `platform-integration` mirrors `amber-integration`: a dedicated
-            // `platform-integration` label fires only the integration stack
-            // (a spec-only change) without the full `platform` job. It is
-            // omitted from the table below to keep it narrow. No labeler rule
-            // applies it yet — platform has no integration specs (#6047) — so
-            // today it is a forward hook (applied manually until then).
-            //
-            //   label             | frontend | amber | amber-integ | platform | pyamber | agent-service
-            //   ------------------|----------|-------|-------------|----------|---------|--------------
-            //   frontend          |    x     |       |             |          |         |
-            //   pyamber           |          |       |      x      |          |    x    |
-            //   engine            |          |   x   |      x      |          |         |
-            //   amber-integration |          |       |      x      |          |         |
-            //   platform          |          |       |             |    x     |         |
-            //   agent-service     |          |       |             |          |         |     x
-            //   common            |          |   x   |      x      |    x     |         |  (root
-            //                                                                             scala
-            //                                                                             build/lint
-            //                                                                             config)
-            //   ddl-change        |          |   x   |      x      |    x     |         |
-            //   ci                |    x     |   x   |      x      |    x     |    x    |     x
-            //   docs / deps /     |          |       |             |          |         |
-            //   release/*         |          |       |             |          |         |
-            //   * / branch        |          |       |             |          |         |
-            //
-            // amber-integration runs the Scala tests tagged
-            // @org.apache.texera.amber.tags.IntegrationTest (e2e specs that
-            // spawn Python UDF workers). The labeler attaches `pyamber` to
-            // any *.py change (including amber/src/{main,test}/python/**),
-            // so `engine` does not need to fire the pyamber stack itself —
-            // pure-Python amber changes pick up `pyamber` directly. The
-            // `amber-integration` label catches *IntegrationSpec.scala
-            // edits so a test-only change does not trigger the full
-            // Scala-only amber stack.
-            //
-            // `workflow-to-python` is the Workflow-to-Python verification,
-            // which runs inside the workflow-compiling-service leg of
-            // platform-integration, so every label that fires it also fires
-            // platform-integration. It compares an operator run on the
-            // platform with its exported Python script, so it fires on a
-            // change that can move either result: operators and core types
-            // (`common`), amber's Python runtime and its Python dependencies
-            // (`pyamber`), and the translator, the verification framework and
-            // the protobuf the runtime imports (`workflow-to-python`).
-            const LABEL_STACKS = {
-              frontend: ["frontend"],
-              "frontend-react": ["frontend-react"],
-              pyamber: ["amber-integration", "pyamber", "platform-integration", "workflow-to-python"],
-              engine: ["amber", "amber-integration"],
-              "amber-integration": ["amber-integration"],
-              platform: ["platform", "platform-integration"],
-              "platform-integration": ["platform-integration"],
-              "workflow-to-python": ["platform-integration", "workflow-to-python"],
-              "agent-service": ["agent-service"],
-              "pyright-language-service": ["pyright-language-service"],
-              common: ["amber", "amber-integration", "platform", "platform-integration", "workflow-to-python"],
-              "ddl-change": ["amber", "amber-integration", "platform", "platform-integration"],
-              infra: ["infra"],
-              ci: ["frontend", "frontend-react", "amber", "amber-integration", "platform", "platform-integration", "workflow-to-python", "pyamber", "agent-service", "infra", "pyright-language-service"],
-            };
+            // Merge-queue path. Fast path first: a merge group whose squash
+            // result has the same git tree as a PR head that already passed
+            // Required Checks would re-validate byte-identical content, so it
+            // skips every stack. Tree equality only holds for a single-entry
+            // group whose PR was based on the then-current main (or a stacked
+            // PR that contains the group's other entries), so the skip is
+            // content-exact rather than heuristic. Otherwise the group's own
+            // diff decides, plus the labels of its PRs, which are read from the
+            // squash subjects (PR_TITLE_AND_DESC squash titles end with "(#N)",
+            // the convention direct-backport-push.yml relies on too).
+            if (eventName === "merge_group") {
+              const mg = context.payload.merge_group;
+              let pullRequests = [];
+              try {
+                const { data: comparison } = await github.rest.repos.compareCommits({
+                  owner, repo, base: mg.base_sha, head: mg.head_sha,
+                });
+                if (comparison.commits.length === 0) {
+                  throw new Error(`no commits between ${mg.base_sha} and ${mg.head_sha}`);
+                }
+                for (const c of comparison.commits) {
+                  const m = c.commit.message.split("\n", 1)[0].match(/\(#(\d+)\)\s*$/);
+                  if (!m) throw new Error(`no PR number in the message of ${c.sha}`);
+                  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: Number(m[1]) });
+                  pullRequests.push(pr);
+                }
+              } catch (e) {
+                core.warning(`Could not resolve the merge group's PRs (${e.message}); using its diff alone.`);
+                pullRequests = [];
+              }
 
-            let runFrontend = true;
-            let runFrontendReact = true;
-            let runAmber = true;
-            let runAmberIntegration = true;
-            let runPlatform = true;
-            let runPlatformIntegration = true;
-            let runWorkflowToPython = true;
-            let runPyamber = true;
-            let runAgentService = true;
-            let runInfra = true;
-            let runPyrightLanguageService = true;
-
-            if (applyLabelFilter) {
-              const stacks = new Set();
-              for (const label of labels) {
-                for (const stack of LABEL_STACKS[label] || []) {
-                  stacks.add(stack);
+              let alreadyValidated = false;
+              const headPr = pullRequests[pullRequests.length - 1];
+              if (headPr) {
+                try {
+                  const mgTree = (await github.rest.git.getCommit({ owner, repo, commit_sha: mg.head_sha })).data.tree.sha;
+                  const prTree = (await github.rest.git.getCommit({ owner, repo, commit_sha: headPr.head.sha })).data.tree.sha;
+                  if (mgTree === prTree) {
+                    // The aggregator job in required-checks.yml publishes the
+                    // "Required Checks" check run on the PR head.
+                    const { data: checkData } = await github.rest.checks.listForRef({
+                      owner, repo, ref: headPr.head.sha, check_name: "Required Checks",
+                    });
+                    const check = checkData.check_runs[0];
+                    alreadyValidated = Boolean(check && check.status === "completed" && check.conclusion === "success");
+                  }
+                } catch (e) {
+                  core.warning(`Tree comparison failed (${e.message}); not skipping.`);
                 }
               }
-              runFrontend = stacks.has("frontend");
-              runFrontendReact = stacks.has("frontend-react");
-              runAmber = stacks.has("amber");
-              runAmberIntegration = stacks.has("amber-integration");
-              runPlatform = stacks.has("platform");
-              runPlatformIntegration = stacks.has("platform-integration");
-              runWorkflowToPython = stacks.has("workflow-to-python");
-              runPyamber = stacks.has("pyamber");
-              runAgentService = stacks.has("agent-service");
-              runInfra = stacks.has("infra");
-              runPyrightLanguageService = stacks.has("pyright-language-service");
-              core.info(
-                `Stacks selected by label union: ${[...stacks].sort().join(", ") || "(none)"}`
-              );
+
+              if (alreadyValidated) {
+                core.info(
+                  `Merge group tree matches PR #${headPr.number} head ${headPr.head.sha}, which already passed Required Checks; skipping all stacks.`,
+                );
+                stacks = new Set();
+              } else {
+                labels = [...new Set(pullRequests.flatMap((pr) => pr.labels.map((l) => l.name)))];
+                core.info(`Merge group PRs: ${pullRequests.map((pr) => `#${pr.number}`).join(", ") || "(unresolved)"}`);
+                const listPath = path.join(process.env.RUNNER_TEMP, "changed-files.txt");
+                try {
+                  const files = fs.readFileSync(listPath, "utf8").split("\n").filter(Boolean);
+                  stacks = stacksForChange(files, labels);
+                } catch (e) {
+                  core.warning(`Could not choose stacks from the merge group's diff (${e.message}); building every stack.`);
+                }
+              }
             }
 
-            if (mergeGroupAlreadyValidated) {
-              runFrontend = false;
-              runFrontendReact = false;
-              runAmber = false;
-              runAmberIntegration = false;
-              runPlatform = false;
-              runPlatformIntegration = false;
-              runWorkflowToPython = false;
-              runPyamber = false;
-              runAgentService = false;
-              runInfra = false;
-              runPyrightLanguageService = false;
+            if (stacks === null) {
+              core.info(`Building every stack (${eventName}).`);
+              stacks = new Set(STACKS);
+            } else {
+              core.info(`Stacks selected: ${[...stacks].sort().join(", ") || "(none)"}`);
             }
-
-            core.setOutput("run_frontend", runFrontend ? "true" : "false");
-            core.setOutput("run_frontend_react", runFrontendReact ? "true" : "false");
-            core.setOutput("run_amber", runAmber ? "true" : "false");
-            core.setOutput("run_amber_integration", runAmberIntegration ? "true" : "false");
-            core.setOutput("run_platform", runPlatform ? "true" : "false");
-            core.setOutput("run_platform_integration", runPlatformIntegration ? "true" : "false");
-            core.setOutput("run_workflow_to_python", runWorkflowToPython ? "true" : "false");
-            core.setOutput("run_pyamber", runPyamber ? "true" : "false");
-            core.setOutput("run_agent_service", runAgentService ? "true" : "false");
-            core.setOutput("run_infra", runInfra ? "true" : "false");
-            core.setOutput("run_pyright_language_service", runPyrightLanguageService ? "true" : "false");
+            const output = (name, stack) => core.setOutput(name, stacks.has(stack) ? "true" : "false");
+            output("run_frontend", "frontend");
+            output("run_frontend_react", "frontend-react");
+            output("run_amber", "amber");
+            output("run_amber_integration", "amber-integration");
+            output("run_platform", "platform");
+            output("run_platform_integration", "platform-integration");
+            output("run_workflow_to_python", "workflow-to-python");
+            output("run_pyamber", "pyamber");
+            output("run_agent_service", "agent-service");
+            output("run_infra", "infra");
+            output("run_pyright_language_service", "pyright-language-service");
 
             // Backport targets: all current release/* labels on the PR, unless
             // `no-backport-needed` vetoes backporting entirely (e.g. a fix for
