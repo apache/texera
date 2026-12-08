@@ -22,7 +22,8 @@
     "main.ts",
     "app/workspace/component/code-editor-dialog/workers/editor.worker.ts",
     "app/workspace/component/code-editor-dialog/workers/extension-host.worker.ts",
-    "app/workspace/component/code-editor-dialog/workers/textmate.worker.ts"
+    "app/workspace/component/code-editor-dialog/workers/textmate.worker.ts",
+    "app/workspace/service/python-language-server/python-language-server.worker.ts"
   ],
   "include": ["**/*.d.ts"]
 }
