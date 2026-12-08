@@ -17,7 +17,7 @@
 
 """Runs pylsp (python-lsp-server) inside Pyodide, in the browser.
 
-The python language server worker (python-language-server.worker.ts) loads
+The python language server worker (python-language-server.worker.mjs) loads
 Pyodide and the wheels, writes this file into Pyodide's in-memory filesystem,
 imports it, and calls open_session() once for every python editor that opens.
 
@@ -108,6 +108,14 @@ class Session:
         if message.get("method") == "initialize":
             params = message.setdefault("params", {}) or {}
             params["initializationOptions"] = _SETTINGS
+            # Hide the editor's support for progress reports. With it, pylsp
+            # asks the editor for a progress token before every lint and blocks
+            # for the reply, which cannot arrive while it blocks: the one
+            # thread waits out a 1 s timeout each time. Without it, pylsp
+            # simply skips progress reporting.
+            window = (params.get("capabilities") or {}).get("window")
+            if isinstance(window, dict):
+                window.pop("workDoneProgress", None)
             message["params"] = params
         self._server.consume(message)
 

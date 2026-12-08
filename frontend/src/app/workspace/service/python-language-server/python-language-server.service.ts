@@ -35,12 +35,14 @@ export class PythonLanguageServerService {
 
   /** Opens a session with the language server and returns the editor's end of it. */
   connect(): MessagePort {
-    this.worker ??= new Worker(new URL("./python-language-server.worker", import.meta.url), { type: "module" });
+    const assetsUrl = new URL("assets/", document.baseURI).href;
+    // A static asset, not `new URL("./...", import.meta.url)`: the bundler would
+    // build that worker itself and make it a classic one, which Pyodide refuses.
+    this.worker ??= new Worker(new URL("python-language-server/python-language-server.worker.mjs", assetsUrl), {
+      type: "module",
+    });
     const channel = new MessageChannel();
-    this.worker.postMessage(
-      { type: "connect", port: channel.port2, assetsUrl: new URL("assets/", document.baseURI).href },
-      [channel.port2]
-    );
+    this.worker.postMessage({ type: "connect", port: channel.port2, assetsUrl }, [channel.port2]);
     return channel.port1;
   }
 }

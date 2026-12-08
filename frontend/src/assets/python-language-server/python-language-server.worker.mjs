@@ -19,39 +19,27 @@
 
 // Runs pylsp in Pyodide for the python editors of this tab. The runtime and
 // wheels are served from assets/pyodide (copied there by angular.json and
-// fetch-pyodide-wheels.mjs) and the Python glue from
-// assets/python-language-server.
-
-import type { PyodideAPI } from "pyodide";
-
-interface Session {
-  consume(raw: string): void;
-  close(): void;
-  destroy(): void;
-}
-
-interface Bridge {
-  open_session(send: (raw: string) => void): Session;
-}
-
-interface Manifest {
-  packages: string[];
-  wheels: string[];
-}
+// fetch-pyodide-wheels.mjs) and the Python glue from this folder.
+//
+// This is a static asset rather than part of the Angular bundle: Pyodide only
+// runs in a module worker, and the bundler turns every worker it builds into a
+// classic one. PythonLanguageServerService starts it with { type: "module" }.
 
 const PYTHON_FILES = ["docstring_to_markdown.py", "texera_pylsp_bridge.py"];
 
-let bridge: Promise<Bridge> | undefined;
+/** Resolves to the texera_pylsp_bridge module once Python is up; started by the first editor. */
+let bridge;
 
-async function boot(assetsUrl: string): Promise<Bridge> {
+async function boot(assetsUrl) {
   const runtime = new URL("pyodide/", assetsUrl).href;
-  const { loadPyodide } = (await import(/* webpackIgnore: true */ `${runtime}pyodide.mjs`)) as typeof import("pyodide");
-  const pyodide: PyodideAPI = await loadPyodide({
+  const { loadPyodide } = await import(`${runtime}pyodide.mjs`);
+  const pyodide = await loadPyodide({
     indexURL: runtime,
     stdout: line => console.debug("[python language server]", line),
     stderr: line => console.debug("[python language server]", line),
   });
-  const manifest: Manifest = await fetchJson(`${runtime}texera-wheels.json`);
+  // { packages: names Pyodide resolves through its lock file, wheels: file names }
+  const manifest = await fetchJson(`${runtime}texera-wheels.json`);
   const quiet = { messageCallback: () => {} };
   await pyodide.loadPackage(manifest.packages, quiet);
   await pyodide.loadPackage(
@@ -63,26 +51,26 @@ async function boot(assetsUrl: string): Promise<Bridge> {
     pyodide.FS.writeFile(`/texera/${file}`, await fetchText(new URL(`python-language-server/${file}`, assetsUrl).href));
   }
   pyodide.runPython("import sys; sys.path.insert(0, '/texera')");
-  return pyodide.pyimport("texera_pylsp_bridge") as unknown as Bridge;
+  return pyodide.pyimport("texera_pylsp_bridge");
 }
 
-async function fetchText(url: string): Promise<string> {
+async function fetchText(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
   return response.text();
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchJson(url) {
   return JSON.parse(await fetchText(url));
 }
 
 /** Serves one editor: its messages are handled in order, once Python is up. */
-function serve(port: MessagePort, ready: Promise<Bridge>): void {
-  let session: Session | undefined;
-  let pending: Promise<unknown> = ready.then(b => {
+function serve(port, ready) {
+  let session;
+  let pending = ready.then(b => {
     session = b.open_session(raw => port.postMessage(JSON.parse(raw)));
   });
-  port.onmessage = (event: MessageEvent) => {
+  port.onmessage = event => {
     pending = pending
       .then(() => {
         if (event.data?.texeraPythonLanguageServer === "close") {
@@ -98,7 +86,7 @@ function serve(port: MessagePort, ready: Promise<Bridge>): void {
   };
 }
 
-addEventListener("message", (event: MessageEvent) => {
+addEventListener("message", event => {
   if (event.data?.type !== "connect") return;
   bridge ??= boot(event.data.assetsUrl);
   serve(event.data.port, bridge);
