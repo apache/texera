@@ -45,7 +45,10 @@ import { ConsoleMessage } from "../../../types/workflow-common.interface";
 import { WorkflowConsoleService } from "../../../service/workflow-console/workflow-console.service";
 import { AttributeType } from "../../../types/workflow-compiling.interface";
 import { WorkflowFatalError } from "../../../types/workflow-websocket.interface";
-import { OperatorPaginationResultService } from "../../../service/workflow-result/workflow-result.service";
+import {
+  OperatorPaginationResultService,
+  ResultChange,
+} from "../../../service/workflow-result/workflow-result.service";
 
 describe("OperatorResultPreviewComponent", () => {
   let component: OperatorResultPreviewComponent;
@@ -73,9 +76,11 @@ describe("OperatorResultPreviewComponent", () => {
       })),
     });
 
-  // A paginated result of `rows` tuples whose first page is `page`; `page` undefined never answers.
-  const withRows = (rows: number, page?: Record<string, unknown>[]) => {
-    const peekFirstRows = vi.fn(() => (page ? of({ table: page }) : NEVER));
+  // A paginated result of `rows` tuples whose first page is `page`, stored with `columns` (by default
+  // its first row's); `page` undefined never answers.
+  const withRows = (rows: number, page?: Record<string, unknown>[], columns = Object.keys(page?.[0] ?? {})) => {
+    const schema = columns.map(attributeName => ({ attributeName, attributeType: "string" as AttributeType }));
+    const peekFirstRows = vi.fn(() => (page ? of({ table: page, schema }) : NEVER));
     vi.spyOn(resultService, "getPaginatedResultService").mockReturnValue({
       getCurrentTotalNumTuples: () => rows,
       peekFirstRows,
@@ -195,10 +200,14 @@ describe("OperatorResultPreviewComponent", () => {
   });
 
   it("renders the first rows under the first columns, and counts the columns left out", () => {
-    withRows(2, [
-      { col0: "a", col1: 1, col6: "hidden" },
-      { col0: null, col1: { nested: true }, col6: "hidden" },
-    ]);
+    withRows(
+      2,
+      [
+        { col0: "a", col1: 1, col6: "hidden" },
+        { col0: null, col1: { nested: true }, col6: "hidden" },
+      ],
+      Array.from({ length: PREVIEW_COLUMN_LIMIT + 1 }, (_, i) => `col${i}`)
+    );
     withColumns(PREVIEW_COLUMN_LIMIT + 1);
     hover(id);
 
@@ -213,6 +222,54 @@ describe("OperatorResultPreviewComponent", () => {
     expect(cells("tbody tr:nth-child(2) td").slice(0, 2)).toEqual(["", '{"nested":true}']);
     expect(text(".result-preview__note")).toBe("+1 more column");
     expect(fixture.debugElement.query(By.css(".result-preview__detail"))).toBeNull();
+  });
+
+  // A restored run can be of an earlier version of the workflow, with columns the compiled one no
+  // longer has, and a workflow just opened has no compiled columns until it compiles.
+  it("reads the rows by the columns they were stored with, not the workflow's compiled ones", () => {
+    withRows(1, [{ city: "Irvine", total: 3 }]);
+    withColumns(2);
+    hover(id);
+
+    expect(component.rows).toEqual([["Irvine", "3"]]);
+    expect(component.preview.columns).toEqual(["city", "total"]);
+  });
+
+  it("names the compiled columns when the rows could not be read", () => {
+    withRows(2, []);
+    withColumns(2);
+    hover(id);
+
+    expect(component.rows).toEqual([]);
+    expect(component.preview.columns).toEqual(["col0", "col1"]);
+  });
+
+  it("does not name the columns of the operator hovered before while the next one's rows load", () => {
+    withRows(1, [{ city: "Irvine" }]);
+    hover(id);
+    expect(component.preview.columns).toEqual(["city"]);
+
+    withRows(1);
+    withColumns(1);
+    hover("other-op");
+
+    expect(component.preview.columns).toEqual(["col0"]);
+  });
+
+  // as when a new run starts with no rows yet
+  it("drops the stored columns when the result shown has no rows any more", () => {
+    const resultUpdates = new Subject<Record<string, WebResultUpdate | undefined>>();
+    vi.spyOn(resultService, "getResultUpdateStream").mockReturnValue(resultUpdates);
+    withRows(1, [{ city: "Irvine" }]);
+    withColumns(1);
+    hover(id);
+    expect(component.preview.columns).toEqual(["city"]);
+
+    withRows(0);
+    resultUpdates.next({ [id]: undefined });
+
+    expect(component.rows).toEqual([]);
+    expect(component.preview.columns).toEqual(["col0"]);
   });
 
   it("asks for the first rows only, and shows that they are loading until they come", () => {
@@ -253,6 +310,24 @@ describe("OperatorResultPreviewComponent", () => {
 
     resultUpdates.next({ [id]: undefined });
     expect(peek).toHaveBeenCalledTimes(1);
+  });
+
+  // as when the computing unit's first push replaces restored results while the card is open
+  it("fetches the rows again when an update names another execution, though the preview is full", () => {
+    const changes = new Subject<ResultChange>();
+    vi.spyOn(resultService, "getResultChangedStream").mockReturnValue(changes);
+    withRows(
+      PREVIEW_ROW_LIMIT,
+      Array.from({ length: PREVIEW_ROW_LIMIT }, (_, i) => ({ col0: `r${i}` }))
+    );
+    hover(id);
+
+    const peek = withRows(1, [{ col0: "pushed" }]);
+    changes.next({ operatorID: "another-op", portIndex: 0 });
+    changes.next({ operatorID: id, portIndex: 1 });
+    expect(peek).not.toHaveBeenCalled();
+    changes.next({});
+    expect(component.rows).toEqual([["pushed"]]);
   });
 
   it("keeps the rows on show while it fetches them again", () => {

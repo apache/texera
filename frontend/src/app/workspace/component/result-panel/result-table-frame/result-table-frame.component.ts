@@ -147,6 +147,11 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
   get hasTableStats(): boolean {
     return Object.keys(this.tableStats).length > 0;
   }
+
+  /** Whether the rows shown were restored from result-service, which are not offered for export. */
+  get isRestoredResult(): boolean {
+    return this.workflowResultService.hasRestoredResults();
+  }
   widthPercent: string = "";
   isOperatorFinished: boolean = false;
 
@@ -264,6 +269,31 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
         untilDestroyed(this)
       )
       .subscribe(() => this.changePaginatedResultData());
+
+    // The results were cleared, as when the computing unit's first push replaces restored ones, so
+    // the rows shown are no longer the result's. They go now rather than with the next read of the
+    // page, which can fail and leave them on show beside an export of another execution's rows.
+    this.workflowResultService
+      .getResultClearedStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(() => {
+        this.pageRead?.subscription?.unsubscribe();
+        this.pageRead = undefined;
+        this.isLoadingResult = false;
+        this.isReadRefused = false;
+        this.currentResult = [];
+        this.currentColumns = undefined;
+        // The next result can have fewer rows or columns, and a page past its end would leave the
+        // table hidden, pager and all, so it is read from its first page and column.
+        this.currentPageIndex = 1;
+        this.currentColumnOffset = 0;
+        this.totalNumTuples = 0;
+        // A push carries statistics only for the operators whose results changed, so the ones shown
+        // go here rather than on a push that has none for this operator.
+        this.tableStats = {};
+        this.prevTableStats = {};
+        this.changeDetectorRef.detectChanges();
+      });
 
     this.workflowResultService
       .getResultTableStats()
