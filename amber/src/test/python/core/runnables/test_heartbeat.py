@@ -17,6 +17,7 @@
 
 from threading import Event
 from types import SimpleNamespace
+from contextlib import contextmanager
 from unittest.mock import call, patch, MagicMock
 
 import pytest
@@ -143,16 +144,23 @@ def test_init_accepts_full_port_range(port):
     assert hb._parsed_server_port == port
 
 
+def run_heartbeat_probes(waits, probes, interval=0.05):
+    event = ScriptedEvent(waits)
+    hb = make_heartbeat(interval=interval, event=event)
+    with (
+        patch.object(hb, "_check_heartbeat", side_effect=probes) as mock_check,
+        patch.object(hb, "stop") as mock_stop,
+    ):
+        hb.run()
+    return event, mock_check, mock_stop
+
+
 class TestRunLoop:
     @pytest.mark.timeout(2)
     def test_polls_once_per_interval_while_the_server_stays_up(self):
-        event = ScriptedEvent([False, False, True])
-        hb = make_heartbeat(interval=0.25, event=event)
-        with (
-            patch.object(hb, "_check_heartbeat", return_value=True) as mock_check,
-            patch.object(hb, "stop") as mock_stop,
-        ):
-            hb.run()
+        event, mock_check, mock_stop = run_heartbeat_probes(
+            [False, False, True], [True, True], interval=0.25
+        )
 
         # one probe per elapsed interval, and none after the stop event fired
         assert mock_check.call_count == 2
@@ -161,31 +169,19 @@ class TestRunLoop:
 
     @pytest.mark.timeout(2)
     def test_a_single_failed_probe_is_not_enough_to_stop(self):
-        event = ScriptedEvent([False, False, True])
-        hb = make_heartbeat(interval=0.05, event=event)
-        # first probe fails, the double check succeeds -> treated as a blip
-        with (
-            patch.object(
-                hb, "_check_heartbeat", side_effect=[False, True, True]
-            ) as mock_check,
-            patch.object(hb, "stop") as mock_stop,
-        ):
-            hb.run()
+        # A failed probe followed by a successful retry is a transient failure.
+        _, mock_check, mock_stop = run_heartbeat_probes(
+            [False, False, True], [False, True, True]
+        )
 
         assert mock_check.call_count == 3
         mock_stop.assert_not_called()
 
     @pytest.mark.timeout(2)
     def test_two_failed_probes_stop_the_worker_and_end_the_loop(self):
-        event = ScriptedEvent([False, False, False])
-        hb = make_heartbeat(interval=0.05, event=event)
-        with (
-            patch.object(
-                hb, "_check_heartbeat", side_effect=[False, False]
-            ) as mock_check,
-            patch.object(hb, "stop") as mock_stop,
-        ):
-            hb.run()
+        event, mock_check, mock_stop = run_heartbeat_probes(
+            [False, False, False], [False, False]
+        )
 
         assert mock_check.call_count == 2
         mock_stop.assert_called_once_with()
@@ -240,6 +236,18 @@ class TestRunLoop:
         mock_stop.assert_called_once_with()
 
 
+@contextmanager
+def stop_with_children(children):
+    with (
+        patch("core.runnables.heartbeat.psutil.Process") as process,
+        patch("core.runnables.heartbeat.os.kill") as kill,
+        patch("core.runnables.heartbeat.os.getpid", return_value=777),
+        patch("core.runnables.heartbeat.signal", FAKE_SIGNALS),
+    ):
+        process.return_value.children.return_value = children
+        yield process, kill
+
+
 class TestStop:
     @staticmethod
     def fake_child(pid, running=True):
@@ -253,16 +261,10 @@ class TestStop:
         running_child = self.fake_child(111)
         dead_child = self.fake_child(222, running=False)
 
-        with (
-            patch("core.runnables.heartbeat.psutil.Process") as mock_process,
-            patch("core.runnables.heartbeat.os.kill") as mock_kill,
-            patch("core.runnables.heartbeat.os.getpid", return_value=777),
-            patch("core.runnables.heartbeat.signal", FAKE_SIGNALS),
+        with stop_with_children([running_child, dead_child]) as (
+            mock_process,
+            mock_kill,
         ):
-            mock_process.return_value.children.return_value = [
-                running_child,
-                dead_child,
-            ]
             hb.stop()
 
         mock_process.return_value.children.assert_called_once_with(recursive=True)
@@ -274,13 +276,7 @@ class TestStop:
 
     def test_terminates_itself_even_without_any_children(self):
         hb = make_heartbeat()
-        with (
-            patch("core.runnables.heartbeat.psutil.Process") as mock_process,
-            patch("core.runnables.heartbeat.os.kill") as mock_kill,
-            patch("core.runnables.heartbeat.os.getpid", return_value=777),
-            patch("core.runnables.heartbeat.signal", FAKE_SIGNALS),
-        ):
-            mock_process.return_value.children.return_value = []
+        with stop_with_children([]) as (_, mock_kill):
             hb.stop()
 
         assert mock_kill.call_args_list == [call(777, "SIGTERM")]
@@ -291,16 +287,9 @@ class TestStop:
         second_child = self.fake_child(222)
 
         with (
-            patch("core.runnables.heartbeat.psutil.Process") as mock_process,
-            patch("core.runnables.heartbeat.os.kill") as mock_kill,
-            patch("core.runnables.heartbeat.os.getpid", return_value=777),
-            patch("core.runnables.heartbeat.signal", FAKE_SIGNALS),
+            stop_with_children([first_child, second_child]) as (_, mock_kill),
             patch("core.runnables.heartbeat.logger") as mock_logger,
         ):
-            mock_process.return_value.children.return_value = [
-                first_child,
-                second_child,
-            ]
             mock_kill.side_effect = [ProcessLookupError("gone"), None, None]
             hb.stop()
 

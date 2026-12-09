@@ -58,7 +58,7 @@ def _expected_channel(uri: str) -> ChannelIdentity:
     )
 
 
-def _make_request(**overrides) -> AssignPortRequest:
+def _assign(handler, **overrides) -> EmptyReturn:
     fields = {
         "port_id": PORT_ID,
         "input": True,
@@ -67,7 +67,19 @@ def _make_request(**overrides) -> AssignPortRequest:
         "partitionings": [],
     }
     fields.update(overrides)
-    return AssignPortRequest(**fields)
+    return asyncio.run(handler.assign_port(AssignPortRequest(**fields)))
+
+
+def _assert_input_port(handler, uris=(), partitionings=()):
+    handler.context.input_manager.add_input_port.assert_called_once_with(
+        PORT_ID, Schema(raw_schema=RAW_SCHEMA), list(uris), list(partitionings)
+    )
+
+
+def _assert_output_port(handler, uri):
+    handler.context.output_manager.add_output_port.assert_called_once_with(
+        PORT_ID, Schema(raw_schema=RAW_SCHEMA), uri
+    )
 
 
 class TestAssignPortHandler:
@@ -83,14 +95,12 @@ class TestAssignPortHandler:
     # --- input branch -----------------------------------------------------
 
     def test_input_without_storage_adds_the_port_without_registering(self, handler):
-        asyncio.run(handler.assign_port(_make_request()))
-        handler.context.input_manager.add_input_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), [], []
-        )
+        _assign(handler)
+        _assert_input_port(handler)
         handler.context.input_manager.register_input.assert_not_called()
 
     def test_input_branch_leaves_the_output_manager_untouched(self, handler):
-        asyncio.run(handler.assign_port(_make_request()))
+        _assign(handler)
         assert handler.context.output_manager.mock_calls == []
 
     def test_input_passes_storage_uris_and_partitionings_verbatim(self, handler):
@@ -99,16 +109,12 @@ class TestAssignPortHandler:
             Partitioning(one_to_one_partitioning=OneToOnePartitioning(batch_size=1)),
             Partitioning(one_to_one_partitioning=OneToOnePartitioning(batch_size=2)),
         ]
-        request = _make_request(storage_uris=uris, partitionings=partitionings)
-        asyncio.run(handler.assign_port(request))
-        handler.context.input_manager.add_input_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), uris, partitionings
-        )
+        _assign(handler, storage_uris=uris, partitionings=partitionings)
+        _assert_input_port(handler, uris, partitionings)
 
     def test_input_registers_one_channel_per_uri_in_uri_order(self, handler):
         uris = ["vfs:///mat/a", "vfs:///mat/b"]
-        request = _make_request(storage_uris=uris)
-        asyncio.run(handler.assign_port(request))
+        _assign(handler, storage_uris=uris)
         register_input = handler.context.input_manager.register_input
         assert register_input.call_count == 2
         assert [call.kwargs for call in register_input.call_args_list] == [
@@ -117,7 +123,7 @@ class TestAssignPortHandler:
 
     def test_registered_channel_is_a_data_channel_into_this_worker(self, handler):
         uri = "vfs:///mat/a"
-        asyncio.run(handler.assign_port(_make_request(storage_uris=[uri])))
+        _assign(handler, storage_uris=[uri])
         register_input = handler.context.input_manager.register_input
         channel_id = register_input.call_args.kwargs["channel_id"]
         # The reader identity is derived from the URI plus this worker's own
@@ -137,11 +143,8 @@ class TestAssignPortHandler:
         # coordinator currently sends [] for storage-less input ports
         # (RegionExecutionManager falls back to List.empty), so this path is
         # latent wire-format space, not a live message shape.
-        request = _make_request(storage_uris=[""])
-        asyncio.run(handler.assign_port(request))
-        handler.context.input_manager.add_input_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), [""], []
-        )
+        _assign(handler, storage_uris=[""])
+        _assert_input_port(handler, [""])
         handler.context.input_manager.register_input.assert_called_once_with(
             channel_id=_expected_channel(""), port_id=PORT_ID
         )
@@ -152,9 +155,7 @@ class TestAssignPortHandler:
         # with an explicit empty list.
         request = AssignPortRequest(port_id=PORT_ID, input=True, schema=RAW_SCHEMA)
         asyncio.run(handler.assign_port(request))
-        handler.context.input_manager.add_input_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), [], []
-        )
+        _assert_input_port(handler)
         handler.context.input_manager.register_input.assert_not_called()
 
     # --- output branch ----------------------------------------------------
@@ -163,13 +164,11 @@ class TestAssignPortHandler:
         # The Scala twin calls storageUris.head and would throw on an empty
         # list; the Python guard checks the length first, so an empty list is
         # tolerated here even though the coordinator never sends one.
-        asyncio.run(handler.assign_port(_make_request(input=False)))
-        handler.context.output_manager.add_output_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), None
-        )
+        _assign(handler, input=False)
+        _assert_output_port(handler, None)
 
     def test_output_branch_leaves_the_input_manager_untouched(self, handler):
-        asyncio.run(handler.assign_port(_make_request(input=False)))
+        _assign(handler, input=False)
         assert handler.context.input_manager.mock_calls == []
 
     def test_output_treats_an_empty_string_uri_as_no_storage(self, handler):
@@ -177,38 +176,29 @@ class TestAssignPortHandler:
         # output port (RegionExecutionManager wraps the URI lookup in
         # .getOrElse("")), so the truthiness guard collapsing "" to None is
         # live protocol, not defensive coding.
-        request = _make_request(input=False, storage_uris=[""])
-        asyncio.run(handler.assign_port(request))
-        handler.context.output_manager.add_output_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), None
-        )
+        _assign(handler, input=False, storage_uris=[""])
+        _assert_output_port(handler, None)
 
     def test_output_uses_the_single_uri_as_storage_base(self, handler):
-        request = _make_request(input=False, storage_uris=["vfs:///x"])
-        asyncio.run(handler.assign_port(request))
-        handler.context.output_manager.add_output_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), "vfs:///x"
-        )
+        _assign(handler, input=False, storage_uris=["vfs:///x"])
+        _assert_output_port(handler, "vfs:///x")
 
     def test_output_silently_drops_every_uri_after_the_first(self, handler):
         # Only storage_uris[0] is consulted; "vfs:///y" vanishes without an
         # error or a log line (current behavior).
-        request = _make_request(input=False, storage_uris=["vfs:///x", "vfs:///y"])
-        asyncio.run(handler.assign_port(request))
-        handler.context.output_manager.add_output_port.assert_called_once_with(
-            PORT_ID, Schema(raw_schema=RAW_SCHEMA), "vfs:///x"
-        )
+        _assign(handler, input=False, storage_uris=["vfs:///x", "vfs:///y"])
+        _assert_output_port(handler, "vfs:///x")
 
     # --- both branches ----------------------------------------------------
 
     @pytest.mark.parametrize("is_input", [True, False])
     def test_returns_empty_return_from_either_branch(self, handler, is_input):
-        result = asyncio.run(handler.assign_port(_make_request(input=is_input)))
+        result = _assign(handler, input=is_input)
         assert result == EmptyReturn()
 
     @pytest.mark.parametrize("is_input", [True, False])
     def test_wraps_the_raw_request_schema_into_a_schema_object(self, handler, is_input):
-        asyncio.run(handler.assign_port(_make_request(input=is_input)))
+        _assign(handler, input=is_input)
         manager = (
             handler.context.input_manager
             if is_input
