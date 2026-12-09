@@ -113,6 +113,13 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
   private static apiWrapperStartPromise?: Promise<void>;
   private editorApp?: EditorApp;
   private languageClientWrapper?: LanguageClientWrapper;
+
+  // Local test toggle for the python language server, remembered per browser.
+  private static readonly LSP_ENABLED_KEY = "texera-python-lsp-enabled";
+  public lspEnabled = localStorage.getItem(CodeEditorComponent.LSP_ENABLED_KEY) !== "false";
+  public lspState: "off" | "starting" | "active" | "error" = "off";
+  // Bumped on every start/stop so a late result from an old client is ignored.
+  private lspGeneration = 0;
   private monacoBinding?: MonacoBinding;
   private detachYCodeListener?: () => void;
 
@@ -187,8 +194,7 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
     localStorage.setItem(this.currentOperatorId, this.containerElement.nativeElement.style.cssText);
 
     this.monacoBinding?.destroy();
-    this.languageClientWrapper?.dispose().catch(() => {});
-    this.languageClientWrapper = undefined;
+    this.stopLanguageClient();
     this.editorApp?.dispose().catch(() => {});
     this.editorApp = undefined;
 
@@ -314,6 +320,59 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
     }
   }
 
+  public toggleLanguageServer(): void {
+    this.lspEnabled = !this.lspEnabled;
+    localStorage.setItem(CodeEditorComponent.LSP_ENABLED_KEY, String(this.lspEnabled));
+    if (this.lspEnabled) {
+      this.startLanguageClient();
+    } else {
+      this.stopLanguageClient();
+    }
+  }
+
+  private startLanguageClient(): void {
+    this.stopLanguageClient();
+    const generation = ++this.lspGeneration;
+    const lcConfig: LanguageClientConfig = {
+      languageId: this.language,
+      connection: {
+        // The server runs in the browser (PythonLanguageServerService).
+        // workerUrl and type are left out: the library only reads them to
+        // start a worker itself, and the connection already has one.
+        options: {
+          $family: "Worker",
+          realization: () => new PythonLanguageServerConnection(this.pythonLanguageServer.connect()),
+        } as unknown as WorkerConfigOptionsParams,
+      },
+      clientOptions: { documentSelector: [this.language] },
+    };
+    this.lspState = "starting";
+    try {
+      // This already opens the session, which throws if the browser will
+      // not start the worker.
+      this.languageClientWrapper = new LanguageClientWrapper(lcConfig);
+      this.languageClientWrapper.start().then(
+        () => {
+          if (generation === this.lspGeneration) this.lspState = "active";
+        },
+        () => {
+          // Editor stays usable without the LSP.
+          if (generation === this.lspGeneration) this.lspState = "error";
+        }
+      );
+    } catch {
+      // Editor stays usable without the LSP.
+      this.lspState = "error";
+    }
+  }
+
+  private stopLanguageClient(): void {
+    this.lspGeneration++;
+    this.languageClientWrapper?.dispose().catch(() => {});
+    this.languageClientWrapper = undefined;
+    this.lspState = "off";
+  }
+
   /**
    * Create a Monaco editor and connect it to MonacoBinding.
    * @private
@@ -339,30 +398,8 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
       // editor is handed back now and completions and diagnostics appear
       // once the server is up. If the server never comes up, the editor
       // simply works without them.
-      if (this.language === "python") {
-        const lcConfig: LanguageClientConfig = {
-          languageId: this.language,
-          connection: {
-            // The server runs in the browser (PythonLanguageServerService).
-            // workerUrl and type are left out: the library only reads them to
-            // start a worker itself, and the connection already has one.
-            options: {
-              $family: "Worker",
-              realization: () => new PythonLanguageServerConnection(this.pythonLanguageServer.connect()),
-            } as unknown as WorkerConfigOptionsParams,
-          },
-          clientOptions: { documentSelector: [this.language] },
-        };
-        try {
-          // This already opens the session, which throws if the browser will
-          // not start the worker.
-          this.languageClientWrapper = new LanguageClientWrapper(lcConfig);
-          this.languageClientWrapper.start().catch(() => {
-            // Editor stays usable without the LSP.
-          });
-        } catch {
-          // Editor stays usable without the LSP.
-        }
+      if (this.language === "python" && this.lspEnabled) {
+        this.startLanguageClient();
       }
       return this.editorApp.getEditor();
     };

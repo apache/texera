@@ -30,6 +30,17 @@
     cdkDragHandle>
     {{ languageTitle }} : {{ title }}
     <button
+      *ngIf="language === 'python'"
+      nz-button
+      nzType="text"
+      nzSize="small"
+      id="lsp-toggle"
+      [class]="'lsp-' + lspState"
+      [title]="'Python language server: ' + lspState + ' (click to ' + (lspEnabled ? 'disable' : 'enable') + ')'"
+      (click)="toggleLanguageServer()">
+      <span class="lsp-dot"></span>LSP {{ lspState }}
+    </button>
+    <button
       nz-button
       nzType="text"
       nzSize="large"
