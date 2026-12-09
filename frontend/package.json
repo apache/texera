@@ -1,6 +1,6 @@
 {
   "name": "gui",
-  "version": "1.4.0-incubating-SNAPSHOT",
+  "version": "1.5.0-incubating-SNAPSHOT",
   "engines": {
     "node": ">=24.0.0"
   },
