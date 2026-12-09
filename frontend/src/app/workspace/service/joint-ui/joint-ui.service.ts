@@ -28,6 +28,9 @@ import { Coeditor } from "../../../common/type/user";
 import { OperatorResultCacheStatus } from "../../types/workflow-websocket.interface";
 import { HEATMAP_NO_DATA_COLOR, scoreToColor } from "../heatmap/heatmap-color";
 
+/** Height of the heat-map strip along the bottom of an operator body. */
+const HEATMAP_STRIP_HEIGHT = 8;
+
 /**
  * Defines the SVG path for the delete button
  */
@@ -136,6 +139,7 @@ const operatorIconClass = "texera-operator-icon";
 export const operatorNameClass = "texera-operator-name";
 const operatorFriendlyNameClass = "texera-operator-friendly-name";
 export const operatorPortMetricsClass = "texera-operator-port-metrics";
+export const heatmapStripClass = "texera-heatmap-strip";
 const operatorWorkerCountClass = "operator-worker-count";
 
 export const linkPathStrokeColor = "#919191";
@@ -150,6 +154,7 @@ class TexeraCustomJointElement extends joint.shapes.devs.Model {
     return `
     <g class="element-node">
       <rect class="body"></rect>
+      <rect class="${heatmapStripClass}"></rect>
       <image class="${operatorIconClass}"></image>
       <text class="${operatorFriendlyNameClass}"></text>
       <text class="${operatorNameClass}"></text>
@@ -534,23 +539,31 @@ export class JointUIService {
   }
 
   /**
-   * Paints an operator's body fill for the performance heat-map overlay. The heat-map owns only
-   * `rect.body/fill`, so it coexists with the execution-status border (`rect.body/stroke`).
-   * The method paints a neutral color when `score` is undefined, which means no heat is known
-   * for the operator — either no metrics captured yet, or the active view is not measurable
-   * for it.
+   * Paints the performance heat-map overlay onto a strip along the bottom of the operator, so the
+   * heat reads without flooding the whole body. The strip is the overlay's alone: the body fill
+   * stays with enabled/disabled state and the border with execution status, so none of the three
+   * can overwrite another.
+   *
+   * A neutral color means no heat is known for the operator — either no metrics captured yet, or
+   * the active view is not measurable for it.
    */
   public applyHeatmapColor(jointPaper: joint.dia.Paper, operatorID: string, score: number | undefined): void {
     const fill = score === undefined ? HEATMAP_NO_DATA_COLOR : scoreToColor(score);
-    jointPaper.getModelById(operatorID)?.attr("rect.body/fill", fill);
+    jointPaper.getModelById(operatorID)?.attr({
+      [`.${heatmapStripClass}`]: { fill, visibility: "visible" },
+    });
   }
 
   /**
-   * Restores an operator's default body fill (used when the heat-map overlay is turned off),
-   * reusing the same source as the normal enabled/disabled coloring.
+   * Hides the heat-map strip when the overlay is turned off. The body fill is restored too: it is
+   * a no-op for anything this overlay did, but it clears a body fill left by an earlier build that
+   * painted the heat there.
    */
   public restoreOperatorFill(jointPaper: joint.dia.Paper, operator: OperatorPredicate): void {
-    jointPaper.getModelById(operator.operatorID)?.attr("rect.body/fill", JointUIService.getOperatorFillColor(operator));
+    jointPaper.getModelById(operator.operatorID)?.attr({
+      [`.${heatmapStripClass}`]: { visibility: "hidden" },
+      "rect.body": { fill: JointUIService.getOperatorFillColor(operator) },
+    });
   }
 
   public changeOperatorViewResultStatus(
@@ -934,6 +947,15 @@ export class JointUIService {
         cursor: "pointer",
         fill: "#565656",
         event: "element:remove-output-port",
+        visibility: "hidden",
+      },
+      [`.${heatmapStripClass}`]: {
+        width: JointUIService.DEFAULT_OPERATOR_WIDTH,
+        height: HEATMAP_STRIP_HEIGHT,
+        "ref-x": 0,
+        "ref-y": JointUIService.DEFAULT_OPERATOR_HEIGHT - HEATMAP_STRIP_HEIGHT,
+        ref: "rect.body",
+        fill: "transparent",
         visibility: "hidden",
       },
       ".texera-operator-icon": {
