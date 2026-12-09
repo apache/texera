@@ -429,6 +429,93 @@ describe("NotebookImportModalComponent", () => {
     expect(submitButton().disabled).toBe(false);
   });
 
+  // One row per pane, so a diagram, text or upload setting wired to the wrong pane fails that pane's test.
+  it.each([
+    {
+      tab: 0,
+      src: "tool_popup_diagram.png",
+      alt: "Notebook to Workflow",
+      intro: "converts a Python Jupyter Notebook",
+      reference: "the uploaded notebook",
+      label: "Upload Python Jupyter Notebook",
+      action: "Upload notebook",
+      accept: ".ipynb",
+      directory: false,
+    },
+    {
+      tab: 0,
+      language: "r",
+      src: "r_notebook_diagram.png",
+      alt: "R Notebook to Workflow",
+      intro: "converts an R Jupyter Notebook",
+      reference: "the uploaded notebook",
+      label: "Upload R Jupyter Notebook",
+      action: "Upload R notebook",
+      accept: ".ipynb",
+      directory: false,
+    },
+    {
+      tab: 1,
+      src: "python_file_diagram.png",
+      alt: "Python File to Workflow",
+      intro: "converts a Python file",
+      reference: "containing your script",
+      label: "Upload Python File",
+      action: "Upload Python file",
+      accept: ".py",
+      directory: false,
+    },
+    {
+      tab: 2,
+      src: "python_folder_diagram.png",
+      alt: "Python Folder to Workflow",
+      intro: "converts a folder of Python files",
+      reference: "the file that runs your project",
+      label: "Upload Python Folder",
+      action: "Upload Python folder",
+      accept: null,
+      directory: true,
+    },
+    {
+      tab: 3,
+      src: "r_file_diagram.png",
+      alt: "R File to Workflow",
+      intro: "converts an R file",
+      reference: "containing your script",
+      label: "Upload R File",
+      action: "Upload R file",
+      accept: ".R,.r",
+      directory: false,
+    },
+    {
+      tab: 4,
+      src: "r_folder_diagram.png",
+      alt: "R Folder to Workflow",
+      intro: "converts a folder of R files",
+      reference: "the file that runs your project",
+      label: "Upload R Folder",
+      action: "Upload R folder",
+      accept: null,
+      directory: true,
+    },
+  ])("renders the $alt pane from its own catalog entry", async row => {
+    await openModal(row.tab, true);
+    if (row.language === "r") {
+      component.notebookLanguage.setValue("r");
+      fixture.detectChanges();
+    }
+
+    const img = pane().querySelector("img");
+    expect(img?.getAttribute("alt")).toBe(row.alt);
+    expect(img?.getAttribute("src")).toContain(`assets/notebook_migration_tool/${row.src}`);
+    expect(pane().querySelector(".import-modal-text")?.textContent).toContain(row.intro);
+    expect(pane().querySelector(".import-modal-list li:last-child")?.textContent).toContain(row.reference);
+    expect(pane().querySelector(".import-modal-label")?.textContent?.trim()).toBe(row.label);
+    expect(pane().querySelector(".import-modal-upload-row button")?.getAttribute("aria-label")).toBe(row.action);
+    expect(activeFileInput()?.getAttribute("accept") || null).toBe(row.accept);
+    expect(activeFileInput()?.hasAttribute("webkitdirectory")).toBe(row.directory);
+  });
+
   describe("Python folder tab", () => {
     // What beforeUpload actually receives: ng-zorro's attachUid tacks a uid onto the browser File
     // and hands that over. originFileObj is only set later, when it builds the display list, so a
