@@ -29,7 +29,8 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
   EmptyReturn,
-  TakeGlobalCheckpointResponse
+  TakeGlobalCheckpointResponse,
+  WorkflowAggregatedState
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.architecture.rpc.coordinatorservice.CoordinatorServiceFs2Grpc
@@ -48,6 +49,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
+import java.util.concurrent.{LinkedBlockingQueue, TimeUnit}
 import scala.collection.mutable.ListBuffer
 
 class ExecutionRuntimeServiceSpec
@@ -63,12 +65,18 @@ class ExecutionRuntimeServiceSpec
   }
 
   /** Records resume wiring while skipping constructor-time client and workflow subscriptions. */
-  private final class RecordingReconfigurationService
-      extends ExecutionReconfigurationService(client = null, stateStore = null, workflow = null) {
+  private final class RecordingReconfigurationService(executionState: () => WorkflowAggregatedState)
+      extends ExecutionReconfigurationService(
+        client = null,
+        stateStore = null,
+        workflow = null
+      ) {
     var resumeCallCount = 0
+    var stateOnResume: Option[WorkflowAggregatedState] = None
 
     override def performReconfigurationOnResume(): Unit = {
       resumeCallCount += 1
+      stateOnResume = Some(executionState())
     }
 
     override protected def registerWorkerCompletionCallback(): Unit = {}
@@ -94,14 +102,16 @@ class ExecutionRuntimeServiceSpec
   private def fixture(
       logConf: Option[FaultToleranceConfig] = Some(
         FaultToleranceConfig(new URI("file:///runtime-checkpoints/"))
-      )
+      ),
+      emailNotifier: Option[EmailNotifier] = None
   ): Fixture = {
     val coordinator = mock[CoordinatorServiceFs2Grpc[Future, Unit]]
     val client = new RecordingExecutionClient(system, Some(coordinator))
     val stateStore = new ExecutionStateStore
     val errors = ListBuffer.empty[Throwable]
     val wsInput = new WebsocketInput(errors += _)
-    val reconfigurationService = new RecordingReconfigurationService
+    val reconfigurationService =
+      new RecordingReconfigurationService(() => stateStore.metadataStore.getState.state)
 
     val runtime = new ExecutionRuntimeService(
       client,
@@ -109,10 +119,7 @@ class ExecutionRuntimeServiceSpec
       wsInput,
       reconfigurationService,
       logConf,
-      workflowId = 7L,
-      emailNotificationEnabled = false,
-      userEmailOpt = None,
-      sessionUri = new URI("https://texera.example/session")
+      emailNotifier
     )
     new Fixture(
       client,
@@ -150,6 +157,8 @@ class ExecutionRuntimeServiceSpec
         .expects(EmptyRequest(), ())
         .onCall { (_: EmptyRequest, _: Unit) =>
           f.reconfigurationService.resumeCallCount shouldBe 1
+          // A change of an operator is refused from here on: it would not be made.
+          f.reconfigurationService.stateOnResume shouldBe Some(RESUMING)
           resumeResult
         }
 
@@ -206,6 +215,26 @@ class ExecutionRuntimeServiceSpec
 
       f.errors should have size 1
       f.errors.head.getMessage should include("Fault tolerance log folder is not established")
+    } finally f.close()
+  }
+
+  it should "have the e-mail notifier asked about each state that the engine reports" in {
+    val asked = new LinkedBlockingQueue[WorkflowAggregatedState]()
+    val sent = new LinkedBlockingQueue[WorkflowAggregatedState]()
+    val f = fixture(emailNotifier = Some(new EmailNotifier {
+      override def shouldSendEmail(state: WorkflowAggregatedState): Boolean = {
+        asked.put(state)
+        state == PAUSED
+      }
+      override def sendStatusEmail(state: WorkflowAggregatedState): Unit = sent.put(state)
+    }))
+    try {
+      f.client.fire(ExecutionStateUpdate(RUNNING))
+      f.client.fire(ExecutionStateUpdate(PAUSED))
+
+      asked.poll(10, TimeUnit.SECONDS) shouldBe RUNNING
+      asked.poll(10, TimeUnit.SECONDS) shouldBe PAUSED
+      sent.poll(10, TimeUnit.SECONDS) shouldBe PAUSED
     } finally f.close()
   }
 

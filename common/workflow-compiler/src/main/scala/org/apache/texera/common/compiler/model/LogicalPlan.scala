@@ -20,11 +20,12 @@
 package org.apache.texera.common.compiler.model
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.ScanFileResolver
+import org.apache.texera.amber.core.storage.{RepositoryVersionResolver, ScanFileResolver}
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
 import org.apache.texera.amber.operator.source.scan.ScanSourceOpDesc
+import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
 import org.jgrapht.graph.DirectedAcyclicGraph
 import org.jgrapht.util.SupplierUtil
 
@@ -136,12 +137,11 @@ case class LogicalPlan(
     * operator via `setResolvedFileName`.
     *
     * @param fileResolver resolves scan source file names to URIs
-    * @param errorList if given, errors encountered during resolution are appended to it;
-    *                  otherwise the first error is thrown
+    * @param errorList errors encountered during resolution are appended to it
     */
   def resolveScanSourceOpFileName(
       fileResolver: ScanFileResolver,
-      errorList: Option[ArrayBuffer[(OperatorIdentity, Throwable)]]
+      errorList: ArrayBuffer[(OperatorIdentity, Throwable)]
   ): Unit = {
     operators.foreach {
       case operator @ (scanOp: ScanSourceOpDesc) =>
@@ -161,16 +161,26 @@ case class LogicalPlan(
 
           case Failure(err) =>
             logger.error("Error resolving file path for ScanSourceOpDesc", err)
-            errorList match {
-              case Some(errList) =>
-                errList.append((operator.operatorIdentifier, err))
-              case None =>
-                // Throw the error if no errorList is provided
-                throw err
-            }
+            errorList.append((operator.operatorIdentifier, err))
         }
 
       case _ => // Skip non-ScanSourceOpDesc operators
     }
   }
+
+  /**
+    * Looks up the datasets and models that the UDFs name.
+    *
+    * @param errorList errors encountered during the lookup are appended to it
+    */
+  def lookUpUdfResources(
+      repositories: RepositoryVersionResolver,
+      errorList: ArrayBuffer[(OperatorIdentity, Throwable)]
+  ): Unit =
+    operators.foreach {
+      case operator @ (udf: UdfUiParameterSupport) =>
+        Try(udf.lookUpResources(repositories)).failed
+          .foreach(err => errorList.append((operator.operatorIdentifier, err)))
+      case _ => // only UDFs name datasets and models
+    }
 }

@@ -32,7 +32,7 @@ UI parameters use one metadata contract with language-specific syntax and runtim
 | Declaration parsers | `python-ui-udf-parameters-parser.ts`, `r-ui-udf-parameters-parser.ts`, `java-ui-udf-parameters-parser.ts` | Read and edit each language's syntax; delegate metadata policy |
 | Editor synchronization | `UiUdfParametersSyncService` | Observe Yjs and preserve user values by name and resource kind |
 | Compilation | Python/R/Java injector adapters | Validate the shared model and encode values using the appropriate runtime API |
-| Resource binding | `UdfUiParameterSupport` | Resolve selected versions into mount directories at execution time |
+| Resource binding | `UdfUiParameterSupport`, `UdfRepositoryDirectories` | Look up the repositories of selected versions when the plan of an execution is made; the computing unit puts its mount directories into the code |
 | Runtime | PyTexera SDK / `texera-rudf` SDK / JVM | Construct native values and maintain per-operator state |
 
 ```text
@@ -45,7 +45,7 @@ code declaration -> language parser -> shared parameter rows -> saved workflow
 
 The R compiler emits a call to `texera_ui_parameters` with encoded text and the shared type/resource mappings. Its implementation belongs to the R plugin, which evaluates each parameterized script in a fresh environment. The compiler does not embed the SDK implementation. The runtime reports capability version 1; Amber gives an explicit upgrade error when a parameterized script is used with a plugin lacking that capability. Scripts without UI parameters keep the existing plugin path.
 
-Java declares parameters with `@UiParameter` on uninitialized instance fields in `JavaUDFOpExec`. The shared manifest maps Java primitive, boxed, and string/timestamp field types to parameter types. Lezer reads and edits Java declarations in the frontend; javac's source tree validates them on the backend. The Java adapter validates saved metadata against each declaration and inserts safely encoded, typed field initializers. It uses the existing Java compilation and executor factory, with no global parameter registry or runtime plugin. Its tests run the shared value cases through actual javac compilation and exercise constructor access, tuple execution, isolation, and execution-time resource binding.
+Java declares parameters with `@UiParameter` on uninitialized instance fields in `JavaUDFOpExec`. The shared manifest maps Java primitive, boxed, and string/timestamp field types to parameter types. Lezer reads and edits Java declarations in the frontend; javac's source tree validates them on the backend. The Java adapter validates saved metadata against each declaration and inserts safely encoded, typed field initializers. It uses the existing Java compilation and executor factory, with no global parameter registry or runtime plugin. Its tests run the shared value cases through actual javac compilation and exercise constructor access, tuple execution, isolation, and resource binding.
 
 Native conversions remain language-specific. For example, R uses `bit64::integer64` for long values and reserves its minimum signed value for `NA`. Common value cases preserve the existing Python boolean contract: true/false and numeric text, where nonzero is true. R's tuple bridge converts `integer64` through its decimal representation to preserve all available bits.
 

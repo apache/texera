@@ -20,28 +20,33 @@
 package org.apache.texera.web.service
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.FileResolver
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.WorkflowContext
+import org.apache.texera.amber.core.virtualidentity.{
+  EmbeddedControlMessageIdentity,
+  ExecutionIdentity,
+  WorkflowIdentity
+}
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanCodec, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
+import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
+  FaultToleranceConfig,
+  StateRestoreConfig
+}
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
+import org.apache.texera.amber.operator.udf.UdfRepositoryDirectories
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, WebsocketInput}
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
 
-import java.net.URI
 import scala.collection.mutable
 
 object WorkflowExecutionService {
@@ -53,20 +58,49 @@ object WorkflowExecutionService {
       .getLatestExecutionID(workflowId.id.toInt, computingUnitId)
       .map(eid => new ExecutionIdentity(eid.longValue()))
   }
+
+  /**
+    * The execution that the text of a plan describes, as this computing unit executes it. The plan
+    * is not made for a particular unit, so the unit adds its own id, which its Python environments
+    * are found by, and the directories that it mounts datasets and models at.
+    *
+    * @throws IllegalArgumentException if the text is not a plan that this version can execute
+    */
+  def readPlan(text: String, computingUnitId: Option[Int]): ExecutionPlan = {
+    val execution = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(text))
+    execution.context.cuid = computingUnitId
+    val operators = execution.plan.operators.map(UdfRepositoryDirectories.putInto(_))
+    execution.copy(plan = execution.plan.copy(operators = operators))
+  }
 }
 
+/**
+  * One execution on this computing unit.
+  *
+  * @param errorHandler  is told what goes wrong once the execution has started
+  * @param emailNotifier tells the user about the status of the execution; None if they do not want it
+  */
 class WorkflowExecutionService(
-    coordinatorConfig: CoordinatorConfig,
-    val workflowContext: WorkflowContext,
+    execution: ExecutionPlan,
     resultService: ExecutionResultService,
-    request: WorkflowExecuteRequest,
     val executionStateStore: ExecutionStateStore,
     errorHandler: Throwable => Unit,
-    uid: Integer,
-    userEmailOpt: Option[String],
-    sessionUri: URI
+    emailNotifier: Option[EmailNotifier] = None
 ) extends SubscriptionManager
     with LazyLogging {
+
+  val workflowContext: WorkflowContext = execution.context
+  val workflow: Workflow = Workflow(execution.context, execution.plan)
+
+  private val coordinatorConfig = CoordinatorConfig.default.copy(
+    stateRestoreConfOpt = execution.replay.map(replay =>
+      StateRestoreConfig(
+        readFrom = replay.logLocation,
+        replayDestination = EmbeddedControlMessageIdentity(replay.interaction)
+      )
+    ),
+    faultToleranceConfOpt = execution.replayLog.map(FaultToleranceConfig)
+  )
 
   // Wire error/state reporting first, before any other construction work, so a
   // fatalErrors update (recorded by errorHandler) always has an emitter.
@@ -89,18 +123,14 @@ class WorkflowExecutionService(
     })
   )
 
-  workflowContext.workflowSettings = request.workflowSettings
   val wsInput = new WebsocketInput(errorHandler)
 
   private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent = {
-    if (state.isRecovering && state.state != COMPLETED) {
-      WorkflowStateEvent("Recovering")
-    } else {
-      WorkflowStateEvent(Utils.aggregatedStateToString(state.state))
-    }
+    val name =
+      if (state.isRecovering && state.state != COMPLETED) "Recovering"
+      else Utils.aggregatedStateToString(state.state)
+    WorkflowStateEvent(name, Some(workflowContext.executionId.id))
   }
-
-  var workflow: Workflow = _
 
   // Runtime starts from here:
   logger.info("Initialing an AmberClient, runtime starting...")
@@ -110,30 +140,12 @@ class WorkflowExecutionService(
   var executionRuntimeService: ExecutionRuntimeService = _
   var executionConsoleService: ExecutionConsoleService = _
 
-  // Returns Some(err) when setup fails synchronously (e.g. compilation) after the
-  // failure has already been surfaced to the UI via errorHandler, so the caller can
-  // mark its still-open setup span; None once the run has started, after which
-  // runtime failures arrive asynchronously through errorHandler and belong to later
-  // execution work rather than this setup.
-  def executeWorkflow(): Option[Throwable] = {
-    try {
-      val compilationResult = new WorkflowCompiler(workflowContext, FileResolver.forUser(uid))
-        .compile(request.logicalPlan, CompilationErrorHandling.Strict)
-      workflow = Workflow.fromCompilationResult(workflowContext, compilationResult)
-    } catch {
-      case err: Throwable =>
-        // stop here: `workflow` is still null, so falling through would NPE
-        // below and mask the reported compilation error
-        errorHandler(err)
-        return Some(err)
-    }
-
-    client = ComputingUnitMaster.createAmberRuntime(
-      workflow.context,
-      workflow.physicalPlan,
-      coordinatorConfig,
-      errorHandler
-    )
+  /**
+    * Sets the engine up and has it start the execution. This throws what goes wrong with the setup.
+    * What goes wrong after that is told to `errorHandler`.
+    */
+  def executeWorkflow(): Unit = {
+    client = createAmberRuntime(coordinatorConfig)
     executionReconfigurationService =
       new ExecutionReconfigurationService(client, executionStateStore, workflow)
     executionStatsService = new ExecutionStatsService(client, executionStateStore, workflow.context)
@@ -143,10 +155,7 @@ class WorkflowExecutionService(
       wsInput,
       executionReconfigurationService,
       coordinatorConfig.faultToleranceConfOpt,
-      workflowContext.workflowId.id,
-      request.emailNotificationEnabled,
-      userEmailOpt,
-      sessionUri
+      emailNotifier
     )
     executionConsoleService =
       new ExecutionConsoleService(client, executionStateStore, wsInput, workflow.context)
@@ -179,20 +188,27 @@ class WorkflowExecutionService(
           }
         )
       )
-    None
   }
+
+  // Seam for unit testing without an engine to start.
+  protected def createAmberRuntime(config: CoordinatorConfig): AmberClient =
+    ComputingUnitMaster.createAmberRuntime(
+      workflow.context,
+      workflow.physicalPlan,
+      config,
+      errorHandler
+    )
 
   override def unsubscribeAll(): Unit = {
     super.unsubscribeAll()
-    if (client != null) {
-      // runtime created
-      client.shutdown()
-      executionRuntimeService.unsubscribeAll()
-      executionConsoleService.unsubscribeAll()
-      executionStatsService.unsubscribeAll()
-      executionReconfigurationService.unsubscribeAll()
-    }
-
+    Option(client).foreach(_.shutdown())
+    // Those that the setup did not get to are missing.
+    Seq(
+      executionRuntimeService,
+      executionConsoleService,
+      executionStatsService,
+      executionReconfigurationService
+    ).flatMap(Option(_)).foreach(_.unsubscribeAll())
   }
 
 }

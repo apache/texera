@@ -17,7 +17,7 @@
  * under the License.
  */
 
-package org.apache.texera.web.service
+package org.apache.texera.web.service.execution
 
 import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables.USER_WAREHOUSE
@@ -28,10 +28,10 @@ import org.apache.texera.web.resource.dashboard.WarehouseAccountFixture
 import java.util.UUID
 
 /**
-  * Spec for [[WorkflowService.resolveLakekeeperWarehouseName]] (#6932): the ownership check and the
+  * Spec for [[ExecutionWarehouse.resolveLakekeeperWarehouseName]] (#6932): the ownership check and the
   * never-silently-fall-back rule for an execution's chosen warehouse.
   */
-class WorkflowServiceWarehouseSpec extends DatabaseFlatSpec(cleanupBeforeEach = false) {
+class ExecutionWarehouseSpec extends DatabaseFlatSpec(cleanupBeforeEach = false) {
 
   private var ownerUid: Integer = _
   private var intruderUid: Integer = _
@@ -56,23 +56,23 @@ class WorkflowServiceWarehouseSpec extends DatabaseFlatSpec(cleanupBeforeEach = 
     // unit; falling back to the shared default would route a caller that forgot to pick
     // into shared storage (#7751).
     val error = intercept[IllegalArgumentException] {
-      WorkflowService.resolveLakekeeperWarehouseName(None, ownerUid, enabled = true)
+      ExecutionWarehouse.resolveLakekeeperWarehouseName(None, ownerUid, enabled = true)
     }
     error.getMessage should include("warehouse")
   }
 
   it should "keep the shared default warehouse when nothing is picked and the feature is off" in {
-    WorkflowService.resolveLakekeeperWarehouseName(None, ownerUid, enabled = false) shouldBe None
+    ExecutionWarehouse.resolveLakekeeperWarehouseName(None, ownerUid, enabled = false) shouldBe None
   }
 
   it should "resolve an owned warehouse to its Lakekeeper name" in {
-    WorkflowService.resolveLakekeeperWarehouseName(Some(whid), ownerUid, enabled = true) shouldBe
+    ExecutionWarehouse.resolveLakekeeperWarehouseName(Some(whid), ownerUid, enabled = true) shouldBe
       Some(s"user-$ownerUid-mybucket")
   }
 
   it should "refuse another user's warehouse" in {
     val error = intercept[IllegalArgumentException] {
-      WorkflowService.resolveLakekeeperWarehouseName(Some(whid), intruderUid, enabled = true)
+      ExecutionWarehouse.resolveLakekeeperWarehouseName(Some(whid), intruderUid, enabled = true)
     }
     error.getMessage should include(whid.toString)
   }
@@ -80,7 +80,7 @@ class WorkflowServiceWarehouseSpec extends DatabaseFlatSpec(cleanupBeforeEach = 
   it should "refuse an explicit pick while warehouses are disabled" in {
     // Never route the run into the shared warehouse silently (#6930).
     val error = intercept[IllegalArgumentException] {
-      WorkflowService.resolveLakekeeperWarehouseName(Some(whid), ownerUid, enabled = false)
+      ExecutionWarehouse.resolveLakekeeperWarehouseName(Some(whid), ownerUid, enabled = false)
     }
     error.getMessage should include("disabled")
   }

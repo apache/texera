@@ -384,13 +384,13 @@ class RegionExecutionManager(
     * Mount every repository this region's operators name before any of them receives its code,
     * which already refers to the mount paths. It happens here rather than in a worker because
     * workers are created before either phase launches. Operators carry no mount code: they only
-    * name what they need, through `PhysicalOp.mountLocators`.
+    * name what they need, through `PhysicalOp.repositoryMounts`.
     */
   private def mountRegionRepositories(): Future[Unit] = {
     val mount = Promise[Unit]()
     if (mountFutureRef.compareAndSet(null, mount)) {
       mount.become(Future {
-        val locators = region.getOperators.flatMap(_.mountLocators)
+        val locators = region.getOperators.flatMap(_.repositoryMounts).flatMap(_.locators)
         if (locators.nonEmpty) ensureMounted(locators)
       })
     }
@@ -503,13 +503,12 @@ class RegionExecutionManager(
         operators
           .flatMap(physicalOp => {
             val workerConfigs = resourceConfig.operatorConfigs(physicalOp.id).workerConfigs
-            val opExecInitInfo = physicalOp.executableOpExecInitInfo
             workerConfigs.map(_.workerId).map { workerId =>
               attributeFailureTo(workerId)(
                 asyncRPCClient.workerInterface.initializeExecutor(
                   InitializeExecutorRequest(
                     workerConfigs.length,
-                    opExecInitInfo,
+                    physicalOp.opExecInitInfo,
                     physicalOp.isSourceOperator,
                     loopStartPortUris
                   ),
