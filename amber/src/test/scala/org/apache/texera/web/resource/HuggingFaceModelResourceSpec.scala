@@ -498,6 +498,13 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
     }
   }
 
+  /**
+    * Whether `url` has `param` (`name=value`) as a whole query parameter, so that
+    * `limit=1000` does not pass for `limit=1` or `limit=100`.
+    */
+  private def hasQueryParam(url: String, param: String): Boolean =
+    url.split("[?&]").contains(param)
+
   /** A raw HF model payload; omitted fields exercise the defaulting branches. */
   private def hfModel(
       id: String = "openai-community/gpt2",
@@ -590,7 +597,7 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
     assert(url.contains("filter=image-classification"))
     assert(url.contains("sort=downloads"))
     assert(url.contains("direction=-1"))
-    assert(url.contains("limit=100"))
+    assert(hasQueryParam(url, "limit=100"), url)
     assert(url.contains("inference=warm"))
     // Leading/trailing whitespace is trimmed; the inner space is URL-encoded.
     assert(url.contains("search=res%20net") || url.contains("search=res+net"), url)
@@ -694,7 +701,7 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
 
     assert(client.requests.size == 1)
     val url = client.urls.head
-    assert(url.contains("limit=1000"), s"browse mode uses the page size, got $url")
+    assert(hasQueryParam(url, "limit=1000"), s"browse mode uses the page size, got $url")
     assert(url.contains("inference=warm"))
     assert(!url.contains("search="))
   }
@@ -865,7 +872,7 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
     val probe = client.urls.find(_ != tasksUrl).getOrElse(fail("no model probe was issued"))
     assert(probe.contains("pipeline_tag=summarization"))
     assert(probe.contains("filter=summarization"))
-    assert(probe.contains("limit=1"))
+    assert(hasQueryParam(probe, "limit=1"), probe)
     assert(probe.contains("inference=warm"))
   }
 
@@ -1131,18 +1138,16 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
   test(
     "proxyRemoteMedia does not follow a redirect to an allowlisted name that resolves privately"
   ) {
-    val client = withStubClient { req =>
-      if (req.url == allowedMediaUrl) redirectTo("https://internal.huggingface.co/x.png")
-      else mediaOk
-    } { c =>
-      resolveMediaHost = {
+    val (response, client) = proxyViaStub(
+      req =>
+        if (req.url == allowedMediaUrl) redirectTo("https://internal.huggingface.co/x.png")
+        else mediaOk,
+      resolve = {
         case "internal.huggingface.co" => Seq(ip("192.168.0.10"))
         case _                         => Seq(publicAddress)
       }
-      assert(resource.proxyRemoteMedia(allowedMediaUrl).getStatus == 403)
-      c
-    }
-
+    )
+    assert(response.getStatus == 403)
     assert(client.urls == List(allowedMediaUrl))
   }
 

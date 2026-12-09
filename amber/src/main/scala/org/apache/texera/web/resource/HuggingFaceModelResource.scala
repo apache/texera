@@ -311,7 +311,7 @@ class HuggingFaceModelResource {
         }
       }
 
-      val hfResponse = hubGet("https://huggingface.co/api/tasks", hfToken).asString()
+      val hfResponse = hubGet(TASKS_URL, hfToken).asString()
 
       if (hfResponse.getStatus != 200) {
         logger.warn(
@@ -499,6 +499,7 @@ object HuggingFaceModelResource {
     new TypeReference[java.util.List[java.util.Map[String, Object]]]() {}
 
   private val MODELS_URL = "https://huggingface.co/api/models"
+  private val TASKS_URL = "https://huggingface.co/api/tasks"
 
   // ── Network timeouts (ms) ──
   private val CONNECT_TIMEOUT_MS = 10000
