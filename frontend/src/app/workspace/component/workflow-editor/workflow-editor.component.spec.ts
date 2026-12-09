@@ -2995,18 +2995,16 @@ describe("WorkflowEditorComponent editor wiring", () => {
         expect(fillOf(mockResultPredicate.operatorID)).toEqual(HOT);
       });
 
-      it("sits flush along the bottom edge of the operator body", () => {
-        // JointJS reads ref-y >= 1 as absolute pixels; a fractional value would place the
-        // strip a fraction of the way down the body instead of at its foot.
+      it("sits inside the body border, with the corners following it", () => {
         addTwoOperatorsWithSpread();
         wrapper().setHeatmapView(HeatmapView.Runtime);
         const view = component.paper.findViewByModel(mockScanPredicate.operatorID) as any;
         const strip = view.el.querySelector(`.${heatmapStripClass}`);
 
-        expect(strip.getAttribute("width")).toEqual("60");
-        expect(strip.getAttribute("height")).toEqual("8");
-        // 60px body - 8px strip, so it ends exactly on the body's bottom edge.
-        expect(strip.getAttribute("transform")).toEqual("matrix(1,0,0,1,0,52)");
+        // Inset by half the body's 2px stroke on three sides so it tucks under the border
+        // rather than covering it, with the bottom corners at the body's radius less the
+        // same inset (5 - 1 = 4) so the two curves stay concentric.
+        expect(strip.getAttribute("d")).toEqual("M 1 51 H 59 V 55 A 4 4 0 0 1 55 59 H 5 A 4 4 0 0 1 1 55 Z");
       });
 
       it("paints an operator added while the overlay is on", () => {

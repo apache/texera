@@ -30,6 +30,9 @@ import { HEATMAP_NO_DATA_COLOR, scoreToColor } from "../heatmap/heatmap-color";
 
 /** Height of the heat-map strip along the bottom of an operator body. */
 const HEATMAP_STRIP_HEIGHT = 8;
+/** `rect.body`'s own stroke width and corner radius, which the strip has to sit inside. */
+const OPERATOR_BODY_STROKE_WIDTH = 2;
+const OPERATOR_BODY_CORNER_RADIUS = 5;
 
 /**
  * Defines the SVG path for the delete button
@@ -154,7 +157,7 @@ class TexeraCustomJointElement extends joint.shapes.devs.Model {
     return `
     <g class="element-node">
       <rect class="body"></rect>
-      <rect class="${heatmapStripClass}"></rect>
+      <path class="${heatmapStripClass}"></path>
       <image class="${operatorIconClass}"></image>
       <text class="${operatorFriendlyNameClass}"></text>
       <text class="${operatorNameClass}"></text>
@@ -950,11 +953,7 @@ export class JointUIService {
         visibility: "hidden",
       },
       [`.${heatmapStripClass}`]: {
-        width: JointUIService.DEFAULT_OPERATOR_WIDTH,
-        height: HEATMAP_STRIP_HEIGHT,
-        "ref-x": 0,
-        "ref-y": JointUIService.DEFAULT_OPERATOR_HEIGHT - HEATMAP_STRIP_HEIGHT,
-        ref: "rect.body",
+        d: JointUIService.heatmapStripPath(),
         fill: "transparent",
         visibility: "hidden",
       },
@@ -1000,6 +999,33 @@ export class JointUIService {
         "y-alignment": "middle",
       },
     };
+  }
+
+  /**
+   * The heat-map strip, as a path hugging the inside of `rect.body`'s border.
+   *
+   * An SVG stroke straddles its path, so half of the body's 2px border sits inside the 60x60
+   * box: the strip is inset by that half on three sides so it tucks under the border instead of
+   * covering it, and its bottom corners carry the body's radius less the same inset, so the two
+   * curves are concentric. Only the bottom corners are rounded — a plain `rect` with `rx` would
+   * round the top two as well and show the body through the notches.
+   */
+  public static heatmapStripPath(): string {
+    const inset = OPERATOR_BODY_STROKE_WIDTH / 2;
+    const left = inset;
+    const right = JointUIService.DEFAULT_OPERATOR_WIDTH - inset;
+    const bottom = JointUIService.DEFAULT_OPERATOR_HEIGHT - inset;
+    const top = bottom - HEATMAP_STRIP_HEIGHT;
+    const r = OPERATOR_BODY_CORNER_RADIUS - inset;
+    return [
+      `M ${left} ${top}`,
+      `H ${right}`,
+      `V ${bottom - r}`,
+      `A ${r} ${r} 0 0 1 ${right - r} ${bottom}`,
+      `H ${left + r}`,
+      `A ${r} ${r} 0 0 1 ${left} ${bottom - r}`,
+      "Z",
+    ].join(" ");
   }
 
   public static getOperatorFillColor(operator: OperatorPredicate): string {
