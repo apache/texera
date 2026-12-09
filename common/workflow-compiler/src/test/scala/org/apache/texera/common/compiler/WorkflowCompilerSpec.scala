@@ -19,13 +19,23 @@
 
 package org.apache.texera.common.compiler
 
+import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
 import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName}
 import org.apache.texera.amber.core.state.State
-import org.apache.texera.amber.core.storage.ScanFileResolver
+import org.apache.texera.amber.core.storage.{RepositoryVersionResolver, ScanFileResolver}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
-import org.apache.texera.amber.core.workflow.{OutputPort, PortIdentity, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{
+  ExecutionMode,
+  GlobalPortIdentity,
+  OutputPort,
+  PhysicalPlanRoundTrip,
+  PortIdentity,
+  RepositoryMounts,
+  WorkflowContext,
+  WorkflowSettings
+}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.operator.filter.{
   ComparisonType,
@@ -39,6 +49,7 @@ import org.apache.texera.amber.operator.projection.{AttributeUnit, ProjectionOpD
 import org.apache.texera.amber.operator.sort.{SortCriteriaUnit, SortOpDesc, SortPreference}
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
+import org.apache.texera.amber.operator.udf.UiUDFParameter
 import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
 import org.apache.texera.amber.operator.udf.r.RUDFOpDesc
 import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor, TestOperators}
@@ -48,10 +59,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 /**
   * Direct unit coverage for the unified [[WorkflowCompiler]].
   *
-  * Owns *compiler-behavior* tests across both paths: lenient (editing-time —
-  * accumulate per-operator errors, schema propagation) and strict
-  * (pre-execution — fail-fast), plus physical-plan shape and the set of
-  * output ports needing storage. `WorkflowCompilationResourceSpec` owns
+  * Owns *compiler-behavior* tests for both purposes: editing (per-operator
+  * errors, schema propagation) and execution (a complete plan, or the errors of
+  * all operators), plus physical-plan shape and the set of output ports needing
+  * storage. `WorkflowCompilationResourceSpec` owns
   * *resource-layer* tests — HTTP status, response type discriminator, JSON
   * envelope. Drawing the line here keeps each spec focused.
   *
@@ -64,11 +75,27 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   private def newContext(): WorkflowContext =
     new WorkflowContext(workflowId = WorkflowIdentity(0))
 
-  // The scan sources here read fixture files on the local disk.
+  // Every plan that is compiled here must also read back from its text as it was, but for one
+  // without operators, which cannot be executed.
   private def newCompiler(
-      fileResolver: ScanFileResolver = TestOperators.fixtureFileResolver
+      purpose: CompileFor,
+      context: WorkflowContext = newContext()
   ): WorkflowCompiler =
-    new WorkflowCompiler(newContext(), fileResolver)
+    new WorkflowCompiler(context, purpose) {
+      override def compile(logicalPlanPojo: LogicalPlanPojo): WorkflowCompilationResult = {
+        val result = super.compile(logicalPlanPojo)
+        result.executionPlan
+          .filter(_.plan.operators.nonEmpty)
+          .foreach(PhysicalPlanRoundTrip.assertRoundTrips)
+        result
+      }
+    }
+
+  // The scan sources here read fixture files on the local disk.
+  private def newCompiler(): WorkflowCompiler = newCompiler(TestOperators.fixtureFileResolver)
+
+  private def newCompiler(fileResolver: ScanFileResolver): WorkflowCompiler =
+    newCompiler(CompileFor.Editing(fileResolver))
 
   private def csvOp(fileName: String): CSVScanSourceOpDesc = {
     val op = new CSVScanSourceOpDesc()
@@ -325,7 +352,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     )
   }
 
-  // -------------------- lenient-mode error accumulation --------------------
+  // -------------------- error accumulation --------------------
 
   // The frontend relies on `compile` *never throwing*: a user mid-edit
   // routinely produces an inconsistent plan and the editing UI must render
@@ -456,7 +483,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       s"projection should be in errors, got ${result.operatorIdToError.keySet}"
     )
     // The upstream csv ran fine, so its output schema should still be present
-    // — partial progress is the whole point of lenient mode.
+    // — partial progress is the whole point of going on past an error.
     assert(
       result.operatorIdToOutputSchemas.contains(csv.operatorIdentifier),
       "upstream csv's schemas should be retained even when downstream fails"
@@ -550,15 +577,6 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(
       !result.operatorIdToError.contains(csv.operatorIdentifier),
       s"only the Python op should have errored, got ${result.operatorIdToError.keySet}"
-    )
-    // Lenient mode records the error and keeps going *within* the same operator:
-    // the terminal sort's output port is still collected for storage, which only
-    // happens if the marker check did not abort the operator's expansion.
-    assert(
-      result.outputPortsNeedingStorage.exists(
-        _.opId.logicalOpId == unconfiguredSort.operatorIdentifier
-      ),
-      s"expected the sort's port to still be collected, got ${result.outputPortsNeedingStorage}"
     )
   }
 
@@ -954,9 +972,12 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
   // The compiler walks `logicalPlan.getTerminalOperatorIds` (logical ops with
   // out-degree 0) plus `opsToViewResult`, and for every physical op of those
-  // logical ops collects every non-internal output port into the result's
+  // logical ops collects every non-internal output port into the plan's
   // `outputPortsNeedingStorage`. These tests pin both the terminal-default and
   // the opsToViewResult-additive paths, and that internal ports are filtered.
+
+  private def storedPorts(result: WorkflowCompilationResult): Set[GlobalPortIdentity] =
+    result.executionPlanOrThrow.context.workflowSettings.outputPortsNeedingStorage
 
   "WorkflowCompiler" should "mark the terminal op's output port as needing storage" in {
     val csv = TestOperators.smallCsvScanOpDesc()
@@ -976,7 +997,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       )
     )
 
-    val storage = result.outputPortsNeedingStorage
+    val storage = storedPorts(result)
     assert(
       storage.exists(_.opId.logicalOpId == keyword.operatorIdentifier),
       s"expected keyword to be marked for storage, got ${storage.map(_.opId.logicalOpId)}"
@@ -1006,7 +1027,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       )
     )
 
-    val logicalOpsInStorage = result.outputPortsNeedingStorage.map(_.opId.logicalOpId)
+    val logicalOpsInStorage = storedPorts(result).map(_.opId.logicalOpId)
     assert(
       logicalOpsInStorage.contains(csv.operatorIdentifier),
       s"opsToViewResult should add csv to storage, got $logicalOpsInStorage"
@@ -1022,7 +1043,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
     val result = newCompiler().compile(pojo(List(csv), List.empty))
 
-    val storage = result.outputPortsNeedingStorage
+    val storage = storedPorts(result)
     assert(
       storage.exists(_.opId.logicalOpId == csv.operatorIdentifier),
       "single op has out-degree 0, so its output port should land in storage"
@@ -1033,132 +1054,140 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     )
   }
 
-  // -------------------- strict-mode error semantics --------------------
+  // -------------------- compiling for an execution --------------------
 
-  // Re-anchor the subject after the sub-section.
-  "WorkflowCompiler in strict mode" should "throw when a scan source has no fileName set" in {
-    // Strict passes no error buffer, so `resolveScanSourceOpFileName` rethrows
-    // the first failure instead of accumulating it (the execution path's
-    // fail-fast contract). The lenient counterpart above accumulates the same
-    // failure without throwing.
-    val orphanCsv = new CSVScanSourceOpDesc()
+  private val datasetPath = "/dataset/owner@test.com/sales/v1"
 
-    val ex = intercept[RuntimeException] {
-      newCompiler()
-        .compile(pojo(List(orphanCsv), List.empty), CompilationErrorHandling.Strict)
-    }
-    assert(ex.getMessage.contains("No file selected"))
+  private def compilerForExecution(
+      repositories: RepositoryVersionResolver = _ => fail("no operator names a dataset or model"),
+      context: WorkflowContext = newContext()
+  ): WorkflowCompiler =
+    newCompiler(CompileFor.Execution(TestOperators.fixtureFileResolver, repositories), context)
+
+  private def udfReading(versionPath: String): PythonUDFOpDescV2 = {
+    val dataset = new UiUDFParameter
+    dataset.attribute = new Attribute("DATA", AttributeType.STRING)
+    dataset.inputType = "dataset"
+    dataset.value = versionPath
+    val udf = pythonUdfOp("""from pytexera import *
+        |
+        |class ProcessTupleOperator(UDFOperatorV2):
+        |    def process_tuple(self, tuple_, port):
+        |        yield tuple_
+        |""".stripMargin)
+    udf.uiParameters = List(dataset)
+    udf
   }
 
-  it should "return a defined physicalPlan for a well-formed plan" in {
-    // The execution path calls `physicalPlan.get` on the result, so a strict
-    // success must always carry a plan.
+  "WorkflowCompiler for an execution" should
+    "make the plan of its context, whose settings say which results are kept" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val proj = projectOp(List("Region", "Total Profit"))
-
-    val result = newCompiler().compile(
-      pojo(
-        List(csv, proj),
-        List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            proj.operatorIdentifier,
-            PortIdentity(0)
-          )
-        )
-      ),
-      CompilationErrorHandling.Strict
+    val context = new WorkflowContext(
+      workflowSettings = WorkflowSettings(7, ExecutionMode.MATERIALIZED),
+      warehouse = Some("my-warehouse")
     )
 
-    assert(result.physicalPlan.isDefined, "strict success must yield a physical plan")
-    assert(result.operatorIdToError.isEmpty)
-    assert(result.outputPortsNeedingStorage.nonEmpty, "terminal ports still collected in strict")
-  }
+    val plan = compilerForExecution(context = context)
+      .compile(pojo(List(csv, proj), List(linked(csv, proj))))
+      .executionPlanOrThrow
 
-  it should "throw on schema-propagation errors" in {
-    // A projection on a missing column fails schema *propagation*, not plan
-    // expansion: `propagateSchema` stores a Left on the output port instead of
-    // throwing, so this error only becomes visible when output schemas are
-    // collected. Strict must fail fast on it too — otherwise the plan would be
-    // launched and only fail at runtime. The lenient counterpart above turns
-    // the same failure into a per-operator error instead.
-    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
-    val badProjection = projectOp(List("DoesNotExist"))
-
-    val ex = intercept[Throwable] {
-      newCompiler().compile(
-        pojo(
-          List(csv, badProjection),
-          List(
-            LogicalLink(
-              csv.operatorIdentifier,
-              PortIdentity(0),
-              badProjection.operatorIdentifier,
-              PortIdentity(0)
-            )
-          )
-        ),
-        CompilationErrorHandling.Strict
-      )
-    }
+    assert(plan.context eq context)
+    val projection = plan.plan.getPhysicalOpsOfLogicalOp(proj.operatorIdentifier).head
     assert(
-      ex.getMessage != null && ex.getMessage.contains("DoesNotExist"),
-      s"the thrown schema error should name the missing attribute, got: $ex"
-    )
-  }
-
-  it should "throw immediately when a Python operator's code generation failed" in {
-    // The execution path passes no error buffer, so the marker found in the
-    // generated code must abort the compile instead of being collected. The
-    // lenient counterpart above turns the same marker into a per-operator error.
-    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
-    val unconfiguredSort = sortOp()
-
-    val ex = intercept[RuntimeException] {
-      newCompiler().compile(
-        pojo(
-          List(csv, unconfiguredSort),
-          List(
-            LogicalLink(
-              csv.operatorIdentifier,
-              PortIdentity(0),
-              unconfiguredSort.operatorIdentifier,
-              PortIdentity(0)
-            )
-          )
-        ),
-        CompilationErrorHandling.Strict
+      context.workflowSettings == WorkflowSettings(
+        7,
+        ExecutionMode.MATERIALIZED,
+        Set(GlobalPortIdentity(projection.id, PortIdentity(0)))
       )
-    }
-    assert(
-      ex.getMessage == "Operator is not configured properly: " +
-        "requirement failed: Sort operator requires at least one sort key.",
-      s"unexpected message: ${ex.getMessage}"
     )
   }
 
-  it should "not throw for a well-formed Python operator" in {
+  it should "name the repositories of the datasets and models that a UDF reads" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
-    val configuredSort = sortOp("Region" -> SortPreference.DESC)
+    val udf = udfReading(datasetPath)
+    val workflow = pojo(List(csv, udf), List(linked(csv, udf)))
+    def mountsIn(result: WorkflowCompilationResult): Option[RepositoryMounts] =
+      result.physicalPlan.get
+        .getPhysicalOpsOfLogicalOp(udf.operatorIdentifier)
+        .head
+        .repositoryMounts
 
-    val result = newCompiler().compile(
+    // Nothing is looked up for a workflow that is being edited.
+    assert(mountsIn(newCompiler().compile(workflow)).isEmpty)
+
+    val result = compilerForExecution { versionPath =>
+      assert(versionPath == datasetPath)
+      ("dataset-1", "d4t4")
+    }.compile(workflow)
+    assert(mountsIn(result).contains(RepositoryMounts(Set("dataset-1:d4t4"))))
+  }
+
+  it should "report a dataset that does not resolve as the error of the UDF" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val udf = udfReading(datasetPath)
+
+    val result = compilerForExecution(path => throw new FileNotFoundException(path))
+      .compile(pojo(List(csv, udf), List(linked(csv, udf))))
+
+    assert(result.operatorIdToError.keySet == Set(udf.operatorIdentifier))
+    assert(result.operatorIdToError(udf.operatorIdentifier).message.contains(datasetPath))
+    assert(result.executionPlan.isEmpty)
+  }
+
+  it should "find the errors of all operators, the cause of a chain of errors first" in {
+    // One error for each step of a compile: a file, a dataset, the code of a Python operator, and
+    // a schema. The filters only fail because the scan above them does.
+    val noFile = csvOpNoFile()
+    val filters = List.fill(5)(
+      filterOp(new FilterPredicate("Region", ComparisonType.EQUAL_TO, "Asia"))
+    )
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val udf = udfReading(datasetPath)
+    val sort = sortOp()
+    val projection = projectOp(List("DoesNotExist"))
+    val failing = noFile :: filters
+
+    val result = compilerForExecution(path => throw new FileNotFoundException(path)).compile(
       pojo(
-        List(csv, configuredSort),
-        List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            configuredSort.operatorIdentifier,
-            PortIdentity(0)
-          )
-        )
-      ),
-      CompilationErrorHandling.Strict
+        // listed in another order than they run
+        failing.reverse ++ List(projection, sort, udf, csv),
+        chain(failing: _*) ++ List(udf, sort, projection).map(linked(csv, _))
+      )
     )
 
-    assert(result.physicalPlan.isDefined)
+    assert(
+      result.operatorIdToError.keys.toList.filter(failing.map(_.operatorIdentifier).contains) ==
+        failing.map(_.operatorIdentifier)
+    )
+    Map[LogicalOp, String](
+      noFile -> "No file selected",
+      udf -> datasetPath,
+      sort -> "Sort operator requires at least one sort key",
+      projection -> "DoesNotExist"
+    ).foreach {
+      case (operator, message) =>
+        val error = result.operatorIdToError(operator.operatorIdentifier)
+        assert(error.`type` == COMPILATION_ERROR)
+        assert(error.message.contains(message))
+    }
+    assert(result.operatorIdToError.size == failing.size + 3)
+
+    val failure = intercept[WorkflowCompilationFailed](result.executionPlanOrThrow)
+    assert(failure.operatorErrors == result.operatorIdToError)
+    assert(
+      failure.getMessage.linesIterator.toList.head == "The workflow does not compile." &&
+        failure.getMessage.contains(s"${noFile.operatorIdentifier.id}: ") &&
+        failure.getMessage.contains("No file selected")
+    )
+  }
+
+  it should "make a plan with a Python operator that is configured" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val sort = sortOp("Region" -> SortPreference.DESC)
+    val result = compilerForExecution().compile(pojo(List(csv, sort), List(linked(csv, sort))))
     assert(result.operatorIdToError.isEmpty)
+    assert(result.executionPlan.isDefined)
   }
 
   // -------------------- loop-variable references --------------------
@@ -1250,10 +1279,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
     assert(result.physicalPlan.isEmpty)
     assert(onlyErrorOf(result, limit).contains(message))
-    val ex = intercept[IllegalArgumentException] {
-      newCompiler().compile(plan, CompilationErrorHandling.Strict)
-    }
-    assert(ex.getMessage == message)
+    assert(onlyErrorOf(compilerForExecution().compile(plan), limit).contains(message))
   }
 
   it should "find a '$i' literal on a descriptor built in Scala inside a loop block" in {
@@ -1431,11 +1457,15 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
           result.operatorIdToError.get(op.operatorIdentifier).exists(_.message.contains(message)),
           s"$name: ${result.operatorIdToError}"
         )
-        val ex = intercept[IllegalArgumentException] {
-          newCompiler()
-            .compile(insideLoopBlock(parsed(json)), CompilationErrorHandling.Strict)
-        }
-        assert(ex.getMessage == message, name)
+        val forExecution = parsed(json)
+        assert(
+          compilerForExecution()
+            .compile(insideLoopBlock(forExecution))
+            .operatorIdToError(forExecution.operatorIdentifier)
+            .message
+            .contains(message),
+          name
+        )
     }
   }
 

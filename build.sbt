@@ -251,11 +251,12 @@ lazy val FileService = (project in file("file-service"))
 
 lazy val WorkflowOperator = (project in file("common/workflow-operator")).settings(commonModuleSettingsWithVendored).dependsOn(WorkflowCore)
   .configs(Test)
-  .dependsOn(DAO % "test->test") // MockTexeraDB, to force a UDF's execution-time binding
+  .dependsOn(WorkflowCore % "test->test") // PhysicalPlanRoundTrip
 lazy val WorkflowCompiler = (project in file("common/workflow-compiler"))
   .settings(commonModuleSettings)
   .configs(Test)
   .dependsOn(WorkflowOperator)
+  .dependsOn(WorkflowCore % "test->test") // PhysicalPlanRoundTrip
 lazy val WorkflowCompilingService = (project in file("workflow-compiling-service"))
   .dependsOn(WorkflowCompiler, Auth, Config, Resource, Observability)
   .configs(Test)

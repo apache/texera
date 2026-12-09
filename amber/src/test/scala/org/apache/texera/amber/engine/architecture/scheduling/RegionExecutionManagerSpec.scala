@@ -22,15 +22,14 @@ package org.apache.texera.amber.engine.architecture.scheduling
 import com.twitter.util.{Future, JavaTimer, Time, Timer}
 import org.apache.pekko.actor.{ActorSystem, Props}
 import org.apache.pekko.testkit.TestKit
-import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName}
 import org.apache.texera.amber.core.storage.VFSURIFactory
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.core.workflow.{
-  ExecutionTimeBinding,
   GlobalPortIdentity,
   OutputPort,
   PhysicalOp,
-  PortIdentity
+  PortIdentity,
+  RepositoryMounts
 }
 import org.apache.texera.amber.core.workflow.WorkflowContext.{
   DEFAULT_EXECUTION_ID,
@@ -107,36 +106,30 @@ class RegionExecutionManagerSpec
     assertControlChannelsAreRemoved(fixture)
   }
 
+  private val mounts = Some(RepositoryMounts(Set("dataset-1:abc123")))
+
   it should "mount the region's repositories before initializing any executor" in {
-    val binding = new ExecutionTimeBinding {
-      override def opExecInitInfo: OpExecInitInfo = OpExecWithClassName("bound")
-      override def mountLocators: Set[String] = Set("dataset-1:abc123")
-    }
     // What had been sent to workers at the moment the mount was asked for.
-    val mounts = mutable.ArrayBuffer[(Set[String], Seq[String])]()
+    val requests = mutable.ArrayBuffer[(Set[String], Seq[String])]()
     var probe: CoordinatorRpcProbe = null
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => None,
-      physicalOp = createSourceOp("test-op").withExecutionTimeBinding(Some(binding)),
-      ensureMounted = locators => mounts += ((locators, probe.methodTrace))
+      physicalOp = createSourceOp("test-op").withRepositoryMounts(mounts),
+      ensureMounted = locators => requests += ((locators, probe.methodTrace))
     )
     probe = fixture.rpcProbe
 
     launchRegion(fixture.manager)
 
-    assert(mounts.map(_._1) == Seq(Set("dataset-1:abc123")))
-    assert(!mounts.head._2.contains(InitializeExecutor))
+    assert(requests.map(_._1) == Seq(Set("dataset-1:abc123")))
+    assert(!requests.head._2.contains(InitializeExecutor))
     assert(fixture.rpcProbe.methodTrace.contains(InitializeExecutor))
   }
 
   it should "fail the region without initializing any executor when a mount is refused" in {
-    val binding = new ExecutionTimeBinding {
-      override def opExecInitInfo: OpExecInitInfo = OpExecWithClassName("bound")
-      override def mountLocators: Set[String] = Set("dataset-1:abc123")
-    }
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => None,
-      physicalOp = createSourceOp("test-op").withExecutionTimeBinding(Some(binding)),
+      physicalOp = createSourceOp("test-op").withRepositoryMounts(mounts),
       ensureMounted = _ => throw new RuntimeException("the mount request was refused: HTTP 403")
     )
 
