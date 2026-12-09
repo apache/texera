@@ -260,6 +260,10 @@ Agent service npm packages:
   - process-warning@5.0.0
   - quick-format-unescaped@4.0.4
   - real-require@0.2.0
+<<<<<<< HEAD
+=======
+  - real-require@1.0.0
+>>>>>>> 74209e174 (chore(ci, pkg): bump base image version pins (#9788))
   - require-from-string@2.0.2
   - safe-stable-stringify@2.5.0
   - sonic-boom@4.2.1

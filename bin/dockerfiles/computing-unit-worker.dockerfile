@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-jammy-17.0.5_8_1.9.3_2.13.11@sha256:c20fad6183112843d6c87fd54bb9b507a424ab7893c6a570b1624acf2e0324c4 AS build
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:b309b0b3ca79b88ecd533f6acd49e83a4f7e234d68403c2574a82e3b249adc13 AS build
 
 # Set working directory
 WORKDIR /texera
@@ -37,10 +37,10 @@ COPY build.sbt build.sbt
 COPY .jvmopts .jvmopts
 
 # python3-minimal is needed by bin/licensing/concat_license_binary.py;
-# python3-pip installs the betterproto plugin; unzip + curl fetch protoc.
+# python3-venv hosts the betterproto plugin; unzip + curl fetch protoc.
 ARG PACKAGE_SNAPSHOT
 RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
-    bash /snapshot/install.sh apt netcat unzip curl libpq-dev python3-minimal python3-pip
+    bash /snapshot/install.sh apt netcat-openbsd unzip curl libpq-dev python3-minimal python3-venv
 
 # Install protoc (version pinned in bin/protoc-version.txt) and the
 # betterproto plugin (version pinned via amber/requirements.txt as a
@@ -49,6 +49,9 @@ RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
 # amber/src/main/python/proto/ before `sbt dist`.
 COPY bin/protoc-version.txt bin/protoc-version.txt
 COPY bin/python-proto-gen.sh bin/python-proto-gen.sh
+# The distribution's python3 is externally managed (PEP 668), so the betterproto
+# compiler goes into a venv, whose bin/ leads PATH for python-proto-gen.sh.
+ENV PATH=/opt/venv/bin:$PATH
 RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
     PROTOC_VERSION=$(cat bin/protoc-version.txt) \
     && case "$(uname -m)" in \
@@ -60,6 +63,7 @@ RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
     && unzip -o /tmp/protoc.zip -d /usr/local \
     && chmod +x /usr/local/bin/protoc \
     && rm /tmp/protoc.zip \
+    && /usr/bin/python3 -m venv /opt/venv \
     && bash /snapshot/install.sh pip -c amber/requirements.txt 'betterproto[compiler]' \
     && bash bin/python-proto-gen.sh
 
@@ -84,7 +88,13 @@ RUN python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined
         amber/LICENSE-binary-java \
         amber/LICENSE-binary-python
 
+<<<<<<< HEAD
 FROM docker.io/library/eclipse-temurin:17-jre-jammy@sha256:97137382c6f0c30427d9b7c44ad8b2d55ac823b0768c171d81a643ed219023c5 AS runtime
+=======
+# Ubuntu 24.04 rather than the 22.04 of the other images: Python workers run
+# this image's python3, and 24.04's is 3.12, a version pyamber's CI tests.
+FROM docker.io/library/eclipse-temurin:17-jre-noble@sha256:42ffa997e9aa15aa80d1a1046a30f581ea4ad080180cf1aaefa2c0c78e8d18d2 AS runtime
+>>>>>>> 74209e174 (chore(ci, pkg): bump base image version pins (#9788))
 
 WORKDIR /texera/amber
 
