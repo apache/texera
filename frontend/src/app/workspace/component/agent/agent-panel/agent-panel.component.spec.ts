@@ -727,7 +727,6 @@ describe("AgentPanelComponent", () => {
     class FullMockAgentService extends MockAgentService {
       // agent-chat
       public ensureWorkflowPolling = vi.fn();
-      public getAgentState = vi.fn((): Observable<AgentState> => of(AgentState.AVAILABLE));
       public getAgentStateObservable = vi.fn((): Observable<AgentState> => of(AgentState.AVAILABLE));
       public getConnectionStateObservable = vi.fn(
         (): Observable<AgentConnectionState> => of(AgentConnectionState.CONNECTED)

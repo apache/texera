@@ -200,8 +200,7 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       this.agentService.ensureWorkflowPolling(this.agentInfo.id, workflowId);
     }
 
-    // The current state, then its changes (the BehaviorSubject emits the current value first)
-    this.follow(this.agentService.getAgentState(this.agentInfo.id), state => (this.agentState = state));
+    // The BehaviorSubject emits the current state first, then its changes.
     this.follow(this.agentService.getAgentStateObservable(this.agentInfo.id), state => (this.agentState = state));
     this.follow(
       this.agentService.getConnectionStateObservable(this.agentInfo.id),
@@ -273,10 +272,6 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
     }
   }
 
-  /**
-   * Start subscribing to workflow changes from the agent.
-   * Only called when this agent tab is active.
-   */
   /** Applies each value an agent stream emits, then redraws, until this component is destroyed. */
   private follow<T>(stream: Observable<T>, apply: (value: T) => void): void {
     stream.pipe(untilDestroyed(this)).subscribe(value => {
@@ -285,6 +280,10 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
     });
   }
 
+  /**
+   * Start subscribing to workflow changes from the agent.
+   * Only called when this agent tab is active.
+   */
   private startWorkflowSubscription(): void {
     if (!this.agentInfo) {
       return;

@@ -55,7 +55,6 @@ class MockAgentService {
     (): Observable<AgentConnectionState> => this.connectionSubject.asObservable()
   );
   public reconnectAgent = vi.fn();
-  public getAgentState = vi.fn((): Observable<AgentState> => of(this.stateSubject.getValue()));
   public getAgentStateObservable = vi.fn((): Observable<AgentState> => this.stateSubject.asObservable());
   public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => this.stepsSubject.asObservable());
   public getHeadIdObservable = vi.fn((): Observable<string | null> => this.headIdSubject.asObservable());
@@ -917,6 +916,16 @@ describe("AgentChatComponent", () => {
       expect(agentService.stopGeneration).toHaveBeenCalledWith(AGENT_ID);
     });
 
+    it("redraws on a new agent state without an outside change-detection pass", () => {
+      createComponent();
+      const loading = (): Element | null => fixture.nativeElement.querySelector(".loading-message");
+      expect(loading()).toBeNull();
+
+      agentService.stateSubject.next(AgentState.GENERATING);
+
+      expect(loading()?.textContent).toContain("Thinking...");
+    });
+
     it("shows the stopping indicator while the agent stops", () => {
       createComponent();
       agentService.stateSubject.next(AgentState.STOPPING);
@@ -1045,12 +1054,36 @@ describe("AgentChatComponent", () => {
 
         clickTab("Parameters");
         expect(document.querySelectorAll("nz-input-number").length).toBe(5);
-        const paramsText = document.body.textContent ?? "";
-        expect(paramsText).toContain("Max Operator Result Character Limit");
-        expect(paramsText).toContain("Max Cell Character Limit");
-        expect(paramsText).toContain("Tool Execution Timeout (seconds)");
-        expect(paramsText).toContain("Workflow Execution Timeout (minutes)");
-        expect(paramsText).toContain("Max Steps per Message");
+        // Each row whole: nz-input-number puts the range and step on its input.
+        const rows = Array.from(document.querySelectorAll<HTMLElement>(".settings-param-item")).map(item => {
+          const input = item.querySelector("input") as HTMLInputElement;
+          return [
+            item.querySelector(".settings-param-label")?.textContent?.trim(),
+            item.querySelector(".settings-param-hint")?.textContent?.trim(),
+            input.getAttribute("aria-valuemin"),
+            input.getAttribute("aria-valuemax"),
+            input.getAttribute("step"),
+          ];
+        });
+        expect(rows).toEqual([
+          [
+            "Max Operator Result Character Limit",
+            "Max characters for operator results (uses symmetric truncation)",
+            "1000",
+            "100000",
+            "1000",
+          ],
+          ["Max Cell Character Limit", "Max characters per cell - truncates large cell values", "100", "20000", "100"],
+          [
+            "Tool Execution Timeout (seconds)",
+            "Max time for individual tool execution (1-600 seconds)",
+            "1",
+            "600",
+            "10",
+          ],
+          ["Workflow Execution Timeout (minutes)", "Max time for workflow execution (1-60 minutes)", "1", "60", "1"],
+          ["Max Steps per Message", "Maximum reasoning/tool steps per message (1-50)", "1", "50", "1"],
+        ]);
       });
 
       it("edits and saves every parameter from the Parameters tab", async () => {

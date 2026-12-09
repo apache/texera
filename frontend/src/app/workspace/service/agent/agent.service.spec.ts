@@ -1390,20 +1390,6 @@ describe("AgentService", () => {
   // State accessors: the untracked side of each (an id with no tracking entry)
   // ---------------------------------------------------------------------------
   describe("state accessors without tracking", () => {
-    it("getAgentState returns the tracked value, or UNAVAILABLE for an unknown id", () => {
-      // Subscribing to the observable getter is what creates the tracking entry.
-      service.getAgentStateObservable("agent-1").subscribe();
-      (service as any).agentStateTracking.get("agent-1").stateSubject.next(AgentState.GENERATING);
-
-      let tracked: AgentState | undefined;
-      service.getAgentState("agent-1").subscribe(s => (tracked = s));
-      expect(tracked).toBe(AgentState.GENERATING);
-
-      let unknown: AgentState | undefined;
-      service.getAgentState("ghost").subscribe(s => (unknown = s));
-      expect(unknown).toBe(AgentState.UNAVAILABLE);
-    });
-
     it("getAgentStateSnapshot returns the tracked value synchronously, or UNAVAILABLE without creating tracking", () => {
       service.getAgentStateObservable("agent-1").subscribe();
       (service as any).agentStateTracking.get("agent-1").stateSubject.next(AgentState.GENERATING);
