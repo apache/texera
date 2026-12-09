@@ -529,7 +529,7 @@ object AttributeTypeUtils extends Serializable {
       case AttributeType.INTEGER   => java.lang.Integer.valueOf(Integer.MIN_VALUE)
       case AttributeType.LONG      => java.lang.Long.valueOf(java.lang.Long.MIN_VALUE)
       case AttributeType.DOUBLE    => java.lang.Double.valueOf(java.lang.Double.NEGATIVE_INFINITY)
-      case AttributeType.TIMESTAMP => new Timestamp(0L)
+      case AttributeType.TIMESTAMP => new Timestamp(java.lang.Long.MIN_VALUE)
       case AttributeType.BINARY    => Array.emptyByteArray
       case _ =>
         throw new UnsupportedOperationException(

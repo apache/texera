@@ -39,6 +39,8 @@ import org.apache.texera.amber.operator.projection.{AttributeUnit, ProjectionOpD
 import org.apache.texera.amber.operator.sort.{SortCriteriaUnit, SortOpDesc, SortPreference}
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
+import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
+import org.apache.texera.amber.operator.udf.r.RUDFOpDesc
 import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor, TestOperators}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
@@ -121,8 +123,8 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   /**
     * A test-only Python operator whose code generation fails with a
     * whitespace-padded message. No shipped operator raises a padded message, so
-    * this is the only way to pin the compiler's regex-group + `trim` extraction
-    * of the marker's payload.
+    * this is the only way to pin the compiler's strip-the-marker + `trim`
+    * extraction of the marker's payload.
     */
   private class PaddedFailurePyOp extends PythonOperatorDescriptor {
     override def asSource(): Boolean = true
@@ -141,13 +143,93 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       )
   }
 
-  private val realCsvPath =
-    "workflow-compiling-service/src/test/resources/country_sales_small.csv"
+  /** A test-only Python operator whose generated code mentions the marker in a comment. */
+  private class MarkerInCommentPyOp extends PythonOperatorDescriptor {
+    override def asSource(): Boolean = true
+    override def generatePythonCode(): String =
+      "x = 1\n# a note about #EXCEPTION DURING CODE GENERATION: markers\nyield x\n"
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "marker-in-comment",
+        "mentions the marker inside its own code",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List.empty,
+        List(OutputPort())
+      )
+  }
+
+  /** A test-only Python operator whose code generation throws an exception with no message. */
+  private class NullMessageFailurePyOp extends PythonOperatorDescriptor {
+    override def asSource(): Boolean = true
+    override def generatePythonCode(): String = throw new RuntimeException()
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "null-message",
+        "raises an exception without a message during code generation",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List.empty,
+        List(OutputPort())
+      )
+  }
+
+  /** A test-only Python operator whose code generation fails with a multi-line message. */
+  private class MultiLineFailurePyOp extends PythonOperatorDescriptor {
+    override def asSource(): Boolean = true
+    override def generatePythonCode(): String =
+      throw new RuntimeException("first line of the failure\nsecond line of the failure")
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "multi-line",
+        "raises a multi-line message during code generation",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List.empty,
+        List(OutputPort())
+      )
+  }
+
+  /** A test-only Python operator whose code generation fails with a CRLF multi-line message. */
+  private class CrlfFailurePyOp extends PythonOperatorDescriptor {
+    override def asSource(): Boolean = true
+    override def generatePythonCode(): String =
+      throw new RuntimeException("first line\r\nsecond line")
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "crlf",
+        "raises a CRLF multi-line message during code generation",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List.empty,
+        List(OutputPort())
+      )
+  }
+
+  private def rUdfOp(code: String): RUDFOpDesc = {
+    val op = new RUDFOpDesc()
+    op.code = code
+    op
+  }
+
+  private def pythonUdfOp(code: String): PythonUDFOpDescV2 = {
+    val op = new PythonUDFOpDescV2()
+    op.code = code
+    op
+  }
 
   // -------------------- happy path --------------------
 
   "WorkflowCompiler" should "produce a populated physicalPlan and no errors for a well-formed plan" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val proj = projectOp(List("Region", "Total Profit"))
     val result = newCompiler().compile(
       LogicalPlanPojo(
@@ -180,7 +262,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     // WorkflowCompilationResourceSpec as an HTTP test, but the property being
     // pinned is compiler-level (schema propagation) — the REST envelope adds
     // no signal.
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val proj = projectOp(List("Region", "Total Profit"))
     val limit1 = limitOp(10)
     val filter1 =
@@ -349,7 +431,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "accumulate a per-operator error when projection references a non-existent attribute" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val badProjection = projectOp(List("DoesNotExist"))
 
     val result = newCompiler().compile(
@@ -434,7 +516,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
   // Re-anchor the subject after the sub-section.
   "WorkflowCompiler" should "accumulate a per-operator error when a Python operator's code generation fails" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val unconfiguredSort = sortOp() // no sort keys -> generatePythonCode throws
 
     val result = newCompiler().compile(
@@ -481,7 +563,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "attribute each Python code-generation failure to its own logical operator" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val noKeys = sortOp()
     val blankKey = sortOp("" -> SortPreference.ASC)
 
@@ -550,7 +632,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
     // `message` is the RuntimeException's toString, so the extracted payload is
     // the tail of it: exactly the raised message with its padding removed, and
-    // with the marker itself stripped off by the regex.
+    // with the marker itself stripped off.
     val message = result.operatorIdToError(padded.operatorIdentifier).message
     assert(
       message.endsWith("Operator is not configured properly: padded codegen failure"),
@@ -571,7 +653,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "report no code-generation error for a well-formed Python operator" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val configuredSort = sortOp("Region" -> SortPreference.ASC)
 
     val result = newCompiler().compile(
@@ -601,11 +683,183 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(sortPhysicalOps.forall(!_.getCode.contains("#EXCEPTION DURING CODE GENERATION")))
   }
 
+  it should "compile a Python UDF whose own code mentions the marker in a comment" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val udf = pythonUdfOp(
+      "from pytexera import *\n" +
+        "\n" +
+        "# NOTE: #EXCEPTION DURING CODE GENERATION: this is only a comment\n" +
+        "class ProcessTupleOperator(UDFOperatorV2):\n" +
+        "    @overrides\n" +
+        "    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:\n" +
+        "        yield tuple_\n"
+    )
+
+    val result = newCompiler().compile(
+      LogicalPlanPojo(
+        operators = List(csv, udf),
+        links = List(
+          LogicalLink(
+            csv.operatorIdentifier,
+            PortIdentity(0),
+            udf.operatorIdentifier,
+            PortIdentity(0)
+          )
+        ),
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    assert(result.physicalPlan.isDefined, "a valid UDF must keep the physical plan")
+    // The user's script is the operator's code as-is, so the comment did reach the check.
+    val udfPhysicalOps = result.physicalPlan.get.getPhysicalOpsOfLogicalOp(udf.operatorIdentifier)
+    assert(udfPhysicalOps.nonEmpty)
+    assert(udfPhysicalOps.forall(_.isPythonBased))
+    assert(udfPhysicalOps.forall(_.getCode.contains("#EXCEPTION DURING CODE GENERATION")))
+  }
+
+  it should "ignore the marker when it is not at the start of a Python operator's code" in {
+    val op = new MarkerInCommentPyOp
+
+    val result = newCompiler().compile(
+      LogicalPlanPojo(
+        operators = List(op),
+        links = List.empty,
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    assert(result.physicalPlan.isDefined)
+  }
+
+  it should "report the exception type when a code-generation failure has no message" in {
+    val op = new NullMessageFailurePyOp
+
+    val result = newCompiler().compile(
+      LogicalPlanPojo(
+        operators = List(op),
+        links = List.empty,
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    val message = result.operatorIdToError(op.operatorIdentifier).message
+    assert(
+      message.endsWith("Operator is not configured properly: java.lang.RuntimeException"),
+      s"unexpected message: [$message]"
+    )
+  }
+
+  it should "report every line of a multi-line code-generation failure message" in {
+    val op = new MultiLineFailurePyOp
+
+    val result = newCompiler().compile(
+      LogicalPlanPojo(
+        operators = List(op),
+        links = List.empty,
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    val message = result.operatorIdToError(op.operatorIdentifier).message
+    assert(
+      message.endsWith(
+        "Operator is not configured properly: first line of the failure\nsecond line of the failure"
+      ),
+      s"unexpected message: [$message]"
+    )
+  }
+
+  it should "still report a Python UDF whose code starts with the marker" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val udf = pythonUdfOp("#EXCEPTION DURING CODE GENERATION: user wrote this")
+
+    val result = newCompiler().compile(
+      LogicalPlanPojo(
+        operators = List(csv, udf),
+        links = List(
+          LogicalLink(
+            csv.operatorIdentifier,
+            PortIdentity(0),
+            udf.operatorIdentifier,
+            PortIdentity(0)
+          )
+        ),
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    // The marker at the very start of the code is indistinguishable from a failed generation.
+    val message = result.operatorIdToError(udf.operatorIdentifier).message
+    assert(
+      message.endsWith("Operator is not configured properly: user wrote this"),
+      s"unexpected message: [$message]"
+    )
+    assert(result.physicalPlan.isEmpty)
+  }
+
+  it should "compile an R UDF whose own code mentions the marker in a comment" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val udf = rUdfOp(
+      "# NOTE: #EXCEPTION DURING CODE GENERATION: this is only a comment\n" +
+        "function(t) t\n"
+    )
+
+    val result = newCompiler().compile(
+      LogicalPlanPojo(
+        operators = List(csv, udf),
+        links = List(
+          LogicalLink(
+            csv.operatorIdentifier,
+            PortIdentity(0),
+            udf.operatorIdentifier,
+            PortIdentity(0)
+          )
+        ),
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    assert(result.physicalPlan.isDefined, "a valid R UDF must keep the physical plan")
+    val udfPhysicalOps = result.physicalPlan.get.getPhysicalOpsOfLogicalOp(udf.operatorIdentifier)
+    assert(udfPhysicalOps.nonEmpty)
+    assert(udfPhysicalOps.forall(_.isPythonBased), "R UDFs go through the same check")
+    assert(udfPhysicalOps.forall(_.getCode.contains("#EXCEPTION DURING CODE GENERATION")))
+  }
+
+  it should "report a CRLF multi-line code-generation failure message in full" in {
+    val op = new CrlfFailurePyOp
+
+    val result = newCompiler().compile(
+      LogicalPlanPojo(
+        operators = List(op),
+        links = List.empty,
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    val message = result.operatorIdToError(op.operatorIdentifier).message
+    assert(
+      message.endsWith("Operator is not configured properly: first line\r\nsecond line"),
+      s"unexpected message: [$message]"
+    )
+  }
+
   it should "not subject non-Python operators to the code-generation check" in {
     // Non-Python operators carry no code at all — `getCode` throws
     // IllegalAccessError on them — so the check must stay behind the
     // `isPythonBased` guard or every Scala operator would fail to compile.
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val filter = filterOp(new FilterPredicate("Region", ComparisonType.EQUAL_TO, "Asia"))
 
     val result = newCompiler().compile(
@@ -799,7 +1053,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "return a defined physicalPlan for a well-formed plan" in {
     // The execution path calls `physicalPlan.get` on the result, so a strict
     // success must always carry a plan.
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val proj = projectOp(List("Region", "Total Profit"))
 
     val result = newCompiler().compile(
@@ -829,7 +1083,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     // collected. Strict must fail fast on it too — otherwise the plan would be
     // launched and only fail at runtime. The lenient counterpart above turns
     // the same failure into a per-operator error instead.
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val badProjection = projectOp(List("DoesNotExist"))
 
     val ex = intercept[Throwable] {
@@ -858,7 +1112,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     // The execution path passes no error buffer, so the marker found in the
     // generated code must abort the compile instead of being collected. The
     // lenient counterpart above turns the same marker into a per-operator error.
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val unconfiguredSort = sortOp()
 
     val ex = intercept[RuntimeException] {
@@ -885,7 +1139,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "not throw for a well-formed Python operator" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val configuredSort = sortOp("Region" -> SortPreference.DESC)
 
     val result = newCompiler().compile(
@@ -972,7 +1226,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   "WorkflowCompiler" should "keep a '$AAPL' on a Filter outside every loop block the literal it is on main" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val filter = parsed(
       """{"predicates":[{"attribute":"Region","condition":"=","value":"$AAPL"}],"operatorType":"Filter"}"""
     )
@@ -987,7 +1241,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "report a typed '$n' outside every loop block, naming the property and the variable" in {
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val limit = parsed("""{"limit":"$n","operatorType":"Limit"}""")
     val plan = pojo(List(csv, limit), List(linked(csv, limit)))
     val message = "Limit refers to loop variables (/limit -> $n), but is not inside a loop block"
@@ -1052,7 +1306,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "report a reference inside a loop block on an operator whose code is generated" in {
     // Sort generates its Python from its properties before the loop runs; outside every block
     // "$USD" is the column name it is on main.
-    val csv = csvOp(realCsvPath)
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val start = loopStartOp()
     val sortJson =
       """{"attributes":[{"attribute":"$%s","sortPreference":"ASC"}],"operatorType":"Sort"}"""

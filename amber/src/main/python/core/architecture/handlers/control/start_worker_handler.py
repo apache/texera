@@ -54,46 +54,30 @@ class StartWorkerHandler(ControlHandler):
             )
             self.context.input_manager.register_input(input_channel_id, port_id)
             self.context.current_input_channel_id = input_channel_id
-            self.context.input_queue.put(
-                ECMElement(
-                    tag=input_channel_id,
-                    payload=EmbeddedControlMessage(
-                        EmbeddedControlMessageIdentity("StartChannel"),
-                        EmbeddedControlMessageType.NO_ALIGNMENT,
-                        [],
-                        {
-                            input_channel_id.to_worker_id.name: ControlInvocation(
-                                "StartChannel",
-                                ControlRequest(empty_request=EmptyRequest()),
-                                AsyncRpcContext(
-                                    ActorVirtualIdentity(), ActorVirtualIdentity()
-                                ),
-                                -1,
-                            )
-                        },
-                    ),
+            for method, alignment in (
+                ("StartChannel", EmbeddedControlMessageType.NO_ALIGNMENT),
+                ("EndChannel", EmbeddedControlMessageType.PORT_ALIGNMENT),
+            ):
+                self.context.input_queue.put(
+                    ECMElement(
+                        tag=input_channel_id,
+                        payload=EmbeddedControlMessage(
+                            EmbeddedControlMessageIdentity(method),
+                            alignment,
+                            [],
+                            {
+                                input_channel_id.to_worker_id.name: ControlInvocation(
+                                    method,
+                                    ControlRequest(empty_request=EmptyRequest()),
+                                    AsyncRpcContext(
+                                        ActorVirtualIdentity(), ActorVirtualIdentity()
+                                    ),
+                                    -1,
+                                )
+                            },
+                        ),
+                    )
                 )
-            )
-            self.context.input_queue.put(
-                ECMElement(
-                    tag=input_channel_id,
-                    payload=EmbeddedControlMessage(
-                        EmbeddedControlMessageIdentity("EndChannel"),
-                        EmbeddedControlMessageType.PORT_ALIGNMENT,
-                        [],
-                        {
-                            input_channel_id.to_worker_id.name: ControlInvocation(
-                                "EndChannel",
-                                ControlRequest(empty_request=EmptyRequest()),
-                                AsyncRpcContext(
-                                    ActorVirtualIdentity(), ActorVirtualIdentity()
-                                ),
-                                -1,
-                            )
-                        },
-                    ),
-                )
-            )
         elif self.context.input_manager.get_input_port_mat_reader_threads():
             self.context.input_manager.start_input_port_mat_reader_threads()
 

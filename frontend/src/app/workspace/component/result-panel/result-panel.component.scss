@@ -40,35 +40,33 @@
     0 1px 5px #0000001f;
 }
 
-// make modal body scrollable and modal size fixed
-.modal-body {
-  min-height: calc(50vh);
-  overflow-y: auto !important;
-}
-// change the internal color of pretty json of the result details
-
-$type-colors: (
-  string: black,
-  number: #27837a,
-  boolean: #751866,
-  date: #10536d,
-  array: #999,
-  object: #999,
-  function: #999,
-  "null": #fff,
-  undefined: #fff,
-);
-
 #content {
   overflow-y: auto;
   padding-top: 38px;
   width: inherit;
   height: inherit;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
 }
 
-.result-content,
+// the tabs take the room under the title
+#content > .result-content {
+  flex: 1 1 0;
+  min-height: 0;
+  box-sizing: border-box;
+  // the collapse button sits over the panel's bottom-left corner
+  padding: 8px 8px 36px;
+}
+
+// and each tab's content fills them; the tab panes keep their own display, which hides the tab not chosen
 :host ::ng-deep .result-content .ant-tabs-content,
 :host ::ng-deep .result-content .ant-tabs-tabpane {
+  height: 100%;
+}
+
+// height only: the console lays out its own list, and a display here would override it
+.tab-content {
   height: 100%;
 }
 
