@@ -47,7 +47,7 @@ import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
   * Spec for [[ComputingUnitAccessResource]] with sharing ENABLED, backed by an embedded
   * Postgres (via [[MockTexeraDB]]). Covers the endpoints — grantAccess, revokeAccess,
   * getComputingUnitAccessList, getOwner — and the companion-object privilege helpers
-  * (isOwner / getPrivilege / hasReadAccess / hasWriteAccess).
+  * (isOwner / hasReadAccess / hasWriteAccess).
   *
   * The suite runs with COMPUTING_UNIT_SHARING_ENABLED=true (set in build.sbt), which
   * `ensureSharingIsEnabled()` requires; the first case asserts this so a missing env var
@@ -106,6 +106,15 @@ class ComputingUnitAccessResourceSpec
 
   private def accessEmails(cuid: Integer): List[String] =
     accessResource.getComputingUnitAccessList(ownerSession, cuid).map(_.email)
+
+  private def accessRow(uid: Integer): Option[PrivilegeEnum] =
+    Option(
+      getDSLContext
+        .select(COMPUTING_UNIT_USER_ACCESS.PRIVILEGE)
+        .from(COMPUTING_UNIT_USER_ACCESS)
+        .where(COMPUTING_UNIT_USER_ACCESS.CUID.eq(cuid).and(COMPUTING_UNIT_USER_ACCESS.UID.eq(uid)))
+        .fetchOne(COMPUTING_UNIT_USER_ACCESS.PRIVILEGE)
+    )
 
   /** Inserts an access row directly, bypassing the grant endpoint, to set up helper tests. */
   private def grantDirectly(uid: Integer, privilege: PrivilegeEnum): Unit = {
@@ -187,10 +196,21 @@ class ComputingUnitAccessResourceSpec
     accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.READ)
     accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.WRITE)
 
+<<<<<<< HEAD
     val entries = accessResource.getComputingUnitAccessList(ownerSession, cuid)
     entries should have size 1
     entries.head.email shouldEqual granteeUser.getEmail
     entries.head.privilege shouldEqual PrivilegeEnum.WRITE
+=======
+    grantedPrivileges shouldBe List((granteeUser.getEmail, PrivilegeEnum.WRITE))
+  }
+
+  it should "refuse to change the owner's privilege" in {
+    grantDirectly(granteeUser.getUid, PrivilegeEnum.WRITE)
+
+    forbidden(grant(ownerUser.getEmail, caller = new SessionUser(granteeUser)))
+    accessRow(ownerUser.getUid) shouldBe None
+>>>>>>> 22dcfcfb2 (fix(computing-unit, access-control): ignore computing-unit grants while sharing is disabled (#9234))
   }
 
   it should "reject a caller without write access with a 403" in {
@@ -222,6 +242,17 @@ class ComputingUnitAccessResourceSpec
     ex.getMessage should include("User with the given email does not exist")
   }
 
+<<<<<<< HEAD
+=======
+  it should "refuse to revoke the owner's access" in {
+    grantDirectly(granteeUser.getUid, PrivilegeEnum.WRITE)
+    grantDirectly(ownerUser.getUid, PrivilegeEnum.WRITE)
+
+    forbidden(accessResource.revokeAccess(new SessionUser(granteeUser), cuid, ownerUser.getEmail))
+    accessRow(ownerUser.getUid) shouldBe Some(PrivilegeEnum.WRITE)
+  }
+
+>>>>>>> 22dcfcfb2 (fix(computing-unit, access-control): ignore computing-unit grants while sharing is disabled (#9234))
   it should "reject a caller without write access with a 403" in {
     accessResource.grantAccess(ownerSession, cuid, granteeUser.getEmail, PrivilegeEnum.READ)
 
@@ -261,16 +292,6 @@ class ComputingUnitAccessResourceSpec
     ComputingUnitAccessResource.isOwner(cuid, ownerUser.getUid) shouldBe true
     ComputingUnitAccessResource.isOwner(cuid, strangerUser.getUid) shouldBe false
     ComputingUnitAccessResource.isOwner(nonExistentCuid, ownerUser.getUid) shouldBe false
-  }
-
-  "getPrivilege" should "return null without a grant and the granted privilege otherwise" in {
-    ComputingUnitAccessResource.getPrivilege(cuid, strangerUser.getUid) shouldBe null
-
-    grantDirectly(granteeUser.getUid, PrivilegeEnum.READ)
-    ComputingUnitAccessResource.getPrivilege(
-      cuid,
-      granteeUser.getUid
-    ) shouldEqual PrivilegeEnum.READ
   }
 
   "the owner" should "have both read and write access" in {
