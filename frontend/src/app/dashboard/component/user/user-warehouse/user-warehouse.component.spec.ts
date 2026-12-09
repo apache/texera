@@ -20,6 +20,7 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { CloudServerOutline, DeleteOutline, FileAddOutline } from "@ant-design/icons-angular/icons";
+import { provideNzNoAnimation } from "ng-zorro-antd/core/animation";
 import { NzIconModule } from "ng-zorro-antd/icon";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { NEVER, Subject, of, throwError } from "rxjs";
@@ -76,6 +77,10 @@ describe("UserWarehouseComponent", () => {
     await TestBed.configureTestingModule({
       imports: [UserWarehouseComponent, NzIconModule.forChild([FileAddOutline, CloudServerOutline, DeleteOutline])],
       providers: [
+        // The child create modal renders an <nz-modal>. ng-zorro's modal waits for an animationend that
+        // jsdom never fires, so a closed modal would never be detached; the no-animation mode closes it
+        // at once.
+        provideNzNoAnimation(),
         NzModalService,
         { provide: WarehouseService, useValue: warehouseServiceSpy as unknown as WarehouseService },
         { provide: NotificationService, useValue: notificationSpy as unknown as NotificationService },

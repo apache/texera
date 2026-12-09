@@ -22,6 +22,7 @@ import { NgModel } from "@angular/forms";
 import { CdkVirtualScrollViewport } from "@angular/cdk/scrolling";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { CuImage, CuImageService } from "../../../dashboard/service/admin/cu-image/cu-image.service";
+import { provideNzNoAnimation } from "ng-zorro-antd/core/animation";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { of, throwError } from "rxjs";
 import { HttpErrorResponse } from "@angular/common/http";
@@ -115,6 +116,9 @@ describe("ComputingUnitCreateModalComponent", () => {
 
     await TestBed.configureTestingModule({
       providers: [
+        // ng-zorro's modal waits for an animationend that jsdom never fires, so a closed modal would
+        // never be detached; the no-animation mode closes it at once.
+        provideNzNoAnimation(),
         { provide: CuImageService, useValue: mockCuImageService },
         // The real NzModalService is required here: the declarative <nz-modal>
         // in this component's template delegates opening to NzModalService.create(),
