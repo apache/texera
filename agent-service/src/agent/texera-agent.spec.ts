@@ -289,15 +289,23 @@ describe("TexeraAgent", () => {
       expect(agent.getState()).toBe(AgentState.STOPPING);
     });
 
-    test("destroy drops the steps and the subscribers", () => {
+    test("destroy drops the steps, the results and the subscribers", () => {
       addStep(agent, makeStep("a", INITIAL_STEP_ID));
+      agent.getWorkflowResultState().set("op-1", INITIAL_STEP_ID, completedSummary([{ a: 1 }]));
       agent.addClient({ id: 1 });
 
       agent.destroy();
 
       expect(agent.getAllSteps()).toEqual([]);
       expect(agent.getReActSteps()).toEqual([]);
+      expect(agent.getWorkflowResultState().getAllVisible().size).toBe(0);
       expect(agent.getClients().size).toBe(0);
+    });
+
+    test("destroy on an idle agent leaves it available", () => {
+      agent.destroy();
+
+      expect(agent.getState()).toBe(AgentState.AVAILABLE);
     });
   });
 });
@@ -793,6 +801,42 @@ describe("sendMessage", () => {
     expect(agent.getHead()).toBe(agent.getAllSteps()[2].id);
   });
 
+  test("destroy() mid-run aborts the run and prevents the next model call", async () => {
+    // Deleting an agent destroys it. A run still in flight must not go on calling the model and
+    // executing operators with the user's token after the agent is gone.
+    let agent!: TexeraAgent;
+    let signal: AbortSignal | undefined;
+    const announced: string[] = [];
+    const model = new MockLanguageModelV4({
+      doGenerate: async ({ abortSignal }) => {
+        signal = abortSignal;
+        agent.destroy();
+        return {
+          content: [
+            { type: "tool-call", toolCallId: "c1", toolName: "deleteOperator", input: '{"operatorId":"ghost"}' },
+          ],
+          finishReason: finish("tool-calls"),
+          usage: usage(5, 5),
+          warnings: [],
+        } as any;
+      },
+    });
+    agent = makeAgentWith(model);
+    agent.setStepCallback(step => announced.push(step.content));
+    const deleteExecute = spyOn((agent as any).tools.deleteOperator, "execute");
+    const res = await agent.sendMessage("go");
+    expect(signal?.aborted).toBe(true);
+    expect(model.doGenerateCalls).toHaveLength(1);
+    expect(res.stopped).toBe(true);
+    expect(res.messages).toEqual([]);
+    // The tool call in the answer that raced the destroy does not run.
+    expect(deleteExecute).not.toHaveBeenCalled();
+    // Steps the run records after the destroy reach no subscriber and are not kept.
+    expect(announced).toEqual(["go"]);
+    expect(agent.getAllSteps()).toEqual([]);
+    expect(agent.getState()).toBe(AgentState.AVAILABLE);
+  });
+
   test("mid-run state is GENERATING", async () => {
     let release!: () => void;
     const gate = new Promise<void>(r => (release = r));
@@ -970,6 +1014,142 @@ describe("delegate mode", () => {
     }
   });
 
+<<<<<<< HEAD
+=======
+  test("sends only native messages in delegate mode too, and get_workflow reports the filed result", async () => {
+    dispatch(okExec);
+    const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
+      isValid: true,
+    } as any);
+    try {
+      const model = scriptedModel([
+        { call: "modifyOperator", input: { operatorId: "op-1", summary: "renamed" } },
+        { call: "get_workflow", input: {} },
+        "done",
+        "again",
+      ]);
+      const agent = makeAgentWith(model);
+      agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+      await agent.sendMessage("modify it");
+      await agent.sendMessage("and now?");
+      const calls = (model as any).doGenerateCalls.map(promptOf);
+      expect(calls).toHaveLength(4);
+      for (let i = 1; i < calls.length; i++) expect(calls[i].slice(0, calls[i - 1].length)).toEqual(calls[i - 1]);
+      expect(calls[3].filter((m: any) => "user" in m).map((m: any) => m.user)).toEqual(["modify it", "and now?"]);
+      // The modify executed op-1, and renaming it does not make that result outdated.
+      const listing = lastOf(calls[2]).tool[0].output.value;
+      expect(listing).toContain("### Operator `op-1` (CSVFileScan)\nSummary: renamed");
+      expect(listing).toContain("Result: 1 row, 1 column");
+    } finally {
+      vSpy.mockRestore();
+    }
+  });
+
+  test("get_operator_result returns a filed result without executing anything", async () => {
+    dispatch(okExec);
+    const model = scriptedModel([{ call: "get_operator_result", input: { operatorId: "op-1" } }, "ok"]);
+    const agent = makeAgentWith(model);
+    agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+    agent.getWorkflowResultState().set("op-1", INITIAL_STEP_ID, completedSummary([{ z: 9 }]));
+    await agent.sendMessage("what was the result?");
+    expect(urls.filter(u => u.includes("/api/execution/"))).toEqual([]);
+    expect(agent.getAllSteps()[1].toolResults?.[0].output).toBe(
+      "Latest result of operator op-1:\nOutput table shape: (1, 1)\n\tz\n0\t9"
+    );
+  });
+
+  test("a turn stopped while the changed operator executes keeps the change and ends as stopped", async () => {
+    let agent!: TexeraAgent;
+    dispatch(okExec);
+    const routed = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
+      if (!String(u).includes("/api/execution/")) return routed(u, init);
+      agent.stop();
+      throw Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
+    }) as any);
+    const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
+      isValid: true,
+    } as any);
+    try {
+      agent = makeAgentWith(
+        scriptedModel([{ call: "modifyOperator", input: { operatorId: "op-1", summary: "renamed" } }, "d"])
+      );
+      agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+      const res = await agent.sendMessage("modify it");
+      const steps = agent.getAllSteps();
+      expect(res.stopped).toBe(true);
+      expect(steps.map(step => step.content)).toEqual(["modify it", "", "Generation stopped by user."]);
+      expect(steps[1].toolResults).toEqual([
+        {
+          toolCallId: "c1",
+          output: "Operator op-1 modified\n[ERROR] Execution did not finish: The operation was aborted.",
+          isError: false,
+        },
+      ]);
+      expect(agent.getWorkflowState().getOperator("op-1")?.customDisplayName).toBe("renamed");
+      expect(agent.getWorkflowResultState().get("op-1")).toBeUndefined();
+    } finally {
+      vSpy.mockRestore();
+    }
+  });
+
+  test("destroying the agent while the changed operator executes aborts the execution", async () => {
+    let agent!: TexeraAgent;
+    dispatch(okExec);
+    const routed = fetchSpy.getMockImplementation()!;
+    // The execution request hangs until its signal aborts, so the run ends only if destroy()
+    // reaches the in-flight request.
+    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
+      if (!String(u).includes("/api/execution/")) return routed(u, init);
+      urls.push(String(u));
+      setTimeout(() => agent.destroy(), 0);
+      return new Promise((_, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }))
+        )
+      );
+    }) as any);
+    const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
+      isValid: true,
+    } as any);
+    try {
+      const model = scriptedModel([{ call: "modifyOperator", input: { operatorId: "op-1", summary: "renamed" } }, "d"]);
+      agent = makeAgentWith(model);
+      agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+      const res = await agent.sendMessage("modify it");
+      expect(res.stopped).toBe(true);
+      expect(model.doGenerateCalls).toHaveLength(1);
+      expect(urls.filter(u => u.includes("/api/execution/"))).toHaveLength(1);
+    } finally {
+      vSpy.mockRestore();
+    }
+  });
+
+  test("destroying the agent during the first turn's workflow refresh ends the turn before any model call", async () => {
+    let agent!: TexeraAgent;
+    let refreshSignal: AbortSignal | undefined;
+    dispatch(okExec);
+    const routed = fetchSpy.getMockImplementation()!;
+    // The refresh resolves after the destroy, as a backend that ignores the abort would.
+    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
+      if (String(u).endsWith("/api/workflow/7")) {
+        refreshSignal = init?.signal ?? undefined;
+        agent.destroy();
+      }
+      return routed(u, init);
+    }) as any);
+    const model = scriptedModel(["never"]);
+    agent = makeAgentWith(model);
+    agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
+    const res = await agent.sendMessage("go");
+    expect(refreshSignal?.aborted).toBe(true);
+    expect(res.stopped).toBe(true);
+    expect(model.doGenerateCalls).toHaveLength(0);
+    expect(agent.getWorkflowState().getWorkflowContent().operators).toEqual([]);
+    expect(agent.getAllSteps()).toEqual([]);
+  });
+
+>>>>>>> a0b42233b (fix(agent-service): abort the in-flight run when an agent is deleted (#9864))
   test("executeOperator tool keys its result at the current head (the user step)", async () => {
     // The contrast with the previous test is the point: an explicit executeOperator call has no agent
     // step of its own yet, so its result belongs at the head rather than at a step that follows it.
