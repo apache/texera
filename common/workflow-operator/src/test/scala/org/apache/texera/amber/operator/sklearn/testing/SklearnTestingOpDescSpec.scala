@@ -27,6 +27,21 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 class SklearnTestingOpDescSpec extends OperatorDescSpec {
 
+  private def testing(model: String = "model", target: String = "y"): SklearnTestingOpDesc = {
+    val d = new SklearnTestingOpDesc
+    d.model = model
+    d.target = target
+    d
+  }
+
+  private def metricSchema(d: SklearnTestingOpDesc): Schema =
+    d.getOutputSchemas(Map(PortIdentity() -> Schema().add("x", AttributeType.STRING)))(
+      d.operatorInfo.outputPorts.head.id
+    )
+
+  private def checkMetrics(schema: Schema, names: String*): Unit =
+    names.foreach(name => schema.getAttribute(name).getType shouldBe AttributeType.DOUBLE)
+
   "SklearnTestingOpDesc.operatorInfo" should
     "advertise the name, Sklearn group, and a model/data 2-in 1-out shape" in {
     val info = (new SklearnTestingOpDesc).operatorInfo
@@ -47,31 +62,19 @@ class SklearnTestingOpDescSpec extends OperatorDescSpec {
   "SklearnTestingOpDesc.getOutputSchemas" should
     "append the classification metric columns for the default (non-regression) case" in {
     val d = new SklearnTestingOpDesc
-    val input = Schema().add("x", AttributeType.STRING)
-    val schema =
-      d.getOutputSchemas(Map(PortIdentity() -> input))(d.operatorInfo.outputPorts.head.id)
+    val schema = metricSchema(d)
     schema.getAttribute("x").getType shouldBe AttributeType.STRING
-    schema.getAttribute("accuracy").getType shouldBe AttributeType.DOUBLE
-    schema.getAttribute("f1").getType shouldBe AttributeType.DOUBLE
-    schema.getAttribute("precision").getType shouldBe AttributeType.DOUBLE
-    schema.getAttribute("recall").getType shouldBe AttributeType.DOUBLE
+    checkMetrics(schema, "accuracy", "f1", "precision", "recall")
   }
 
   it should "append the regression metric columns when isRegression is true" in {
     val d = new SklearnTestingOpDesc
     d.isRegression = true
-    val input = Schema().add("x", AttributeType.STRING)
-    val schema =
-      d.getOutputSchemas(Map(PortIdentity() -> input))(d.operatorInfo.outputPorts.head.id)
-    schema.getAttribute("R2").getType shouldBe AttributeType.DOUBLE
-    schema.getAttribute("RMSE").getType shouldBe AttributeType.DOUBLE
-    schema.getAttribute("MAE").getType shouldBe AttributeType.DOUBLE
+    checkMetrics(metricSchema(d), "R2", "RMSE", "MAE")
   }
 
   "SklearnTestingOpDesc.generatePythonCode" should "emit the scorer tuple operator" in {
-    val d = new SklearnTestingOpDesc
-    d.model = "model"
-    d.target = "y"
+    val d = testing()
     val code = d.generatePythonCode()
     code should include("class ProcessTupleOperator(UDFOperatorV2)")
     code should include("from sklearn.metrics import")
@@ -81,9 +84,7 @@ class SklearnTestingOpDescSpec extends OperatorDescSpec {
   // Both paths hand predict the frame itself. Asserted as text because the
   // executor's own block is only ever run inside the engine.
   it should "keep the feature frame two dimensional in both paths" in {
-    val d = new SklearnTestingOpDesc
-    d.model = "model"
-    d.target = "y"
+    val d = testing()
     d.generatePythonCode() should include("model.predict(X)")
     d.generatePythonCode() should not include "squeeze"
     d.generateStandaloneCode() should include("model.predict(X)")
@@ -93,9 +94,7 @@ class SklearnTestingOpDescSpec extends OperatorDescSpec {
   // The scores are computed over the rows the model can be applied to, the way
   // COUNT and MIN are computed over the rows that have a value.
   it should "drop rows with missing values before scoring" in {
-    val d = new SklearnTestingOpDesc
-    d.model = "model"
-    d.target = "y"
+    val d = testing()
     d.generatePythonCode() should include("Table(self.data).dropna()")
   }
 
@@ -103,9 +102,7 @@ class SklearnTestingOpDescSpec extends OperatorDescSpec {
   // estimator cannot fit for the same reason the fitting operators do, and leave
   // out the same columns: a model fitted without them refuses a frame naming them.
   it should "narrow the features to the columns an estimator can fit" in {
-    val d = new SklearnTestingOpDesc
-    d.model = "model"
-    d.target = "y"
+    val d = testing()
     Seq(d.generatePythonCode(), d.generateStandaloneCode()).foreach { code =>
       code should include("""_fittable = X.select_dtypes(include=["number", "bool"])""")
       code should include("""print("Ignoring columns an estimator cannot fit:", _ignored)""")
@@ -115,10 +112,8 @@ class SklearnTestingOpDescSpec extends OperatorDescSpec {
 
   "SklearnTestingOpDesc" should
     "round-trip its config fields through the polymorphic base" in {
-    val d = new SklearnTestingOpDesc
+    val d = testing("m", "t")
     d.isRegression = true
-    d.model = "m"
-    d.target = "t"
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"SklearnTesting\"")
     val r = restore[SklearnTestingOpDesc](json)

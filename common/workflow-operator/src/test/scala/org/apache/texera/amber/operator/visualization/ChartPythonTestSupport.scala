@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.operator.visualization
 
-import org.apache.texera.amber.util.PythonTestSupport.{requirePython, withDriver}
+import org.apache.texera.amber.util.PythonTestSupport.{pytexeraTableStub, requirePython, withDriver}
 import org.scalatest.Assertions.withClue
 import org.scalatest.matchers.should.Matchers._
 
@@ -53,18 +53,7 @@ private[visualization] object ChartPythonTestSupport {
          |from typing import Iterator, Optional
          |
          |import pandas as pd
-         |${setupBlock}class UDFTableOperator:
-         |    def decode_python_template(self, data):
-         |        return base64.b64decode(data).decode("utf-8")
-         |
-         |stub = types.ModuleType("pytexera")
-         |stub.UDFTableOperator = UDFTableOperator
-         |stub.overrides = lambda fn: fn
-         |stub.Table = pd.DataFrame
-         |stub.TableLike = object
-         |stub.Iterator = Iterator
-         |stub.Optional = Optional
-         |sys.modules["pytexera"] = stub
+         |${setupBlock}$pytexeraTableStub
          |
          |ns = {"__name__": "$moduleName"}
          |with open(sys.argv[1], encoding="utf-8") as f:

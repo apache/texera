@@ -65,6 +65,10 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
     hp
   }
 
+  private def fixedNeighbors = hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5")
+  private def neighborsFromColumn =
+    hyperParam("n_neighbors", "int", fromWorkflow = true, attribute = "k_col")
+
   private def newOp(
       paraList: List[HyperParameters[TestParam]],
       features: List[EncodableString] = List("f1", "f2"),
@@ -90,7 +94,7 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
 
   "SklearnMLOperatorDescriptor.getOutputSchemas" should
     "produce a Model:BINARY, Parameters:STRING schema on the output port" in {
-    val d = newOp(List(hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5")))
+    val d = newOp(List(fixedNeighbors))
     val schema = d.getOutputSchemas(Map.empty)(d.operatorInfo.outputPorts.head.id)
     schema.getAttributeNames shouldBe List("Model", "Parameters")
     schema.getAttribute("Model").getType shouldBe AttributeType.BINARY
@@ -99,7 +103,7 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
 
   "SklearnMLOperatorDescriptor.generatePythonCode" should
     "emit the ProcessTableOperator skeleton driven by the model import statement" in {
-    val d = newOp(List(hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5")))
+    val d = newOp(List(fixedNeighbors))
     val code = d.generatePythonCode()
     code should include("from pytexera import *")
     // Unconditional: a hyperparameter's declared type is emitted as the callable
@@ -117,19 +121,19 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
   // This family reads a named list of features rather than every column, so the
   // drop names those columns: a blank anywhere else must not cost the row.
   it should "drop rows missing a selected feature or the ground truth" in {
-    val d = newOp(List(hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5")))
+    val d = newOp(List(fixedNeighbors))
     d.generatePythonCode() should include("self.dataset.dropna(subset=features + [")
   }
 
   it should "loop once when no parameter is sourced from the workflow" in {
-    val d = newOp(List(hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5")))
+    val d = newOp(List(fixedNeighbors))
     val code = d.generatePythonCode()
     code should include("loop_times = 1")
     code should not include ".values.shape[0]"
   }
 
   it should "loop over the sourced column length when a parameter comes from the workflow" in {
-    val d = newOp(List(hyperParam("n_neighbors", "int", fromWorkflow = true, attribute = "k_col")))
+    val d = newOp(List(neighborsFromColumn))
     val code = d.generatePythonCode()
     code should include("loop_times = table[")
     code should include(".values.shape[0]")
@@ -138,7 +142,7 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
   "SklearnMLOperatorDescriptor.getParameter" should
     "build a constant assignment for a value-sourced parameter" in {
     val d = new TestSklearnMLOp
-    val paraList = List(hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5"))
+    val paraList = List(fixedNeighbors)
     val paramString = d.getParameter(paraList)(1).encode
     paramString.filterNot(_.isWhitespace) should include("n_neighbors=int(")
     // The value is user input, so it is emitted as a safe decode expression.
@@ -148,7 +152,7 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
 
   it should "read from the table column for a workflow-sourced parameter" in {
     val d = new TestSklearnMLOp
-    val paraList = List(hyperParam("n_neighbors", "int", fromWorkflow = true, attribute = "k_col"))
+    val paraList = List(neighborsFromColumn)
     val paramString = d.getParameter(paraList)(1).encode
     paramString should include("n_neighbors = int(table[")
     paramString should include(".values[i]")
@@ -181,19 +185,15 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
 
   // The rules are built from the enum bound to the descriptor's type argument, so they need a
   // real operator rather than the stub above, whose TestParam is a class and has no constants.
+  private def parameterRow(schema: JsonNode): JsonNode = {
+    val definition =
+      schema.at("/properties/paraList/items/$ref").asText().stripPrefix("#/definitions/")
+    schema.path("definitions").path(definition)
+  }
+
   private def valueRulesOf(opClass: Class[_ <: org.apache.texera.amber.operator.LogicalOp]) = {
     val schema = OperatorMetadataGenerator.generateOperatorJsonSchema(opClass)
-    val row = schema
-      .path("definitions")
-      .path(
-        schema
-          .path("properties")
-          .path("paraList")
-          .path("items")
-          .path("$ref")
-          .asText()
-          .stripPrefix("#/definitions/")
-      )
+    val row = parameterRow(schema)
     row.path("properties").path("value").path("valueRules").path("allOf")
   }
 
@@ -324,17 +324,7 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
   "HyperParameters" should "require whichever of the two inputs the row actually uses" in {
     val schema =
       OperatorMetadataGenerator.generateOperatorJsonSchema(classOf[SklearnAdvancedSVCTrainerOpDesc])
-    val row = schema
-      .path("definitions")
-      .path(
-        schema
-          .path("properties")
-          .path("paraList")
-          .path("items")
-          .path("$ref")
-          .asText()
-          .stripPrefix("#/definitions/")
-      )
+    val row = parameterRow(schema)
     val branch = row.path("allOf").path(0)
     branch
       .path("if")
@@ -355,21 +345,13 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
 
   it should "refuse two rows setting one parameter, whichever source they read" in {
     val d = new TestSklearnMLOp
-    val paraList = List(
-      hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5"),
-      hyperParam("n_neighbors", "int", fromWorkflow = true, attribute = "k_col")
-    )
+    val paraList = List(fixedNeighbors, neighborsFromColumn)
     val thrown = the[IllegalArgumentException] thrownBy d.getParameter(paraList)
     thrown.getMessage should include("n_neighbors")
   }
 
   it should "refuse two rows setting one parameter when the workflow is exported" in {
-    val d = newOp(
-      List(
-        hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5"),
-        hyperParam("n_neighbors", "int", fromWorkflow = true, attribute = "k_col")
-      )
-    )
+    val d = newOp(List(fixedNeighbors, neighborsFromColumn))
     val thrown = the[IllegalArgumentException] thrownBy d.generateStandaloneCode()
     thrown.getMessage should include("n_neighbors")
   }
@@ -377,7 +359,7 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
   it should "accept rows setting different parameters" in {
     val d = new TestSklearnMLOp
     val paraList = List(
-      hyperParam("n_neighbors", "int", fromWorkflow = false, value = "5"),
+      fixedNeighbors,
       hyperParam("leaf_size", "int", fromWorkflow = false, value = "30")
     )
     val paramString = d.getParameter(paraList)(1).encode

@@ -23,10 +23,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnMultinomialNaiveBayesOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
   sklearnClassifier(
-    new SklearnMultinomialNaiveBayesOpDesc,
+    SklearnModelCases.multinomialNaiveBayes.classifier,
     "SklearnMultinomialNaiveBayes",
-    "Multinomial Naive Bayes",
-    "from sklearn.naive_bayes import MultinomialNB",
     estimatorTestName = "import and instantiate the MultinomialNB estimator"
   )
 }

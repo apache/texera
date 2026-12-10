@@ -23,12 +23,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnDecisionTreeOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
 
-  sklearnClassifier(
-    new SklearnDecisionTreeOpDesc,
-    "SklearnDecisionTree",
-    "Decision Tree",
-    "from sklearn.tree import DecisionTreeClassifier"
-  )
+  sklearnClassifier(SklearnModelCases.decisionTree.classifier, "SklearnDecisionTree")
 
   // A split compares, and a comparison can ask whether the value is there before it
   // asks how large it is, so the row is worth keeping and the count is worth saying.

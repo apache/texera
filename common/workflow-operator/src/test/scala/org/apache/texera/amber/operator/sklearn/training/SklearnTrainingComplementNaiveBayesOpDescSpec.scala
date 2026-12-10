@@ -19,16 +19,14 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingComplementNaiveBayesOpDescSpec
     extends AnyFlatSpec
     with SklearnModelOpDescBehaviors {
   sklearnTrainer(
-    new SklearnTrainingComplementNaiveBayesOpDesc,
-    "SklearnTrainingComplementNaiveBayes",
-    "Training: Complement Naive Bayes",
-    "from sklearn.naive_bayes import ComplementNB"
+    SklearnModelCases.complementNaiveBayes.trainer,
+    "SklearnTrainingComplementNaiveBayes"
   )
 }

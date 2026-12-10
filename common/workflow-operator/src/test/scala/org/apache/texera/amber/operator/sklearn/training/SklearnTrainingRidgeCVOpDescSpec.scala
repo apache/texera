@@ -19,14 +19,9 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingRidgeCVOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingRidgeCVOpDesc,
-    "SklearnTrainingRidgeCV",
-    "Training: Ridge Regression Cross Validation",
-    "from sklearn.linear_model import RidgeClassifierCV"
-  )
+  sklearnTrainer(SklearnModelCases.ridgeCV.trainer, "SklearnTrainingRidgeCV")
 }

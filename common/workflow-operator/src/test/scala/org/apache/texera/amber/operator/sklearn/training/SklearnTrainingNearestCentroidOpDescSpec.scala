@@ -19,16 +19,11 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingNearestCentroidOpDescSpec
     extends AnyFlatSpec
     with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingNearestCentroidOpDesc,
-    "SklearnTrainingNearestCentroid",
-    "Training: Nearest Centroid",
-    "from sklearn.neighbors import NearestCentroid"
-  )
+  sklearnTrainer(SklearnModelCases.nearestCentroid.trainer, "SklearnTrainingNearestCentroid")
 }

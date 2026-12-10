@@ -22,10 +22,5 @@ package org.apache.texera.amber.operator.sklearn
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnNearestCentroidOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnClassifier(
-    new SklearnNearestCentroidOpDesc,
-    "SklearnNearestCentroid",
-    "Nearest Centroid",
-    "from sklearn.neighbors import NearestCentroid"
-  )
+  sklearnClassifier(SklearnModelCases.nearestCentroid.classifier, "SklearnNearestCentroid")
 }

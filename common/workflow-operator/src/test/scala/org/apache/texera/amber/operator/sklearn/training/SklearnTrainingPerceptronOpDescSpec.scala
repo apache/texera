@@ -19,14 +19,9 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingPerceptronOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingPerceptronOpDesc,
-    "SklearnTrainingPerceptron",
-    "Training: Linear Perceptron",
-    "from sklearn.linear_model import Perceptron"
-  )
+  sklearnTrainer(SklearnModelCases.perceptron.trainer, "SklearnTrainingPerceptron")
 }
