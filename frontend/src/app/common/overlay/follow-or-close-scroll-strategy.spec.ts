@@ -19,12 +19,7 @@
 
 import { NgZone } from "@angular/core";
 import { TestBed } from "@angular/core/testing";
-import {
-  CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG,
-  CdkConnectedOverlayConfig,
-  ConnectedOverlayPositionChange,
-  OverlayRef,
-} from "@angular/cdk/overlay";
+import { CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG, ConnectedOverlayPositionChange, OverlayRef } from "@angular/cdk/overlay";
 import { CdkScrollable, ScrollDispatcher } from "@angular/cdk/scrolling";
 import { Subject } from "rxjs";
 import {
@@ -57,13 +52,10 @@ describe("FollowOrCloseScrollStrategy", () => {
   };
   let strategy: FollowOrCloseScrollStrategy;
 
-  const change = (
-    isOriginOutsideView: boolean,
-    isOriginClipped = isOriginOutsideView
-  ): ConnectedOverlayPositionChange =>
+  const change = (isOriginOutsideView: boolean): ConnectedOverlayPositionChange =>
     ({
       scrollableViewProperties: {
-        isOriginClipped,
+        isOriginClipped: true,
         isOriginOutsideView,
         isOverlayClipped: false,
         isOverlayOutsideView: false,
@@ -117,7 +109,7 @@ describe("FollowOrCloseScrollStrategy", () => {
 
   it("keeps an overlay whose origin is only clipped by the container's edge", async () => {
     strategy.enable();
-    positionChanges.next(change(false, true));
+    positionChanges.next(change(false));
     await Promise.resolve();
     expect(overlayRef.detach).not.toHaveBeenCalled();
     scrolled.next();
@@ -167,7 +159,7 @@ describe("FollowOrCloseScrollStrategy", () => {
 
   it("is what the app hands every connected overlay, one strategy each, anchored where it is read", () => {
     TestBed.configureTestingModule({ providers: [FOLLOW_OR_CLOSE_SCROLL_STRATEGY_PROVIDER] });
-    const config = TestBed.inject(CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG) as CdkConnectedOverlayConfig;
+    const config = TestBed.inject(CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG);
     // The directive reads the config's scrollStrategy once, in its constructor: every read is a
     // strategy of its own, since one strategy serves one overlay. Read outside any directive (here,
     // and for a config input binding) there is no element to anchor to, and the strategy only follows.
@@ -179,7 +171,7 @@ describe("FollowOrCloseScrollStrategy", () => {
 
   it("keeps the side a list opened on while it follows the scroll", () => {
     TestBed.configureTestingModule({ providers: [FOLLOW_OR_CLOSE_SCROLL_STRATEGY_PROVIDER] });
-    const config = TestBed.inject(CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG) as CdkConnectedOverlayConfig;
+    const config = TestBed.inject(CDK_CONNECTED_OVERLAY_DEFAULT_CONFIG);
     // The directive hands this to the position strategy as withLockedPosition: the placement chosen
     // on open (below, or above when the viewport leaves no room) is reused on every reposition.
     expect(config.lockPosition).toBe(true);

@@ -19,7 +19,6 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
-import { BrowserAnimationsModule } from "@angular/platform-browser/animations";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { NEVER, of, throwError } from "rxjs";
 import { AgentRegistrationComponent } from "./agent-registration.component";
@@ -57,7 +56,7 @@ describe("AgentRegistrationComponent", () => {
     getStatus = vi.fn().mockReturnValue(of(ComputingUnitState.Pending));
 
     await TestBed.configureTestingModule({
-      imports: [AgentRegistrationComponent, BrowserAnimationsModule, HttpClientTestingModule],
+      imports: [AgentRegistrationComponent, HttpClientTestingModule],
       providers: [
         { provide: AgentService, useValue: { fetchModelTypes, createAgent, nextDefaultAgentName } },
         { provide: NotificationService, useValue: { error: notifyError, info: notifyInfo, success: vi.fn() } },
