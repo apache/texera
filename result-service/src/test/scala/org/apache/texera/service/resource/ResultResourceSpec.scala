@@ -536,6 +536,35 @@ class ResultResourceSpec extends DatabaseFlatSpec() {
     firstName(table) shouldBe long.take(100) + "..."
   }
 
+  // A page keeps only a preview of a media data URL, as of any long string, so the pages of a
+  // table of generated images stay small. Row Details reads the one row it shows with the media
+  // whole, since a cut image, audio or video data URL no longer decodes. Any other data URL is
+  // still a long string like the rest.
+  it should "cut a media data URL in a page, unless one row is asked for with its media whole" in {
+    val media = s"data:image/png;base64,${"A" * 500}"
+    val other = s"data:text/plain;base64,${"A" * 500}"
+    val row = Seq(Tuple.builder(schema).addSequentially(Array[Any](0, media, other)).build())
+    val eid = insertExecution(owner)
+    storeResult(eid, data = row)
+
+    def firstRow(query: (String, Any)*): JsonNode =
+      getJson(owner, pagesPath(eid), query: _*).get("table").get(0)
+    firstRow().get("first_name").asText shouldBe media.take(100) + "..."
+    val whole = firstRow("pageSize" -> 1, "wholeMedia" -> true)
+    whole.get("first_name").asText shouldBe media
+    whole.get("Last_Name").asText shouldBe other.take(100) + "..."
+  }
+
+  // Media sent whole is held in memory until the page is sent, so it is one row's at most.
+  it should "refuse whole media for a page of more than one row before reading the table" in {
+    val eid = insertExecution(owner)
+    // No table is stored, so a check that came after reading it would be a 404.
+    insertResult(eid)
+
+    get(owner, pagesPath(eid), "wholeMedia" -> true).getStatus shouldBe 400
+    get(owner, pagesPath(eid), "pageSize" -> 2, "wholeMedia" -> true).getStatus shouldBe 400
+  }
+
   it should "refuse a page or column range out of bounds before reading the table" in {
     val eid = insertExecution(owner)
     // No table is stored, so a check that came after reading it would be a 404.
