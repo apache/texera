@@ -52,6 +52,9 @@ object NotebookMigrationResource extends LazyLogging {
   private def errorJson(message: String): String =
     mapper.writeValueAsString(mapper.createObjectNode().put("error", message))
 
+  private def errorResponse(status: Response.Status, message: String): Response =
+    Response.status(status).entity(errorJson(message)).build()
+
   // Build a {"success": true, "url": ...} body via the mapper so the URL is JSON-escaped
   // rather than raw-interpolated.
   private def successUrlJson(url: String): String =
@@ -85,16 +88,10 @@ object NotebookMigrationResource extends LazyLogging {
     val json =
       try mapper.readTree(body)
       catch { case NonFatal(_) => null }
-    if (json == null || !json.isObject) {
-      Left(
-        Response
-          .status(Response.Status.BAD_REQUEST)
-          .entity(errorJson("Request body must be a JSON object"))
-          .build()
-      )
-    } else {
+    if (json == null || !json.isObject)
+      Left(errorResponse(Response.Status.BAD_REQUEST, "Request body must be a JSON object"))
+    else
       Right(json)
-    }
   }
 
   // Read the required integer `wid` from a request body. Returns Left(400) when the field is
@@ -102,17 +99,25 @@ object NotebookMigrationResource extends LazyLogging {
   // into a 500 and a non-integer wid silently coerces to 0 via asInt().
   private def readWid(json: JsonNode): Either[Response, java.lang.Integer] = {
     val widNode = json.get("wid")
-    if (widNode == null || !widNode.isInt) {
-      Left(
-        Response
-          .status(Response.Status.BAD_REQUEST)
-          .entity(errorJson("Missing or invalid 'wid'"))
-          .build()
-      )
-    } else {
+    if (widNode == null || !widNode.isInt)
+      Left(errorResponse(Response.Status.BAD_REQUEST, "Missing or invalid 'wid'"))
+    else
       Right(widNode.asInt())
-    }
   }
+
+  // Allow only a plain ".ipynb" filename, checked before any network call so a bad name is
+  // rejected with a 400 up front. This blocks path traversal in the Jupyter contents URL
+  // (e.g. "../../etc/x.ipynb"). Then require Jupyter to answer. None means both checks passed.
+  private def validateNotebookAndProbe(
+      notebookName: String,
+      jupyter: JupyterEndpoints
+  ): Option[Response] =
+    if (!notebookName.matches("[A-Za-z0-9._-]+\\.ipynb"))
+      Some(errorResponse(Response.Status.BAD_REQUEST, s"Invalid notebook name: $notebookName"))
+    else if (!JupyterProbe.isAvailable(jupyter.internalUrl))
+      Some(jupyterUnavailableResponse)
+    else
+      None
 
   // Default notebook name used when a request does not specify one, so a param-less
   // getJupyterIframeURL call reproduces the URL from before this service became stateless.
@@ -125,22 +130,15 @@ object NotebookMigrationResource extends LazyLogging {
   ): Response = {
     // notebookName flows into the returned URL, so validate it the same way setNotebook does:
     // block path traversal and keep it to a plain .ipynb filename.
-    if (!notebookName.matches("[A-Za-z0-9._-]+\\.ipynb")) {
-      return Response
-        .status(Response.Status.BAD_REQUEST)
-        .entity(errorJson(s"Invalid notebook name: $notebookName"))
+    validateNotebookAndProbe(notebookName, jupyter).getOrElse {
+      Response
+        .ok(
+          successUrlJson(
+            s"${jupyter.publicUrl}/notebooks/work/$notebookName?token=${jupyter.token}"
+          )
+        )
         .build()
     }
-
-    if (!JupyterProbe.isAvailable(jupyter.internalUrl)) {
-      return jupyterUnavailableResponse
-    }
-
-    Response
-      .ok(
-        successUrlJson(s"${jupyter.publicUrl}/notebooks/work/$notebookName?token=${jupyter.token}")
-      )
-      .build()
   }
 
   // Returns the URL of Jupyter
@@ -152,47 +150,57 @@ object NotebookMigrationResource extends LazyLogging {
     Response.ok(successUrlJson(jupyter.publicUrl)).build()
   }
 
+  // One call to Jupyter's contents API for work/<notebookName>: parse the body, check the name
+  // and that Jupyter answers, open the connection with `method`, and turn any exception into a
+  // 500 logged with `logMessage`. The connection is always closed.
+  private def withNotebookContents(
+      body: String,
+      jupyter: JupyterEndpoints,
+      method: String,
+      logMessage: String,
+      readNotebookName: JsonNode => String
+  )(request: (HttpURLConnection, JsonNode) => Response): Response = {
+    var conn: HttpURLConnection = null
+    try {
+      parseBody(body).fold(
+        identity,
+        json => {
+          val notebookName = readNotebookName(json)
+          validateNotebookAndProbe(notebookName, jupyter).getOrElse {
+            val url = new URL(s"${jupyter.internalUrl}/api/contents/work/$notebookName")
+            conn = url.openConnection().asInstanceOf[HttpURLConnection]
+            conn.setRequestMethod(method)
+            request(conn, json)
+          }
+        }
+      )
+    } catch {
+      case NonFatal(e) =>
+        logger.error(logMessage, e)
+        errorResponse(Response.Status.INTERNAL_SERVER_ERROR, e.getMessage)
+    } finally {
+      if (conn != null) conn.disconnect()
+    }
+  }
+
   // Set the notebook in Jupyter
   def setNotebook(
       body: String,
       jupyter: JupyterEndpoints = JupyterEndpoints.configured
-  ): Response = {
-    var conn: HttpURLConnection = null
-    try {
-      val json = parseBody(body) match {
-        case Left(badRequest) => return badRequest
-        case Right(j)         => j
-      }
-
-      val notebookName = json.get("notebookName").asText()
-      val notebookData = json.get("notebookData")
-
-      // Allow only a plain ".ipynb" filename. Validated before any network call so a
-      // bad name is rejected with a 400 up front. This blocks path traversal in the
-      // Jupyter contents URL (e.g. "../../etc/x.ipynb").
-      if (!notebookName.matches("[A-Za-z0-9._-]+\\.ipynb")) {
-        return Response
-          .status(Response.Status.BAD_REQUEST)
-          .entity(errorJson(s"Invalid notebook name: $notebookName"))
-          .build()
-      }
-
-      if (!JupyterProbe.isAvailable(jupyter.internalUrl)) {
-        return jupyterUnavailableResponse
-      }
-
-      // Construct Jupyter API URL
-      val apiUrl = s"${jupyter.internalUrl}/api/contents/work/$notebookName"
-
-      val url = new URL(apiUrl)
-      conn = url.openConnection().asInstanceOf[HttpURLConnection]
-
-      conn.setRequestMethod("PUT")
+  ): Response =
+    withNotebookContents(
+      body,
+      jupyter,
+      "PUT",
+      "Error sending notebook to Jupyter",
+      _.get("notebookName").asText()
+    ) { (conn, json) =>
       conn.setDoOutput(true)
       conn.setRequestProperty("Content-Type", "application/json")
       // The Jupyter Contents API requires authentication; send the configured token.
       conn.setRequestProperty("Authorization", s"token ${jupyter.token}")
 
+      val notebookData = json.get("notebookData")
       val requestBody =
         s"""
       {
@@ -209,7 +217,7 @@ object NotebookMigrationResource extends LazyLogging {
       val status = conn.getResponseCode
 
       if (status != 200 && status != 201) {
-        return Response
+        Response
           .status(500)
           .entity(
             s"""
@@ -220,62 +228,32 @@ object NotebookMigrationResource extends LazyLogging {
         """
           )
           .build()
-      }
-
-      Response
-        .ok(
-          s"""
+      } else {
+        Response
+          .ok(
+            s"""
       {
         "success": true,
         "message": "Notebook successfully sent to Jupyter."
       }
       """
-        )
-        .build()
-
-    } catch {
-      case NonFatal(e) =>
-        logger.error("Error sending notebook to Jupyter", e)
-        Response
-          .status(Response.Status.INTERNAL_SERVER_ERROR)
-          .entity(errorJson(e.getMessage))
+          )
           .build()
-    } finally {
-      if (conn != null) conn.disconnect()
+      }
     }
-  }
 
   // Delete the notebook file from Jupyter's work/ directory:
   def deleteNotebook(
       body: String,
       jupyter: JupyterEndpoints = JupyterEndpoints.configured
-  ): Response = {
-    var conn: HttpURLConnection = null
-    try {
-      val json = parseBody(body) match {
-        case Left(badRequest) => return badRequest
-        case Right(j)         => j
-      }
-
-      // Read the name defensively
-      val notebookName =
-        Option(json.get("notebookName")).filter(_.isTextual).map(_.asText()).getOrElse("")
-
-      if (!notebookName.matches("[A-Za-z0-9._-]+\\.ipynb")) {
-        return Response
-          .status(Response.Status.BAD_REQUEST)
-          .entity(errorJson(s"Invalid notebook name: $notebookName"))
-          .build()
-      }
-
-      if (!JupyterProbe.isAvailable(jupyter.internalUrl)) {
-        return jupyterUnavailableResponse
-      }
-
-      val url = new URL(s"${jupyter.internalUrl}/api/contents/work/$notebookName")
-      conn = url.openConnection().asInstanceOf[HttpURLConnection]
-
-      conn.setRequestMethod("DELETE")
+  ): Response =
+    withNotebookContents(
+      body,
+      jupyter,
+      "DELETE",
+      "Error deleting notebook from Jupyter",
+      json => Option(json.get("notebookName")).filter(_.isTextual).map(_.asText()).getOrElse("")
+    ) { (conn, _) =>
       conn.setConnectTimeout(2000)
       conn.setReadTimeout(2000)
       conn.setRequestProperty("Authorization", s"token ${jupyter.token}")
@@ -287,48 +265,39 @@ object NotebookMigrationResource extends LazyLogging {
       // as a no-op (deleted=0) rather than an error: a workflow whose notebook was never
       // uploaded must still delete cleanly.
       if (status != 204 && status != 200 && status != 404) {
-        return Response
-          .status(Response.Status.INTERNAL_SERVER_ERROR)
-          .entity(errorJson(s"Failed to delete notebook from Jupyter (status $status)"))
-          .build()
+        errorResponse(
+          Response.Status.INTERNAL_SERVER_ERROR,
+          s"Failed to delete notebook from Jupyter (status $status)"
+        )
+      } else {
+        Response.ok(successDeletedJson(if (status == 404) 0 else 1)).build()
       }
-
-      Response.ok(successDeletedJson(if (status == 404) 0 else 1)).build()
-
-    } catch {
-      case NonFatal(e) =>
-        logger.error("Error deleting notebook from Jupyter", e)
-        Response
-          .status(Response.Status.INTERNAL_SERVER_ERROR)
-          .entity(errorJson(e.getMessage))
-          .build()
-    } finally {
-      if (conn != null) conn.disconnect()
     }
-  }
+
+  // Read the body and its wid. Only a user with write access to the workflow may store, fetch
+  // or delete its notebook, so anyone else gets a 403.
+  private def readWritableWorkflow(
+      body: String,
+      uid: java.lang.Integer
+  ): Either[Response, (JsonNode, java.lang.Integer)] =
+    for {
+      json <- parseBody(body)
+      wid <- readWid(json)
+      _ <-
+        if (WorkflowAccessResource.hasWriteAccess(wid, uid)) Right(())
+        else Left(errorResponse(Response.Status.FORBIDDEN, s"No write access to workflow $wid"))
+    } yield (json, wid)
 
   // Store notebook + mapping in database
   def storeNotebookAndMapping(body: String, uid: java.lang.Integer): Response = {
     try {
-      val json = parseBody(body) match {
-        case Left(badRequest) => return badRequest
-        case Right(j)         => j
+      val (json, wid) = readWritableWorkflow(body, uid) match {
+        case Left(error)     => return error
+        case Right(workflow) => workflow
       }
 
-      val wid: java.lang.Integer = readWid(json) match {
-        case Left(badRequest) => return badRequest
-        case Right(w)         => w
-      }
       val mappingNode = json.get("mapping")
       val notebookNode = json.get("notebook")
-
-      // Only a user with write access to the workflow may store its notebook.
-      if (!WorkflowAccessResource.hasWriteAccess(wid, uid)) {
-        return Response
-          .status(Response.Status.FORBIDDEN)
-          .entity(errorJson(s"No write access to workflow $wid"))
-          .build()
-      }
 
       val dsl = SqlServer.getInstance().createDSLContext()
 
@@ -340,10 +309,10 @@ object NotebookMigrationResource extends LazyLogging {
         dsl.selectFrom(Notebook.NOTEBOOK).where(Notebook.NOTEBOOK.WID.eq(wid))
       )
       if (alreadyStored) {
-        return Response
-          .status(Response.Status.CONFLICT)
-          .entity(errorJson(s"A notebook is already stored for workflow $wid"))
-          .build()
+        return errorResponse(
+          Response.Status.CONFLICT,
+          s"A notebook is already stored for workflow $wid"
+        )
       }
 
       // The mapping's vid FK must reference a real workflow_version row. Anchor it to the
@@ -355,10 +324,10 @@ object NotebookMigrationResource extends LazyLogging {
         .where(WorkflowVersion.WORKFLOW_VERSION.WID.eq(wid))
         .fetchOne(0, classOf[java.lang.Integer])
       if (vid == null) {
-        return Response
-          .status(Response.Status.BAD_REQUEST)
-          .entity(errorJson(s"No workflow version exists for workflow $wid"))
-          .build()
+        return errorResponse(
+          Response.Status.BAD_REQUEST,
+          s"No workflow version exists for workflow $wid"
+        )
       }
 
       val nid: java.lang.Integer = SqlServer.withTransaction(dsl) { ctx =>
@@ -403,37 +372,19 @@ object NotebookMigrationResource extends LazyLogging {
       // pass the existence check, then one INSERT trips the UNIQUE(wid) constraint. Translate
       // that (Postgres SQLState 23505) to a 409 rather than a generic 500.
       case e: DataAccessException if e.sqlState == SqlStates.UNIQUE_VIOLATION =>
-        Response
-          .status(Response.Status.CONFLICT)
-          .entity(errorJson("A notebook is already stored for this workflow"))
-          .build()
+        errorResponse(Response.Status.CONFLICT, "A notebook is already stored for this workflow")
       case NonFatal(e) =>
         logger.error("Error storing mapping and workflow", e)
-        Response
-          .status(Response.Status.INTERNAL_SERVER_ERROR)
-          .entity(errorJson(e.getMessage))
-          .build()
+        errorResponse(Response.Status.INTERNAL_SERVER_ERROR, e.getMessage)
     }
   }
 
   // Fetch notebook + mapping
   def fetchNotebookAndMapping(body: String, uid: java.lang.Integer): Response = {
     try {
-      val json = parseBody(body) match {
-        case Left(badRequest) => return badRequest
-        case Right(j)         => j
-      }
-
-      val wid: java.lang.Integer = readWid(json) match {
-        case Left(badRequest) => return badRequest
-        case Right(w)         => w
-      }
-      // Only a user with write access to the workflow may fetch its notebook.
-      if (!WorkflowAccessResource.hasWriteAccess(wid, uid)) {
-        return Response
-          .status(Response.Status.FORBIDDEN)
-          .entity(errorJson(s"No write access to workflow $wid"))
-          .build()
+      val (_, wid) = readWritableWorkflow(body, uid) match {
+        case Left(error)     => return error
+        case Right(workflow) => workflow
       }
 
       val dsl = SqlServer.getInstance().createDSLContext()
@@ -481,10 +432,7 @@ object NotebookMigrationResource extends LazyLogging {
     } catch {
       case NonFatal(e) =>
         logger.error("Database error retrieving mapping", e)
-        Response
-          .status(Response.Status.INTERNAL_SERVER_ERROR)
-          .entity(errorJson(e.getMessage))
-          .build()
+        errorResponse(Response.Status.INTERNAL_SERVER_ERROR, e.getMessage)
     }
   }
 
@@ -493,22 +441,9 @@ object NotebookMigrationResource extends LazyLogging {
   // is UNIQUE (one notebook per workflow), so wid alone identifies the row and vid is not needed.
   def deleteNotebookAndMapping(body: String, uid: java.lang.Integer): Response = {
     try {
-      val json = parseBody(body) match {
-        case Left(badRequest) => return badRequest
-        case Right(j)         => j
-      }
-
-      val wid: java.lang.Integer = readWid(json) match {
-        case Left(badRequest) => return badRequest
-        case Right(w)         => w
-      }
-
-      // Only a user with write access to the workflow may delete its notebook.
-      if (!WorkflowAccessResource.hasWriteAccess(wid, uid)) {
-        return Response
-          .status(Response.Status.FORBIDDEN)
-          .entity(errorJson(s"No write access to workflow $wid"))
-          .build()
+      val (_, wid) = readWritableWorkflow(body, uid) match {
+        case Left(error)     => return error
+        case Right(workflow) => workflow
       }
 
       val dsl = SqlServer.getInstance().createDSLContext()
@@ -527,10 +462,7 @@ object NotebookMigrationResource extends LazyLogging {
     } catch {
       case NonFatal(e) =>
         logger.error("Error deleting notebook and mapping", e)
-        Response
-          .status(Response.Status.INTERNAL_SERVER_ERROR)
-          .entity(errorJson(e.getMessage))
-          .build()
+        errorResponse(Response.Status.INTERNAL_SERVER_ERROR, e.getMessage)
     }
   }
 }
