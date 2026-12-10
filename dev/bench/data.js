@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796821626433,
+  "lastUpdate": 1796906946661,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -26326,6 +26326,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 513.7728976021186,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Jiadong Bai",
+            "username": "bobbai00",
+            "email": "43344272+bobbai00@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1312a08c7ea6cf3f48d9dbe05c6324e9fbcc47d3",
+          "message": "fix(single-node): healthcheck timing and duplicate examples (#9968)\n\n### What changes were proposed in this PR?\n\n- **Postgres health check over TCP.** On first start, the image runs its\ninit scripts on a temporary server that listens only on the Unix socket.\nThe socket check passed then, so `lakekeeper-migrate` could start too\nearly and exit 1.\n- **`start_period: 120s` for the eight JVM services.** Their checks\nallowed about 50 seconds; on a busy machine, file-service needed about 2\nminutes and `docker compose up` stopped. A service that passes early is\nstill healthy at once.\n- **`grep -F` in `load-examples.sh`.** The name `[Example] ...` was read\nas a regex character class and never matched, so each start with\n`--profile examples` created the example workflow again.\n\n### Any related issues, documentation, discussions?\n\nCloses #9967. \n\n### How was this PR tested?\n\n- `test_load_examples_sh.sh` has a new case where both list endpoints\nalready return the examples, one named `[Example] ...`. It fails before\nthe fix (the workflow is created again) and passes after.\n- Postgres: on a fresh `groonga/pgroonga:4.0.1-debian-15` container with\nthe repo's `sql/` init scripts, I polled both checks. The socket check\npassed while the init scripts ran; the TCP check passed only after \"init\nprocess complete\".\n- `docker compose --profile examples config` validates the file.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (Claude Opus 5.5)\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-10T00:48:48Z",
+          "url": "https://github.com/apache/texera/commit/1312a08c7ea6cf3f48d9dbe05c6324e9fbcc47d3"
+        },
+        "date": 1796906945716,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 899.2610897971321,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1741.7193238108055,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1904.4377075063803,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1187.116282542607,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1804.641423127507,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1913.9717352379887,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1220.3223753320233,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1835.5341109852473,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1896.842914290521,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 1001.0100296305025,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1434.472960272094,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1479.3234019311042,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 1075.6759484060444,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1406.6917716827743,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1478.2134093680888,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 1098.9292423582342,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1413.0725414921314,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1449.4889433487497,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 649.5408140228976,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 766.1421814466552,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 771.5413446847061,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 638.5183175290333,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 756.1102696060207,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 765.8932813840155,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 616.3084906363533,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 727.4145291965344,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 723.511160122214,
             "unit": "tuples/sec"
           }
         ]
