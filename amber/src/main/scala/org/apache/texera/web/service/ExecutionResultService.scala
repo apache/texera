@@ -23,12 +23,7 @@ import org.apache.pekko.actor.Cancellable
 import com.fasterxml.jackson.annotation.{JsonTypeInfo, JsonTypeName}
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.{
-  DocumentFactory,
-  ExecutionResultUris,
-  VFSURIFactory,
-  WarehouseReadGuard
-}
+import org.apache.texera.amber.core.storage.{DocumentFactory, ExecutionResultUris, VFSURIFactory}
 import org.apache.texera.amber.core.tuple.TupleUtils.convertTuplesToJson
 import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.storage.model.VirtualDocument
@@ -62,20 +57,13 @@ import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.web.SubscriptionManager
-import org.apache.texera.web.model.websocket.event.{
-  PaginatedResultEvent,
-  TexeraWebSocketEvent,
-  WebResultUpdateEvent
-}
-import org.apache.texera.web.model.websocket.request.ResultPaginationRequest
+import org.apache.texera.web.model.websocket.event.WebResultUpdateEvent
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
-import org.apache.texera.web.service.WorkflowExecutionService.getLatestExecutionId
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 
 import java.util.UUID
 import scala.collection.mutable
 import scala.concurrent.duration.DurationInt
-import scala.language.existentials
 
 object ExecutionResultService {
 
@@ -262,7 +250,6 @@ object ExecutionResultService {
   */
 class ExecutionResultService(
     workflowIdentity: WorkflowIdentity,
-    computingUnitId: Int,
     val workflowStateStore: WorkflowStateStore
 ) extends SubscriptionManager
     with LazyLogging {
@@ -400,64 +387,6 @@ class ExecutionResultService(
       WorkflowResultStore() // empty result store
     }
 
-  }
-
-  def handleResultPagination(request: ResultPaginationRequest): TexeraWebSocketEvent = {
-    // calculate from index (pageIndex starts from 1 instead of 0)
-    val from = request.pageSize * (request.pageIndex - 1)
-    val latestExecutionId = getLatestExecutionId(workflowIdentity, computingUnitId).getOrElse(
-      throw new IllegalStateException("No execution is recorded")
-    )
-
-    val storageUriOption = ExecutionResultUris.getResultUriByLogicalPortId(
-      latestExecutionId,
-      OperatorIdentity(request.operatorID),
-      PortIdentity(request.portIndex)
-    )
-
-    // Refuse to read a per-user-warehouse result while the feature is off (#6930).
-    storageUriOption.foreach(WarehouseReadGuard.assertReadable(_))
-
-    storageUriOption match {
-      case Some(storageUri) =>
-        val (document, schemaOption) = DocumentFactory.openDocument(storageUri)
-        val virtualDocument = document.asInstanceOf[VirtualDocument[Tuple]]
-
-        val columns = {
-          val schema = schemaOption.get
-          val allColumns = schema.getAttributeNames
-          val filteredColumns = request.columnSearch match {
-            case Some(search) =>
-              allColumns.filter(col => col.toLowerCase.contains(search.toLowerCase))
-            case None => allColumns
-          }
-          Some(
-            filteredColumns.slice(request.columnOffset, request.columnOffset + request.columnLimit)
-          )
-        }
-
-        val paginationIterable = {
-          virtualDocument
-            .getRange(from, from + request.pageSize, columns)
-            .to(Iterable)
-        }
-        val mappedResults = convertTuplesToJson(paginationIterable)
-        val attributes = paginationIterable.headOption
-          .map(_.getSchema.getAttributes)
-          // A page with no rows has no tuple to read the columns off, but the
-          // stored result still declares them.
-          .getOrElse(columns.get.map(schemaOption.get.getAttribute))
-        PaginatedResultEvent.apply(
-          request,
-          mappedResults,
-          attributes,
-          virtualDocument.getCount.toInt
-        )
-
-      case None =>
-        // Handle the case when storageUri is empty
-        PaginatedResultEvent.apply(request, List.empty, List.empty)
-    }
   }
 
   private def onResultUpdate(executionId: ExecutionIdentity, physicalPlan: PhysicalPlan): Unit = {

@@ -32,7 +32,6 @@ import org.apache.texera.web.model.websocket.request.python.{
   Array(
     new Type(value = classOf[HeartBeatRequest]),
     new Type(value = classOf[ModifyLogicRequest]),
-    new Type(value = classOf[ResultPaginationRequest]),
     new Type(value = classOf[RetryRequest]),
     new Type(value = classOf[SkipTupleRequest]),
     new Type(value = classOf[WorkflowExecuteRequest]),
@@ -48,17 +47,6 @@ trait TexeraWebSocketRequest {}
 
 case class HeartBeatRequest() extends TexeraWebSocketRequest
 case class ModifyLogicRequest(operator: LogicalOp) extends TexeraWebSocketRequest
-case class ResultPaginationRequest(
-    requestID: String,
-    operatorID: String,
-    pageIndex: Int,
-    pageSize: Int,
-    columnOffset: Int = 0,
-    columnLimit: Int = Int.MaxValue,
-    columnSearch: Option[String] = None,
-    // which of the operator's output ports to read; an operator with one output has only port 0
-    portIndex: Int = 0
-) extends TexeraWebSocketRequest
 case class RetryRequest(workers: Seq[String]) extends TexeraWebSocketRequest
 case class SkipTupleRequest(workerIds: Array[String]) extends TexeraWebSocketRequest
 case class WorkflowCheckpointRequest() extends TexeraWebSocketRequest
