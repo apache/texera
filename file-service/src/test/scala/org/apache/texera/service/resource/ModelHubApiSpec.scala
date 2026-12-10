@@ -62,12 +62,6 @@ class ModelHubApiSpec extends ModelResourceTestSupport("model_hub_owner") {
       response.getEntity.asInstanceOf[Map[String, String]]("url")
     )
 
-  private def setPublic(mid: Integer, isPublic: Boolean): Unit = {
-    val model = modelDao.fetchOneByMid(mid)
-    model.setIsPublic(isPublic)
-    modelDao.update(model)
-  }
-
   // ===========================================================================
   // cover image: setting it
   // ===========================================================================
@@ -256,7 +250,9 @@ class ModelHubApiSpec extends ModelResourceTestSupport("model_hub_owner") {
     commitVersionWithCover(mid)
     modelResource.getPublicModelVersionList(mid) should have size 1
 
-    setPublic(mid, isPublic = false)
+    val model = modelDao.fetchOneByMid(mid)
+    model.setIsPublic(false)
+    modelDao.update(model)
 
     assertThrows[ForbiddenException] {
       modelResource.getPublicModelVersionList(mid)

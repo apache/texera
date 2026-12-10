@@ -32,7 +32,7 @@ import org.apache.texera.service.MockLakeFS
 import org.apache.texera.service.resource.DatasetResource
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
+import org.scalatest.BeforeAndAfterEach
 
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
@@ -65,7 +65,6 @@ class StagedFileCleanupJobSpec
     with Matchers
     with MockTexeraDB
     with MockLakeFS
-    with BeforeAndAfterAll
     with BeforeAndAfterEach {
 
   // ---------------------------------------------------------------------------

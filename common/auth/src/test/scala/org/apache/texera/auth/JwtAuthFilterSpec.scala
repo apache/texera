@@ -21,52 +21,33 @@ package org.apache.texera.auth
 
 import jakarta.annotation.security.PermitAll
 import jakarta.ws.rs.container.{ContainerRequestContext, ResourceInfo}
-import jakarta.ws.rs.core.{HttpHeaders, Response, SecurityContext}
+import jakarta.ws.rs.HttpMethod
+import jakarta.ws.rs.core.HttpHeaders
+import org.glassfish.jersey.internal.MapPropertiesDelegate
+import org.glassfish.jersey.server.{ContainerRequest, ResourceConfig}
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.jose4j.jwt.JwtClaims
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.lang.reflect.{Field, Method}
-import java.util.concurrent.atomic.AtomicReference
+import java.net.URI
 
 class JwtAuthFilterSpec extends AnyFlatSpec with Matchers {
 
-  // Minimal stand-in for ContainerRequestContext. The filter only reads the
-  // Authorization header and writes a SecurityContext; everything else is
-  // unimplemented.
-  private class StubRequestContext(authHeader: String) extends ContainerRequestContext {
-    val securityContext = new AtomicReference[SecurityContext](null)
-
-    override def getHeaderString(name: String): String =
-      if (name == HttpHeaders.AUTHORIZATION) authHeader else null
-    override def setSecurityContext(context: SecurityContext): Unit = securityContext.set(context)
-    override def getSecurityContext: SecurityContext = securityContext.get()
-
-    // unused
-    override def abortWith(response: Response): Unit = ()
-    override def getProperty(x$1: String): Object = null
-    override def getPropertyNames: java.util.Collection[String] =
-      java.util.Collections.emptyList()
-    override def setProperty(x$1: String, x$2: Object): Unit = ()
-    override def removeProperty(x$1: String): Unit = ()
-    override def getRequest: jakarta.ws.rs.core.Request = null
-    override def getMethod: String = null
-    override def setMethod(x$1: String): Unit = ()
-    override def getUriInfo: jakarta.ws.rs.core.UriInfo = null
-    override def setRequestUri(x$1: java.net.URI): Unit = ()
-    override def setRequestUri(x$1: java.net.URI, x$2: java.net.URI): Unit = ()
-    override def getHeaders: jakarta.ws.rs.core.MultivaluedMap[String, String] = null
-    override def getCookies: java.util.Map[String, jakarta.ws.rs.core.Cookie] = null
-    override def getDate: java.util.Date = null
-    override def getLanguage: java.util.Locale = null
-    override def getLength: Int = 0
-    override def getMediaType: jakarta.ws.rs.core.MediaType = null
-    override def getAcceptableMediaTypes: java.util.List[jakarta.ws.rs.core.MediaType] = null
-    override def getAcceptableLanguages: java.util.List[java.util.Locale] = null
-    override def hasEntity: Boolean = false
-    override def getEntityStream: java.io.InputStream = null
-    override def setEntityStream(x$1: java.io.InputStream): Unit = ()
+  private def requestContext(authHeader: String): ContainerRequestContext = {
+    val uri = URI.create("http://localhost/")
+    val request =
+      new ContainerRequest(
+        uri,
+        uri,
+        HttpMethod.GET,
+        null,
+        new MapPropertiesDelegate(),
+        new ResourceConfig()
+      )
+    if (authHeader != null) request.getHeaders.putSingle(HttpHeaders.AUTHORIZATION, authHeader)
+    request
   }
 
   // Inject @Context ResourceInfo via reflection so tests can flip annotation
@@ -125,7 +106,7 @@ class JwtAuthFilterSpec extends AnyFlatSpec with Matchers {
 
   "JwtAuthFilter on a required-auth method" should "throw UnauthorizedException(BearerChallenge) when no Authorization header is present" in {
     val filter = requiredFilter()
-    val ctx = new StubRequestContext(null)
+    val ctx = requestContext(null)
     val thrown = the[UnauthorizedException] thrownBy filter.filter(ctx)
     thrown.challenge shouldBe JwtAuthFilter.BearerChallenge
     ctx.getSecurityContext shouldBe null
@@ -133,21 +114,21 @@ class JwtAuthFilterSpec extends AnyFlatSpec with Matchers {
 
   it should "throw UnauthorizedException(BearerChallenge) when the header is not a Bearer token" in {
     val filter = requiredFilter()
-    val ctx = new StubRequestContext("Basic abc")
+    val ctx = requestContext("Basic abc")
     val thrown = the[UnauthorizedException] thrownBy filter.filter(ctx)
     thrown.challenge shouldBe JwtAuthFilter.BearerChallenge
   }
 
   it should "throw UnauthorizedException(InvalidTokenChallenge) when the Bearer token cannot be verified" in {
     val filter = requiredFilter()
-    val ctx = new StubRequestContext("Bearer not-a-real-jwt")
+    val ctx = requestContext("Bearer not-a-real-jwt")
     val thrown = the[UnauthorizedException] thrownBy filter.filter(ctx)
     thrown.challenge shouldBe JwtAuthFilter.InvalidTokenChallenge
   }
 
   it should "install a SecurityContext with the parsed SessionUser when the token is valid" in {
     val filter = requiredFilter()
-    val ctx = new StubRequestContext(s"Bearer ${JwtAuth.jwtToken(buildClaims())}")
+    val ctx = requestContext(s"Bearer ${JwtAuth.jwtToken(buildClaims())}")
 
     filter.filter(ctx)
 
@@ -163,28 +144,28 @@ class JwtAuthFilterSpec extends AnyFlatSpec with Matchers {
 
   "JwtAuthFilter on a @PermitAll method" should "let an unauthenticated request pass through with no SecurityContext" in {
     val filter = optionalFilter()
-    val ctx = new StubRequestContext(null)
+    val ctx = requestContext(null)
     filter.filter(ctx) // must NOT throw
     ctx.getSecurityContext shouldBe null
   }
 
   it should "still throw UnauthorizedException(InvalidTokenChallenge) when a token is supplied but invalid" in {
     val filter = optionalFilter()
-    val ctx = new StubRequestContext("Bearer not-a-real-jwt")
+    val ctx = requestContext("Bearer not-a-real-jwt")
     val thrown = the[UnauthorizedException] thrownBy filter.filter(ctx)
     thrown.challenge shouldBe JwtAuthFilter.InvalidTokenChallenge
   }
 
   it should "install a SecurityContext when a valid token is supplied" in {
     val filter = optionalFilter()
-    val ctx = new StubRequestContext(s"Bearer ${JwtAuth.jwtToken(buildClaims())}")
+    val ctx = requestContext(s"Bearer ${JwtAuth.jwtToken(buildClaims())}")
     filter.filter(ctx)
     ctx.getSecurityContext.getUserPrincipal.asInstanceOf[SessionUser].getUid shouldBe 42
   }
 
   "JwtAuthFilter on a class-level @PermitAll" should "honor the class annotation when the method has none" in {
     val filter = filterOn(classOf[OpenResource], "anything")
-    val ctx = new StubRequestContext(null)
+    val ctx = requestContext(null)
     filter.filter(ctx) // must NOT throw
     ctx.getSecurityContext shouldBe null
   }
@@ -192,7 +173,7 @@ class JwtAuthFilterSpec extends AnyFlatSpec with Matchers {
   "JwtAuthFilter without resource info" should "default to required-auth (eager 401)" in {
     val filter = new JwtAuthFilter
     // resourceInfo left as null — pre-matching path or test scenario
-    val ctx = new StubRequestContext(null)
+    val ctx = requestContext(null)
     val thrown = the[UnauthorizedException] thrownBy filter.filter(ctx)
     thrown.challenge shouldBe JwtAuthFilter.BearerChallenge
   }
@@ -202,9 +183,9 @@ class JwtAuthFilterSpec extends AnyFlatSpec with Matchers {
   // RFC 7235 §2.1: auth-scheme is case-insensitive. The header parser must
   // accept any capitalization of "Bearer" and tolerate surrounding /
   // intra-header whitespace.
-  private def filterFor(authHeader: String): StubRequestContext = {
+  private def filterFor(authHeader: String): ContainerRequestContext = {
     val filter = requiredFilter()
-    val ctx = new StubRequestContext(authHeader)
+    val ctx = requestContext(authHeader)
     filter.filter(ctx)
     ctx
   }
@@ -228,7 +209,7 @@ class JwtAuthFilterSpec extends AnyFlatSpec with Matchers {
 
   it should "reject a Bearer header with no token" in {
     val filter = requiredFilter()
-    val ctx = new StubRequestContext("Bearer   ")
+    val ctx = requestContext("Bearer   ")
     val thrown = the[UnauthorizedException] thrownBy filter.filter(ctx)
     thrown.challenge shouldBe JwtAuthFilter.BearerChallenge
   }

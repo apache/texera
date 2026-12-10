@@ -20,18 +20,11 @@
 package org.apache.texera.service
 
 import com.dimafeng.testcontainers._
-import io.lakefs.clients.sdk.{ApiClient, RepositoriesApi}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.service.util.{RustFSContainer, S3StorageClient}
 import org.scalatest.{BeforeAndAfterAll, Suite}
 import org.testcontainers.containers.Network
 import org.testcontainers.utility.DockerImageName
-import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
-import software.amazon.awssdk.regions.Region
-import software.amazon.awssdk.services.s3.S3Client
-import software.amazon.awssdk.services.s3.S3Configuration
-
-import java.net.URI
 
 /**
   * Trait to spin up a LakeFS + RustFS + Postgres stack using Testcontainers,
@@ -119,39 +112,6 @@ trait MockLakeFS extends ForAllTestContainer with BeforeAndAfterAll { self: Suit
   def objectStoreEndpoint: String =
     s"http://${objectStore.host}:${objectStore.mappedPort(RustFSContainer.Port)}"
   def lakefsApiBasePath: String = s"$lakefsBaseUrl/api/v1"
-
-  // ---- Clients (lazy so they initialize after containers are started) ----
-
-  lazy val lakefsApiClient: ApiClient = {
-    val apiClient = new ApiClient()
-    apiClient.setBasePath(lakefsApiBasePath)
-    // basic-auth for lakeFS API uses accessKey as username, secretKey as password
-    apiClient.setUsername(lakefsAccessKeyID)
-    apiClient.setPassword(lakefsSecretAccessKey)
-    apiClient
-  }
-
-  lazy val repositoriesApi: RepositoriesApi = new RepositoriesApi(lakefsApiClient)
-
-  /**
-    * S3 client instance for testing pointed at RustFS.
-    *
-    * Notes:
-    * - The region MUST match RUSTFS_REGION: it is part of the SigV4 credential scope.
-    * - Path-style is important: http://host:port/bucket/key
-    */
-  lazy val s3Client: S3Client = {
-    //Temporal credentials for testing purposes only
-    val creds =
-      AwsBasicCredentials.create(RustFSContainer.DefaultUser, RustFSContainer.DefaultPassword)
-    S3Client
-      .builder()
-      .endpointOverride(URI.create(StorageConfig.s3Endpoint)) // set in afterStart()
-      .region(Region.US_WEST_2) // must match RustFSContainer's RUSTFS_REGION
-      .credentialsProvider(StaticCredentialsProvider.create(creds))
-      .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
-      .build()
-  }
 
   override def afterStart(): Unit = {
     super.afterStart()

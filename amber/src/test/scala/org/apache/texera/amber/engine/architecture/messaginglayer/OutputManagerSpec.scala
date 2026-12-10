@@ -56,7 +56,7 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
   private val mockHandler =
     mock[WorkflowFIFOMessage => Unit]
   private val identifier = ActorVirtualIdentity("batch producer mock")
-  private val mockDataOutputPort = // scalafix:ok; need it for wiring purpose
+  private val mockDataOutputPort = // Used by wire[OutputManager].
     new NetworkOutputGateway(identifier, mockHandler)
   var counter: Int = 0
   val schema: Schema = Schema()
