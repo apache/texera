@@ -206,7 +206,8 @@ POLL_INTERVAL_S = 1.0     # how often to refresh service state
 DIRTY_INTERVAL_S = 2.0    # how often to recompute dirty indicators
 
 # Services whose own runtime watches the filesystem and rebuilds on source
-# change: `yarn start` runs `ng serve` (Angular dev server, hot-reload) and
+# change: `yarn start` runs `ng serve` (Angular dev server, hot-reload),
+# `yarn dev` runs Vite for frontend-react (HMR), and
 # `bun run --watch` reloads the agent-service on change.  The dashboard
 # surfaces this in the SRC column so the user doesn't try to bounce them
 # unnecessarily; the ★ "dirty" indicator only flashes for them when the lock
@@ -256,6 +257,9 @@ class Service:
     sbt_project: Optional[str] = None     # for jvm
     own_src: Optional[str] = None         # for jvm
     artifact_jar: Optional[str] = None    # for jvm
+    node_dir: Optional[str] = None        # for yarn/bun: holds the lock and node_modules
+    url_path: Optional[str] = None        # path to open in a browser, for web UIs
+    proxy_upstream: Optional[str] = None  # service its dev proxy forwards /api etc. to
 
 
 def _jvm(name: str, port: int, project: Optional[str], own_src: str) -> Service:
@@ -302,8 +306,10 @@ SERVICES: list[Service] = [
          "result-service/src"),
     _jvm("texera-web",                      8080, "WorkflowExecutionService",
          "amber/src"),
-    Service("agent-service", "bun",  3001),
-    Service("frontend",      "yarn", 4200),
+    Service("agent-service", "bun",  3001, node_dir="agent-service"),
+    Service("frontend",      "yarn", 4200, node_dir="frontend", url_path="/"),
+    Service("frontend-react", "yarn", 5173, node_dir="frontend-react",
+            url_path="/experimental/", proxy_upstream="frontend"),
 ]
 
 SERVICES_BY_NAME = {s.name: s for s in SERVICES}
@@ -631,18 +637,16 @@ def is_dirty(svc: Service) -> bool:
     if svc.type == "jvm":
         return _jvm_is_dirty(svc)
     if svc.type == "yarn":
-        nm = REPO_ROOT / "frontend" / "node_modules" / ".yarn-state.yml"
-        lock = REPO_ROOT / "frontend" / "yarn.lock"
-        if not nm.exists() or not lock.exists():
-            return True
-        return lock.stat().st_mtime > nm.stat().st_mtime
-    if svc.type == "bun":
-        nm = REPO_ROOT / "agent-service" / "node_modules"
-        lock = REPO_ROOT / "agent-service" / "bun.lock"
-        if not nm.exists() or not lock.exists():
-            return True
-        return lock.stat().st_mtime > nm.stat().st_mtime
-    return False
+        nm = REPO_ROOT / svc.node_dir / "node_modules" / ".yarn-state.yml"
+        lock = REPO_ROOT / svc.node_dir / "yarn.lock"
+    elif svc.type == "bun":
+        nm = REPO_ROOT / svc.node_dir / "node_modules"
+        lock = REPO_ROOT / svc.node_dir / "bun.lock"
+    else:
+        return False
+    if not nm.exists() or not lock.exists():
+        return True
+    return lock.stat().st_mtime > nm.stat().st_mtime
 
 
 def _jvm_is_dirty(svc: Service) -> bool:
@@ -682,14 +686,36 @@ def artifact_mtime_str(svc: Service) -> Optional[str]:
             return datetime.fromtimestamp(jar.stat().st_mtime).strftime("%m-%d %H:%M")
         return None
     if svc.type == "bun":
-        f = REPO_ROOT / "agent-service" / "bun.lock"
+        f = REPO_ROOT / svc.node_dir / "bun.lock"
     elif svc.type == "yarn":
-        f = REPO_ROOT / "frontend" / "yarn.lock"
+        f = REPO_ROOT / svc.node_dir / "yarn.lock"
     else:
         return None
     if f.exists():
         return datetime.fromtimestamp(f.stat().st_mtime).strftime("%m-%d %H:%M")
     return None
+
+
+def service_url(svc: Service) -> Optional[str]:
+    if svc.url_path is None:
+        return None
+    return f"http://localhost:{svc.port}{svc.url_path}"
+
+
+def status_bar_urls(pids: dict[str, Optional[str]]) -> str:
+    """The status bar's URL part: every web UI that is listening, so the user
+    knows when it is clickable. A UI whose dev proxy upstream is down gets a
+    note, unless TEXERA_URL points the proxy somewhere else."""
+    parts = []
+    for svc in SERVICES:
+        url = service_url(svc)
+        if url is None or not pids.get(svc.name):
+            continue
+        if (svc.proxy_upstream and not pids.get(svc.proxy_upstream)
+                and not os.environ.get("TEXERA_URL")):
+            url += f" (needs {svc.proxy_upstream})"
+        parts.append(url)
+    return f"  →  {'  ·  '.join(parts)}" if parts else ""
 
 
 # ─────────────────── Banner state (cheap) ───────────────────
@@ -1115,10 +1141,7 @@ class LocalDevApp(App):
         if self.active_cmd and self.cmd_started_at:
             elapsed = f"  ({int(time.monotonic() - self.cmd_started_at)}s)"
         dirty_part = f"  ★ {dirty} dirty" if dirty else ""
-        # Surface the frontend URL the moment ng serve is listening, so the
-        # user knows when the web app is actually clickable.
-        frontend_pid = self.live.pids.get("frontend")
-        url_part = "  →  http://localhost:4200" if frontend_pid else ""
+        url_part = status_bar_urls(self.live.pids)
         self.query_one("#status-bar", Static).update(
             f"{running}/{total} running{dirty_part}{url_part}    last: {active}{elapsed}"
         )

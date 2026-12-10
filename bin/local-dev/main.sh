@@ -110,6 +110,14 @@
 #   computing-unit-master          :8085  JVM (rides amber dist; no own sbt project)
 #   agent-service                  :3001  Bun --watch (cd agent-service && bun run dev)
 #   frontend                       :4200  ng serve via cd frontend && yarn start
+#   frontend-react                 :5173  Vite via cd frontend-react && yarn dev --strictPort
+#                                         Experimental React UI at
+#                                         http://localhost:5173/experimental/. Every
+#                                         other path (/api, /login, websockets) is
+#                                         proxied to frontend on :4200, so it needs
+#                                         frontend running; export TEXERA_URL to
+#                                         proxy somewhere else instead. Leave it out
+#                                         with --skip=frontend-react.
 #
 # Docker infra (postgres / rustfs / lakefs / lakekeeper / litellm / jupyter) IS managed
 # here: `up` brings it up via `docker compose` (project texera-local-dev) and
@@ -904,6 +912,7 @@ SERVICES=(
     texera-web
     agent-service
     frontend
+    frontend-react
 )
 
 # Service catalog. Under bash 3.2 this would normally be `typeset -A` maps;
@@ -1008,15 +1017,30 @@ amap_set SVC_ZIP_GLOB   computing-unit-master ""
 amap_set SVC_UNZIP_DEST computing-unit-master ""
 amap_set SVC_HEALTH     computing-unit-master ""
 
+# Node services: SVC_CMD is the launch command, run from SVC_CWD.
 amap_set SVC_TYPE   agent-service bun
 amap_set SVC_PORT   agent-service 3001
 amap_set SVC_CWD    agent-service "agent-service"
+amap_set SVC_CMD    agent-service "bun run dev"
 amap_set SVC_HEALTH agent-service "/api/healthcheck"
 
-amap_set SVC_TYPE   frontend yarn
-amap_set SVC_PORT   frontend 4200
-amap_set SVC_CWD    frontend "frontend"
-amap_set SVC_HEALTH frontend ""
+amap_set SVC_TYPE     frontend yarn
+amap_set SVC_PORT     frontend 4200
+amap_set SVC_CWD      frontend "frontend"
+amap_set SVC_CMD      frontend "yarn start"
+amap_set SVC_HEALTH   frontend ""
+amap_set SVC_URL_PATH frontend "/"
+
+# --strictPort: a taken port fails the start instead of Vite moving to the next
+# one, where the printed URL would be wrong. SVC_PROXY_UPSTREAM is the service
+# its dev proxy forwards /api, /login and websockets to (see _proxy_target_url).
+amap_set SVC_TYPE           frontend-react yarn
+amap_set SVC_PORT           frontend-react 5173
+amap_set SVC_CWD            frontend-react "frontend-react"
+amap_set SVC_CMD            frontend-react "yarn dev --strictPort"
+amap_set SVC_HEALTH         frontend-react ""
+amap_set SVC_URL_PATH       frontend-react "/experimental/"
+amap_set SVC_PROXY_UPSTREAM frontend-react frontend
 
 # --------- docker infra config ---------
 DOCKER_PROJECT="texera-local-dev"
@@ -2245,7 +2269,6 @@ start_one() {
                 tui_err "$svc: launcher missing at $cwd/$launcher -- run \`bin/local-dev.sh up\` to build first"
                 return 1
             fi
-            ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & )
             ;;
         bun)
             if ! command -v bun >/dev/null 2>&1; then
@@ -2255,7 +2278,6 @@ start_one() {
                 _install_hint bun
                 return 1
             fi
-            ( cd "$cwd" && nohup bun run dev >"$log" 2>&1 </dev/null & )
             ;;
         yarn)
             if ! command -v yarn >/dev/null 2>&1; then
@@ -2269,9 +2291,59 @@ start_one() {
                 fi
                 return 1
             fi
-            ( cd "$cwd" && nohup yarn start >"$log" 2>&1 </dev/null & )
             ;;
     esac
+    if ! _spawn_native "$svc" "$log"; then
+        phase_clear "$svc"
+        tui_err "$svc: $cwd/ not found in this checkout"
+        return 1
+    fi
+}
+
+# URL a service's dev proxy forwards to: its SVC_PROXY_UPSTREAM's local port,
+# unless TEXERA_URL is exported. Empty for a service without an upstream.
+_proxy_target_url() {
+    local up=""
+    up=$(amap_get SVC_PROXY_UPSTREAM "$1")
+    [[ -n "$up" ]] || return 0
+    printf '%s\n' "${TEXERA_URL:-http://localhost:$(amap_get SVC_PORT "$up")}"
+}
+
+# Launch a native service in the background from its SVC_CWD, logging to $2.
+# Fails without launching when SVC_CWD is missing, e.g. a deploy-source
+# worktree from before the service existed.
+_spawn_native() {
+    local svc="$1" log="$2" cwd="" proxy=""
+    local cmd=() envs=()
+    cwd=$(amap_get SVC_CWD "$svc")
+    [[ -d "$cwd" ]] || return 1
+    if [[ "$(amap_get SVC_TYPE "$svc")" == "jvm" ]]; then
+        cmd=("./$(amap_get SVC_LAUNCHER "$svc")")
+    else
+        read -r -a cmd <<< "$(amap_get SVC_CMD "$svc")"
+    fi
+    proxy=$(_proxy_target_url "$svc")
+    [[ -n "$proxy" ]] && envs=("TEXERA_URL=$proxy")
+    # ${envs[@]+...}: bash 3.2 under `set -u` rejects expanding an empty array.
+    ( cd "$cwd" && nohup env ${envs[@]+"${envs[@]}"} "${cmd[@]}" >"$log" 2>&1 </dev/null & )
+}
+
+# Warn when a service's dev proxy has nothing behind it: its upstream is
+# skipped, or (with "strict") nothing is listening on the upstream's port yet.
+# Full-stack `up` stays non-strict since frontend takes minutes to listen.
+# Silent when TEXERA_URL is exported, since the proxy then bypasses the upstream.
+_warn_upstream_gap() {
+    local svc="$1" strict="${2:-}" up="" port=""
+    up=$(amap_get SVC_PROXY_UPSTREAM "$svc")
+    [[ -n "$up" && -z "${TEXERA_URL:-}" ]] || return 0
+    port=$(amap_get SVC_PORT "$up")
+    if is_skipped "$up"; then
+        tui_warn "$svc: $up is skipped, so /api, /login and websockets have nothing to proxy to on :$port"
+    elif [[ "$strict" == "strict" && -z "$(svc_running_pid "$up")" ]]; then
+        tui_warn "$svc: $up is not running on :$port, so /api, /login and websockets will fail"
+        printf "  ${DIM}start it with: bin/local-dev.sh up %s${RESET}\n" "$up"
+    fi
+    return 0
 }
 
 build_one_jvm() {
@@ -2345,11 +2417,40 @@ all_launchers_present() {
     return 0
 }
 
+# True if yarn service $1's node_modules is missing or older than its lock or
+# package.json. A checkout without the service's package.json (one from
+# before the service existed) has nothing to install.
 needs_yarn_install() {
-    [[ ! -f frontend/node_modules/.yarn-state.yml ]] && return 0
-    [[ frontend/yarn.lock -nt frontend/node_modules/.yarn-state.yml ]] && return 0
-    [[ frontend/package.json -nt frontend/node_modules/.yarn-state.yml ]] && return 0
+    local dir=""
+    dir=$(amap_get SVC_CWD "$1")
+    [[ -f "$dir/package.json" ]] || return 1
+    [[ ! -f "$dir/node_modules/.yarn-state.yml" ]] && return 0
+    [[ "$dir/yarn.lock" -nt "$dir/node_modules/.yarn-state.yml" ]] && return 0
+    [[ "$dir/package.json" -nt "$dir/node_modules/.yarn-state.yml" ]] && return 0
     return 1
+}
+
+# True if any non-skipped yarn service needs an install.
+any_yarn_needs_install() {
+    local svc=""
+    for svc in "${SERVICES[@]}"; do
+        [[ "$(amap_get SVC_TYPE "$svc")" == "yarn" ]] || continue
+        is_skipped "$svc" && continue
+        needs_yarn_install "$svc" && return 0
+    done
+    return 1
+}
+
+yarn_install_log() {
+    printf '%s\n' "$LOG_DIR/yarn-install-$1.log"
+}
+
+# `yarn install` in yarn service $1's directory, behind a spinner.
+yarn_install() {
+    local log=""
+    log=$(yarn_install_log "$1")
+    tui_run_with_spinner "$log" "yarn install ($1)  ${DIM}(log: $log)${RESET}" \
+        bash -c 'cd "$1" && yarn install' _ "$(amap_get SVC_CWD "$1")"
 }
 
 needs_bun_install() {
@@ -2507,7 +2608,7 @@ svc_src_changed() {
             fi
             return 0   # content really changed → dirty
             ;;
-        yarn)   needs_yarn_install ;;
+        yarn)   needs_yarn_install "$svc" ;;
         bun)    needs_bun_install ;;
         docker) return 1 ;;
     esac
@@ -2638,19 +2739,20 @@ build_all() {
 }
 
 refresh_node_deps() {
-    if ! is_skipped frontend; then
-        if [[ "${BUILD:-auto}" == "auto" ]] && ! needs_yarn_install; then
-            tui_skip "yarn install: skipped (lock unchanged)"
+    local svc=""
+    for svc in "${SERVICES[@]}"; do
+        [[ "$(amap_get SVC_TYPE "$svc")" == "yarn" ]] || continue
+        is_skipped "$svc" && continue
+        if [[ ! -f "$(amap_get SVC_CWD "$svc")/package.json" ]]; then
+            tui_skip "yarn install ($svc): not in this checkout"
+        elif [[ "${BUILD:-auto}" == "auto" ]] && ! needs_yarn_install "$svc"; then
+            tui_skip "yarn install ($svc): skipped (lock unchanged)"
+        elif yarn_install "$svc"; then
+            tui_ok "yarn ($svc): deps refreshed"
         else
-            local log="$LOG_DIR/yarn-install.log"
-            if tui_run_with_spinner "$log" "yarn install (frontend)  ${DIM}(log: $log)${RESET}" \
-                bash -c "cd frontend && yarn install"; then
-                tui_ok "yarn: deps refreshed"
-            else
-                tui_warn "yarn install failed  ${DIM}(tail -f $log)${RESET}"
-            fi
+            tui_warn "yarn install ($svc) failed  ${DIM}(tail -f $(yarn_install_log "$svc"))${RESET}"
         fi
-    fi
+    done
     if ! is_skipped agent-service; then
         if [[ "${BUILD:-auto}" == "auto" ]] && ! needs_bun_install; then
             tui_skip "bun install: skipped (lock unchanged)"
@@ -2706,6 +2808,30 @@ emit_status_json() {
     (( n_running == n_total ))
 }
 
+svc_url() {
+    printf 'http://localhost:%s%s\n' "$(amap_get SVC_PORT "$1")" "$(amap_get SVC_URL_PATH "$1")"
+}
+
+# The dashboard's "Open:" lines. $1 / $2: whether frontend / frontend-react
+# is running ("true" / "false").
+_print_open_urls() {
+    local fe_up="$1" react_up="$2" fe_url="" react_url=""
+    fe_url=$(svc_url frontend)
+    react_url=$(svc_url frontend-react)
+    if $fe_up; then
+        printf "  ${CYAN}${SYM_LIST}${RESET}  Open:    ${BOLD}${GREEN}%s${RESET}  ${GREEN}(frontend live)${RESET}\n" "$fe_url"
+    else
+        printf "  ${CYAN}${SYM_LIST}${RESET}  Open:    ${DIM}%s  (frontend not running yet)${RESET}\n" "$fe_url"
+    fi
+    if ! $react_up; then
+        printf "  ${CYAN}${SYM_LIST}${RESET}  Open:    ${DIM}%s  (frontend-react not running)${RESET}\n" "$react_url"
+    elif $fe_up || [[ -n "${TEXERA_URL:-}" ]]; then
+        printf "  ${CYAN}${SYM_LIST}${RESET}  Open:    ${BOLD}${GREEN}%s${RESET}  ${GREEN}(frontend-react live)${RESET}\n" "$react_url"
+    else
+        printf "  ${YELLOW}${SYM_WARN}${RESET}  Open:    ${BOLD}%s${RESET}  ${YELLOW}(frontend-react live, but /api and login need frontend)${RESET}\n" "$react_url"
+    fi
+}
+
 cmd_status() {
     case "${1:-}" in
         --json) emit_status_json; return $? ;;
@@ -2737,7 +2863,7 @@ cmd_status() {
     tui_hline "─" 7;  printf " "
     tui_hline "─" 12; printf "${RESET}\n"
 
-    local n_running=0 n_total=0 frontend_up=false
+    local n_running=0 n_total=0 frontend_up=false react_up=false
     for svc in "${SERVICES[@]}"; do
         n_total=$((n_total+1))
         local pid="—" state="stopped" uptime="—" cpu="—" mem="—"
@@ -2767,6 +2893,7 @@ cmd_status() {
         fi
         [[ "$state" == "running" ]] && n_running=$((n_running+1))
         [[ "$svc" == "frontend" && "$state" == "running" ]] && frontend_up=true
+        [[ "$svc" == "frontend-react" && "$state" == "running" ]] && react_up=true
 
         local sym="" color=""
         sym=$(tui_state_symbol "$state")
@@ -2785,11 +2912,7 @@ cmd_status() {
     printf "\n"
     printf "  ${CYAN}${SYM_LIST}${RESET}  Logs:    ${DIM}%s${RESET}\n" "$LOG_DIR/<service>.log"
     printf "  ${CYAN}${SYM_LIST}${RESET}  Docker:  ${DIM}docker compose -p %s ps${RESET}\n" "$DOCKER_PROJECT"
-    if $frontend_up; then
-        printf "  ${CYAN}${SYM_LIST}${RESET}  Open:    ${BOLD}${GREEN}http://localhost:4200${RESET}  ${GREEN}(frontend live)${RESET}\n"
-    else
-        printf "  ${CYAN}${SYM_LIST}${RESET}  Open:    ${DIM}http://localhost:4200  (frontend not running yet)${RESET}\n"
-    fi
+    _print_open_urls "$frontend_up" "$react_up"
 
     printf "\n  ${BOLD}Common operations${RESET}\n"
     printf "    ${BOLD}bin/local-dev.sh up${RESET}            ${DIM}# bring up the whole stack (build + start)${RESET}\n"
@@ -2882,7 +3005,7 @@ cmd_up() {
     if [[ "$BUILD" == "auto" && -z "$SKIP_LIST" ]]; then
         local nothing_to_build=true
         any_jvm_src_changed   && nothing_to_build=false
-        needs_yarn_install    && nothing_to_build=false
+        any_yarn_needs_install && nothing_to_build=false
         needs_bun_install     && nothing_to_build=false
 
         local all_running=true svc=""
@@ -2955,18 +3078,16 @@ cmd_up() {
         fi
         cwd=$(amap_get SVC_CWD "$svc")
         log="$LOG_DIR/$svc.log"
+        if [[ "$type" == "jvm" ]]; then
+            launcher=$(amap_get SVC_LAUNCHER "$svc")
+            if [[ ! -x "$cwd/$launcher" ]]; then
+                tui_err "$svc: launcher missing at $cwd/$launcher"
+                continue
+            fi
+        fi
+        _warn_upstream_gap "$svc"
         tui_step "$svc: launching → ${DIM}$log${RESET}"
-        case "$type" in
-            jvm)
-                launcher=$(amap_get SVC_LAUNCHER "$svc")
-                if [[ ! -x "$cwd/$launcher" ]]; then
-                    tui_err "$svc: launcher missing at $cwd/$launcher"
-                    continue
-                fi
-                ( cd "$cwd" && nohup "./$launcher" >"$log" 2>&1 </dev/null & ) ;;
-            bun)  ( cd "$cwd" && nohup bun run dev >"$log" 2>&1 </dev/null & ) ;;
-            yarn) ( cd "$cwd" && nohup yarn start  >"$log" 2>&1 </dev/null & ) ;;
-        esac
+        _spawn_native "$svc" "$log" || tui_err "$svc: $cwd/ not found in this checkout"
     done
 
     tui_section "Health  ${DIM}(refreshing in place)${RESET}"
@@ -3004,7 +3125,7 @@ cmd_up() {
 # lock mtime for yarn/bun, never for docker), and only touches those:
 #   - dirty JVM, currently running   → rebuild + bounce
 #   - dirty JVM, currently stopped   → rebuild only (don't auto-start)
-#   - dirty yarn (frontend lock)     → yarn install + bounce frontend if up
+#   - dirty yarn (its own lock)      → yarn install + bounce it if up
 #   - dirty bun (agent-service lock) → bun install (bun --watch reloads itself)
 # Clean services are left alone — no pre-bounce, no restart.
 cmd_auto() {
@@ -3037,7 +3158,7 @@ cmd_auto() {
     tui_section "Scan"
     local svc=""
     local dirty_jvms=()
-    local need_yarn=false
+    local dirty_yarn=()
     local need_bun=false
     for svc in "${SERVICES[@]}"; do
         is_skipped "$svc" && continue
@@ -3048,9 +3169,9 @@ cmd_auto() {
                     tui_warn "$svc: source changed since last build"
                 fi ;;
             yarn)
-                if needs_yarn_install; then
-                    need_yarn=true
-                    tui_warn "frontend: yarn.lock newer than node_modules — needs install"
+                if needs_yarn_install "$svc"; then
+                    dirty_yarn+=("$svc")
+                    tui_warn "$svc: yarn.lock newer than node_modules — needs install"
                 fi ;;
             bun)
                 if needs_bun_install; then
@@ -3060,7 +3181,7 @@ cmd_auto() {
         esac
     done
 
-    if (( ${#dirty_jvms[@]} == 0 )) && ! $need_yarn && ! $need_bun; then
+    if (( ${#dirty_jvms[@]} == 0 && ${#dirty_yarn[@]} == 0 )) && ! $need_bun; then
         tui_ok "everything up-to-date — nothing to bounce"
         printf "\n"
         $JSON_OUT && { emit_status_json >&3 || true; }
@@ -3204,24 +3325,24 @@ cmd_auto() {
     fi
 
     # ── Node deps ────────────────────────────────────────────────────────
-    if $need_yarn; then
+    if (( ${#dirty_yarn[@]} > 0 )); then
         tui_section "Frontend deps"
-        local log="$LOG_DIR/yarn-install.log"
-        if tui_run_with_spinner "$log" "yarn install  ${DIM}(log: $log)${RESET}" \
-                bash -c "cd frontend && yarn install"; then
-            tui_ok "yarn: deps refreshed"
-            # ng serve doesn't pick up dependency-tree changes from a running
-            # process; bounce if it was up.
-            if [[ -n "$(svc_running_pid frontend)" ]]; then
-                stop_one frontend
-                start_one frontend
-                n_bounced=$((n_bounced+1))
+        for svc in "${dirty_yarn[@]}"; do
+            if yarn_install "$svc"; then
+                tui_ok "yarn ($svc): deps refreshed"
+                # A running dev server doesn't pick up dependency-tree
+                # changes; bounce it if it was up.
+                if [[ -n "$(svc_running_pid "$svc")" ]]; then
+                    stop_one "$svc"
+                    start_one "$svc"
+                    n_bounced=$((n_bounced+1))
+                else
+                    tui_skip "$svc: was stopped — deps refreshed but not started"
+                fi
             else
-                tui_skip "frontend: was stopped — deps refreshed but not started"
+                tui_err "yarn install ($svc) failed  ${DIM}(tail -f $(yarn_install_log "$svc"))${RESET}"
             fi
-        else
-            tui_err "yarn install failed  ${DIM}(tail -f $log)${RESET}"
-        fi
+        done
     fi
 
     if $need_bun; then
@@ -3353,18 +3474,17 @@ cmd_up_one() {
             ;;
         yarn)
             if [[ -n "$(svc_running_pid "$svc")" ]]; then
-                tui_warn "frontend uses ng's watch -- source changes hot-reload automatically."
-                printf "  ${DIM}For dep changes: bin/local-dev.sh down frontend && bin/local-dev.sh up frontend${RESET}\n"
+                tui_warn "$svc runs a watching dev server -- source changes hot-reload automatically."
+                printf "  ${DIM}For dep changes: bin/local-dev.sh down %s && bin/local-dev.sh up %s${RESET}\n" "$svc" "$svc"
                 return 0
             fi
-            tui_banner "Starting ${svc}" "yarn start (ng serve)"
-            if [[ "$BUILD" != "no" ]] && needs_yarn_install; then
+            tui_banner "Starting ${svc}" "$(amap_get SVC_CMD "$svc")"
+            if [[ "$BUILD" != "no" ]] && needs_yarn_install "$svc"; then
                 tui_section "Deps"
-                local _ylog="$LOG_DIR/yarn-install.log"
-                tui_run_with_spinner "$_ylog" "yarn install  ${DIM}(log: $_ylog)${RESET}" \
-                    bash -c "cd frontend && yarn install" \
-                    || { tui_err "yarn install failed  ${DIM}(tail -f $_ylog)${RESET}"; return 1; }
+                yarn_install "$svc" \
+                    || { tui_err "yarn install ($svc) failed  ${DIM}(tail -f $(yarn_install_log "$svc"))${RESET}"; return 1; }
             fi
+            _warn_upstream_gap "$svc" strict
             start_one "$svc" || return 1
             ;;
         bun)
