@@ -24,9 +24,7 @@ import {
   OperatorStatsUpdate,
   WorkflowResultUpdateEvent,
 } from "./execute-workflow.interface";
-import { IndexableObject } from "./result-table.interface";
 import { ConsoleUpdateEvent } from "./workflow-common.interface";
-import { SchemaAttribute } from "./workflow-compiling.interface";
 
 /**
  *  @fileOverview Type Definitions of WebSocket (Ws) API
@@ -86,29 +84,6 @@ export type WorkerTuples = Readonly<{
 export type OperatorCurrentTuples = Readonly<{
   operatorID: string;
   tuples: ReadonlyArray<WorkerTuples>;
-}>;
-
-export type PaginationRequest = Readonly<{
-  requestID: string;
-  operatorID: string;
-  pageIndex: number;
-  pageSize: number;
-  columnOffset?: number;
-  columnLimit?: number;
-  columnSearch?: string;
-  // which of the operator's output ports to read; left out, the first
-  portIndex?: number;
-}>;
-
-export type PaginatedResultEvent = Readonly<{
-  requestID: string;
-  operatorID: string;
-  pageIndex: number;
-  table: ReadonlyArray<IndexableObject>;
-  schema: ReadonlyArray<SchemaAttribute>;
-  portIndex: number;
-  // the port's whole row count, for a port the running execution does not report on
-  totalTuples: number;
 }>;
 
 export type OperatorResultCacheStatus = "cache invalid" | "cache valid";
@@ -180,7 +155,6 @@ export type WorkflowStateInfo = Readonly<{
 export type TexeraWebsocketRequestTypeMap = {
   HeartBeatRequest: {};
   ModifyLogicRequest: ModifyOperatorLogic;
-  ResultPaginationRequest: PaginationRequest;
   RetryRequest: { workers: ReadonlyArray<string> };
   SkipTupleRequest: { workers: ReadonlyArray<string> };
   WorkflowExecuteRequest: WorkflowExecuteRequest;
@@ -201,7 +175,6 @@ export type TexeraWebsocketEventTypeMap = {
   WorkflowErrorEvent: WorkflowErrorEvent;
   ConsoleUpdateEvent: ConsoleUpdateEvent;
   OperatorCurrentTuplesUpdateEvent: OperatorCurrentTuples;
-  PaginatedResultEvent: PaginatedResultEvent;
   PythonExpressionEvaluateResponse: PythonExpressionEvaluateResponse;
   WorkerAssignmentUpdateEvent: WorkerAssignmentUpdateEvent;
   ModifyLogicResponse: ModifyLogicResponse;
