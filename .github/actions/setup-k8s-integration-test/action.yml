@@ -1,0 +1,56 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Set up the Kubernetes integration test
+description: Frees disk space and installs what bin/k8s/tests/integration needs
+
+runs:
+  using: composite
+  steps:
+    - name: Free up disk space
+      shell: bash
+      run: |
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+
+    - name: Setup Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+
+    - name: Install test dependencies
+      shell: bash
+      run: python -m pip install -r bin/k8s/tests/integration/requirements.txt
+
+    - name: Install k3d, kubectl and helm
+      shell: bash
+      env:
+        K3D_VERSION: v5.9.0
+        HELM_VERSION: v4.3.0
+        KUBECTL_VERSION: v1.35.5
+      run: |
+        bin_dir="$RUNNER_TEMP/k8s-tools"
+        mkdir -p "$bin_dir"
+        curl -fsSL --retry 5 -o "$bin_dir/k3d" \
+          "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+        curl -fsSL --retry 5 -o "$bin_dir/kubectl" \
+          "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+        curl -fsSL --retry 5 "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
+          | tar -xz -C "$bin_dir" --strip-components=1 linux-amd64/helm
+        chmod +x "$bin_dir/k3d" "$bin_dir/kubectl" "$bin_dir/helm"
+        echo "$bin_dir" >> "$GITHUB_PATH"

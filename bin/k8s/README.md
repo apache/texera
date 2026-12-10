@@ -20,3 +20,18 @@
 # Kubernetes Deployment
 
 Refer to https://github.com/Texera/texera/wiki/Install-Texera for details.
+
+## Integration test
+
+[`tests/integration/run_k3d_integration_test.sh`](tests/integration/run_k3d_integration_test.sh)
+deploys this chart to a throwaway k3d cluster and runs a workflow on it, with the published
+`latest` images or, after [`build_images.sh`](tests/integration/build_images.sh), with images of
+your checkout.
+
+CI runs it every night on the images it has just built, not on pull requests. When it fails twice
+in a row, the same run bisects the commits since the last night it passed
+([`bisect_failure.sh`](tests/integration/bisect_failure.sh)) and files an issue labeled
+`k8s-integration-failure` that mentions the author of the breaking commit. If the images did not
+build, the issue is labeled `k8s-integration-not-run` instead. Both close themselves.
+
+To test a branch or bisect by hand, start the `K8s integration test` workflow manually.

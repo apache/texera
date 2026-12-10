@@ -81,7 +81,9 @@ jobs:
           # Detect if this is a scheduled run
           if [[ "${{ github.event_name }}" == "schedule" ]]; then
             echo "Nightly build detected - using nightly defaults"
-            echo "branch=main" >> $GITHUB_OUTPUT
+            # The commit rather than main, which can move while the jobs check it out:
+            # the integration test has to know which commit the images are.
+            echo "branch=$GITHUB_SHA" >> $GITHUB_OUTPUT
             echo "image_tag=latest" >> $GITHUB_OUTPUT
             echo "docker_registry=ghcr.io/apache" >> $GITHUB_OUTPUT
             echo "services=*" >> $GITHUB_OUTPUT
@@ -527,6 +529,23 @@ jobs:
       - name: Inspect multi-arch manifest
         run: |
           docker buildx imagetools inspect ${{ env.DOCKER_REGISTRY }}/${{ matrix.image_name }}:${{ needs.set-parameters.outputs.image_tag }}
+
+  # Tests the nightly images, without waiting hours for the emulated arm64 builds.
+  # k8s-integration-report.js looks this job up by name.
+  k8s-integration-test:
+    needs: [set-parameters, build-amd64]
+    if: >-
+      !cancelled() && github.event_name == 'schedule' &&
+      needs.set-parameters.result == 'success'
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/k8s-integration-test.yml
+    with:
+      images_built: ${{ needs.build-amd64.result == 'success' }}
+      image_registry: ${{ needs.set-parameters.outputs.docker_registry }}
+      image_tag: ${{ needs.set-parameters.outputs.image_tag }}-amd64
 
   # Step 5: Summary report
   build-summary:

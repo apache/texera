@@ -26,7 +26,7 @@
 #   IMAGE_REGISTRY   registry prefix of the Texera images  (default ghcr.io/apache)
 #   IMAGE_TAG        tag of the Texera images              (default latest)
 #   IMAGE_ARCHIVES_DIR  directory of image archives (docker save) to import into the
-#                    cluster before installing, e.g. images built from this checkout
+#                    cluster before installing, e.g. what build_images.sh wrote
 #   CLUSTER_NAME     k3d cluster name                      (default texera-it)
 #   GATEWAY_PORT     host port mapped to the gateway       (default 8080)
 #   K3S_IMAGE        node image                            (default rancher/k3s:v1.35.5-k3s1)
@@ -105,7 +105,8 @@ if [ -n "$IMAGE_ARCHIVES_DIR" ]; then
   archives=("$IMAGE_ARCHIVES_DIR"/*.tar)
   [ -e "${archives[0]}" ] || { echo "No image archives in $IMAGE_ARCHIVES_DIR" >&2; exit 1; }
   log "Importing ${#archives[@]} image archive(s) from $IMAGE_ARCHIVES_DIR"
-  k3d image import --cluster "$CLUSTER_NAME" "${archives[@]}"
+  # The default mode first copies every archive into a volume, 4 GB a runner may not have.
+  k3d image import --mode direct --cluster "$CLUSTER_NAME" "${archives[@]}"
 fi
 
 log "Building chart dependencies"
