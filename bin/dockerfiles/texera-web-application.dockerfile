@@ -43,6 +43,14 @@ RUN corepack enable && corepack prepare yarn@4.14.1 --activate
 ARG SOURCE_DATE_EPOCH
 RUN yarn install --immutable && yarn run build
 
+# The React frontend, served at /experimental when the Dashboard Service enables it.
+FROM docker.io/library/node:24.22.3-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623 AS build-frontend-react
+
+WORKDIR /frontend-react
+COPY frontend-react /frontend-react
+RUN corepack enable && corepack prepare yarn@4.14.1 --activate
+RUN yarn install --immutable && yarn build
+
 FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:b309b0b3ca79b88ecd533f6acd49e83a4f7e234d68403c2574a82e3b249adc13 AS build
 
 # Set working directory
@@ -91,9 +99,11 @@ COPY LICENSE NOTICE DISCLAIMER ./
 COPY licenses/ licenses/
 COPY bin/licensing/ bin/licensing/
 
-# Bring frontend/LICENSE-binary into this build stage so the per-image
-# LICENSE merge below can union it with amber/LICENSE-binary-java.
+# Bring frontend/LICENSE-binary and frontend-react/LICENSE-binary into this
+# build stage so the per-image LICENSE merge below can union them with
+# amber/LICENSE-binary-java.
 COPY --from=build-frontend /frontend/LICENSE-binary amber/LICENSE-binary-frontend
+COPY --from=build-frontend-react /frontend-react/LICENSE-binary amber/LICENSE-binary-frontend-react
 
 # Pins jar and dist-zip entry timestamps; pass the commit time
 # (git log -1 --format=%ct) for a reproducible build.
@@ -103,20 +113,22 @@ RUN sbt clean WorkflowExecutionService/dist
 # Unzip the texera binary
 RUN unzip amber/target/universal/amber-*.zip -d amber/target/
 
-# Merge per-aspect LICENSE-binary files (java jars + frontend npm) into a
-# single LICENSE-binary-combined keyed by license group, for the runtime
-# image. Per-license-group merge keeps Scala/Java jars and Angular npm
+# Merge per-aspect LICENSE-binary files (java jars + Angular and React npm)
+# into a single LICENSE-binary-combined keyed by license group, for the
+# runtime image. Per-license-group merge keeps Scala/Java jars and npm
 # packages inside the same Apache-2.0 / MIT / BSD / ... section instead
 # of stacking the inputs end-to-end.
-RUN python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined \
+RUN PYTHONUTF8=1 python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined \
         amber/LICENSE-binary-java \
-        amber/LICENSE-binary-frontend
+        amber/LICENSE-binary-frontend \
+        amber/LICENSE-binary-frontend-react
 
 FROM docker.io/library/eclipse-temurin:17-jre-jammy@sha256:fd8fcfc0a08450cb9989b780d5c2d4e62d10d94bb7a0624e41d5431dc09fbaf9 AS runtime
 
 WORKDIR /texera/amber
 # Copy built frontend files from the build-frontend stage to match FileAssetsBundle path (../../frontend/dist from /texera/amber)
 COPY --from=build-frontend /frontend/dist /frontend/dist
+COPY --from=build-frontend-react /frontend-react/dist /frontend-react/dist
 # Copy the built texera binary from the build phase
 COPY --from=build /texera/amber/target/amber-* /texera/amber/
 # Copy resources directories from build phase
@@ -136,7 +148,7 @@ COPY --from=build /texera/DISCLAIMER /texera/
 ARG SOURCE_DATE_EPOCH
 RUN groupadd --system --gid 1001 texera \
  && useradd --system --uid 1001 --gid texera --home-dir /texera --no-create-home texera \
- && chown -R texera:texera /texera /frontend
+ && chown -R texera:texera /texera /frontend /frontend-react
 USER texera
 
 CMD ["bin/texera-web-application"]

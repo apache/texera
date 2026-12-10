@@ -416,6 +416,9 @@ texeraEnvVars:
     value: "true"
   - name: GUI_WORKFLOW_WORKSPACE_COPILOT_ENABLED
     value: "true"
+  # Serves the experimental React frontend at /experimental; Angular stays at /.
+  - name: WEB_SERVER_EXPERIMENTAL_FRONTEND_ENABLED
+    value: "true"
   - name: COMPUTING_UNIT_SHARING_ENABLED
     value: "true"
   # Only the starting value of Admin > Settings > Invite Only, stored when config-service first
