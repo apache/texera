@@ -24,9 +24,10 @@ import { afterEach, vi } from "vitest";
 // Stub window.scrollTo because jsdom has no layout and TanStack Router scrolls on navigation.
 window.scrollTo = () => {};
 
-// Reset what a test may have changed: the rendered DOM, localStorage and fake timers.
+// Reset what a test may have changed: the rendered DOM, the theme of the page, localStorage and fake timers.
 afterEach(() => {
   cleanup();
+  document.documentElement.removeAttribute("class");
   localStorage.clear();
   vi.useRealTimers();
 });

@@ -19,6 +19,7 @@
 
 import { createRootRouteWithContext, Link } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   notFoundComponent: NotFoundPage,
@@ -26,12 +27,26 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 
 function NotFoundPage() {
   return (
-    <main>
-      <h1>Texera</h1>
-      <p>This page does not exist.</p>
-      <p>
-        Go to the <Link to="/">start page</Link>.
-      </p>
+    <main className="mx-auto flex min-h-svh max-w-md flex-col justify-center p-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h1>Texera</h1>
+          </CardTitle>
+          <CardDescription>This page does not exist.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <p>
+            Go to the{" "}
+            <Link
+              to="/"
+              className="text-primary underline underline-offset-4">
+              start page
+            </Link>
+            .
+          </p>
+        </CardContent>
+      </Card>
     </main>
   );
 }

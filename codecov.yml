@@ -62,6 +62,7 @@ ignore:
   - "frontend/src/app/common/formly/object.type.ts"
   - "frontend/src/app/common/formly/multischema.type.ts"
   - "frontend/src/app/common/formly/null.type.ts"
+  - "frontend-react/src/components/ui/**"                              # MIT shadcn/ui generated components
   - "pyright-language-service/src/main.ts"                             # MIT monaco-languageclient derived
   - "pyright-language-service/src/language-server-runner.ts"
   - "pyright-language-service/src/server-commons.ts"

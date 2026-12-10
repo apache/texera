@@ -1,0 +1,135 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/*
+ * The design tokens of the React UI: every color, corner radius and typeface it uses.
+ *
+ * This is the only file that holds a design value. A component never writes a color or a radius
+ * itself. It uses a class that globals.css derives from a token here, such as bg-primary or rounded-lg.
+ * So changing a value here changes it on every page.
+ *
+ * :root is the light theme. .dark overrides the colors for the dark theme, and must define every
+ * color that :root defines. A token named x-foreground is the text color to use on the surface x.
+ */
+
+:root {
+  /* Corner radius of a medium element. globals.css derives the smaller and larger radii from it. */
+  --radius: 0.625rem;
+
+  /* Typefaces: the fonts the operating system provides, so the build ships no font file. */
+  --typeface-sans:
+    ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --typeface-heading: var(--typeface-sans);
+
+  /* The page. */
+  --background: oklch(0.99 0.002 220);
+  --foreground: oklch(0.22 0.014 232);
+
+  /* Raised surfaces: cards, and menus and dialogs that float above the page. */
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.22 0.014 232);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.22 0.014 232);
+
+  /* The brand color, for the main action on a page. Change this line to retheme the app. */
+  --primary: oklch(0.532 0.097 223);
+  --primary-foreground: oklch(0.99 0.002 220);
+
+  /* Quieter fills: secondary actions, subdued areas, and hovered or selected items. */
+  --secondary: oklch(0.965 0.006 220);
+  --secondary-foreground: oklch(0.27 0.014 232);
+  --muted: oklch(0.965 0.006 220);
+  --muted-foreground: oklch(0.52 0.014 232);
+  --accent: oklch(0.953 0.011 214);
+  --accent-foreground: oklch(0.27 0.014 232);
+
+  /* Errors and actions that delete something. */
+  --destructive: oklch(0.577 0.245 27.325);
+
+  /* Lines: borders, the outline of an input, and the focus ring. */
+  --border: oklch(0.915 0.006 220);
+  --input: oklch(0.915 0.006 220);
+  --ring: oklch(0.64 0.09 223);
+
+  /* Data series in charts, from light to dark. */
+  --chart-1: oklch(0.83 0.07 214);
+  --chart-2: oklch(0.72 0.09 218);
+  --chart-3: oklch(0.62 0.1 221);
+  --chart-4: oklch(0.532 0.097 223);
+  --chart-5: oklch(0.42 0.08 226);
+
+  /* The navigation sidebar. */
+  --sidebar: oklch(0.975 0.004 220);
+  --sidebar-foreground: oklch(0.22 0.014 232);
+  --sidebar-primary: oklch(0.532 0.097 223);
+  --sidebar-primary-foreground: oklch(0.99 0.002 220);
+  --sidebar-accent: oklch(0.953 0.011 214);
+  --sidebar-accent-foreground: oklch(0.27 0.014 232);
+  --sidebar-border: oklch(0.915 0.006 220);
+  --sidebar-ring: oklch(0.64 0.09 223);
+}
+
+.dark {
+  /* The page. */
+  --background: oklch(0.17 0.008 232);
+  --foreground: oklch(0.96 0.003 220);
+
+  /* Raised surfaces. */
+  --card: oklch(0.205 0.01 232);
+  --card-foreground: oklch(0.96 0.003 220);
+  --popover: oklch(0.205 0.01 232);
+  --popover-foreground: oklch(0.96 0.003 220);
+
+  /* The brand color. */
+  --primary: oklch(0.74 0.11 205);
+  --primary-foreground: oklch(0.17 0.008 232);
+
+  /* Quieter fills. */
+  --secondary: oklch(0.25 0.012 228);
+  --secondary-foreground: oklch(0.96 0.003 220);
+  --muted: oklch(0.25 0.012 228);
+  --muted-foreground: oklch(0.7 0.012 225);
+  --accent: oklch(0.27 0.014 222);
+  --accent-foreground: oklch(0.96 0.003 220);
+
+  /* Errors and actions that delete something. */
+  --destructive: oklch(0.704 0.191 22.216);
+
+  /* Lines. Translucent white, so a line stays visible on every dark surface. */
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.6 0.09 205);
+
+  /* Data series in charts. */
+  --chart-1: oklch(0.83 0.07 214);
+  --chart-2: oklch(0.72 0.09 218);
+  --chart-3: oklch(0.62 0.1 221);
+  --chart-4: oklch(0.532 0.097 223);
+  --chart-5: oklch(0.42 0.08 226);
+
+  /* The navigation sidebar. */
+  --sidebar: oklch(0.205 0.01 232);
+  --sidebar-foreground: oklch(0.96 0.003 220);
+  --sidebar-primary: oklch(0.74 0.11 205);
+  --sidebar-primary-foreground: oklch(0.17 0.008 232);
+  --sidebar-accent: oklch(0.27 0.014 222);
+  --sidebar-accent-foreground: oklch(0.96 0.003 220);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.6 0.09 205);
+}

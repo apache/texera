@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { openApp } from "@/testing/open-app";
 import { signIn } from "@/testing/sign-in";
@@ -42,5 +42,28 @@ describe("StartPage", () => {
     openApp("/");
 
     expect(await screen.findByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+  });
+
+  it("links to the main UI", async () => {
+    openApp("/");
+
+    expect(await screen.findByRole("link", { name: "Open the main UI" })).toHaveAttribute("href", "/");
+  });
+
+  it("draws the border of the outline button around the link to the main UI", async () => {
+    openApp("/");
+
+    const link = await screen.findByRole("link", { name: "Open the main UI" });
+    expect(link).toHaveClass("border-border");
+    // Every button starts with a transparent border, which would hide the outline if it stayed.
+    expect(link).not.toHaveClass("border-transparent");
+  });
+
+  it("switches to the dark theme", async () => {
+    openApp("/");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to dark theme" }));
+
+    expect(document.documentElement).toHaveClass("dark");
   });
 });
