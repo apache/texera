@@ -993,13 +993,6 @@ export class AgentService {
   }
 
   /**
-   * Get the current state of an agent.
-   */
-  public getAgentState(agentId: string): Observable<AgentState> {
-    return defer(() => of(this.getAgentStateSnapshot(agentId)));
-  }
-
-  /**
    * Get the latest known state of an agent synchronously, without creating tracking.
    */
   public getAgentStateSnapshot(agentId: string): AgentState {

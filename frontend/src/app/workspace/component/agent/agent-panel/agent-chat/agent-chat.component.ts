@@ -30,7 +30,7 @@ import {
   SimpleChanges,
 } from "@angular/core";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
-import { Subject } from "rxjs";
+import { Observable, Subject } from "rxjs";
 import { distinctUntilChanged, filter, pairwise, startWith, takeUntil } from "rxjs/operators";
 import { AgentConnectionState, AgentState, ReActStep } from "../../../../service/agent/agent-types";
 import { AgentInfo, AgentService } from "../../../../service/agent/agent.service";
@@ -62,6 +62,61 @@ function isWebLink(href: string): boolean {
     return false;
   }
 }
+
+const AGENT_SETTING_DEFS = [
+  {
+    key: "maxOperatorResultCharLimit",
+    label: "Max Operator Result Character Limit",
+    hint: "Max characters for operator results (uses symmetric truncation)",
+    min: 1000,
+    max: 100000,
+    step: 1000,
+    defaultValue: 20000,
+    savedMessage: "Max character limit saved",
+  },
+  {
+    key: "maxOperatorResultCellCharLimit",
+    label: "Max Cell Character Limit",
+    hint: "Max characters per cell - truncates large cell values",
+    min: 100,
+    max: 20000,
+    step: 100,
+    defaultValue: 4000,
+    savedMessage: "Max cell character limit saved",
+  },
+  {
+    key: "toolTimeoutSeconds",
+    label: "Tool Execution Timeout (seconds)",
+    hint: "Max time for individual tool execution (1-600 seconds)",
+    min: 1,
+    max: 600,
+    step: 10,
+    defaultValue: 120,
+    savedMessage: "Tool timeout saved",
+  },
+  {
+    key: "executionTimeoutMinutes",
+    label: "Workflow Execution Timeout (minutes)",
+    hint: "Max time for workflow execution (1-60 minutes)",
+    min: 1,
+    max: 60,
+    step: 1,
+    defaultValue: 10,
+    savedMessage: "Execution timeout saved",
+  },
+  {
+    key: "maxSteps",
+    label: "Max Steps per Message",
+    hint: "Maximum reasoning/tool steps per message (1-50)",
+    min: 1,
+    max: 50,
+    step: 1,
+    defaultValue: 10,
+    savedMessage: "Max steps saved",
+  },
+] as const;
+
+type NumericAgentSetting = (typeof AGENT_SETTING_DEFS)[number] & { value: number };
 
 @UntilDestroy()
 @Component({
@@ -114,11 +169,10 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
   public currentHeadId: string | null = null;
 
   // System info modal state
-  public settingsMaxCharLimit = 20000; // Default max characters for operator results
-  public settingsMaxCellCharLimit = 4000; // Default max characters per cell
-  public settingsToolTimeoutSeconds = 120; // 2 minutes default
-  public settingsExecutionTimeoutMinutes = 10; // 10 minutes default
-  public settingsMaxSteps = 10; // Default max steps per message
+  public readonly numericSettings: NumericAgentSetting[] = AGENT_SETTING_DEFS.map(setting => ({
+    ...setting,
+    value: setting.defaultValue,
+  }));
 
   // Track if we disabled auto-persist so we can re-enable it on destroy
   private disabledAutoPersist = false;
@@ -146,71 +200,38 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       this.agentService.ensureWorkflowPolling(this.agentInfo.id, workflowId);
     }
 
-    // Get the current state from manager service
-    this.agentService
-      .getAgentState(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(state => {
-        this.agentState = state;
-        // Immediately trigger change detection to show the current state
-        this.cdr.detectChanges();
-      });
+    // The BehaviorSubject emits the current state first, then its changes.
+    this.follow(this.agentService.getAgentStateObservable(this.agentInfo.id), state => (this.agentState = state));
+    this.follow(
+      this.agentService.getConnectionStateObservable(this.agentInfo.id),
+      connectionState => (this.connectionState = connectionState)
+    );
 
-    // Then subscribe to agent state changes (BehaviorSubject will immediately emit current value)
-    this.agentService
-      .getAgentStateObservable(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(state => {
-        this.agentState = state;
-        // Force immediate change detection
-        this.cdr.detectChanges();
-      });
+    this.follow(this.agentService.getReActStepsObservable(this.agentInfo.id), steps => {
+      const previousLength = this.visibleSteps.length;
+      this.agentResponses = steps;
+      this.updateVisibleSteps();
+      this.shouldScrollToBottom = true;
 
-    this.agentService
-      .getConnectionStateObservable(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(connectionState => {
-        this.connectionState = connectionState;
-        this.cdr.detectChanges();
-      });
+      // Automatically highlight the latest visible step
+      if (this.visibleSteps.length > 0) {
+        const latestIndex = this.visibleSteps.length - 1;
+        const previousLatestIndex = previousLength - 1;
 
-    // Subscribe to ReActSteps
-    this.agentService
-      .getReActStepsObservable(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(steps => {
-        const previousLength = this.visibleSteps.length;
-        this.agentResponses = steps;
-        this.updateVisibleSteps();
-        this.shouldScrollToBottom = true;
-
-        // Automatically highlight the latest visible step
-        if (this.visibleSteps.length > 0) {
-          const latestIndex = this.visibleSteps.length - 1;
-          const previousLatestIndex = previousLength - 1;
-
-          if (
-            this.hoveredMessageIndex === null ||
-            this.hoveredMessageIndex === previousLatestIndex ||
-            this.hoveredMessageIndex >= this.visibleSteps.length
-          ) {
-            this.setHoveredMessage(latestIndex);
-          }
+        if (
+          this.hoveredMessageIndex === null ||
+          this.hoveredMessageIndex === previousLatestIndex ||
+          this.hoveredMessageIndex >= this.visibleSteps.length
+        ) {
+          this.setHoveredMessage(latestIndex);
         }
+      }
+    });
 
-        // Trigger change detection
-        this.cdr.detectChanges();
-      });
-
-    // Subscribe to HEAD changes
-    this.agentService
-      .getHeadIdObservable(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(headId => {
-        this.currentHeadId = headId;
-        this.updateVisibleSteps();
-        this.cdr.detectChanges();
-      });
+    this.follow(this.agentService.getHeadIdObservable(this.agentInfo.id), headId => {
+      this.currentHeadId = headId;
+      this.updateVisibleSteps();
+    });
 
     // Subscribe to agent state changes to manage auto-persist
     // Disable auto-persist when agent is GENERATING, re-enable when AVAILABLE
@@ -249,6 +270,14 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
         this.stopWorkflowSubscription();
       }
     }
+  }
+
+  /** Applies each value an agent stream emits, then redraws, until this component is destroyed. */
+  private follow<T>(stream: Observable<T>, apply: (value: T) => void): void {
+    stream.pipe(untilDestroyed(this)).subscribe(value => {
+      apply(value);
+      this.cdr.detectChanges();
+    });
   }
 
   /**
@@ -364,11 +393,9 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       .getAgentSettings(this.agentInfo.id)
       .pipe(untilDestroyed(this))
       .subscribe(settings => {
-        this.settingsMaxCharLimit = settings.maxOperatorResultCharLimit ?? 20000;
-        this.settingsMaxCellCharLimit = settings.maxOperatorResultCellCharLimit ?? 4000;
-        this.settingsToolTimeoutSeconds = settings.toolTimeoutSeconds ?? 120;
-        this.settingsExecutionTimeoutMinutes = settings.executionTimeoutMinutes ?? 10;
-        this.settingsMaxSteps = settings.maxSteps ?? 10;
+        for (const setting of this.numericSettings) {
+          setting.value = settings[setting.key] ?? setting.defaultValue;
+        }
       });
   }
 
@@ -568,77 +595,12 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
     this.visibleSteps = this.agentResponses.filter(s => ancestorIds.has(s.id));
   }
 
-  /**
-   * Save the max character limit.
-   */
-  public saveMaxCharLimit(): void {
+  public saveNumericSetting(setting: NumericAgentSetting): void {
     this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        maxOperatorResultCharLimit: this.settingsMaxCharLimit,
-      })
+      .updateAgentSettings(this.agentInfo.id, { [setting.key]: setting.value })
       .pipe(untilDestroyed(this))
       .subscribe({
-        next: () => this.notificationService.success("Max character limit saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the max cell character limit.
-   */
-  public saveMaxCellCharLimit(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        maxOperatorResultCellCharLimit: this.settingsMaxCellCharLimit,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Max cell character limit saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the tool execution timeout.
-   */
-  public saveToolTimeout(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        toolTimeoutSeconds: this.settingsToolTimeoutSeconds,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Tool timeout saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the workflow execution timeout.
-   */
-  public saveExecutionTimeout(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        executionTimeoutMinutes: this.settingsExecutionTimeoutMinutes,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Execution timeout saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the max steps per message setting.
-   */
-  public saveMaxSteps(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        maxSteps: this.settingsMaxSteps,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Max steps saved"),
+        next: () => this.notificationService.success(setting.savedMessage),
         error: () => {}, // Error already handled by service
       });
   }
