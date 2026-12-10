@@ -98,25 +98,22 @@ jobs:
             // Parse `git blame -p` output to find the most-recent commit per file.
             function latestBlameCommit(blameOutput) {
               let latest = null;
-              let current = null;
-
-              function finalizeCurrent() {
-                if (!current || current.authorTime == null) return;
-                if (!latest || current.authorTime > latest.authorTime) latest = current;
-              }
+              let sha;
 
               for (const line of blameOutput.split(/\r?\n/)) {
                 const header = line.match(/^([0-9a-f^]+)\s+\d+\s+\d+\s+\d+$/);
                 if (header) {
-                  finalizeCurrent();
-                  current = { sha: header[1].replace(/^\^/, ''), authorTime: null };
+                  sha = header[1];
                   continue;
                 }
                 const authorTime = line.match(/^author-time\s+(\d+)$/);
-                if (authorTime && current) current.authorTime = Number(authorTime[1]);
+                if (sha && authorTime) {
+                  const time = Number(authorTime[1]);
+                  if (!latest || time > latest.authorTime) {
+                    latest = { sha: sha.replace(/^\^/, ''), authorTime: time };
+                  }
+                }
               }
-
-              finalizeCurrent();
               return latest;
             }
 
@@ -172,15 +169,16 @@ jobs:
 
             const MAX_EACH = 3;
 
-            const committers = [...committerCounts.entries()]
-              .sort((a, b) => b[1] - a[1])
-              .slice(0, MAX_EACH)
-              .map(([l]) => l);
+            function topLogins(counts) {
+              return [...counts.entries()]
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, MAX_EACH)
+                .map(([login]) => login);
+            }
 
-            const nonCommitters = [...nonCommitterCounts.entries()]
-              .sort((a, b) => b[1] - a[1])
-              .slice(0, MAX_EACH)
-              .map(([l]) => l);
+            const committers = topLogins(committerCounts);
+            const nonCommitters = topLogins(nonCommitterCounts);
+            const quotedMentions = logins => logins.map(login => `\`@${login}\``).join(', ');
 
             const MARKER = '<!-- texera-reviewer-suggestion -->';
 
@@ -189,13 +187,14 @@ jobs:
             body += `Based on the \`git blame\` history of the changed files, we recommend the following reviewers:\n\n`;
 
             if (committers.length) {
-              body += `- **Committers with relevant context:** ${committers.map(l => `\`@${l}\``).join(', ')}\n`;
+              body += `- **Committers with relevant context:** ${quotedMentions(committers)}\n`;
               body += `  You can request their reviews formally with \`/request-review ${committers.map(l => `@${l}`).join(' ')}\`.\n\n`;
             }
 
             if (nonCommitters.length) {
-              body += `- **Contributors with relevant context:** ${nonCommitters.map(l => `\`@${l}\``).join(', ')}\n`;
-              body += `  You can notify them by mentioning ${nonCommitters.map(l => `\`@${l}\``).join(', ')} in a comment.\n`;
+              const mentions = quotedMentions(nonCommitters);
+              body += `- **Contributors with relevant context:** ${mentions}\n`;
+              body += `  You can notify them by mentioning ${mentions} in a comment.\n`;
             }
 
             if (!committers.length && !nonCommitters.length) {
