@@ -44,4 +44,12 @@ export default defineConfig([
       reactRefresh.configs.vite({ extraHOCs: ["createFileRoute", "createRootRouteWithContext"] }),
     ],
   },
+  {
+    // The components that the shadcn CLI generates.
+    files: ["src/components/ui/**/*.{ts,tsx}"],
+    rules: {
+      // A generated file exports its variants next to its component, such as buttonVariants next to Button.
+      "react-refresh/only-export-components": "off",
+    },
+  },
 ]);
