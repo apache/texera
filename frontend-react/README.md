@@ -21,7 +21,7 @@
 
 This folder is the React frontend of [Apache Texera](https://github.com/apache/texera). Its pages are served under `/experimental/`.
 
-It uses React, TypeScript and Vite. TanStack Router turns files into pages, TanStack Query loads data from the backend, and the tests use Vitest and React Testing Library.
+It uses React, TypeScript and Vite. TanStack Router turns files into pages, TanStack Query loads data from the backend, and the tests use Vitest and React Testing Library. Tailwind CSS styles the pages, and the components come from shadcn/ui.
 
 ## Two frontends
 
@@ -91,6 +91,7 @@ function DatasetsPage() {
 - **Page list.** `yarn dev`, `yarn build` and `yarn test` add the new page to `src/routeTree.gen.ts`. Commit that file, and do not edit it yourself.
 - **Links.** Use `<Link to="/datasets">` for a React page and `<a href="/login">` for an Angular page. Do not write `/experimental` in code: it is set once, in `vite.config.ts`.
 - **Shared code.** Code that more than one page uses goes in `src/lib/`. Import it with `@/`, as in `import { useSession } from "@/lib/session"`.
+- **Styles.** Style the page with Tailwind classes and shadcn/ui components. See [Style a page](#style-a-page).
 - **License.** Every new file starts with the license header. Copy it from a file next to it.
 
 For addresses with more parts, such as `/datasets/123`, see TanStack Router's [file naming](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing).
@@ -118,6 +119,60 @@ describe("DatasetsPage", () => {
 - **Find things as a user does.** Look for a role or a text, not for a CSS class.
 - **Names.** One `describe` per file, named after what it tests. Each `it` says one thing the code does.
 - **Cleanup.** None needed. `src/testing/setup.ts` resets the page and the sign-in after every test.
+
+## Style a page
+
+Pages are styled with [Tailwind CSS](https://tailwindcss.com/) classes and built from [shadcn/ui](https://ui.shadcn.com/) components. Every design value (a color, a corner radius, a typeface) is a token in `src/styles/tokens.css`. A component never writes such a value itself, so changing a token changes every page.
+
+```tsx
+import { Button } from "@/components/ui/button";
+
+function EmptyDatasets() {
+  return (
+    <section className="rounded-lg bg-card p-4 text-card-foreground">
+      <p className="text-muted-foreground">No datasets yet.</p>
+      <Button>New dataset</Button>
+    </section>
+  );
+}
+```
+
+- **Tokens.** `src/styles/tokens.css` has the light theme in `:root` and the dark theme in `.dark`. `src/styles/globals.css` turns each token into classes: `--primary` gives `bg-primary`, `text-primary` and `border-primary`, and `--radius` gives `rounded-sm` to `rounded-4xl`.
+- **Colors.** The tokens are the only colors. Tailwind's own colors, such as `bg-blue-500` and `text-white`, are removed.
+- **A new token.** Add it to `:root` and `.dark` in `tokens.css`, and to `@theme inline` in `globals.css`. `src/styles/tokens.spec.ts` fails if one of the three is missing.
+- **Layout.** Spacing, sizes and layout use Tailwind's scale: `p-4`, `gap-2`, `max-w-md`, `flex`.
+- **Dark theme.** Everything inside an element with the class `dark` uses the dark tokens. The button on the start page puts that class on the root element. A component needs no `dark:` class for its colors.
+- **A link that looks like a button.** Use `<a className={cn(buttonVariants({ variant: "outline" }))}>`, with `cn` from `"cn"`. Without `cn()`, the classes of the base button and of the variant conflict.
+- **Stylesheets.** The two files in `src/styles/` are the only stylesheets. Do not add a `.css` file for a component. The CSS of a third-party widget is imported in `globals.css`.
+
+### Add a component
+
+`src/components/ui/` holds the components that the shadcn CLI generates, and nothing else. A component written for Texera goes in `src/components/`.
+
+```bash
+yarn shadcn add dialog
+```
+
+Then:
+
+1. **What the command changed.** If it added a package to `package.json`, make the version exact (no `^`). If it added variables to `globals.css`, move them to `tokens.css`.
+2. **Format.** Run `yarn format:fix`.
+3. **License header.** Put the header of `src/components/ui/button.tsx` at the top of the new file, with the component's name. The file is shadcn/ui's code under the MIT License, so it does not get the Apache header.
+4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, and note the change in the header. If the theme lacks a value, add a token. For example, a dialog dims the page with `bg-black/10`, which needs a new token.
+5. **Licenses.** In `LICENSE-binary`, add the file under "Source files derived from third-party MIT-licensed projects" and add the packages that `check_binary_deps.py` reports.
+
+### What `yarn lint` rejects
+
+| Rejected                        | Example                                             | Use instead                                        |
+| ------------------------------- | --------------------------------------------------- | -------------------------------------------------- |
+| A value in square brackets      | `bg-[#1890ff]`, `rounded-[7px]`, `w-[137px]`        | `bg-primary`, `rounded-md`, `w-36`, or a new token |
+| A class the theme does not have | `bg-blue-500`, `text-white`, misspelled `bg-primry` | A class that comes from a token                    |
+| A stylesheet import             | `import "./dataset-card.css"`                       | Tailwind classes in `className`                    |
+| Another stylesheet              | `src/routes/datasets.css`                           | Tailwind classes in `className`                    |
+
+Square brackets in a variant, as in `data-[size=sm]:flex`, select an element and are allowed. In `src/components/ui/`, a layout value in square brackets such as `grid-cols-[1fr_auto]` is allowed too, because shadcn/ui generates them. A color or a radius in square brackets is rejected there as well.
+
+`eslint.config.spec.ts` tests these rules.
 
 ## Commands
 
@@ -152,15 +207,21 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
 | `src/routeTree.gen.ts`           | The list of all pages. Generated, never edited by hand.                                                             |
 | `src/lib/session.ts`             | `useSession()`, which tells who is signed in.                                                                       |
+| `src/styles/tokens.css`          | The design tokens: every color, corner radius and typeface, for the light and the dark theme.                       |
+| `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes.                                           |
+| `src/components/ui/`             | Components generated by the shadcn CLI, such as `Button` and `Card`.                                                |
+| `src/components/`                | Components written for Texera that more than one page uses, such as `ThemeToggle`.                                  |
 | `src/testing/open-app.tsx`       | `openApp()`, which opens the app in a test.                                                                         |
 | `src/testing/sign-in.ts`         | `signIn()`, which signs a test user in.                                                                             |
 | `src/testing/setup.ts`           | Runs before each test file and cleans up after each test.                                                           |
 | `*.spec.ts`, `*.spec.tsx`        | The tests of the file with the same name.                                                                           |
 | `vite.config.ts`                 | Settings for the dev server, the build and the tests.                                                               |
-| `tsconfig.json`                  | Points TypeScript to the two files below.                                                                           |
+| `tsconfig.json`                  | Points TypeScript to the two files below, and tells the shadcn CLI where `@/` is.                                   |
 | `tsconfig.app.json`              | TypeScript settings for `src/`.                                                                                     |
-| `tsconfig.node.json`             | TypeScript settings for `vite.config.ts`.                                                                           |
+| `tsconfig.node.json`             | TypeScript settings for `vite.config.ts` and `eslint.config.spec.ts`.                                               |
 | `eslint.config.js`               | Lint rules.                                                                                                         |
+| `eslint.config.spec.ts`          | The tests of the lint rules for styling.                                                                            |
+| `components.json`                | Settings of the shadcn CLI: the style of the components and where it writes them.                                   |
 | `.prettierrc`, `.prettierignore` | Format rules, and the files the formatter skips.                                                                    |
 | `package.json`, `yarn.lock`      | The commands above, and the packages the app uses, each at an exact version.                                        |
 | `.yarnrc.yml`                    | Yarn settings. Yarn only installs package versions that are at least 7 days old.                                    |

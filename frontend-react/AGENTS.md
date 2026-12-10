@@ -25,11 +25,13 @@ The React frontend relies on the Angular frontend in [`../frontend/`](../fronten
 
 - **Pages.** A page is a file in `src/routes/`, and the file name is the page's address. Code that more than one page uses goes in `src/lib/`.
 - **Tests.** The tests of `x.tsx` are in `x.spec.tsx`, next to it. Write the test first. Open a page with `openApp()` and sign a test user in with `signIn()`, both from `src/testing/`.
+- **Styles.** Style with Tailwind classes. Never write a color or a corner radius in a component: use a class that comes from a token in `src/styles/tokens.css`, such as `bg-primary` or `rounded-lg`. Never add a stylesheet. `yarn lint` rejects all of these. If the theme lacks a value, add a token.
+- **Components.** Add a shadcn/ui component with `yarn shadcn add <name>`, then follow the steps under [Add a component](README.md#add-a-component). `src/components/ui/` holds only generated components. A component written for Texera goes in `src/components/`.
 - **Generated file.** Never edit `src/routeTree.gen.ts`. `yarn dev`, `yarn build` and `yarn test` update it. Commit the result.
 - **Address prefix.** Never write `/experimental` in code. It is set once, in `vite.config.ts`.
 - **Config files.** Give every new setting a comment that says why it is there.
 - **Packages.** Use exact versions. Update `LICENSE-binary` when the packages that go into the build change.
-- **License.** Every new file starts with the license header.
+- **License.** Every new file starts with the license header. A file in `src/components/ui/` starts with the shadcn/ui header of `button.tsx` instead.
 
 Before you finish a change, run this from `frontend-react/`:
 
@@ -40,4 +42,4 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 
 `yarn build` must run before `yarn typecheck`, because it adds a new page to `src/routeTree.gen.ts`.
 
-[`README.md`](README.md) has an example page and an example test.
+[`README.md`](README.md) has an example page, an example test and the styling rules.
