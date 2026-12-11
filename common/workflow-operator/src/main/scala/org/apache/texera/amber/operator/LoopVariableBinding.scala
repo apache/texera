@@ -44,13 +44,13 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.IteratorHasAsScala
-import scala.util.{Success, Try}
+import scala.util.{Failure, Success, Try}
 
 /**
   * A generated operator's code with its loop variables read from the iteration's state, generated
   * once (`LoopVariableBinding.of`), and why each reference the code cannot read so is not bound,
   * each one's JSON pointer -> why, as the compiler's error says it: a numeric or boolean
-  * reference's from the code (`unbound`) and given the input schemas (`unboundBySchema`), and
+  * reference's from the code (`unbound`) and given the input schemas (`decidedBy`), and
   * every reference's, a text's too, in `reasons`, which the compiler reports.
   *
   * @param operator the descriptor's name, as the errors say it.
@@ -72,41 +72,53 @@ final class LoopVariableBinding private (
 ) {
 
   /**
-    * Each reference whose value decides the output schemas, given `inputSchemas`: pointer ->
-    * why. The schemas are computed before the loop runs, from the probe in its place.
-    */
-  private def unboundBySchema(inputSchemas: Map[PortIdentity, Schema]): Map[String, String] =
-    decidedBy(inputSchemas, Try(baseline.getOutputSchemas(inputSchemas)).toOption)
-
-  /**
-    * Each reference whose variant's output schemas, given `inputSchemas`, differ from
-    * `baselineSchemas`, the baseline's (none when they fail): pointer -> why.
+    * Each reference whose value the output schemas, given `inputSchemas`, depend on: pointer ->
+    * why. The schemas are computed before the loop runs, from the probe in the reference's place,
+    * so its variant's schemas are compared with the baseline's, `baselineSchemas`. Where only one
+    * of the two computes them, or each fails with another error, the descriptor checks the value;
+    * where both compute them and they differ, the value decides them. Where both fail alike, the
+    * failure is not the value's.
     */
   private def decidedBy(
       inputSchemas: Map[PortIdentity, Schema],
-      baselineSchemas: Option[Map[PortIdentity, Schema]]
+      baselineSchemas: Try[Map[PortIdentity, Schema]]
   ): Map[String, String] =
-    baselineSchemas.fold(Map.empty[String, String]) { schemas =>
-      variants.collect {
-        case (pointer, variant)
-            if !Try(variant.getOutputSchemas(inputSchemas)).toOption.contains(schemas) =>
-          pointer -> decidesOutputSchema("value")
-      }
+    variants.flatMap {
+      case (pointer, variant) =>
+        (baselineSchemas, Try(variant.getOutputSchemas(inputSchemas))) match {
+          case (Success(schemas), Success(own)) =>
+            Option.when(own != schemas)(pointer -> decidesOutputSchema("value"))
+          case (Failure(failure), Failure(own)) =>
+            Option.unless(failAlike(failure, own))(pointer -> checkedValue)
+          case _ => Some(pointer -> checkedValue)
+        }
     }
 
-  /** The output schemas, given `inputSchemas`: none while a reference's value decides them. */
+  /**
+    * The output schemas, given `inputSchemas`: none while a reference's value decides them, or
+    * the descriptor checks it there (`decidedBy`), which the error says instead of what a probe
+    * failed.
+    */
   private[operator] def outputSchemas(
       inputSchemas: Map[PortIdentity, Schema]
   ): Map[PortIdentity, Schema] = {
-    val schemas = baseline.getOutputSchemas(inputSchemas)
-    val deciding = unboundBySchema(inputSchemas)
+    val schemas = Try(baseline.getOutputSchemas(inputSchemas))
+    val deciding = decidedBy(inputSchemas, schemas)
     if (deciding.nonEmpty) {
       throw new UnsupportedOperationException(
-        s"$operator cannot refer to loop variables in " +
-          s"${deciding.keys.toSeq.sorted.mkString(", ")} yet: ${decidesOutputSchema("value")}"
+        deciding
+          .groupMap(_._2)(_._1)
+          .toSeq
+          .sortBy { case (_, pointers) => pointers.min }
+          .map {
+            case (why, pointers) =>
+              s"$operator cannot refer to loop variables in " +
+                s"${pointers.toSeq.sorted.mkString(", ")} yet: $why"
+          }
+          .mkString("; ")
       )
     }
-    schemas
+    schemas.get
   }
 
   /**
@@ -114,7 +126,7 @@ final class LoopVariableBinding private (
     * schema propagation computes the output schemas only then: the references with each reason,
     * in the order the compiler's error gives them. First each numeric or boolean reason, in the
     * order of its first pointer: from the code (`unbound`), or given the input schemas
-    * (`unboundBySchema`). Then each text reason, in a fixed order.
+    * (`decidedBy`). Then each text reason, in a fixed order.
     *
     * A String property's `$name` is bound only where pyb's decoder rendered it, which `of` turned
     * into a read of the loop state, `loopVariableLookup(name)`, and then only if the code holds
@@ -131,17 +143,18 @@ final class LoopVariableBinding private (
     */
   def reasons(inputSchemas: Option[Map[PortIdentity, Schema]]): Seq[(Iterable[String], String)] = {
     // The baseline's output schemas, computed once. The texts are judged only when no variant
-    // decides them, so there they are also the operator's `outputSchemas`, which the columns it
-    // adds are read from.
-    val baselineSchemas =
-      inputSchemas.flatMap(inputs => Try(baseline.getOutputSchemas(inputs)).toOption)
-    val bySchema = inputSchemas.fold(Map.empty[String, String])(decidedBy(_, baselineSchemas))
+    // unbinds a reference by them, so there they are also the operator's `outputSchemas`, which
+    // the columns it adds are read from.
+    val baselineSchemas = inputSchemas.map(inputs => Try(baseline.getOutputSchemas(inputs)))
+    val bySchema = inputSchemas.zip(baselineSchemas).fold(Map.empty[String, String]) {
+      case (inputs, schemas) => decidedBy(inputs, schemas)
+    }
     val typedUnbound = unbound ++ (bySchema -- unbound.keys)
     val textReasons: Map[String, String] =
       if (typedUnbound.nonEmpty || code.startsWith(CodeGenerationFailureMarker)) {
         Map.empty
       } else {
-        lazy val added = addedColumns(inputSchemas, baselineSchemas)
+        lazy val added = addedColumns(inputSchemas, baselineSchemas.flatMap(_.toOption))
         def whyUnbound(name: String): Option[String] = {
           val lookup = loopVariableLookup(name)
           if (code.contains("$" + name)) Some(pastedIntoCode)
@@ -403,7 +416,7 @@ object LoopVariableBinding {
     * The binding of the references in `kinds` (pointer -> kind) that `probed` shows, with the
     * `unknown` ones' reasons and the lookups of the `texts` (pointer -> name) on top: its schemas,
     * and the texts it reads before the loop runs, are the baseline's, and each variant's tell
-    * whether that reference's value decides them.
+    * whether the descriptor checks that reference's value there or the value decides them.
     */
   private def probedBinding(
       descriptor: PythonOperatorDescriptor,
@@ -639,6 +652,10 @@ object LoopVariableBinding {
   /** Where `text` starts in `code`, each time it occurs. */
   private def offsetsOf(code: String, text: String): Iterator[Int] =
     Iterator.iterate(code.indexOf(text))(at => code.indexOf(text, at + 1)).takeWhile(_ >= 0)
+
+  /** Whether two failures are alike: of one class, with one message. */
+  private def failAlike(failure: Throwable, other: Throwable): Boolean =
+    failure.getClass == other.getClass && failure.getMessage == other.getMessage
 
   // Why a reference is not bound, as the compiler's error says it. The reasons shared by a text
   // and a numeric or boolean value take the noun: "text" or "value".
