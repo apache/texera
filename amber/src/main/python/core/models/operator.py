@@ -431,11 +431,13 @@ class Operator(ABC):
         Process an input State from the given link.
         The default implementation is to pass the State to all downstream operators.
         Inside a loop, a state of the loop that brings no name new to its input
-        port is a copy, and is not handed over again. process_state may add
-        names to a loop's state but must not change one: the loop's state goes
-        on, with the names the returned State adds, also when process_state
-        returns None, and a returned State (or an edit in place) that changes a
-        loop variable fails the operator, naming the variable.
+        port is a copy, and is not handed over again. process_state gets a copy
+        of a loop's state, to which it may add names but must not change one:
+        the loop's state goes on with every name it arrived with and the names
+        process_state adds, in the returned State or in place, also when it
+        returns None, and a change to a loop variable, in the returned State
+        or in place (inside a list or a dict too), fails the operator, naming
+        the variable.
         :param state: State, a State from an input port to be processed.
         :param port: int, input port index of the current exhausted port.
         :return: State, producing one State object

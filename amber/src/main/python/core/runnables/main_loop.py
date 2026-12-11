@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import copy
 import math
 import threading
 import time
@@ -484,18 +485,21 @@ class MainLoop(StoppableQueueBlockingRunnable):
         output_loop_counter: int = 0,
         output_loop_start_id: str = "",
         loop_state: Optional[State] = None,
+        handed: Optional[State] = None,
     ) -> None:
         """
         Run the operator's process_state on the current input state, or take
         what produce_state_on_start/finish returned, and send the output on.
 
         ``loop_state`` is the state that arrived when it is a loop's state (one
-        stamped with its Loop Start), which a body operator sends on whatever
-        process_state returns: as it arrived when process_state returns None or
-        hands it back, and otherwise with the names the returned State adds. A
-        returned State, or an edit process_state made in place, that changes a
-        loop variable fails the operator instead, and nothing is sent; so does
-        a process_state that raises.
+        stamped with its Loop Start), and ``handed`` the copy of it that
+        process_state got. A body operator sends a loop's state on whatever
+        process_state returns: as it arrived, with the names process_state
+        added to its copy or returned in a State. A name it deleted from its
+        copy goes on as it arrived. A change to a loop variable, in a returned
+        State or made in place to the copy, also inside a list or a dict, fails
+        the operator instead, and nothing is sent; so does a process_state that
+        raises.
         """
         errors = len(self.context.exception_manager.exc_info_history)
         self._switch_context()
@@ -507,7 +511,7 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 return
             try:
                 output_state = self._loop_state_to_send(
-                    loop_state, output_state, output_loop_counter
+                    loop_state, handed, output_state, output_loop_counter
                 )
             except Exception as err:
                 self.context.report_exception(err)
@@ -526,19 +530,22 @@ class MainLoop(StoppableQueueBlockingRunnable):
             )
 
     def _loop_state_to_send(
-        self, arriving: State, output: Optional[State], depth: int
+        self, arriving: State, handed: State, output: Optional[State], depth: int
     ) -> State:
         # What a body operator sends on for a loop's state it processed at
-        # `depth`: the state as it arrived, with the names the output adds, so
-        # the operators after it and the Loop End get the loop's variables
-        # whatever process_state returns, and a body operator can add names but
-        # not drop them. No name the worker holds at that depth may get
-        # another value: the values held were taken before process_state ran,
-        # so an edit it made in place to the state it got is caught too. The
-        # names the output adds are held from now on, so a later state that
-        # gives one of them another value fails on arrival.
+        # `depth`: the state as it arrived, with the names process_state added
+        # to the copy it got (`handed`) or returned in `output`, so the
+        # operators after it and the Loop End get the loop's variables whatever
+        # process_state returns. A body operator can add names but not drop
+        # them: a name process_state deleted from its copy goes on as it
+        # arrived. No name the worker holds at that depth may get another
+        # value. For the names the loop's states carried, the values held are
+        # those of the states that arrived, which process_state never got, so
+        # a change it made in place to its copy, also inside a list or a dict,
+        # is caught too. The names the output adds are held from now on, so a
+        # later state that gives one of them another value fails on arrival.
         held = self._loop_values.setdefault(depth, {})
-        sent = State({**arriving, **(output or {})})
+        sent = State({**arriving, **handed, **(output or {})})
         for name, value in sent.items():
             if name in held and not _same(held[name], value):
                 raise RuntimeError(
@@ -734,12 +741,18 @@ class MainLoop(StoppableQueueBlockingRunnable):
         if frame.loop_start_id and not self._take_loop_state(state, in_counter):
             self._check_and_process_control()
             return
-        self.context.state_processing_manager.current_input_state = state
+        # process_state gets a copy of a loop's state, so that what it does to
+        # the copy in place, a deletion or a change inside a list or a dict
+        # included, is told apart from the state that arrived when the worker
+        # sends the loop's state on (_loop_state_to_send).
+        handed = copy.deepcopy(state) if frame.loop_start_id else state
+        self.context.state_processing_manager.current_input_state = handed
         self.context.state_processing_manager.current_input_loop_counter = in_counter
         self.process_input_state(
             output_loop_counter=in_counter,
             output_loop_start_id=frame.loop_start_id,
             loop_state=state if frame.loop_start_id else None,
+            handed=handed if frame.loop_start_id else None,
         )
         self._check_and_process_control()
 
