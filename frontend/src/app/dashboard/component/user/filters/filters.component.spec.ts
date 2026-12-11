@@ -28,7 +28,6 @@ import { StubWorkflowPersistService } from "src/app/common/service/workflow-pers
 import { testWorkflowEntries } from "../../user-dashboard-test-fixtures";
 import { NzDropDownModule } from "ng-zorro-antd/dropdown";
 import { JWT_OPTIONS, JwtHelperService } from "@auth0/angular-jwt";
-import { FormsModule } from "@angular/forms";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { commonTestProviders } from "src/app/common/testing/test-utils";
 import { NzModalModule } from "ng-zorro-antd/modal";
@@ -43,7 +42,7 @@ import { By } from "@angular/platform-browser";
 import { of, throwError, Subject } from "rxjs";
 import { SimpleChange } from "@angular/core";
 
-const FILTERS_TEST_IMPORTS = [FiltersComponent, NzModalModule, NzDropDownModule, FormsModule, HttpClientTestingModule];
+const FILTERS_TEST_IMPORTS = [FiltersComponent, NzModalModule, NzDropDownModule, HttpClientTestingModule];
 
 const FILTERS_BASE_PROVIDERS = [
   JwtHelperService,

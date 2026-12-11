@@ -166,7 +166,7 @@ load_datasets() {
         print_status "Processing dataset: $DATASET_NAME"
 
         # Check if dataset already exists
-        if echo "$LIST_RESPONSE" | grep -q "\"name\":\"$DATASET_NAME\""; then
+        if echo "$LIST_RESPONSE" | grep -qF "\"name\":\"$DATASET_NAME\""; then
             print_status "Dataset '$DATASET_NAME' already exists, skipping"
             continue
         fi
@@ -282,8 +282,10 @@ load_workflows() {
         workflow_name=$(basename "$workflow_file" .json)
         print_status "Processing workflow: $workflow_name"
 
-        # Check if workflow already exists
-        if echo "$WORKFLOW_LIST_RESPONSE" | grep -q "\"name\":\"$workflow_name\""; then
+        # Check if workflow already exists. -F matches the name literally:
+        # example names start with "[Example]", which a regex reads as a
+        # character class.
+        if echo "$WORKFLOW_LIST_RESPONSE" | grep -qF "\"name\":\"$workflow_name\""; then
             print_status "Workflow '$workflow_name' already exists, skipping"
             continue
         fi

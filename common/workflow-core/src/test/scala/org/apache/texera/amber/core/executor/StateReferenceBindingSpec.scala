@@ -125,6 +125,34 @@ class StateReferenceBindingSpec extends AnyFlatSpec {
     assert((exec.setting.limit, exec.setting.name) == ((1, "y")))
   }
 
+  it should "take copies that carry NaN as one value, and keep a boolean apart from a number" in {
+    // An operator with two inputs registers a copy of the loop's state from each. Two boxed NaNs
+    // differ under `==`, but a copy repeats the value, as the worker's own check takes it
+    // (`State.sameValue`); a number is another value. No loop's state brings a JVM operator a
+    // Double NaN yet: State.fromJson rejects the bare NaN Python writes, and State.toJson writes the
+    // JVM's own NaN as the text "NaN"; this pins the rule. A boolean and a number are two values, as
+    // JSON and Python's runtime keep them.
+    def conflict(name: String, earlier: Any, later: Any): String =
+      s"loop variable $name got two different values in one iteration, $earlier and $later: " +
+        "a loop's variables must not change inside its body"
+    val exec = build(Map("/predicates/1/threshold" -> "h", "/enabled" -> "e"))
+    for (_ <- 1 to 2)
+      exec.registerState(State(Map("h" -> Double.box(Double.NaN), "e" -> false)), loopCounter = 0)
+    exec.bindStateReferences()
+
+    assert(exec.setting.predicates(1).threshold.isNaN)
+    assert(
+      intercept[IllegalStateException](
+        exec.registerState(State(Map("h" -> 1.5)), loopCounter = 0)
+      ).getMessage == conflict("h", Double.NaN, 1.5)
+    )
+    assert(
+      intercept[IllegalStateException](
+        exec.registerState(State(Map("e" -> 0L)), loopCounter = 0)
+      ).getMessage == conflict("e", false, 0)
+    )
+  }
+
   it should "fail at binding, naming every reference no state message carried, until one does" in {
     val exec = build()
     exec.registerState(State(Map("i" -> 1L)))

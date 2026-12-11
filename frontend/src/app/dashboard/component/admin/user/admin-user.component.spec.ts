@@ -29,9 +29,7 @@ import { GuiConfigService } from "../../../../common/service/gui-config.service"
 import { UserQuotaComponent } from "../../user/user-quota/user-quota.component";
 import { FeedbackComponent } from "../../user/feedback/feedback.component";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { FormsModule } from "@angular/forms";
 import { By } from "@angular/platform-browser";
-import { NzDropDownModule } from "ng-zorro-antd/dropdown";
 import { NzModalModule, NzModalService } from "ng-zorro-antd/modal";
 import { NzMessageService } from "ng-zorro-antd/message";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
@@ -92,7 +90,7 @@ describe("AdminUserComponent", () => {
         { provide: FeedbackService, useValue: feedbackServiceSpy },
         ...commonTestProviders,
       ],
-      imports: [AdminUserComponent, FormsModule, HttpClientTestingModule, NzDropDownModule, NzModalModule],
+      imports: [AdminUserComponent, HttpClientTestingModule, NzModalModule],
     }).compileComponents();
   });
 

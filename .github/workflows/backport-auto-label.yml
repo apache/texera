@@ -55,29 +55,36 @@
 #   - "Report" runs under the default GITHUB_TOKEN so the review request and
 #     the report comment are attributed to github-actions[bot], not the PAT
 #     owner, and do not retrigger any comment-/review-driven workflow.
+#
+# Runs after PR Event (pr-event.yml explains why it is not
+# `pull_request_target`), on the `opened`, `reopened` and `edited` events it
+# records. The PR — title, labels, base — is re-read from the API, and a
+# retitle is read from the PR's timeline rather than the recorded event,
+# which the PR can forge.
 
 name: Backport Auto Label
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows:
+      - PR Event
     types:
-      - opened
-      - reopened
-      - edited
+      - completed
 
 permissions:
+  actions: read
   contents: read
   pull-requests: write
 
 jobs:
   auto-label:
-    # Only PRs into main get backport labels. A PR already targeting a
-    # release/* branch is itself a backport and must not be re-labeled.
-    if: ${{ github.event.pull_request.base.ref == 'main' }}
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-slim
     steps:
       # The default branch: a ref that does not derive from the pull request,
-      # which matters because pull_request_target runs with write permissions.
+      # which matters because this job holds a write token and the PAT.
       # `base.sha` was the previous choice and is stale — main's tip at the PR's
       # last synchronize — so on a PR untouched since #6941 the step below dies
       # with a file-not-found, as it has 20 times since 2026-07-28. A labeler
@@ -89,8 +96,30 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      - name: Download the PR event
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: pr-event
+          path: pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Resolve the pull request
+        id: pr
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { resolvePrEvent } = require('./.github/scripts/pr-event.js');
+            await resolvePrEvent({ github, context, core });
+
+      # Only PRs into main get backport labels. A PR already targeting a
+      # release/* branch is itself a backport and must not be re-labeled.
       - name: Read release branches
         id: targets
+        if: >-
+          steps.pr.outputs.base_ref == 'main'
+          && contains(fromJSON('["opened","reopened","edited"]'), steps.pr.outputs.action)
         run: |
           entries=$(python3 .github/scripts/release_branches.py .github/release-branches.yml)
           echo "entries=${entries}" >> "$GITHUB_OUTPUT"
@@ -101,6 +130,7 @@ jobs:
       # emits the review/report decisions for the bot-authored step below.
       - name: Label fix PRs
         id: label
+        if: steps.targets.outcome == 'success'
         uses: actions/github-script@v9
         env:
           ENTRIES: ${{ steps.targets.outputs.entries }}
@@ -109,7 +139,7 @@ jobs:
           script: |
             const entries = JSON.parse(process.env.ENTRIES || "[]");
             const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
+            const { action, pr } = require('./.github/scripts/pr-event.js').loadResolvedEvent();
             const title = pr.title || "";
 
             // Everything the report step needs, decided here and handed over as
@@ -143,19 +173,39 @@ jobs:
 
               // When a PR stops being a backportable fix, the release/* labels
               // this workflow auto-added are stale. Remove only the actively-
-              // supported ones it would have added, and only when the title
-              // actually made that transition on this edit, so a label hand-added
-              // to a non-fix PR and a body-only edit are both left untouched. The
-              // PAT-authored label step does the removal so the resulting
-              // `unlabeled` event reruns Backport Approvals.
-              function cleanupDecision() {
-                const from = context.payload.changes?.title?.from;
+              // supported ones it would have added, and only when the latest
+              // retitle took the PR from a fix to its current title, so a label
+              // hand-added to a PR that was never a fix is left untouched. The
+              // retitle is read from the timeline, not the recorded event, and
+              // a label added after that retitle was added by hand and stays, so
+              // a replayed or later edit removes nothing new. The PAT-authored
+              // label step does the removal so the resulting `unlabeled` event
+              // reruns Backport Approvals.
+              async function cleanupDecision() {
+                if (action !== "edited") return { mode: "none" };
+                const timeline = await github.paginate(
+                  github.rest.issues.listEventsForTimeline,
+                  { owner, repo, issue_number: pr.number, per_page: 100 }
+                );
+                const lastRename = timeline
+                  .filter((e) => e.event === "renamed" && e.rename)
+                  .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+                  .pop();
                 const transitioned =
-                  context.payload.action === "edited" &&
-                  typeof from === "string" &&
-                  isBackportableFix(from);
+                  lastRename &&
+                  lastRename.rename.to === title &&
+                  isBackportableFix(lastRename.rename.from);
                 if (!transitioned) return { mode: "none" };
-                const toRemove = activeBranches.filter((b) => currentLabels.has(b));
+                const renamedAt = new Date(lastRename.created_at);
+                const relabeled = new Set(
+                  timeline
+                    .filter((e) => e.event === "labeled" && e.label?.name)
+                    .filter((e) => new Date(e.created_at) > renamedAt)
+                    .map((e) => e.label.name)
+                );
+                const toRemove = activeBranches.filter(
+                  (b) => currentLabels.has(b) && !relabeled.has(b)
+                );
                 if (toRemove.length === 0) return { mode: "none" };
                 return { mode: "cleanup", toRemove };
               }
@@ -165,7 +215,7 @@ jobs:
               // was a fix.
               if (!isBackportableFix(title)) {
                 core.info(`PR #${pr.number} is not an auto-backportable fix (\"${title}\"); checking for stale release labels to clear.`);
-                return cleanupDecision();
+                return await cleanupDecision();
               }
 
               const author = pr.user?.login;
@@ -200,20 +250,16 @@ jobs:
                 const preexisting = files
                   .filter((f) => f.status !== "added")
                   .map((f) => (f.status === "renamed" ? f.previous_filename : f.filename));
-                if (preexisting.length === 0) {
-                  return { absent: false, checked: [] }; // pure-add fix applies cleanly
-                }
                 for (const path of preexisting) {
                   try {
                     await github.rest.repos.getContent({ owner, repo, path, ref: branch });
-                    return { absent: false, checked: preexisting }; // a modified file exists
                   } catch (e) {
                     if (e.status === 404) continue;
                     core.warning(`getContent ${path}@${branch} failed (${e.status ?? "?"}); assuming present.`);
-                    return { absent: false, checked: preexisting };
                   }
+                  return { absent: false, checked: preexisting };
                 }
-                return { absent: true, checked: preexisting }; // every modified file absent
+                return { absent: preexisting.length > 0, checked: preexisting };
               }
 
               // Labels explicitly removed while the PR was a backportable fix are
@@ -274,6 +320,7 @@ jobs:
               for (const entry of entries) {
                 const label = entry.branch;
                 const manager = entry.manager;
+                const record = (status, note) => rows.push({ branch: label, status, note });
                 // Say who has to sign off, so the label is not mistaken for the
                 // decision. A manager who wrote the fix needs no approval —
                 // GitHub does not let anyone approve their own PR.
@@ -296,25 +343,19 @@ jobs:
                 }
                 if (currentLabels.has(label)) {
                   core.info(`PR #${pr.number} already has ${label}.`);
-                  rows.push({
-                    branch: label,
-                    status: "labeled",
-                    note:
-                      "Already labeled — this fix is queued to backport here." + gate,
-                  });
+                  record("labeled",
+                      "Already labeled — this fix is queued to backport here." + gate
+                  );
                   continue;
                 }
                 if (removed.has(label)) {
                   core.info(`${label} was removed on PR #${pr.number} (opt-out); not re-adding.`);
-                  rows.push({
-                    branch: label,
-                    status: "declined",
-                    note:
+                  record("declined",
                       "Label was removed earlier (opt-out); not re-added. Re-add " +
                       "it by hand if this fix should be backported here after all — " +
                       "the branch's release manager then has to approve before this " +
-                      "PR can merge.",
-                  });
+                      "PR can merge."
+                  );
                   continue;
                 }
 
@@ -324,18 +365,15 @@ jobs:
                   const fileList = analysis.checked
                     .map((f) => `\`${f}\``)
                     .join(", ");
-                  rows.push({
-                    branch: label,
-                    status: "skipped",
-                    note:
+                  record("skipped",
                       "Not labeled automatically — none of the files this PR " +
                       `modifies exist on this branch (${fileList}). The fix may ` +
                       "target code that isn't on this release, or the files were " +
                       "moved/renamed after the branch was cut. **Please check and " +
                       `add \`${label}\` by hand if this fix should be backported here** ` +
                       "— its release manager then has to approve before this PR can " +
-                      "merge.",
-                  });
+                      "merge."
+                  );
                   continue;
                 }
 
@@ -351,7 +389,7 @@ jobs:
                 const note = (analysis.checked.length > 0
                   ? "Change detected on this branch — label added; this fix is queued to backport here."
                   : "Label added by default (this fix only adds files); the pre-merge backport check confirms it applies.") + gate;
-                rows.push({ branch: label, status: "labeled", note });
+                record("labeled", note);
 
                 if (manager && !managerIsAuthor(manager)) {
                   reviewRequests.push({ manager, branch: label });
@@ -415,7 +453,7 @@ jobs:
             }
 
             const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
+            const { pr } = require('./.github/scripts/pr-event.js').loadResolvedEvent();
             const runUrl =
               `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
 
@@ -424,7 +462,7 @@ jobs:
             // Editing a comment sends no new notification, so re-runs are quiet.
             const REPORT_MARKER = "<!-- backport-auto-label-report -->";
             async function upsertReport(bodyMarkdown) {
-              const body = `${REPORT_MARKER}\n${bodyMarkdown}`;
+              const body = `${REPORT_MARKER}\n### Backport auto-label report\n\n${bodyMarkdown}\n\n_[Auto-label run](${runUrl})._`;
               const comments = await github.paginate(
                 github.rest.issues.listComments,
                 { owner, repo, issue_number: pr.number, per_page: 100 }
@@ -458,23 +496,19 @@ jobs:
                 .map((b) => `\`${b}\``)
                 .join(", ");
               await upsertReport(
-                "### Backport auto-label report\n\n" +
                 "This PR is no longer a backportable `fix:` PR, so the release " +
                 `labels it had been auto-labeled with (${removedList}) were ` +
                 "removed. Change the title back to a `fix:` and they will be " +
-                "re-added.\n\n" +
-                `_[Auto-label run](${runUrl})._`
+                "re-added."
               );
               return;
             }
 
             if (result.mode === "no-backport") {
               await upsertReport(
-                "### Backport auto-label report\n\n" +
                 "This `fix:` PR carries **`no-backport-needed`**, so no release " +
                 "branch was auto-labeled. Remove that label if this fix should " +
-                "be backported after all.\n\n" +
-                `_[Auto-label run](${runUrl})._`
+                "be backported after all."
               );
               return;
             }
@@ -508,7 +542,6 @@ jobs:
               .map((r) => `| ${emoji[r.status] || ""} \`${r.branch}\` | ${r.note} |`)
               .join("\n");
             await upsertReport(
-              "### Backport auto-label report\n\n" +
               "This `fix:` PR was checked against each actively-supported " +
               "release branch. A `release/*` label nominates a backport target; " +
               "the branch's release manager approving this PR is what sends the " +
@@ -525,7 +558,5 @@ jobs:
               "and all of these labels are removed automatically; retitling back " +
               "to `fix:` re-adds them.\n\n" +
               "| Release branch | Analysis |\n| --- | --- |\n" +
-              rows +
-              "\n\n" +
-              `_[Auto-label run](${runUrl})._`
+              rows
             );

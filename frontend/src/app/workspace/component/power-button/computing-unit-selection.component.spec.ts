@@ -21,24 +21,20 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { By } from "@angular/platform-browser";
 import { ComputingUnitSelectionComponent } from "./computing-unit-selection.component";
-import { NzButtonModule } from "ng-zorro-antd/button";
-import { CommonModule } from "@angular/common";
-import { NzIconModule } from "ng-zorro-antd/icon";
 import { ActivatedRoute, ActivatedRouteSnapshot, convertToParamMap, Data, Params, UrlSegment } from "@angular/router";
-import { NzDropDownModule } from "ng-zorro-antd/dropdown";
-import { NzModalModule, NzModalService } from "ng-zorro-antd/modal";
+import { NzModalService } from "ng-zorro-antd/modal";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { WorkflowComputingUnitManagingService } from "../../../common/service/computing-unit/workflow-computing-unit/workflow-computing-unit-managing.service";
 import { MockComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/mock-computing-unit-status.service";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import { UserService } from "../../../common/service/user/user.service";
 import { StubUserService } from "../../../common/service/user/stub-user.service";
-import { UserPveRecord } from "../../service/virtual-environment/virtual-environment.service";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { Subject, of, throwError } from "rxjs";
 import {
   PackageResponse,
   PvePackageResponse,
+  UserPveRecord,
   WorkflowPveService,
 } from "../../service/virtual-environment/virtual-environment.service";
 import {
@@ -95,7 +91,6 @@ function makeComputingUnit(
       uid: 1,
       name,
       creationTime: 0,
-      terminateTime: undefined,
       type,
       uri,
       resource: {
@@ -147,11 +142,6 @@ describe("PowerButtonComponent", () => {
       imports: [
         ComputingUnitSelectionComponent,
         HttpClientTestingModule, // Use TestingModule instead of HttpClientModule
-        CommonModule,
-        NzButtonModule,
-        NzIconModule,
-        NzDropDownModule,
-        NzModalModule, // Add NzModalModule for the NzModalService
         NoopAnimationsModule, // disable animations so overlay/modal content renders synchronously
       ],
       providers: [

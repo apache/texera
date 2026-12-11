@@ -36,8 +36,9 @@ import scala.util.Try
   * value is coerced to the placeholder's JSON type. A message from a more deeply nested loop (a
   * smaller `loopCounter`) replaces an outer one's value, so an inner loop's variable shadows an
   * outer one of the same name. Messages from the same loop are copies, from several upstream
-  * workers or branches, so a different value is an error, bound or not. A value that cannot be
-  * written leaves the property as it was and is reported by `bind`, unless a deeper one can be.
+  * workers, branches or input ports, so a different value (`State.sameValue`) is an error, bound or
+  * not. A value that cannot be written leaves the property as it was and is reported by `bind`,
+  * unless a deeper one can be.
   *
   * @param className the executor's class, named in the errors.
   */
@@ -64,7 +65,7 @@ private[executor] final class StateReferenceBinding(
     val carried =
       references.values.toSeq.distinct.sorted.flatMap(n => state.values.get(n).map(n -> _))
     for ((name, value) <- carried; (depth, earlier) <- values.get(name))
-      if (depth == loopCounter && earlier != value)
+      if (depth == loopCounter && !State.sameValue(earlier, value))
         throw new IllegalStateException(
           s"loop variable $name got two different values in one iteration, $earlier and " +
             s"$value: a loop's variables must not change inside its body"

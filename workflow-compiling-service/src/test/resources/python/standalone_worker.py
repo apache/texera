@@ -86,6 +86,12 @@ def _run_one(script_path: str, work_dir: str) -> dict[str, object]:
     # insurance and matches `python script.py` semantics).
     namespace = {"__name__": "__main__", "__file__": script_path}
     home = os.getcwd()
+    # `python script.py` finds a module saved beside the script, the way an export
+    # finds its texera_helpers.py, and exec() does not, so the job's own directory
+    # goes first on the path while it runs.
+    script_dir = os.path.dirname(os.path.abspath(script_path))
+    loaded_before = set(sys.modules)
+    sys.path.insert(0, script_dir)
     try:
         with open(script_path, encoding="utf-8") as f:
             source = f.read()
@@ -108,6 +114,12 @@ def _run_one(script_path: str, work_dir: str) -> dict[str, object]:
         # Windows cannot delete a directory a live process is standing in, so
         # the worker steps back out of the job's directory before it answers.
         os.chdir(home)
+        # The next job imports the copy in its own directory, not this one's.
+        sys.path.remove(script_dir)
+        for name in set(sys.modules) - loaded_before:
+            origin = getattr(sys.modules[name], "__file__", None) or ""
+            if os.path.abspath(origin).startswith(script_dir + os.sep):
+                del sys.modules[name]
 
 
 def main() -> None:

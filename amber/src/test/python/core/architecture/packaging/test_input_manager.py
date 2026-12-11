@@ -52,6 +52,17 @@ def _reader_stub(finished: bool, channel_name: str) -> MagicMock:
     return reader
 
 
+@pytest.fixture
+def manager():
+    return InputManager(worker_id=WORKER_ID, input_queue=MagicMock())
+
+
+def _add_unmaterialized_port(manager, port_id):
+    schema = Schema(raw_schema={"x": "INTEGER"})
+    manager.add_input_port(port_id, schema, [], [])
+    return schema
+
+
 class TestPortIdentityDefaults:
     """PortIdentity arrives from protobuf, where an unset scalar can reach
     Python as None. Both add_input_port and register_input must normalise
@@ -60,15 +71,9 @@ class TestPortIdentityDefaults:
     paths would hash to two different entries.
     """
 
-    @pytest.fixture
-    def manager(self):
-        return InputManager(worker_id=WORKER_ID, input_queue=MagicMock())
-
     def test_add_input_port_defaults_unset_fields(self, manager):
         port_id = PortIdentity(id=None, internal=None)
-        schema = Schema(raw_schema={"x": "INTEGER"})
-
-        manager.add_input_port(port_id, schema, [], [])
+        schema = _add_unmaterialized_port(manager, port_id)
 
         assert port_id.id == 0
         assert port_id.internal is False
@@ -77,8 +82,7 @@ class TestPortIdentityDefaults:
         assert manager.get_port(PortIdentity(0, False)).get_schema() == schema
 
     def test_get_port_resolves_unset_zero_identity(self, manager):
-        schema = Schema(raw_schema={"x": "INTEGER"})
-        manager.add_input_port(PortIdentity(0, False), schema, [], [])
+        schema = _add_unmaterialized_port(manager, PortIdentity(0, False))
 
         assert manager.get_port(PortIdentity()).get_schema() == schema
         with pytest.raises(KeyError, match="unknown input port"):
@@ -86,7 +90,7 @@ class TestPortIdentityDefaults:
 
     def test_register_input_defaults_unset_fields(self, manager):
         canonical = PortIdentity(0, False)
-        manager.add_input_port(canonical, Schema(raw_schema={"x": "INTEGER"}), [], [])
+        _add_unmaterialized_port(manager, canonical)
         channel_id = _channel("upstream")
 
         manager.register_input(channel_id, PortIdentity(id=None, internal=None))
@@ -99,8 +103,7 @@ class TestPortIdentityDefaults:
 
     def test_add_input_port_twice_keeps_the_first_worker_port(self, manager):
         port_id = PortIdentity(0, False)
-        first_schema = Schema(raw_schema={"x": "INTEGER"})
-        manager.add_input_port(port_id, first_schema, [], [])
+        first_schema = _add_unmaterialized_port(manager, port_id)
         manager.register_input(_channel("upstream"), port_id)
 
         # A re-add (e.g. a second AddInputChannel for the same port) must
@@ -135,15 +138,11 @@ class TestCanonicalizePortId:
 
 
 class TestChannelRegistration:
-    @pytest.fixture
-    def manager(self):
-        return InputManager(worker_id=WORKER_ID, input_queue=MagicMock())
-
     def test_re_registering_channel_leaves_stale_reverse_mapping(self, manager):
         port_a, port_b = PortIdentity(0, False), PortIdentity(1, False)
         channel_id = _channel("upstream")
         for port_id in (port_a, port_b):
-            manager.add_input_port(port_id, Schema(raw_schema={"x": "INTEGER"}), [], [])
+            _add_unmaterialized_port(manager, port_id)
 
         manager.register_input(channel_id, port_a)
         manager.register_input(channel_id, port_b)
@@ -159,7 +158,7 @@ class TestChannelRegistration:
         port_id = PortIdentity(0, False)
         data_channel = _channel("upstream", is_control=False)
         control_channel = _channel("controller", is_control=True)
-        manager.add_input_port(port_id, Schema(raw_schema={"x": "INTEGER"}), [], [])
+        _add_unmaterialized_port(manager, port_id)
         manager.register_input(data_channel, port_id)
         manager.register_input(control_channel, port_id)
 
@@ -168,10 +167,6 @@ class TestChannelRegistration:
 
 
 class TestInputPortMaterializationReaderThreads:
-    @pytest.fixture
-    def manager(self):
-        return InputManager(worker_id=WORKER_ID, input_queue=MagicMock())
-
     def test_reader_runnables_are_built_per_uri_and_exposed(self, manager):
         port_id = PortIdentity(0, False)
         partitioning_a = MagicMock(name="partitioning-a")
@@ -212,7 +207,7 @@ class TestInputPortMaterializationReaderThreads:
     def test_no_uris_registers_an_empty_runnable_list(self, manager):
         port_id = PortIdentity(0, False)
 
-        manager.add_input_port(port_id, Schema(raw_schema={"x": "INTEGER"}), [], [])
+        _add_unmaterialized_port(manager, port_id)
 
         assert manager.get_input_port_mat_reader_threads() == {port_id: []}
 
@@ -280,11 +275,8 @@ class TestInputPortMaterializationReaderThreads:
 
 class TestProcessDataPayload:
     @pytest.fixture
-    def manager(self):
-        manager = InputManager(worker_id=WORKER_ID, input_queue=MagicMock())
-        manager.add_input_port(
-            PortIdentity(0, False), Schema(raw_schema={"x": "INTEGER"}), [], []
-        )
+    def manager(self, manager):
+        _add_unmaterialized_port(manager, PortIdentity(0, False))
         manager.register_input(_channel("upstream"), PortIdentity(0, False))
         return manager
 
@@ -363,16 +355,11 @@ class TestProcessDataPayload:
 
 
 class TestPortCompletion:
-    @pytest.fixture
-    def manager(self):
-        return InputManager(worker_id=WORKER_ID, input_queue=MagicMock())
-
-    def test_ports_complete_independently(self):
-        manager = InputManager(worker_id=WORKER_ID, input_queue=MagicMock())
+    def test_ports_complete_independently(self, manager):
         port_a, port_b = PortIdentity(0, False), PortIdentity(1, False)
         channel_a, channel_b = _channel("a"), _channel("b")
         for port_id, channel_id in ((port_a, channel_a), (port_b, channel_b)):
-            manager.add_input_port(port_id, Schema(raw_schema={"x": "INTEGER"}), [], [])
+            _add_unmaterialized_port(manager, port_id)
             manager.register_input(channel_id, port_id)
 
         assert manager.all_ports_completed() is False
@@ -397,7 +384,7 @@ class TestPortCompletion:
         # port this early would silently drop the open channels' data.
         port_id = PortIdentity(0, False)
         channel_a, channel_b = _channel("upstream-a"), _channel("upstream-b")
-        manager.add_input_port(port_id, Schema(raw_schema={"x": "INTEGER"}), [], [])
+        _add_unmaterialized_port(manager, port_id)
         manager.register_input(channel_a, port_id)
         manager.register_input(channel_b, port_id)
 
