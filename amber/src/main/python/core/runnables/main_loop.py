@@ -313,9 +313,13 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # iteration: the update and the condition read it, and saving it would
         # hand the next iteration a value for a name the body sends again,
         # which would then conflict. The update keeps such a value by binding
-        # it, to its own name (`best = max(best, score)`) or to another one
-        # (`prev = score`). A module, function or class the update defined is
-        # never saved, nor a name Python binds itself (without_definitions).
+        # a name the body does not send: a running value (`best = max(best,
+        # score)`, with `best` set by Loop Start) or a copy (`prev = score`).
+        # An update that binds the body's own name (`score = score * 2`) makes
+        # it a loop variable, so the body's value in the next iteration
+        # conflicts with it at Loop End. A module, function or class the
+        # update defined is never saved, nor a name that starts and ends with
+        # two underscores (without_definitions).
         return without_definitions(
             {
                 name: value
@@ -336,10 +340,10 @@ class MainLoop(StoppableQueueBlockingRunnable):
 
     def _check_loop_state_arrived(self) -> None:
         # Keep the LOUD failure for a real loop state that lost its stamp
-        # upstream. Taking unstamped states (above) is right for a body
-        # operator's own boundary state, but a hop that blanks the envelope
-        # (the bug class #6660/#6661 fixed) makes the loop's own state arrive
-        # unstamped too, with no LoopStart left to jump back to.
+        # upstream. Taking unstamped states (in _process_state_frame) is right
+        # for a body operator's own boundary state, but a hop that blanks the
+        # envelope (the bug class #6660/#6661 fixed) makes the loop's own
+        # state arrive unstamped too, with no LoopStart left to jump back to.
         #
         # The two cases are told apart once the input port is done rather than
         # on arrival: a LoopEnd that took an unstamped state and never a

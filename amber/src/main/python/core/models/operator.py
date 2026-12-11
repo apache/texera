@@ -698,12 +698,12 @@ def _eval_loop_expr(expr: str, state: State, table: Optional[Table]):
 def without_definitions(values: Mapping[str, Any]) -> State:
     """Return ``values`` without the modules, functions and classes among them,
     which an ``import``, a ``def`` or a ``class`` statement in a loop's code
-    binds, and without the dunder names Python binds itself, such as
-    ``__annotations__`` (a dict of classes) for an annotated assignment and
-    ``__doc__`` for a docstring. The code may use them, but none is a loop
-    variable (and most could not be serialized), so neither the state a Loop
-    Start sends nor what a Loop End saves for the next iteration carries
-    them."""
+    binds, and without every name that starts and ends with two underscores,
+    such as the ``__annotations__`` (a dict of classes) Python binds for an
+    annotated assignment and the ``__doc__`` it binds for a docstring. The
+    code may use them, but none is a loop variable (and most could not be
+    serialized), so neither the state a Loop Start sends nor what a Loop End
+    saves for the next iteration carries them."""
     return State(
         {
             name: value
@@ -801,9 +801,9 @@ class LoopStartOperator(TableOperator):
         # update/condition namespaces, so flag the collision here. A module, a
         # function or a class the initialization defined stays in self.state,
         # for the output expression, but is not sent, and neither is a name
-        # Python binds itself (without_definitions). The state lists the names
-        # it sends under LOOP_VARIABLES, so the Loop End can tell them from the
-        # names a body operator adds.
+        # that starts and ends with two underscores (without_definitions). The
+        # state lists the names it sends under LOOP_VARIABLES, so the Loop End
+        # can tell them from the names a body operator adds.
         if _TABLE_KEY in self.state:
             raise _reserved_name_error(_TABLE_KEY)
         variables = without_definitions(self.state)
