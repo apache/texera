@@ -43,7 +43,7 @@ trait JumpToOperatorRegionHandler {
           level
       }
       .foreach { targetLevel =>
-        manager.resumeLoop(
+        manager.markLoopContinuation(
           msg.targetOperatorId,
           VirtualIdentityUtils.getPhysicalOpId(ctx.sender).logicalOpId
         )

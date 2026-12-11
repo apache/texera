@@ -45,19 +45,19 @@ class WorkflowExecutionManager(
   var schedule: Schedule = Schedule(Map.empty)
 
   // A region restart can also be the first inner iteration of a new outer iteration.
-  // Only the two boundaries of the loop that requested a jump are continuing.
-  private var resumingBoundaries = Set.empty[OperatorIdentity]
+  // Only the two boundaries of the loop that requested a jump run as a loop continuation.
+  private var continuationBoundaries = Set.empty[OperatorIdentity]
 
-  def resumeLoop(start: OperatorIdentity, end: OperatorIdentity): Unit =
+  def markLoopContinuation(start: OperatorIdentity, end: OperatorIdentity): Unit =
     synchronized {
-      resumingBoundaries ++= Set(start, end)
+      continuationBoundaries ++= Set(start, end)
     }
 
-  private def takeResumingBoundaries(region: Region): Set[OperatorIdentity] =
+  private def takeContinuationBoundaries(region: Region): Set[OperatorIdentity] =
     synchronized {
-      val resuming = region.getOperators.map(_.id.logicalOpId).intersect(resumingBoundaries)
-      resumingBoundaries --= resuming
-      resuming
+      val continuing = region.getOperators.map(_.id.logicalOpId).intersect(continuationBoundaries)
+      continuationBoundaries --= continuing
+      continuing
     }
 
   private val executedRegions: mutable.ListBuffer[Set[Region]] = mutable.ListBuffer()
@@ -186,7 +186,7 @@ class WorkflowExecutionManager(
               actorService,
               actorRefService,
               loopStartPortUris = loopUris,
-              resumingBoundaries = takeResumingBoundaries(region)
+              continuationBoundaries = takeContinuationBoundaries(region)
             )
             regionExecutionManagers(region.id)
           })

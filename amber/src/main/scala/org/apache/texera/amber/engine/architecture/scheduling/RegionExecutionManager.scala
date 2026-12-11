@@ -120,7 +120,9 @@ class RegionExecutionManager(
     loopStartPortUris: Map[String, String] = Map.empty,
     // Mounts the repositories a region's operators name; a parameter so a test can observe it.
     ensureMounted: Set[String] => Unit = RepositoryMountManager.ensureAllMounted,
-    resumingBoundaries: Set[OperatorIdentity] = Set.empty
+    // Loop Start and End ids whose workers run this region execution as a loop
+    // continuation. See WorkflowExecutionManager.markLoopContinuation.
+    continuationBoundaries: Set[OperatorIdentity] = Set.empty
 ) extends AmberLogging {
 
   initRegionExecution()
@@ -491,7 +493,7 @@ class RegionExecutionManager(
                     opExecInitInfo,
                     physicalOp.isSourceOperator,
                     loopStartPortUris,
-                    isLoopContinuation = resumingBoundaries.contains(physicalOp.id.logicalOpId)
+                    isLoopContinuation = continuationBoundaries.contains(physicalOp.id.logicalOpId)
                   ),
                   asyncRPCClient.mkContext(workerId)
                 )
