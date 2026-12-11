@@ -114,14 +114,31 @@ def _same(earlier: Any, later: Any) -> bool:
     return earlier == later
 
 
-def _merge_once(values: dict, state: Mapping[str, Any]) -> None:
-    """Merge ``state`` into ``values`` write-once: a name ``values`` lacks is
-    added, a name it holds with an equal value (``_same``) is ignored, and a
-    name it holds with another value raises, naming the variable, before
-    anything of ``state`` is added."""
+def _change(name: str, earlier: Any, later: Any) -> RuntimeError:
+    """The error for a process_state that gives a loop variable another
+    value."""
+    return RuntimeError(
+        f"process_state changed loop variable {name} from {earlier} to {later}: "
+        "a loop's variables must not change inside its body; send the new value "
+        "under a new name"
+    )
+
+
+def _check_once(values: Mapping[str, Any], state: Mapping[str, Any], error) -> None:
+    """Raise ``error(name, held, new)`` for the first name to which ``state``
+    gives another value than the one ``values`` holds; an equal value
+    (``_same``) is not another value."""
     for name, value in state.items():
         if name in values and not _same(values[name], value):
-            raise _conflict(name, values[name], value)
+            raise error(name, values[name], value)
+
+
+def _merge_once(values: dict, state: Mapping[str, Any], error=_conflict) -> None:
+    """Merge ``state`` into ``values`` write-once: a name ``values`` lacks is
+    added, a name it holds with an equal value (``_same``) is ignored, and a
+    name it holds with another value raises ``error``, naming the variable,
+    before anything of ``state`` is added."""
+    _check_once(values, state, error)
     for name, value in state.items():
         values.setdefault(name, value)
 
@@ -542,20 +559,21 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # value. For the names the loop's states carried, the values held are
         # those of the states that arrived, which process_state never got, so
         # a change it made in place to its copy, also inside a list or a dict,
-        # is caught too. The names the output adds are held from now on, so a
-        # later state that gives one of them another value fails on arrival.
+        # is caught too. Every name the worker holds goes on with the value it
+        # holds, so an equal value of another type (2.0 for 2) changes
+        # nothing. The names the output adds are held from now on, so a later
+        # state that gives one of them another value fails on arrival; but
+        # what the worker sends before it has output ports reaches no one (an
+        # operator that reads one input port before another), so the names
+        # added then are not held, and process_state may give them another
+        # value on the next port.
         held = self._loop_values.setdefault(depth, {})
-        sent = State({**arriving, **handed, **(output or {})})
-        for name, value in sent.items():
-            if name in held and not _same(held[name], value):
-                raise RuntimeError(
-                    f"process_state changed loop variable {name} from "
-                    f"{held[name]} to {value}: a loop's variables must not change "
-                    "inside its body; send the new value under a new name"
-                )
-        for name, value in sent.items():
-            held.setdefault(name, value)
-        return sent
+        sent = {**arriving, **handed, **(output or {})}
+        if self.context.output_manager.is_missing_output_ports():
+            _check_once(held, sent, _change)
+        else:
+            _merge_once(held, sent, _change)
+        return State({name: held.get(name, value) for name, value in sent.items()})
 
     def _emit_batches(self, batches) -> None:
         """Put each (receiver, batch) pair on the output queue as a DataElement."""

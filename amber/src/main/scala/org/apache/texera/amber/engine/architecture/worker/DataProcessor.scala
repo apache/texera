@@ -195,13 +195,13 @@ class DataProcessor(
     * output ports, sends what it processes on the first port to no one.
     */
   private[this] def takeLoopState(state: State, port: Int, loopCounter: Long): Boolean = {
-    val values = loopValues.getOrElseUpdate(loopCounter, mutable.Map())
-    for ((name, value) <- state.values; earlier <- values.get(name) if !sameValue(earlier, value))
-      throw new IllegalStateException(
-        s"loop variable $name got two different values in one iteration, $earlier and $value: " +
-          "a loop's variables must not change inside its body"
-      )
-    state.values.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
+    holdOnce(loopValues.getOrElseUpdate(loopCounter, mutable.Map()), state.values) {
+      (name, earlier, later) =>
+        new IllegalStateException(
+          s"loop variable $name got two different values in one iteration, $earlier and $later: " +
+            "a loop's variables must not change inside its body"
+        )
+    }
     loopNames.get((loopCounter, port)) match {
       case Some(names) if state.values.keySet.subsetOf(names) => false
       case _ =>
@@ -215,30 +215,45 @@ class DataProcessor(
     * as it arrived, with the names `processState`'s output adds, so the operators after it and the
     * Loop End get the loop's variables whatever `processState` returns, and a body operator can add
     * names but not drop them. Throws, naming the variable, when the output gives a name the worker
-    * holds at that depth another value: a loop's variables do not change inside its body. The names
-    * the output adds are held from now on, so a later state that gives one of them another value
-    * fails on arrival.
+    * holds at that depth another value: a loop's variables do not change inside its body. Every
+    * name the worker holds goes on with the value it holds, so an equal value of another type (2.0
+    * for 2) changes nothing. The names the output adds are held from now on, so a later state that
+    * gives one of them another value fails on arrival; but what the worker sends before it has
+    * output ports reaches no one (an operator that reads one input port before another), so the
+    * names added then are not held, and `processState` may give them another value on the next
+    * port.
     */
   private[this] def loopStateToSend(
       state: State,
       outputState: Option[State],
       loopCounter: Long
-  ): State =
-    outputState.filterNot(_ eq state) match {
-      case None => state
-      case Some(output) =>
-        val values = loopValues.getOrElseUpdate(loopCounter, mutable.Map())
-        for (
-          (name, value) <- output.values; earlier <- values.get(name)
-          if !sameValue(earlier, value)
-        )
-          throw new IllegalStateException(
-            s"processState changed loop variable $name from $earlier to $value: a loop's " +
-              "variables must not change inside its body; send the new value under a new name"
-          )
-        output.values.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
-        State(state.values ++ output.values)
+  ): State = {
+    val values = loopValues.getOrElseUpdate(loopCounter, mutable.Map())
+    val sent =
+      state.values ++ outputState.filterNot(_ eq state).fold(Map.empty[String, Any])(_.values)
+    holdOnce(values, sent, hold = !outputManager.isMissingOutputPort) { (name, earlier, later) =>
+      new IllegalStateException(
+        s"processState changed loop variable $name from $earlier to $later: a loop's variables " +
+          "must not change inside its body; send the new value under a new name"
+      )
     }
+    State(sent.map { case (name, value) => name -> values.getOrElse(name, value) })
+  }
+
+  /**
+    * Checks `entries` against the loop variables `values` holds at one depth, write-once: throws
+    * `error(name, held, new)` for the first name `values` holds with another value, before anything
+    * is added, and otherwise, when `hold`, adds the names `values` lacks.
+    */
+  private[this] def holdOnce(
+      values: mutable.Map[String, Any],
+      entries: Map[String, Any],
+      hold: Boolean = true
+  )(error: (String, Any, Any) => Throwable): Unit = {
+    for ((name, value) <- entries; earlier <- values.get(name) if !sameValue(earlier, value))
+      throw error(name, earlier, value)
+    if (hold) entries.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
+  }
 
   /**
     * Whether two values of a loop variable are equal: Scala's `==`, as `StateReferenceBinding`
