@@ -101,14 +101,14 @@ class IfOpExecSpec extends AnyFlatSpec {
     assert(out == List((tuple(1), Some(falsePortId))))
   }
 
-  "IfOpExec.processTupleMultiPort" should "fail a tuple, naming the condition, while no state that arrived carried it" in {
+  "IfOpExec.processTupleMultiPort" should "fail a tuple, naming the Condition State, while no state that arrived carried it" in {
+    // The error names the setting rather than a loop variable, so it reads right outside a loop.
     val exec = new IfOpExec(desc("flag"))
     exec.processState(State(Map[String, Any]("i" -> 0)), 0)
     exec.processState(State(Map[String, Any]("i" -> 1)), 0)
     val error = intercept[IllegalStateException](exec.processTupleMultiPort(tuple(1), 0).toList)
     assert(
-      error.getMessage ==
-        "the If's condition refers to loop variable flag, but no state message carried it"
+      error.getMessage == "the If's Condition State is flag, but no state message carried flag"
     )
     // A later tuple fails too, until a state carries the condition.
     assertThrows[IllegalStateException](exec.processTupleMultiPort(tuple(2), 0).toList)
@@ -125,8 +125,7 @@ class IfOpExecSpec extends AnyFlatSpec {
     val error = intercept[IllegalStateException](exec.processTupleMultiPort(tuple(1), 0).toList)
     assert(
       error.getMessage ==
-        "the If's condition refers to loop variable flag, but its value true, a String, is not " +
-          "a Boolean"
+        "the If's Condition State is flag, but flag is true, a String, not a Boolean"
     )
   }
 
