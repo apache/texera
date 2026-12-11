@@ -1207,6 +1207,7 @@ tui_wait_panel() {
     local svcs=()
     for svc in "${SERVICES[@]}"; do
         is_skipped "$svc" && continue
+        svc_in_checkout "$svc" || continue
         svcs+=("$svc")
     done
     local n=${#svcs[@]}
@@ -2168,6 +2169,13 @@ is_skipped() {
     [[ ",${SKIP_LIST:-}," == *",$1,"* ]]
 }
 
+# False for a native service whose SVC_CWD is missing, e.g. frontend-react in a
+# deploy worktree from before it existed. Such a service is never launched, so
+# the health wait and summary leave it out instead of timing out on it.
+svc_in_checkout() {
+    [[ "$(amap_get SVC_TYPE "$1")" == "docker" || -d "$(amap_get SVC_CWD "$1")" ]]
+}
+
 wait_for_port() {
     local port="$1" timeout="${2:-90}" i=0
     while (( i < timeout )); do
@@ -3098,6 +3106,7 @@ cmd_up() {
     local ok=0 total=0 failed=0
     for svc in "${SERVICES[@]}"; do
         is_skipped "$svc" && continue
+        svc_in_checkout "$svc" || continue
         total=$((total+1))
         if [[ "$(amap_get SVC_TYPE "$svc")" == "docker" ]]; then
             case "$(docker_svc_state "$svc")" in

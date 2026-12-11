@@ -1565,6 +1565,36 @@ if [[ "$up_one_body" == *'_warn_upstream_gap "$svc" strict'* ]]; then
 else
     _fail "up <svc> must call _warn_upstream_gap strict"
 fi
+# 57) A native service whose directory is missing (e.g. frontend-react in a
+#     deploy worktree from before it existed) is never launched, so the health
+#     wait and summary must leave it out instead of waiting out its timeout.
+_ic_dir=$(mktemp -d 2>/dev/null || mktemp -d -t ldic)
+mkdir -p "$_ic_dir/frontend"
+_ic() {  # $1=service → rc of svc_in_checkout
+    local rc=0
+    _node_run "$_ic_dir" svc_in_checkout \
+        <<< "amap_set SVC_TYPE postgres docker; svc_in_checkout $1" >/dev/null || rc=$?
+    printf '%s' "$rc"
+}
+_check "svc_in_checkout: present directory → 0" "$(_ic frontend)" 0
+_check "svc_in_checkout: missing directory → 1" "$(_ic frontend-react)" 1
+_check "svc_in_checkout: docker service → 0" "$(_ic postgres)" 0
+got=$(_node_run "$_ic_dir" svc_in_checkout tui_wait_panel <<'EOF'
+SKIP_LIST=''; SYM_OK=ok SYM_ERR=err
+listen_pid_for_port() { [[ "$1" == 4200 ]] && echo 4242; :; }
+docker_svc_state() { :; }
+sleep() { :; }
+tui_wait_panel; echo "rc=$?"
+EOF
+)
+_check "tui_wait_panel waits only on services in the checkout" "$(printf '%s' "$got" | tr -s ' ')" \
+    $' ok frontend :4200 healthy\nrc=0'
+if [[ "$(_extract_fn cmd_up)" == *'svc_in_checkout "$svc" || continue'* ]]; then
+    _pass "up's health summary leaves out services missing from the checkout"
+else
+    _fail "up's health summary must skip services missing from the checkout"
+fi
+rm -rf "$_ic_dir"
 rm -rf "$_ny_dir" "$_sp_dir"
 
 printf "\n%d passed, %d failed\n" "$PASS" "$FAIL"
