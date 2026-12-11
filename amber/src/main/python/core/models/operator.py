@@ -40,7 +40,7 @@ from typing import (
 )
 
 from . import Table, TableLike, Tuple, TupleLike, Batch, BatchLike, Schema
-from .state import State
+from .state import State, same_value
 from .table import all_output_to_tuple
 
 import base64
@@ -78,13 +78,15 @@ def _two_values_error(name: str, earlier: Any, later: Any) -> RuntimeError:
 def _same_on_the_jvm(earlier: Any, later: Any) -> bool:
     """
     Whether a JVM operator takes ``later``, a value a state message carries,
-    for the same value as ``earlier``, the scalar a loop variable is bound to:
-    Scala's ``==`` on the two as the JVM's ``State.fromJson`` reads them, as
-    ``StateReferenceBinding.write`` compares them. A boolean is the same only
-    as a boolean and a text only as a text, where Python takes ``True`` for
-    ``1``. An integer is read as a 64-bit long, wrapped past that, and an
-    integer and a floating-point number are compared as two doubles, where
-    Python compares them exactly.
+    for the same value as ``earlier``, the scalar a loop variable is bound to,
+    as ``StateReferenceBinding.write`` compares them (``State.sameValue``):
+    Scala's ``==`` on the two as the JVM's ``State.fromJson`` reads them. A
+    boolean is the same only as a boolean and a text only as a text, where
+    Python takes ``True`` for ``1``. An integer is read as a 64-bit long,
+    wrapped past that, and an integer and a floating-point number are compared
+    as two doubles, where Python compares them exactly. NaN is the same as
+    NaN, as ``State.sameValue`` takes two NaNs, though no NaN that Python
+    writes reaches a JVM operator yet: ``State.fromJson`` rejects it.
     """
 
     def as_read(number: Union[int, float]) -> Union[int, float]:
@@ -99,7 +101,8 @@ def _same_on_the_jvm(earlier: Any, later: Any) -> bool:
     if isinstance(earlier, (int, float)) and isinstance(later, (int, float)):
         first, second = as_read(earlier), as_read(later)
         if isinstance(first, float) or isinstance(second, float):
-            return float(first) == float(second)
+            first, second = float(first), float(second)
+            return first == second or (math.isnan(first) and math.isnan(second))
         return first == second
     return isinstance(earlier, str) and isinstance(later, str) and earlier == later
 
@@ -529,7 +532,8 @@ class Operator(ABC):
         loop's variable shadows an enclosing one of the same name, even when the
         enclosing message arrives later, and a state adds only the names it
         carries. A message from the same depth may repeat a value, as copies
-        from several upstream workers or branches do, but must not change it:
+        from several upstream workers, branches or input ports do, but must not
+        change it (``same_value``: NaN repeats NaN, and a boolean is no number):
         reading a name that got two different values from one depth raises the
         error a JVM operator whose setting refers to it raises
         (``StateReferenceBinding``), until a value from a smaller depth replaces
@@ -568,7 +572,7 @@ class Operator(ABC):
                 self.__internal_loop_variable_conflicts.pop(name, None)
             elif loop_counter == depth:
                 earlier = self.__internal_loop_variables[name]
-                if earlier != value:
+                if not same_value(earlier, value):
                     self.__internal_loop_variable_conflicts.setdefault(
                         name, (earlier, value)
                     )

@@ -250,32 +250,10 @@ class DataProcessor(
       entries: Map[String, Any],
       hold: Boolean = true
   )(error: (String, Any, Any) => Throwable): Unit = {
-    for ((name, value) <- entries; earlier <- values.get(name) if !sameValue(earlier, value))
+    for ((name, value) <- entries; earlier <- values.get(name) if !State.sameValue(earlier, value))
       throw error(name, earlier, value)
     if (hold) entries.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
   }
-
-  /**
-    * Whether two values of a loop variable are equal: Scala's `==`, as `StateReferenceBinding`
-    * compares them, so 2 and 2.0 are equal, except that byte arrays compare by their content, as two
-    * copies of a state decode to two arrays, and NaN equals NaN, which it never does under `==`,
-    * also inside lists and maps.
-    */
-  private[this] def sameValue(a: Any, b: Any): Boolean =
-    (a, b) match {
-      case (x: Array[Byte], y: Array[Byte]) => java.util.Arrays.equals(x, y)
-      case (x: java.lang.Number, y: java.lang.Number)
-          if x.doubleValue.isNaN && y.doubleValue.isNaN =>
-        true
-      case (x: Map[?, ?], y: Map[?, ?]) =>
-        val other = y.asInstanceOf[Map[Any, Any]]
-        x.size == y.size && x.forall {
-          case (key, value) => other.get(key).exists(sameValue(value, _))
-        }
-      case (x: Iterable[?], y: Iterable[?]) =>
-        x.size == y.size && x.iterator.zip(y.iterator).forall { case (p, q) => sameValue(p, q) }
-      case _ => a == b
-    }
 
   /** transfer one tuple from iterator to downstream.
     * this function is only called by the DP thread
