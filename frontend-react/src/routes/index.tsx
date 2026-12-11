@@ -19,6 +19,7 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { cn } from "cn";
+import { CenteredPage } from "@/components/centered-page";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { buttonVariants } from "@/components/ui/button";
 import {
@@ -40,7 +41,7 @@ function StartPage() {
   const session = useSession();
   // cn() around buttonVariants() removes the classes of the base button that the variant replaces.
   return (
-    <main className="mx-auto flex min-h-svh max-w-md flex-col justify-center p-6">
+    <CenteredPage>
       <Card>
         <CardHeader>
           <CardTitle>
@@ -75,6 +76,6 @@ function StartPage() {
           </a>
         </CardFooter>
       </Card>
-    </main>
+    </CenteredPage>
   );
 }

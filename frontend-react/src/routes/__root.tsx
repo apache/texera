@@ -19,6 +19,7 @@
 
 import { createRootRouteWithContext, Link } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
+import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
@@ -27,7 +28,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 
 function NotFoundPage() {
   return (
-    <main className="mx-auto flex min-h-svh max-w-md flex-col justify-center p-6">
+    <CenteredPage>
       <Card>
         <CardHeader>
           <CardTitle>
@@ -47,6 +48,6 @@ function NotFoundPage() {
           </p>
         </CardContent>
       </Card>
-    </main>
+    </CenteredPage>
   );
 }
