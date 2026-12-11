@@ -181,9 +181,13 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # EndChannel: the variables the back-edge saves besides the names the
         # update binds (_next_iteration_state).
         self._loop_start_names: frozenset[str] = frozenset()
-        # Whether this worker, an inner LoopEnd, has reset its output for the
-        # enclosing loop's iteration (_process_state_frame).
-        self._reset_for_enclosing_iteration: bool = False
+        # Whether this inner LoopEnd already forwarded an enclosing loop's
+        # state. Before forwarding the first one, it clears the output left
+        # from the previous enclosing iteration; the flag keeps a later one
+        # from clearing it again and dropping the states already forwarded,
+        # so the output is cleared only once per enclosing iteration even
+        # when several enclosing states arrive.
+        self._forwarded_enclosing_state = False
 
         self.context = Context(worker_id, input_queue)
         self._async_rpc_server = AsyncRPCServer(output_queue, context=self.context)
@@ -194,16 +198,17 @@ class MainLoop(StoppableQueueBlockingRunnable):
             target=self.data_processor.run, daemon=True, name="data_processor_thread"
         ).start()
 
-    def _loop_start_base_uri(self) -> str:
+    def _loop_start_base_uri(self, start_id: Optional[str] = None) -> str:
         # The loop's bookkeeping base URI is setup config, keyed by the
         # captured id (see InitializeExecutorRequest.loopStartPortUris). Fail
         # loud on a missing entry: anything raised here is reported by the
         # caller's guard as an operator-facing error.
-        uri = self.context.loop_start_port_uris.get(self._loop_start_id)
+        start_id = self._loop_start_id if start_id is None else start_id
+        uri = self.context.loop_start_port_uris.get(start_id)
         if not uri:
             raise RuntimeError(
                 f"no loop bookkeeping URI configured for LoopStart "
-                f"'{self._loop_start_id}' "
+                f"'{start_id}' "
                 f"(have: {sorted(self.context.loop_start_port_uris)})"
             )
         return uri
@@ -212,9 +217,8 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # The loop's input table is the Loop Start's input-port
         # materialization: the output doc of whatever feeds this loop level.
         # It is stable for the duration of the loop level that reads it -- the
-        # back-edge rewrites only the state doc under the same base URI, never
-        # this result doc. For an INNER loop that upstream is the outer Loop
-        # Start, whose output doc is recreated on each OUTER iteration; that is
+        # back-edge writes a separate checkpoint. For an inner loop the upstream
+        # may be the outer Loop Start, whose output is recreated each outer iteration; that is
         # still stable across every inner iteration that reads it, which is the
         # window that matters here. Reading it means the table never has to
         # ride inside the State content through the loop body. Callers must
@@ -281,23 +285,24 @@ class MainLoop(StoppableQueueBlockingRunnable):
             executor.register_state(pending, 0)
             executor.process_state(pending, 0)
 
+    def _checkpoint_uri(self, start_id: str) -> str:
+        return VFSURIFactory.loop_checkpoint_uri(
+            self._loop_start_base_uri(start_id), start_id
+        )
+
     def _jump_to_loop_start(
         self, executor: LoopEndOperator, coordinator_interface
     ) -> None:
-        # Resolve the write address BEFORE the jump RPC so a misconfigured
-        # loop does not rewind the schedule without a back-edge write.
-        # Anything raised here (a missing URI, or a failed state write after
-        # the jump) is reported by complete()'s guard as an operator-facing
-        # error.
-        uri = VFSURIFactory.state_uri(self._loop_start_base_uri())
+        # The producer's input to this loop must remain readable on every iteration.
+        uri = self._checkpoint_uri(self._loop_start_id)
+        if self.context.is_loop_continuation:
+            doc, _ = DocumentFactory.open_document(uri)
+        else:
+            doc = DocumentFactory.create_document(uri, State.SCHEMA)
+        doc.replace_one(self._next_iteration_state(executor).to_tuple(0))
         coordinator_interface.jump_to_operator_region(
             JumpToOperatorRegionRequest(OperatorIdentity(self._loop_start_id))
         )
-        writer = DocumentFactory.create_document(uri, State.SCHEMA).writer("0")
-        # The back-edge fires only after the matching LoopEnd consumed at
-        # loop_counter == 0, so the next iteration's input starts at depth 0.
-        writer.put_one(self._next_iteration_state(executor).to_tuple(0))
-        writer.close()
         self._reset_loop_iteration()
 
     def _next_iteration_state(self, executor: LoopEndOperator) -> State:
@@ -377,44 +382,26 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 "stop after one iteration"
             )
 
+    def _finish_loop_iteration(self, executor: LoopEndOperator) -> None:
+        with replace_print(
+            self.context.worker_id, self.context.console_message_manager.print_buf
+        ):
+            again = executor.condition()
+        if again:
+            self._jump_to_loop_start(
+                executor, self._async_rpc_client.coordinator_stub()
+            )
+        elif self.context.is_loop_continuation and self._loop_start_id:
+            doc, _ = DocumentFactory.open_document(
+                self._checkpoint_uri(self._loop_start_id)
+            )
+            doc.clear()
+
     def complete(self) -> None:
-        """
-        Complete the DataProcessor, marking state to COMPLETED, and notify the
-        coordinator.
-        """
-        # flush the buffered console prints
+        """Close the worker and notify the coordinator."""
         self._check_and_report_console_messages(force_flush=True)
         coordinator_interface = self._async_rpc_client.coordinator_stub()
         executor = self.context.executor_manager.executor
-        if isinstance(executor, LoopEndOperator):
-            # condition() evaluates a user-supplied expression, and the
-            # loop-back edge writes state to iceberg after the jump DCM --
-            # both on this main loop thread, outside DataProcessor's guarded
-            # executor session. A UDF error on the data path is caught and
-            # reported via Context.report_exception
-            # (DataProcessor._executor_session); reuse it here so a bad
-            # condition (a typo, an undefined name) or a failed back-edge
-            # write surfaces as an operator-facing error and pauses the
-            # worker, instead of killing the thread through run()'s
-            # @logger.catch(reraise=True).
-            try:
-                # condition() is user code on the main loop thread, same as the
-                # `update` in the deferred consume: capture its prints too.
-                with replace_print(
-                    self.context.worker_id,
-                    self.context.console_message_manager.print_buf,
-                ):
-                    should_iterate = executor.condition()
-                if should_iterate:
-                    self._jump_to_loop_start(executor, coordinator_interface)
-            except Exception as err:
-                self.context.report_exception(err)
-                self._check_exception()
-                return
-            # The opening flush above happened before condition() ran, and the
-            # worker is about to shut down, so anything it printed would never
-            # be sent. (_check_exception flushes on the error path.)
-            self._check_and_report_console_messages(force_flush=True)
         executor.close()
         # stop the data processing thread
         self.data_processor.stop()
@@ -670,33 +657,14 @@ class MainLoop(StoppableQueueBlockingRunnable):
         executor = self.context.executor_manager.executor
 
         if isinstance(executor, LoopEndOperator) and in_counter > 0:
-            # An inner Loop End receiving the enclosing (outer) loop's boundary
-            # state (loop_counter > 0): the signal that the outer loop has
-            # advanced. Reset this Loop End's output on the first such state,
-            # before forwarding it, so the new outer iteration's inner results
-            # accumulate from empty instead of concatenating across outer
-            # iterations. The input reader replays all states before any data
-            # each region execution, so the result/state tables still hold the
-            # PREVIOUS outer iteration's rows at this point. The outer states
-            # reach here only in the first inner iteration of each outer
-            # iteration (the inner LoopStart's output, and thus this
-            # pass-through, is recreated on every inner back-edge), on a worker
-            # of its own, so resetting once per worker resets once per outer
-            # iteration. One outer iteration can bring several states of the
-            # outer loop -- the outer Loop Start's, one per branch an outer-body
-            # operator added names on, and a copy of each per path -- and a
-            # reset for a later one would drop the rows of the earlier ones,
-            # which the outer Loop End needs. The flag is not cleared by this
-            # worker's own back-edge, which ends an inner iteration, not an
-            # outer one. A single / outermost Loop End never reaches this
-            # branch (no enclosing loop, so never loop_counter > 0) and so never
-            # resets -- it accumulates all of its own iterations.
-            if not self._reset_for_enclosing_iteration:
-                self._reset_for_enclosing_iteration = True
-                self.context.output_manager.reset_output_storage()
-            # State belongs to an outer loop: step one level out and forward,
-            # carrying the outer loop's id unchanged.
-            self._emit_and_save_state(state, in_counter - 1, frame.loop_start_id)
+            # On a new invocation, forward the enclosing states once in input
+            # order. On an inner jump the output already holds them and the
+            # results of the earlier inner iterations.
+            if not self.context.is_loop_continuation:
+                if not self._forwarded_enclosing_state:
+                    self.context.output_manager.reset_output_storage()
+                    self._forwarded_enclosing_state = True
+                self._emit_and_save_state(state, in_counter - 1, frame.loop_start_id)
             self._check_and_process_control()
             return
         if isinstance(executor, LoopStartOperator) and frame.loop_start_id:
@@ -708,18 +676,14 @@ class MainLoop(StoppableQueueBlockingRunnable):
             self._check_and_process_control()
             return
 
-        # A LoopStart handles only the STAMPED case above. An UNstamped
-        # counter-0 state at a LoopStart takes neither branch: it falls all the
-        # way through to process_input_state at the bottom, and the operator's
-        # process_state MERGES its keys into the loop variables. The back-edge
-        # writes the next iteration's variables to the LoopStart's own
-        # input-port state URI with that very same "no loop" envelope
-        # (_jump_to_loop_start -> State.to_tuple(0)), so an unstamped counter-0
-        # frame at a LoopStart is indistinguishable from -- and normally IS --
-        # the loop's own state. Consequence of the merge: an upstream or body
-        # operator emitting a key that collides with a loop variable
-        # overwrites it, and one emitting `table` trips _reserved_name_error in
-        # produce_state_on_finish (see #7248).
+        if (
+            isinstance(executor, LoopStartOperator)
+            and self.context.is_loop_continuation
+        ):
+            # Unstamped input seeds a new invocation. Reapplying it after a jump
+            # could bring back a name the previous update removed.
+            self._check_and_process_control()
+            return
 
         if isinstance(executor, LoopEndOperator):
             # Matching LoopEnd (in_counter == 0): it takes every state of its
@@ -805,6 +769,21 @@ class MainLoop(StoppableQueueBlockingRunnable):
         self.process_input_state()
 
     def _process_end_channel(self) -> None:
+        executor = self.context.executor_manager.executor
+        if self.context.is_loop_continuation and isinstance(
+            executor, LoopStartOperator
+        ):
+            try:
+                start_id = get_logical_op_id(self.context.worker_id)
+                doc, _ = DocumentFactory.open_document(self._checkpoint_uri(start_id))
+                (row,) = doc.get()
+                # Replace rather than merge: open() ran Initialization again,
+                # and a name the previous Update deleted must stay deleted.
+                executor.state = State.from_tuple(row)
+            except Exception as err:
+                self.context.report_exception(err)
+                self._check_exception()
+                return
         self.process_input_state()
         try:
             self._check_loop_state_arrived()
@@ -827,7 +806,6 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # (region completion is port-based) -- a reported error that still
         # reads as success. This is still past the reader: EndChannel means it
         # finished streaming.
-        executor = self.context.executor_manager.executor
         if isinstance(executor, LoopEndOperator):
             try:
                 self._consume_pending_loop_state(executor)
@@ -839,6 +817,22 @@ class MainLoop(StoppableQueueBlockingRunnable):
             # update). Hold the region for the same reason as above.
             return
         self.process_input_tuple()
+
+        finishing = (
+            self.context.input_manager.all_ports_completed()
+            and not self.context.output_manager.is_missing_output_ports()
+        )
+        if finishing:
+            self.context.output_manager.close_port_storage_writers()
+            if isinstance(executor, LoopEndOperator):
+                # A completion notification can start another region. Commit
+                # the checkpoint and request the jump before releasing this one.
+                try:
+                    self._finish_loop_iteration(executor)
+                except Exception as err:
+                    self.context.report_exception(err)
+                    self._check_exception()
+                    return
 
         input_port_id = self.context.input_manager.get_port_id(
             self.context.current_input_channel_id
@@ -852,13 +846,7 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 )
             )
 
-        if self.context.input_manager.all_ports_completed():
-            # Special case for the hack of input port dependency.
-            # See documentation of is_missing_output_ports
-            if self.context.output_manager.is_missing_output_ports():
-                return
-            self.context.output_manager.close_port_storage_writers()
-
+        if finishing:
             self._send_ecm_to_data_channels(
                 "EndChannel", EmbeddedControlMessageType.PORT_ALIGNMENT
             )
