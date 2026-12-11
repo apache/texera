@@ -241,15 +241,19 @@ class ReservoirSamplingOpExecSpec extends AnyFlatSpec {
     assert(emitted.forall((0 until 50).map(tuple).toSet.contains))
   }
 
-  "ReservoirSamplingOpExec with a bad k" should "reject a negative k with a negative-sized reservoir, at the first tuple or at finish" in {
-    // equallyPartitionGoal(-1, 1) -> count = -1, so the reservoir is Array.ofDim(-1). It is
-    // allocated at first use, when a k that refers to a loop variable has been written in.
-    assertThrows[NegativeArraySizeException] {
+  "ReservoirSamplingOpExec with a bad k" should "refuse a negative k at the first tuple, before sizing the reservoir (k=-1, 1 worker)" in {
+    // equallyPartitionGoal(-1, 1) -> count = -1, so sizing the reservoir first would fail with
+    // NegativeArraySizeException and hide the message.
+    val refused = intercept[IllegalArgumentException] {
       newExec(k = -1).processTuple(tuple(0), 0)
     }
-    assertThrows[NegativeArraySizeException] {
-      newExec(k = -1).onFinish(0)
-    }
+    assert(refused.getMessage.contains("needs a sample size of at least 1, got -1"))
+  }
+
+  it should "finish an empty input with nothing for a negative k (k=-1, 1 worker)" in {
+    // The refusal waits for a tuple, so an empty input finishes empty, as it does when the
+    // shares round to 0 below; no reservoir is sized from the -1 share.
+    assert(newExec(k = -1).onFinish(0).isEmpty)
   }
 
   it should "coerce a null k to 0 and reject sampling a populated stream" in {

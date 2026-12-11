@@ -158,12 +158,14 @@ class ReservoirSamplingOpDescSpec extends AnyFlatSpec with Matchers {
 
   // Guard: the refusal waits for a row, as the engine's does. Over an empty table the
   // engine finishes with nothing, so the script must answer with an empty table.
-  it should "return an empty table for a sample size of 0 over an empty table" taggedAs NeedsPythonPackages in {
-    val (exit, out, driver) = runExported(Seq(desc(0) -> Seq.empty))
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exit shouldBe 0
-      printedIds(out, 0) shouldBe empty
-      engineIds(desc(0), Seq.empty) shouldBe empty
+  it should "return an empty table for a sample size below 1 over an empty table" taggedAs NeedsPythonPackages in {
+    for (k <- Seq(0, -1)) {
+      val (exit, out, driver) = runExported(Seq(desc(k) -> Seq.empty))
+      withClue(s"k = $k, python said:\n$out\nscript:\n$driver") {
+        exit shouldBe 0
+        printedIds(out, 0) shouldBe empty
+        engineIds(desc(k), Seq.empty) shouldBe empty
+      }
     }
   }
 
