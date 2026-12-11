@@ -123,15 +123,12 @@ class TestTranslateDebugCommand:
 class TestDebugCommandAsyncFlow:
     @pytest.fixture
     def handler(self):
-        # ControlHandler.__init__ just stashes context; bypass the protobuf
-        # base class' __init__ by constructing via __new__.
-        instance = WorkerDebugCommandHandler.__new__(WorkerDebugCommandHandler)
-        instance.context = SimpleNamespace(
+        context = SimpleNamespace(
             executor_manager=SimpleNamespace(operator_module_name="my_udf"),
             debug_manager=MagicMock(),
             pause_manager=MagicMock(),
         )
-        return instance
+        return WorkerDebugCommandHandler(context)
 
     def test_translates_then_forwards_to_debug_manager(self, handler):
         _run_debug(handler, "b 5")

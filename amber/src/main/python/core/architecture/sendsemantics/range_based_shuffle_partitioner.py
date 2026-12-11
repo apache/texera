@@ -33,20 +33,16 @@ class RangeBasedShufflePartitioner(IndexedShufflePartitioner):
         logger.info(f"got {partitioning}")
         # Indexed by get_receiver_index to choose the downstream worker to send to.
         self.range_attribute_names = partitioning.range_attribute_names
-        self.range_min = partitioning.range_min
-        self.range_max = partitioning.range_max
-        self.keys_per_receiver = int(
-            ((partitioning.range_max - partitioning.range_min) // len(self.receivers))
-            + 1
-        )
+        range_min = self.range_min = partitioning.range_min
+        range_max = self.range_max = partitioning.range_max
+        self.keys_per_receiver = int((range_max - range_min) // len(self.receivers) + 1)
 
     def get_receiver_index(self, column_val) -> int:
         if column_val < self.range_min:
             return 0
-        elif column_val > self.range_max:
+        if column_val > self.range_max:
             return len(self.receivers) - 1
-        else:
-            return int((column_val - self.range_min) // self.keys_per_receiver)
+        return int((column_val - self.range_min) // self.keys_per_receiver)
 
     @overrides
     def _route(self, tuple_: Tuple) -> int:

@@ -15,8 +15,6 @@
 # specific language governing permissions and limitations
 # under the License.
 
-from collections import defaultdict
-
 from loguru import logger
 
 from proto.org.apache.texera.amber.core import PortIdentity
@@ -30,12 +28,8 @@ from proto.org.apache.texera.amber.engine.architecture.worker import (
 class StatisticsManager:
     def __init__(self) -> None:
         # Initialize metrics with default values
-        self._input_tuple_metrics: defaultdict[PortIdentity, TupleMetrics] = (
-            defaultdict(lambda: (0, 0))
-        )
-        self._output_tuple_metrics: defaultdict[PortIdentity, TupleMetrics] = (
-            defaultdict(lambda: (0, 0))
-        )
+        self._input_tuple_metrics: dict[PortIdentity, tuple[int, int]] = {}
+        self._output_tuple_metrics: dict[PortIdentity, tuple[int, int]] = {}
         self._data_processing_time: int = 0
         self._control_processing_time: int = 0
         self._total_execution_time: int = 0
@@ -45,12 +39,12 @@ class StatisticsManager:
         # Compile and return worker statistics
         return WorkerStatistics(
             [
-                PortTupleMetricsMapping(port_id, TupleMetrics(*tuple_metrics))
-                for port_id, tuple_metrics in self._input_tuple_metrics.items()
+                PortTupleMetricsMapping(port_id, TupleMetrics(count, total_size))
+                for port_id, (count, total_size) in self._input_tuple_metrics.items()
             ],
             [
-                PortTupleMetricsMapping(port_id, TupleMetrics(*tuple_metrics))
-                for port_id, tuple_metrics in self._output_tuple_metrics.items()
+                PortTupleMetricsMapping(port_id, TupleMetrics(count, total_size))
+                for port_id, (count, total_size) in self._output_tuple_metrics.items()
             ],
             self._data_processing_time,
             self._control_processing_time,
@@ -65,13 +59,13 @@ class StatisticsManager:
     def increase_input_statistics(self, port_id: PortIdentity, size: int) -> None:
         if size < 0:
             raise ValueError("Tuple size must be non-negative")
-        count, total_size = self._input_tuple_metrics[port_id]
+        count, total_size = self._input_tuple_metrics.setdefault(port_id, (0, 0))
         self._input_tuple_metrics[port_id] = (count + 1, total_size + size)
 
     def increase_output_statistics(self, port_id: PortIdentity, size: int) -> None:
         if size < 0:
             raise ValueError("Tuple size must be non-negative")
-        count, total_size = self._output_tuple_metrics[port_id]
+        count, total_size = self._output_tuple_metrics.setdefault(port_id, (0, 0))
         self._output_tuple_metrics[port_id] = (count + 1, total_size + size)
 
     def increase_data_processing_time(self, time: int) -> None:

@@ -237,9 +237,7 @@ def _read_tuples(data_path: Path, schema: TexeraSchema) -> List[Tuple]:
     return rows
 
 
-def _emit_as_dicts(
-    emitted: Iterable[Any], schema: TexeraSchema
-) -> Iterator[dict[str, Any]]:
+def _emit_as_dicts(item: Any, schema: TexeraSchema) -> Iterator[dict[str, Any]]:
     """
     Flatten whatever the operator yields into per-row dicts keyed by the
     output schema's attribute names.
@@ -253,12 +251,11 @@ def _emit_as_dicts(
     to its declared type all raise here exactly as they would in the worker,
     rather than being projected or coerced away.
     """
-    for item in emitted:
-        for tup in all_output_to_tuple(item):
-            if tup is None:
-                continue
-            tup.finalize(schema)
-            yield dict(tup.as_key_value_pairs())
+    for tup in all_output_to_tuple(item):
+        if tup is None:
+            continue
+        tup.finalize(schema)
+        yield dict(tup.as_key_value_pairs())
 
 
 def _jsonify(value: Any, attr_type: AttributeType) -> Any:
@@ -378,7 +375,7 @@ def _discover_operator_class(namespace: Mapping[str, Any]) -> type:
             continue
         if obj in _OPERATOR_BASES:
             continue  # the base classes themselves come in via the import
-        if any(issubclass(obj, base) for base in _OPERATOR_BASES):
+        if issubclass(obj, _OPERATOR_BASES):
             candidates.append(obj)
     if not candidates:
         raise RuntimeError(
@@ -514,7 +511,7 @@ def run_config(config: Mapping[str, Any]) -> None:
         port_order,
         inputs_by_port,
         schemas_by_port,
-        lambda item: rows.extend(_emit_as_dicts([item], out_schema)),
+        lambda item: rows.extend(_emit_as_dicts(item, out_schema)),
     )
     _write_tuples(out_path, rows, out_schema)
 

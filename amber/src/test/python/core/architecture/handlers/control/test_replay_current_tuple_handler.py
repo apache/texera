@@ -33,10 +33,9 @@ from proto.org.apache.texera.amber.engine.architecture.worker import WorkerState
 
 
 def _build_handler(state: WorkerState, current_tuple, remaining_iter):
-    instance = RetryCurrentTupleHandler.__new__(RetryCurrentTupleHandler)
     state_manager = MagicMock()
     state_manager.confirm_state.side_effect = lambda *states: state in states
-    instance.context = SimpleNamespace(
+    context = SimpleNamespace(
         state_manager=state_manager,
         tuple_processing_manager=SimpleNamespace(
             current_input_tuple=current_tuple,
@@ -44,7 +43,7 @@ def _build_handler(state: WorkerState, current_tuple, remaining_iter):
         ),
         pause_manager=MagicMock(),
     )
-    return instance
+    return RetryCurrentTupleHandler(context)
 
 
 class TestRetryCurrentTupleHandler:
