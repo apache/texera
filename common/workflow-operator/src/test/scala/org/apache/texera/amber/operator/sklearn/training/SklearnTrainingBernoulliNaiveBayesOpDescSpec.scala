@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingBernoulliNaiveBayesOpDescSpec
@@ -27,10 +27,8 @@ class SklearnTrainingBernoulliNaiveBayesOpDescSpec
     with SklearnModelOpDescBehaviors {
 
   sklearnTrainer(
-    new SklearnTrainingBernoulliNaiveBayesOpDesc,
-    "SklearnTrainingBernoulliNaiveBayes",
-    "Training: Bernoulli Naive Bayes",
-    "from sklearn.naive_bayes import BernoulliNB"
+    SklearnModelCases.bernoulliNaiveBayes.trainer,
+    "SklearnTrainingBernoulliNaiveBayes"
   )
 
   // Every column but the target is a feature here, so a row missing any value is

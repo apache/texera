@@ -123,6 +123,21 @@ private[amber] object PythonTestSupport {
       environment
     )
 
+  /** Minimal pytexera module for table drivers that execute the generated operator with pandas. */
+  val pytexeraTableStub: String =
+    """class UDFTableOperator:
+      |    def decode_python_template(self, data):
+      |        return base64.b64decode(data).decode("utf-8")
+      |
+      |stub = types.ModuleType("pytexera")
+      |stub.UDFTableOperator = UDFTableOperator
+      |stub.overrides = lambda fn: fn
+      |stub.Table = pd.DataFrame
+      |stub.TableLike = object
+      |stub.Iterator = Iterator
+      |stub.Optional = Optional
+      |sys.modules["pytexera"] = stub""".stripMargin
+
   def withDriver[A](
       python: String,
       modulePrefix: String,

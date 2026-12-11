@@ -19,16 +19,11 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingLinearRegressionOpDescSpec
     extends AnyFlatSpec
     with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingLinearRegressionOpDesc,
-    "SklearnTrainingLinearRegression",
-    "Training: Linear Regression",
-    "from sklearn.linear_model import LinearRegression"
-  )
+  sklearnTrainer(SklearnModelCases.linearRegression, "SklearnTrainingLinearRegression")
 }

@@ -22,10 +22,5 @@ package org.apache.texera.amber.operator.sklearn
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnGradientBoostingOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnClassifier(
-    new SklearnGradientBoostingOpDesc,
-    "SklearnGradientBoosting",
-    "Gradient Boosting",
-    "from sklearn.ensemble import GradientBoostingClassifier"
-  )
+  sklearnClassifier(SklearnModelCases.gradientBoosting.classifier, "SklearnGradientBoosting")
 }

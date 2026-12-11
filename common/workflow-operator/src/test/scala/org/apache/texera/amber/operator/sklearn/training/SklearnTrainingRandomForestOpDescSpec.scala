@@ -19,14 +19,9 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingRandomForestOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingRandomForestOpDesc,
-    "SklearnTrainingRandomForest",
-    "Training: Random Forest",
-    "from sklearn.ensemble import RandomForestClassifier"
-  )
+  sklearnTrainer(SklearnModelCases.randomForest.trainer, "SklearnTrainingRandomForest")
 }
