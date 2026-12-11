@@ -17,6 +17,7 @@
 
 import inspect
 import itertools
+import numpy as np
 import pandas
 import pickle
 import pyarrow
@@ -3390,13 +3391,18 @@ class TestMainLoop:
             (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in sent
         ] == [({"K": 2}, 0, "loop"), ({"K": 2, "half": 1}, 0, "loop")]
 
+    @pytest.mark.parametrize(
+        "first, second",
+        [pytest.param(1, 2, id="1-and-2"), pytest.param(False, 0, id="false-and-0")],
+    )
     def test_a_loops_state_that_gives_a_name_another_value_fails_on_arrival(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, first, second
     ):
-        # Two states of one loop give x two values at one depth: the second
-        # fails where it arrives, naming x, before anything of it is
-        # registered, processed or sent, and the worker pauses with the error.
-        # Reading x still gives the first value.
+        # Two states of one loop give x two values at one depth, also False
+        # and 0, which Python's == takes for one value but JSON and a JVM
+        # operator keep apart: the second fails where it arrives, naming x,
+        # before anything of it is registered, processed or sent, and the
+        # worker pauses with the error. Reading x still gives the first value.
         executor = RecordingOperator()
         main_loop.context.executor_manager.executor = executor
         monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
@@ -3422,18 +3428,19 @@ class TestMainLoop:
             main_loop, Schema(), PortIdentity(0, internal=False), "upstream"
         )
 
-        for values in ({"i": 0, "x": 1}, {"i": 0, "x": 2, "y": 3}):
+        for values in ({"i": 0, "x": first}, {"i": 0, "x": second, "y": 3}):
             main_loop.receive(
                 DataElement(tag=channel, payload=StateFrame(State(values), 0, "loop"))
             )
 
         errors = []
         self._reported(main_loop, errors)
-        assert errors == [self._conflict("x", 1, 2)]
+        assert errors == [self._conflict("x", first, second)]
         assert pauses == [PauseType.EXCEPTION_PAUSE]
-        assert executor.calls == [(0, {"i": 0, "x": 1})]
-        assert sent == [{"i": 0, "x": 1}]
-        assert dict(executor.loop_variables) == {"i": 0, "x": 1}
+        assert executor.calls == [(0, {"i": 0, "x": first})]
+        assert sent == [{"i": 0, "x": first}]
+        assert dict(executor.loop_variables) == {"i": 0, "x": first}
+        assert type(executor.loop_variables["x"]) is type(first)
 
     def test_one_name_at_two_depths_is_two_variables(self, monkeypatch):
         # An inner loop's n and an enclosing loop's n are different variables:
@@ -3517,6 +3524,66 @@ class TestMainLoop:
 
         assert errors == [self._change(name, earlier, later)]
         assert sent == []
+
+    @pytest.mark.parametrize(
+        "earlier, later",
+        [
+            pytest.param(False, 0, id="false-to-0"),
+            pytest.param(True, 1, id="true-to-1"),
+            pytest.param(True, 1.0, id="true-to-1.0"),
+            pytest.param([False], [0], id="inside-a-list"),
+            pytest.param(False, np.array([0]), id="false-to-a-numpy-array-of-0"),
+        ],
+    )
+    def test_a_process_state_that_turns_a_boolean_into_a_number_fails_naming_it(
+        self, monkeypatch, earlier, later
+    ):
+        # Xiaozhen's case on #9366: Python's == takes False for 0, but JSON
+        # and a JVM operator keep a boolean apart from a number. A UDF that
+        # sets flag from False to 0 changes it, so the operator fails, naming
+        # flag, and sends nothing.
+        errors = []
+
+        sent = self._run_body_worker(
+            monkeypatch,
+            AddingOperator(lambda state: {"flag": later}),
+            [StateFrame(State({"i": 0, "flag": earlier}), 0, "loop")],
+            errors,
+        )
+
+        assert errors == [self._change("flag", earlier, later)]
+        assert sent == []
+
+    @pytest.mark.parametrize(
+        "held, computed",
+        [
+            pytest.param(True, lambda: np.float64(0.7) > 0.5, id="a-numpy-boolean"),
+            pytest.param(
+                True, lambda: np.array([0.7]) > 0.5, id="a-numpy-array-of-a-boolean"
+            ),
+            pytest.param(float("nan"), lambda: np.float32("nan"), id="a-numpy-nan"),
+            pytest.param([3, 4], lambda: (3, 4), id="a-tuple-for-a-list"),
+        ],
+    )
+    def test_a_value_computed_again_in_another_type_keeps_its_value(
+        self, monkeypatch, held, computed
+    ):
+        # A UDF that computes a loop variable again can get it in another type
+        # that stands for the same value: a numpy boolean, as
+        # numpy.float64(0.7) > 0.5 gives, a numpy array of one boolean, a
+        # numpy NaN, or a tuple for a list, which JSON writes as the same
+        # array. The variable keeps its value and goes on as the value the
+        # worker holds, which State's JSON can write; it could not write the
+        # numpy values.
+        sent = self._run_body_worker(
+            monkeypatch,
+            AddingOperator(lambda state: {"v": computed()}),
+            [StateFrame(State({"i": 0, "v": held}), 0, "loop")],
+        )
+
+        assert [frame.frame.to_json() for frame in sent] == [
+            State({"i": 0, "v": held}).to_json()
+        ]
 
     @pytest.mark.parametrize(
         "how", ["del-returning-none", "pop-returning-the-state", "clear-returning-none"]
@@ -3882,6 +3949,29 @@ class TestMainLoop:
             for frame in second_phase
         ] == [({"i": 0, "lr": 8}, 0, "loop")]
 
+    def test_a_loop_variable_that_holds_nan_reads_on_an_operator_with_two_inputs(
+        self, monkeypatch
+    ):
+        # Xiaozhen's case on #9366: Loop Start's Initialization sets score to
+        # NaN and feeds both inputs of a two-input UDF, its model and its
+        # tuples. The worker processes the loop's state once on each port and
+        # registers it each time. Copies off the wire hold json's one NaN,
+        # which never equals itself under ==, but the second copy repeats the
+        # value, so the UDF reads score as NaN with no error, and the worker
+        # sends the state on from port 1. (test_operator.py pins the rule for
+        # NaNs of their own.)
+        executor = RecordingOperator()
+        loop_start = StateFrame(State({"i": 0, "score": float("nan")}), 0, "loop")
+
+        _, second_phase = self._run_dependee_worker(
+            monkeypatch, executor, [loop_start], [loop_start]
+        )
+
+        assert repr(executor.loop_variables["score"]) == "nan"
+        assert [repr(frame.frame) for frame in second_phase] == [
+            repr(State({"i": 0, "score": float("nan")}))
+        ]
+
     def test_a_name_added_only_on_the_port_read_first_is_read_but_not_sent_on(
         self, monkeypatch
     ):
@@ -4155,22 +4245,33 @@ class TestMainLoop:
         assert result.port_completed_calls == []
         assert result.completed == []
 
+    @pytest.mark.parametrize(
+        "values",
+        [
+            pytest.param((1, 2), id="1-and-2"),
+            pytest.param((False, 0), id="false-and-0"),
+            pytest.param(([], {}), id="a-list-and-a-dict"),
+        ],
+    )
     @pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
     def test_two_branches_that_add_one_name_with_two_values_fail_at_loop_end(
-        self, main_loop, monkeypatch, order
+        self, main_loop, monkeypatch, order, values
     ):
         # The body splits after Loop Start, and each branch's UDF adds z, one
-        # as 1 and one as 2. The branches never meet before Loop End, which
-        # fails, naming z, in every order, and holds the region.
+        # as 1 and one as 2; or one as False and one as 0, which Python's ==
+        # takes for one value but JSON and a JVM operator keep apart; or one
+        # as an empty list and one as an empty dict. The branches never meet
+        # before Loop End, which fails, naming z, in every order, and holds
+        # the region.
         loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0})
         one, two = (
             self._run_body_worker(
                 monkeypatch, AddingOperator(lambda state, z=z: {"z": z}), [loop_start]
             )[-1]
-            for z in (1, 2)
+            for z in values
         )
         frames = [(loop_start, one, two)[n] for n in order]
-        earlier, later = (1, 2) if order.index(1) < order.index(2) else (2, 1)
+        earlier, later = values if order.index(1) < order.index(2) else values[::-1]
 
         result = self._loop_end_receives(
             main_loop, monkeypatch, _FalseLoopEnd(), frames

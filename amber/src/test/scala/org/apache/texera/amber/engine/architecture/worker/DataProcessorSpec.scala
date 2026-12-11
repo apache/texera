@@ -860,8 +860,9 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   }
 
   "data processor" should "take two copies of a loop's state that carry NaN as one" in {
-    // NaN never equals itself under ==, and two copies of a state hold two NaNs, also inside a list,
-    // but a loop variable that holds NaN keeps its value: the second copy is dropped with no error.
+    // Two boxed NaNs differ under `==`, also inside a list, but a loop variable that holds NaN keeps
+    // its value (`State.sameValue`): the second copy is dropped with no error. No loop's state
+    // brings a JVM worker a Double NaN yet; this pins the rule.
     val (dp, sent) = mockWorker()
     ((state: State, port: Int) => executor.processState(state, port))
       .expects(*, 0)
@@ -875,6 +876,25 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     assert(framesSent(sent).size == 1)
     assert(consoleTitles(sent).isEmpty)
     assert(!dp.pauseManager.isPaused)
+  }
+
+  "data processor" should "tell an empty list and an empty map of one name apart" in {
+    // Two branches add z, one as [] and one as {}: two values, as in Python's runtime, so the
+    // second fails on arrival, naming z, and is not processed.
+    val (dp, sent) = mockWorker()
+    ((state: State, port: Int) => executor.processState(state, port))
+      .expects(*, 0)
+      .onCall((state: State, _: Int) => Some(state))
+      .once()
+    for (z <- List("[]", "{}"))
+      dp.processDataPayload(
+        senderChannel,
+        StateFrame(State.fromJson(s"""{"i":0,"z":$z}"""), 0L, "loop")
+      )
+
+    assert(framesSent(sent).size == 1)
+    assert(consoleTitles(sent) == List(conflict("z", List(), Map())))
+    dp.pauseManager.isPaused shouldBe true
   }
 
   "data processor" should "process states without a Loop Start stamp as they come" in {

@@ -16,6 +16,7 @@
 # under the License.
 
 import asyncio
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -685,6 +686,33 @@ class TestBindLoopVariables:
         )
         assert context.state_processing_manager.current_output_state is None
         assert outputs == [("1", 1)]
+
+    @pytest.mark.timeout(2)
+    def test_a_copy_of_a_nan_on_another_port_after_binding_is_processed(
+        self, context, data_processor, outputs
+    ):
+        # Xiaozhen's case on #9366: Loop Start's i is NaN and reaches both
+        # inputs of a two-input operator; the copy on port 1 arrives after the
+        # first tuple on port 0 bound i. NaN never equals itself under ==, but
+        # the copy repeats the value, as StateReferenceBinding.write takes it,
+        # so it is processed with no error.
+        executor = _BoundTextReader()
+        executor.require_loop_variables(["i"])
+        context.executor_manager.executor = executor
+
+        self._state(data_processor, context, {"i": math.nan}, 0)
+        self._tuple(data_processor, context)
+        context.state_processing_manager.current_output_state = None
+        self._state(data_processor, context, {"i": float("nan")}, 0, port=1)
+
+        assert not context.exception_manager.has_exception(), (
+            context.exception_manager.get_exc_info()
+        )
+        assert repr(context.state_processing_manager.current_output_state) == repr(
+            State({"i": math.nan})
+        )
+        assert repr(executor.loop_variables["i"]) == "nan"
+        assert [text for text, _ in outputs] == ["NaN"]
 
 
 class TestExecutorSession:
