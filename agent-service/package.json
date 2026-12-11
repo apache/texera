@@ -15,7 +15,7 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,json}\""
   },
   "dependencies": {
-    "@ai-sdk/openai": "4.0.118",
+    "@ai-sdk/openai": "4.0.131",
     "@elysiajs/cors": "1.4.3",
     "ai": "7.0.173",
     "ajv": "8.20.0",
@@ -26,10 +26,10 @@
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.4.5",
     "@types/dagre": "0.7.54",
     "pino-pretty": "13.2.0",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "tsx": "4.23.15",
     "typescript": "6.0.3"
   }
