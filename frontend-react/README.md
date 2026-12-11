@@ -122,7 +122,7 @@ describe("DatasetsPage", () => {
 
 ## Style a page
 
-Pages are styled with [Tailwind CSS](https://tailwindcss.com/) classes and built from [shadcn/ui](https://ui.shadcn.com/) components. Every design value (a color, a corner radius, a typeface) is a token in `src/styles/tokens.css`. A component never writes such a value itself, so changing a token changes every page.
+Pages are styled with [Tailwind CSS](https://tailwindcss.com/) classes and built from [shadcn/ui](https://ui.shadcn.com/) components. The aim is that each look is written once and reused. Every design value (a color, a corner radius, a typeface) is a token in `src/styles/tokens.css`, and a component never writes such a value itself, so changing a token changes every page. A group of classes that two places need is a component, so changing the component changes both.
 
 ```tsx
 import { Button } from "@/components/ui/button";
@@ -137,13 +137,14 @@ function EmptyDatasets() {
 }
 ```
 
-- **Tokens.** `src/styles/tokens.css` has the light theme in `:root` and the dark theme in `.dark`. `src/styles/globals.css` turns each token into classes: `--primary` gives `bg-primary`, `text-primary` and `border-primary`, and `--radius` gives `rounded-sm` to `rounded-4xl`.
+- **Tokens.** `src/styles/tokens.css` has the light theme in `:root` and the dark theme in `.dark`. `src/styles/globals.css` turns each token into classes: `--primary` gives `bg-primary`, `text-primary` and `border-primary`, and `--radius` gives `rounded-xs` to `rounded-4xl`.
 - **Colors.** The tokens are the only colors. Tailwind's own colors, such as `bg-blue-500` and `text-white`, are removed.
-- **A new token.** Add it to `:root` and `.dark` in `tokens.css`, and to `@theme inline` in `globals.css`. `src/styles/tokens.spec.ts` fails if one of the three is missing.
+- **The tokens are a fixed set.** Their names are the ones shadcn/ui components use, and their values are Texera's theme, taken from its logo. A page or a component never adds a token for itself. A new token names a role that the whole app shares, such as a color for success. It changes the theme, so it comes in a PR of its own, and a committer approves it. It goes in `:root` and `.dark` in `tokens.css` and in `@theme inline` in `globals.css`. `src/styles/tokens.spec.ts` fails if one of the three is missing.
+- **Reuse.** When a second place needs the same group of classes, move the group into a component in `src/components/` and use it in both places. The start page and the not-found page share `CenteredPage` this way. No check finds a copied class list, so a reviewer has to.
 - **Layout.** Spacing, sizes and layout use Tailwind's scale: `p-4`, `gap-2`, `max-w-md`, `flex`.
 - **Dark theme.** Everything inside an element with the class `dark` uses the dark tokens. The button on the start page puts that class on the root element. A component needs no `dark:` class for its colors.
 - **A link that looks like a button.** Use `<a className={cn(buttonVariants({ variant: "outline" }))}>`, with `cn` from `"cn"`. Without `cn()`, the classes of the base button and of the variant conflict.
-- **Stylesheets.** The two files in `src/styles/` are the only stylesheets. Do not add a `.css` file for a component. The CSS of a third-party widget is imported in `globals.css`.
+- **Stylesheets.** The two files in `src/styles/` are the only stylesheets. `globals.css` defines no class of its own, and `tokens.spec.ts` fails if it does. Do not add a `.css` file for a component. The CSS of a third-party widget is imported in `globals.css`.
 
 ### Add a component
 
@@ -155,10 +156,10 @@ yarn shadcn add dialog
 
 Then:
 
-1. **What the command changed.** If it added a package to `package.json`, make the version exact (no `^`). If it added variables to `globals.css`, move them to `tokens.css`.
+1. **What the command changed.** If it added a package to `package.json`, make the version exact (no `^`). If it added variables to `globals.css`, remove them: they would be tokens for that one component. Step 4 then finds the classes that used them.
 2. **Format.** Run `yarn format:fix`.
 3. **License header.** Put the header of `src/components/ui/button.tsx` at the top of the new file, with the component's name. The file is shadcn/ui's code under the MIT License, so it does not get the Apache header.
-4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, and note the change in the header. If the theme lacks a value, add a token. For example, a dialog dims the page with `bg-black/10`, which needs a new token.
+4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, and note the change in the header. If no class fits, the theme needs a new token first, in a PR of its own. For example, a dialog dims the page with `bg-black/10`, and the theme has no color for that yet.
 5. **Licenses.** In `LICENSE-binary`, add the file under "Source files derived from third-party MIT-licensed projects" and add the packages that `check_binary_deps.py` reports.
 
 ### What `yarn lint` rejects
@@ -210,9 +211,9 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/routeTree.gen.ts`           | The list of all pages. Generated, never edited by hand.                                                             |
 | `src/lib/session.ts`             | `useSession()`, which tells who is signed in.                                                                       |
 | `src/styles/tokens.css`          | The design tokens: every color, corner radius and typeface, for the light and the dark theme.                       |
-| `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes.                                           |
+| `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.              |
 | `src/components/ui/`             | Components generated by the shadcn CLI, such as `Button` and `Card`.                                                |
-| `src/components/`                | Components written for Texera that more than one page uses, such as `ThemeToggle`.                                  |
+| `src/components/`                | Components written for Texera that more than one page uses, such as `CenteredPage`.                                 |
 | `src/testing/open-app.tsx`       | `openApp()`, which opens the app in a test.                                                                         |
 | `src/testing/sign-in.ts`         | `signIn()`, which signs a test user in.                                                                             |
 | `src/testing/setup.ts`           | Runs before each test file and cleans up after each test.                                                           |
