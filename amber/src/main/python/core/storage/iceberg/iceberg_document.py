@@ -110,12 +110,13 @@ class IcebergDocument(VirtualDocument[T]):
         return sum(f.file.record_count for f in table.scan().plan_files())
 
     def replace_one(self, item: T) -> None:
-        table = self.catalog.load_table((self.table_namespace, self.table_name))
-        row = self.serde(self.table_schema, [item])
-        if table.current_snapshot() is None:
-            table.append(row)
-        else:
-            table.overwrite(row)
+        with self.lock.gen_wlock():
+            table = self.catalog.load_table((self.table_namespace, self.table_name))
+            row = self.serde(self.table_schema, [item])
+            if table.current_snapshot() is None:
+                table.append(row)
+            else:
+                table.overwrite(row)
 
     def writer(self, writer_identifier: str):
         """
