@@ -478,6 +478,54 @@ describe("WorkflowEditorComponent", () => {
       expect(component.resultPreview).toBeNull();
     }));
 
+    /** Right-click with the scan operator selected and pick "pin result" from the menu. */
+    function pinScanFromContextMenu(): void {
+      TestBed.inject(WorkflowActionService).getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+      fixture.detectChanges();
+      const menu = fixture.debugElement.query(By.directive(NzDropdownMenuComponent)).componentInstance;
+      component.nzContextMenu.create(new MouseEvent("contextmenu", { clientX: 5, clientY: 5 }), menu);
+      fixture.detectChanges();
+      const item = fixture.debugElement
+        .queryAll(By.css("texera-context-menu li[nz-menu-item]"))
+        .find(li => li.nativeElement.textContent.trim() === "pin result");
+      expect(item).toBeTruthy();
+      item!.triggerEventHandler("click", null);
+      fixture.detectChanges();
+      component.nzContextMenu.close();
+    }
+
+    // With the hover card off there is no Pin button, so the right-click menu is the way to a result window.
+    it("pins an operator's result from the right-click menu while Result preview is off", () => {
+      const wrapper = TestBed.inject(WorkflowActionService).getJointGraphWrapper();
+      wrapper.setResultPreviewEnabled(false);
+      try {
+        addLinkedPair();
+
+        pinScanFromContextMenu();
+        pinScanFromContextMenu();
+
+        // pinning the same operator twice keeps one window
+        expect(component.pinnedResults.map(pinned => pinned.operatorId)).toEqual([mockScanPredicate.operatorID]);
+        const windows = fixture.debugElement.queryAll(By.css("texera-pinned-result-window"));
+        expect(windows.length).toBe(1);
+        expect(windows[0].nativeElement.getAttribute("data-operator-id")).toBe(mockScanPredicate.operatorID);
+      } finally {
+        wrapper.setResultPreviewEnabled(true);
+      }
+    });
+
+    it("pins an operator's result from the right-click menu while the heat-map is on", () => {
+      addLinkedPair();
+      vi.spyOn(TestBed.inject(WorkflowActionService).getJointGraphWrapper(), "getHeatmapView").mockReturnValue(
+        "throughput" as any
+      );
+
+      pinScanFromContextMenu();
+
+      expect(component.pinnedResults.map(pinned => pinned.operatorId)).toEqual([mockScanPredicate.operatorID]);
+      expect(fixture.debugElement.query(By.css("texera-pinned-result-window"))).toBeTruthy();
+    });
+
     describe("pinned result windows", () => {
       const pinnedWindows = () => fixture.debugElement.queryAll(By.css("texera-pinned-result-window"));
 
@@ -1491,7 +1539,7 @@ describe("WorkflowEditorComponent", () => {
           [0, { schema: { attributes: [{ attributeName: "colA", attributeType: "string" }] }, fields: ["x"] }],
         ];
         summaries.set("op-a", {
-          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples, totalTuplesCount: 2 },
+          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples },
         });
         (agentService as any).operatorExecutionSummariesSubject.next(summaries);
 
@@ -1511,10 +1559,10 @@ describe("WorkflowEditorComponent", () => {
           ],
         ];
         summaries.set("viz-op", {
-          resultSummary: { resultMode: { type: "SetSnapshotMode" }, sampleTuples: vizTuples, totalTuplesCount: 1 },
+          resultSummary: { resultMode: { type: "SetSnapshotMode" }, sampleTuples: vizTuples },
         });
         summaries.set("plain-op", {
-          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples: [], totalTuplesCount: 0 },
+          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples: [] },
         });
         summaries.set("no-result-op", {});
         (agentService as any).operatorExecutionSummariesSubject.next(summaries);
@@ -1542,6 +1590,143 @@ describe("WorkflowEditorComponent", () => {
         (component as any).clearAllAgentActionLabels();
 
         expect(element.attr(`.${operatorAgentActionProgressClass}/visibility`)).toEqual("hidden");
+      });
+    });
+
+    /**
+     * Drag-to-anchor through the paper's own pointer events, in the order JointJS fires them for a
+     * drag: cell:pointerdown (selection) and element:pointerdown, the element moving (which drags the
+     * rest of the selection along), element:pointermove, element:pointerup.
+     */
+    describe("dragging comment boxes onto operators", () => {
+      // The scan operator spans x 100..160, y 100..160; comment boxes are 32x32.
+      const operatorID = mockScanPredicate.operatorID;
+
+      function addComment(commentBoxID: string, x: number, y: number): void {
+        workflowActionService.addCommentBox({ ...mockCommentBox, commentBoxID, commentBoxPosition: { x, y } });
+      }
+
+      function anchorOf(commentBoxID: string): string | undefined {
+        return workflowActionService.getTexeraGraph().getCommentBox(commentBoxID).anchoredOperatorID;
+      }
+
+      /** Presses on an element, drags it to (x, y), and returns a function that releases it. */
+      function pressAndDrag(elementID: string, x: number, y: number, event = new MouseEvent("mousedown")): () => void {
+        const view = component.paper.findViewByModel(elementID);
+        (component.paper as any).trigger("cell:pointerdown", view, event, 0, 0);
+        (component.paper as any).trigger("element:pointerdown", view, event, 0, 0);
+        workflowActionService.getJointGraphWrapper().setAbsolutePosition(elementID, x, y);
+        (component.paper as any).trigger("element:pointermove", view, new MouseEvent("mousemove"), x, y);
+        return () => (component.paper as any).trigger("element:pointerup", view, new MouseEvent("mouseup"), x, y);
+      }
+
+      function targetOutlined(): boolean {
+        const view = component.paper.findViewByModel(operatorID);
+        return joint.highlighters.mask.get(view).some(highlighter => highlighter.id === "commentBoxAnchorTarget");
+      }
+
+      beforeEach(() => workflowActionService.addOperator(mockScanPredicate, { x: 100, y: 100 }));
+
+      it("anchors a comment box dragged on its own next to an operator", () => {
+        addComment("box-a", 400, 400);
+
+        pressAndDrag("box-a", 170, 100)();
+
+        expect(anchorOf("box-a")).toEqual(operatorID);
+      });
+
+      it("outlines the operator a dragged comment box would anchor to until it is dropped", () => {
+        addComment("box-a", 400, 400);
+
+        const release = pressAndDrag("box-a", 170, 100);
+        expect(targetOutlined()).toBe(true);
+        release();
+
+        expect(targetOutlined()).toBe(false);
+      });
+
+      it("leaves a selected comment box alone when the drag does not move it", () => {
+        // b floats 10px right of the operator, where a drop would anchor it.
+        addComment("box-a", 400, 400);
+        addComment("box-b", 170, 100);
+        workflowActionService.highlightCommentBoxes(true, "box-a", "box-b");
+
+        // Shift-pressing a selected box deselects it, so it is dragged alone.
+        pressAndDrag("box-a", 400, 500, new MouseEvent("mousedown", { shiftKey: true }))();
+
+        expect(workflowActionService.getJointGraphWrapper().getElementPosition("box-b")).toEqual({ x: 170, y: 100 });
+        expect(anchorOf("box-b")).toBeUndefined();
+      });
+
+      it("leaves a shift-dragged comment box floating, since the drag does not save its move", () => {
+        addComment("box-a", 400, 400);
+        workflowActionService.highlightCommentBoxes(false, "box-a");
+
+        // Shift-pressing the selected box deselects it; a deselected box's move is not synced.
+        const release = pressAndDrag("box-a", 170, 100, new MouseEvent("mousedown", { shiftKey: true }));
+        expect(targetOutlined()).toBe(false);
+        release();
+
+        expect(anchorOf("box-a")).toBeUndefined();
+      });
+
+      it("keeps the anchor of a comment box already out of reach when it is nudged", () => {
+        // 240px right of the operator, beyond the 160px detach distance, e.g. left there by a group drag.
+        addComment("box-a", 400, 100);
+        workflowActionService.anchorCommentBox("box-a", operatorID);
+
+        pressAndDrag("box-a", 405, 100)();
+
+        expect(anchorOf("box-a")).toEqual(operatorID);
+      });
+
+      it("anchors every comment box dragged together, each by where it lands", () => {
+        addComment("box-a", 400, 100);
+        addComment("box-b", 400, 130);
+        addComment("box-c", 400, 400);
+        workflowActionService.highlightCommentBoxes(true, "box-a", "box-b", "box-c");
+
+        // a lands 10px right of the operator, b lands beside it too, c stays far below.
+        pressAndDrag("box-a", 170, 100)();
+
+        expect(anchorOf("box-a")).toEqual(operatorID);
+        expect(anchorOf("box-b")).toEqual(operatorID);
+        expect(anchorOf("box-c")).toBeUndefined();
+      });
+
+      it("detaches every anchored comment box dragged together far away", () => {
+        addComment("box-a", 170, 100);
+        addComment("box-b", 170, 130);
+        workflowActionService.anchorCommentBox("box-a", operatorID);
+        workflowActionService.anchorCommentBox("box-b", operatorID);
+        workflowActionService.highlightCommentBoxes(true, "box-a", "box-b");
+
+        pressAndDrag("box-a", 700, 700)();
+
+        expect(anchorOf("box-a")).toBeUndefined();
+        expect(anchorOf("box-b")).toBeUndefined();
+      });
+
+      it("leaves anchors alone when comment boxes are dragged along with an operator", () => {
+        addComment("box-a", 400, 400);
+        workflowActionService.highlightOperators(false, operatorID);
+        workflowActionService.highlightCommentBoxes(true, "box-a");
+
+        // Dropped right beside the operator, but as part of a selection that holds it.
+        pressAndDrag("box-a", 170, 100)();
+
+        expect(anchorOf("box-a")).toBeUndefined();
+        expect(targetOutlined()).toBe(false);
+      });
+
+      it("leaves the anchor alone on a click that does not move the comment box", () => {
+        // Anchored far from its operator (anchorCommentBox sets no distance limit), then only clicked.
+        addComment("box-a", 700, 700);
+        workflowActionService.anchorCommentBox("box-a", operatorID);
+
+        pressAndDrag("box-a", 700, 700)();
+
+        expect(anchorOf("box-a")).toEqual(operatorID);
       });
     });
 
@@ -2336,18 +2521,18 @@ describe("WorkflowEditorComponent editor wiring", () => {
   });
 
   describe("selection and highlight handlers", () => {
-    it("opens the result panel when an operator is double-clicked, but not for a link", () => {
+    it("pins an operator's result window when it is double-clicked, but not for a link", () => {
       const { view: linkView } = addLinkedPair();
-      const opened: boolean[] = [];
-      workflowActionService.resultPanelOpen$.subscribe(value => opened.push(value));
+      const pinned = () => component.pinnedResults.map(pinnedResult => pinnedResult.operatorId);
       const operatorView = component.paper.findViewByModel(mockScanPredicate.operatorID);
 
       (component.paper as any).trigger("cell:pointerdblclick", operatorView, { shiftKey: false });
-      expect(opened).toEqual([true]);
+      expect(pinned()).toEqual([mockScanPredicate.operatorID]);
+      expect(fixture.debugElement.queryAll(By.css("texera-pinned-result-window")).length).toBe(1);
 
       // a link is not an element, so the handler skips it entirely
       (component.paper as any).trigger("cell:pointerdblclick", linkView, { shiftKey: false });
-      expect(opened).toEqual([true]);
+      expect(pinned()).toEqual([mockScanPredicate.operatorID]);
     });
 
     it("highlights the link running between two shift-selected operators", () => {

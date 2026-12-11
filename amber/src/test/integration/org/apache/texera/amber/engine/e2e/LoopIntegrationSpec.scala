@@ -20,10 +20,6 @@
 package org.apache.texera.amber.engine.e2e
 
 import com.twitter.util.Duration
-import org.apache.pekko.actor.{ActorSystem, Props}
-import org.apache.pekko.testkit.{ImplicitSender, TestKit}
-import org.apache.pekko.util.Timeout
-import org.apache.texera.amber.clustering.SingleNodeListener
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
@@ -32,16 +28,12 @@ import org.apache.texera.amber.core.workflow.{
   WorkflowContext,
   WorkflowSettings
 }
-import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.e2e.TestUtils.{
   buildWorkflow,
-  cleanupWorkflowExecutionData,
-  initiateTexeraDBForTestCases,
   runWorkflowAndReadResults,
-  setUpWorkflowExecutionData,
   workflowContext
 }
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
 import org.apache.texera.amber.operator.filter.{
   ComparisonType,
   FilterPredicate,
@@ -51,6 +43,11 @@ import org.apache.texera.amber.operator.hashJoin.{HashJoinOpDesc, JoinType}
 import org.apache.texera.amber.operator.ifStatement.IfOpDesc
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
+import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.SVRTrainer.{
+  SklearnAdvancedSVRParameters,
+  SklearnAdvancedSVRTrainerOpDesc
+}
+import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.HyperParameters
 import org.apache.texera.amber.operator.sleep.SleepOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
@@ -58,10 +55,6 @@ import org.apache.texera.amber.operator.union.UnionOpDesc
 import org.apache.texera.amber.tags.IntegrationTest
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.scalatest.flatspec.AnyFlatSpecLike
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach, Outcome, Retries}
-
-import scala.concurrent.duration.DurationInt
 
 /**
   * End-to-end loop tests: run a real TextInput -> LoopStart -> LoopEnd workflow
@@ -97,41 +90,14 @@ import scala.concurrent.duration.DurationInt
   *
   * Tagged @IntegrationTest because it spawns Python workers; routed to the
   * `amber-integration` CI job.
+  *
+  * `specId` 6 keeps the seeded user/workflow/version/execution rows (and the
+  * context's workflow/execution ids) apart from the other integration suites
+  * running against the shared test database (#5888); 1-5 are taken by the
+  * other e2e/integration specs (5 by MultiRegionWorkflowIntegrationSpec).
   */
 @IntegrationTest
-class LoopIntegrationSpec
-    extends TestKit(ActorSystem("LoopIntegrationSpec", AmberRuntime.pekkoConfig))
-    with ImplicitSender
-    with AnyFlatSpecLike
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach
-    with Retries {
-
-  override def withFixture(test: NoArgTest): Outcome =
-    withRetry { super.withFixture(test) }
-
-  implicit val timeout: Timeout = Timeout(5.seconds)
-
-  // Unique per-suite id so the seeded user/workflow/version/execution rows
-  // (and the context's workflow/execution ids) don't collide with the other
-  // integration suites running against the shared test database (#5888).
-  // 1-4 and 5 are taken by the other e2e/integration specs (5 by
-  // MultiRegionWorkflowIntegrationSpec), so this suite uses 6.
-  private val specId = 6
-
-  override protected def beforeEach(): Unit = setUpWorkflowExecutionData(specId)
-
-  override protected def afterEach(): Unit = cleanupWorkflowExecutionData(specId)
-
-  override def beforeAll(): Unit = {
-    system.actorOf(Props[SingleNodeListener](), "cluster-info")
-    Class.forName("org.postgresql.Driver")
-    initiateTexeraDBForTestCases()
-  }
-
-  override def afterAll(): Unit = {
-    TestKit.shutdownActorSystem(system)
-  }
+class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec", specId = 6) {
 
   // Loops require MATERIALIZED execution mode (the cross-region state channel
   // is the loop back-edge). Built on the suite's specId so the context's
@@ -195,6 +161,22 @@ class LoopIntegrationSpec
   private def sleep(seconds: Int): SleepOpDesc = {
     val op = new SleepOpDesc()
     op.sleepTime = seconds
+    op
+  }
+
+  /**
+    * An SVM regressor fitting the sales CSV's Unit Cost on its Unit Price, with one hyperparameter
+    * row: `C = c`. A Python operator whose code the descriptor generates before the loop runs; its
+    * `Parameters` output column records each fit's hyperparameters as text ("C = 2.0,").
+    */
+  private def svrTrainer(c: String): SklearnAdvancedSVRTrainerOpDesc = {
+    val op = new SklearnAdvancedSVRTrainerOpDesc()
+    val row = new HyperParameters[SklearnAdvancedSVRParameters]()
+    row.parameter = SklearnAdvancedSVRParameters.C
+    row.value = c
+    op.paraList = List(row)
+    op.selectedFeatures = List("Unit Price")
+    op.groundTruthAttribute = "Unit Cost"
     op
   }
 
@@ -511,6 +493,50 @@ class LoopIntegrationSpec
       endRows == 3,
       s"LoopEnd must accumulate all 3 iterations with a Scala operator in the " +
         s"loop body: expected 3, got $endRows (all: $materialized)"
+    )
+  }
+
+  it should "read a $i loop-variable reference in a Python-generated operator's property on every iteration" in {
+    // Sales CSV -> LoopStart(i = 1 / table) -> SVR trainer(C = $i) -> LoopEnd(i <= 3).
+    //
+    // The trainer's Python is generated before the loop runs. pyb renders the C value "$i" as an
+    // expression the operator evaluates when it trains, and because the trainer sits inside the
+    // block, the compiler had that expression read `i` from the iteration's state message
+    // (self.loop_variable_text('i')), which the region's input reader replays before the tuples.
+    // LoopStart hands the whole table to both inputs (training, then parameter) every iteration,
+    // so each iteration fits once and the LoopEnd accumulates one row per iteration, its
+    // Parameters naming the C that fit used. The literal "$i" would fail float("$i") and fail
+    // the run; a reference that never rebinds to the new i would repeat one C.
+    val src = TestOperators.smallCsvScanOpDesc()
+    val start = loopStart("i = 1", "table")
+    val trainer = svrTrainer("$i")
+    val end = loopEnd("i += 1", "i <= 3")
+    val results = runWorkflowAndReadResults(
+      system,
+      buildWorkflow(
+        List(src, start, trainer, end),
+        List(
+          link(src, start),
+          link(start, trainer),
+          LogicalLink(
+            start.operatorIdentifier,
+            PortIdentity(),
+            trainer.operatorIdentifier,
+            PortIdentity(1)
+          ),
+          link(trainer, end)
+        ),
+        materializedContext()
+      ),
+      List(end.operatorIdentifier),
+      _.get().toList,
+      Duration.fromSeconds(90)
+    )
+    val parameters =
+      results.getOrElse(end.operatorIdentifier, Nil).map(_.getField[String]("Parameters")).sorted
+    assert(
+      parameters == List("C = 1.0,", "C = 2.0,", "C = 3.0,"),
+      s"each iteration's fit must use its own i as C: got $parameters"
     )
   }
 

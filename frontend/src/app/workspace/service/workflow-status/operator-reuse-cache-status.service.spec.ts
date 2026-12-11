@@ -24,7 +24,6 @@ import { StubOperatorMetadataService } from "../operator-metadata/stub-operator-
 import { OperatorReuseCacheStatusService } from "./operator-reuse-cache-status.service";
 import { JointUIService } from "../joint-ui/joint-ui.service";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 
 describe("OperatorCacheStatusService", () => {
@@ -39,7 +38,6 @@ describe("OperatorCacheStatusService", () => {
         },
         ...commonTestProviders,
       ],
-      imports: [HttpClientTestingModule],
     });
     service = TestBed.inject(OperatorReuseCacheStatusService);
   });

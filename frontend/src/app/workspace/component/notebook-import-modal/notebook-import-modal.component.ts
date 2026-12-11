@@ -22,7 +22,7 @@ import { FormBuilder, FormControl, FormGroup, Validators, ReactiveFormsModule } 
 import { NZ_MODAL_DATA, NzModalRef } from "ng-zorro-antd/modal";
 import { NzUploadComponent, NzUploadFile } from "ng-zorro-antd/upload";
 import { Observable } from "rxjs";
-import { AsyncPipe, NgIf, NgFor, NgOptimizedImage, NgTemplateOutlet } from "@angular/common";
+import { AsyncPipe, NgIf, NgFor, NgOptimizedImage } from "@angular/common";
 import { NzFormModule } from "ng-zorro-antd/form";
 import { NzSelectModule } from "ng-zorro-antd/select";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
@@ -50,18 +50,106 @@ export interface NotebookImportModalData {
 
 export const R_DISABLED_TOOLTIP = "R is not enabled on this deployment.";
 
-interface ImportTab {
-  kind: "notebook" | "file" | "folder";
-  // Absent on the notebook tab, whose language comes from its Python / R switch.
-  language?: MigrationLanguage;
+interface ImportUploadConfig {
+  accept?: string;
+  label: string;
+  action: string;
+  directory?: boolean;
 }
 
-// Same order as the tabs in the template.
+interface ImportPaneContent {
+  diagramSrc: string;
+  diagramAlt: string;
+  intro: string;
+  referenceItem: string;
+  upload: ImportUploadConfig;
+}
+
+type ImportTab = { title: string } & (
+  | { kind: "notebook"; panesByLanguage: Record<MigrationLanguage, ImportPaneContent> }
+  | { kind: "file" | "folder"; language: MigrationLanguage; pane: ImportPaneContent }
+);
+
+const SCRIPT_REFERENCE_ITEM = "A floating Jupyter window containing your script, divided into cells, for reference.";
+const FOLDER_REFERENCE_ITEM =
+  "A floating Jupyter window containing the file that runs your project, divided into cells, for reference.";
+const NOTEBOOK_REFERENCE_ITEM = "A floating Jupyter window containing the uploaded notebook for reference.";
+
 const IMPORT_TABS: readonly ImportTab[] = [
-  { kind: "notebook" },
-  { kind: "file", language: "python" },
-  { kind: "folder", language: "python" },
-  { kind: "file", language: "r" },
+  {
+    kind: "notebook",
+    title: "Jupyter Notebook",
+    panesByLanguage: {
+      python: {
+        diagramSrc: "assets/notebook_migration_tool/tool_popup_diagram.png",
+        diagramAlt: "Notebook to Workflow",
+        intro:
+          "This tool converts a Python Jupyter Notebook into a Texera workflow using LLM capabilities. After you submit a notebook, the LLM service generates a corresponding Texera workflow. The conversion time depends on the notebook's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+        referenceItem: NOTEBOOK_REFERENCE_ITEM,
+        upload: { accept: ".ipynb", label: "Upload Python Jupyter Notebook", action: "Upload notebook" },
+      },
+      r: {
+        diagramSrc: "assets/notebook_migration_tool/r_notebook_diagram.png",
+        diagramAlt: "R Notebook to Workflow",
+        intro:
+          "This tool converts an R Jupyter Notebook into a Texera workflow using LLM capabilities. Every generated operator is an R UDF, so the computing unit that runs the workflow needs the texera-rudf package installed. The conversion time depends on the notebook's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+        referenceItem: NOTEBOOK_REFERENCE_ITEM,
+        upload: { accept: ".ipynb", label: "Upload R Jupyter Notebook", action: "Upload R notebook" },
+      },
+    },
+  },
+  {
+    kind: "file",
+    title: "Python File",
+    language: "python",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/python_file_diagram.png",
+      diagramAlt: "Python File to Workflow",
+      intro:
+        "This tool converts a Python file into a Texera workflow using LLM capabilities. After you submit a script, the LLM service generates a corresponding Texera workflow. A script has no notebook cells, so the LLM also divides it into sections and records which section became which operator. The conversion time depends on the script's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: SCRIPT_REFERENCE_ITEM,
+      upload: { accept: ".py", label: "Upload Python File", action: "Upload Python file" },
+    },
+  },
+  {
+    kind: "folder",
+    title: "Python Folder",
+    language: "python",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/python_folder_diagram.png",
+      diagramAlt: "Python Folder to Workflow",
+      intro:
+        "This tool converts a folder of Python files into a single Texera workflow using LLM capabilities. The folder's Python files are joined into one document, each behind a heading naming the file it came from, and sent together so the LLM can follow logic that crosses files. Code one file imports from another is copied into the operator that needs it. The conversion time depends on the folder's size and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: FOLDER_REFERENCE_ITEM,
+      upload: { label: "Upload Python Folder", action: "Upload Python folder", directory: true },
+    },
+  },
+  {
+    kind: "file",
+    title: "R File",
+    language: "r",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/r_file_diagram.png",
+      diagramAlt: "R File to Workflow",
+      intro:
+        "This tool converts an R file into a Texera workflow using LLM capabilities. Every generated operator is an R UDF, so the computing unit that runs the workflow needs the texera-rudf package installed. A script has no notebook cells, so the LLM also divides it into sections and records which section became which operator. The conversion time depends on the script's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: SCRIPT_REFERENCE_ITEM,
+      upload: { accept: ".R,.r", label: "Upload R File", action: "Upload R file" },
+    },
+  },
+  {
+    kind: "folder",
+    title: "R Folder",
+    language: "r",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/r_folder_diagram.png",
+      diagramAlt: "R Folder to Workflow",
+      intro:
+        "This tool converts a folder of R files into a single Texera workflow of R UDFs using LLM capabilities. The folder's R files are joined into one document, each behind a heading naming the file it came from, so the LLM can follow logic that crosses files. The conversion time depends on the folder's size and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: FOLDER_REFERENCE_ITEM,
+      upload: { label: "Upload R Folder", action: "Upload R folder", directory: true },
+    },
+  },
 ];
 
 // How long after the last rejected file a drop is treated as over: long enough that a slow
@@ -77,8 +165,8 @@ function describeFolderSelection(files: readonly NzUploadFile[]): string {
 
 /**
  * The "AI Generate Workflow from Source Code" modal body: a tab per accepted input kind
- * (Jupyter notebook in Python or R, Python script, Python folder, R script), each with its own diagram, description and
- * upload control, over a shared model dropdown and footer.
+ * (Jupyter notebook in Python or R, Python script, Python folder, R script, R folder), each with its own
+ * diagram, description and upload control, over a shared model dropdown and footer.
  *
  * On Submit it hands the selection and model to requestImport and shows a loading state until
  * it resolves; the opener dispatches on a folder's list shape, or on a single file's extension.
@@ -92,7 +180,6 @@ function describeFolderSelection(files: readonly NzUploadFile[]): string {
     NgFor,
     AsyncPipe,
     NgOptimizedImage,
-    NgTemplateOutlet,
     ReactiveFormsModule,
     NzFormModule,
     NzSelectModule,
@@ -134,7 +221,13 @@ export class NotebookImportModalComponent implements OnDestroy {
   // A control rather than a field so the switch shows the right option when the tab re-renders.
   public readonly notebookLanguage = new FormControl<MigrationLanguage>("python", { nonNullable: true });
 
+  public readonly importTabs = IMPORT_TABS;
+
   public readonly rDisabledTooltip = R_DISABLED_TOOLTIP;
+
+  public paneFor(tab: ImportTab): ImportPaneContent {
+    return tab.kind === "notebook" ? tab.panesByLanguage[this.notebookLanguage.value] : tab.pane;
+  }
 
   public get rMigrationEnabled(): boolean {
     return this.config.env.rNotebookMigrationEnabled;
@@ -149,7 +242,8 @@ export class NotebookImportModalComponent implements OnDestroy {
   }
 
   public get language(): MigrationLanguage {
-    return this.selectedTab.language ?? this.notebookLanguage.value;
+    const tab = this.selectedTab;
+    return tab.kind === "notebook" ? this.notebookLanguage.value : tab.language;
   }
 
   /** What the upload row shows once something is picked, or null while nothing is. */

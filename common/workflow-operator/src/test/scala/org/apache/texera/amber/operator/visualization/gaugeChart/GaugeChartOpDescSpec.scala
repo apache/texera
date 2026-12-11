@@ -19,24 +19,15 @@
 
 package org.apache.texera.amber.operator.visualization.gaugeChart
 
-import org.apache.texera.amber.util.PythonTestSupport.{
-  NeedsPythonPackages,
-  canImport,
-  configuredPython
-}
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.verifyStandaloneChartCases
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.util.Try
-
-class GaugeChartOpDescSpec extends AnyFlatSpec with Matchers {
+class GaugeChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   "GaugeChartOpDesc.operatorInfo" should
     "advertise the name and Financial visualization group" in {
@@ -59,9 +50,7 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with Matchers {
   "GaugeChartOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new GaugeChartOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "GaugeChartOpDesc.generatePythonCode" should "emit a Plotly Indicator figure" in {
@@ -142,87 +131,34 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with Matchers {
   // pandas as a KeyError and ends the whole exported run, not just this chart.
   "GaugeChartOpDesc.generateStandaloneCode" should
     "answer what it cannot draw the way the operator answers it" taggedAs NeedsPythonPackages in {
-    val python = configuredPython().getOrElse(
-      cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
-    )
-    if (!canImport(python, "pandas", "plotly")) {
-      cancel(s"'$python' cannot import pandas and plotly; skipping runtime verification")
-    }
-
     val d = new GaugeChartOpDesc
     d.value = "score"
-    val moduleFile = Files.createTempFile("gauge_standalone_", ".py")
-    val driverFile = Files.createTempFile("gauge_driver_", ".py")
-    try {
-      Files.write(moduleFile, d.generateStandaloneCode().getBytes(StandardCharsets.UTF_8))
-      Files.write(driverFile, driverScript.getBytes(StandardCharsets.UTF_8))
-
-      val process = new ProcessBuilder(python, driverFile.toString, moduleFile.toString)
-        .redirectErrorStream(true)
-        .start()
-      if (!process.waitFor(120, TimeUnit.SECONDS)) {
-        process.destroyForcibly()
-        fail("Gauge driver timed out after 120s")
-      }
-      val output = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
-      withClue(s"Driver output:\n$output\n") {
-        process.exitValue() shouldBe 0
-        val verdicts = "CASE (\\S+) (\\S+)".r
-          .findAllMatchIn(output)
-          .map(m => m.group(1) -> m.group(2))
-          .toMap
-        verdicts shouldBe Map(
-          "missing" -> "GENERAL_ERROR",
-          "empty" -> "EMPTY",
-          "nulls" -> "NO_ROWS",
-          "good" -> "CHART"
-        )
-      }
-    } finally {
-      Try(Files.deleteIfExists(moduleFile))
-      Try(Files.deleteIfExists(driverFile))
-      ()
-    }
+    verifyStandaloneChartCases(
+      "gauge",
+      d.generateStandaloneCode(),
+      casesScript = """cases = {
+          |    "good": pd.DataFrame({"score": [42.0]}),
+          |    "missing": pd.DataFrame({"other": [42.0]}),
+          |    "empty": pd.DataFrame({"score": []}),
+          |    "nulls": pd.DataFrame({"score": [None, None]}),
+          |}""".stripMargin,
+      verdictBody = """    if "General error" in page:
+          |        verdict = "GENERAL_ERROR"
+          |    elif "Input table is empty" in page:
+          |        verdict = "EMPTY"
+          |    elif "No non-null rows" in page:
+          |        verdict = "NO_ROWS"
+          |    elif "Gauge chart is not available" in page:
+          |        verdict = "OTHER_PAGE"
+          |    else:
+          |        verdict = "CHART"""".stripMargin,
+      expectedVerdicts = Map(
+        "missing" -> "GENERAL_ERROR",
+        "empty" -> "EMPTY",
+        "nulls" -> "NO_ROWS",
+        "good" -> "CHART"
+      ),
+      timeoutMessage = "Gauge driver timed out after 120s"
+    )
   }
-
-  // Runs the exported block over one frame per case and reports the page it
-  // wrote, so a branch that raises instead of answering fails here.
-  private val driverScript: String =
-    """import pathlib
-      |import sys
-      |import tempfile
-      |
-      |import pandas as pd
-      |
-      |source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-      |
-      |cases = {
-      |    "good": pd.DataFrame({"score": [42.0]}),
-      |    "missing": pd.DataFrame({"other": [42.0]}),
-      |    "empty": pd.DataFrame({"score": []}),
-      |    "nulls": pd.DataFrame({"score": [None, None]}),
-      |}
-      |
-      |for name, frame in cases.items():
-      |    directory = tempfile.mkdtemp()
-      |    scope = {
-      |        "in1df": frame,
-      |        "outputHtml": directory + "/chart.html",
-      |        "outputJson": directory + "/chart.json",
-      |        "pd": pd,
-      |    }
-      |    exec(compile(source, "standalone", "exec"), scope)
-      |    page = pathlib.Path(scope["outputHtml"]).read_text(encoding="utf-8")
-      |    if "General error" in page:
-      |        verdict = "GENERAL_ERROR"
-      |    elif "Input table is empty" in page:
-      |        verdict = "EMPTY"
-      |    elif "No non-null rows" in page:
-      |        verdict = "NO_ROWS"
-      |    elif "Gauge chart is not available" in page:
-      |        verdict = "OTHER_PAGE"
-      |    else:
-      |        verdict = "CHART"
-      |    print("CASE %s %s" % (name, verdict))
-      |""".stripMargin
 }

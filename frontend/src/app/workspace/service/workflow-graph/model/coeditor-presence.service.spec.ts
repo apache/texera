@@ -22,7 +22,6 @@ import { fakeAsync, TestBed, tick } from "@angular/core/testing";
 import { CoeditorPresenceService } from "./coeditor-presence.service";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { NzDropdownMenuComponent, NzDropDownModule } from "ng-zorro-antd/dropdown";
-import { CoeditorUserIconComponent } from "../../../component/menu/coeditor-user-icon/coeditor-user-icon.component";
 import { WorkflowActionService } from "./workflow-action.service";
 import { StubUserService } from "../../../../common/service/user/stub-user.service";
 import { UserService } from "../../../../common/service/user/user.service";
@@ -96,7 +95,7 @@ describe("CoeditorPresenceService", () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule, NzDropDownModule, CoeditorUserIconComponent],
+      imports: [HttpClientTestingModule, NzDropDownModule],
       providers: [
         WorkflowActionService,
         CoeditorPresenceService,
@@ -277,7 +276,7 @@ describe("CoeditorPresenceService", () => {
       expect(setCurrentEditingSpy).toHaveBeenCalledWith(coeditorA, operatorId);
 
       updateRemoteCoeditor(1001, makeState(coeditorA));
-      expect(removeCurrentEditingSpy).toHaveBeenCalledWith(coeditorA, operatorId, fakeIntervalId);
+      expect(removeCurrentEditingSpy).toHaveBeenCalledWith(operatorId, fakeIntervalId);
     });
 
     it("highlights and unhighlights the edited operator while shadowing", () => {
@@ -342,7 +341,7 @@ describe("CoeditorPresenceService", () => {
 
       expect(removePropertyChangedSpy).not.toHaveBeenCalled();
       tick(2000);
-      expect(removePropertyChangedSpy).toHaveBeenCalledWith(coeditorA, "op-a");
+      expect(removePropertyChangedSpy).toHaveBeenCalledWith("op-a");
     }));
   });
 
