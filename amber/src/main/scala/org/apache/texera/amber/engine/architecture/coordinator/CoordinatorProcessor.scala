@@ -32,6 +32,9 @@ import org.apache.texera.amber.engine.architecture.logreplay.ReplayLogManager
 import org.apache.texera.amber.engine.architecture.scheduling.WorkflowExecutionManager
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.MainThreadDelegateMessage
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
+import org.apache.texera.observability.{SpanAttrs, TexeraTracer, TracePropagation}
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.context.Context
 
 class CoordinatorProcessor(
     workflowContext: WorkflowContext,
@@ -39,6 +42,28 @@ class CoordinatorProcessor(
     actorId: ActorVirtualIdentity,
     outputHandler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit
 ) extends AmberProcessor(actorId, outputHandler) {
+
+  // The web request's trace context, rebuilt once from the carrier threaded
+  // through WorkflowContext (web -> engine boundary, issue #9849). When no trace
+  // was propagated (telemetry off, or an internal run) this is a root context,
+  // so engine spans simply start their own trace rather than fail.
+  private lazy val remoteTraceContext: Context =
+    TracePropagation.extract(workflowContext.traceCarrier)
+
+  /**
+    * Start an engine-side span parented to the originating web request's trace,
+    * pre-tagged with the standard workflow/execution correlation labels. This is
+    * how engine work (previously invisible past the handoff) joins the one
+    * connected trace a run produces. The caller owns the returned span's
+    * lifecycle and must `end()` it.
+    */
+  def startEngineSpan(name: String): Span =
+    TexeraTracer.tracer
+      .spanBuilder(name)
+      .setParent(remoteTraceContext)
+      .setAttribute(SpanAttrs.WorkflowId, Long.box(workflowContext.workflowId.id))
+      .setAttribute(SpanAttrs.ExecutionId, Long.box(workflowContext.executionId.id))
+      .startSpan()
 
   val workflowExecution: WorkflowExecution = WorkflowExecution()
   val workflowScheduler: WorkflowScheduler =

@@ -59,4 +59,29 @@ class WorkflowContextSpec extends AnyFlatSpec with Matchers {
     // Settings argument was not overridden, so the companion default holds.
     ctx.workflowSettings shouldBe WorkflowContext.DEFAULT_WORKFLOW_SETTINGS
   }
+
+  // ----- trace propagation across the web -> engine boundary (issue #9849) ----
+
+  "a default WorkflowContext" should "carry no trace context" in {
+    val ctx = new WorkflowContext()
+    ctx.traceParent shouldBe None
+    ctx.traceState shouldBe None
+    ctx.traceCarrier shouldBe empty
+  }
+
+  "traceCarrier" should "expose a captured traceparent/tracestate under the W3C header names" in {
+    val ctx = new WorkflowContext()
+    ctx.traceParent = Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+    ctx.traceState = Some("vendor=v1")
+    ctx.traceCarrier shouldBe Map(
+      "traceparent" -> "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      "tracestate" -> "vendor=v1"
+    )
+  }
+
+  it should "omit tracestate when only a traceparent was captured" in {
+    val ctx = new WorkflowContext()
+    ctx.traceParent = Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+    ctx.traceCarrier.keySet shouldBe Set("traceparent")
+  }
 }
