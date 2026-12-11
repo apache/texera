@@ -3606,6 +3606,29 @@ class TestMainLoop:
         assert completed == [True]
 
     @pytest.mark.timeout(2)
+    def test_loopstart_continuation_does_not_bring_back_a_deleted_name(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # Opening this worker re-ran Initialization `x = 1; i = 0`, but the
+        # previous Update ran `i += 1; del x`, so the checkpoint holds only i.
+        # The checkpoint replaces the variables; merging it into them would
+        # bring x back.
+        executor = self._continued_loop_start(main_loop, "x = 1\ni = 0")
+        self._give_one_finished_port(main_loop, mock_raw_schema)
+        self._patch_open_document(monkeypatch, [State({"i": 1}).to_tuple(0)], [])
+        self._capture_end_channel_effects(main_loop, monkeypatch)
+        emitted = []
+        monkeypatch.setattr(
+            main_loop,
+            "process_input_state",
+            lambda *args, **kwargs: emitted.append(State(executor.state)),
+        )
+
+        main_loop._process_end_channel()
+
+        assert emitted == [State({"i": 1})]
+
+    @pytest.mark.timeout(2)
     @pytest.mark.parametrize(
         "checkpoint, error",
         [
