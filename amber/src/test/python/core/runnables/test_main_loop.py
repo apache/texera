@@ -3520,6 +3520,69 @@ class TestMainLoop:
         assert [frame.frame for frame in sent] == [{"i": 0, "lr": 8, "half": 4}]
         assert errors == [self._conflict("half", 4, 3)]
 
+    @pytest.mark.parametrize(
+        "loss",
+        [
+            pytest.param(float("nan"), id="nan"),
+            pytest.param([0.5, float("nan")], id="nan-in-a-list"),
+            pytest.param({"train": float("nan")}, id="nan-in-a-dict"),
+        ],
+    )
+    def test_a_loop_variable_that_holds_nan_keeps_its_value(
+        self, main_loop, monkeypatch, loss
+    ):
+        # A State carries NaN (Python's json writes it), such as a loss once
+        # training diverges, and NaN never equals itself under ==. Loop Start
+        # sets best to NaN, and a body operator with two workers adds loss,
+        # which holds a NaN too. The operator after it gets the two workers'
+        # copies, hands the state back, and sends it on once; Loop End takes
+        # that state and a copy from another branch as one, with no error,
+        # and saves best.
+        loop_start = self._issued_by_loop_start(
+            monkeypatch, {"i": 0, "best": float("nan")}
+        )
+        adding = self._run_body_worker(
+            monkeypatch, AddingOperator(lambda state: {"loss": loss}), [loop_start]
+        )
+        after = RecordingOperator()
+
+        sent = self._run_body_worker(monkeypatch, after, [*adding, *adding])
+
+        assert len(after.calls) == 1
+        assert [repr(frame.frame) for frame in sent] == [repr(adding[0].frame)]
+        executor, saved = self._loop_end_iteration(
+            main_loop, monkeypatch, "i += 1", [*sent, *adding]
+        )
+        assert repr(executor.state["loss"]) == repr(loss)
+        assert repr(saved) == repr(State({"i": 1, "best": float("nan")}))
+
+    @pytest.mark.parametrize(
+        "loss",
+        [
+            pytest.param(lambda: float("nan"), id="nan"),
+            pytest.param(lambda: [0.5, float("nan")], id="nan-in-a-list"),
+            pytest.param(lambda: {"train": float("nan")}, id="nan-in-a-dict"),
+        ],
+    )
+    def test_a_process_state_that_returns_a_nan_of_its_own_keeps_the_value(
+        self, monkeypatch, loss
+    ):
+        # A loop variable holds a NaN, and a body operator's process_state
+        # computes it again, as a NaN of its own: that is the value the loop
+        # variable holds, not another one, so the operator sends the loop's
+        # state on with no error.
+        executor = AddingOperator(lambda state: {"loss": loss()})
+
+        sent = self._run_body_worker(
+            monkeypatch,
+            executor,
+            [StateFrame(State({"i": 0, "loss": loss()}), 0, "loop")],
+        )
+
+        assert [repr(frame.frame) for frame in sent] == [
+            repr(State({"i": 0, "loss": loss()}))
+        ]
+
     @pytest.mark.parametrize("loop_start_id", ["loop", ""])
     def test_a_state_goes_on_when_process_state_returns_none_only_inside_a_loop(
         self, monkeypatch, loop_start_id

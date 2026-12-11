@@ -855,6 +855,24 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     dp.pauseManager.isPaused shouldBe true
   }
 
+  "data processor" should "take two copies of a loop's state that carry NaN as one" in {
+    // NaN never equals itself under ==, and two copies of a state hold two NaNs, also inside a list,
+    // but a loop variable that holds NaN keeps its value: the second copy is dropped with no error.
+    val (dp, sent) = mockWorker()
+    ((state: State, port: Int) => executor.processState(state, port))
+      .expects(*, 0)
+      .onCall((state: State, _: Int) => Some(state))
+      .once()
+    for (_ <- 1 to 2) {
+      val copy = State(Map("best" -> Double.box(Double.NaN), "losses" -> List(0.5, Double.NaN)))
+      dp.processDataPayload(senderChannel, StateFrame(copy, 0L, "loop"))
+    }
+
+    assert(framesSent(sent).size == 1)
+    assert(consoleTitles(sent).isEmpty)
+    assert(!dp.pauseManager.isPaused)
+  }
+
   "data processor" should "process states without a Loop Start stamp as they come" in {
     // Only a loop's states are taken write-once: two equal states without a stamp are processed and
     // sent twice, and a second value of a name no setting refers to passes.
