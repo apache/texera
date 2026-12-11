@@ -117,7 +117,7 @@ def entry_id(entry: list[str]) -> str:
 
 def parse(path: Path) -> tuple[str, list[Group]]:
     """Parse a per-module LICENSE-binary into (apache_header, groups)."""
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
 
     third_party_idx = next(
@@ -308,7 +308,7 @@ def main() -> int:
 
     apache_header, groups = merge(parsed)
     text = emit(apache_header, groups)
-    Path(args.output).write_text(text)
+    Path(args.output).write_text(text, encoding="utf-8")
 
     n_entries = sum(len(s.entries) for g in groups for s in g.subsections.values())
     print(f"Wrote {args.output}: {len(groups)} groups, {n_entries} entries "
