@@ -42,3 +42,9 @@ pympler==1.1
 boto3==1.42.90
 requests==2.34.2
 urllib3==2.7.0
+# OpenTelemetry for the Python UDF worker (issue #9850): traces, metrics, and
+# logs over OTLP-over-gRPC, mirroring the JVM-side observability. Disabled by
+# default (OTEL_SDK_DISABLED); see core/util/otel/otel_bootstrap.py.
+opentelemetry-api==1.40.0
+opentelemetry-sdk==1.40.0
+opentelemetry-exporter-otlp-proto-grpc==1.40.0

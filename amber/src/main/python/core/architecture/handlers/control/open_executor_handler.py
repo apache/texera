@@ -15,14 +15,24 @@
 # specific language governing permissions and limitations
 # under the License.
 
-from core.architecture.handlers.control.control_handler_base import ControlHandler
 from proto.org.apache.texera.amber.engine.architecture.rpc import (
-    EmptyReturn,
     EmptyRequest,
+    EmptyReturn,
 )
+
+from core.architecture.handlers.control.control_handler_base import ControlHandler
 
 
 class OpenExecutorHandler(ControlHandler):
     async def open_executor(self, req: EmptyRequest) -> EmptyReturn:
+        # Begin the UDF execution span (issue #9850) before user open() runs, so
+        # the whole execution (open -> process -> close) is one span on the run's
+        # timeline and an exception thrown in open() is recorded against it.
+        from core.util.otel import get_udf_telemetry
+
+        get_udf_telemetry().start_execution(
+            worker_id=str(self.context.worker_id),
+            operator_id=self.context.executor_manager.operator_module_name,
+        )
         self.context.executor_manager.executor.open()
         return EmptyReturn()

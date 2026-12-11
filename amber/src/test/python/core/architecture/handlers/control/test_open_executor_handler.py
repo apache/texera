@@ -23,15 +23,21 @@ from core.architecture.handlers.control.open_executor_handler import (
     OpenExecutorHandler,
 )
 from proto.org.apache.texera.amber.engine.architecture.rpc import (
-    EmptyReturn,
     EmptyRequest,
+    EmptyReturn,
 )
 
 
 def make_handler() -> OpenExecutorHandler:
     """Wire a handler with a SimpleNamespace context exposing executor_manager."""
     executor_manager = MagicMock()
-    context = SimpleNamespace(executor_manager=executor_manager)
+    executor_manager.operator_module_name = "test_operator"
+    # worker_id / operator name are read to tag the UDF execution span; with the
+    # SDK disabled (the test default) the span is a no-op, so this just supplies
+    # the attributes the handler reads.
+    context = SimpleNamespace(
+        executor_manager=executor_manager, worker_id="worker-test"
+    )
     return OpenExecutorHandler(context)
 
 

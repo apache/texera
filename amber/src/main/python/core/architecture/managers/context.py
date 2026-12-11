@@ -15,13 +15,16 @@
 # specific language governing permissions and limitations
 # under the License.
 
-from typing import Dict, Optional, Set
 
 from loguru import logger
-
-from core.util.console_message.error_message import create_error_console_message
 from proto.org.apache.texera.amber.core import ActorVirtualIdentity, ChannelIdentity
 from proto.org.apache.texera.amber.engine.architecture.worker import WorkerState
+
+from core.util.console_message.error_message import create_error_console_message
+
+from ...models import InternalQueue
+from ..packaging.input_manager import InputManager
+from ..packaging.output_manager import OutputManager
 from .console_message_manager import ConsoleMessageManager
 from .debug_manager import DebugManager
 from .embedded_control_message_manager import EmbeddedControlMessageManager
@@ -32,10 +35,6 @@ from .state_manager import StateManager
 from .state_processing_manager import StateProcessingManager
 from .statistics_manager import StatisticsManager
 from .tuple_processing_manager import TupleProcessingManager
-from ..packaging.input_manager import InputManager
-from ..packaging.output_manager import OutputManager
-from ...models import InternalQueue
-
 
 # State-transition graph for the Python worker. Mirrors the Scala
 # `WorkerStateManager` so both language runtimes recognize the same worker
@@ -43,7 +42,7 @@ from ...models import InternalQueue
 # entering `RUNNING` — this is the path taken when there is nothing to
 # process (e.g. the upstream port emits zero tuples before signaling
 # end-of-stream).
-WORKER_STATE_TRANSITIONS: Dict[WorkerState, Set[WorkerState]] = {
+WORKER_STATE_TRANSITIONS: dict[WorkerState, set[WorkerState]] = {
     WorkerState.UNINITIALIZED: {WorkerState.READY},
     WorkerState.READY: {WorkerState.PAUSED, WorkerState.RUNNING, WorkerState.COMPLETED},
     WorkerState.RUNNING: {WorkerState.PAUSED, WorkerState.COMPLETED},
@@ -65,7 +64,7 @@ class Context:
         self.worker_id = worker_id
         self.input_queue: InternalQueue = input_queue
         self.executor_manager = ExecutorManager()
-        self.current_input_channel_id: Optional[ChannelIdentity] = None
+        self.current_input_channel_id: ChannelIdentity | None = None
         self.tuple_processing_manager = TupleProcessingManager()
         self.state_processing_manager = StateProcessingManager()
         self.exception_manager = ExceptionManager()
@@ -89,7 +88,7 @@ class Context:
         )
         # Loop bookkeeping base URIs delivered at setup; see the proto field doc
         # on InitializeExecutorRequest.loopStartPortUris (controlcommands.proto).
-        self.loop_start_port_uris: Dict[str, str] = {}
+        self.loop_start_port_uris: dict[str, str] = {}
 
     def report_exception(self, err: BaseException) -> None:
         """Route an operator-facing exception to the exception manager and
@@ -102,6 +101,12 @@ class Context:
         the error rather than after the worker resumes.
         """
         logger.exception(err)
+        # Record the UDF failure on its execution span (issue #9850): this is the
+        # one funnel every operator-facing exception passes through, so the UDF
+        # reads as a failed step with its error attached, not a silent gap.
+        from core.util.otel import get_udf_telemetry
+
+        get_udf_telemetry().record_failure(err)
         exc_info = (type(err), err, err.__traceback__)
         self.exception_manager.set_exception_info(exc_info)
         self.console_message_manager.put_message(
@@ -109,4 +114,9 @@ class Context:
         )
 
     def close(self):
+        # End the UDF execution span and record its total duration (issue #9850)
+        # as the worker tears down.
+        from core.util.otel import get_udf_telemetry
+
+        get_udf_telemetry().end_execution()
         self.executor_manager.close()
