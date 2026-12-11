@@ -291,8 +291,10 @@ assert isinstance(d["running"], int) and isinstance(d["total"], int)
 assert d["total"] == len(d["services"]), "total != len(services)"
 assert 0 <= d["running"] <= d["total"], "running out of range"
 names = {s["service"] for s in d["services"]}
-need = {"texera-web", "frontend", "postgres"}
+need = {"texera-web", "frontend", "frontend-react", "postgres"}
 assert need <= names, f"missing services: {need - names}"
+react = next(s for s in d["services"] if s["service"] == "frontend-react")
+assert react["port"] == 5173 and react["type"] == "yarn", f"frontend-react row wrong: {react}"
 assert isinstance(d["elapsed_seconds"], int) and d["elapsed_seconds"] >= 0, "elapsed_seconds missing/bad"
 for s in d["services"]:
     assert isinstance(s["port"], int), "port not int"
@@ -1324,6 +1326,276 @@ for pair in "LLM_ENDPOINT=http://localhost:9096" \
         _fail "$var overrides the user's value" "got=${got:-<unset>}"
     fi
 done
+
+# --------------------------------------------------------------------------
+# frontend-react: the experimental React UI on :5173 (#9879). The helpers run
+# against the real catalog rows, extracted from main.sh, in subshells so their
+# stubs and `cd`s stay contained.
+# --------------------------------------------------------------------------
+_node_prelude="$(_extract_fn amap_set)
+$(_extract_fn amap_get)
+$(_extract_fn is_skipped)
+$(grep -E '^amap_set +SVC_[A-Z_]+ +(agent-service|frontend|frontend-react) ' "$MAIN_SH")
+SERVICES=(agent-service frontend frontend-react)
+DIM='' RESET='' BOLD='' GREEN='' YELLOW='' CYAN='' SYM_LIST='*' SYM_WARN='!'"
+_node_run() {  # $1=dir to cd into, $2..=functions to load, then a script on stdin
+    local dir="$1" fns="" f=""
+    shift
+    for f in "$@"; do fns+="$(_extract_fn "$f")"$'\n'; done
+    # A TEXERA_URL in the caller's environment would change what is under test;
+    # a script that needs one sets it.
+    ( unset TEXERA_URL; cd "$dir" && eval "$_node_prelude" && eval "$fns" && eval "$(cat)" ) 2>&1
+}
+_check() {  # $1=label  $2=actual  $3=expected
+    if [[ "$2" == "$3" ]]; then _pass "$1"; else _fail "$1" "want=[$3] got=[$2]"; fi
+}
+
+# 46) `--help` documents the new service, its URL and how to leave it out.
+help_out=$("$SCRIPT" --help 2>&1)
+for want in "frontend-react" ":5173" "/experimental/" "--skip=frontend-react" "TEXERA_URL"; do
+    if [[ "$help_out" == *"$want"* ]]; then
+        _pass "--help mentions $want"
+    else
+        _fail "--help doesn't mention $want"
+    fi
+done
+
+# 47) Catalog row: a yarn service on 5173 from frontend-react/, started with
+#     --strictPort so a taken port fails instead of Vite silently moving, and
+#     proxying through frontend.
+got=$(_node_run "$REPO_ROOT" <<'EOF'
+printf '%s|%s|%s|%s|%s|%s' "$(amap_get SVC_TYPE frontend-react)" "$(amap_get SVC_PORT frontend-react)" \
+    "$(amap_get SVC_CWD frontend-react)" "$(amap_get SVC_CMD frontend-react)" \
+    "$(amap_get SVC_URL_PATH frontend-react)" "$(amap_get SVC_PROXY_UPSTREAM frontend-react)"
+EOF
+)
+_check "frontend-react catalog row" "$got" "yarn|5173|frontend-react|yarn dev --strictPort|/experimental/|frontend"
+_check "frontend keeps yarn start" "$(_node_run "$REPO_ROOT" <<< 'amap_get SVC_CMD frontend')" "yarn start"
+_check "agent-service keeps bun run dev" "$(_node_run "$REPO_ROOT" <<< 'amap_get SVC_CMD agent-service')" "bun run dev"
+if grep -qE '^[[:space:]]+frontend-react$' "$MAIN_SH" \
+   && awk '/^SERVICES=\(/{f=1} f&&/^\)/{exit} f' "$MAIN_SH" | tr -d ' ' | grep -A1 -x frontend | grep -qx frontend-react; then
+    _pass "frontend-react follows frontend in SERVICES (so down stops it first)"
+else
+    _fail "frontend-react must come right after frontend in SERVICES"
+fi
+
+# 48) needs_yarn_install reads the named service's own directory.
+_ny_dir=$(mktemp -d 2>/dev/null || mktemp -d -t ldny)
+_ny() {  # → rc of needs_yarn_install frontend-react in $_ny_dir
+    _node_run "$_ny_dir" needs_yarn_install <<< 'needs_yarn_install frontend-react' >/dev/null
+}
+_ny_case() {  # $1=label $2=expected rc
+    local rc=0
+    _ny || rc=$?
+    _check "needs_yarn_install: $1" "$rc" "$2"
+}
+_ny_case "no package.json (checkout predates the service) → nothing to install" 1
+mkdir -p "$_ny_dir/frontend-react/node_modules"
+touch -t 202001010000 "$_ny_dir/frontend-react/package.json" "$_ny_dir/frontend-react/yarn.lock"
+_ny_case "never installed → install" 0
+touch -t 202001020000 "$_ny_dir/frontend-react/node_modules/.yarn-state.yml"
+_ny_case "installed after lock and package.json → clean" 1
+touch -t 202001030000 "$_ny_dir/frontend-react/yarn.lock"
+_ny_case "yarn.lock newer than install → install" 0
+touch -t 202001010000 "$_ny_dir/frontend-react/yarn.lock"
+touch -t 202001030000 "$_ny_dir/frontend-react/package.json"
+_ny_case "package.json newer than install → install" 0
+touch -t 202001010000 "$_ny_dir/frontend-react/package.json"
+
+# 49) any_yarn_needs_install ORs over the non-skipped yarn services only.
+_ay() {  # $1=SKIP_LIST → rc
+    local rc=0
+    _node_run "$_ny_dir" needs_yarn_install any_yarn_needs_install \
+        <<< "SKIP_LIST='$1'; any_yarn_needs_install" >/dev/null || rc=$?
+    printf '%s' "$rc"
+}
+_check "any_yarn_needs_install: all clean → 1" "$(_ay '')" 1
+touch -t 202001030000 "$_ny_dir/frontend-react/yarn.lock"
+_check "any_yarn_needs_install: frontend-react dirty → 0" "$(_ay '')" 0
+_check "any_yarn_needs_install: dirty but skipped → 1" "$(_ay frontend-react)" 1
+
+# 50) yarn_install runs `yarn install` in the service's directory and logs to a
+#     per-service file.
+mkdir -p "$_ny_dir/bin" "$_ny_dir/logs"
+printf '#!/bin/sh\necho "$(basename "$PWD") $*" > "%s/yarn.called"\n' "$_ny_dir" > "$_ny_dir/bin/yarn"
+chmod +x "$_ny_dir/bin/yarn"
+got=$(PATH="$_ny_dir/bin:$PATH" _node_run "$_ny_dir" yarn_install_log yarn_install <<EOF
+LOG_DIR="$_ny_dir/logs"
+tui_run_with_spinner() { echo "log=\$(basename "\$1")"; shift 2; "\$@"; }
+yarn_install frontend-react
+EOF
+)
+_check "yarn_install logs to yarn-install-<svc>.log" "$got" "log=yarn-install-frontend-react.log"
+_check "yarn_install runs yarn install in the service dir" "$(cat "$_ny_dir/yarn.called" 2>/dev/null)" "frontend-react install"
+
+# 51) refresh_node_deps installs each yarn service on its own.
+_rn() {  # $1=BUILD $2=SKIP_LIST $3=yarn_install rc → output
+    _node_run "$_ny_dir" needs_yarn_install yarn_install_log refresh_node_deps <<EOF
+BUILD='$1'; SKIP_LIST='agent-service,$2'; LOG_DIR=/logs
+yarn_install() { echo "install \$1"; return $3; }
+tui_ok()   { echo "ok: \$*"; }
+tui_skip() { echo "skip: \$*"; }
+tui_warn() { echo "warn: \$*"; }
+refresh_node_deps
+EOF
+}
+got=$(_rn auto frontend 0)
+_check "refresh_node_deps: dirty service installs" "$got" $'install frontend-react\nok: yarn (frontend-react): deps refreshed'
+got=$(_rn auto frontend 1)
+_check "refresh_node_deps: failed install warns with its log" "$got" \
+    $'install frontend-react\nwarn: yarn install (frontend-react) failed  (tail -f /logs/yarn-install-frontend-react.log)'
+touch -t 202001010000 "$_ny_dir/frontend-react/yarn.lock"
+got=$(_rn auto frontend 0)
+_check "refresh_node_deps: clean service is skipped" "$got" "skip: yarn install (frontend-react): skipped (lock unchanged)"
+got=$(_rn force frontend-react 0)
+_check "refresh_node_deps: missing directory is reported, not installed" "$got" "skip: yarn install (frontend): not in this checkout"
+
+# 52) TEXERA_URL: frontend-react proxies to frontend's port unless the user
+#     exported their own target; services without an upstream get nothing.
+_check "_proxy_target_url defaults to frontend's port" \
+    "$(_node_run "$REPO_ROOT" _proxy_target_url <<< '_proxy_target_url frontend-react')" \
+    "http://localhost:4200"
+_check "_proxy_target_url keeps a TEXERA_URL the user exported" \
+    "$(_node_run "$REPO_ROOT" _proxy_target_url <<< 'TEXERA_URL=https://staging.example; _proxy_target_url frontend-react')" \
+    "https://staging.example"
+_check "_proxy_target_url is empty without an upstream" \
+    "$(_node_run "$REPO_ROOT" _proxy_target_url <<< '_proxy_target_url frontend')" ""
+
+# 53) _spawn_native runs SVC_CMD from SVC_CWD with its args, hands TEXERA_URL
+#     only to a service with an upstream, runs a JVM's launcher, and refuses a
+#     missing directory.
+_sp_dir=$(mktemp -d 2>/dev/null || mktemp -d -t ldsp)
+mkdir -p "$_sp_dir/frontend-react" "$_sp_dir/frontend" "$_sp_dir/jvm/bin"
+for d in frontend-react frontend jvm/bin; do
+    printf '#!/bin/sh\necho "${TEXERA_URL:-unset} $*" > "%s/%s.out"\n' "$_sp_dir" "${d%%/*}" > "$_sp_dir/$d/fake"
+    chmod +x "$_sp_dir/$d/fake"
+done
+_wait_for() {  # $1=file; the spawn is backgrounded
+    local i=0
+    while [[ ! -s "$1" ]] && (( i < 50 )); do sleep 0.1; i=$((i+1)); done
+    cat "$1" 2>/dev/null
+}
+_node_run "$_sp_dir" _proxy_target_url _spawn_native <<'EOF' >/dev/null
+amap_set SVC_CMD frontend-react "./fake --strictPort"
+amap_set SVC_CMD frontend "./fake"
+amap_set SVC_TYPE jsvc jvm; amap_set SVC_CWD jsvc jvm; amap_set SVC_LAUNCHER jsvc bin/fake
+_spawn_native frontend-react "$PWD/react.log"
+_spawn_native frontend "$PWD/fe.log"
+_spawn_native jsvc "$PWD/jvm.log"
+EOF
+_check "_spawn_native: frontend-react gets TEXERA_URL and --strictPort" "$(_wait_for "$_sp_dir/frontend-react.out")" "http://localhost:4200 --strictPort"
+_check "_spawn_native: frontend gets no TEXERA_URL" "$(_wait_for "$_sp_dir/frontend.out")" "unset "
+_check "_spawn_native: a JVM runs its launcher from its cwd" "$(_wait_for "$_sp_dir/jvm.out")" "unset "
+rc=0
+_node_run "$_ny_dir/logs" _proxy_target_url _spawn_native <<< '_spawn_native frontend-react /dev/null' >/dev/null || rc=$?
+_check "_spawn_native: missing directory fails without launching" "$rc" 1
+got=$(_node_run "$_ny_dir/logs" _proxy_target_url _spawn_native start_one <<'EOF'
+LOG_DIR=/logs; _require_host_lan_ip() { :; }; svc_running_pid() { :; }; phase_set() { :; }
+phase_clear() { echo "phase cleared"; }; tui_step() { :; }; tui_err() { echo "err: $*"; }
+yarn() { :; }
+start_one frontend-react; echo "rc=$?"
+EOF
+)
+_check "start_one: missing directory is a clear error" "$got" $'phase cleared\nerr: frontend-react: frontend-react/ not found in this checkout\nrc=1'
+
+# 54) _warn_upstream_gap: a skipped frontend always warns, a stopped one only
+#     in strict mode, and an exported TEXERA_URL or a service without an
+#     upstream is silent.
+_wg() {  # $1=SKIP_LIST $2=frontend pid $3=TEXERA_URL $4..=args
+    local skip="$1" pid="$2" url="$3"
+    shift 3
+    _node_run "$REPO_ROOT" _warn_upstream_gap <<EOF
+SKIP_LIST='$skip'; ${url:+TEXERA_URL='$url'}
+svc_running_pid() { [[ "\$1" == frontend ]] && echo '$pid'; :; }
+tui_warn() { echo "warn: \$*"; }
+_warn_upstream_gap $*
+EOF
+}
+_check "_warn_upstream_gap: skipped frontend warns" "$(_wg frontend '' '' frontend-react)" \
+    "warn: frontend-react: frontend is skipped, so /api, /login and websockets have nothing to proxy to on :4200"
+_check "_warn_upstream_gap: stopped frontend warns in strict mode" "$(_wg '' '' '' frontend-react strict)" \
+    $'warn: frontend-react: frontend is not running on :4200, so /api, /login and websockets will fail\n  start it with: bin/local-dev.sh up frontend'
+_check "_warn_upstream_gap: stopped frontend is silent outside strict mode" "$(_wg '' '' '' frontend-react)" ""
+_check "_warn_upstream_gap: running frontend is silent" "$(_wg '' 4242 '' frontend-react strict)" ""
+_check "_warn_upstream_gap: exported TEXERA_URL is silent" "$(_wg frontend '' https://staging.example frontend-react strict)" ""
+_check "_warn_upstream_gap: service without upstream is silent" "$(_wg frontend '' '' texera-web strict)" ""
+
+# 55) The dashboard's Open: lines include the React URL, and flag a running
+#     frontend-react whose frontend is down.
+_ou() {  # $1=frontend up $2=frontend-react up $3=TEXERA_URL
+    _node_run "$REPO_ROOT" svc_url _print_open_urls \
+        <<< "${3:+TEXERA_URL='$3'; }_print_open_urls $1 $2"
+}
+_check "Open: both live" "$(_ou true true)" \
+    $'  *  Open:    http://localhost:4200/  (frontend live)\n  *  Open:    http://localhost:5173/experimental/  (frontend-react live)'
+_check "Open: neither running" "$(_ou false false)" \
+    $'  *  Open:    http://localhost:4200/  (frontend not running yet)\n  *  Open:    http://localhost:5173/experimental/  (frontend-react not running)'
+_check "Open: frontend-react up without frontend is flagged" "$(_ou false true | tail -1)" \
+    "  !  Open:    http://localhost:5173/experimental/  (frontend-react live, but /api and login need frontend)"
+_check "Open: frontend-react up with an exported TEXERA_URL is live" "$(_ou false true https://staging.example | tail -1)" \
+    "  *  Open:    http://localhost:5173/experimental/  (frontend-react live)"
+status_out=$("$SCRIPT" status 2>&1)
+if [[ "$status_out" == *"http://localhost:5173/experimental/"* ]]; then
+    _pass "status prints the frontend-react URL"
+else
+    _fail "status doesn't print the frontend-react URL"
+fi
+
+# 56) Wiring: the yarn paths act on the named service, not a hardcoded
+#     frontend/, and the upstream check runs where services are launched.
+if grep -nE '^[^#]*cd frontend' "$MAIN_SH" >/dev/null; then
+    _fail "main.sh still hardcodes cd frontend" "$(grep -nE '^[^#]*cd frontend' "$MAIN_SH")"
+else
+    _pass "no hardcoded cd frontend left in main.sh"
+fi
+if grep -nE '^[^#]*needs_yarn_install[[:space:]]*($|[;&|)])' "$MAIN_SH" >/dev/null; then
+    _fail "needs_yarn_install called without a service" "$(grep -nE '^[^#]*needs_yarn_install[[:space:]]*($|[;&|)])' "$MAIN_SH")"
+else
+    _pass "every needs_yarn_install call names its service"
+fi
+up_body=$(_extract_fn cmd_up)
+up_one_body=$(_extract_fn cmd_up_one)
+if [[ "$up_body" == *'_warn_upstream_gap "$svc"'* && "$up_body" == *'_spawn_native "$svc"'* ]]; then
+    _pass "full-stack up checks the upstream and launches through _spawn_native"
+else
+    _fail "full-stack up must call _warn_upstream_gap and _spawn_native"
+fi
+if [[ "$up_one_body" == *'_warn_upstream_gap "$svc" strict'* ]]; then
+    _pass "up <svc> checks the upstream in strict mode"
+else
+    _fail "up <svc> must call _warn_upstream_gap strict"
+fi
+# 57) A native service whose directory is missing (e.g. frontend-react in a
+#     deploy worktree from before it existed) is never launched, so the health
+#     wait and summary must leave it out instead of waiting out its timeout.
+_ic_dir=$(mktemp -d 2>/dev/null || mktemp -d -t ldic)
+mkdir -p "$_ic_dir/frontend"
+_ic() {  # $1=service → rc of svc_in_checkout
+    local rc=0
+    _node_run "$_ic_dir" svc_in_checkout \
+        <<< "amap_set SVC_TYPE postgres docker; svc_in_checkout $1" >/dev/null || rc=$?
+    printf '%s' "$rc"
+}
+_check "svc_in_checkout: present directory → 0" "$(_ic frontend)" 0
+_check "svc_in_checkout: missing directory → 1" "$(_ic frontend-react)" 1
+_check "svc_in_checkout: docker service → 0" "$(_ic postgres)" 0
+got=$(_node_run "$_ic_dir" svc_in_checkout tui_wait_panel <<'EOF'
+SKIP_LIST=''; SYM_OK=ok SYM_ERR=err
+listen_pid_for_port() { [[ "$1" == 4200 ]] && echo 4242; :; }
+docker_svc_state() { :; }
+sleep() { :; }
+tui_wait_panel; echo "rc=$?"
+EOF
+)
+_check "tui_wait_panel waits only on services in the checkout" "$(printf '%s' "$got" | tr -s ' ')" \
+    $' ok frontend :4200 healthy\nrc=0'
+if [[ "$(_extract_fn cmd_up)" == *'svc_in_checkout "$svc" || continue'* ]]; then
+    _pass "up's health summary leaves out services missing from the checkout"
+else
+    _fail "up's health summary must skip services missing from the checkout"
+fi
+rm -rf "$_ic_dir"
+rm -rf "$_ny_dir" "$_sp_dir"
 
 printf "\n%d passed, %d failed\n" "$PASS" "$FAIL"
 (( FAIL == 0 ))

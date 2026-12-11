@@ -26,7 +26,7 @@ contributor's machine.
 Run everything through `bin/local-dev.sh`:
 
 ```sh
-bin/local-dev.sh up         # bring up the full stack (infra in docker, JVM + frontend native)
+bin/local-dev.sh up         # bring up the full stack (infra in docker, JVM + both frontends native)
 bin/local-dev.sh auto       # rebuild + bounce only services whose source changed
 bin/local-dev.sh -i         # interactive Textual dashboard
 bin/local-dev.sh --help     # full reference
@@ -130,12 +130,38 @@ keep running your old build:
 docker rmi ghcr.io/apache/texera-jupyter:latest
 ```
 
+## Experimental React UI (`frontend-react`)
+
+`up` also starts the React app in `frontend-react/` with Vite on `:5173`.
+Open it at <http://localhost:5173/experimental/>; the Angular UI stays on
+<http://localhost:4200>.
+
+Vite serves only `/experimental/` itself and proxies every other path (`/api`,
+`/login`, websockets) to the Angular dev server on `:4200`, which routes them
+to the backend services. So `frontend-react` needs `frontend` running:
+
+* `up --skip=frontend` warns that the React app's API calls have nothing to
+  proxy to, and `up frontend-react` warns when `frontend` isn't listening yet.
+  Pages under `/experimental/` still load either way.
+* `status` and the `-i` dashboard flag a running `frontend-react` whose
+  `frontend` is down.
+* To proxy somewhere else, such as a deployed Texera, export `TEXERA_URL`
+  before `up`. This also turns the warnings off.
+
+Vite runs with `--strictPort`, so if `:5173` is taken the start fails rather
+than moving to another port. To leave the React app out, pass
+`--skip=frontend-react`.
+
 ## Adding a new managed service
 
-1. Drop the launch command into `main.sh`'s `start_one` switch.
-2. Add the row to the service catalog (port, type, sbt project, sibling group).
-3. If it has its own source tree, add an entry so the dirty-source detector
+1. Add the row to `main.sh`'s service catalog (port, type, cwd, sbt project,
+   sibling group). Node services (`yarn`, `bun`) also set `SVC_CMD`, their
+   launch command, which runs from `SVC_CWD`; a `yarn` service gets its
+   `yarn install` and lock-file dirty check from its `SVC_CWD` with no
+   further wiring.
+2. If it has its own source tree, add an entry so the dirty-source detector
    can hash it.
-4. Add a row to `tui.py`'s service catalog for the dashboard.
+3. Add a row to `tui.py`'s service catalog for the dashboard (`node_dir` for
+   Node services, `url_path` for a web UI to show in the status bar).
 
 The wrapper `bin/local-dev.sh` does not need to be touched.
