@@ -24,9 +24,19 @@ import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchema
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, AttributeTypeUtils, Tuple}
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 
+import java.nio.ByteBuffer
 import javax.validation.constraints.NotNull
 
-case class AveragePartialObj(sum: Double, count: Double) extends Serializable {}
+case class AveragePartialObj(sum: Double, count: Double) extends Serializable {
+  def toBytes: Array[Byte] = ByteBuffer.allocate(16).putDouble(sum).putDouble(count).array()
+}
+
+object AveragePartialObj {
+  def fromBytes(bytes: Array[Byte]): AveragePartialObj = {
+    val buffer = ByteBuffer.wrap(bytes)
+    AveragePartialObj(buffer.getDouble, buffer.getDouble)
+  }
+}
 
 @JsonSchemaInject(json = """
 {
@@ -118,6 +128,27 @@ class AggregationOperation {
     }
     aggFunc.asInstanceOf[DistributedAggregation[Object]]
   }
+
+  @JsonIgnore
+  def getLocalAggFunc(attrType: AttributeType): DistributedAggregation[Object] =
+    if (aggFunction == AggregationFunction.AVERAGE)
+      averageAgg()
+        .copy(finalAgg = (partial: AveragePartialObj) => partial.toBytes)
+        .asInstanceOf[DistributedAggregation[Object]]
+    else getAggFunc(attrType)
+
+  @JsonIgnore
+  def getGlobalAggFunc(attrType: AttributeType): DistributedAggregation[Object] =
+    if (aggFunction == AggregationFunction.AVERAGE) {
+      val average = averageAgg()
+      average
+        .copy(iterate =
+          (partial: AveragePartialObj, tuple: Tuple) =>
+            average
+              .merge(partial, AveragePartialObj.fromBytes(tuple.getField[Array[Byte]](attribute)))
+        )
+        .asInstanceOf[DistributedAggregation[Object]]
+    } else getAggFunc(attrType)
 
   @JsonIgnore
   def getFinal: AggregationOperation = {

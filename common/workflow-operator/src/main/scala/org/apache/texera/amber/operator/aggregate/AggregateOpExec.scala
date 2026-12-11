@@ -20,7 +20,7 @@
 package org.apache.texera.amber.operator.aggregate
 
 import org.apache.texera.amber.core.executor.OperatorExecutor
-import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
+import org.apache.texera.amber.core.tuple.{AttributeType, Tuple, TupleLike}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 import scala.collection.mutable
@@ -32,6 +32,11 @@ class AggregateOpExec(descString: String) extends OperatorExecutor {
   private val desc: AggregateOpDesc = objectMapper.readValue(descString, classOf[AggregateOpDesc])
   private var keyedPartialAggregates: mutable.HashMap[List[Object], List[Object]] = _
   private var distributedAggregations: List[DistributedAggregation[Object]] = _
+
+  protected def aggFunc(
+      agg: AggregationOperation,
+      attrType: AttributeType
+  ): DistributedAggregation[Object] = agg.getAggFunc(attrType)
 
   override def open(): Unit = {
     keyedPartialAggregates = new mutable.HashMap[List[Object], List[Object]]()
@@ -57,7 +62,7 @@ class AggregateOpExec(descString: String) extends OperatorExecutor {
             (agg.attribute == null || agg.attribute.trim.isEmpty)
           ) null
           else tuple.getSchema.getAttribute(agg.attribute).getType
-        agg.getAggFunc(attrType)
+        aggFunc(agg, attrType)
       }
     }
 
@@ -88,4 +93,18 @@ class AggregateOpExec(descString: String) extends OperatorExecutor {
         TupleLike(key ++ finalAggregates)
     }
   }
+}
+
+class LocalAggregateOpExec(descString: String) extends AggregateOpExec(descString) {
+  override protected def aggFunc(
+      agg: AggregationOperation,
+      attrType: AttributeType
+  ): DistributedAggregation[Object] = agg.getLocalAggFunc(attrType)
+}
+
+class GlobalAggregateOpExec(descString: String) extends AggregateOpExec(descString) {
+  override protected def aggFunc(
+      agg: AggregationOperation,
+      attrType: AttributeType
+  ): DistributedAggregation[Object] = agg.getGlobalAggFunc(attrType)
 }
