@@ -3467,6 +3467,72 @@ class TestMainLoop:
         assert sent == []
 
     @pytest.mark.parametrize(
+        "change, name, earlier, later",
+        [
+            pytest.param(
+                lambda state: state["hist"].append(2), "hist", [1], [1, 2], id="a-list"
+            ),
+            pytest.param(
+                lambda state: state["cfg"].update(lr=0.1),
+                "cfg",
+                {"lr": 1.0},
+                {"lr": 0.1},
+                id="a-dict",
+            ),
+        ],
+    )
+    def test_a_process_state_that_changes_a_list_or_dict_in_place_fails_naming_it(
+        self, monkeypatch, change, name, earlier, later
+    ):
+        # A loop variable can hold a list or a dict, which process_state can
+        # change in place through the state it got. That changes the loop
+        # variable, so the operator fails, naming it and both values, and
+        # sends nothing. A copy of the state that arrives next is dropped, as
+        # a copy, with no error of its own.
+        errors = []
+
+        sent = self._run_body_worker(
+            monkeypatch,
+            StateChangingOperator(change),
+            [StateFrame(State({"i": 0, "hist": [1], "cfg": {"lr": 1.0}}), 0, "loop")]
+            * 2,
+            errors,
+        )
+
+        assert errors == [self._change(name, earlier, later)]
+        assert sent == []
+
+    @pytest.mark.parametrize(
+        "how", ["del-returning-none", "pop-returning-the-state", "clear-returning-none"]
+    )
+    def test_a_name_process_state_deletes_from_a_loops_state_still_goes_on(
+        self, monkeypatch, how
+    ):
+        # A body operator cannot drop its loop's names: a name process_state
+        # deletes from the state it got still goes on, with the value it
+        # arrived with.
+        def process_state(state, port):
+            if how == "clear-returning-none":
+                state.clear()
+                return None
+            if how == "del-returning-none":
+                del state["K"]
+                return None
+            state.pop("K")
+            return state
+
+        executor = EmptyOnFinishOperator()
+        executor.process_state = process_state
+
+        sent = self._run_body_worker(
+            monkeypatch, executor, [StateFrame(State({"i": 0, "K": 2}), 0, "loop")]
+        )
+
+        assert [
+            (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in sent
+        ] == [({"i": 0, "K": 2}, 0, "loop")]
+
+    @pytest.mark.parametrize(
         "returns, sends",
         [
             pytest.param(lambda state: None, {"i": 0, "K": 2}, id="none"),
