@@ -3318,13 +3318,17 @@ class TestMainLoop:
         )
 
     def _run_body_worker(self, monkeypatch, executor, frames, errors=None):
-        """Hand ``frames`` to a fresh worker running ``executor``, on its input
-        port 0, each as a copy off the wire, and return the state frames the
-        worker sends. The messages of the errors the worker reports go to
-        ``errors``; without that list, it must report none."""
+        """Hand ``frames`` to a fresh worker running ``executor``, with an
+        output port, on its input port 0, each as a copy off the wire, and
+        return the state frames the worker sends. The messages of the errors
+        the worker reports go to ``errors``; without that list, it must report
+        none."""
         runtime = MainLoop("Worker:WF7-body-main-0", InternalQueue(), InternalQueue())
         try:
             runtime.context.executor_manager.executor = executor
+            runtime.context.output_manager.add_output_port(
+                PortIdentity(0, internal=False), Schema()
+            )
             sent = []
             monkeypatch.setattr(runtime, "_check_and_process_control", lambda: None)
             monkeypatch.setattr(runtime, "_send_console_message", lambda msg: None)
@@ -3539,7 +3543,7 @@ class TestMainLoop:
             pytest.param(lambda state: state, {"i": 0, "K": 2}, id="the-state"),
             pytest.param(
                 lambda state: State({"K": 2.0, "half": 1}),
-                {"i": 0, "K": 2.0, "half": 1},
+                {"i": 0, "K": 2, "half": 1},
                 id="equal-values-and-a-new-name",
             ),
         ],
@@ -3550,8 +3554,9 @@ class TestMainLoop:
         # Body operators send their loop's state on, at the depth it arrived
         # at, whatever process_state returns: as it arrived when it returns
         # None or hands the state back, and with the names a State it returns
-        # adds, which may repeat a loop variable's value (2.0 == 2) but not
-        # change it.
+        # adds. That State may repeat a loop variable's value, also as another
+        # type (2.0 == 2), but not change it, and the variable goes on with
+        # the value it holds: K stays the int 2.
         executor = EmptyOnFinishOperator()
         executor.process_state = lambda state, port: returns(state)
 
@@ -3560,8 +3565,32 @@ class TestMainLoop:
         )
 
         assert [
-            (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in sent
-        ] == [(sends, 3, "loop")]
+            (frame.frame.to_json(), frame.loop_counter, frame.loop_start_id)
+            for frame in sent
+        ] == [(State(sends).to_json(), 3, "loop")]
+
+    @pytest.mark.parametrize("loop_start_first", [True, False])
+    def test_loop_end_reads_a_loop_variable_as_it_was_set_whatever_the_order(
+        self, main_loop, monkeypatch, loop_start_first
+    ):
+        # A body branch's process_state returns K as 2.0, which equals Loop
+        # Start's 2, and adds half; the other branch sends Loop Start's state
+        # on. Loop End reads K as Loop Start set it, an int, whichever state
+        # arrives first, and saves it as one.
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0, "K": 2})
+        branch = self._run_body_worker(
+            monkeypatch,
+            AddingOperator(lambda state: {"K": 2.0, "half": 1}),
+            [loop_start],
+        )
+        frames = [loop_start, *branch] if loop_start_first else [*branch, loop_start]
+
+        executor, saved = self._loop_end_iteration(
+            main_loop, monkeypatch, "kind = type(K).__name__\ni += 1", frames
+        )
+
+        assert (executor.state["kind"], executor.state["half"]) == ("int", 1)
+        assert saved.to_json() == State({"i": 1, "K": 2, "kind": "int"}).to_json()
 
     def test_a_name_a_body_operator_adds_is_a_loop_variable_from_then_on(
         self, monkeypatch
@@ -3858,6 +3887,35 @@ class TestMainLoop:
 
         assert executor.loop_variables["half"] == 4
         assert [frame.frame for frame in second_phase] == [{"i": 0, "lr": 8}]
+
+    def test_what_process_state_adds_before_the_output_ports_is_not_held(
+        self, monkeypatch
+    ):
+        # What the worker sends while it has no output port reaches no one,
+        # so the names process_state adds to a loop's state then are not
+        # held: on the next port, process_state may give them another value,
+        # which goes on. Here process_state reports how often it ran, as one
+        # that reports what the worker has seen so far would.
+        class Counting(UDFOperatorV2):
+            def __init__(self):
+                super().__init__()
+                self.runs = 0
+
+            def process_state(self, state, port):
+                self.runs += 1
+                return State({"runs": self.runs})
+
+            def process_tuple(self, tuple_, port):
+                yield tuple_
+
+        loop_start = StateFrame(State({"i": 0, "lr": 8}), 0, "loop")
+
+        first_phase, second_phase = self._run_dependee_worker(
+            monkeypatch, Counting(), [loop_start], [loop_start]
+        )
+
+        assert first_phase == []
+        assert [frame.frame for frame in second_phase] == [{"i": 0, "lr": 8, "runs": 2}]
 
     def test_two_values_of_a_name_on_a_two_input_workers_two_ports_fail(
         self, monkeypatch

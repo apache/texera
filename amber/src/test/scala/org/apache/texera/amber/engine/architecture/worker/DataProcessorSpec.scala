@@ -809,7 +809,8 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
 
   "data processor" should "send a loop's state on with the names processState adds, and fail a later state that gives one another value" in {
     // processState returns n as 2.0, which equals the loop's 2, and a new name y: the loop's state
-    // goes on with y. From then on y is held, so a later state of the loop with y = false fails.
+    // goes on with y, and with n as the 2 it holds. From then on y is held, so a later state of the
+    // loop with y = false fails.
     val (dp, sent) = mockWorker()
     val loopState = State(Map("n" -> 2L, "m" -> "kept"))
     ((state: State, port: Int) => executor.processState(state, port))
@@ -820,9 +821,11 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
 
     assert(
       framesSent(sent) == List(
-        StateFrame(State(Map("n" -> 2.0, "m" -> "kept", "y" -> true)), 1L, "loop")
+        StateFrame(State(Map("n" -> 2L, "m" -> "kept", "y" -> true)), 1L, "loop")
       )
     )
+    // 2.0 == 2L, so the frames above would be equal either way.
+    assert(framesSent(sent).map(_.frame.values("n").getClass) == List(classOf[java.lang.Long]))
     assert(consoleTitles(sent) == List(conflict("y", true, false)))
     dp.pauseManager.isPaused shouldBe true
   }
@@ -908,6 +911,16 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
 
   /** A worker running the built-in If on `even`, with both input ports and no output port yet. */
   private def ifWorker(sent: ArrayBuffer[WorkflowFIFOMessage]): DataProcessor = {
+    val ifDesc = new IfOpDesc()
+    ifDesc.conditionName = "even"
+    twoInputWorker(sent, new IfOpExec(objectMapper.writeValueAsString(ifDesc)))
+  }
+
+  /** A worker running `exec`, with both input ports and no output port yet. */
+  private def twoInputWorker(
+      sent: ArrayBuffer[WorkflowFIFOMessage],
+      exec: OperatorExecutor
+  ): DataProcessor = {
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
     val dp = new DataProcessor(
       testWorkerId,
@@ -917,9 +930,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
     dp.initTimerService(adaptiveBatchingMonitor)
     dp.stateManager.transitTo(READY)
-    val ifDesc = new IfOpDesc()
-    ifDesc.conditionName = "even"
-    dp.executor = new IfOpExec(objectMapper.writeValueAsString(ifDesc))
+    dp.executor = exec
     for (
       (port, channel) <- List(PortIdentity() -> conditionChannel, PortIdentity(1) -> dataChannel)
     ) {
@@ -1058,6 +1069,36 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     assert(
       statesTo(ifSent).sortBy(_._1.name) == List(falseReceiver, trueReceiver).map(_ -> loopState)
     )
+  }
+
+  "data processor" should "not hold the names processState adds before the worker has output ports" in {
+    // An operator whose port 1 depends on its port 0, as the If's data port depends on its
+    // Condition port, reads port 0 before it has any output port, so what it sends then reaches no
+    // one, and the names processState adds to a loop's state there are not held: on port 1,
+    // processState may give them another value, which goes on. Here processState reports how often
+    // it ran, as one that reports what the worker has seen so far would.
+    val sent = ArrayBuffer[WorkflowFIFOMessage]()
+    val dp = twoInputWorker(sent, executor)
+    val loopState = State(Map("i" -> 0L))
+    ((state: State, port: Int) => executor.processState(state, port))
+      .expects(loopState, 0)
+      .returning(Some(State(Map("runs" -> 1L))))
+    ((state: State, port: Int) => executor.processState(state, port))
+      .expects(loopState, 1)
+      .returning(Some(State(Map("runs" -> 2L))))
+    dp.processDataPayload(conditionChannel, StateFrame(loopState, 0L, "loop"))
+    assert(sent.isEmpty)
+    dp.outputManager.addPort(outputPortId, schema, None)
+    dp.outputManager.addPartitionerWithPartitioning(
+      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
+      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
+    )
+    dp.processDataPayload(dataChannel, StateFrame(loopState, 0L, "loop"))
+    dp.outputManager.flush()
+
+    assert(consoleTitles(sent).isEmpty)
+    assert(!dp.pauseManager.isPaused)
+    assert(framesSent(sent) == List(StateFrame(State(Map("i" -> 0L, "runs" -> 2L)), 0L, "loop")))
   }
 
   "data processor" should "route an If outside a loop by a state that reached only its Condition port" in {
