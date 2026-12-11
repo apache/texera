@@ -803,6 +803,30 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
     )
   }
 
+  it should "give a JVM operator the value the loop body sends under a name Loop Start does not set" in {
+    // TextInput("1","2","3") -> LoopStart(i = 0 / table.iloc[i]) -> scoring UDF
+    //   -> Filter(line = $score) -> LoopEnd(i += 1 / i < len(table)).
+    // The UDF sends the row it saw as `score` when its input ends, and the Filter gets every state
+    // before its rows, so it binds that score before its first row: each iteration's row passes
+    // its Filter, 3 rows. Loop Start does not set score, so the body's is its only value in an
+    // iteration, and Loop End saves i only.
+    val src = textInput("1\n2\n3")
+    val start = loopStart("i = 0", "table.iloc[i]")
+    val mid = scoringPythonUDF()
+    val filter = filterEquals("line", "$score")
+    val end = loopEnd("i += 1", "i < len(table)")
+    val materialized = runAndGetMaterializedRowCounts(
+      List(src, start, mid, filter, end),
+      List(link(src, start), link(start, mid), link(mid, filter), link(filter, end))
+    )
+    val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
+    assert(
+      endRows == 3,
+      s"Filter(line = $$score) must bind the score the body sends: expected 3, got $endRows " +
+        s"(all: $materialized)"
+    )
+  }
+
   it should "read a name one branch adds where it meets Loop Start's unchanged state at Loop End" in {
     // TextInput("a","b","c") -> LoopStart(i = 0, x = 1 / table.iloc[i]) -> a Python UDF whose
     //   process_state adds doubled = x * 2 -> LoopEnd(i += 1 / doubled == 2 and i < len(table)),
