@@ -150,17 +150,27 @@ github:
             required_status_checks:
               - context: Backport Approvals
 
+    # Raw form with the numeric team ID: the convenience form's
+    # `bypass_teams: ["root"]` makes the .asf.yaml tooling look the team up by
+    # name, which its token can no longer do (403), and that failure stops
+    # every ruleset from being applied.
     - name: "Default Branch Protection"
-      type: branch
-      branches:
-        includes:
-          - "~DEFAULT_BRANCH"
-          - "release/*"
-        excludes: []
-      bypass_teams:
-        - "root" # apache/root — ASF Infra team
-      restrict_deletion: true
-      restrict_force_push: true
+      target: branch
+      enforcement: active
+      conditions:
+        ref_name:
+          include:
+            - "~DEFAULT_BRANCH"
+            - "refs/heads/release/*"
+          exclude: []
+      bypass_actors:
+        # apache/root — ASF Infra team.
+        - actor_id: 118420
+          actor_type: Team
+          bypass_mode: always
+      rules:
+        - type: deletion
+        - type: non_fast_forward
 
     # Restrict who can create branches: everything is blocked except the
     # allowlisted prefixes below (main, release/*, backport/*, gh-pages).
