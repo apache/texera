@@ -267,9 +267,17 @@ def test_loop_jump_preserves_enclosing_input_in_order(updates):
     try:
         worker.context.loop_start_port_uris = {"inner": base}
         worker._loop_start_id = "inner"
-        worker._jump_to_loop_start(Mock(state=State({"j": 1})), Mock())
+        # Each update binds j, so the back-edge saves it.
+        worker._jump_to_loop_start(
+            Mock(state=State({"j": 1}), bound_names=frozenset({"j"})), Mock()
+        )
+        # A Loop End forgets its loop once its back-edge is written; the next
+        # iteration's Loop End takes the stamp again.
+        worker._loop_start_id = "inner"
         worker.context.is_loop_continuation = True
-        worker._jump_to_loop_start(Mock(state=State({"j": 2})), Mock())
+        worker._jump_to_loop_start(
+            Mock(state=State({"j": 2}), bound_names=frozenset({"j"})), Mock()
+        )
         checkpoint, _ = DocumentFactory.open_document(
             VFSURIFactory.loop_checkpoint_uri(base, "inner")
         )

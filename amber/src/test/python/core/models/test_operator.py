@@ -358,6 +358,69 @@ class TestLoopVariables:
         assert op.loop_variables["i"] == 2
         assert dict(op.loop_variables) == {"i": 2}
 
+    @pytest.mark.parametrize(
+        "score",
+        [
+            pytest.param(lambda: float("nan"), id="nan"),
+            pytest.param(lambda: [0.5, float("nan")], id="nan-in-a-list"),
+            pytest.param(lambda: {"train": float("nan")}, id="nan-in-a-dict"),
+        ],
+    )
+    def test_copies_that_carry_nan_read_without_error(self, score):
+        # Xiaozhen's case on #9366: Loop Start sets score to NaN and feeds
+        # both inputs of a two-input UDF, which registers the copy each input
+        # brings. NaN never equals itself under ==. Copies off the wire hold
+        # json's one NaN; here each copy holds a NaN, and a list or a dict, of
+        # its own, so they cannot pass as one by identity. A copy repeats the
+        # value, as the worker's own check takes it: score reads as the value
+        # the copies carry.
+        op = _ConcreteOperator()
+        for _ in range(2):
+            op.register_state(State({"score": score()}), 0)
+        assert repr(op.loop_variables["score"]) == repr(score())
+
+    @pytest.mark.parametrize(
+        "earlier, later",
+        [
+            pytest.param(float("nan"), 0.5, id="nan-and-0.5"),
+            pytest.param(0.5, float("nan"), id="0.5-and-nan"),
+            pytest.param([float("nan")], [0.5], id="inside-a-list"),
+        ],
+    )
+    def test_a_nan_and_a_number_from_the_same_depth_fail_when_read(
+        self, earlier, later
+    ):
+        # A copy repeats a NaN, but a number is another value.
+        op = _ConcreteOperator()
+        op.register_state(State({"score": earlier}), 0)
+        op.register_state(State({"score": later}), 0)
+        with pytest.raises(RuntimeError) as error:
+            op.loop_variables["score"]
+        assert str(error.value) == _two_values("score", earlier, later)
+
+    @pytest.mark.parametrize(
+        "earlier, later",
+        [
+            pytest.param(False, 0, id="false-and-0"),
+            pytest.param(True, 1, id="true-and-1"),
+            pytest.param(1.0, True, id="1.0-and-true"),
+            pytest.param([True], [1], id="inside-a-list"),
+            pytest.param({"on": False}, {"on": 0}, id="inside-a-dict"),
+        ],
+    )
+    def test_a_boolean_and_a_number_from_the_same_depth_fail_when_read(
+        self, earlier, later
+    ):
+        # Python's == takes False for 0 and True for 1, but JSON and a JVM
+        # operator keep a boolean apart from a number: they are two different
+        # values of flag.
+        op = _ConcreteOperator()
+        op.register_state(State({"flag": earlier}), 0)
+        op.register_state(State({"flag": later}), 0)
+        with pytest.raises(RuntimeError) as error:
+            op.loop_variables["flag"]
+        assert str(error.value) == _two_values("flag", earlier, later)
+
     def test_an_inner_value_replaces_two_different_outer_ones(self):
         # The enclosing loop delivered two different values of i, then the
         # inner loop's own i arrives: the operator reads the inner one.
@@ -1986,6 +2049,12 @@ _JVM_SAME_VALUE = [
     ("9223372036854775807", "9.223372036854776e18", True),
     ("9223372036854775807", "9223372036854775806", False),
     ("1e400", "1e401", True),
+    # Not generated on the JVM, whose State.fromJson rejects the bare NaN
+    # Python writes: these rows follow State.sameValue, with which
+    # StateReferenceBinding.write takes two NaNs for one value.
+    ("NaN", "NaN", True),
+    ("NaN", "0.25", False),
+    ("0.25", "NaN", False),
     ("1", "null", False),
     ("1", "[1]", False),
     ('"a"', '["a"]', False),
@@ -2014,6 +2083,22 @@ class TestAnotherValueAfterBinding:
         assert str(excinfo.value) == _two_values("o", 0.25, 0.75)
         assert op.loop_variables == {"o": 0.25}
         assert op.loop_variable_value("o", "number") == 0.25
+
+    def test_a_copy_of_a_nan_from_the_depth_it_was_bound_at_is_the_same(self):
+        # Xiaozhen's case on #9366: Loop Start's score is NaN, and the copy
+        # from a two-input operator's other input arrives after the operator
+        # bound score. NaN never equals itself under ==, but the copy repeats
+        # the value, as StateReferenceBinding.write takes it; a number is
+        # another value.
+        op = _ConcreteOperator()
+        op.require_loop_variable_values([("score", "number")])
+        op.register_state(State.from_json('{"score":NaN}'), 0)
+        op.bind_loop_variables()
+        op.register_state(State.from_json('{"score":NaN}'), 0)
+        assert math.isnan(op.loop_variable_value("score", "number"))
+        with pytest.raises(RuntimeError) as excinfo:
+            op.register_state(State({"score": 0.25}), 0)
+        assert str(excinfo.value) == _two_values("score", math.nan, 0.25)
 
     def test_another_text_from_the_depth_it_was_bound_at_fails(self):
         op = _ConcreteOperator()

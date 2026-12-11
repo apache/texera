@@ -15,13 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import copy
 import threading
 import time
 import typing
 from loguru import logger
 from overrides import overrides
 from pampy import match
-from typing import Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 from core.architecture.managers.context import Context
 from core.architecture.managers.pause_manager import PauseType
@@ -40,8 +41,13 @@ from core.models.internal_queue import (
     ECMElement,
     InternalQueueElement,
 )
-from core.models.operator import LoopEndOperator, LoopStartOperator
-from core.models.state import State
+from core.models.operator import (
+    LOOP_VARIABLES,
+    LoopEndOperator,
+    LoopStartOperator,
+    without_definitions,
+)
+from core.models.state import State, same_value
 from core.runnables.data_processor import DataProcessor
 from core.storage.document_factory import DocumentFactory
 from core.storage.vfs_uri_factory import VFSURIFactory
@@ -76,6 +82,46 @@ from proto.org.apache.texera.amber.engine.architecture.worker import (
 )
 
 
+def _conflict(name: str, earlier: Any, later: Any) -> RuntimeError:
+    """The error for a loop variable that got two different values in one
+    iteration at one depth, as a JVM operator words it (StateReferenceBinding)
+    and as reading the name in ``Operator.loop_variables`` raises it."""
+    return RuntimeError(
+        f"loop variable {name} got two different values in one iteration, "
+        f"{earlier} and {later}: a loop's variables must not change inside its "
+        "body"
+    )
+
+
+def _change(name: str, earlier: Any, later: Any) -> RuntimeError:
+    """The error for a process_state that gives a loop variable another
+    value."""
+    return RuntimeError(
+        f"process_state changed loop variable {name} from {earlier} to {later}: "
+        "a loop's variables must not change inside its body; send the new value "
+        "under a new name"
+    )
+
+
+def _check_once(values: Mapping[str, Any], state: Mapping[str, Any], error) -> None:
+    """Raise ``error(name, held, new)`` for the first name to which ``state``
+    gives another value than the one ``values`` holds; an equal value
+    (``same_value``) is not another value."""
+    for name, value in state.items():
+        if name in values and not same_value(values[name], value):
+            raise error(name, values[name], value)
+
+
+def _merge_once(values: dict, state: Mapping[str, Any], error=_conflict) -> None:
+    """Merge ``state`` into ``values`` write-once: a name ``values`` lacks is
+    added, a name it holds with an equal value (``same_value``) is ignored, and a
+    name it holds with another value raises ``error``, naming the variable,
+    before anything of ``state`` is added."""
+    _check_once(values, state, error)
+    for name, value in state.items():
+        values.setdefault(name, value)
+
+
 class MainLoop(StoppableQueueBlockingRunnable):
     def __init__(
         self,
@@ -90,24 +136,30 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # LoopEnd (loop_counter == 0) takes a state; used for the jump RPC
         # and the setup-config URI lookup (context.loop_start_port_uris).
         self._loop_start_id: str = ""
-        # Whether this LoopEnd already took its loop state this execution.
-        # A loop body may branch and converge on the Loop End, and every reader
-        # on its input port replays that branch's states independently, so the
-        # same iteration's state arrives once per branch. Cleared when the
-        # deferred consume takes the stash (_consume_pending_loop_state), so
-        # the flag is per-execution by construction -- not by the scheduler
-        # happening to recreate workers each iteration.
-        self._loop_state_consumed: bool = False
-        # Whether this LoopEnd forwarded an UNstamped counter-0 state instead
-        # of consuming it. Paired with _loop_start_id by
-        # _check_loop_state_arrived: forwarding one and never capturing a stamp
-        # means the loop's own state reached here with its stamp lost.
-        self._forwarded_unstamped_state: bool = False
-        # The matching state a LoopEnd will consume, stashed when taken and
-        # actually handed to the operator at EndChannel (see
-        # _consume_pending_loop_state for why the table read must not overlap
-        # this worker's own materialization reader).
-        self._pending_loop_state: Optional[State] = None
+        # The loop variables of the iteration this worker runs, which a loop's
+        # states (the ones stamped with their Loop Start) carried, or this
+        # operator's process_state added to one: each name's value, per depth
+        # (loop_counter). A worker runs one iteration, as each iteration
+        # re-executes its regions on fresh workers. See _take_loop_state.
+        self._loop_values: dict[int, dict[str, Any]] = {}
+        # Per depth and input port, the names the loop's states that arrived
+        # there carried: a loop's state that brings none new is a copy.
+        self._loop_names: dict[tuple[int, int], set[str]] = {}
+        # Whether this LoopEnd took an UNstamped counter-0 state. Paired with
+        # _loop_start_id by _check_loop_state_arrived: taking one and never
+        # capturing a stamp means the loop's own state reached here with its
+        # stamp lost.
+        self._took_unstamped_state: bool = False
+        # Every state a LoopEnd takes for its own loop, stamped or not, merged
+        # write-once (_merge_once) until its input ends, and handed to the
+        # operator at EndChannel (see _consume_pending_loop_state for why the
+        # table read must not overlap this worker's own materialization
+        # reader). None until one arrives.
+        self._collected: Optional[dict[str, Any]] = None
+        # The names Loop Start's state listed under LOOP_VARIABLES, read at
+        # EndChannel: the variables the back-edge saves besides the names the
+        # update binds (_next_iteration_state).
+        self._loop_start_names: frozenset[str] = frozenset()
         # Whether this inner LoopEnd already forwarded an enclosing loop's
         # state. Before forwarding the first one, it clears the output left
         # from the previous enclosing iteration; the flag keeps a later one
@@ -181,15 +233,14 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # -- a doc dropped under a live reader would break the reader with or
         # without this read -- so treat a recurrence as new evidence. By
         # EndChannel the reader has finished, so the two never overlap.
-        if self._pending_loop_state is None:
+        if self._collected is None:
             return
-        pending = self._pending_loop_state
-        self._pending_loop_state = None
-        # Re-arm the duplicate guard here rather than relying on the scheduler
-        # recreating workers each iteration: EndChannel is PORT_ALIGNMENT, so
-        # nothing more can arrive on the port -- every duplicate is already in
-        # by the time this consume runs.
-        self._loop_state_consumed = False
+        # The update and the condition read every state of the loop, merged;
+        # Loop Start's list of its names is the runtime's, not theirs.
+        values = dict(self._collected)
+        names = values.pop(LOOP_VARIABLES, None)
+        self._loop_start_names = frozenset(names or ())
+        pending = State(values)
         executor.attach_loop_table(self._read_loop_input_table())
         # A Loop End has exactly one input port (port 0); the generated
         # operator's process_state ignores the port anyway. That single input
@@ -227,23 +278,60 @@ class MainLoop(StoppableQueueBlockingRunnable):
             doc, _ = DocumentFactory.open_document(uri)
         else:
             doc = DocumentFactory.create_document(uri, State.SCHEMA)
-        doc.replace_one(executor.state.to_tuple(0))
+        doc.replace_one(self._next_iteration_state(executor).to_tuple(0))
         coordinator_interface.jump_to_operator_region(
             JumpToOperatorRegionRequest(OperatorIdentity(self._loop_start_id))
         )
+        self._reset_loop_iteration()
+
+    def _next_iteration_state(self, executor: LoopEndOperator) -> State:
+        # The back-edge saves the loop's own variables for the next iteration,
+        # with the values they ended with: Loop Start's variables and every
+        # name the update bound when it ran. Loop Start's variables are the
+        # names its state listed (LOOP_VARIABLES), with the upstream values it
+        # merged and what earlier iterations saved. Every body operator sends
+        # that state on, so it arrives here unless it reaches only an input
+        # port that an operator reads before it has output ports; without it,
+        # only the names the update binds are saved. A name a body operator
+        # sent, which the update does not bind, is the body's result for this
+        # iteration: the update and the condition read it, and saving it would
+        # hand the next iteration a value for a name the body sends again,
+        # which would then conflict. The update keeps such a value by binding
+        # a name the body does not send: a running value (`best = max(best,
+        # score)`, with `best` set by Loop Start) or a copy (`prev = score`).
+        # An update that binds the body's own name (`score = score * 2`) makes
+        # it a loop variable, so the body's value in the next iteration
+        # conflicts with it at Loop End. A module, function or class the
+        # update defined is never saved, nor a name that starts and ends with
+        # two underscores (without_definitions).
+        return without_definitions(
+            {
+                name: value
+                for name, value in executor.state.items()
+                if name in self._loop_start_names or name in executor.bound_names
+            }
+        )
+
+    def _reset_loop_iteration(self) -> None:
+        # Once the back-edge is written, forget what this iteration collected,
+        # so a LoopEnd worker that ran another iteration would start it from
+        # nothing: in particular, one that then takes only an unstamped state
+        # fails _check_loop_state_arrived instead of passing on this stamp.
+        self._loop_start_id = ""
+        self._took_unstamped_state = False
+        self._collected = None
+        self._loop_start_names = frozenset()
 
     def _check_loop_state_arrived(self) -> None:
         # Keep the LOUD failure for a real loop state that lost its stamp
-        # upstream. Forwarding unstamped states (above) is right for a body
-        # operator's own boundary state, but it also swallows the symptom of
-        # the bug class #6660/#6661 fixed: a hop that blanks the envelope makes
-        # the loop's own state arrive unstamped, and forwarding it leaves
-        # _loop_table None, so condition() returns False and the loop stops
-        # after one iteration -- a WRONG RESULT reported as success.
+        # upstream. Taking unstamped states (in _process_state_frame) is right
+        # for a body operator's own boundary state, but a hop that blanks the
+        # envelope (the bug class #6660/#6661 fixed) makes the loop's own
+        # state arrive unstamped too, with no LoopStart left to jump back to.
         #
         # The two cases are told apart once the input port is done rather than
-        # on arrival: a LoopEnd that forwarded an unstamped state and never
-        # took a stamped one cannot have been looking at a body operator's
+        # on arrival: a LoopEnd that took an unstamped state and never a
+        # stamped one cannot have been looking at a body operator's
         # boundary state -- its own state never arrived. Deciding at EndChannel
         # is order-independent (the body operator's state may arrive before or
         # after the loop's; EndChannel is PORT_ALIGNMENT, so every channel on
@@ -255,18 +343,17 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # port, and region completion is port-based, so a raise there would be
         # reported only once the coordinator already considers the region done.
         #
-        # The check is deliberately narrow -- "forwarded an unstamped state AND
-        # never took a stamped one", not "never took a stamped one". A LoopEnd
+        # The check is deliberately narrow -- "took an unstamped state AND
+        # never a stamped one", not "never took a stamped one". A LoopEnd
         # completing without any matching state is legal (see
         # LoopEndOperator.eval_condition's _loop_table guard); only positive
         # evidence that a boundary state arrived unstamped is a lost envelope.
         #
         # "Took a stamped one" is read off _loop_start_id, which only the
-        # stamped branch writes and nothing clears -- NOT off the
-        # _loop_state_consumed fan-in dedup flag, whose lifetime is owned by
-        # the dedup and may end before this runs. Keying on the durable field
-        # keeps this guard correct wherever it is called from.
-        if self._forwarded_unstamped_state and not self._loop_start_id:
+        # stamped branch writes and only the back-edge write clears
+        # (_reset_loop_iteration), so this guard stays correct wherever it is
+        # called from within an iteration.
+        if self._took_unstamped_state and not self._loop_start_id:
             raise RuntimeError(
                 "Loop End received a loop-boundary state with no LoopStart "
                 "stamp and never received its own (stamped) loop state: the "
@@ -384,9 +471,39 @@ class MainLoop(StoppableQueueBlockingRunnable):
         self,
         output_loop_counter: int = 0,
         output_loop_start_id: str = "",
+        loop_state: Optional[State] = None,
+        handed: Optional[State] = None,
     ) -> None:
+        """
+        Run the operator's process_state on the current input state, or take
+        what produce_state_on_start/finish returned, and send the output on.
+
+        ``loop_state`` is the state that arrived when it is a loop's state (one
+        stamped with its Loop Start), and ``handed`` the copy of it that
+        process_state got. A body operator sends a loop's state on whatever
+        process_state returns: as it arrived, with the names process_state
+        added to its copy or returned in a State. A name it deleted from its
+        copy goes on as it arrived. A change to a loop variable, in a returned
+        State or made in place to the copy, also inside a list or a dict, fails
+        the operator instead, and nothing is sent; so does a process_state that
+        raises.
+        """
+        errors = len(self.context.exception_manager.exc_info_history)
         self._switch_context()
         output_state = self.context.state_processing_manager.get_output_state()
+        if loop_state is not None:
+            if len(self.context.exception_manager.exc_info_history) > errors:
+                # process_state raised; the error is reported, and the worker
+                # holds (_process_end_channel).
+                return
+            try:
+                output_state = self._loop_state_to_send(
+                    loop_state, handed, output_state, output_loop_counter
+                )
+            except Exception as err:
+                self.context.report_exception(err)
+                self._check_exception()
+                return
         if output_state is not None:
             executor = self.context.executor_manager.executor
             if isinstance(executor, LoopStartOperator):
@@ -398,6 +515,35 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 output_loop_counter,
                 output_loop_start_id,
             )
+
+    def _loop_state_to_send(
+        self, arriving: State, handed: State, output: Optional[State], depth: int
+    ) -> State:
+        # What a body operator sends on for a loop's state it processed at
+        # `depth`: the state as it arrived, with the names process_state added
+        # to the copy it got (`handed`) or returned in `output`, so the
+        # operators after it and the Loop End get the loop's variables whatever
+        # process_state returns. A body operator can add names but not drop
+        # them: a name process_state deleted from its copy goes on as it
+        # arrived. No name the worker holds at that depth may get another
+        # value. For the names the loop's states carried, the values held are
+        # those of the states that arrived, which process_state never got, so
+        # a change it made in place to its copy, also inside a list or a dict,
+        # is caught too. Every name the worker holds goes on with the value it
+        # holds, so an equal value of another type (2.0 for 2) changes
+        # nothing. The names the output adds are held from now on, so a later
+        # state that gives one of them another value fails on arrival; but
+        # what the worker sends before it has output ports reaches no one (an
+        # operator that reads one input port before another), so the names
+        # added then are not held, and process_state may give them another
+        # value on the next port.
+        held = self._loop_values.setdefault(depth, {})
+        sent = {**arriving, **handed, **(output or {})}
+        if self.context.output_manager.is_missing_output_ports():
+            _check_once(held, sent, _change)
+        else:
+            _merge_once(held, sent, _change)
+        return State({name: held.get(name, value) for name, value in sent.items()})
 
     def _emit_batches(self, batches) -> None:
         """Put each (receiver, batch) pair on the output queue as a DataElement."""
@@ -519,65 +665,81 @@ class MainLoop(StoppableQueueBlockingRunnable):
             return
 
         if isinstance(executor, LoopEndOperator):
-            if not frame.loop_start_id:
-                # An UNstamped counter-0 state at a LoopEnd is not the loop's
-                # own boundary state -- it was produced by a loop-body
-                # operator's produce_state_on_start/finish (a public API on
-                # both engine sides), which emits with the "no loop" envelope.
-                # A real loop state is always stamped: the matching LoopStart
-                # stamps its own id on every iteration's output state.
-                # Forward it downstream unchanged, skipping the operator, like
-                # any default pass-through: taking it would clobber the
-                # captured back-jump id with "" and then fail the deferred
-                # consume's bookkeeping-URI lookup for LoopStart ''.
-                #
-                # This MUST stay ahead of the dedup and the stash below: an
-                # unstamped frame is not the loop's own state, so it may
-                # neither mark that state as taken nor be handed to the
-                # operator as the iteration's state.
-                self._forwarded_unstamped_state = True
-                self._emit_and_save_state(state, in_counter, frame.loop_start_id)
-                self._check_and_process_control()
-                return
-            # Matching LoopEnd (in_counter == 0, stamped): it will consume this
-            # state and jump back. Remember which LoopStart to jump to (it
-            # rides the envelope) for complete()/_jump_to_loop_start, and STASH
-            # the state -- the operator runs its update at EndChannel instead
-            # of here, because the loop's input table is read from storage and
-            # that read must not overlap this worker's own materialization
-            # reader (see _consume_pending_loop_state). The LoopEnd emits no
-            # state downstream on the matching consume, so deferring it
-            # changes nothing observable outside the operator.
+            # Matching LoopEnd (in_counter == 0): it takes every state of its
+            # loop until its input ends, merged write-once: Loop Start's state,
+            # stamped with its id, the states body operators sent it on in,
+            # with the names they added, and a state a body operator's
+            # produce_state_on_start/finish (a public API on both engine sides)
+            # emitted with the "no loop" envelope. A name another state of the
+            # loop gave another value raises, naming it; _process_data_element
+            # reports it, and _process_end_channel then holds the region.
+            # Copies arriving through several branches or from several upstream
+            # workers merge as no-ops, so the order states arrive in does not
+            # matter. Nothing is sent downstream: the loop's own values stay
+            # inside the block.
             #
-            # With a branching loop body, each branch's reader replays the same
-            # iteration's state, so this fires once per inbound link. The
-            # deferred consume runs the user's update exactly once either way
-            # (and run_update seeds its namespace from the incoming copy, so
-            # re-running it on an identical copy would even be idempotent);
-            # what this flag pins is WHICH copy is stashed -- the first,
-            # instead of each later arrival silently overwriting
-            # _pending_loop_state. The copies are the same state emitted by
-            # the one matching LoopStart unless a body operator overrides
-            # process_state to forward a modified one; rewriting the loop
-            # state in a branching body is not supported (which copy arrives
-            # first is scheduling-dependent either way), so take the first
-            # deliberately.
-            if self._loop_state_consumed:
-                self._check_and_process_control()
-                return
-            self._loop_state_consumed = True
-            self._loop_start_id = frame.loop_start_id
-            self._pending_loop_state = state
+            # The operator runs its update at EndChannel instead of here,
+            # because the loop's input table is read from storage and that
+            # read must not overlap this worker's own materialization reader
+            # (see _consume_pending_loop_state).
+            if frame.loop_start_id:
+                # Remember which LoopStart to jump to (it rides the envelope)
+                # for complete()/_jump_to_loop_start.
+                self._loop_start_id = frame.loop_start_id
+            else:
+                # An unstamped state must not clobber the captured back-jump id
+                # with "", which would fail the deferred consume's
+                # bookkeeping-URI lookup for LoopStart ''.
+                self._took_unstamped_state = True
+            # After the stamp bookkeeping, so that a stamped state that fails
+            # to merge is not also taken for a lost envelope at EndChannel.
+            if self._collected is None:
+                self._collected = {}
+            _merge_once(self._collected, state)
             self._check_and_process_control()
             return
 
-        self.context.state_processing_manager.current_input_state = state
+        # A loop's state is taken write-once first: one that gives a name this
+        # worker holds another value raises here (and _process_data_element
+        # reports it), and a copy is dropped. Other states are processed as
+        # they come.
+        if frame.loop_start_id and not self._take_loop_state(state, in_counter):
+            self._check_and_process_control()
+            return
+        # process_state gets a copy of a loop's state, so that what it does to
+        # the copy in place, a deletion or a change inside a list or a dict
+        # included, is told apart from the state that arrived when the worker
+        # sends the loop's state on (_loop_state_to_send).
+        handed = copy.deepcopy(state) if frame.loop_start_id else state
+        self.context.state_processing_manager.current_input_state = handed
         self.context.state_processing_manager.current_input_loop_counter = in_counter
         self.process_input_state(
             output_loop_counter=in_counter,
             output_loop_start_id=frame.loop_start_id,
+            loop_state=state if frame.loop_start_id else None,
+            handed=handed if frame.loop_start_id else None,
         )
         self._check_and_process_control()
+
+    def _take_loop_state(self, state: State, depth: int) -> bool:
+        """
+        Take a loop's state that arrived at ``depth`` on the current input port
+        into this worker's loop variables, write-once: raise, naming the
+        variable, when it gives a name the worker holds at that depth another
+        value, and otherwise add the names it does not hold. Return whether to
+        process it: not when it is a copy, every name it carries having arrived
+        on this port at this depth before. The first state on a port is
+        processed, even when the worker holds all of its values: an operator
+        that reads one input port before another, before it has output ports,
+        sends what it processes on the first port to no one.
+        """
+        _merge_once(self._loop_values.setdefault(depth, {}), state)
+        key = (depth, self.context.tuple_processing_manager.get_input_port_id())
+        names = self._loop_names.get(key)
+        if names is not None and names.issuperset(state):
+            return False
+        self._loop_names.setdefault(key, set()).update(state)
+        return True
 
     def _process_start_channel(self) -> None:
         self._send_ecm_to_data_channels(
@@ -596,7 +758,19 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 (row,) = doc.get()
                 # Replace rather than merge: open() ran Initialization again,
                 # and a name the previous Update deleted must stay deleted.
-                executor.state = State.from_tuple(row)
+                # What Initialization defined for the output expression (a
+                # module, a function, a class) is never saved, so it stays.
+                variables = without_definitions(executor.state)
+                executor.state = State(
+                    {
+                        **{
+                            name: value
+                            for name, value in executor.state.items()
+                            if name not in variables
+                        },
+                        **State.from_tuple(row),
+                    }
+                )
             except Exception as err:
                 self.context.report_exception(err)
                 self._check_exception()

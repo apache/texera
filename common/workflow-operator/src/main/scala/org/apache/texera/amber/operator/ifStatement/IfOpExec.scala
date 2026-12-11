@@ -29,21 +29,47 @@ class IfOpExec(descString: String) extends OperatorExecutor {
   private val desc: IfOpDesc = objectMapper.readValue(descString, classOf[IfOpDesc])
   private var outputPort: PortIdentity = PortIdentity(1) // by default, it should be the true port.
 
-  //This function can handle one or more states.
-  //The state can have mutiple key-value pairs. Keys are not identified by conditionName will be ignored.
-  //It can accept any value that can be converted to a boolean. For example, Int 1 will be converted to true.
+  // Whether a state arrived, whether one that arrived set the route by the condition, and the last
+  // value of the condition that was not a Boolean.
+  private var stateArrived = false
+  private var conditionArrived = false
+  private var nonBooleanCondition: Option[Any] = None
+
+  // This function can handle one or more states, each with any number of key-value pairs; keys
+  // other than conditionName are ignored. A state that carries conditionName sets the route by its
+  // value: true takes the true port, false or null the false port, and any other value throws a
+  // ClassCastException. A state without conditionName is passed on and keeps the route: inside a
+  // loop, Loop Start's state on the data port, or a state a body operator sends when one of its
+  // inputs starts or ends, need not carry it.
   override def processState(state: State, port: Int): Option[State] = {
-    outputPort =
-      if (state.values(desc.conditionName).asInstanceOf[Boolean]) PortIdentity(1)
-      else PortIdentity()
+    stateArrived = true
+    state.values.get(desc.conditionName).foreach { value =>
+      if (value != null && !value.isInstanceOf[Boolean]) nonBooleanCondition = Some(value)
+      outputPort = if (value.asInstanceOf[Boolean]) PortIdentity(1) else PortIdentity()
+      conditionArrived = true
+    }
     Some(state)
   }
 
+  // Before any state arrives, a tuple takes the true port. Once states arrived, a tuple fails
+  // while none of them has set the route by the condition, instead of taking a route the condition
+  // never chose: no state carried it, or the value it carried was not a Boolean. The error names
+  // the Condition State setting, which applies inside a loop and outside one.
   override def processTupleMultiPort(
       tuple: Tuple,
       port: Int
-  ): Iterator[(TupleLike, Option[PortIdentity])] =
+  ): Iterator[(TupleLike, Option[PortIdentity])] = {
+    if (stateArrived && !conditionArrived) {
+      val name = desc.conditionName
+      throw new IllegalStateException(
+        s"the If's Condition State is $name, but " +
+          nonBooleanCondition.fold(s"no state message carried $name")(value =>
+            s"$name is $value, a ${value.getClass.getSimpleName}, not a Boolean"
+          )
+      )
+    }
     Iterator((tuple, Some(outputPort)))
+  }
 
   override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = ???
 }

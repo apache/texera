@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import inspect
 import math
 import overrides
 import pandas
@@ -39,7 +40,7 @@ from typing import (
 )
 
 from . import Table, TableLike, Tuple, TupleLike, Batch, BatchLike, Schema
-from .state import State
+from .state import State, same_value
 from .table import all_output_to_tuple
 
 import base64
@@ -77,13 +78,15 @@ def _two_values_error(name: str, earlier: Any, later: Any) -> RuntimeError:
 def _same_on_the_jvm(earlier: Any, later: Any) -> bool:
     """
     Whether a JVM operator takes ``later``, a value a state message carries,
-    for the same value as ``earlier``, the scalar a loop variable is bound to:
-    Scala's ``==`` on the two as the JVM's ``State.fromJson`` reads them, as
-    ``StateReferenceBinding.write`` compares them. A boolean is the same only
-    as a boolean and a text only as a text, where Python takes ``True`` for
-    ``1``. An integer is read as a 64-bit long, wrapped past that, and an
-    integer and a floating-point number are compared as two doubles, where
-    Python compares them exactly.
+    for the same value as ``earlier``, the scalar a loop variable is bound to,
+    as ``StateReferenceBinding.write`` compares them (``State.sameValue``):
+    Scala's ``==`` on the two as the JVM's ``State.fromJson`` reads them. A
+    boolean is the same only as a boolean and a text only as a text, where
+    Python takes ``True`` for ``1``. An integer is read as a 64-bit long,
+    wrapped past that, and an integer and a floating-point number are compared
+    as two doubles, where Python compares them exactly. NaN is the same as
+    NaN, as ``State.sameValue`` takes two NaNs, though no NaN that Python
+    writes reaches a JVM operator yet: ``State.fromJson`` rejects it.
     """
 
     def as_read(number: Union[int, float]) -> Union[int, float]:
@@ -98,7 +101,8 @@ def _same_on_the_jvm(earlier: Any, later: Any) -> bool:
     if isinstance(earlier, (int, float)) and isinstance(later, (int, float)):
         first, second = as_read(earlier), as_read(later)
         if isinstance(first, float) or isinstance(second, float):
-            return float(first) == float(second)
+            first, second = float(first), float(second)
+            return first == second or (math.isnan(first) and math.isnan(second))
         return first == second
     return isinstance(earlier, str) and isinstance(later, str) and earlier == later
 
@@ -528,7 +532,8 @@ class Operator(ABC):
         loop's variable shadows an enclosing one of the same name, even when the
         enclosing message arrives later, and a state adds only the names it
         carries. A message from the same depth may repeat a value, as copies
-        from several upstream workers or branches do, but must not change it:
+        from several upstream workers, branches or input ports do, but must not
+        change it (``same_value``: NaN repeats NaN, and a boolean is no number):
         reading a name that got two different values from one depth raises the
         error a JVM operator whose setting refers to it raises
         (``StateReferenceBinding``), until a value from a smaller depth replaces
@@ -567,7 +572,7 @@ class Operator(ABC):
                 self.__internal_loop_variable_conflicts.pop(name, None)
             elif loop_counter == depth:
                 earlier = self.__internal_loop_variables[name]
-                if earlier != value:
+                if not same_value(earlier, value):
                     self.__internal_loop_variable_conflicts.setdefault(
                         name, (earlier, value)
                     )
@@ -710,6 +715,14 @@ class Operator(ABC):
         """
         Process an input State from the given link.
         The default implementation is to pass the State to all downstream operators.
+        Inside a loop, a state of the loop that brings no name new to its input
+        port is a copy, and is not handed over again. process_state gets a copy
+        of a loop's state, to which it may add names but must not change one:
+        the loop's state goes on with every name it arrived with and the names
+        process_state adds, in the returned State or in place, also when it
+        returns None, and a change to a loop variable, in the returned State
+        or in place (inside a list or a dict too), fails the operator, naming
+        the variable.
         :param state: State, a State from an input port to be processed.
         :param port: int, input port index of the current exhausted port.
         :return: State, producing one State object
@@ -926,6 +939,13 @@ class TableOperator(TupleOperatorV2):
 _TABLE_KEY = "table"
 _RESERVED_STATE_KEYS: frozenset = frozenset({_TABLE_KEY})
 
+# The name under which a Loop Start's state lists the loop's own variables, the
+# names it sends. Body operators may add names to the loop's state, so the Loop
+# End reads which names are Loop Start's from this list, to save them for the
+# next iteration (MainLoop._next_iteration_state). Like every name that starts
+# and ends with two underscores, it belongs to the runtime and is never saved.
+LOOP_VARIABLES = "__loop_variables__"
+
 
 def _reserved_name_error(name: str) -> ValueError:
     return ValueError(
@@ -958,6 +978,48 @@ def _eval_loop_expr(expr: str, state: State, table: Optional[Table]):
     """
     namespace = {**state, _TABLE_KEY: table}
     return eval(expr, namespace)
+
+
+def without_definitions(values: Mapping[str, Any]) -> State:
+    """Return ``values`` without the modules, functions and classes among them,
+    which an ``import``, a ``def`` or a ``class`` statement in a loop's code
+    binds, and without every name that starts and ends with two underscores,
+    such as the ``__annotations__`` (a dict of classes) Python binds for an
+    annotated assignment and the ``__doc__`` it binds for a docstring. The
+    code may use them, but none is a loop variable (and most could not be
+    serialized), so neither the state a Loop Start sends nor what a Loop End
+    saves for the next iteration carries them."""
+    return State(
+        {
+            name: value
+            for name, value in values.items()
+            if not (
+                (name.startswith("__") and name.endswith("__"))
+                or inspect.ismodule(value)
+                or inspect.isroutine(value)
+                or inspect.isclass(value)
+            )
+        }
+    )
+
+
+class _RecordingNamespace(dict):
+    """The namespace a loop's ``update`` runs in: it records each name a
+    top-level statement stores to (an assignment, augmented or annotated, a
+    ``for`` or ``with`` target, an import, a ``def`` or a ``class``), which
+    ``exec`` hands to ``__setitem__`` on a namespace that is not a plain
+    dict."""
+
+    def __init__(self, values: Mapping[str, Any]) -> None:
+        super().__init__(values)
+        self.stored: set[str] = set()
+
+    def __setitem__(self, name: str, value: Any) -> None:
+        self.stored.add(name)
+        super().__setitem__(name, value)
+
+
+_UNBOUND = object()
 
 
 class LoopStartOperator(TableOperator):
@@ -1021,10 +1083,17 @@ class LoopStartOperator(TableOperator):
         # this operator's input-port materialization at consume time
         # (loopStartPortUris). A user loop variable named `table` would be
         # silently shadowed by that injected table in the LoopEnd's
-        # update/condition namespaces, so flag the collision here.
+        # update/condition namespaces, so flag the collision here. A module, a
+        # function or a class the initialization defined stays in self.state,
+        # for the output expression, but is not sent, and neither is a name
+        # that starts and ends with two underscores (without_definitions). The
+        # state lists the names it sends under LOOP_VARIABLES, so the Loop End
+        # can tell them from the names a body operator adds.
         if _TABLE_KEY in self.state:
             raise _reserved_name_error(_TABLE_KEY)
-        return State(self.state)
+        variables = without_definitions(self.state)
+        variables[LOOP_VARIABLES] = sorted(variables)
+        return variables
 
 
 class LoopEndOperator(TableOperator):
@@ -1072,6 +1141,12 @@ class LoopEndOperator(TableOperator):
         # short-circuits on, and only a SUCCESSFUL update may set that.
         self._attached_table: Optional[Table] = None
         self._loop_table: Optional[Table] = None
+        # The names the user's `update` bound at top level when it ran,
+        # recorded by a successful run_update. Like Loop Start's variables,
+        # they are the loop's own variables, so the runtime saves them for the
+        # next iteration even when only a name a body operator sent carried
+        # them (MainLoop._next_iteration_state).
+        self.bound_names: frozenset[str] = frozenset()
 
     @overrides.final
     def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
@@ -1102,7 +1177,8 @@ class LoopEndOperator(TableOperator):
         # Take it: a later iteration that never got a table must raise above
         # rather than silently run the update against the previous one.
         self._attached_table = None
-        namespace = {**state, _TABLE_KEY: input_table}
+        namespace = _RecordingNamespace({**state, _TABLE_KEY: input_table})
+        before = dict(namespace)
         # Pass the namespace as exec globals (not a locals-only mapping) so a
         # comprehension / generator expression / lambda in the user's `update`
         # resolves its free variables -- a locals-only namespace raises
@@ -1116,6 +1192,18 @@ class LoopEndOperator(TableOperator):
         if namespace.get(_TABLE_KEY) is not input_table:
             raise _reserved_name_error(_TABLE_KEY)
         self._loop_table = input_table
+        # The names the update bound at top level as it ran: each name a
+        # top-level statement stored to, also when it stored the object the
+        # name already held (`best = max(best, score)`), and each name that got
+        # another object some other way, which Python stores without
+        # __setitem__ (a `global` statement in a function the update called, or
+        # a walrus target in a comprehension). A name bound only inside a
+        # comprehension, a generator expression or a function is none of them.
+        self.bound_names = frozenset(
+            name
+            for name, value in namespace.items()
+            if name in namespace.stored or before.get(name, _UNBOUND) is not value
+        )
         self.state = _strip_reserved(namespace)
 
     @overrides.final
