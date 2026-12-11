@@ -118,7 +118,7 @@ RUN unzip amber/target/universal/amber-*.zip -d amber/target/
 # runtime image. Per-license-group merge keeps Scala/Java jars and npm
 # packages inside the same Apache-2.0 / MIT / BSD / ... section instead
 # of stacking the inputs end-to-end.
-RUN PYTHONUTF8=1 python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined \
+RUN python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined \
         amber/LICENSE-binary-java \
         amber/LICENSE-binary-frontend \
         amber/LICENSE-binary-frontend-react
