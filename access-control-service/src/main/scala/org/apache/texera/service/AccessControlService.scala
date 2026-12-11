@@ -64,7 +64,6 @@ class AccessControlService extends Application[AccessControlServiceConfiguration
     // Serve backend at /api
     environment.jersey.setUrlPattern("/api/*")
 
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[HealthCheckResource])

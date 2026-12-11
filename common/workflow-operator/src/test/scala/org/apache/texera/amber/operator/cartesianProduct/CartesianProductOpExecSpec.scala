@@ -41,7 +41,7 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
 
   def generate_schema(
       base_name: String,
-      num_attributes: Int = 1,
+      num_attributes: Int,
       append_num: Boolean = true
   ): Schema = {
     val attrs: Iterable[Attribute] = Range
@@ -114,7 +114,7 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
       outputSchema.getAttributeNames.toSet.size == outputSchema.getAttributeNames.size
     ) // no duplicates in output Schema
     // check left tuple attributes name remain same
-    (0 until numLeftSchemaAttributes).map(index =>
+    (0 until numLeftSchemaAttributes).foreach(index =>
       assert(
         leftSchema.getAttributeNames
           .apply(index)
@@ -122,7 +122,7 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
       )
     )
     // check right tuple attributes without duplicate names are handled
-    (0 until numRightSchemaAttributes - 1).map(index =>
+    (0 until numRightSchemaAttributes - 1).foreach(index =>
       assert(
         rightSchema.getAttributeNames
           .apply(index)

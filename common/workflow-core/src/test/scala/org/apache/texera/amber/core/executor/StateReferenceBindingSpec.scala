@@ -42,7 +42,7 @@ class StateReferenceBindingSpec extends AnyFlatSpec {
   )
 
   /** The descString as the compiler hands it over: placeholders, and the sidecar naming them. */
-  private def descString(references: Map[String, String] = allReferences): String =
+  private def descString(references: Map[String, String]): String =
     s"""{"name":"$$i","limit":0,"ratio":0.0,"enabled":false,"tags":["a","$$t"],
        |"predicates":[{"attribute":"x","value":"kept","threshold":1.5,"count":0},
        |{"attribute":"y","value":"$$v","threshold":0.0,"count":0}],

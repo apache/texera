@@ -352,17 +352,13 @@ object LakeFSStorageClient extends LazyLogging {
     }
   }
 
-  def retrieveRepositorySize(repoName: String, commitHash: String = ""): Long = {
+  def retrieveRepositorySize(repoName: String): Long = {
+    val versionList = retrieveVersionsOfRepository(repoName)
     val versionHash: String =
-      if (commitHash.isEmpty) {
-        val versionList = retrieveVersionsOfRepository(repoName)
-        if (versionList.isEmpty) {
-          ""
-        } else {
-          versionList.head.getId
-        }
+      if (versionList.isEmpty) {
+        ""
       } else {
-        commitHash
+        versionList.head.getId
       }
 
     if (versionHash.isEmpty) {

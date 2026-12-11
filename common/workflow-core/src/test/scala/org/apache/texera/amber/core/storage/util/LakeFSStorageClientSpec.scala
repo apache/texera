@@ -462,10 +462,12 @@ class LakeFSStorageClientSpec
   // retrieveRepositorySize
   // ---------------------------------------------------------------------------------------------
 
-  "retrieveRepositorySize" should "sum every page of a given commit without reading the log" in {
+  "retrieveRepositorySize" should "sum every page of the newest commit" in {
     val repo = "texera-size"
     val hash = "commit-xyz"
     stub {
+      case StubRequest("GET", p, _, _) if p == s"/api/v1/repositories/$repo/refs/main/commits" =>
+        StubResponse(200, commitList(hash -> 100L))
       case StubRequest("GET", p, q, _)
           if p == s"/api/v1/repositories/$repo/refs/$hash/objects/ls" && !q.contains(
             "after"
@@ -477,9 +479,7 @@ class LakeFSStorageClientSpec
         StubResponse(200, objectPage(hasMore = false, "", "c" -> 5L))
     }
 
-    LakeFSStorageClient.retrieveRepositorySize(repo, hash) shouldEqual 35L
-    // An explicit hash short-circuits the commit lookup entirely.
-    recorded.exists(_.path.endsWith("/commits")) shouldBe false
+    LakeFSStorageClient.retrieveRepositorySize(repo) shouldEqual 35L
   }
 
   it should "measure the newest commit when no commit hash is given" in {

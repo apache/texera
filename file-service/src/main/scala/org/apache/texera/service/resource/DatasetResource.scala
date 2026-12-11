@@ -267,7 +267,6 @@ object DatasetResource {
 class DatasetResource extends LazyLogging with ResourceUploadSupport {
   private val ERR_USER_HAS_NO_ACCESS_TO_DATASET_MESSAGE = "User has no access to this dataset"
   private val ERR_DATASET_VERSION_NOT_FOUND_MESSAGE = "The version of the dataset not found"
-  private val EXPIRATION_MINUTES = 5
 
   // varchar(246) on DBs upgraded through sql/updates/18.sql, narrower than model's.
   private val COVER_IMAGE_MAX_PATH_LENGTH = 246
