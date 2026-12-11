@@ -46,6 +46,34 @@
   float: right;
 }
 
+#lsp-toggle {
+  float: left;
+  color: white;
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.lsp-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #888;
+}
+
+.lsp-starting .lsp-dot {
+  background: #faad14;
+}
+
+.lsp-active .lsp-dot {
+  background: #52c41a;
+}
+
+.lsp-error .lsp-dot {
+  background: #ff4d4f;
+}
+
 #code-editor {
   width: 100%;
   height: 100%;

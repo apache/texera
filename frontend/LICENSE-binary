@@ -305,6 +305,10 @@ Third-party assets:
     https://github.com/apache/arrow-site/blob/229e92ede438bb6e13417eda141551c242cff334/img/arrow-logo_hex_black-txt_white-bg.png
     https://github.com/apache/asterixdb-site/blob/00f9bf22dd19e8645315fb2b139527a575dae9c1/img/asterixdb_tm.png
 
+Python language server assets (served from assets/pyodide/):
+  - typeshed type stubs, bundled inside the jedi 0.19.2 wheel
+    https://github.com/python/typeshed
+
 --------------------------------------------------------------------------------
 Dependencies under the MIT License
 --------------------------------------------------------------------------------
@@ -485,6 +489,22 @@ Angular / npm packages:
   - zod@3.25.76
   - zone.js@0.15.1
 
+Python language server assets (served from assets/pyodide/):
+  - jedi 0.19.2 (also bundles django-stubs, MIT)
+    https://github.com/davidhalter/jedi
+  - parso 0.8.6
+    https://github.com/davidhalter/parso
+  - pluggy 1.6.0
+    https://github.com/pytest-dev/pluggy
+  - pycodestyle 2.12.1
+    https://github.com/PyCQA/pycodestyle
+  - pyflakes 3.2.0
+    https://github.com/PyCQA/pyflakes
+  - python-lsp-jsonrpc 1.1.2
+    https://github.com/python-lsp/python-lsp-jsonrpc
+  - python-lsp-server 1.14.0
+    https://github.com/python-lsp/python-lsp-server
+
 --------------------------------------------------------------------------------
 Dependencies under the BSD 3-Clause License
 --------------------------------------------------------------------------------
@@ -500,6 +520,12 @@ Third-party assets:
     frontend/src/assets/notebook_migration_tool/tool_popup_diagram.png
     frontend/src/assets/notebook_migration_tool/r_notebook_diagram.png
     https://github.com/jupyter/design
+
+Python language server assets (served from assets/pyodide/):
+  - pandas-stubs 2.2.3.250527
+    https://github.com/pandas-dev/pandas-stubs
+  - ujson 5.12.0 (its numeric decoder is derived from Tcl, under the Tcl license)
+    https://github.com/ultrajson/ultrajson
 
 --------------------------------------------------------------------------------
 Dependencies under the ISC License
@@ -547,6 +573,18 @@ Dependencies under the Mozilla Public License, Version 2.0
 
 Angular / npm packages:
   - jointjs@3.5.4
+
+Python language server assets (served from assets/pyodide/):
+  - Pyodide 314.0.8 runtime (pyodide.mjs, pyodide.asm.mjs, pyodide.asm.wasm, pyodide-lock.json)
+    https://github.com/pyodide/pyodide
+
+--------------------------------------------------------------------------------
+Dependencies under the Python Software Foundation License
+--------------------------------------------------------------------------------
+
+Python language server assets (served from assets/pyodide/):
+  - CPython 3.14.2, compiled into pyodide.asm.wasm, and its standard library (python_stdlib.zip), including the third-party components listed in CPython's own LICENSE file
+    https://github.com/python/cpython
 
 --------------------------------------------------------------------------------
 Dependencies under the Unlicense

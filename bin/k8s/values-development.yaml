@@ -388,8 +388,6 @@ texeraEnvVars:
     value: "60"
   - name: KUBERNETES_IMAGE_PULL_POLICY
     value: "IfNotPresent"
-  - name: GUI_WORKFLOW_WORKSPACE_PYTHON_LANGUAGE_SERVER_PORT
-    value: ""
   - name: GUI_WORKFLOW_WORKSPACE_PRODUCTION_SHARED_EDITING_SERVER
     value: "true"
   - name: GUI_LOGIN_LOCAL_LOGIN
@@ -477,18 +475,6 @@ yWebsocketServer:
   name: y-websocket-server
   replicaCount: 1
   image: texera/y-websocket-server:latest
-
-
-pythonLanguageServer:
-  name: python-language-server
-  replicaCount: 1
-  image: texera/pylsp:latest
-  imagePullPolicy: IfNotPresent
-  imagePullSecret: regcred
-  resources:
-    limits:
-      cpu: "100m"
-      memory: "100Mi"
 
 # Metrics Server configuration
 metrics-server:

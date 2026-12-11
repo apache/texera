@@ -91,10 +91,6 @@ class GuiConfigSpec extends AnyFlatSpec with Matchers {
     ifUnset("GUI_WORKFLOW_WORKSPACE_DEFAULT_EXECUTION_MODE")(
       GuiConfig.guiWorkflowWorkspaceDefaultExecutionMode shouldBe "PIPELINED"
     )
-    // stored as a String even though the conf value is numeric
-    ifUnset("GUI_WORKFLOW_WORKSPACE_PYTHON_LANGUAGE_SERVER_PORT")(
-      GuiConfig.guiWorkflowWorkspacePythonLanguageServerPort shouldBe "3000"
-    )
     ifUnset("GUI_LOGIN_DEFAULT_LOCAL_USER_USERNAME")(
       GuiConfig.guiLoginDefaultLocalUserUsername shouldBe ""
     )

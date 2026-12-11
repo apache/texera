@@ -114,6 +114,12 @@ class TexeraWebApplication
     eph.addErrorPage(404, "/")
     environment.getApplicationContext.setErrorHandler(eph)
 
+    // The in-browser python language server loads Pyodide as an ES module and
+    // WebAssembly; Jetty 9.4's built-in table knows neither extension, and the
+    // frontend file servlet would send them as text/html.
+    environment.getApplicationContext.getMimeTypes.addMimeMapping("mjs", "text/javascript")
+    environment.getApplicationContext.getMimeTypes.addMimeMapping("wasm", "application/wasm")
+
     val webSocketUpgradeFilter =
       WebSocketUpgradeFilter.configureContext(environment.getApplicationContext)
     webSocketUpgradeFilter.getFactory.getPolicy.setIdleTimeout(Duration.ofHours(1).toMillis)

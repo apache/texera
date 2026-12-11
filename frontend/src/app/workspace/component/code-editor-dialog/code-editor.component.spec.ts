@@ -18,7 +18,7 @@
  */
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { CodeEditorComponent, LANGUAGE_SERVER_CONNECTION_TIMEOUT_MS } from "./code-editor.component";
+import { CodeEditorComponent } from "./code-editor.component";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
 import { mockJavaUDFPredicate, mockPoint } from "../../service/workflow-graph/model/mock-workflow-data";
@@ -46,7 +46,7 @@ import { getEnhancedMonacoEnvironment } from "monaco-languageclient/vscodeApiWra
 import { WorkflowVersionService } from "../../../dashboard/service/user/workflow-version/workflow-version.service";
 import { CodeDebuggerComponent } from "./code-debugger.component";
 import { Workflow } from "../../../common/type/workflow";
-import { GuiConfigService } from "../../../common/service/gui-config.service";
+import { PythonLanguageServerService } from "../../service/python-language-server/python-language-server.service";
 
 // Operator types that the constructor's language-detection branch must map
 // to a specific language. `RUDFSource` / `RUDF` -> `r`; the three V2 Python
@@ -197,6 +197,7 @@ describe("CodeEditorComponent", () => {
   let getTypeAnnotationsSpy: ReturnType<typeof vi.fn>;
   let locateUnannotatedSpy: ReturnType<typeof vi.fn>;
   let attachToYCodeSpy: ReturnType<typeof vi.fn>;
+  let languageServerConnect: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
     // The component persists the dialog geometry per operator id in
@@ -210,6 +211,9 @@ describe("CodeEditorComponent", () => {
     getTypeAnnotationsSpy = vi.fn().mockReturnValue(of({ choices: [{ message: { content: ": int" } }] }));
     locateUnannotatedSpy = vi.fn().mockReturnValue(of([]));
     attachToYCodeSpy = vi.fn(() => () => undefined);
+    // The real service starts a Web Worker, which jsdom does not have. By
+    // default the editor gets a session nobody answers.
+    languageServerConnect = vi.fn(() => new MessageChannel().port1);
     await TestBed.configureTestingModule({
       providers: [
         WorkflowActionService,
@@ -233,6 +237,7 @@ describe("CodeEditorComponent", () => {
             locateUnannotated: locateUnannotatedSpy,
           },
         },
+        { provide: PythonLanguageServerService, useValue: { connect: languageServerConnect } },
         ...commonTestProviders,
       ],
       imports: [CodeEditorComponent, HttpClientTestingModule],
@@ -1252,11 +1257,10 @@ describe("CodeEditorComponent", () => {
       expect(detachers[1]).not.toHaveBeenCalled();
     });
 
-    it("keeps the editor usable when the python language server never answers", async () => {
-      // The language client is a best-effort step: it races against
-      // LANGUAGE_SERVER_CONNECTION_TIMEOUT_MS and anything that goes wrong is
-      // swallowed so the editor still mounts. There is no language server in
-      // this environment, so this is the real failure path.
+    it("opens the editor without waiting for the python language server", async () => {
+      // The language client is started but not waited for, so the editor
+      // mounts while the server is still booting. The default stand-in
+      // session never answers at all.
       const reported: unknown[] = [];
       const previousHandler = rxjsConfig.onUnhandledError;
       rxjsConfig.onUnhandledError = error => reported.push(error);
@@ -1266,9 +1270,9 @@ describe("CodeEditorComponent", () => {
           new FormControl("")
         );
         await waitFor(() => Boolean(bindingOf(component)), "the yjs binding");
-        // Wait past the timeout window so the timeout leg of the race fires.
-        await new Promise(resolve => setTimeout(resolve, LANGUAGE_SERVER_CONNECTION_TIMEOUT_MS + 250));
 
+        // A session was opened, and the editor is up although it was never answered.
+        expect(languageServerConnect).toHaveBeenCalledOnce();
         expect(bindingOf(component)).toBeInstanceOf(MonacoBinding);
         expect(editorOf(component).getModel().getValue()).toBe("lsp = 4");
         expect(reported).toEqual([]);
@@ -1277,62 +1281,28 @@ describe("CodeEditorComponent", () => {
       }
     });
 
-    // The language client speaks JSON-RPC over the page's `WebSocket`, so a
-    // stand-in socket installed for one test can play the python language
-    // server: it records every url dialled, opens, answers each request (an
-    // `initialize` that advertises full document sync, `null` for anything
-    // else) and keeps every message the client sends.
+    // The editor reaches the language server through
+    // PythonLanguageServerService.connect(), which hands back the editor's end
+    // of a MessageChannel. A stand-in installed for one test plays the server
+    // on the other end: it answers each request (an `initialize` that
+    // advertises full document sync, `null` for anything else) and keeps every
+    // message the client sends.
     function stageLanguageServer() {
-      const dialed: string[] = [];
       const received: Array<{ id?: number; method?: string; params?: any }> = [];
-      const previous = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
-      class LanguageServerSocket {
-        static readonly CONNECTING = 0;
-        static readonly OPEN = 1;
-        static readonly CLOSING = 2;
-        static readonly CLOSED = 3;
-        readyState = LanguageServerSocket.CONNECTING;
-        onopen: ((event: Event) => void) | null = null;
-        onmessage: ((event: { data: string }) => void) | null = null;
-        onerror: ((event: Event) => void) | null = null;
-        onclose: ((event: { code: number; reason: string }) => void) | null = null;
-
-        constructor(url: string | URL) {
-          dialed.push(String(url));
-          setTimeout(() => {
-            this.readyState = LanguageServerSocket.OPEN;
-            this.onopen?.(new Event("open"));
-          });
-        }
-
-        send(content: string): void {
-          const message = JSON.parse(content);
+      languageServerConnect.mockImplementation(() => {
+        const { port1, port2 } = new MessageChannel();
+        port2.onmessage = ({ data: message }) => {
           received.push(message);
           if (message.id === undefined || message.method === undefined) return;
           const result = message.method === "initialize" ? { capabilities: { textDocumentSync: 1 } } : null;
-          setTimeout(() => this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) }));
-        }
-
-        close(): void {
-          this.readyState = LanguageServerSocket.CLOSED;
-        }
-      }
-      Object.defineProperty(globalThis, "WebSocket", {
-        configurable: true,
-        writable: true,
-        value: LanguageServerSocket,
+          port2.postMessage({ jsonrpc: "2.0", id: message.id, result });
+        };
+        return port1;
       });
-      const restore = () => {
-        if (previous) {
-          Object.defineProperty(globalThis, "WebSocket", previous);
-        } else {
-          delete (globalThis as unknown as Record<string, unknown>).WebSocket;
-        }
-      };
-      return { dialed, received, restore };
+      return { received };
     }
 
-    it("hands the shared code to the python language server it dials", async () => {
+    it("hands the shared code to the python language server", async () => {
       const server = stageLanguageServer();
       // The client announces every open python document, and models mounted by
       // earlier tests share the process-wide workspace, so look for this one.
@@ -1342,40 +1312,29 @@ describe("CodeEditorComponent", () => {
             message.method === "textDocument/didOpen" &&
             message.params.textDocument.uri.endsWith("/in-memory-bring-up-lsp.py")
         )?.params.textDocument;
-      try {
-        mount(buildPredicateWithCode("bring-up-lsp", "PythonUDFV2", "x = 1\n"), new FormControl(""));
-        await waitFor(() => Boolean(openedDocument()), "the language server to be told about the document");
+      mount(buildPredicateWithCode("bring-up-lsp", "PythonUDFV2", "x = 1\n"), new FormControl(""));
+      await waitFor(() => Boolean(openedDocument()), "the language server to be told about the document");
 
-        // One socket, to the page's host on the configured port, under the
-        // python language server's endpoint.
-        const port = TestBed.inject(GuiConfigService).env.pythonLanguageServerPort;
-        expect(server.dialed).toEqual([`ws://${new URL(document.baseURI).hostname}:${port}/python-language-server`]);
-        // The conversation opens with the LSP handshake...
-        expect(server.received[0].method).toBe("initialize");
-        // ...and the server is then handed the shared code as a python document.
-        expect(openedDocument().languageId).toBe("python");
-        expect(openedDocument().text).toBe("x = 1\n");
-      } finally {
-        server.restore();
-      }
+      // One session for the editor.
+      expect(languageServerConnect).toHaveBeenCalledOnce();
+      // The conversation opens with the LSP handshake...
+      expect(server.received[0].method).toBe("initialize");
+      // ...and the server is then handed the shared code as a python document.
+      expect(openedDocument().languageId).toBe("python");
+      expect(openedDocument().text).toBe("x = 1\n");
     });
 
     ["JavaUDF", "RUDF"].forEach(operatorType => {
-      it(`dials no language server for a ${operatorType} editor`, async () => {
-        const server = stageLanguageServer();
-        try {
-          const component = mount(
-            buildPredicateWithCode(`bring-up-no-lsp-${operatorType}`, operatorType, "code"),
-            new FormControl("")
-          );
-          // A language client is only ever started before the binding is made,
-          // so once the binding is up no socket can still be on its way.
-          await waitFor(() => Boolean(bindingOf(component)), "the yjs binding");
+      it(`opens no language server session for a ${operatorType} editor`, async () => {
+        const component = mount(
+          buildPredicateWithCode(`bring-up-no-lsp-${operatorType}`, operatorType, "code"),
+          new FormControl("")
+        );
+        // A language client is only ever started before the binding is made,
+        // so once the binding is up no session can still be on its way.
+        await waitFor(() => Boolean(bindingOf(component)), "the yjs binding");
 
-          expect(server.dialed).toEqual([]);
-        } finally {
-          server.restore();
-        }
+        expect(languageServerConnect).not.toHaveBeenCalled();
       });
     });
   });

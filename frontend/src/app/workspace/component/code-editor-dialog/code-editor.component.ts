@@ -31,7 +31,6 @@ import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
 import { WorkflowVersionService } from "../../../dashboard/service/user/workflow-version/workflow-version.service";
 import type { Text as YText } from "yjs";
-import { getWebsocketUrl } from "src/app/common/util/url";
 import { MonacoBinding } from "y-monaco";
 import { from, Subject, take } from "rxjs";
 import { CoeditorPresenceService } from "../../service/workflow-graph/model/coeditor-presence.service";
@@ -47,13 +46,17 @@ import {
   type MonacoVscodeApiConfig,
   getEnhancedMonacoEnvironment,
 } from "monaco-languageclient/vscodeApiWrapper";
-import { LanguageClientWrapper, LcWebSocket, type LanguageClientConfig } from "monaco-languageclient/lcwrapper";
+import { LanguageClientWrapper, type LanguageClientConfig } from "monaco-languageclient/lcwrapper";
+import type { WorkerConfigOptionsParams } from "monaco-languageclient/common";
 import { EditorApp, type EditorAppConfig } from "monaco-languageclient/editorApp";
 import { isDefined } from "../../../common/util/predicate";
 import { filter } from "rxjs/operators";
 import { BreakpointConditionInputComponent } from "./breakpoint-condition-input/breakpoint-condition-input.component";
 import { CodeDebuggerComponent } from "./code-debugger.component";
-import { GuiConfigService } from "src/app/common/service/gui-config.service";
+import {
+  PythonLanguageServerConnection,
+  PythonLanguageServerService,
+} from "../../service/python-language-server/python-language-server.service";
 import { CdkDrag, CdkDragHandle } from "@angular/cdk/drag-drop";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzButtonComponent } from "ng-zorro-antd/button";
@@ -65,8 +68,6 @@ import { NotificationService } from "../../../common/service/notification/notifi
 import { getUiUdfLanguage } from "../../service/workflow-graph/model/workflow-graph";
 
 type MonacoEditor = monaco.editor.IStandaloneCodeEditor;
-
-export const LANGUAGE_SERVER_CONNECTION_TIMEOUT_MS = 1000;
 
 /**
  * CodeEditorComponent is the content of the dialogue invoked by CodeareaCustomTemplateComponent.
@@ -112,6 +113,13 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
   private static apiWrapperStartPromise?: Promise<void>;
   private editorApp?: EditorApp;
   private languageClientWrapper?: LanguageClientWrapper;
+
+  // Local test toggle for the python language server, remembered per browser.
+  private static readonly LSP_ENABLED_KEY = "texera-python-lsp-enabled";
+  public lspEnabled = localStorage.getItem(CodeEditorComponent.LSP_ENABLED_KEY) !== "false";
+  public lspState: "off" | "starting" | "active" | "error" = "off";
+  // Bumped on every start/stop so a late result from an old client is ignored.
+  private lspGeneration = 0;
   private monacoBinding?: MonacoBinding;
   private detachYCodeListener?: () => void;
 
@@ -137,7 +145,7 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
     private workflowVersionService: WorkflowVersionService,
     public coeditorPresenceService: CoeditorPresenceService,
     private aiAssistantService: AIAssistantService,
-    private config: GuiConfigService,
+    private pythonLanguageServer: PythonLanguageServerService,
     private uiUdfParametersSyncService: UiUdfParametersSyncService,
     private notificationService: NotificationService
   ) {
@@ -186,8 +194,7 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
     localStorage.setItem(this.currentOperatorId, this.containerElement.nativeElement.style.cssText);
 
     this.monacoBinding?.destroy();
-    this.languageClientWrapper?.dispose().catch(() => {});
-    this.languageClientWrapper = undefined;
+    this.stopLanguageClient();
     this.editorApp?.dispose().catch(() => {});
     this.editorApp = undefined;
 
@@ -313,6 +320,59 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
     }
   }
 
+  public toggleLanguageServer(): void {
+    this.lspEnabled = !this.lspEnabled;
+    localStorage.setItem(CodeEditorComponent.LSP_ENABLED_KEY, String(this.lspEnabled));
+    if (this.lspEnabled) {
+      this.startLanguageClient();
+    } else {
+      this.stopLanguageClient();
+    }
+  }
+
+  private startLanguageClient(): void {
+    this.stopLanguageClient();
+    const generation = ++this.lspGeneration;
+    const lcConfig: LanguageClientConfig = {
+      languageId: this.language,
+      connection: {
+        // The server runs in the browser (PythonLanguageServerService).
+        // workerUrl and type are left out: the library only reads them to
+        // start a worker itself, and the connection already has one.
+        options: {
+          $family: "Worker",
+          realization: () => new PythonLanguageServerConnection(this.pythonLanguageServer.connect()),
+        } as unknown as WorkerConfigOptionsParams,
+      },
+      clientOptions: { documentSelector: [this.language] },
+    };
+    this.lspState = "starting";
+    try {
+      // This already opens the session, which throws if the browser will
+      // not start the worker.
+      this.languageClientWrapper = new LanguageClientWrapper(lcConfig);
+      this.languageClientWrapper.start().then(
+        () => {
+          if (generation === this.lspGeneration) this.lspState = "active";
+        },
+        () => {
+          // Editor stays usable without the LSP.
+          if (generation === this.lspGeneration) this.lspState = "error";
+        }
+      );
+    } catch {
+      // Editor stays usable without the LSP.
+      this.lspState = "error";
+    }
+  }
+
+  private stopLanguageClient(): void {
+    this.lspGeneration++;
+    this.languageClientWrapper?.dispose().catch(() => {});
+    this.languageClientWrapper = undefined;
+    this.lspState = "off";
+  }
+
   /**
    * Create a Monaco editor and connect it to MonacoBinding.
    * @private
@@ -328,48 +388,18 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
       },
     };
 
-    const languageServerWebsocketUrl = getWebsocketUrl(
-      "/python-language-server",
-      this.config.env.pythonLanguageServerPort
-    );
-
     const startEditor = async (): Promise<MonacoEditor | undefined> => {
       await CodeEditorComponent.ensureVscodeApiStarted();
       this.editorApp = new EditorApp(editorAppConfig);
       await this.editorApp.start(this.editorElement.nativeElement);
 
-      // Configure the python language client as a best-effort step — a
-      // missing or unreachable language server should not block the editor
-      // from being usable. The timeout / catch is scoped tightly around
-      // `languageClientWrapper.start()` so the editor mount above is always
-      // awaited to completion (codingame v25 first-load init can take
-      // multiple seconds and easily exceed the LSP timeout).
-      if (this.language === "python") {
-        const lcConfig: LanguageClientConfig = {
-          languageId: this.language,
-          connection: {
-            options: {
-              $family: "WebSocket",
-              webSocketUrl: languageServerWebsocketUrl,
-              realization: () => new LcWebSocket(),
-            },
-          },
-          clientOptions: { documentSelector: [this.language] },
-        };
-        this.languageClientWrapper = new LanguageClientWrapper(lcConfig);
-        try {
-          await Promise.race([
-            this.languageClientWrapper.start(),
-            new Promise<never>((_, reject) =>
-              setTimeout(
-                () => reject(new Error("Language server connection timed out")),
-                LANGUAGE_SERVER_CONNECTION_TIMEOUT_MS
-              )
-            ),
-          ]);
-        } catch {
-          // Editor stays usable without the LSP.
-        }
+      // Start the python language client without waiting for it. The server
+      // boots Python in a worker, which takes seconds the first time, so the
+      // editor is handed back now and completions and diagnostics appear
+      // once the server is up. If the server never comes up, the editor
+      // simply works without them.
+      if (this.language === "python" && this.lspEnabled) {
+        this.startLanguageClient();
       }
       return this.editorApp.getEditor();
     };
