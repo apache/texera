@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import math
 import threading
 import time
 import typing
@@ -92,13 +93,33 @@ def _conflict(name: str, earlier: Any, later: Any) -> RuntimeError:
     )
 
 
+def _same(earlier: Any, later: Any) -> bool:
+    """Whether a loop variable that holds ``earlier`` keeps its value as
+    ``later``: Python's ``==``, except that NaN equals NaN, also inside lists,
+    tuples and dicts. Under ``==`` a NaN equals no float, itself included, so
+    neither would a NaN that process_state computes again."""
+    if earlier is later:
+        return True
+    if isinstance(earlier, float) and isinstance(later, float):
+        return earlier == later or (math.isnan(earlier) and math.isnan(later))
+    if (isinstance(earlier, list) and isinstance(later, list)) or (
+        isinstance(earlier, tuple) and isinstance(later, tuple)
+    ):
+        return len(earlier) == len(later) and all(map(_same, earlier, later))
+    if isinstance(earlier, dict) and isinstance(later, dict):
+        return earlier.keys() == later.keys() and all(
+            _same(value, later[key]) for key, value in earlier.items()
+        )
+    return earlier == later
+
+
 def _merge_once(values: dict, state: Mapping[str, Any]) -> None:
     """Merge ``state`` into ``values`` write-once: a name ``values`` lacks is
-    added, a name it holds with an equal value (Python's ``==``) is ignored, and
-    a name it holds with another value raises, naming the variable, before
+    added, a name it holds with an equal value (``_same``) is ignored, and a
+    name it holds with another value raises, naming the variable, before
     anything of ``state`` is added."""
     for name, value in state.items():
-        if name in values and values[name] != value:
+        if name in values and not _same(values[name], value):
             raise _conflict(name, values[name], value)
     for name, value in state.items():
         values.setdefault(name, value)
@@ -519,7 +540,7 @@ class MainLoop(StoppableQueueBlockingRunnable):
         held = self._loop_values.setdefault(depth, {})
         sent = State({**arriving, **(output or {})})
         for name, value in sent.items():
-            if name in held and held[name] != value:
+            if name in held and not _same(held[name], value):
                 raise RuntimeError(
                     f"process_state changed loop variable {name} from "
                     f"{held[name]} to {value}: a loop's variables must not change "

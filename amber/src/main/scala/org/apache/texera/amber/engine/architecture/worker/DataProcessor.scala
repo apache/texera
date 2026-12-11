@@ -242,12 +242,16 @@ class DataProcessor(
 
   /**
     * Whether two values of a loop variable are equal: Scala's `==`, as `StateReferenceBinding`
-    * compares them, so 2 and 2.0 are equal, except that byte arrays compare by their content, also
-    * inside lists and maps, as two copies of a state decode to two arrays.
+    * compares them, so 2 and 2.0 are equal, except that byte arrays compare by their content, as two
+    * copies of a state decode to two arrays, and NaN equals NaN, which it never does under `==`,
+    * also inside lists and maps.
     */
   private[this] def sameValue(a: Any, b: Any): Boolean =
     (a, b) match {
       case (x: Array[Byte], y: Array[Byte]) => java.util.Arrays.equals(x, y)
+      case (x: java.lang.Number, y: java.lang.Number)
+          if x.doubleValue.isNaN && y.doubleValue.isNaN =>
+        true
       case (x: Map[?, ?], y: Map[?, ?]) =>
         val other = y.asInstanceOf[Map[Any, Any]]
         x.size == y.size && x.forall {
