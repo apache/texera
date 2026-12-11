@@ -150,10 +150,6 @@ github:
             required_status_checks:
               - context: Backport Approvals
 
-    # Raw form with the numeric team ID: the convenience form's
-    # `bypass_teams: ["root"]` makes the .asf.yaml tooling look the team up by
-    # name, which its token can no longer do (403), and that failure stops
-    # every ruleset from being applied.
     - name: "Default Branch Protection"
       target: branch
       enforcement: active
