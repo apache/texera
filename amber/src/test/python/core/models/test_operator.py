@@ -1948,6 +1948,156 @@ class TestLoopVariableValueParity:
         )
 
 
+# Generated on the JVM as the tables above, through a JVM operator's setting
+# itself (Limit's limit, referring to $v: ExecFactory, then registerState twice
+# at one depth): (the JSON of the value the first message carried, that of the
+# second's, whether the JVM takes the two for the same value). Unlike Python,
+# the JVM takes True for no number, reads an integer past 64 bits wrapped, and
+# compares an integer with a floating-point number as two doubles.
+_JVM_SAME_VALUE = [
+    ("0.25", "0.75", False),
+    ("0.25", "0.25", True),
+    ("3", "3", True),
+    ("3", "4", False),
+    ("1", "1.0", True),
+    ("1.0", "1", True),
+    ("2", "2.5", False),
+    ("1", "true", False),
+    ("true", "1", False),
+    ("1.0", "true", False),
+    ("true", "1.0", False),
+    ("false", "0", False),
+    ("true", "true", True),
+    ("true", "false", False),
+    ('"1"', "1", False),
+    ("1", '"1"', False),
+    ('"a"', '"a"', True),
+    ('"a"', '"b"', False),
+    ('"true"', "true", False),
+    ("true", '"true"', False),
+    ("0", "-0.0", True),
+    ("0.0", "-0.0", True),
+    ("0", "18446744073709551616", True),
+    ("-1", "18446744073709551615", True),
+    ("1", "18446744073709551617", True),
+    ("9223372036854775807", "-9223372036854775809", True),
+    ("9007199254740993", "9007199254740992.0", True),
+    ("9007199254740992.0", "9007199254740993", True),
+    ("9223372036854775807", "9.223372036854776e18", True),
+    ("9223372036854775807", "9223372036854775806", False),
+    ("1e400", "1e401", True),
+    ("1", "null", False),
+    ("1", "[1]", False),
+    ('"a"', '["a"]', False),
+    ("1", '{"v":1}', False),
+]
+
+
+class TestAnotherValueAfterBinding:
+    # Bound at the operator's first tuple, a loop variable the operator reads
+    # holds one value for the iteration. A JVM operator fails as soon as a
+    # message from the depth that value came from carries another value of a
+    # name its setting refers to, bound or not (StateReferenceBinding.write).
+    # Before binding, that error waits for the binding here
+    # (TestTwoValuesOfOneNameAtBinding); after it, registering such a message
+    # fails with the JVM's message and registers nothing of it, as on the JVM.
+
+    def test_another_number_from_the_depth_it_was_bound_at_fails(self):
+        # Xiaozhen's case on #9359: o = 0.25 before the first tuple, then
+        # o = 0.75 from another branch of the same loop.
+        op = _ConcreteOperator()
+        op.require_loop_variable_values([("o", "number")])
+        op.register_state(State({"o": 0.25}), 0)
+        op.bind_loop_variables()
+        with pytest.raises(RuntimeError) as excinfo:
+            op.register_state(State({"o": 0.75, "k": "a"}), 0)
+        assert str(excinfo.value) == _two_values("o", 0.25, 0.75)
+        assert op.loop_variables == {"o": 0.25}
+        assert op.loop_variable_value("o", "number") == 0.25
+
+    def test_another_text_from_the_depth_it_was_bound_at_fails(self):
+        op = _ConcreteOperator()
+        op.require_loop_variables(["t"])
+        op.register_state(State({"t": "x"}), 1)
+        op.bind_loop_variables()
+        with pytest.raises(RuntimeError) as excinfo:
+            op.register_state(State({"t": "y"}), 1)
+        assert str(excinfo.value) == _two_values("t", "x", "y")
+        assert op.loop_variable_text("t") == "x"
+
+    def test_only_a_message_from_the_depth_it_was_bound_at_must_repeat_it(self):
+        # As on the JVM: a deeper or an outer message may carry another value,
+        # which the bound one keeps, and the depth the value was bound at is
+        # still the one checked after that.
+        op = _ConcreteOperator()
+        op.require_loop_variable_values([("o", "number")])
+        op.register_state(State({"o": 0.25}), 1)
+        op.bind_loop_variables()
+        op.register_state(State({"o": 0.75}), 0)
+        op.register_state(State({"o": 0.5}), 2)
+        op.register_state(State({"o": 0.25}), 1)
+        assert op.loop_variable_value("o", "number") == 0.25
+        with pytest.raises(RuntimeError) as excinfo:
+            op.register_state(State({"o": 0.3}), 1)
+        assert str(excinfo.value) == _two_values("o", 0.25, 0.3)
+
+    def test_a_name_the_operator_does_not_read_may_take_another_value(self):
+        # A JVM operator checks only the names its setting refers to; reading
+        # the other name fails, as it does before binding.
+        op = _ConcreteOperator()
+        op.require_loop_variable_values([("o", "number")])
+        op.register_state(State({"o": 0.25, "i": 1}), 0)
+        op.bind_loop_variables()
+        op.register_state(State({"o": 0.25, "i": 2}), 0)
+        assert op.loop_variable_value("o", "number") == 0.25
+        with pytest.raises(RuntimeError) as excinfo:
+            op.loop_variables["i"]
+        assert str(excinfo.value) == _two_values("i", 1, 2)
+
+    def test_names_the_first_name_whose_value_changed_in_name_order(self):
+        # As a JVM operator checks a message's names, in name order, a text's
+        # and a value's alike.
+        op = _ConcreteOperator()
+        op.require_loop_variables(["t"])
+        op.require_loop_variable_values([("b", "boolean"), ("n", "integer")])
+        op.register_state(State({"t": "x", "b": True, "n": 1}), 0)
+        op.bind_loop_variables()
+        with pytest.raises(RuntimeError) as excinfo:
+            op.register_state(State({"t": "y", "n": 2}), 0)
+        assert str(excinfo.value) == _two_values("n", 1, 2)
+
+    def test_a_failed_binding_leaves_the_two_values_to_the_next_one(self):
+        # Until a binding succeeds, nothing is bound, so another value from
+        # the same depth fails the next binding, as before any binding.
+        op = _ConcreteOperator()
+        op.require_loop_variables(["t", "n"])
+        op.register_state(State({"n": 1}), 0)
+        with pytest.raises(RuntimeError, match=r"\$t, but no state message"):
+            op.bind_loop_variables()
+        op.register_state(State({"n": 2, "t": "x"}), 0)
+        with pytest.raises(RuntimeError) as excinfo:
+            op.bind_loop_variables()
+        assert str(excinfo.value) == _two_values("n", 1, 2)
+
+    @pytest.mark.parametrize("earlier, later, same", _JVM_SAME_VALUE)
+    def test_takes_two_values_for_the_same_where_the_jvm_does(
+        self, earlier, later, same
+    ):
+        op = _ConcreteOperator()
+        op.require_loop_variables(["v"])
+        op.register_state(State.from_json('{"v":' + earlier + "}"), 0)
+        op.bind_loop_variables()
+        second = State.from_json('{"v":' + later + "}")
+        if same:
+            op.register_state(second, 0)
+        else:
+            with pytest.raises(RuntimeError) as excinfo:
+                op.register_state(second, 0)
+            assert str(excinfo.value) == _two_values(
+                "v", State.from_json('{"v":' + earlier + "}")["v"], second["v"]
+            )
+
+
 class TestBatchOperatorValidation:
     def test_validate_batch_size_rejects_none(self):
         with pytest.raises(ValueError, match="cannot be None"):

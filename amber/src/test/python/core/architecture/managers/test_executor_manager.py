@@ -373,10 +373,11 @@ class TestExecutorManager:
             "carried it before the operator's first tuple or the end of an input"
             for name in ("m", "t")
         )
-        # Once both arrive, the binding takes them.
-        executor.register_state(State({"t": "x", "m": "y"}))
+        # Once both arrive, the binding takes them. A later message from a
+        # more deeply nested loop leaves them as bound.
+        executor.register_state(State({"t": "x", "m": "y"}), 1)
         executor.bind_loop_variables()
-        executor.register_state(State({"t": "z"}))
+        executor.register_state(State({"t": "z"}), 0)
         assert executor.loop_variable_text("t") == "x"
 
     def test_binding_requires_the_loop_variable_values_the_code_reads(
@@ -403,6 +404,29 @@ class TestExecutorManager:
         executor.register_state(State({"n": 3}), 0)
         executor.bind_loop_variables()
         assert executor.loop_variable_value("n", "integer") == 3
+
+    def test_another_value_of_a_loop_variable_the_code_reads_fails_after_binding(
+        self, executor_manager
+    ):
+        # Xiaozhen's case on #9359: alpha = 0.25 before the first tuple, then
+        # alpha = 0.75 from another branch of the same loop. As a JVM operator
+        # does, the operator fails as the second message arrives and keeps the
+        # bound value; another value of i, which its code does not read, is
+        # no error.
+        executor_manager.initialize_executor(
+            code=GENERATED_VALUE_LOOKUPS_CODE, is_source=False, language="python"
+        )
+        executor = executor_manager.executor
+        executor.register_state(State({"t": "x", "alpha": 0.25, "n": 3, "i": 1}))
+        executor.bind_loop_variables()
+        executor.register_state(State({"i": 2}))
+        with pytest.raises(RuntimeError) as exc_info:
+            executor.register_state(State({"alpha": 0.75}))
+        assert str(exc_info.value) == (
+            "loop variable alpha got two different values in one iteration, "
+            "0.25 and 0.75: a loop's variables must not change inside its body"
+        )
+        assert executor.loop_variable_value("alpha", "number") == 0.25
 
     def test_tmp_dir_is_reclaimed_when_manager_is_abandoned(self):
         # `fs` reclaimed the tmp directory on GC (FS.__del__ -> TempFS.close()
