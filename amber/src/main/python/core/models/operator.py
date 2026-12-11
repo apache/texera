@@ -61,6 +61,48 @@ def require_yielded(result, method_name: str):
     return result
 
 
+def _two_values_error(name: str, earlier: Any, later: Any) -> RuntimeError:
+    """
+    The error a JVM operator whose setting refers to loop variable ``name``
+    raises for the two different values ``earlier`` and ``later`` of it from
+    the same loop (``StateReferenceBinding``).
+    """
+    return RuntimeError(
+        f"loop variable {name} got two different values in one iteration, "
+        f"{earlier} and {later}: a loop's variables must not change inside "
+        "its body"
+    )
+
+
+def _same_on_the_jvm(earlier: Any, later: Any) -> bool:
+    """
+    Whether a JVM operator takes ``later``, a value a state message carries,
+    for the same value as ``earlier``, the scalar a loop variable is bound to:
+    Scala's ``==`` on the two as the JVM's ``State.fromJson`` reads them, as
+    ``StateReferenceBinding.write`` compares them. A boolean is the same only
+    as a boolean and a text only as a text, where Python takes ``True`` for
+    ``1``. An integer is read as a 64-bit long, wrapped past that, and an
+    integer and a floating-point number are compared as two doubles, where
+    Python compares them exactly.
+    """
+
+    def as_read(number: Union[int, float]) -> Union[int, float]:
+        if isinstance(number, float):
+            return number
+        return (number + 2**63) % 2**64 - 2**63
+
+    if isinstance(earlier, bool) or isinstance(later, bool):
+        return (
+            isinstance(earlier, bool) and isinstance(later, bool) and earlier == later
+        )
+    if isinstance(earlier, (int, float)) and isinstance(later, (int, float)):
+        first, second = as_read(earlier), as_read(later)
+        if isinstance(first, float) or isinstance(second, float):
+            return float(first) == float(second)
+        return first == second
+    return isinstance(earlier, str) and isinstance(later, str) and earlier == later
+
+
 class _LoopVariables(Mapping):
     """
     A read-only view of an operator's loop variables. Reading a name that got
@@ -80,11 +122,7 @@ class _LoopVariables(Mapping):
     def __getitem__(self, name: str) -> Any:
         if name in self._conflicts:
             earlier, later = self._conflicts[name]
-            raise RuntimeError(
-                f"loop variable {name} got two different values in one iteration, "
-                f"{earlier} and {later}: a loop's variables must not change inside "
-                "its body"
-            )
+            raise _two_values_error(name, earlier, later)
         return self._values[name]
 
     def __contains__(self, name: object) -> bool:
@@ -446,6 +484,12 @@ class Operator(ABC):
     # The loop variables as they were when the operator first saw data; see
     # ``bind_loop_variables``. ``None`` until then.
     __internal_bound_loop_variables: Optional[Mapping[str, Any]] = None
+    # Each loop variable the operator requires, with the depth of the message
+    # its bound value came in and that value; see ``register_state``. ``None``
+    # until the operator binds.
+    __internal_bound_required_loop_variables: Optional[
+        Mapping[str, TypingTuple[int, Any]]
+    ] = None
     # The loop variables the operator's properties refer to, which binding
     # requires; see ``require_loop_variables``.
     __internal_required_loop_variables: Sequence[str] = ()
@@ -490,9 +534,27 @@ class Operator(ABC):
         (``StateReferenceBinding``), until a value from a smaller depth replaces
         both.
 
+        Once the operator has bound its loop variables (``bind_loop_variables``),
+        a message from the depth a loop variable it requires was bound at must
+        repeat that value, as a message to a JVM operator must repeat the value
+        of a name its setting refers to (``StateReferenceBinding.write``).
+        Otherwise registering it fails with the same error, naming the first
+        such loop variable in name order, and registers nothing of the
+        message. Two values are the same where the JVM takes them for the same
+        (``_same_on_the_jvm``).
+
         :param state: State, the state message that arrived.
         :param loop_counter: int, the message's nesting depth.
         """
+        for name, (depth, earlier) in sorted(
+            (self.__internal_bound_required_loop_variables or {}).items()
+        ):
+            if (
+                name in state
+                and depth == loop_counter
+                and not _same_on_the_jvm(earlier, state[name])
+            ):
+                raise _two_values_error(name, earlier, state[name])
         if self.__internal_loop_variables is None:
             self.__internal_loop_variables = {}
             self.__internal_loop_variable_depths = {}
@@ -564,7 +626,8 @@ class Operator(ABC):
         however many properties read it, as a JVM operator fails for it once.
         A name the operator does not require may have two values: only a read
         of it fails then, as a JVM operator fails only for a name its setting
-        refers to.
+        refers to. Once bound, a later message from the depth a required value
+        came in must repeat it (``register_state``).
         """
         if self.__internal_bound_loop_variables is not None:
             return
@@ -589,6 +652,13 @@ class Operator(ABC):
         if problems:
             raise RuntimeError("; ".join(problems))
         self.__internal_bound_loop_variables = variables
+        depths = self.__internal_loop_variable_depths or {}
+        required = list(self.__internal_required_loop_variables) + [
+            name for name, _ in self.__internal_required_loop_variable_values
+        ]
+        self.__internal_bound_required_loop_variables = {
+            name: (depths[name], variables[name]) for name in required
+        }
 
     @property
     @overrides.final
