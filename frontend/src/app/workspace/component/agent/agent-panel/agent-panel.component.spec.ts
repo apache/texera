@@ -17,6 +17,7 @@
  * under the License.
  */
 
+import { CdkScrollable, ScrollDispatcher } from "@angular/cdk/scrolling";
 import { ANIMATION_MODULE_TYPE, Component, EventEmitter, Input, Output } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
@@ -31,7 +32,7 @@ import { AgentPanelComponent } from "./agent-panel.component";
 import { AgentRegistrationComponent } from "./agent-registration/agent-registration.component";
 import { AgentChatComponent } from "./agent-chat/agent-chat.component";
 import { AgentInfo, AgentService, ModelType } from "../../../service/agent/agent.service";
-import { AgentState, ReActStep } from "../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../service/agent/agent-types";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../../common/service/workflow-persist/workflow-persist.service";
@@ -88,8 +89,6 @@ function makeAgent(id: string, overrides: Partial<AgentInfo> = {}): AgentInfo {
     id,
     name: `Agent ${id}`,
     modelType: "gpt-test",
-    isBaselineMode: false,
-    createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
   };
 }
@@ -165,6 +164,16 @@ describe("AgentPanelComponent", () => {
   }
 
   describe("initialization and agent list wiring", () => {
+    // An overlay opened inside (the agent chat's selects) follows this panel's scrolling only once
+    // the scroller is registered with the CDK's ScrollDispatcher -- the registration, not the
+    // directive's presence, is what the reposition strategy consults.
+    it("registers its scrolling container with the CDK", () => {
+      createComponent();
+      const scroller = fixture.debugElement.query(By.css("#content")).injector.get(CdkScrollable);
+
+      expect(TestBed.inject(ScrollDispatcher).scrollContainers.has(scroller)).toBe(true);
+    });
+
     it("loads the agents once on init and renders one tab per agent plus the registration tab", () => {
       agentService.agentList = [makeAgent("a"), makeAgent("b")];
       createComponent();
@@ -718,8 +727,10 @@ describe("AgentPanelComponent", () => {
     class FullMockAgentService extends MockAgentService {
       // agent-chat
       public ensureWorkflowPolling = vi.fn();
-      public getAgentState = vi.fn((): Observable<AgentState> => of(AgentState.AVAILABLE));
       public getAgentStateObservable = vi.fn((): Observable<AgentState> => of(AgentState.AVAILABLE));
+      public getConnectionStateObservable = vi.fn(
+        (): Observable<AgentConnectionState> => of(AgentConnectionState.CONNECTED)
+      );
       public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => of([]));
       public getHeadIdObservable = vi.fn((): Observable<string | null> => of(null));
       public getWorkflowObservable = vi.fn((): Observable<Workflow | null> => of(null));
@@ -728,6 +739,7 @@ describe("AgentPanelComponent", () => {
       // agent-registration
       public fetchModelTypes = vi.fn((): Observable<ModelType[]> => of([MODEL]));
       public createAgent = vi.fn();
+      public nextDefaultAgentName = vi.fn(() => "Agent 1");
     }
 
     let service: FullMockAgentService;

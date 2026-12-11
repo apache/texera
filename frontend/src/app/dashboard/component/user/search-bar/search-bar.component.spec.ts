@@ -19,8 +19,6 @@
 
 import { ComponentFixture, TestBed, fakeAsync, tick } from "@angular/core/testing";
 import { Router } from "@angular/router";
-import { RouterTestingModule } from "@angular/router/testing";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { HttpErrorResponse } from "@angular/common/http";
 import { config, of, Subject, throwError } from "rxjs";
 
@@ -77,7 +75,7 @@ describe("SearchBarComponent", () => {
     };
 
     await TestBed.configureTestingModule({
-      imports: [SearchBarComponent, NoopAnimationsModule, RouterTestingModule],
+      imports: [SearchBarComponent],
       providers: [
         { provide: SearchService, useValue: searchSpy },
         { provide: UserService, useValue: userServiceStub },

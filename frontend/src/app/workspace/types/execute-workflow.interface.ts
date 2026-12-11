@@ -129,6 +129,8 @@ export type WorkflowResultTableStats = Record<string, Record<string, Record<stri
 
 export interface WorkflowResultUpdateEvent
   extends Readonly<{
+    // the execution these updates belong to, whose pages result-service serves by this id
+    executionId: number;
     updates: WorkflowResultUpdate;
     tableStats: WorkflowResultTableStats;
   }> {}

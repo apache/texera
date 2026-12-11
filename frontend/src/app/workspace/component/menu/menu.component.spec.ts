@@ -28,8 +28,6 @@ import { take } from "rxjs/operators";
 import { WorkflowResultExportService } from "../../service/workflow-result-export/workflow-result-export.service";
 
 import { HANDOVER_DRAIN_TIMEOUT_MS, MenuComponent } from "./menu.component";
-import { WorkflowWebsocketService } from "../../service/workflow-websocket/workflow-websocket.service";
-import type { ExecutionDurationUpdateEvent } from "../../types/workflow-websocket.interface";
 import { OperatorMetadataService } from "../../service/operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "../../service/operator-metadata/stub-operator-metadata.service";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
@@ -782,7 +780,7 @@ describe("MenuComponent", () => {
       const convert = vi
         .spyOn(component["workflowToPythonService"], "convertToPython")
         .mockReturnValue(of({ type: "success", pythonCode: "print(1)" } as any));
-      const validSubgraph = vi.spyOn(validationWorkflowService, "getValidTexeraGraph");
+      const validSubgraph = vi.spyOn(validationWorkflowService, "getValidOperatorIDs");
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       validationStream$.next({ errors: {}, workflowEmpty: false });
 
@@ -1216,14 +1214,6 @@ describe("MenuComponent", () => {
   });
 
   describe("version history", () => {
-    it("onClickGetAllVersions delegates to workflowVersionService.displayWorkflowVersions", () => {
-      const displaySpy = vi.spyOn(workflowVersionService, "displayWorkflowVersions").mockImplementation(() => {});
-
-      component.onClickGetAllVersions();
-
-      expect(displaySpy).toHaveBeenCalledTimes(1);
-    });
-
     it("closeParticularVersionDisplay delegates to workflowVersionService", () => {
       const closeSpy = vi.spyOn(workflowVersionService, "closeParticularVersionDisplay").mockImplementation(() => {});
 

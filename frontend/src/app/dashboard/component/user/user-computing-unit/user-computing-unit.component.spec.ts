@@ -22,7 +22,6 @@ import { By } from "@angular/platform-browser";
 import { UserComputingUnitComponent } from "./user-computing-unit.component";
 import { ComputingUnitCreateModalComponent } from "../../../../common/component/computing-unit-create-modal/computing-unit-create-modal.component";
 import { DashboardWorkflowComputingUnit } from "../../../../common/type/workflow-computing-unit";
-import { NzCardModule } from "ng-zorro-antd/card";
 import { NzIconModule } from "ng-zorro-antd/icon";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { FileAddOutline } from "@ant-design/icons-angular/icons";
@@ -37,6 +36,19 @@ import { of } from "rxjs";
 import type { Mocked } from "vitest";
 import { CdkVirtualScrollViewport } from "@angular/cdk/scrolling";
 import { UserComputingUnitListItemComponent } from "./user-computing-unit-list-item/user-computing-unit-list-item.component";
+import { makeDashboardComputingUnit } from "../../../../common/testing/computing-unit-test-fixtures";
+
+function makeUnit(cuid: number): DashboardWorkflowComputingUnit {
+  return makeDashboardComputingUnit({
+    computingUnit: {
+      cuid,
+      name: `unit-${cuid}`,
+      type: "kubernetes",
+      uri: `uri-${cuid}`,
+      resource: { jvmMemorySize: "1Gi", shmSize: "64Mi" },
+    },
+  });
+}
 describe("UserComputingUnitComponent", () => {
   let component: UserComputingUnitComponent;
   let fixture: ComponentFixture<UserComputingUnitComponent>;
@@ -61,12 +73,7 @@ describe("UserComputingUnitComponent", () => {
         { provide: ComputingUnitStatusService, useClass: MockComputingUnitStatusService },
         ...commonTestProviders,
       ],
-      imports: [
-        UserComputingUnitComponent,
-        HttpClientTestingModule,
-        NzCardModule,
-        NzIconModule.forChild([FileAddOutline]),
-      ],
+      imports: [UserComputingUnitComponent, HttpClientTestingModule, NzIconModule.forChild([FileAddOutline])],
     }).compileComponents();
 
     fixture = TestBed.createComponent(UserComputingUnitComponent);
@@ -97,34 +104,6 @@ describe("UserComputingUnitComponent", () => {
   });
 
   describe("fetching, polling and termination", () => {
-    function makeUnit(cuid: number): DashboardWorkflowComputingUnit {
-      return {
-        computingUnit: {
-          cuid,
-          uid: 1,
-          name: `unit-${cuid}`,
-          creationTime: 0,
-          terminateTime: undefined,
-          type: "kubernetes",
-          uri: `uri-${cuid}`,
-          resource: {
-            cpuLimit: "1",
-            memoryLimit: "1Gi",
-            gpuLimit: "0",
-            jvmMemorySize: "1Gi",
-            shmSize: "64Mi",
-            nodeAddresses: [],
-          },
-        },
-        status: "Running",
-        metrics: { cpuUsage: "N/A", memoryUsage: "N/A" },
-        isOwner: true,
-        accessPrivilege: "WRITE",
-        ownerAvatar: "",
-        ownerName: "owner",
-      } as DashboardWorkflowComputingUnit;
-    }
-
     afterEach(() => {
       // ngOnInit starts a 1s interval; destroying the fixture unsubscribes it so it
       // cannot tick into a later test.
@@ -196,34 +175,6 @@ describe("UserComputingUnitComponent", () => {
    * no layout, which is why the list looked empty: the viewport measures 0px and renders no rows.
    */
   describe("rendered page", () => {
-    function makeUnit(cuid: number): DashboardWorkflowComputingUnit {
-      return {
-        computingUnit: {
-          cuid,
-          uid: 1,
-          name: `unit-${cuid}`,
-          creationTime: 0,
-          terminateTime: undefined,
-          type: "kubernetes",
-          uri: `uri-${cuid}`,
-          resource: {
-            cpuLimit: "1",
-            memoryLimit: "1Gi",
-            gpuLimit: "0",
-            jvmMemorySize: "1Gi",
-            shmSize: "64Mi",
-            nodeAddresses: [],
-          },
-        },
-        status: "Running",
-        metrics: { cpuUsage: "N/A", memoryUsage: "N/A" },
-        isOwner: true,
-        accessPrivilege: "WRITE",
-        ownerAvatar: "",
-        ownerName: "owner",
-      } as DashboardWorkflowComputingUnit;
-    }
-
     /** Renders the page with the given units and forces the virtual list to materialize its rows. */
     function renderUnits(units: DashboardWorkflowComputingUnit[]): void {
       const statusService = TestBed.inject(ComputingUnitStatusService);
