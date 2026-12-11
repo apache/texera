@@ -620,3 +620,42 @@ class TestIcebergDocumentWithMockCatalog:
         document.lock.gen_wlock.assert_called_once_with()
         document.lock.gen_rlock.assert_not_called()
         document.catalog.drop_table.assert_called_once_with("ns.tbl")
+
+    @pytest.mark.parametrize(
+        "has_snapshot, commit",
+        [(False, "append"), (True, "overwrite")],
+        ids=["empty-table", "table-with-a-snapshot"],
+    )
+    def test_replace_one_commits_under_the_write_lock(
+        self, document, has_snapshot, commit
+    ):
+        """
+        replace_one() replaces the table's contents, so like clear() it must
+        take the write lock rather than the shared read lock the readers take,
+        and hold it from loading the table through the commit. MagicMock (not
+        Mock) is required: the lock is used as a context manager.
+        """
+        events = []
+        document.lock = MagicMock()
+        write_lock = document.lock.gen_wlock.return_value
+        write_lock.__enter__.side_effect = lambda: events.append("acquire")
+        write_lock.__exit__.side_effect = lambda *exc_info: events.append("release")
+        table = Mock()
+        table.current_snapshot.return_value = Mock() if has_snapshot else None
+        table.append.side_effect = lambda row: events.append(("append", row))
+        table.overwrite.side_effect = lambda row: events.append(("overwrite", row))
+        document.catalog.load_table.side_effect = lambda identifier: (
+            events.append(("load", identifier)) or table
+        )
+        document.serde = Mock(return_value="row")
+
+        document.replace_one("item")
+
+        assert events == [
+            "acquire",
+            ("load", ("ns", "tbl")),
+            (commit, "row"),
+            "release",
+        ]
+        document.lock.gen_rlock.assert_not_called()
+        document.serde.assert_called_once_with(document.table_schema, ["item"])

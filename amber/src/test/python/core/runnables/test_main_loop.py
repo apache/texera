@@ -2504,14 +2504,7 @@ class TestMainLoop:
     def test_complete_reports_loopend_condition_error_instead_of_crashing(
         self, main_loop, monkeypatch
     ):
-        # Reviewer feedback (#discussion_r3400851492): complete() evaluates a
-        # LoopEnd's user-supplied condition() on the main loop thread, before
-        # close()/COMPLETED and outside DataProcessor's guarded executor
-        # session. A typo or undefined name in the condition would otherwise
-        # propagate through run()'s @logger.catch(reraise=True) and kill the
-        # worker thread silently. The guard must report it like a UDF error
-        # (record on the exception manager + ERROR console message +
-        # EXCEPTION_PAUSE) and skip both the loop-back edge and completion.
+        # A user condition error must hold the region before any port completes.
         class _BoomLoopEnd(LoopEndOperator):
             def __init__(self):
                 super().__init__()
@@ -2542,7 +2535,16 @@ class TestMainLoop:
         )
 
         # Must not raise: a bad condition is reported, not propagated.
-        main_loop.complete()
+        ports, _, completed = self._capture_end_channel_effects(main_loop, monkeypatch)
+        monkeypatch.setattr(
+            main_loop.context.input_manager, "all_ports_completed", lambda: True
+        )
+        monkeypatch.setattr(
+            main_loop.context.output_manager, "is_missing_output_ports", lambda: False
+        )
+        main_loop._process_end_channel()
+        assert ports == []
+        assert completed == []
 
         assert jumped == [], "must not take the loop-back edge on a failed condition"
         assert not executor.closed, "must return before completing the worker"
@@ -2557,12 +2559,7 @@ class TestMainLoop:
     def test_complete_reports_loopback_write_error_instead_of_crashing(
         self, main_loop, monkeypatch
     ):
-        # Reviewer feedback (#discussion_r3561096471): the back-edge state
-        # write in _jump_to_loop_start runs after the jump DCM, on the main
-        # loop thread, outside DataProcessor's guarded executor session. A
-        # put_one/close failure must be reported the same way as a condition
-        # error (exception manager + ERROR console message + EXCEPTION_PAUSE)
-        # and skip completion, not propagate and kill the worker thread.
+        # A failed checkpoint leaves the worker paused before it can request a jump.
         class _JumpingLoopEnd(LoopEndOperator):
             def __init__(self):
                 super().__init__()
@@ -2591,16 +2588,9 @@ class TestMainLoop:
             lambda pause_type, change_state=True: pauses.append(pause_type),
         )
 
-        class _BoomWriter:
-            def put_one(self, item):
-                raise OSError("iceberg commit failed")
-
-            def close(self):
-                pass
-
         class _Doc:
-            def writer(self, name):
-                return _BoomWriter()
+            def replace_one(self, item):
+                raise OSError("iceberg commit failed")
 
         monkeypatch.setattr(
             "core.runnables.main_loop.DocumentFactory.create_document",
@@ -2608,7 +2598,16 @@ class TestMainLoop:
         )
 
         # Must not raise: a failed back-edge write is reported, not propagated.
-        main_loop.complete()
+        ports, _, completed = self._capture_end_channel_effects(main_loop, monkeypatch)
+        monkeypatch.setattr(
+            main_loop.context.input_manager, "all_ports_completed", lambda: True
+        )
+        monkeypatch.setattr(
+            main_loop.context.output_manager, "is_missing_output_ports", lambda: False
+        )
+        main_loop._process_end_channel()
+        assert ports == []
+        assert completed == []
 
         assert not executor.closed, "must return before completing the worker"
         assert main_loop.context.exception_manager.has_exception()
@@ -2786,14 +2785,7 @@ class TestMainLoop:
     def test_loopstart_merges_unstamped_state_instead_of_forwarding_it(
         self, main_loop, monkeypatch
     ):
-        # The deliberate asymmetry with the LoopEnd branch: an UNstamped
-        # counter-0 frame at a LoopStart is MERGED into the loop variables,
-        # not forwarded. It has to be -- the back-edge writes the next
-        # iteration's variables to this LoopStart's own input-port state URI
-        # with the identical "no loop" envelope (State.to_tuple(0)), so a
-        # LoopStart cannot tell the loop's own state from an upstream/body
-        # operator's boundary state. A LoopEnd can, because its inbound loop
-        # state is always stamped.
+        # Unstamped upstream values seed the first iteration.
         class StubLoopStart(LoopStartOperator):
             def process_table(self, table, port):
                 yield
@@ -2820,6 +2812,13 @@ class TestMainLoop:
         # LoopStartOperator.process_state merges it into self.state.
         passed = main_loop.context.state_processing_manager.current_input_state
         assert passed == State({"seed": 7})
+
+        main_loop.context.is_loop_continuation = True
+        switched.clear()
+        main_loop._process_state_frame(
+            StateFrame(State({"seed": 7}), loop_counter=0, loop_start_id="")
+        )
+        assert switched == [], "a jump must not reintroduce an upstream-only seed"
 
     def test_loopend_passthrough_decrements_resets_output_and_skips_operator(
         self, main_loop, monkeypatch
@@ -2852,6 +2851,19 @@ class TestMainLoop:
         assert emitted_state["outer_var"] == "v"
         # the outer loop's id rides through unchanged
         assert emitted_id == "outer-loop"
+
+        following = StateFrame(State({"k": 3}), loop_counter=1, loop_start_id="parent")
+        main_loop._process_state_frame(following)
+        assert emitted[-1] == ({"k": 3}, 0, "parent")
+        assert reset_calls == [True], (
+            "a second enclosing frame must not clear the first"
+        )
+
+        main_loop.context.is_loop_continuation = True
+        main_loop._forwarded_enclosing_state = False  # fresh worker on a back edge
+        main_loop._process_state_frame(following)
+        assert len(emitted) == 2
+        assert reset_calls == [True]
 
     def test_loopend_consume_defers_operator_to_end_channel(
         self, main_loop, monkeypatch
@@ -3014,8 +3026,8 @@ class TestMainLoop:
 
         main_loop._jump_to_loop_start(executor, self._stub_coordinator([]))
 
-        puts = [event for event in events if event[0] == "put_one"]
-        assert puts == [("put_one", State({"i": 8}).to_tuple(0))]
+        puts = [event for event in events if event[0] == "replace_one"]
+        assert puts == [("replace_one", State({"i": 8}).to_tuple(0))]
 
     def test_loopend_forwards_unstamped_state_without_consuming(
         self, main_loop, monkeypatch
@@ -3238,33 +3250,13 @@ class TestMainLoop:
 
     @staticmethod
     def _patch_create_document(monkeypatch, write_log):
-        """Patch DocumentFactory.create_document at the symbol imported
-        into main_loop. Each call appends ``(uri, schema)`` to
-        ``write_log`` and returns an object whose ``writer(name)`` yields
-        a mock that records ``put_one`` and ``close`` calls into the
-        same list (tagged so order is observable)."""
-
-        class _Writer:
-            def __init__(self, log):
-                self._log = log
-
-            def put_one(self, item):
-                self._log.append(("put_one", item))
-
-            def close(self):
-                self._log.append(("close",))
-
         class _Doc:
-            def __init__(self, log):
-                self._log = log
-
-            def writer(self, name):
-                self._log.append(("writer", name))
-                return _Writer(self._log)
+            def replace_one(self, item):
+                write_log.append(("replace_one", item))
 
         def _create(uri, schema):
             write_log.append(("create_document", uri, schema))
-            return _Doc(write_log)
+            return _Doc()
 
         monkeypatch.setattr(
             "core.runnables.main_loop.DocumentFactory.create_document",
@@ -3275,10 +3267,7 @@ class TestMainLoop:
     def test_complete_flushes_prints_from_the_user_condition(
         self, main_loop, monkeypatch
     ):
-        # complete() flushes console messages on entry, before condition()
-        # runs, and then shuts the worker down -- so without a second flush a
-        # print() inside the user's condition would be captured and never sent.
-        #
+        # The worker must flush prints captured during the condition before shutting down.
         # Mirrors LoopEndOpDesc.generatePythonCode: the user's text goes
         # through eval_condition, i.e. eval() against a bare namespace dict --
         # NOT a method of a module-level class -- so the print executes in a
@@ -3316,6 +3305,7 @@ class TestMainLoop:
             main_loop._async_rpc_client, "coordinator_stub", lambda: _Coordinator()
         )
 
+        main_loop._finish_loop_iteration(executor)
         main_loop.complete()
 
         printed = [m for m in console_msgs if "hello from condition" in m.title]
@@ -3476,7 +3466,7 @@ class TestMainLoop:
         assert port_completed_calls == [], "no port may be reported complete"
         assert completed == [], "the worker must not complete"
 
-    def test_jump_to_loop_start_sends_rpc_then_writes_state_in_order(
+    def test_jump_to_loop_start_persists_checkpoint_before_requesting_jump(
         self, main_loop, monkeypatch
     ):
         # One shared event log for the jump RPC and the storage calls, so
@@ -3498,29 +3488,14 @@ class TestMainLoop:
 
         main_loop._jump_to_loop_start(_Executor(), _Coordinator())
 
-        assert len(events) == 5
-        # (i) The jump RPC fires before any storage event, carrying the
-        # loop_start_id we captured from the incoming StateFrame envelope
-        # -- never read off user state.
-        kind, request = events[0]
-        assert kind == "jump"
-        assert request.target_operator_id.id == "outer-loop"
-        # (ii) Then the exact iceberg write contract, in order:
-        # create_document with the state URI DERIVED from the configured base
-        # URI and State.SCHEMA, open
-        # writer("0"), a single put_one with the State as a depth-0 tuple
-        # (the back-edge fires only after the matching LoopEnd consumed at
-        # loop_counter == 0, so the next iteration starts at depth 0),
-        # then close. The tuple object's internals are exercised elsewhere.
-        assert events[1] == (
-            "create_document",
-            VFSURIFactory.state_uri("vfs:///wf/port/outer"),
-            State.SCHEMA,
-        )
-        assert events[2] == ("writer", "0")
-        assert events[3][0] == "put_one"
-        assert events[3][1] == State({"i": 7}).to_tuple(0)
-        assert events[4] == ("close",)
+        uri = VFSURIFactory.loop_checkpoint_uri("vfs:///wf/port/outer", "outer-loop")
+        assert events[:2] == [
+            ("create_document", uri, State.SCHEMA),
+            ("replace_one", State({"i": 7}).to_tuple(0)),
+        ]
+        assert len(events) == 3
+        assert events[2][0] == "jump"
+        assert events[2][1].target_operator_id.id == "outer-loop"
 
     def test_jump_to_loop_start_raises_when_uri_not_configured(
         self, main_loop, monkeypatch
@@ -3609,6 +3584,239 @@ class TestMainLoop:
         finally:
             first.executor_manager.close()
             second.executor_manager.close()
+
+    # ------------------------------------------------------------------ #
+    # Loop checkpoint on a continuation
+    #
+    # After a Loop End requests a jump, the coordinator initializes the
+    # matching Loop Start and Loop End as a loop continuation
+    # (InitializeExecutorRequest.isLoopContinuation). The Loop Start then
+    # takes its variables from the checkpoint the Loop End wrote before the
+    # jump, and the Loop End clears that checkpoint when its condition ends
+    # the loop.
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _patch_open_document(monkeypatch, checkpoint, log):
+        """Patch DocumentFactory.open_document at the symbol imported into
+        main_loop. Each call appends ``("open", uri)`` to ``log``, then raises
+        ``checkpoint`` if it is an exception, or returns a document whose
+        get() yields the rows in ``checkpoint`` and whose clear() appends
+        ``("clear",)``."""
+
+        class _Doc:
+            def get(self):
+                return iter(checkpoint)
+
+            def clear(self):
+                log.append(("clear",))
+
+        def _open(uri):
+            log.append(("open", uri))
+            if isinstance(checkpoint, Exception):
+                raise checkpoint
+            return _Doc(), State.SCHEMA
+
+        monkeypatch.setattr(
+            "core.runnables.main_loop.DocumentFactory.open_document", _open
+        )
+
+    def _give_one_finished_port(self, main_loop, mock_raw_schema):
+        """One input port whose channel has finished, and one output port, so
+        that _process_end_channel goes on to port completion and complete()."""
+        schema = Schema(raw_schema=mock_raw_schema)
+        port = PortIdentity(0, internal=False)
+        channel = self._register_input_port(main_loop, schema, port, "sender-0")
+        main_loop.context.input_manager.complete_current_port(channel)
+        main_loop.context.current_input_channel_id = channel
+        main_loop.context.output_manager.add_output_port(port, schema)
+        return port
+
+    @staticmethod
+    def _continued_loop_start(main_loop, initialization):
+        """Make the worker the Loop Start "loop-start" on a continuation, after
+        its open() ran ``initialization``, and return the executor."""
+
+        class _LoopStart(LoopStartOperator):
+            def process_table(self, table, port):
+                yield
+
+        executor = _LoopStart()
+        executor.run_initialization(initialization)
+        main_loop.context.executor_manager.executor = executor
+        main_loop.context.is_loop_continuation = True
+        # get_logical_op_id parses the canonical worker actor name.
+        main_loop.context.worker_id = "Worker:WF7-loop-start-main-0"
+        main_loop.context.loop_start_port_uris = {"loop-start": "vfs:///wf/port/start"}
+        return executor
+
+    @pytest.mark.timeout(2)
+    def test_loopstart_continuation_restores_its_checkpoint_before_emitting(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # A Loop Start captures no jump target, so it finds the checkpoint by
+        # its own logical id. The checkpoint's variables must be in place when
+        # process_input_state hands them to the loop body, and the worker then
+        # completes as usual.
+        executor = self._continued_loop_start(main_loop, "i = 0")
+        port = self._give_one_finished_port(main_loop, mock_raw_schema)
+        checkpoint = State({"i": 1, "total": 5})
+        storage = []
+        self._patch_open_document(monkeypatch, [checkpoint.to_tuple(0)], storage)
+        ports, _, completed = self._capture_end_channel_effects(main_loop, monkeypatch)
+        emitted = []
+        monkeypatch.setattr(
+            main_loop,
+            "process_input_state",
+            lambda *args, **kwargs: emitted.append(State(executor.state)),
+        )
+
+        main_loop._process_end_channel()
+
+        uri = VFSURIFactory.loop_checkpoint_uri("vfs:///wf/port/start", "loop-start")
+        assert storage == [("open", uri)]
+        assert emitted == [checkpoint]
+        assert ports == [
+            PortCompletedRequest(port_id=port, input=True),
+            PortCompletedRequest(port_id=port, input=False),
+        ]
+        assert completed == [True]
+
+    @pytest.mark.timeout(2)
+    def test_loopstart_continuation_does_not_bring_back_a_deleted_name(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # Opening this worker re-ran Initialization `x = 1; i = 0`, but the
+        # previous Update ran `i += 1; del x`, so the checkpoint holds only i.
+        # The checkpoint replaces the variables; merging it into them would
+        # bring x back.
+        executor = self._continued_loop_start(main_loop, "x = 1\ni = 0")
+        self._give_one_finished_port(main_loop, mock_raw_schema)
+        self._patch_open_document(monkeypatch, [State({"i": 1}).to_tuple(0)], [])
+        self._capture_end_channel_effects(main_loop, monkeypatch)
+        emitted = []
+        monkeypatch.setattr(
+            main_loop,
+            "process_input_state",
+            lambda *args, **kwargs: emitted.append(State(executor.state)),
+        )
+
+        main_loop._process_end_channel()
+
+        assert emitted == [State({"i": 1})]
+
+    @pytest.mark.timeout(2)
+    @pytest.mark.parametrize(
+        "checkpoint, error",
+        [
+            (OSError("no checkpoint table"), "OSError"),
+            (0, "ValueError"),
+            (2, "ValueError"),
+        ],
+        ids=["read-raises", "no-row", "two-rows"],
+    )
+    def test_loopstart_continuation_pauses_when_its_checkpoint_cannot_be_read(
+        self, main_loop, monkeypatch, mock_raw_schema, checkpoint, error
+    ):
+        # A continuation takes its variables only from a checkpoint of exactly
+        # one row. Otherwise the Loop Start reports the error and pauses before
+        # it emits any variables or reports a port complete, so the region is
+        # held instead of finishing (region completion is port-based).
+        executor = self._continued_loop_start(main_loop, "i = 0")
+        self._give_one_finished_port(main_loop, mock_raw_schema)
+        if not isinstance(checkpoint, Exception):
+            checkpoint = [State({"i": 1}).to_tuple(0)] * checkpoint
+        self._patch_open_document(monkeypatch, checkpoint, [])
+        ports, closed, completed = self._capture_end_channel_effects(
+            main_loop, monkeypatch
+        )
+        emitted = []
+        monkeypatch.setattr(
+            main_loop, "process_input_state", lambda *a, **k: emitted.append(True)
+        )
+        console_msgs = []
+        pauses = []
+        monkeypatch.setattr(
+            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
+        )
+        monkeypatch.setattr(
+            main_loop.context.pause_manager,
+            "pause",
+            lambda pause_type, change_state=True: pauses.append(pause_type),
+        )
+
+        main_loop._process_end_channel()
+
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
+        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
+        assert len(error_msgs) == 1
+        assert error in error_msgs[0].title
+        assert emitted == [], "the Loop Start must not emit its variables"
+        assert (ports, closed, completed) == ([], [], [])
+        assert executor.state == State({"i": 0})
+
+    def _end_the_loop_at_end_channel(self, main_loop, monkeypatch, mock_raw_schema):
+        """Finish the only input port of the Loop End of loop "loop-start",
+        whose condition is false, and return its storage and coordinator calls
+        in order."""
+        main_loop.context.executor_manager.executor = _FalseLoopEnd()
+        main_loop._loop_start_id = "loop-start"
+        main_loop.context.loop_start_port_uris = {"loop-start": "vfs:///wf/port/start"}
+        self._give_one_finished_port(main_loop, mock_raw_schema)
+        calls = []
+        self._patch_create_document(monkeypatch, calls)
+        self._patch_open_document(monkeypatch, [], calls)
+        _, _, completed = self._capture_end_channel_effects(main_loop, monkeypatch)
+
+        class _Coordinator:
+            def port_completed(self, request):
+                calls.append(("port_completed", request.input))
+
+            def jump_to_operator_region(self, request):
+                calls.append(("jump", request.target_operator_id.id))
+
+        monkeypatch.setattr(
+            main_loop._async_rpc_client, "coordinator_stub", lambda: _Coordinator()
+        )
+
+        main_loop._process_end_channel()
+
+        assert completed == [True]
+        return calls
+
+    @pytest.mark.timeout(2)
+    def test_loopend_clears_its_checkpoint_when_a_continuation_ends_the_loop(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # An earlier jump wrote the checkpoint. When the condition is false on
+        # a continuation, the Loop End drops it before any port completes,
+        # since a completion can start another region.
+        main_loop.context.is_loop_continuation = True
+
+        calls = self._end_the_loop_at_end_channel(
+            main_loop, monkeypatch, mock_raw_schema
+        )
+
+        uri = VFSURIFactory.loop_checkpoint_uri("vfs:///wf/port/start", "loop-start")
+        assert calls == [
+            ("open", uri),
+            ("clear",),
+            ("port_completed", True),
+            ("port_completed", False),
+        ]
+
+    @pytest.mark.timeout(2)
+    def test_loopend_leaves_the_checkpoint_alone_when_its_first_iteration_ends(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # A loop whose condition is false on its first iteration never jumped,
+        # so no checkpoint exists: the Loop End neither writes, opens nor
+        # clears one.
+        calls = self._end_the_loop_at_end_channel(
+            main_loop, monkeypatch, mock_raw_schema
+        )
+
+        assert calls == [("port_completed", True), ("port_completed", False)]
 
     # ------------------------------------------------------------------ #
     # Deferred loop consume: the "nothing was stashed" shape
