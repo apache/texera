@@ -53,16 +53,18 @@ class IfOpExec(descString: String) extends OperatorExecutor {
 
   // Before any state arrives, a tuple takes the true port. Once states arrived, a tuple fails
   // while none of them has set the route by the condition, instead of taking a route the condition
-  // never chose: no state carried it, or the value it carried was not a Boolean.
+  // never chose: no state carried it, or the value it carried was not a Boolean. The error names
+  // the Condition State setting, which applies inside a loop and outside one.
   override def processTupleMultiPort(
       tuple: Tuple,
       port: Int
   ): Iterator[(TupleLike, Option[PortIdentity])] = {
     if (stateArrived && !conditionArrived) {
+      val name = desc.conditionName
       throw new IllegalStateException(
-        s"the If's condition refers to loop variable ${desc.conditionName}, but " +
-          nonBooleanCondition.fold("no state message carried it")(value =>
-            s"its value $value, a ${value.getClass.getSimpleName}, is not a Boolean"
+        s"the If's Condition State is $name, but " +
+          nonBooleanCondition.fold(s"no state message carried $name")(value =>
+            s"$name is $value, a ${value.getClass.getSimpleName}, not a Boolean"
           )
       )
     }
