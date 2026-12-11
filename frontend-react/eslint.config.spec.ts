@@ -36,6 +36,9 @@ async function errorsIn(path: string, text: string): Promise<(string | null)[]> 
 /** A component that puts the classes on an element. */
 const withClasses = (classes: string) => `export const Example = () => <div className="${classes}" />;\n`;
 
+/** A component that puts the style on an element. */
+const withStyle = (style: string) => `export const Example = () => <div style={${style}} />;\n`;
+
 const restricted = "better-tailwindcss/no-restricted-classes";
 const unknown = "better-tailwindcss/no-unknown-classes";
 
@@ -78,6 +81,36 @@ describe("eslint.config", () => {
       "rejects %j, which the theme does not have",
       async classes => {
         expect(await errorsIn(page, withClasses(classes))).toEqual([unknown]);
+      }
+    );
+
+    it.each([
+      "bg-(--made-up)",
+      "bg-(--primary)",
+      "rounded-(--radius)",
+      "hover:text-(--foreground)",
+      "bg-primary/(--alpha)",
+    ])("rejects the CSS variable in parentheses of %j", async classes => {
+      expect(await errorsIn(page, withClasses(classes))).toEqual([restricted]);
+    });
+
+    it.each([
+      '{ color: "#1890ff" }',
+      '{ backgroundColor: "white" }',
+      '{ fill: "currentColor" }',
+      "{ borderRadius: 7 }",
+      '{ borderTopLeftRadius: "4px" }',
+      '{ border: "1px solid #d9d9d9" }',
+      '{ boxShadow: "0 0 0 1px rgb(0 0 0 / 10%)" }',
+      '{ "--primary": "oklch(0.5 0.1 220)" }',
+    ])("rejects the color or radius in the style %s", async style => {
+      expect(await errorsIn(page, withStyle(style))).toEqual(["no-restricted-syntax"]);
+    });
+
+    it.each(['{ transform: "translate(12px, 40px)" }', "{ left: window.scrollX }", '{ "--sidebar-width": "16rem" }'])(
+      "accepts the style %s, which sets no color or radius",
+      async style => {
+        expect(await errorsIn(page, withStyle(style))).toEqual([]);
       }
     );
 

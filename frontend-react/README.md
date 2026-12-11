@@ -163,14 +163,16 @@ Then:
 
 ### What `yarn lint` rejects
 
-| Rejected                        | Example                                             | Use instead                                        |
-| ------------------------------- | --------------------------------------------------- | -------------------------------------------------- |
-| A value in square brackets      | `bg-[#1890ff]`, `rounded-[7px]`, `w-[137px]`        | `bg-primary`, `rounded-md`, `w-36`, or a new token |
-| A class the theme does not have | `bg-blue-500`, `text-white`, misspelled `bg-primry` | A class that comes from a token                    |
-| A stylesheet import             | `import "./dataset-card.css"`                       | Tailwind classes in `className`                    |
-| Another stylesheet              | `src/routes/datasets.css`                           | Tailwind classes in `className`                    |
+| Rejected                        | Example                                             | Use instead                           |
+| ------------------------------- | --------------------------------------------------- | ------------------------------------- |
+| A value in square brackets      | `bg-[#1890ff]`, `rounded-[7px]`, `w-[137px]`        | `bg-primary`, `rounded-md`, `w-36`    |
+| A CSS variable in parentheses   | `bg-(--brand-blue)`                                 | `bg-primary`                          |
+| A class the theme does not have | `bg-blue-500`, `text-white`, misspelled `bg-primry` | A class that comes from a token       |
+| A color or a radius in `style`  | `style={{ color: "#1890ff", borderRadius: 7 }}`     | `className="text-primary rounded-md"` |
+| A stylesheet import             | `import "./dataset-card.css"`                       | Tailwind classes in `className`       |
+| Another stylesheet              | `src/routes/datasets.css`                           | Tailwind classes in `className`       |
 
-Square brackets in a variant, as in `data-[size=sm]:flex`, select an element and are allowed. In `src/components/ui/`, a layout value in square brackets such as `grid-cols-[1fr_auto]` is allowed too, because shadcn/ui generates them. A color or a radius in square brackets is rejected there as well.
+Square brackets in a variant, as in `data-[size=sm]:flex`, select an element and are allowed. In `src/components/ui/`, a layout value in square brackets such as `grid-cols-[1fr_auto]`, or a layout variable such as `p-(--card-spacing)`, is allowed too, because shadcn/ui generates them. A color or a radius in square brackets is rejected there as well. A `style` prop that sets neither a color nor a radius, such as the position of a dragged panel, is allowed everywhere.
 
 `eslint.config.spec.ts` tests these rules.
 

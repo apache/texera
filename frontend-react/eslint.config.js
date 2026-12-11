@@ -31,7 +31,14 @@ import tseslint from "typescript-eslint";
 // brackets at the end of a class, so it leaves variants alone, such as the one in data-[size=sm]:flex.
 const arbitraryValue = {
   pattern: "^\\S*\\](\\/[^:\\s]*)?!?$",
-  message: '"$0" sets a value in square brackets. Use a class of the theme, or add a token to src/styles/tokens.css.',
+  message: '"$0" sets a value in square brackets. Use a class of the theme, such as bg-primary or w-36.',
+};
+
+// A class that reads a CSS variable, such as bg-(--my-color). It is short for bg-[var(--my-color)], so it
+// sets a value of its own just as a class with square brackets does.
+const variableValue = {
+  pattern: "^\\S*\\)(\\/[^:\\s]*)?!?$",
+  message: '"$0" reads a CSS variable. Use a class of the theme, such as bg-primary.',
 };
 
 // A color written out inside a class, such as #1890ff, rgb(...) or oklch(...).
@@ -47,6 +54,18 @@ const arbitraryRadius = {
   message: '"$0" sets a radius in square brackets. Use a radius of the theme, such as rounded-md.',
 };
 
+// A color or a corner radius in a style prop, such as style={{ color: "#1890ff" }}. It matches a property
+// that sets a color or a radius, and a color written out in any property, as in border: "1px solid #ccc".
+// A style prop that sets neither, such as the position of a dragged panel, is allowed.
+const styleColorOrRadius = {
+  selector:
+    'JSXAttribute[name.name="style"] Property:matches(' +
+    "[key.name=/^(background|fill|stroke)$|[cC]olor$|[rR]adius$/], " +
+    "[value.value=/#[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|\\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\(/])",
+  message:
+    "Do not set a color or a corner radius in style. Use the class of a token, such as text-primary or rounded-lg.",
+};
+
 // Reports every file it is given. Used below on stylesheets, which ESLint cannot parse and need not.
 const rejectStylesheet = {
   meta: { name: "texera/reject-stylesheet" },
@@ -57,8 +76,7 @@ const rejectStylesheet = {
     {
       ruleId: "texera/no-component-stylesheet",
       severity: 2,
-      message:
-        "Do not add a stylesheet. Style the component with Tailwind classes. A design value goes in src/styles/tokens.css.",
+      message: "Do not add a stylesheet. Style the component with Tailwind classes.",
       line: 1,
       column: 1,
     },
@@ -92,8 +110,11 @@ export default defineConfig([
       // A class must exist in the theme. This rejects a misspelled class and, because globals.css removes
       // Tailwind's built-in colors, a color that is not a token, such as bg-blue-500.
       "better-tailwindcss/no-unknown-classes": "error",
-      // A class takes its value from the theme. It does not set one of its own, as bg-[#1890ff] does.
-      "better-tailwindcss/no-restricted-classes": ["error", { restrict: [arbitraryValue] }],
+      // A class takes its value from the theme. It does not set one of its own, as bg-[#1890ff] and
+      // bg-(--my-color) do.
+      "better-tailwindcss/no-restricted-classes": ["error", { restrict: [arbitraryValue, variableValue] }],
+      // A style prop does not set a color or a radius either.
+      "no-restricted-syntax": ["error", styleColorOrRadius],
       // The app has one stylesheet, src/styles/globals.css. A component imports no stylesheet of its own.
       // An import that ends in "?raw" is allowed: it gives the text of the file and styles nothing.
       "no-restricted-imports": [
@@ -111,7 +132,8 @@ export default defineConfig([
   },
   {
     // The components that the shadcn CLI generates. They set layout values in square brackets, such as
-    // grid-cols-[1fr_auto], so only a color or a radius in square brackets is an error here.
+    // grid-cols-[1fr_auto], and read layout variables, such as p-(--card-spacing). So only a color or a
+    // radius in square brackets is an error here.
     files: ["src/components/ui/**/*.{ts,tsx}"],
     rules: {
       "better-tailwindcss/no-restricted-classes": ["error", { restrict: [colorLiteral, arbitraryRadius] }],
