@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 from threading import Thread
+from types import SimpleNamespace
 
 from core.models import (
     DataFrame,
@@ -43,7 +44,6 @@ from core.models.internal_queue import (
 from core.models.operator import LoopEndOperator, LoopStartOperator
 from core.storage.vfs_uri_factory import VFSURIFactory
 from core.runnables import MainLoop
-from core.runnables import main_loop as main_loop_module
 from core.util import set_one_of
 from proto.org.apache.texera.amber.core import (
     ActorVirtualIdentity,
@@ -117,12 +117,30 @@ class EmptyOnFinishOperator(UDFOperatorV2):
         yield
 
 
-class StateEditingOperator(UDFOperatorV2):
-    # Overrides process_state, as a UDF that edits the state does. The tests
-    # that use it stand in for the callback themselves, so what it returns
-    # here does not matter; that it is not the default does.
+class RecordingOperator(UDFOperatorV2):
+    # Records the port and a copy of each state its process_state gets, and
+    # hands the state back, as the default process_state does.
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
     def process_state(self, state, port):
+        self.calls.append((port, dict(state)))
         return state
+
+    def process_tuple(self, tuple_, port):
+        yield tuple_
+
+
+class AddingOperator(UDFOperatorV2):
+    # A UDF whose process_state returns only the names `add` computes from the
+    # state it gets, as a body operator that sends new names does.
+    def __init__(self, add):
+        super().__init__()
+        self._add = add
+
+    def process_state(self, state, port):
+        return State(self._add(state))
 
     def process_tuple(self, tuple_, port):
         yield tuple_
@@ -2676,7 +2694,7 @@ class TestMainLoop:
 
         Each `emitted` entry is (state, loop_counter, loop_start_id) so tests
         can assert the loop metadata the runtime attaches to the StateFrame
-        envelope. The emit stub mirrors the real 4-arg
+        envelope. The emit stub mirrors the real 3-arg
         `OutputManager.emit_state` signature, so a signature drift between the
         runtime and the manager fails here instead of being masked.
         `reset_calls` records each `output_manager.reset_output_storage()` call
@@ -2697,14 +2715,14 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "emit_state",
-            lambda state, loop_counter, loop_start_id="", message_id="": (
+            lambda state, loop_counter, loop_start_id="": (
                 emitted.append((state, loop_counter, loop_start_id)) or []
             ),
         )
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "save_state_to_storage_if_needed",
-            lambda state, loop_counter, loop_start_id="", message_id="": None,
+            lambda state, loop_counter, loop_start_id="": None,
         )
         return emitted, switched, reset_calls
 
@@ -2855,12 +2873,7 @@ class TestMainLoop:
 
         incoming = State({"i": 42, "acc": [1, 2, 3]})
         main_loop._process_state_frame(
-            StateFrame(
-                incoming,
-                loop_counter=0,
-                loop_start_id="outer-loop",
-                message_id="loop-start-1",
-            )
+            StateFrame(incoming, loop_counter=0, loop_start_id="outer-loop")
         )
 
         # At consume: state collected, operator NOT invoked, table NOT read yet
@@ -2900,9 +2913,7 @@ class TestMainLoop:
             main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
         )
         pending = State({"i": 7})
-        main_loop._process_state_frame(
-            StateFrame(pending, loop_start_id="loop", message_id="loop-start-1")
-        )
+        main_loop._process_state_frame(StateFrame(pending, loop_start_id="loop"))
         seen = []
         monkeypatch.setattr(
             executor,
@@ -2960,9 +2971,7 @@ class TestMainLoop:
             main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
         )
         pending = State({"i": 7})
-        main_loop._process_state_frame(
-            StateFrame(pending, loop_start_id="outer-loop", message_id="loop-start-1")
-        )
+        main_loop._process_state_frame(StateFrame(pending, loop_start_id="outer-loop"))
 
         main_loop._consume_pending_loop_state(executor)
 
@@ -3115,22 +3124,15 @@ class TestMainLoop:
     ):
         # A loop body may branch and converge on the Loop End, so its input
         # port takes fan-in. Every reader on that port replays its own
-        # branch's states, so the same message arrives once per branch, each
-        # copy with the id it was issued with. Here one branch also changed the
-        # loop's state, which makes a new message, and the slow branch's copy
-        # of the first message arrives last: it must be dropped instead of
-        # undoing the change. Assert through the whole deferred path, not just
-        # the stash.
+        # branch's states, so Loop Start's state arrives once per branch, and
+        # here one branch's operator also added a name to it. The copies merge
+        # as no-ops, whichever arrives last, and the update runs once, on
+        # every name. Assert through the whole deferred path, not just the
+        # collection.
         executor = _FalseLoopEnd()
         main_loop.context.executor_manager.executor = executor
-        self._give_output_port(main_loop)
         emitted, switched, reset_calls = self._capture_state_emit(
             main_loop, monkeypatch
-        )
-        monkeypatch.setattr(
-            main_loop.context.state_processing_manager,
-            "get_output_state",
-            lambda: None,
         )
         monkeypatch.setattr(
             main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
@@ -3140,21 +3142,14 @@ class TestMainLoop:
             executor, "process_state", lambda st, port: consumed.append((st, port))
         )
 
-        changed = State({"i": 43})
-
-        def deliver(state, message_id):
+        def deliver(values):
             main_loop._process_state_frame(
-                StateFrame(
-                    state,
-                    loop_counter=0,
-                    loop_start_id="outer-loop",
-                    message_id=message_id,
-                )
+                StateFrame(State(values), loop_counter=0, loop_start_id="outer-loop")
             )
 
-        deliver(State({"i": 42}), "loop-start-A")  # the fast branch's copy
-        deliver(changed, "issued-B")  # a body operator changed the state
-        deliver(State({"i": 42}), "loop-start-A")  # the slow branch's copy
+        deliver({"i": 42})  # the fast branch's copy
+        deliver({"i": 42, "half": 21})  # a body operator added half
+        deliver({"i": 42})  # the slow branch's copy
 
         assert emitted == [], "a consume emits nothing downstream, copy or not"
         assert reset_calls == []
@@ -3163,398 +3158,396 @@ class TestMainLoop:
         main_loop._consume_pending_loop_state(executor)
 
         assert switched == [], "the deferred consume does not switch context"
-        assert consumed == [(changed, 0)], "the operator must update exactly once"
+        assert consumed == [(State({"i": 42, "half": 21}), 0)], (
+            "the operator must update exactly once, on every name"
+        )
 
     # ------------------------------------------------------------------ #
-    # Message identity
+    # Loop variables, set once per iteration
     #
-    # Every state message carries the id it was issued with, and its copies
-    # keep it. A worker with an output port processes the first copy of an
-    # id and drops the rest; a Loop End collects every distinct message of
-    # its loop until its input ends. A worker that reads one input port
-    # before it has output ports (a port another of its ports depends on)
-    # processes what arrives there without recording the id, so the copy on
-    # its other port is processed again and sent on.
+    # A worker keeps, per loop depth, the value of each name the loop's
+    # states (the ones stamped with their Loop Start) carried in the
+    # iteration it runs: a name it does not hold yet is added, an equal
+    # value changes nothing, and another value fails where it arrives. A
+    # loop's state that brings no name new to its input port is a copy and
+    # is dropped. A body operator sends its loop's state on, with the names
+    # its process_state adds, and fails when process_state changes one. A
+    # Loop End merges every state of its loop the same way, stamped or
+    # not, and saves Loop Start's names, which Loop Start's state lists
+    # under __loop_variables__, and the names its update binds.
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _give_output_port(runtime):
-        """Give ``runtime`` an output port, as the engine does before a worker
-        reads any port whose output it sends on: only a worker with an output
-        port records the ids of the messages it processes."""
-        runtime.context.output_manager.add_output_port(
-            PortIdentity(0, internal=False), Schema()
+    def _conflict(name, earlier, later):
+        return (
+            f"loop variable {name} got two different values in one iteration, "
+            f"{earlier} and {later}: a loop's variables must not change inside "
+            "its body"
         )
-
-    def test_a_copy_of_a_processed_message_is_dropped_before_the_callback(
-        self, main_loop, monkeypatch
-    ):
-        # Two body branches meet at this operator: Loop Start's message A
-        # arrives once per branch, and one branch has meanwhile sent a new
-        # message B. The late copy of A must neither run the callback again
-        # nor undo B's value; a distinct message C with an equal value is
-        # still processed.
-        main_loop.context.executor_manager.executor = EmptyOnFinishOperator()
-        self._give_output_port(main_loop)
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        processed = []
-        monkeypatch.setattr(
-            main_loop, "process_input_state", lambda **kwargs: processed.append(kwargs)
-        )
-        original = StateFrame(State({"K": 2}), loop_start_id="loop", message_id="A")
-        changed = StateFrame(State({"K": 3}), loop_start_id="loop", message_id="B")
-        equal_but_distinct = StateFrame(
-            State({"K": 3}), loop_start_id="loop", message_id="C"
-        )
-
-        for frame in (original, changed, equal_but_distinct, original):
-            main_loop._process_state_frame(frame)
-
-        assert [kwargs["input_message_id"] for kwargs in processed] == ["A", "B", "C"]
-        assert main_loop.context.state_processing_manager.current_input_state == {
-            "K": 3
-        }
-
-    @pytest.mark.parametrize("loop_start_id", ["loop", ""])
-    @pytest.mark.parametrize("change_value", [None, 3, 2.0, True])
-    def test_forwarding_keeps_the_message_id_and_a_change_issues_a_new_one(
-        self, main_loop, monkeypatch, change_value, loop_start_id
-    ):
-        # An operator whose process_state hands its input state on unchanged
-        # forwards the same message, so its copies still count once
-        # downstream. Changing a value makes a new message, also in place on
-        # the very state it got, and also when Python equality cannot tell the
-        # values apart (2.0 == 2) but their serialized forms differ. A change
-        # does not replace a loop's message (one stamped with its Loop
-        # Start): that goes on unchanged first, under its id, with the values
-        # it arrived with, at the depth it arrived at, as the change does. A
-        # state an operator produces at start or finish is a new message too.
-        # The network copy and the stored copy carry the same id.
-        depth = 2 if loop_start_id else 0
-        main_loop.context.executor_manager.executor = StateEditingOperator()
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        sent, saved = [], []
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, depth, owner, identity: sent.append(
-                StateFrame(State(state), depth, owner, identity)
-            )
-            or [],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, depth, owner, identity: saved.append(identity),
-        )
-        manager = main_loop.context.state_processing_manager
-
-        def callback():
-            state = manager.get_input_state()
-            if change_value is not None:
-                state["K"] = change_value  # in place, as a user callback may
-            manager.current_output_state = state
-
-        monkeypatch.setattr(main_loop, "_switch_context", callback)
-        main_loop._process_state_frame(
-            StateFrame(State({"K": 2}), depth, loop_start_id, "A")
-        )
-        if change_value is None:
-            assert [(frame.message_id, frame.frame) for frame in sent] == [
-                ("A", {"K": 2})
-            ]
-        else:
-            *sent_before, change = sent
-            assert [(frame.message_id, frame.frame) for frame in sent_before] == (
-                [("A", {"K": 2})] if loop_start_id else []
-            )
-            assert all(type(frame.frame["K"]) is int for frame in sent_before)
-            assert change.message_id not in ("", "A")
-            assert change.frame == {"K": change_value}
-            assert type(change.frame["K"]) is type(change_value)
-        assert {frame.loop_start_id for frame in sent} == {loop_start_id}
-        assert {frame.loop_counter for frame in sent} == {depth}
-        assert saved == [frame.message_id for frame in sent]
-
-        monkeypatch.setattr(main_loop, "_switch_context", lambda: None)
-        manager.current_output_state = State({"score": 0.4})
-        main_loop.process_input_state()  # produce_state_on_finish output
-        *earlier, finish = sent
-        assert finish.message_id not in {"", *(frame.message_id for frame in earlier)}
-        assert saved == [frame.message_id for frame in sent]
-
-    def test_a_default_pass_through_keeps_the_id_without_serializing(
-        self, main_loop, monkeypatch
-    ):
-        # Reviewer feedback on #9366 (#discussion_r4520689444): an operator
-        # that keeps the default process_state hands back the very state it
-        # got, so what it sends on is the same message, and its id is kept
-        # without writing either state out as JSON to compare them.
-        serialized = []
-
-        class _CountingState(State):
-            def to_json(self):
-                serialized.append(True)
-                return super().to_json()
-
-        main_loop.context.executor_manager.executor = EmptyOnFinishOperator()
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        sent = []
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, depth, owner, identity: sent.append(identity) or [],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, depth, owner, identity: None,
-        )
-        manager = main_loop.context.state_processing_manager
-
-        def default_process_state():
-            manager.current_output_state = manager.get_input_state()
-
-        monkeypatch.setattr(main_loop, "_switch_context", default_process_state)
-        main_loop._process_state_frame(
-            StateFrame(_CountingState({"K": 2}), 0, "loop", "A")
-        )
-
-        assert sent == ["A"]
-        assert serialized == []
-
-    def test_a_state_handed_back_with_its_keys_reordered_is_the_same_message(
-        self, main_loop, monkeypatch
-    ):
-        # The order of a dict's keys says nothing about its values: an
-        # operator that hands the state back with its keys in another order,
-        # in a nested dict too, sends the same message on, under its id, and
-        # no change after it.
-        main_loop.context.executor_manager.executor = StateEditingOperator()
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        sent = []
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, depth, owner, identity: sent.append(identity) or [],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, depth, owner, identity: None,
-        )
-        manager = main_loop.context.state_processing_manager
-
-        def reorder():
-            state = manager.get_input_state()
-            manager.current_output_state = State(
-                {"cfg": {"b": 2, "a": 1}, "x": state["x"]}
-            )
-
-        monkeypatch.setattr(main_loop, "_switch_context", reorder)
-        main_loop._process_state_frame(
-            StateFrame(State({"x": 1, "cfg": {"a": 1, "b": 2}}), 0, "loop", "A")
-        )
-
-        assert sent == ["A"]
-
-    @pytest.mark.parametrize("loop_start_id", ["loop", ""])
-    def test_a_loops_own_message_goes_on_when_process_state_returns_none(
-        self, main_loop, monkeypatch, loop_start_id
-    ):
-        # Body operators send their loop's message on: a process_state that
-        # returns None for a state stamped with its Loop Start still has that
-        # message sent on unchanged, under its id, at the depth it arrived at
-        # and with the values it arrived with, even after the callback changed
-        # them in place. A state without the stamp is not sent on.
-        main_loop.context.executor_manager.executor = StateEditingOperator()
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        sent, saved = [], []
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, depth, owner, identity: sent.append(
-                (State(state), depth, owner, identity)
-            )
-            or [],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, depth, owner, identity: saved.append(identity),
-        )
-        manager = main_loop.context.state_processing_manager
-
-        def returns_none():
-            manager.get_input_state()["K"] = 3
-            manager.current_output_state = None
-
-        monkeypatch.setattr(main_loop, "_switch_context", returns_none)
-        main_loop._process_state_frame(
-            StateFrame(State({"K": 2}), 2, loop_start_id, "A")
-        )
-
-        expected = [({"K": 2}, 2, "loop", "A")] if loop_start_id else []
-        assert sent == expected
-        assert saved == [identity for *_, identity in expected]
-
-    def test_a_process_state_that_raises_sends_the_loops_message_nowhere(
-        self, main_loop, monkeypatch
-    ):
-        # A process_state that raises returns nothing: the error is reported
-        # and the loop's message it got is not sent on.
-        main_loop.context.executor_manager.executor = StateEditingOperator()
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        sent = []
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, depth, owner, identity: sent.append(identity) or [],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, depth, owner, identity: None,
-        )
-        manager = main_loop.context.state_processing_manager
-
-        def raises():
-            # What DataProcessor's executor session does with the error.
-            manager.get_input_state()
-            main_loop.context.report_exception(ValueError("bad state"))
-
-        monkeypatch.setattr(main_loop, "_switch_context", raises)
-        main_loop._process_state_frame(StateFrame(State({"K": 2}), 0, "loop", "A"))
-
-        assert main_loop.context.exception_manager.has_exception()
-        assert sent == []
-
-    @pytest.mark.parametrize("returns_none", [True, False])
-    def test_a_process_state_set_on_the_operator_object_is_not_the_default(
-        self, monkeypatch, returns_none
-    ):
-        # A process_state assigned to the operator object instead of defined
-        # on its class is not the default either. For a loop's message, one
-        # that returns None still has the message sent on, under its id, and
-        # one that changes the message in place sends it on unchanged first,
-        # under its id, and the change after it, as a new message.
-        executor = EmptyOnFinishOperator()
-
-        def process_state(state, port):
-            state["x"] = 9
-            return None if returns_none else state
-
-        executor.process_state = process_state
-        loop_start = StateFrame(State({"i": 0, "x": 1}), 0, "loop", "loop-start-A")
-
-        sent = self._run_body_worker(monkeypatch, executor, [loop_start])
-
-        assert [(frame.message_id, frame.frame) for frame in sent[:1]] == [
-            ("loop-start-A", {"i": 0, "x": 1})
-        ]
-        assert [frame.frame for frame in sent[1:]] == (
-            [] if returns_none else [{"i": 0, "x": 9}]
-        )
-        assert all(frame.message_id not in ("", "loop-start-A") for frame in sent[1:])
-        assert {(frame.loop_counter, frame.loop_start_id) for frame in sent} == {
-            (0, "loop")
-        }
 
     @staticmethod
-    def _run_body_worker(monkeypatch, executor, frames):
-        """Hand ``frames`` to a fresh worker running ``executor``, which
-        registers each state and runs its process_state on it, as the
-        DataProcessor does, and return the state frames the worker sends. Each
-        frame arrives as a copy of its own, as off the wire."""
+    def _change(name, earlier, later):
+        return (
+            f"process_state changed loop variable {name} from {earlier} to "
+            f"{later}: a loop's variables must not change inside its body; send "
+            "the new value under a new name"
+        )
+
+    @staticmethod
+    def _reported(runtime, errors):
+        """The messages of the errors ``runtime`` reported go to ``errors``;
+        without that list, the worker must have reported none."""
+        reported = [
+            str(info[1]) for info in runtime.context.exception_manager.exc_info_history
+        ]
+        if errors is None:
+            assert reported == [], reported
+        else:
+            errors.extend(reported)
+
+    @staticmethod
+    def _run_operator_on(runtime, executor, monkeypatch):
+        """Stand in for the DataProcessor thread of ``runtime``: register each
+        state with its depth and run ``executor``'s process_state on it, on the
+        input port it arrived on, reporting what it raises."""
+        manager = runtime.context.state_processing_manager
+
+        def run_operator():
+            state = manager.get_input_state()
+            try:
+                executor.register_state(state, manager.current_input_loop_counter)
+                manager.current_output_state = executor.process_state(
+                    state, runtime.context.tuple_processing_manager.get_input_port_id()
+                )
+            except Exception as err:
+                runtime.context.report_exception(err)
+
+        monkeypatch.setattr(runtime, "_switch_context", run_operator)
+
+    @staticmethod
+    def _off_the_wire(frame):
+        """A copy of ``frame``, as a worker gets one off the wire."""
+        return StateFrame(
+            State.from_json(frame.frame.to_json()),
+            frame.loop_counter,
+            frame.loop_start_id,
+        )
+
+    def _run_body_worker(self, monkeypatch, executor, frames, errors=None):
+        """Hand ``frames`` to a fresh worker running ``executor``, on its input
+        port 0, each as a copy off the wire, and return the state frames the
+        worker sends. The messages of the errors the worker reports go to
+        ``errors``; without that list, it must report none."""
         runtime = MainLoop("Worker:WF7-body-main-0", InternalQueue(), InternalQueue())
         try:
             runtime.context.executor_manager.executor = executor
-            TestMainLoop._give_output_port(runtime)
             sent = []
             monkeypatch.setattr(runtime, "_check_and_process_control", lambda: None)
+            monkeypatch.setattr(runtime, "_send_console_message", lambda msg: None)
             monkeypatch.setattr(
                 runtime.context.output_manager,
                 "emit_state",
-                lambda state, depth, owner, identity: sent.append(
-                    StateFrame(State.from_json(state.to_json()), depth, owner, identity)
+                lambda state, depth, owner: sent.append(
+                    self._off_the_wire(StateFrame(state, depth, owner))
                 )
                 or [],
             )
             monkeypatch.setattr(
                 runtime.context.output_manager,
                 "save_state_to_storage_if_needed",
-                lambda state, depth, owner, identity: None,
+                lambda state, depth, owner: None,
             )
-            manager = runtime.context.state_processing_manager
-
-            def run_operator():
-                state = manager.get_input_state()
-                executor.register_state(state, manager.current_input_loop_counter)
-                manager.current_output_state = executor.process_state(state, 0)
-
-            monkeypatch.setattr(runtime, "_switch_context", run_operator)
+            self._run_operator_on(runtime, executor, monkeypatch)
+            channel = self._register_input_port(
+                runtime, Schema(), PortIdentity(0, internal=False), "upstream"
+            )
             for frame in frames:
-                runtime._process_state_frame(
-                    StateFrame(
-                        State.from_json(frame.frame.to_json()),
-                        frame.loop_counter,
-                        frame.loop_start_id,
-                        frame.message_id,
-                    )
+                runtime.receive(
+                    DataElement(tag=channel, payload=self._off_the_wire(frame))
                 )
+            self._reported(runtime, errors)
             return sent
         finally:
             runtime.stop()
 
-    @pytest.mark.parametrize("slow_copy_first", [False, True])
-    def test_a_late_copy_cannot_undo_a_change_where_the_loop_body_meets_again(
-        self, main_loop, monkeypatch, slow_copy_first
+    def test_a_copy_of_a_loops_state_is_dropped_before_the_callback(self, monkeypatch):
+        # Two body branches meet at this operator, or two workers upstream
+        # send it the same state: Loop Start's state arrives twice on one
+        # input port, then a state with a name an operator upstream added. A
+        # copy brings no name new to the port, so it is neither registered,
+        # handed to process_state nor sent again; the state with the new name
+        # is processed.
+        executor = RecordingOperator()
+        loop_start = StateFrame(State({"K": 2}), 0, "loop")
+        added = StateFrame(State({"K": 2, "half": 1}), 0, "loop")
+
+        sent = self._run_body_worker(
+            monkeypatch, executor, [loop_start, loop_start, added, loop_start, added]
+        )
+
+        assert executor.calls == [(0, {"K": 2}), (0, {"K": 2, "half": 1})]
+        assert [
+            (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in sent
+        ] == [({"K": 2}, 0, "loop"), ({"K": 2, "half": 1}, 0, "loop")]
+
+    def test_a_loops_state_that_gives_a_name_another_value_fails_on_arrival(
+        self, main_loop, monkeypatch
     ):
-        # The loop body splits after Loop Start (x = 1): one branch's UDF sets
-        # x = 2, the other sends Loop Start's message on unchanged, and the
-        # branches meet at a body operator before Loop End. The UDF sends Loop
-        # Start's message on before its change, so wherever the other
-        # branch's copy falls, the meeting operator processes that message
-        # before the change and drops the copy: it reads x = 2 and sends each
-        # message on once, in the order it got them, and Loop End reads x = 2
-        # too.
-        class SettingX(UDFOperatorV2):
+        # Two states of one loop give x two values at one depth: the second
+        # fails where it arrives, naming x, before anything of it is
+        # registered, processed or sent, and the worker pauses with the error.
+        # Reading x still gives the first value.
+        executor = RecordingOperator()
+        main_loop.context.executor_manager.executor = executor
+        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
+        monkeypatch.setattr(main_loop, "_send_console_message", lambda msg: None)
+        pauses, sent = [], []
+        monkeypatch.setattr(
+            main_loop.context.pause_manager,
+            "pause",
+            lambda pause_type, change_state=True: pauses.append(pause_type),
+        )
+        monkeypatch.setattr(
+            main_loop.context.output_manager,
+            "emit_state",
+            lambda state, depth, owner: sent.append(dict(state)) or [],
+        )
+        monkeypatch.setattr(
+            main_loop.context.output_manager,
+            "save_state_to_storage_if_needed",
+            lambda state, depth, owner: None,
+        )
+        self._run_operator_on(main_loop, executor, monkeypatch)
+        channel = self._register_input_port(
+            main_loop, Schema(), PortIdentity(0, internal=False), "upstream"
+        )
+
+        for values in ({"i": 0, "x": 1}, {"i": 0, "x": 2, "y": 3}):
+            main_loop.receive(
+                DataElement(tag=channel, payload=StateFrame(State(values), 0, "loop"))
+            )
+
+        errors = []
+        self._reported(main_loop, errors)
+        assert errors == [self._conflict("x", 1, 2)]
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
+        assert executor.calls == [(0, {"i": 0, "x": 1})]
+        assert sent == [{"i": 0, "x": 1}]
+        assert dict(executor.loop_variables) == {"i": 0, "x": 1}
+
+    def test_one_name_at_two_depths_is_two_variables(self, monkeypatch):
+        # An inner loop's n and an enclosing loop's n are different variables:
+        # neither fails, each state goes on at its own depth, and the operator
+        # reads the inner one.
+        executor = RecordingOperator()
+
+        sent = self._run_body_worker(
+            monkeypatch,
+            executor,
+            [
+                StateFrame(State({"n": 1}), 1, "outer"),
+                StateFrame(State({"n": 2}), 0, "inner"),
+            ],
+        )
+
+        assert [
+            (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in sent
+        ] == [({"n": 1}, 1, "outer"), ({"n": 2}, 0, "inner")]
+        assert executor.loop_variables["n"] == 2
+
+    @pytest.mark.parametrize("how", ["in-place", "in-place-returning-none", "new"])
+    def test_a_process_state_that_changes_a_loop_variable_fails_naming_it(
+        self, monkeypatch, how
+    ):
+        # A loop's variables do not change inside its body: a process_state
+        # that changes K, on the state it got or in a State of its own, fails,
+        # naming K and both values, and the worker sends nothing.
+        def process_state(state, port):
+            if how == "new":
+                return State({**state, "K": 3})
+            state["K"] = 3
+            return None if how == "in-place-returning-none" else state
+
+        executor = EmptyOnFinishOperator()
+        executor.process_state = process_state
+        errors = []
+
+        sent = self._run_body_worker(
+            monkeypatch,
+            executor,
+            [StateFrame(State({"i": 0, "K": 2}), 0, "loop")],
+            errors,
+        )
+
+        assert errors == [self._change("K", 2, 3)]
+        assert sent == []
+
+    @pytest.mark.parametrize(
+        "returns, sends",
+        [
+            pytest.param(lambda state: None, {"i": 0, "K": 2}, id="none"),
+            pytest.param(lambda state: state, {"i": 0, "K": 2}, id="the-state"),
+            pytest.param(
+                lambda state: State({"K": 2.0, "half": 1}),
+                {"i": 0, "K": 2.0, "half": 1},
+                id="equal-values-and-a-new-name",
+            ),
+        ],
+    )
+    def test_a_body_operator_sends_its_loops_state_on(
+        self, monkeypatch, returns, sends
+    ):
+        # Body operators send their loop's state on, at the depth it arrived
+        # at, whatever process_state returns: as it arrived when it returns
+        # None or hands the state back, and with the names a State it returns
+        # adds, which may repeat a loop variable's value (2.0 == 2) but not
+        # change it.
+        executor = EmptyOnFinishOperator()
+        executor.process_state = lambda state, port: returns(state)
+
+        sent = self._run_body_worker(
+            monkeypatch, executor, [StateFrame(State({"i": 0, "K": 2}), 3, "loop")]
+        )
+
+        assert [
+            (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in sent
+        ] == [(sends, 3, "loop")]
+
+    def test_a_name_a_body_operator_adds_is_a_loop_variable_from_then_on(
+        self, monkeypatch
+    ):
+        # A body operator's process_state that returns only a new name sends
+        # it on with the loop's state, which it cannot drop. From then on the
+        # name is held: a later state of the loop that gives it another value
+        # fails on arrival, naming it.
+        executor = AddingOperator(lambda state: {"half": state["lr"] // 2})
+        errors = []
+
+        sent = self._run_body_worker(
+            monkeypatch,
+            executor,
+            [
+                StateFrame(State({"i": 0, "lr": 8}), 0, "loop"),
+                StateFrame(State({"half": 3}), 0, "loop"),
+            ],
+            errors,
+        )
+
+        assert [frame.frame for frame in sent] == [{"i": 0, "lr": 8, "half": 4}]
+        assert errors == [self._conflict("half", 4, 3)]
+
+    @pytest.mark.parametrize("loop_start_id", ["loop", ""])
+    def test_a_state_goes_on_when_process_state_returns_none_only_inside_a_loop(
+        self, monkeypatch, loop_start_id
+    ):
+        # A process_state that returns None for a loop's state still has it
+        # sent on, unchanged and at the depth it arrived at, so the operators
+        # after it and the Loop End get the loop's variables. A state without
+        # a Loop Start stamp is not sent on, as before.
+        class ReturnsNone(UDFOperatorV2):
             def process_state(self, state, port):
-                state["x"] = 2
-                return state
+                return None
 
             def process_tuple(self, tuple_, port):
                 yield tuple_
 
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0, "x": 1}))
-        changing_branch = self._run_body_worker(monkeypatch, SettingX(), [loop_start])
-        meeting = EmptyOnFinishOperator()
+        sent = self._run_body_worker(
+            monkeypatch, ReturnsNone(), [StateFrame(State({"K": 2}), 2, loop_start_id)]
+        )
+
+        assert [
+            (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in sent
+        ] == ([({"K": 2}, 2, "loop")] if loop_start_id else [])
+
+    def test_a_process_state_that_raises_sends_the_loops_state_nowhere(
+        self, monkeypatch
+    ):
+        # A process_state that raises returns nothing: the error is reported
+        # and the loop's state it got is not sent on.
+        class Raises(UDFOperatorV2):
+            def process_state(self, state, port):
+                raise ValueError("bad state")
+
+            def process_tuple(self, tuple_, port):
+                yield tuple_
+
+        errors = []
+
+        sent = self._run_body_worker(
+            monkeypatch, Raises(), [StateFrame(State({"K": 2}), 0, "loop")], errors
+        )
+
+        assert errors == ["bad state"]
+        assert sent == []
+
+    def test_states_without_a_loop_start_stamp_are_processed_as_they_come(
+        self, monkeypatch
+    ):
+        # Only a loop's states are taken write-once. Every other state is
+        # processed and sent as before: two equal ones twice, and a second
+        # value of a name too, which reading the name then reports.
+        executor = RecordingOperator()
+
+        sent = self._run_body_worker(
+            monkeypatch,
+            executor,
+            [
+                StateFrame(State({"m": 1})),
+                StateFrame(State({"m": 1})),
+                StateFrame(State({"m": 2})),
+            ],
+        )
+
+        assert executor.calls == [(0, {"m": 1}), (0, {"m": 1}), (0, {"m": 2})]
+        assert [frame.frame for frame in sent] == [{"m": 1}, {"m": 1}, {"m": 2}]
+        assert {frame.loop_start_id for frame in sent} == {""}
+        with pytest.raises(RuntimeError, match="got two different values"):
+            executor.loop_variables["m"]
+
+    @pytest.mark.parametrize("loop_start_first", [True, False])
+    def test_a_name_one_branch_adds_is_read_where_the_branches_meet(
+        self, main_loop, monkeypatch, loop_start_first
+    ):
+        # The loop body splits after Loop Start (x = 1): one branch's UDF adds
+        # x2 = 2, the other sends Loop Start's state on, and the branches meet
+        # at a body operator before Loop End. Wherever the other branch's
+        # state falls, the meeting operator reads x2 = 2 and x = 1, and so
+        # does Loop End. Arriving after the state with x2, Loop Start's state
+        # brings nothing new and is dropped.
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0, "x": 1})
+        adding_branch = self._run_body_worker(
+            monkeypatch, AddingOperator(lambda state: {"x2": 2}), [loop_start]
+        )
+        meeting = RecordingOperator()
         frames = (
-            [loop_start, *changing_branch]
-            if slow_copy_first
-            else [*changing_branch, loop_start]
+            [loop_start, *adding_branch]
+            if loop_start_first
+            else [*adding_branch, loop_start]
         )
 
         sent = self._run_body_worker(monkeypatch, meeting, frames)
 
-        assert meeting.loop_variables["x"] == 2
-        assert [(frame.message_id, frame.frame["x"]) for frame in sent] == [
-            (loop_start.message_id, 1),
-            (changing_branch[-1].message_id, 2),
-        ]
-        executor, _ = self._loop_end_iteration(
-            main_loop, monkeypatch, "seen = x\ni += 1", sent
+        assert (meeting.loop_variables["x"], meeting.loop_variables["x2"]) == (1, 2)
+        assert len(meeting.calls) == (2 if loop_start_first else 1)
+        assert sent[-1].frame == adding_branch[-1].frame
+        executor, saved = self._loop_end_iteration(
+            main_loop, monkeypatch, "seen = x2\ni += 1", sent
         )
         assert executor.state["seen"] == 2
+        assert saved == State({"i": 1, "x": 1, "seen": 2})
 
-    def _run_dependee_worker(self, monkeypatch, executor, port_zero, port_one):
+    def _run_dependee_worker(
+        self, monkeypatch, executor, port_zero, port_one, errors=None
+    ):
         """Run ``executor`` as the engine runs an operator whose input port 1
         depends on its port 0, on one worker with its real OutputManager: the
         frames ``port_zero`` arrive on port 0 while the worker has no output
         port; then the worker gets its output port and the partitioning to one
         downstream worker, and the frames ``port_one`` arrive on port 1. The
         worker registers each state and runs process_state on it, as the
-        DataProcessor does. Return the state frames it sends in each phase."""
+        DataProcessor does. Return the state frames it sends in each phase.
+        The messages of the errors the worker reports go to ``errors``;
+        without that list, it must report none."""
         output_queue = InternalQueue()
         runtime = MainLoop("Worker:WF7-join-main-0", InternalQueue(), output_queue)
 
@@ -3569,30 +3562,14 @@ class TestMainLoop:
         def deliver(channel, frames):
             for frame in frames:
                 runtime.receive(
-                    DataElement(
-                        tag=channel,
-                        payload=StateFrame(
-                            State.from_json(frame.frame.to_json()),
-                            frame.loop_counter,
-                            frame.loop_start_id,
-                            frame.message_id,
-                        ),
-                    )
+                    DataElement(tag=channel, payload=self._off_the_wire(frame))
                 )
 
         try:
             runtime.context.executor_manager.executor = executor
             monkeypatch.setattr(runtime, "_check_and_process_control", lambda: None)
-            manager = runtime.context.state_processing_manager
-
-            def run_operator():
-                state = manager.get_input_state()
-                executor.register_state(state, manager.current_input_loop_counter)
-                manager.current_output_state = executor.process_state(
-                    state, runtime.context.tuple_processing_manager.get_input_port_id()
-                )
-
-            monkeypatch.setattr(runtime, "_switch_context", run_operator)
+            monkeypatch.setattr(runtime, "_send_console_message", lambda msg: None)
+            self._run_operator_on(runtime, executor, monkeypatch)
             port_ids = [PortIdentity(port, internal=False) for port in (0, 1)]
             channels = [
                 self._register_input_port(runtime, Schema(), port_id, f"upstream-{i}")
@@ -3623,99 +3600,89 @@ class TestMainLoop:
                 ),
             )
             deliver(channels[1], port_one)
-            return first_phase, sent()
+            second_phase = sent()
+            self._reported(runtime, errors)
+            return first_phase, second_phase
         finally:
             runtime.stop()
 
-    def test_a_message_read_before_the_output_ports_is_processed_again_on_the_other_port(
+    def test_a_loops_state_read_before_the_output_ports_is_processed_on_each_port(
         self, monkeypatch
     ):
         # The engine runs the ports another port depends on first, before the
         # worker has any output port, so what the worker sends then reaches
-        # no one. Loop Start's message reaches both ports. On port 0 the
-        # worker registers it and runs process_state without recording its
-        # id; the copy on port 1, once the worker has its output port, is
-        # processed again and sent on under its id, and a further copy after
-        # it is dropped.
-        class Recording(UDFOperatorV2):
-            def __init__(self):
-                super().__init__()
-                self.calls = []
-
-            def process_state(self, state, port):
-                self.calls.append((port, dict(self.loop_variables)))
-                return state
-
-            def process_tuple(self, tuple_, port):
-                yield tuple_
-
-        executor = Recording()
-        loop_start = StateFrame(State({"i": 0, "lr": 8}), 0, "loop", "loop-start-A")
+        # no one. Loop Start's state reaches both ports, twice each: copies
+        # are told per port, so the worker processes it once on each port,
+        # sends it on from port 1, and drops the further copies.
+        executor = RecordingOperator()
+        loop_start = StateFrame(State({"i": 0, "lr": 8}), 0, "loop")
 
         first_phase, second_phase = self._run_dependee_worker(
-            monkeypatch, executor, [loop_start], [loop_start, loop_start]
+            monkeypatch, executor, [loop_start, loop_start], [loop_start, loop_start]
         )
 
         assert executor.calls == [(0, {"i": 0, "lr": 8}), (1, {"i": 0, "lr": 8})]
         assert first_phase == []
         assert [
-            (frame.frame, frame.loop_counter, frame.loop_start_id, frame.message_id)
+            (frame.frame, frame.loop_counter, frame.loop_start_id)
             for frame in second_phase
-        ] == [({"i": 0, "lr": 8}, 0, "loop", "loop-start-A")]
+        ] == [({"i": 0, "lr": 8}, 0, "loop")]
 
-    def test_a_change_read_only_before_the_output_ports_gives_way_to_the_copy(
+    def test_a_name_added_only_on_the_port_read_first_is_read_but_not_sent_on(
         self, monkeypatch
     ):
-        # An operator upstream changed K from 2 to 3: it sent Loop Start's
-        # message A and then its change B, both only to port 0, which this
-        # worker reads before it has any output port, while A also reaches
-        # port 1. What the worker sends from port 0 reaches no one, and the
-        # copy of A on port 1 is processed again: the worker then reads K = 2
-        # and sends only A on.
-        class Recording(UDFOperatorV2):
-            def __init__(self):
-                super().__init__()
-                self.calls = []
+        # An operator on the branch into port 0 added half to the loop's
+        # state; port 1 gets Loop Start's state only. The worker reads half,
+        # which it registered on port 0, but what it sends on is the state
+        # that arrived on port 1, without half.
+        executor = RecordingOperator()
+        loop_start = StateFrame(State({"i": 0, "lr": 8}), 0, "loop")
+        added = StateFrame(State({"i": 0, "lr": 8, "half": 4}), 0, "loop")
 
-            def process_state(self, state, port):
-                self.calls.append((port, self.loop_variables["K"]))
-                return state
-
-            def process_tuple(self, tuple_, port):
-                yield tuple_
-
-        executor = Recording()
-        message = StateFrame(State({"i": 0, "K": 2}), 0, "loop", "loop-start-A")
-        change = StateFrame(State({"i": 0, "K": 3}), 0, "loop", "B")
-
-        first_phase, second_phase = self._run_dependee_worker(
-            monkeypatch, executor, [message, change], [message]
+        _, second_phase = self._run_dependee_worker(
+            monkeypatch, executor, [loop_start, added], [loop_start]
         )
 
-        assert executor.calls == [(0, 2), (0, 3), (1, 2)]
-        assert executor.loop_variables["K"] == 2
-        assert first_phase == []
-        assert [(frame.message_id, frame.frame) for frame in second_phase] == [
-            ("loop-start-A", {"i": 0, "K": 2})
-        ]
+        assert executor.loop_variables["half"] == 4
+        assert [frame.frame for frame in second_phase] == [{"i": 0, "lr": 8}]
 
-    def test_loop_end_gets_loop_starts_message_past_a_two_input_operator(
+    def test_two_values_of_a_name_on_a_two_input_workers_two_ports_fail(
+        self, monkeypatch
+    ):
+        # The branch into port 0 and the branch into port 1 give x two values:
+        # they fail where they meet, naming x, and nothing goes on.
+        executor = RecordingOperator()
+        errors = []
+
+        first_phase, second_phase = self._run_dependee_worker(
+            monkeypatch,
+            executor,
+            [StateFrame(State({"i": 0, "x": 2}), 0, "loop")],
+            [StateFrame(State({"i": 0, "x": 1}), 0, "loop")],
+            errors,
+        )
+
+        assert errors == [self._conflict("x", 2, 1)]
+        assert executor.calls == [(0, {"i": 0, "x": 2})]
+        assert first_phase == [] and second_phase == []
+
+    def test_loop_end_gets_loop_starts_state_past_a_two_input_operator(
         self, main_loop, monkeypatch
     ):
         # A two-input Python UDF whose port 1 depends on its port 0 sits in
-        # the loop body, and Loop Start's message reaches both ports. The copy
+        # the loop body, and Loop Start's state reaches both ports. The state
         # on port 1 goes on to Loop End, whose update reads Loop Start's lr
         # and which saves Loop Start's names for the next iteration, lr too.
         class TwoInputs(UDFOperatorV2):
             def process_tuple(self, tuple_, port):
                 yield tuple_
 
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0, "lr": 8}))
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0, "lr": 8})
 
         _, sent = self._run_dependee_worker(
             monkeypatch, TwoInputs(), [loop_start], [loop_start]
         )
-        assert [frame.message_id for frame in sent] == [loop_start.message_id]
+        assert [frame.frame for frame in sent] == [loop_start.frame]
         executor, saved = self._loop_end_iteration(
             main_loop, monkeypatch, "i += 1", sent
         )
@@ -3723,82 +3690,21 @@ class TestMainLoop:
         assert executor.state["lr"] == 8
         assert saved == State({"i": 1, "lr": 8})
 
-    def test_invalid_changed_publication_reports_operator_error(
+    def test_inner_loop_end_resets_its_output_once_for_the_enclosing_loops_states(
         self, main_loop, monkeypatch
     ):
-        # Telling a changed output from an unchanged one serializes it. A value
-        # that cannot be serialized must take the operator-error path, as it
-        # does when the state is emitted, instead of killing the thread.
-        main_loop.context.executor_manager.executor = EmptyOnFinishOperator()
-        monkeypatch.setattr(main_loop, "_switch_context", lambda: None)
-        errors, pauses, emitted = [], [], []
-        monkeypatch.setattr(main_loop.context, "report_exception", errors.append)
-        monkeypatch.setattr(main_loop, "_check_exception", lambda: pauses.append(True))
-        monkeypatch.setattr(
-            main_loop, "_emit_and_save_state", lambda *args: emitted.append(args)
-        )
-        main_loop.context.state_processing_manager.current_output_state = State(
-            {"K": object()}
-        )
-
-        main_loop.process_input_state(
-            input_message_id="A", input_json=State({"K": 2}).to_json()
-        )
-
-        assert len(errors) == 1
-        assert isinstance(errors[0], TypeError)
-        assert pauses == [True]
-        assert emitted == []
-
-    def test_nested_pass_through_keeps_the_message_id(self, main_loop, monkeypatch):
-        # Entering or leaving an inner loop changes a message's depth, not its
-        # identity, so a worker after the inner block still drops its copies.
-        # A copy at the inner Loop End does not reset its output again.
-        class StubLoopStart(LoopStartOperator):
-            def process_table(self, table, port):
-                yield
-
-        forwarded, reset_calls = [], []
-        self._give_output_port(main_loop)
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        monkeypatch.setattr(
-            main_loop, "_emit_and_save_state", lambda *args: forwarded.append(args)
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "reset_output_storage",
-            lambda: reset_calls.append(True),
-        )
-        outer = State({"i": 5})
-
-        main_loop.context.executor_manager.executor = StubLoopStart()
-        main_loop._process_state_frame(StateFrame(outer, 1, "outer-loop", "A"))
+        # A UDF in the outer body adds half = lr // 2 before the inner loop, so
+        # two states of the outer loop reach the inner Loop End in one outer
+        # iteration, the second also twice: the outer Loop Start's state and
+        # the one with half. The inner Loop End resets its output on the first
+        # only, so the rows of all of them stay in its output and reach the
+        # outer Loop End, whose update moves half into lr: it saves lr = 4. A
+        # reset on a later one would drop Loop Start's row, and with it the
+        # list of the outer loop's names.
         main_loop.context.executor_manager.executor = _FalseLoopEnd()
-        main_loop._process_state_frame(StateFrame(outer, 2, "outer-loop", "B"))
-        main_loop._process_state_frame(StateFrame(outer, 2, "outer-loop", "B"))
-
-        assert forwarded == [
-            (outer, 2, "outer-loop", "A"),
-            (outer, 1, "outer-loop", "B"),
-        ]
-        assert reset_calls == [True]
-
-    def test_inner_loop_end_resets_its_output_once_for_two_enclosing_messages(
-        self, main_loop, monkeypatch
-    ):
-        # A UDF in the outer body halves lr before the inner loop, so two
-        # distinct messages of the outer loop reach the inner Loop End in one
-        # outer iteration: the outer Loop Start's, then the change sent after
-        # it. The inner Loop End resets its output on the first only, so the
-        # rows of both stay in its output and reach the outer Loop End, which
-        # takes Loop Start's message as its base and the change over it and
-        # saves lr = 4. A reset on the second would leave the change's row
-        # alone, and the outer Loop End would save only what its update binds.
-        main_loop.context.executor_manager.executor = _FalseLoopEnd()
-        self._give_output_port(main_loop)
         monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
         output_manager = main_loop.context.output_manager
-        stored, sent, resets = [], [], []
+        stored, resets = [], []
 
         def reset():
             resets.append(True)
@@ -3808,51 +3714,47 @@ class TestMainLoop:
         monkeypatch.setattr(
             output_manager,
             "save_state_to_storage_if_needed",
-            lambda state, depth, owner, identity: stored.append(
-                StateFrame(State.from_json(state.to_json()), depth, owner, identity)
+            lambda state, depth, owner: stored.append(
+                self._off_the_wire(StateFrame(state, depth, owner))
             ),
         )
-        monkeypatch.setattr(
-            output_manager,
-            "emit_state",
-            lambda state, depth, owner, identity: sent.append(identity) or [],
-        )
-        loop_start = StateFrame(State({"i": 0, "lr": 8}), 1, "loop", "loop-start-O")
-        change = StateFrame(State({"i": 0, "lr": 4}), 1, "loop", "B")
+        monkeypatch.setattr(output_manager, "emit_state", lambda *args: [])
+        variables = {"i": 0, "lr": 8, "__loop_variables__": ["i", "lr"]}
+        loop_start = StateFrame(State(variables), 1, "loop")
+        added = StateFrame(State({**variables, "half": 4}), 1, "loop")
 
-        for frame in (loop_start, change, change):
+        for frame in (loop_start, added, added):
             main_loop._process_state_frame(frame)
 
         assert resets == [True]
         assert [
-            (frame.frame, frame.loop_counter, frame.loop_start_id, frame.message_id)
-            for frame in stored
+            (frame.frame, frame.loop_counter, frame.loop_start_id) for frame in stored
         ] == [
-            ({"i": 0, "lr": 8}, 0, "loop", "loop-start-O"),
-            ({"i": 0, "lr": 4}, 0, "loop", "B"),
+            (loop_start.frame, 0, "loop"),
+            (added.frame, 0, "loop"),
+            (added.frame, 0, "loop"),
         ]
-        assert sent == ["loop-start-O", "B"]
         outer_end = MainLoop(
             "Worker:WF7-outer-end-main-0", InternalQueue(), InternalQueue()
         )
         try:
             executor, saved = self._loop_end_iteration(
-                outer_end, monkeypatch, "i += 1", stored
+                outer_end, monkeypatch, "lr = half\ni += 1", stored
             )
         finally:
             outer_end.stop()
         assert executor.state["lr"] == 4
         assert saved == State({"i": 1, "lr": 4})
 
-    def test_stopping_example_collects_the_late_score_for_two_iterations(
+    def test_stopping_example_reads_the_score_the_body_sends_for_two_iterations(
         self, monkeypatch
     ):
-        # The stopping example: a body operator publishes `score` after the
-        # loop's own state, and Loop End's update reads it to stop once the
-        # score stops improving. A delayed branch copy of the loop's state must
-        # not undo the later score. Each iteration runs on a fresh worker and
-        # starts from what the one before saved on the back-edge: the loop's
-        # variables, but not that iteration's score.
+        # #9365's stopping loop, written with a name the body sends: Loop
+        # Start sets K and prev, a body operator sends score when its input
+        # ends, and Loop End's update reads it to stop once the score stops
+        # improving. A delayed copy of Loop Start's state changes nothing.
+        # Each iteration runs on a fresh worker and starts from what the one
+        # before saved on the back-edge: the loop's variables, not the score.
         class StoppingLoopEnd(LoopEndOperator):
             def process_state(self, state, port):
                 self.run_update(
@@ -3863,28 +3765,21 @@ class TestMainLoop:
             def condition(self):
                 return self.eval_condition("again")
 
-        variables = State({"K": 2, "prev": None})
+        variables = {"K": 2, "prev": None}
         for iteration, score in enumerate((0.5, 0.4)):
             runtime = MainLoop("dummy_worker_id", InternalQueue(), InternalQueue())
             try:
                 executor = StoppingLoopEnd()
                 runtime.context.executor_manager.executor = executor
-                self._give_output_port(runtime)
                 emitted, _, _ = self._capture_state_emit(runtime, monkeypatch)
                 monkeypatch.setattr(
                     runtime, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
                 )
-                initial = StateFrame(
-                    variables,
-                    loop_start_id="loop",
-                    message_id=f"loop-start-{iteration}",
-                )
-                runtime._process_state_frame(initial)
-                # The body publishes the score at finish, after its tuples.
-                runtime._process_state_frame(
-                    StateFrame(State({"score": score}), message_id=f"score-{iteration}")
-                )
-                runtime._process_state_frame(initial)  # delayed branch copy
+                loop_start = self._issued_by_loop_start(monkeypatch, variables)
+                runtime._process_state_frame(loop_start)
+                # The body sends the score when its input ends, after its rows.
+                runtime._process_state_frame(StateFrame(State({"score": score})))
+                runtime._process_state_frame(loop_start)  # a delayed copy
                 assert executor._loop_table is None
                 runtime._consume_pending_loop_state(executor)
 
@@ -3907,6 +3802,348 @@ class TestMainLoop:
             finally:
                 runtime.stop()
 
+    def _loop_end_receives(self, main_loop, monkeypatch, executor, frames):
+        """Hand ``frames`` to ``main_loop``, a Loop End running ``executor``,
+        on its input port, as off the wire, and then end that port. Return
+        the messages of the errors it reported, the pauses it entered, and
+        what its EndChannel did: the loop table reads, the input port
+        completions and whether it completed."""
+        main_loop.context.executor_manager.executor = executor
+        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
+        monkeypatch.setattr(main_loop, "_send_console_message", lambda msg: None)
+        pauses, reads = [], []
+        monkeypatch.setattr(
+            main_loop.context.pause_manager,
+            "pause",
+            lambda pause_type, change_state=True: pauses.append(pause_type),
+        )
+        monkeypatch.setattr(
+            main_loop,
+            "_read_loop_input_table",
+            lambda: reads.append(True) or Table([Tuple({"v": 1})]),
+        )
+        channel = self._register_input_port(
+            main_loop, Schema(), PortIdentity(0, internal=False), "body"
+        )
+        for frame in frames:
+            main_loop.receive(
+                DataElement(tag=channel, payload=self._off_the_wire(frame))
+            )
+        port_completed_calls, _, completed = self._capture_end_channel_effects(
+            main_loop, monkeypatch
+        )
+        main_loop._process_end_channel()
+        errors = []
+        self._reported(main_loop, errors)
+        return SimpleNamespace(
+            errors=errors,
+            pauses=pauses,
+            reads=reads,
+            port_completed_calls=port_completed_calls,
+            completed=completed,
+        )
+
+    @pytest.mark.parametrize("score_first", [False, True])
+    def test_a_score_loop_start_also_sets_fails_at_loop_end_naming_it(
+        self, main_loop, monkeypatch, score_first
+    ):
+        # #9365's loop as written: Loop Start sets score = 0, and a body
+        # operator sends score = 3 when its input ends. Inside one iteration a
+        # loop variable has one value, so Loop End fails on whichever of the
+        # two states arrives second, naming score, and holds the region: no
+        # loop table read, no update, no back-edge write, no port completion.
+        loop_start = self._issued_by_loop_start(
+            monkeypatch, {"i": 0, "prev": None, "score": 0}
+        )
+        score = StateFrame(State({"score": 3}))
+        frames = [score, loop_start] if score_first else [loop_start, score]
+
+        result = self._loop_end_receives(
+            main_loop, monkeypatch, _FalseLoopEnd(), frames
+        )
+
+        assert result.errors == [
+            self._conflict("score", 3, 0)
+            if score_first
+            else self._conflict("score", 0, 3)
+        ]
+        assert result.pauses == [PauseType.EXCEPTION_PAUSE]
+        assert result.reads == []
+        assert result.port_completed_calls == []
+        assert result.completed == []
+
+    @pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+    def test_two_branches_that_add_one_name_with_two_values_fail_at_loop_end(
+        self, main_loop, monkeypatch, order
+    ):
+        # The body splits after Loop Start, and each branch's UDF adds z, one
+        # as 1 and one as 2. The branches never meet before Loop End, which
+        # fails, naming z, in every order, and holds the region.
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0})
+        one, two = (
+            self._run_body_worker(
+                monkeypatch, AddingOperator(lambda state, z=z: {"z": z}), [loop_start]
+            )[-1]
+            for z in (1, 2)
+        )
+        frames = [(loop_start, one, two)[n] for n in order]
+        earlier, later = (1, 2) if order.index(1) < order.index(2) else (2, 1)
+
+        result = self._loop_end_receives(
+            main_loop, monkeypatch, _FalseLoopEnd(), frames
+        )
+
+        assert result.errors == [self._conflict("z", earlier, later)]
+        assert result.pauses == [PauseType.EXCEPTION_PAUSE]
+        assert result.reads == []
+        assert result.port_completed_calls == []
+        assert result.completed == []
+
+    @pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+    def test_loopend_reads_the_names_two_branches_add_in_every_order(
+        self, main_loop, monkeypatch, order
+    ):
+        # The body splits after Loop Start (x = 1): one branch's UDF adds
+        # x2 = 2 and the other's y2 = 5. Loop End reads both, in every order,
+        # and saves Loop Start's names and what the update binds, not the
+        # names the branches added.
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0, "x": 1})
+        x_branch = self._run_body_worker(
+            monkeypatch, AddingOperator(lambda state: {"x2": 2}), [loop_start]
+        )
+        y_branch = self._run_body_worker(
+            monkeypatch, AddingOperator(lambda state: {"y2": 5}), [loop_start]
+        )
+        frames = [(loop_start, x_branch[-1], y_branch[-1])[n] for n in order]
+
+        executor, saved = self._loop_end_iteration(
+            main_loop, monkeypatch, "total = x + x2 + y2\ni += 1", frames
+        )
+
+        assert executor.state["total"] == 8
+        assert saved == State({"i": 1, "x": 1, "total": 8})
+
+    def test_a_chain_of_body_operators_adds_names_the_next_one_reads(
+        self, main_loop, monkeypatch
+    ):
+        # A chain of two UDFs: the first adds a = x + 1, and the second reads
+        # a in the state it gets and adds b = a * 2. Loop End gets one state
+        # with every name, and its update is where a loop variable changes:
+        # x = b.
+        frames = [self._issued_by_loop_start(monkeypatch, {"i": 0, "x": 1})]
+        for operator in (
+            AddingOperator(lambda state: {"a": state["x"] + 1}),
+            AddingOperator(lambda state: {"b": state["a"] * 2}),
+        ):
+            frames = self._run_body_worker(monkeypatch, operator, frames)
+
+        assert [frame.frame for frame in frames] == [
+            {"i": 0, "x": 1, "__loop_variables__": ["i", "x"], "a": 2, "b": 4}
+        ]
+        executor, saved = self._loop_end_iteration(
+            main_loop, monkeypatch, "x = b\ni += 1", frames
+        )
+        assert saved == State({"i": 1, "x": 4})
+
+    @pytest.mark.parametrize("first_udf", [True, False])
+    def test_a_body_operator_that_changes_a_stopping_variable_fails_naming_it(
+        self, monkeypatch, first_udf
+    ):
+        # Review of #9366, as written: Loop Start (err = 1.0, diverged =
+        # False) -> a UDF that divides err by 10 -> a UDF with two workers that
+        # sets diverged = err > 0.5 -> Loop End. The first UDF fails, naming
+        # err, and sends nothing. Without it, each worker of the second fails,
+        # naming diverged.
+        loop_start = self._issued_by_loop_start(
+            monkeypatch, {"err": 1.0, "diverged": False}
+        )
+        if first_udf:
+            errors = []
+            sent = self._run_body_worker(
+                monkeypatch,
+                StateChangingOperator(lambda s: s.update(err=s["err"] / 10)),
+                [loop_start],
+                errors,
+            )
+            assert errors == [self._change("err", 1.0, 0.1)]
+            assert sent == []
+        else:
+            for _worker in range(2):
+                errors = []
+                sent = self._run_body_worker(
+                    monkeypatch,
+                    StateChangingOperator(lambda s: s.update(diverged=s["err"] > 0.5)),
+                    [loop_start],
+                    errors,
+                )
+                assert errors == [self._change("diverged", False, True)]
+                assert sent == []
+
+    def test_a_stopping_rule_reads_one_value_from_two_workers_every_iteration(
+        self, monkeypatch
+    ):
+        # The same loop written with new names: a UDF adds next_err =
+        # err / 10, a UDF with two workers adds diverged = next_err > 0.5, and
+        # Loop End's update moves next_err into err (err = next_err; i += 1)
+        # under the condition not diverged and i < 3. Both workers send the
+        # same state: an operator after them processes it once, Loop End reads
+        # diverged once, in either order, and the loop runs its 3 iterations.
+        # The back-edge saves err, not next_err or diverged. Each iteration
+        # runs on fresh workers, from what the one before saved.
+        class StoppingLoopEnd(LoopEndOperator):
+            def process_state(self, state, port):
+                self.run_update("err = next_err\ni += 1", state)
+
+            def condition(self):
+                return self.eval_condition("not diverged and i < 3")
+
+        variables, read, saves = {"i": 0, "err": 1.0}, [], []
+        while len(read) < 5:
+            frames = [self._issued_by_loop_start(monkeypatch, variables)]
+            frames = self._run_body_worker(
+                monkeypatch,
+                AddingOperator(lambda state: {"next_err": state["err"] / 10}),
+                frames,
+            )
+            workers = [
+                self._run_body_worker(
+                    monkeypatch,
+                    AddingOperator(lambda state: {"diverged": state["next_err"] > 0.5}),
+                    frames,
+                )
+                for _ in range(2)
+            ]
+            assert workers[0] == workers[1]
+            after = RecordingOperator()
+            self._run_body_worker(monkeypatch, after, [*workers[0], *workers[1]])
+            assert len(after.calls) == 1
+            runtime = MainLoop(
+                "Worker:WF7-end-main-0", InternalQueue(), InternalQueue()
+            )
+            try:
+                executor = StoppingLoopEnd()
+                runtime.context.executor_manager.executor = executor
+                self._capture_state_emit(runtime, monkeypatch)
+                monkeypatch.setattr(
+                    runtime, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
+                )
+                for frame in (*workers[len(read) % 2], *workers[1 - len(read) % 2]):
+                    runtime._process_state_frame(frame)
+                runtime._consume_pending_loop_state(executor)
+                read.append((executor.state["err"], executor.state["diverged"]))
+                if not executor.condition():
+                    break
+                runtime.context.loop_start_port_uris = {"loop": "vfs:///loop"}
+                events = []
+                self._patch_create_document(monkeypatch, events)
+                runtime._jump_to_loop_start(executor, self._stub_coordinator([]))
+                (variables,) = [
+                    State.from_tuple(event[1])
+                    for event in events
+                    if event[0] == "put_one"
+                ]
+                saves.append(variables)
+            finally:
+                runtime.stop()
+
+        assert [diverged for _, diverged in read] == [False, False, False]
+        assert [err for err, _ in read] == pytest.approx([0.1, 0.01, 0.001])
+        assert saves[0] == pytest.approx({"i": 1, "err": 0.1})
+
+    # ------------------------------------------------------------------ #
+    # Loop End: what it saves for the next iteration
+    #
+    # A Loop Start's state lists its names under __loop_variables__. The
+    # back-edge saves those names, with the values they ended with, and the
+    # names the update binds when it runs; a name only the body sent lasts
+    # its iteration.
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _issued_by_loop_start(monkeypatch, variables):
+        """The state a Loop Start whose variables are ``variables`` sends, as
+        its runtime sends it: what its produce_state_on_finish returns, which
+        lists the names under __loop_variables__, stamped with its logical op
+        id, "loop", at depth 0."""
+
+        class StubLoopStart(LoopStartOperator):
+            def process_table(self, table, port):
+                yield
+
+        runtime = MainLoop("Worker:WF7-loop-main-0", InternalQueue(), InternalQueue())
+        try:
+            executor = StubLoopStart()
+            executor.state = State(variables)
+            runtime.context.executor_manager.executor = executor
+            sent = []
+            monkeypatch.setattr(
+                runtime.context.output_manager,
+                "emit_state",
+                lambda state, depth, owner: sent.append(
+                    TestMainLoop._off_the_wire(StateFrame(state, depth, owner))
+                )
+                or [],
+            )
+            monkeypatch.setattr(
+                runtime.context.output_manager,
+                "save_state_to_storage_if_needed",
+                lambda state, depth, owner: None,
+            )
+            monkeypatch.setattr(runtime, "_switch_context", lambda: None)
+            runtime.context.state_processing_manager.current_output_state = (
+                executor.produce_state_on_finish(0)
+            )
+            runtime.process_input_state()  # produce_state_on_finish output
+            (frame,) = sent
+            return frame
+        finally:
+            runtime.stop()
+
+    def _loop_end_iteration(self, main_loop, monkeypatch, update, frames):
+        """Run one iteration of a Loop End whose update is ``update`` and
+        whose condition is True on ``main_loop``: hand it ``frames``, run the
+        deferred consume and the back-edge write. Return the executor and the
+        state written for the next iteration."""
+
+        class _UpdatingLoopEnd(LoopEndOperator):
+            def process_state(self, state, port):
+                self.run_update(update, state)
+
+            def condition(self):
+                return True
+
+        executor = _UpdatingLoopEnd()
+        main_loop.context.executor_manager.executor = executor
+        self._capture_state_emit(main_loop, monkeypatch)
+        monkeypatch.setattr(
+            main_loop,
+            "_read_loop_input_table",
+            lambda: Table([Tuple({"v": 1}), Tuple({"v": 2})]),
+        )
+        for frame in frames:
+            main_loop._process_state_frame(frame)
+        main_loop._consume_pending_loop_state(executor)
+        main_loop.context.loop_start_port_uris = {"loop": "vfs:///loop"}
+        events = []
+        self._patch_create_document(monkeypatch, events)
+        main_loop._jump_to_loop_start(executor, self._stub_coordinator([]))
+        (saved,) = [
+            State.from_tuple(event[1]) for event in events if event[0] == "put_one"
+        ]
+        return executor, saved
+
+    def test_loop_start_lists_its_names_and_stamps_its_state(self, monkeypatch):
+        # Loop Start's runtime sends what produce_state_on_finish returns: the
+        # loop's variables and the list of their names, at depth 0, stamped
+        # with the Loop Start's logical op id.
+        issued = self._issued_by_loop_start(monkeypatch, {"lr": 8, "i": 0})
+
+        assert (issued.frame, issued.loop_counter, issued.loop_start_id) == (
+            {"lr": 8, "i": 0, "__loop_variables__": ["i", "lr"]},
+            0,
+            "loop",
+        )
+
     def test_loopend_saves_only_the_loop_variables_for_the_next_iteration(
         self, main_loop, monkeypatch
     ):
@@ -3914,24 +4151,20 @@ class TestMainLoop:
         # produce_state_on_start/finish, with no Loop Start stamp) is the
         # body's value for this iteration: the update and the condition read
         # it, but the back-edge saves only the loop's own variables. Those are
-        # the names Loop Start's message carried, with the value they ended
-        # with (`best`, which the publication changed), and the names the
-        # update assigns (`last_flag`). Saving `flag` or `note`, which only
-        # publications carried, would hand the next iteration an old value
-        # under a name the body publishes again.
+        # the names Loop Start's state listed, with the values they ended with
+        # (`best`, which the update raised to the publication's `top`), and the
+        # names the update assigns (`last_flag`). Saving `flag`, `top` or
+        # `note`, which only publications carried, would hand the next
+        # iteration a value for a name the body publishes again.
         class FlagCountingLoopEnd(LoopEndOperator):
             def process_state(self, state, port):
                 self.run_update(
-                    "hits += globals().get('flag', 0)\n"
-                    "i += 1\n"
-                    "last_flag = globals().get('flag', 0)",
+                    "hits += flag\ni += 1\nlast_flag = flag\nbest = max(best, top)",
                     state,
                 )
 
             def condition(self):
-                return self.eval_condition(
-                    "globals().get('flag', 0) == 1 and best == 5"
-                )
+                return self.eval_condition("flag == 1 and best == 5")
 
         executor = FlagCountingLoopEnd()
         main_loop.context.executor_manager.executor = executor
@@ -3940,13 +4173,9 @@ class TestMainLoop:
             main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
         )
         main_loop._process_state_frame(
-            StateFrame(
-                State({"i": 0, "hits": 0, "best": 0}),
-                loop_start_id="loop",
-                message_id="loop-start-1",
-            )
+            self._issued_by_loop_start(monkeypatch, {"i": 0, "hits": 0, "best": 0})
         )
-        main_loop._process_state_frame(StateFrame(State({"flag": 1, "best": 5})))
+        main_loop._process_state_frame(StateFrame(State({"flag": 1, "top": 5})))
         # A second body operator publishes a value of its own.
         main_loop._process_state_frame(StateFrame(State({"note": "late"})))
         main_loop._consume_pending_loop_state(executor)
@@ -4011,16 +4240,10 @@ class TestMainLoop:
                     runtime, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
                 )
                 runtime._process_state_frame(
-                    StateFrame(
-                        state,
-                        loop_start_id="loop",
-                        message_id=f"loop-start-{iteration}",
-                    )
+                    self._issued_by_loop_start(monkeypatch, state)
                 )
-                for n, values in enumerate(published):
-                    runtime._process_state_frame(
-                        StateFrame(State(values), message_id=f"body-{iteration}-{n}")
-                    )
+                for values in published:
+                    runtime._process_state_frame(StateFrame(State(values)))
                 runtime._consume_pending_loop_state(executor)
                 runtime.context.loop_start_port_uris = {"loop": "vfs:///loop"}
                 events = []
@@ -4036,428 +4259,56 @@ class TestMainLoop:
             finally:
                 runtime.stop()
 
-    # ------------------------------------------------------------------ #
-    # Loop End: Loop Start's message is the base
-    #
-    # A Loop Start's runtime issues its message under an id that starts with
-    # LOOP_START_MESSAGE_PREFIX, which its copies keep. Loop End applies that
-    # message first, as the base, whatever the arrival order, and then every
-    # other distinct message of its loop in the order they arrived, each with
-    # every name it carries, so of two values of a name the later wins. The
-    # back-edge saves Loop Start's names, with the values they ended with,
-    # and the names the update binds when it runs.
-    # ------------------------------------------------------------------ #
-
-    @staticmethod
-    def _issued_by_loop_start(monkeypatch, state):
-        """``state`` as a Loop Start's runtime sends it: stamped with its
-        logical op id, "loop", under an id the runtime issues."""
-
-        class StubLoopStart(LoopStartOperator):
-            def process_table(self, table, port):
-                yield
-
-        runtime = MainLoop("Worker:WF7-loop-main-0", InternalQueue(), InternalQueue())
-        try:
-            runtime.context.executor_manager.executor = StubLoopStart()
-            sent = []
-            monkeypatch.setattr(
-                runtime.context.output_manager,
-                "emit_state",
-                lambda state_, depth, owner, identity: sent.append(
-                    StateFrame(State(state_), depth, owner, identity)
-                )
-                or [],
-            )
-            monkeypatch.setattr(
-                runtime.context.output_manager,
-                "save_state_to_storage_if_needed",
-                lambda state_, depth, owner, identity: None,
-            )
-            monkeypatch.setattr(runtime, "_switch_context", lambda: None)
-            runtime.context.state_processing_manager.current_output_state = state
-            runtime.process_input_state()  # produce_state_on_finish output
-            (frame,) = sent
-            return frame
-        finally:
-            runtime.stop()
-
-    def _loop_end_iteration(self, main_loop, monkeypatch, update, frames):
-        """Run one iteration of a Loop End whose update is ``update`` and
-        whose condition is True on ``main_loop``: hand it ``frames``, run the
-        deferred consume and the back-edge write. Return the executor and the
-        state written for the next iteration."""
-
-        class _UpdatingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update(update, state)
-
-            def condition(self):
-                return True
-
-        executor = _UpdatingLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        self._give_output_port(main_loop)
-        self._capture_state_emit(main_loop, monkeypatch)
-        monkeypatch.setattr(
-            main_loop,
-            "_read_loop_input_table",
-            lambda: Table([Tuple({"v": 1}), Tuple({"v": 2})]),
-        )
-        for frame in frames:
-            main_loop._process_state_frame(frame)
-        main_loop._consume_pending_loop_state(executor)
-        main_loop.context.loop_start_port_uris = {"loop": "vfs:///loop"}
-        events = []
-        self._patch_create_document(monkeypatch, events)
-        main_loop._jump_to_loop_start(executor, self._stub_coordinator([]))
-        (saved,) = [
-            State.from_tuple(event[1]) for event in events if event[0] == "put_one"
-        ]
-        return executor, saved
-
-    def test_loop_start_issues_its_message_under_the_prefix_and_copies_keep_it(
+    def test_loopend_does_not_save_a_name_the_body_added_to_loop_starts_state(
         self, main_loop, monkeypatch
     ):
-        # A body operator that sends Loop Start's message on unchanged sends
-        # the same message, under the same id, and so does one that changes
-        # it, before the change; the change, or a state the operator produces
-        # itself, is a new message, under an id without the prefix.
-        prefix = main_loop_module.LOOP_START_MESSAGE_PREFIX
-        issued = self._issued_by_loop_start(monkeypatch, State({"i": 3}))
-        assert issued.message_id.startswith(prefix)
-        assert len(issued.message_id) > len(prefix)
-        assert (issued.loop_counter, issued.loop_start_id) == (0, "loop")
-        again = self._issued_by_loop_start(monkeypatch, State({"i": 3}))
-        assert again.message_id.startswith(prefix)
-        assert again.message_id != issued.message_id
-
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        sent = []
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, depth, owner, identity: sent.append(identity) or [],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, depth, owner, identity: None,
-        )
-        manager = main_loop.context.state_processing_manager
-
-        def hand_back():
-            manager.current_output_state = manager.get_input_state()
-
-        main_loop.context.executor_manager.executor = EmptyOnFinishOperator()
-        monkeypatch.setattr(main_loop, "_switch_context", hand_back)
-        main_loop._process_state_frame(issued)
-
-        def change():
-            manager.current_output_state = State({**manager.get_input_state(), "i": 4})
-
-        main_loop.context.executor_manager.executor = StateEditingOperator()
-        monkeypatch.setattr(main_loop, "_switch_context", change)
-        main_loop._process_state_frame(again)
-
-        monkeypatch.setattr(main_loop, "_switch_context", lambda: None)
-        manager.current_output_state = State({"score": 1})
-        main_loop.process_input_state()  # produce_state_on_finish output
-
-        assert sent[:2] == [issued.message_id, again.message_id]
-        assert len(sent) == 4
-        assert not any(identity.startswith(prefix) for identity in sent[2:])
-        assert len(set(sent)) == 4
-
-    @pytest.mark.parametrize("loop_start_first", [True, False])
-    @pytest.mark.parametrize("change", ["changed", "published"])
-    def test_loopend_body_change_wins_over_loop_starts_message_in_either_order(
-        self, main_loop, monkeypatch, change, loop_start_first
-    ):
-        # Reviewer feedback on #9366 (#discussion_r4520689426): the body
-        # splits after Loop Start (x = 1). One branch changes x to 2 -- a UDF's
-        # process_state, whose changed state keeps Loop Start's stamp, or a
-        # body operator's own state from produce_state_on_finish -- and a
-        # slower branch sends Loop Start's message on unchanged. Whichever
-        # reaches Loop End last, the update reads the body's x = 2, and the
-        # back-edge saves x, one of Loop Start's names, with that value.
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0, "x": 1}))
-        body = (
-            StateFrame(State({"i": 0, "x": 2}), loop_start_id="loop", message_id="B")
-            if change == "changed"
-            else StateFrame(State({"x": 2}), message_id="B")
-        )
-        frames = [loop_start, body] if loop_start_first else [body, loop_start]
-
-        executor, saved = self._loop_end_iteration(
-            main_loop, monkeypatch, "seen = x\ni += 1", frames
-        )
-
-        assert executor.state["seen"] == 2
-        assert saved == State({"i": 1, "x": 2, "seen": 2})
-
-    @pytest.mark.parametrize("c_last", [True, False])
-    def test_loopend_takes_the_later_of_two_body_changes(
-        self, main_loop, monkeypatch, c_last
-    ):
-        # Two branches change x, one to 2 and one to 3: the change that
-        # arrives later wins, wherever Loop Start's message falls between them.
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0, "x": 1}))
-        b = StateFrame(State({"i": 0, "x": 2}), loop_start_id="loop", message_id="B")
-        c = StateFrame(State({"x": 3}), message_id="C")
-        frames = [b, loop_start, c] if c_last else [c, loop_start, b]
-
-        _, saved = self._loop_end_iteration(main_loop, monkeypatch, "i += 1", frames)
-
-        assert saved == State({"i": 1, "x": 3 if c_last else 2})
-
-    @pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
-    def test_loopend_takes_the_later_branchs_message_whole(
-        self, main_loop, monkeypatch, order
-    ):
-        # The body splits after Loop Start (x = 1, y = 1): one branch's UDF
-        # sets x = 2, the other's sets y = 5. Each sends Loop Start's message
-        # on first and then its change, which carries every name of Loop
-        # Start's message, the other branch's name unchanged. Loop End applies
-        # each message whole, in the order they arrived after Loop Start's, so
-        # in every order it reads, and saves, the message of the branch that
-        # arrived later, for every name that message carries: the other
-        # branch's change is lost.
-        loop_start = self._issued_by_loop_start(
-            monkeypatch, State({"i": 0, "x": 1, "y": 1})
-        )
-        x_branch = self._run_body_worker(
-            monkeypatch, StateChangingOperator(lambda s: s.update(x=2)), [loop_start]
-        )
-        y_branch = self._run_body_worker(
-            monkeypatch, StateChangingOperator(lambda s: s.update(y=5)), [loop_start]
-        )
-        assert [frame.message_id for frame in x_branch][:-1] == [loop_start.message_id]
-        assert [frame.message_id for frame in y_branch][:-1] == [loop_start.message_id]
-        frames = [(loop_start, x_branch[-1], y_branch[-1])[n] for n in order]
-        later = x_branch[-1] if order.index(1) > order.index(2) else y_branch[-1]
-
-        executor, saved = self._loop_end_iteration(
-            main_loop, monkeypatch, "i += 1", frames
-        )
-
-        assert (executor.state["x"], executor.state["y"]) == (
-            later.frame["x"],
-            later.frame["y"],
-        )
-        assert saved == State({**later.frame, "i": 1})
-
-    @pytest.mark.parametrize("published_last", [True, False])
-    def test_loopend_counts_a_body_operators_own_state_in_full(
-        self, main_loop, monkeypatch, published_last
-    ):
-        # A body operator's own state (produce_state_on_finish) carries only
-        # the names it sends. Like every other message it counts with each of
-        # them, in the order it arrived, also with the value Loop Start's
-        # message holds, and leaves the names it does not carry as the
-        # messages before it set them: arriving after a branch changed score
-        # to 7 and x to 2, it sets score back to 0 and keeps x = 2.
-        loop_start = self._issued_by_loop_start(
-            monkeypatch, State({"i": 0, "x": 1, "score": 0})
-        )
-        changed = StateFrame(
-            State({"i": 0, "x": 2, "score": 7}), loop_start_id="loop", message_id="B"
-        )
-        published = StateFrame(State({"score": 0}), message_id="P")
-        frames = (
-            [loop_start, changed, published]
-            if published_last
-            else [loop_start, published, changed]
-        )
-
-        _, saved = self._loop_end_iteration(main_loop, monkeypatch, "i += 1", frames)
-
-        assert saved == State({"i": 1, "x": 2, "score": 0 if published_last else 7})
-
-    @pytest.mark.parametrize(
-        "variables, changes, reads",
-        [
-            pytest.param(
-                {"i": 0, "x": 0},
-                [lambda s: s.update(x=s["x"] + 1), lambda s: s.update(x=s["x"] - 1)],
-                {"x": 0},
-                id="revert",
-            ),
-            pytest.param(
-                {"i": 0, "x": 1},
-                [
-                    lambda s: s.update(x=s["x"] + 1),
-                    lambda s: s.update(x=min(s["x"], 1)),
-                ],
-                {"x": 1},
-                id="clamp",
-            ),
-            pytest.param(
-                {"i": 0, "lr": 0.1, "warm": False},
-                [
-                    lambda s: s.update(lr=s["lr"] / 4),
-                    lambda s: s.update(warm=s["lr"] > 0.05),
-                ],
-                {"lr": 0.025, "warm": False},
-                id="stale-input",
-            ),
-        ],
-    )
-    def test_loopend_reads_what_a_chain_of_changing_operators_ends_with(
-        self, main_loop, monkeypatch, variables, changes, reads
-    ):
-        # Review of #9366: the loop body is a chain of two UDFs whose
-        # process_state changes the loop's message. Each sends the message it
-        # got on before its change, so the second also runs on Loop Start's
-        # message, and what it makes of that earlier input reaches Loop End
-        # before what it makes of the first UDF's change. Applied whole, in
-        # the order they arrived, the messages leave what the last UDF ended
-        # with: Loop End reads what an operator after the chain reads, and
-        # saves it, also when the second UDF sets a name back to Loop Start's
-        # value, which an earlier change of it would otherwise keep.
-        body = [StateChangingOperator(change) for change in changes]
-        frames = [self._issued_by_loop_start(monkeypatch, State(variables))]
-        for operator in body:
-            frames = self._run_body_worker(monkeypatch, operator, frames)
-        after_chain = EmptyOnFinishOperator()
-        self._run_body_worker(monkeypatch, after_chain, frames)
-
-        executor, saved = self._loop_end_iteration(
-            main_loop, monkeypatch, "i += 1", frames
-        )
-
-        assert {name: after_chain.loop_variables[name] for name in reads} == reads
-        assert {name: executor.state[name] for name in reads} == reads
-        assert saved == State({**variables, **reads, "i": 1})
-
-    def test_a_stopping_rule_after_a_chain_of_changing_operators_runs_every_iteration(
-        self, monkeypatch
-    ):
-        # Review of #9366: Loop Start (err = 1.0, diverged = False) -> a UDF
-        # that divides err by 10 -> a UDF that sets diverged = err > 0.5 ->
-        # Loop End (i += 1 / not diverged and i < 3). The second UDF also runs
-        # on Loop Start's message and sends diverged = True for its err = 1.0,
-        # ahead of the first UDF's change (err = 0.1, diverged = False), which
-        # it passes on unchanged. Loop End reads the later message, so the loop
-        # runs its 3 iterations instead of stopping after the first. Each
-        # iteration runs on fresh workers, from what the one before saved.
-        class StoppingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update("i += 1", state)
-
-            def condition(self):
-                return self.eval_condition("not diverged and i < 3")
-
-        variables = State({"i": 0, "err": 1.0, "diverged": False})
-        read = []
-        while len(read) < 5:
-            frames = [self._issued_by_loop_start(monkeypatch, variables)]
-            for change in (
-                lambda s: s.update(err=s["err"] / 10),
-                lambda s: s.update(diverged=s["err"] > 0.5),
-            ):
-                frames = self._run_body_worker(
-                    monkeypatch, StateChangingOperator(change), frames
-                )
-            runtime = MainLoop(
-                "Worker:WF7-end-main-0", InternalQueue(), InternalQueue()
-            )
-            try:
-                executor = StoppingLoopEnd()
-                runtime.context.executor_manager.executor = executor
-                self._capture_state_emit(runtime, monkeypatch)
-                monkeypatch.setattr(
-                    runtime, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
-                )
-                for frame in frames:
-                    runtime._process_state_frame(frame)
-                runtime._consume_pending_loop_state(executor)
-                read.append((executor.state["err"], executor.state["diverged"]))
-                if not executor.condition():
-                    break
-                runtime.context.loop_start_port_uris = {"loop": "vfs:///loop"}
-                events = []
-                self._patch_create_document(monkeypatch, events)
-                runtime._jump_to_loop_start(executor, self._stub_coordinator([]))
-                (variables,) = [
-                    State.from_tuple(event[1])
-                    for event in events
-                    if event[0] == "put_one"
-                ]
-            finally:
-                runtime.stop()
-
-        assert [diverged for _, diverged in read] == [False, False, False]
-        assert [err for err, _ in read] == pytest.approx([0.1, 0.01, 0.001])
-
-    def test_loopend_does_not_save_a_name_the_body_added_to_loop_starts_message(
-        self, main_loop, monkeypatch
-    ):
-        # A body operator's process_state adds tmp to Loop Start's message. The
+        # A body operator's process_state adds tmp to Loop Start's state. The
         # update reads it, but tmp is not one of Loop Start's names, so it
         # lasts for its iteration.
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0}))
-        changed = StateFrame(
-            State({"i": 0, "tmp": 5}), loop_start_id="loop", message_id="B"
-        )
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0})
+        added = StateFrame(State({**loop_start.frame, "tmp": 5}), 0, "loop")
 
         executor, saved = self._loop_end_iteration(
-            main_loop, monkeypatch, "i += 1", [loop_start, changed]
+            main_loop, monkeypatch, "i += 1", [loop_start, added]
         )
 
         assert executor.state["tmp"] == 5
         assert saved == State({"i": 1})
 
-    def test_loopend_applies_the_changes_in_order_without_loop_starts_message(
+    def test_loopend_saves_only_what_the_update_binds_without_loop_starts_list(
         self, main_loop, monkeypatch
     ):
-        # Every body operator sends Loop Start's message on, an operator that
-        # changes it before the change, so it reaches Loop End unless it
-        # reaches only a port an operator reads before it has output ports.
-        # Without it there is no base: the other messages are applied in the
-        # order they arrived, the later winning, and the back-edge saves only
-        # the names the update binds.
-        frames = [
-            StateFrame(
-                State({"i": 0, "x": 2, "y": 1}), loop_start_id="loop", message_id="B1"
-            ),
-            StateFrame(
-                State({"i": 0, "x": 1, "y": 5}), loop_start_id="loop", message_id="B2"
-            ),
-        ]
+        # Every body operator sends Loop Start's state on, so its list of
+        # names reaches Loop End unless the state reaches only a port an
+        # operator reads before it has output ports. Without the list, Loop
+        # End reads the states it got and saves only the names the update
+        # binds.
+        frames = [StateFrame(State({"i": 0, "x": 2, "y": 1}), 0, "loop")]
 
         executor, saved = self._loop_end_iteration(
             main_loop, monkeypatch, "i += 1", frames
         )
 
-        assert (executor.state["x"], executor.state["y"]) == (1, 5)
+        assert (executor.state["x"], executor.state["y"]) == (2, 1)
         assert saved == State({"i": 1})
 
     @pytest.mark.parametrize(
         "upstream", [{}, {"threshold": 10}], ids=["initialized", "sent-from-upstream"]
     )
-    def test_a_loop_keeps_loop_starts_variables_when_a_body_operator_drops_its_message(
+    def test_a_loop_keeps_loop_starts_variables_when_a_body_operator_returns_none(
         self, monkeypatch, upstream
     ):
-        # One body operator raises best by step, and the next passes a state
-        # on only when best > 0, so its process_state returns None for Loop
-        # Start's message in the first iteration. That message still goes on
-        # to Loop End, which saves Loop Start's names: best grows by step in
-        # every iteration, and a value an operator outside the loop sent into
-        # Loop Start in the first iteration (threshold) stays. Each iteration
-        # runs on fresh workers, and Loop Start's message holds its
-        # initialization and what the iteration before saved; Loop End's
-        # condition is i < 3.
-        class AddStep(UDFOperatorV2):
+        # One body operator adds next_best = best + step, and the next one's
+        # process_state returns None. The loop's state still goes on to Loop
+        # End, whose update moves next_best into best, and which saves Loop
+        # Start's names: best grows by step in every iteration, and a value an
+        # operator outside the loop sent into Loop Start in the first
+        # iteration (threshold) stays. Each iteration runs on fresh workers,
+        # and Loop Start's state holds its initialization and what the
+        # iteration before saved; Loop End's condition is i < 3.
+        class ReturnsNone(UDFOperatorV2):
             def process_state(self, state, port):
-                return State({**state, "best": state["best"] + state["step"]})
-
-            def process_tuple(self, tuple_, port):
-                yield tuple_
-
-        class PassPositive(UDFOperatorV2):
-            def process_state(self, state, port):
-                return state if state["best"] > 0 else None
+                return None
 
             def process_tuple(self, tuple_, port):
                 yield tuple_
@@ -4466,16 +4317,22 @@ class TestMainLoop:
         saved, iterations = State(upstream), []
         for _ in range(5):
             loop_start = self._issued_by_loop_start(
-                monkeypatch, State({**initialization, **saved})
+                monkeypatch, {**initialization, **saved}
             )
-            raised = self._run_body_worker(monkeypatch, AddStep(), [loop_start])
-            passed = self._run_body_worker(monkeypatch, PassPositive(), raised)
+            raised = self._run_body_worker(
+                monkeypatch,
+                AddingOperator(
+                    lambda state: {"next_best": state["best"] + state["step"]}
+                ),
+                [loop_start],
+            )
+            passed = self._run_body_worker(monkeypatch, ReturnsNone(), raised)
             loop_end = MainLoop(
                 "Worker:WF7-end-main-0", InternalQueue(), InternalQueue()
             )
             try:
                 executor, saved = self._loop_end_iteration(
-                    loop_end, monkeypatch, "i += 1", passed
+                    loop_end, monkeypatch, "best = next_best\ni += 1", passed
                 )
             finally:
                 loop_end.stop()
@@ -4485,6 +4342,7 @@ class TestMainLoop:
 
         threshold = upstream.get("threshold")
         assert iterations == [(5, threshold), (10, threshold), (15, threshold)]
+        assert "next_best" not in saved
 
     @pytest.mark.parametrize(
         "update, saves",
@@ -4507,8 +4365,8 @@ class TestMainLoop:
         # binds the generator's own score, not the loop's, so score lasts for
         # its iteration; an update that binds score at top level makes it a
         # loop variable.
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0}))
-        published = StateFrame(State({"score": 5}), message_id="P")
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0})
+        published = StateFrame(State({"score": 5}))
 
         _, saved = self._loop_end_iteration(
             main_loop, monkeypatch, update, [loop_start, published]
@@ -4523,7 +4381,7 @@ class TestMainLoop:
         # imports a module and defines a function and a class uses them, but
         # none is a loop variable, so the next iteration's state carries the
         # values only and writes as usual.
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0}))
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0})
         update = (
             "import math\n"
             "from math import floor\n"
@@ -4555,7 +4413,7 @@ class TestMainLoop:
         # __annotations__, a dict of classes, and a docstring binds __doc__.
         # Neither is a loop variable, so the next iteration's state carries the
         # values only and writes as usual.
-        loop_start = self._issued_by_loop_start(monkeypatch, State({"i": 0}))
+        loop_start = self._issued_by_loop_start(monkeypatch, {"i": 0})
 
         _, saved = self._loop_end_iteration(
             main_loop, monkeypatch, update, [loop_start]
@@ -4568,35 +4426,33 @@ class TestMainLoop:
     ):
         # Reviewer feedback on #9366 (#discussion_r4520689439): a Loop End
         # worker that runs another iteration starts it from nothing. In the
-        # first iteration Loop Start's message carries score, and a body
-        # operator publishes score and tmp. In the second only the body's
-        # published score arrives besides Loop Start's message, so score is
-        # not saved again, and the update no longer sees tmp. Once that
+        # first iteration a body operator publishes score and tmp. In the
+        # second it publishes another score, which does not conflict with the
+        # first iteration's, and the update no longer sees tmp. Once that
         # iteration's back-edge is written, its unstamped publication no
-        # longer counts either. A third whose own state arrives with its
-        # stamp lost fails, instead of passing on a stamp an earlier iteration
-        # left.
+        # longer counts either. A third whose own state arrives with its stamp
+        # lost fails, instead of passing on a stamp an earlier iteration left.
         update = "i += 1\nseen = globals().get('tmp')"
-        first = self._issued_by_loop_start(monkeypatch, State({"i": 0, "score": 0}))
+        first = self._issued_by_loop_start(monkeypatch, {"i": 0})
         _, saved = self._loop_end_iteration(
             main_loop,
             monkeypatch,
             update,
-            [first, StateFrame(State({"score": 4, "tmp": 5}), message_id="P1")],
+            [first, StateFrame(State({"score": 4, "tmp": 5}))],
         )
-        assert saved == State({"i": 1, "score": 4, "seen": 5})
+        assert saved == State({"i": 1, "seen": 5})
 
-        second = self._issued_by_loop_start(monkeypatch, State({"i": 1}))
+        second = self._issued_by_loop_start(monkeypatch, {"i": 1})
         _, saved = self._loop_end_iteration(
             main_loop,
             monkeypatch,
             update,
-            [second, StateFrame(State({"score": 7}), message_id="P2")],
+            [second, StateFrame(State({"score": 7}))],
         )
         assert saved == State({"i": 2, "seen": None})
         main_loop._check_loop_state_arrived()  # must not raise
 
-        main_loop._process_state_frame(StateFrame(State({"i": 2}), message_id="lost"))
+        main_loop._process_state_frame(StateFrame(State({"i": 2})))
         with pytest.raises(RuntimeError, match="loop envelope was lost upstream"):
             main_loop._check_loop_state_arrived()
 

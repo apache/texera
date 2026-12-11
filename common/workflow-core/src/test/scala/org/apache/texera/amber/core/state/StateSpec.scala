@@ -131,24 +131,15 @@ class StateSpec extends AnyFlatSpec {
     // exist precisely so the envelope survives storage. These extractors are
     // what InputPortMaterializationReaderThread / PythonProxyServer read; a
     // rename of the columns on either side must break this.
-    val tuple = State(Map("i" -> 1L)).toTuple(2L, "outer-loop", "issued-A")
+    val tuple = State(Map("i" -> 1L)).toTuple(2L, "outer-loop")
     assert(State.loopCounterFrom(tuple) == 2L)
     assert(State.loopStartIdFrom(tuple) == "outer-loop")
-    assert(State.messageIdFrom(tuple) == "issued-A")
   }
 
   it should "default the loop envelope to the no-loop values" in {
     val tuple = State(Map("i" -> 1L)).toTuple()
     assert(State.loopCounterFrom(tuple) == 0L)
     assert(State.loopStartIdFrom(tuple) == "")
-    assert(State.messageIdFrom(tuple) == "")
-  }
-
-  it should "keep the message id out of the content, apart from a user variable of the same name" in {
-    val original = State(Map("message_id" -> "user value", "K" -> 2L))
-    val tuple = original.toTuple(1L, "outer", "issued-A")
-    assert(State.messageIdFrom(tuple) == "issued-A")
-    assert(State.fromTuple(tuple) == original)
   }
 
   it should "decode a payload encoded by the Python serializer" in {

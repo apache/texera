@@ -83,8 +83,8 @@ class IfOpExecSpec extends AnyFlatSpec {
   }
 
   "IfOpExec.processState" should "pass on a state without the condition and keep its route" in {
-    // Inside a loop, an operator upstream that adds the condition in its processState sends the
-    // loop's message on first, without the condition, and the change after it.
+    // Inside a loop, Loop Start's state on the data port, or a state a body operator sends when one
+    // of its inputs starts or ends, need not carry the condition.
     val exec = new IfOpExec(desc("flag"))
     exec.processState(State(Map[String, Any]("flag" -> false)), 0)
     val without = State(Map[String, Any]("other" -> true))

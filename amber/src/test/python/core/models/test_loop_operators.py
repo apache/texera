@@ -212,7 +212,9 @@ class TestLoopStartProduceStateOnFinish:
 
         produced = op.produce_state_on_finish(port=0)
 
-        assert produced == State({"i": 0, "root": 2.0})
+        assert produced == State(
+            {"i": 0, "root": 2.0, "__loop_variables__": ["i", "root"]}
+        )
         produced.to_tuple(0)  # must not raise
 
     def test_names_python_binds_itself_stay_out_of_the_produced_state(self):
@@ -227,8 +229,36 @@ class TestLoopStartProduceStateOnFinish:
 
         produced = op.produce_state_on_finish(port=0)
 
-        assert produced == State({"i": 0, "limit": 2})
+        assert produced == State(
+            {"i": 0, "limit": 2, "__loop_variables__": ["i", "limit"]}
+        )
         produced.to_tuple(0)  # must not raise
+
+    def test_produced_state_lists_the_names_it_sends(self):
+        # A body operator may add names to the loop's state, so the state Loop
+        # Start sends lists its own names under __loop_variables__, which the
+        # Loop End reads to tell the loop's variables from what the body
+        # added. The list names what the state carries: the names the
+        # initialization binds and those an upstream state merged in, and
+        # neither a definition nor a name Python binds itself.
+        op = _StubLoopStart(
+            initialization="import math\ndef f():\n    pass\nlr = 8\ni = 0",
+            output_expr="table.iloc[[i]]",
+        )
+        op.open()
+        assert op.process_state(State({"threshold": 10}), port=0) is None
+
+        produced = op.produce_state_on_finish(port=0)
+
+        assert produced == State(
+            {
+                "lr": 8,
+                "i": 0,
+                "threshold": 10,
+                "__loop_variables__": ["i", "lr", "threshold"],
+            }
+        )
+        assert State.from_tuple(produced.to_tuple(0)) == produced
 
 
 # ---------------------------------------------------------------------------

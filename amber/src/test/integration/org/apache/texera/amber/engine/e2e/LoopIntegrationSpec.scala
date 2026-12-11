@@ -301,8 +301,8 @@ class LoopIntegrationSpec
     op
   }
 
-  /** A pass-through Python UDF that adds one row for each state message its process_state runs on. */
-  private def messageCountingPythonUDF(): PythonUDFOpDescV2 = {
+  /** A pass-through Python UDF that adds one row for each state its process_state runs on. */
+  private def stateCountingPythonUDF(): PythonUDFOpDescV2 = {
     val op = new PythonUDFOpDescV2()
     op.code = """from pytexera import *
                 |
@@ -310,11 +310,11 @@ class LoopIntegrationSpec
                 |
                 |    @overrides
                 |    def open(self) -> None:
-                |        self.messages = 0
+                |        self.states = 0
                 |
                 |    @overrides
                 |    def process_state(self, state: State, port: int) -> Optional[State]:
-                |        self.messages += 1
+                |        self.states += 1
                 |        return state
                 |
                 |    @overrides
@@ -323,16 +323,16 @@ class LoopIntegrationSpec
                 |
                 |    @overrides
                 |    def on_finish(self, port: int) -> Iterator[Optional[TupleLike]]:
-                |        for _ in range(self.messages):
-                |            yield Tuple({"line": "message"})
+                |        for _ in range(self.states):
+                |            yield Tuple({"line": "state"})
                 |""".stripMargin
     op.workers = 1
     op.retainInputColumns = true
     op
   }
 
-  /** A pass-through Python UDF whose process_state sets the loop variable `x` to 2. */
-  private def xSettingPythonUDF(): PythonUDFOpDescV2 = {
+  /** A pass-through Python UDF whose process_state adds `doubled`, twice the loop variable `x`. */
+  private def doublingPythonUDF(): PythonUDFOpDescV2 = {
     val op = new PythonUDFOpDescV2()
     op.code = """from pytexera import *
                 |
@@ -340,8 +340,7 @@ class LoopIntegrationSpec
                 |
                 |    @overrides
                 |    def process_state(self, state: State, port: int) -> Optional[State]:
-                |        state["x"] = 2
-                |        return state
+                |        return State({"doubled": state["x"] * 2})
                 |
                 |    @overrides
                 |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
@@ -352,8 +351,11 @@ class LoopIntegrationSpec
     op
   }
 
-  /** A pass-through Python UDF whose process_state halves the loop variable `lr` when it is there. */
-  private def lrHalvingPythonUDF(): PythonUDFOpDescV2 = {
+  /**
+    * A pass-through Python UDF whose process_state adds `half`, half the loop variable `lr`, when
+    * `lr` is there.
+    */
+  private def halfAddingPythonUDF(): PythonUDFOpDescV2 = {
     val op = new PythonUDFOpDescV2()
     op.code = """from pytexera import *
                 |
@@ -362,7 +364,7 @@ class LoopIntegrationSpec
                 |    @overrides
                 |    def process_state(self, state: State, port: int) -> Optional[State]:
                 |        if "lr" in state:
-                |            state["lr"] = state["lr"] // 2
+                |            return State({"half": state["lr"] // 2})
                 |        return state
                 |
                 |    @overrides
@@ -717,16 +719,16 @@ class LoopIntegrationSpec
   }
 
   it should "stop a loop once a score computed in its body stops improving, past a JVM operator" in {
-    // TextInput("3","5","4","6") -> LoopStart(i = 0, prev = None, score = 0 / table.iloc[i])
+    // TextInput("3","5","4","6") -> LoopStart(i = 0, prev = None / table.iloc[i])
     //   -> Limit(10) -> scoring UDF -> LoopEnd(again = prev is None or score > prev;
     //   prev = score; i += 1 / again).
-    // The UDF publishes the row it saw as `score` after the loop's state has passed it. The scores
-    // are 3, 5, 4: the third does not improve, so the loop stops after 3 iterations. A LoopEnd that
-    // never sees the body's score compares the initial 0 with itself and stops after 2. Loop
-    // Start's message passes the Limit, a JVM operator, on its way to Loop End, whose update reads
-    // `prev` in the first iteration, so `prev = None` must still be there.
+    // The UDF sends the row it saw as `score`, a name Loop Start does not set, when its input
+    // ends. The scores are 3, 5, 4: the third does not improve, so the loop stops after 3
+    // iterations. Loop End saves i, prev and again, and not score, which the body sends again in
+    // the next iteration. Loop Start's state passes the Limit, a JVM operator, on its way to Loop
+    // End, whose update reads `prev` in the first iteration, so `prev = None` must still be there.
     val src = textInput("3\n5\n4\n6")
-    val start = loopStart("i = 0\nprev = None\nscore = 0", "table.iloc[i]")
+    val start = loopStart("i = 0\nprev = None", "table.iloc[i]")
     val jvm = limit(10)
     val mid = scoringPythonUDF()
     val end = loopEnd("again = prev is None or score > prev\nprev = score\ni += 1", "again")
@@ -743,18 +745,18 @@ class LoopIntegrationSpec
     )
   }
 
-  it should "run a body operator's process_state once per message where two branches meet" in {
+  it should "run a body operator's process_state once for the copies of a state where two branches meet" in {
     // TextInput("0","1","2") -> LoopStart(i = 0 / table.iloc[i]) -> Limit(10) and Sleep(0)
-    //   -> both into one input port of a message-counting UDF -> LoopEnd.
-    // Loop Start's message reaches the UDF once per branch, as copies of one message. Each
-    // iteration's row passes both branches (2 rows) and the UDF adds a row per message it
-    // processed: 1 for the one message, so 3 rows on each of 3 iterations. Processing every copy
-    // would add 2 and give 12.
+    //   -> both into one input port of a state-counting UDF -> LoopEnd.
+    // Loop Start's state reaches the UDF once per branch, and the second copy brings no name new
+    // to the port. Each iteration's row passes both branches (2 rows) and the UDF adds a row per
+    // state it processed: 1, so 3 rows on each of 3 iterations. Processing every copy would add 2
+    // and give 12.
     val src = textInput("0\n1\n2")
     val start = loopStart("i = 0", "table.iloc[i]")
     val left = limit(10)
     val right = sleep(0)
-    val mid = messageCountingPythonUDF()
+    val mid = stateCountingPythonUDF()
     val end = loopEnd("i += 1", "i < len(table)")
     val materialized = runAndGetMaterializedRowCounts(
       List(src, start, left, right, mid, end),
@@ -770,49 +772,25 @@ class LoopIntegrationSpec
     val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
     assert(
       endRows == 9,
-      s"the UDF must process Loop Start's message once per iteration, not once per branch: " +
+      s"the UDF must process Loop Start's state once per iteration, not once per branch: " +
         s"expected 9, got $endRows (all: $materialized)"
     )
   }
 
-  it should "give a JVM operator the value the loop body publishes after Loop Start's own value" in {
-    // TextInput("1","2","3") -> LoopStart(i = 0, score = 0 / table.iloc[i]) -> scoring UDF
-    //   -> Filter(line = $score) -> LoopEnd(score = int(score); i += 1 / i < len(table)).
-    // Loop Start's message carries a score (0, then the score the update saved), and the UDF
-    // publishes the row it saw, both from the same loop and before the Filter's first row: the
-    // later value replaces the earlier one, so each iteration's row passes its Filter: 3 rows.
-    // Refusing the second value would fail the Filter in the first iteration.
-    val src = textInput("1\n2\n3")
-    val start = loopStart("i = 0\nscore = 0", "table.iloc[i]")
-    val mid = scoringPythonUDF()
-    val filter = filterEquals("line", "$score")
-    val end = loopEnd("score = int(score)\ni += 1", "i < len(table)")
-    val materialized = runAndGetMaterializedRowCounts(
-      List(src, start, mid, filter, end),
-      List(link(src, start), link(start, mid), link(mid, filter), link(filter, end))
-    )
-    val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
-    assert(
-      endRows == 3,
-      s"Filter(line = $$score) must bind the score the body published after Loop Start's: " +
-        s"expected 3, got $endRows (all: $materialized)"
-    )
-  }
-
-  it should "let a value the loop body changed win over Loop Start's unchanged message" in {
+  it should "read a name one branch adds where it meets Loop Start's unchanged state at Loop End" in {
     // TextInput("a","b","c") -> LoopStart(i = 0, x = 1 / table.iloc[i]) -> a Python UDF whose
-    //   process_state sets x = 2 -> LoopEnd(i += 1 / x == 2 and i < len(table)),
+    //   process_state adds doubled = x * 2 -> LoopEnd(i += 1 / doubled == 2 and i < len(table)),
     //   and LoopStart -> Sleep(0) -> the same LoopEnd port.
-    // Loop End receives the UDF's changed message and, through the Sleep, Loop Start's message
-    // unchanged, in either order. The body's change wins, so the condition reads x = 2 and the
-    // loop runs all 3 iterations, each row reaching Loop End once per branch: 6 rows. Taking the
-    // message that arrives last reads x = 1 whenever the unchanged one comes last, and stops the
-    // loop after its first iteration (2 rows).
+    // Loop End receives the UDF's state, which carries Loop Start's names and doubled, and,
+    // through the Sleep, Loop Start's state unchanged, in either order. It merges them, so the
+    // condition reads doubled = 2 and the loop runs all 3 iterations, each row reaching Loop End
+    // once per branch: 6 rows. Taking only the state that arrives last would miss doubled
+    // whenever Loop Start's comes last, and fail the condition.
     val src = textInput("a\nb\nc")
     val start = loopStart("i = 0\nx = 1", "table.iloc[i]")
-    val changing = xSettingPythonUDF()
+    val changing = doublingPythonUDF()
     val unchanged = sleep(0)
-    val end = loopEnd("i += 1", "x == 2 and i < len(table)")
+    val end = loopEnd("i += 1", "doubled == 2 and i < len(table)")
     val materialized = runAndGetMaterializedRowCounts(
       List(src, start, changing, unchanged, end),
       List(
@@ -826,26 +804,24 @@ class LoopIntegrationSpec
     val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
     assert(
       endRows == 6,
-      s"Loop End must read the body's x = 2 in every iteration: expected 6, got $endRows " +
+      s"Loop End must read the body's doubled = 2 in every iteration: expected 6, got $endRows " +
         s"(all: $materialized)"
     )
   }
 
-  it should "carry a change the outer body makes before an inner loop to the outer Loop End" in {
+  it should "carry a name the outer body adds before an inner loop to the outer Loop End" in {
     // TextInput("1") -> OuterStart(i = 0, lr = 4 / table) -> a Python UDF whose process_state
-    //   halves lr -> InnerStart(j = 0 / table) -> InnerEnd(j += 1 / j < 1)
-    //   -> OuterEnd(i += 1 / lr > 1 and i < 3).
-    // The UDF sends the outer Loop Start's message on before its change, so two messages of the
-    // outer loop pass the inner loop in each outer iteration, and both must reach the outer Loop
-    // End: lr goes 4, 2, 1, and the outer loop runs 2 iterations of one row each. An outer Loop
-    // End without Loop Start's message saves only i, starts every outer iteration from lr = 4,
-    // and runs 3.
+    //   adds half = lr // 2 -> InnerStart(j = 0 / table) -> InnerEnd(j += 1 / j < 1)
+    //   -> OuterEnd(lr = half; i += 1 / lr > 1 and i < 3).
+    // The outer loop's state passes the inner loop with half, and the outer Loop End's update
+    // moves half into lr: lr goes 4, 2, 1, and the outer loop runs 2 iterations of one row each.
+    // An outer Loop End that missed half would fail its update in the first iteration.
     val src = textInput("1")
     val outerStart = loopStart("i = 0\nlr = 4", "table")
-    val halve = lrHalvingPythonUDF()
+    val halve = halfAddingPythonUDF()
     val innerStart = loopStart("j = 0", "table")
     val innerEnd = loopEnd("j += 1", "j < 1")
-    val outerEnd = loopEnd("i += 1", "lr > 1 and i < 3")
+    val outerEnd = loopEnd("lr = half\ni += 1", "lr > 1 and i < 3")
     val materialized = runAndGetMaterializedRowCounts(
       List(src, outerStart, halve, innerStart, innerEnd, outerEnd),
       List(
@@ -859,20 +835,20 @@ class LoopIntegrationSpec
     val outerRows = materialized.getOrElse(outerEnd.operatorIdentifier, -1L)
     assert(
       outerRows == 2,
-      s"the outer loop must carry the halved lr into its next iteration and stop after 2: " +
+      s"the outer loop must move half into lr for its next iteration and stop after 2: " +
         s"expected 2, got $outerRows (all: $materialized)"
     )
   }
 
-  it should "route each iteration's row at an If whose condition comes from the loop's message" in {
+  it should "route each iteration's row at an If whose condition comes from the loop's state" in {
     // TextInput("a","b") -> LoopStart(i = 0, take = False / table.iloc[i]) -> Limit(0)
     //   -> the If's Condition port (0); LoopStart -> the If's data port (1); the If's True port
     //   -> LoopEnd(i += 1; take = i == 1 / i < len(table)).
     // The If's data port depends on its Condition port, so the engine runs the Condition port
     // first, before the If has any output port. The first iteration's row "a" takes the False
     // port, which leads nowhere, and the second iteration's row "b" reaches Loop End. An If that
-    // loses Loop Start's message on its data port stops the loop after its first iteration, with
-    // no row at Loop End.
+    // loses Loop Start's state on its data port stops the loop after its first iteration, with no
+    // row at Loop End.
     val src = textInput("a\nb")
     val start = loopStart("i = 0\ntake = False", "table.iloc[i]")
     val noRows = limit(0)
@@ -892,7 +868,7 @@ class LoopIntegrationSpec
     )
     assert(
       lines == List("b"),
-      s"the If must route by take in both iterations and pass Loop Start's message on: " +
+      s"the If must route by take in both iterations and pass Loop Start's state on: " +
         s"expected List(b), got $lines"
     )
   }
@@ -902,8 +878,8 @@ class LoopIntegrationSpec
     //   port (0); LoopStart -> its probe port (1), joined on line -> LoopEnd(i += 1 / i < len(table)).
     // The probe port depends on the build port, so the engine runs the build port first, before
     // the join has any output port. Each iteration's row joins itself: one row on each of 2
-    // iterations. A join that loses Loop Start's message on its probe port stops the loop after
-    // its first iteration (1 row).
+    // iterations. A join that loses Loop Start's state on its probe port stops the loop after its
+    // first iteration (1 row).
     val src = textInput("a\nb")
     val start = loopStart("i = 0", "table.iloc[i]")
     val build = limit(10)
@@ -925,7 +901,7 @@ class LoopIntegrationSpec
     val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
     assert(
       endRows == 2,
-      s"the join must pass Loop Start's message on in both iterations: expected 2, got " +
+      s"the join must pass Loop Start's state on in both iterations: expected 2, got " +
         s"$endRows (all: $materialized)"
     )
   }
