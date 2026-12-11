@@ -3509,6 +3509,153 @@ class TestMainLoop:
             second.executor_manager.close()
 
     # ------------------------------------------------------------------ #
+    # Loop checkpoint on a continuation
+    #
+    # After a Loop End requests a jump, the coordinator initializes the
+    # matching Loop Start and Loop End as a loop continuation
+    # (InitializeExecutorRequest.isLoopContinuation). The Loop Start then
+    # takes its variables from the checkpoint the Loop End wrote before the
+    # jump, and the Loop End clears that checkpoint when its condition ends
+    # the loop.
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _patch_open_document(monkeypatch, checkpoint, log):
+        """Patch DocumentFactory.open_document at the symbol imported into
+        main_loop. Each call appends ``("open", uri)`` to ``log``, then raises
+        ``checkpoint`` if it is an exception, or returns a document whose
+        get() yields the rows in ``checkpoint`` and whose clear() appends
+        ``("clear",)``."""
+
+        class _Doc:
+            def get(self):
+                return iter(checkpoint)
+
+            def clear(self):
+                log.append(("clear",))
+
+        def _open(uri):
+            log.append(("open", uri))
+            if isinstance(checkpoint, Exception):
+                raise checkpoint
+            return _Doc(), State.SCHEMA
+
+        monkeypatch.setattr(
+            "core.runnables.main_loop.DocumentFactory.open_document", _open
+        )
+
+    def _give_one_finished_port(self, main_loop, mock_raw_schema):
+        """One input port whose channel has finished, and one output port, so
+        that _process_end_channel goes on to port completion and complete()."""
+        schema = Schema(raw_schema=mock_raw_schema)
+        port = PortIdentity(0, internal=False)
+        channel = self._register_input_port(main_loop, schema, port, "sender-0")
+        main_loop.context.input_manager.complete_current_port(channel)
+        main_loop.context.current_input_channel_id = channel
+        main_loop.context.output_manager.add_output_port(port, schema)
+        return port
+
+    @staticmethod
+    def _continued_loop_start(main_loop, initialization):
+        """Make the worker the Loop Start "loop-start" on a continuation, after
+        its open() ran ``initialization``, and return the executor."""
+
+        class _LoopStart(LoopStartOperator):
+            def process_table(self, table, port):
+                yield
+
+        executor = _LoopStart()
+        executor.run_initialization(initialization)
+        main_loop.context.executor_manager.executor = executor
+        main_loop.context.is_loop_continuation = True
+        # get_logical_op_id parses the canonical worker actor name.
+        main_loop.context.worker_id = "Worker:WF7-loop-start-main-0"
+        main_loop.context.loop_start_port_uris = {"loop-start": "vfs:///wf/port/start"}
+        return executor
+
+    @pytest.mark.timeout(2)
+    def test_loopstart_continuation_restores_its_checkpoint_before_emitting(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # A Loop Start captures no jump target, so it finds the checkpoint by
+        # its own logical id. The checkpoint's variables must be in place when
+        # process_input_state hands them to the loop body, and the worker then
+        # completes as usual.
+        executor = self._continued_loop_start(main_loop, "i = 0")
+        port = self._give_one_finished_port(main_loop, mock_raw_schema)
+        checkpoint = State({"i": 1, "total": 5})
+        storage = []
+        self._patch_open_document(monkeypatch, [checkpoint.to_tuple(0)], storage)
+        ports, _, completed = self._capture_end_channel_effects(main_loop, monkeypatch)
+        emitted = []
+        monkeypatch.setattr(
+            main_loop,
+            "process_input_state",
+            lambda *args, **kwargs: emitted.append(State(executor.state)),
+        )
+
+        main_loop._process_end_channel()
+
+        uri = VFSURIFactory.loop_checkpoint_uri("vfs:///wf/port/start", "loop-start")
+        assert storage == [("open", uri)]
+        assert emitted == [checkpoint]
+        assert ports == [
+            PortCompletedRequest(port_id=port, input=True),
+            PortCompletedRequest(port_id=port, input=False),
+        ]
+        assert completed == [True]
+
+    @pytest.mark.timeout(2)
+    @pytest.mark.parametrize(
+        "checkpoint, error",
+        [
+            (OSError("no checkpoint table"), "OSError"),
+            (0, "ValueError"),
+            (2, "ValueError"),
+        ],
+        ids=["read-raises", "no-row", "two-rows"],
+    )
+    def test_loopstart_continuation_pauses_when_its_checkpoint_cannot_be_read(
+        self, main_loop, monkeypatch, mock_raw_schema, checkpoint, error
+    ):
+        # A continuation takes its variables only from a checkpoint of exactly
+        # one row. Otherwise the Loop Start reports the error and pauses before
+        # it emits any variables or reports a port complete, so the region is
+        # held instead of finishing (region completion is port-based).
+        executor = self._continued_loop_start(main_loop, "i = 0")
+        self._give_one_finished_port(main_loop, mock_raw_schema)
+        if not isinstance(checkpoint, Exception):
+            checkpoint = [State({"i": 1}).to_tuple(0)] * checkpoint
+        self._patch_open_document(monkeypatch, checkpoint, [])
+        ports, closed, completed = self._capture_end_channel_effects(
+            main_loop, monkeypatch
+        )
+        emitted = []
+        monkeypatch.setattr(
+            main_loop, "process_input_state", lambda *a, **k: emitted.append(True)
+        )
+        console_msgs = []
+        pauses = []
+        monkeypatch.setattr(
+            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
+        )
+        monkeypatch.setattr(
+            main_loop.context.pause_manager,
+            "pause",
+            lambda pause_type, change_state=True: pauses.append(pause_type),
+        )
+
+        main_loop._process_end_channel()
+
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
+        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
+        assert len(error_msgs) == 1
+        assert error in error_msgs[0].title
+        assert emitted == [], "the Loop Start must not emit its variables"
+        assert (ports, closed, completed) == ([], [], [])
+        assert executor.state == State({"i": 0})
+
+    # ------------------------------------------------------------------ #
     # Deferred loop consume: the "nothing was stashed" shape
     # ------------------------------------------------------------------ #
 
