@@ -19,7 +19,6 @@
 
 package org.apache.texera.service.resource
 
-import jakarta.ws.rs.core.Response
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
@@ -28,7 +27,6 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{ModelUserAccess, User}
 import org.apache.texera.service.MockLakeFS
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import org.scalatest.BeforeAndAfterAll
 
 import java.io.ByteArrayInputStream
 
@@ -46,7 +44,6 @@ abstract class ModelResourceTestSupport(ownerUserName: String)
     with Matchers
     with MockTexeraDB
     with MockLakeFS
-    with BeforeAndAfterAll
     with ResourceTestHelpers {
 
   /** A user named `name`, with email `<name>@test.com` and the given role. */
@@ -100,22 +97,6 @@ abstract class ModelResourceTestSupport(ownerUserName: String)
       user
     )
 
-  /** Uploads `bytes` as file `path` of model `mid` in one request as `user`. */
-  protected def uploadOneShot(
-      mid: Integer,
-      path: String,
-      bytes: Array[Byte],
-      user: SessionUser = sessionUser
-  ): Response =
-    modelResource.uploadOneFileToModel(
-      mid,
-      urlEnc(path),
-      "upload",
-      new ByteArrayInputStream(bytes),
-      mkHeaders(bytes.length.toLong),
-      user
-    )
-
   /** Uploads `bytes` as file `path` of model `mid` as `user` and asserts a 200. */
   protected def upload(
       mid: Integer,
@@ -123,7 +104,16 @@ abstract class ModelResourceTestSupport(ownerUserName: String)
       bytes: Array[Byte],
       user: SessionUser = sessionUser
   ): Unit =
-    uploadOneShot(mid, path, bytes, user).getStatus shouldEqual 200
+    modelResource
+      .uploadOneFileToModel(
+        mid,
+        urlEnc(path),
+        "upload",
+        new ByteArrayInputStream(bytes),
+        mkHeaders(bytes.length.toLong),
+        user
+      )
+      .getStatus shouldEqual 200
 
   /** Grants user `uid` `privilege` on model `mid` by inserting the access row directly. */
   protected def grantAccess(mid: Integer, uid: Integer, privilege: PrivilegeEnum): Unit =
