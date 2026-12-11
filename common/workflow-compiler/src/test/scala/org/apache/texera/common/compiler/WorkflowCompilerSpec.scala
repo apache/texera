@@ -23,6 +23,7 @@ import com.fasterxml.jackson.annotation.JsonProperty
 import org.apache.texera.common.compiler.WorkflowCompilerSpec.{
   ColumnReadingPyOp,
   ElementWritingPyOp,
+  FlagCheckingPyOp,
   FlagWritingPyOp,
   IntWritingPyOp,
   LongWritingPyOp,
@@ -2608,6 +2609,93 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(ex.getMessage == message)
   }
 
+  /**
+    * The Machine Learning Scorer as the frontend sends it, its Regression given as JSON, with no
+    * Scorer Function selected and the lines as both its Actual Value and its Predicted Value.
+    */
+  private def scorerOp(regression: String): LogicalOp =
+    parsed(
+      s"""{"isRegression":$regression,"actualValueColumn":"line","predictValueColumn":"line",
+         |"classificationFlag":[],"regressionFlag":[],"operatorType":"Scorer"}""".stripMargin
+    )
+
+  it should "report a true/false reference whose probe fails the output schema, not the probe's failure" in {
+    // Xiaozhen's workflow on #9359: inside a loop where v stays False, the scorer's Regression is
+    // "$v" and its Actual Value is the text column "line". Its code reads v from the loop state,
+    // but its output schema is computed before the loop runs, from the probe True, which fails "A
+    // regression metric needs a numeric Actual Value column"; False passes. So the scorer checks
+    // the value, and the error says so instead of what the probe True failed.
+    val scorer = scorerOp("\"$v\"")
+    val src = textInputOp("1\n2")
+    val start = loopStartOp()
+    start.initialization = "i = 0\nv = False"
+    val end = loopEndOp()
+    val plan = pojo(List(src, start, scorer, end), chain(src, start, scorer, end))
+    val message =
+      "Machine Learning Scorer cannot refer to loop variables in /isRegression yet: " +
+        checkedValueReason
+
+    val result = newCompiler().compile(plan)
+
+    assert(result.physicalPlan.isEmpty)
+    val reported = result.operatorIdToError(scorer.operatorIdentifier).message
+    assert(reported.contains(message), s"unexpected message: $reported")
+    val ex = intercept[UnsupportedOperationException] {
+      newCompiler().compile(plan, CompilationErrorHandling.Strict)
+    }
+    assert(ex.getMessage == message)
+    // The scorer's physical operator fails the same way when it propagates the schema.
+    val context = newContext()
+    val propagated = intercept[UnsupportedOperationException] {
+      scorer
+        .getPhysicalOp(context.workflowId, context.executionId)
+        .propagateSchema
+        .func(Map(PortIdentity() -> Schema().add(new Attribute("line", AttributeType.STRING))))
+    }
+    assert(propagated.getMessage == message)
+  }
+
+  /** A `FlagCheckingPyOp` whose flag is "$f", its output schema rejecting each of `rejected`. */
+  private def flagChecking(rejected: Boolean*): FlagCheckingPyOp = {
+    val op = new FlagCheckingPyOp
+    op.rejected = rejected.toList
+    op.stateReferences = Map("/flag" -> "f")
+    op
+  }
+
+  it should "report a true/false reference as checked wherever a probe fails the output schema" in {
+    // The code reads the flag from the loop state. The output schema rejects the baseline's probe,
+    // True; the variant's, False, where the baseline's schema computes; or each of them with its
+    // own failure. Each time the operator checks the value before the loop runs.
+    for (rejected <- Seq(Seq(true), Seq(false), Seq(true, false))) {
+      val body = flagChecking(rejected: _*)
+      val ex = intercept[UnsupportedOperationException] {
+        newCompiler().compile(oneInputLoop(body), CompilationErrorHandling.Strict)
+      }
+      assert(
+        ex.getMessage ==
+          s"Flag checking cannot refer to loop variables in /flag yet: $checkedValueReason",
+        s"rejecting $rejected"
+      )
+    }
+  }
+
+  it should "report the output schema's own failure where every probe fails it alike" in {
+    // The column the schema requires is not on the input, whatever the flag: the error is that
+    // failure, as it is for the operator with a plain flag.
+    val body = flagChecking()
+    body.column = "missing"
+
+    val result = newCompiler().compile(oneInputLoop(body))
+
+    val message = result.operatorIdToError(body.operatorIdentifier).message
+    assert(
+      message.contains("requirement failed: column missing is not in the input"),
+      s"unexpected message: $message"
+    )
+    assert(!message.contains("loop variables"), s"unexpected message: $message")
+  }
+
   /** A `ScalingColumnPyOp` whose column is "$c" and whose ratio is "$r", avoiding `avoid`. */
   private def scalingColumn(avoid: String): ScalingColumnPyOp = {
     val op = new ScalingColumnPyOp
@@ -3010,6 +3098,40 @@ object WorkflowCompilerSpec {
       OperatorInfo(
         "Flag writing",
         "writes its flag into its code where its template says",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /**
+    * A test-only generated operator that writes its Boolean `flag` into its code as Python writes
+    * it. Its output schema requires the input column its text `column` names, then rejects each
+    * flag in `rejected`, naming it, as a descriptor's own validation would.
+    */
+  private class FlagCheckingPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var flag: Boolean = false
+    @JsonProperty var rejected: List[Boolean] = List.empty
+    @JsonProperty var column: String = "line"
+    override def generatePythonCode(): String =
+      s"""class ProcessTupleOperator(UDFOperatorV2):
+         |    @overrides
+         |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+         |        if ${if (flag) "True" else "False"}:
+         |            yield tuple_
+         |""".stripMargin
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = {
+      val input = inputSchemas.values.head
+      require(input.containsAttribute(column), s"column $column is not in the input")
+      require(!rejected.contains(flag), s"flag cannot be $flag")
+      Map(PortIdentity() -> input)
+    }
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Flag checking",
+        "writes its flag into its code, and checks it in its output schema",
         OperatorGroupConstants.PYTHON_GROUP,
         List(InputPort()),
         List(OutputPort())
