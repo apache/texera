@@ -4645,6 +4645,46 @@ class TestMainLoop:
 
         assert saved == State(saves)
 
+    def test_an_update_that_binds_a_name_the_body_sends_fails_the_next_iteration(
+        self, main_loop, monkeypatch
+    ):
+        # The body sends score, and the update binds it at top level
+        # (score = score * 2), which makes score a loop variable: the
+        # back-edge saves it, and the next iteration's Loop Start state
+        # carries it. The body's score in that iteration is then a second
+        # value, so Loop End fails, naming score, and holds the region. An
+        # update keeps a body value under a name the body does not send
+        # instead (prev = score).
+        _, saved = self._loop_end_iteration(
+            main_loop,
+            monkeypatch,
+            "score = score * 2\ni += 1",
+            [
+                self._issued_by_loop_start(monkeypatch, {"i": 0}),
+                StateFrame(State({"score": 5})),
+            ],
+        )
+        assert saved == State({"i": 1, "score": 10})
+
+        next_end = MainLoop("Worker:WF7-end-main-0", InternalQueue(), InternalQueue())
+        try:
+            result = self._loop_end_receives(
+                next_end,
+                monkeypatch,
+                _FalseLoopEnd(),
+                [
+                    self._issued_by_loop_start(monkeypatch, saved),
+                    StateFrame(State({"score": 6})),
+                ],
+            )
+        finally:
+            next_end.stop()
+
+        assert result.errors == [self._conflict("score", 10, 6)]
+        assert result.pauses == [PauseType.EXCEPTION_PAUSE]
+        assert result.reads == []
+        assert result.completed == []
+
     def test_loopend_back_edge_leaves_out_what_the_update_imports_and_defines(
         self, main_loop, monkeypatch
     ):
