@@ -34,12 +34,11 @@ final case class State(values: Map[String, Any]) {
 
   def toTuple(
       loopCounter: Long = 0L,
-      loopStartId: String = "",
-      messageId: String = ""
+      loopStartId: String = ""
   ): Tuple =
     Tuple
       .builder(State.schema)
-      .addSequentially(Array(toJson, Long.box(loopCounter), loopStartId, messageId))
+      .addSequentially(Array(toJson, Long.box(loopCounter), loopStartId))
       .build()
 }
 
@@ -53,17 +52,12 @@ object State {
   // extractors below read them back off a materialized/transported row.
   private val LoopCounter = "loop_counter"
   private val LoopStartId = "loop_start_id"
-  // The id a state message is issued with, kept by all of its copies.
-  private val MessageId = "message_id"
 
   /** Read the loop-envelope counter off a State row (see `toTuple`). */
   def loopCounterFrom(row: Tuple): Long = row.getField[java.lang.Long](LoopCounter).longValue()
 
   /** Read the loop-envelope LoopStart id off a State row (see `toTuple`). */
   def loopStartIdFrom(row: Tuple): String = row.getField[String](LoopStartId)
-
-  /** Read the message id off a State row (see `toTuple`). */
-  def messageIdFrom(row: Tuple): String = row.getField[String](MessageId)
   private val BytesTypeMarker = "__texera_type__"
   private val BytesValue = "bytes"
   private val PayloadMarker = "payload"
@@ -71,8 +65,7 @@ object State {
   val schema: Schema = new Schema(
     new Attribute(Content, AttributeType.STRING),
     new Attribute(LoopCounter, AttributeType.LONG),
-    new Attribute(LoopStartId, AttributeType.STRING),
-    new Attribute(MessageId, AttributeType.STRING)
+    new Attribute(LoopStartId, AttributeType.STRING)
   )
 
   def fromJson(payload: String): State =

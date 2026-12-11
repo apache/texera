@@ -39,8 +39,8 @@ class IfOpExec(descString: String) extends OperatorExecutor {
   // other than conditionName are ignored. A state that carries conditionName sets the route by its
   // value: true takes the true port, false or null the false port, and any other value throws a
   // ClassCastException. A state without conditionName is passed on and keeps the route: inside a
-  // loop, an operator upstream whose processState adds the condition sends the loop's state on
-  // first, without it, and the change after it.
+  // loop, Loop Start's state on the data port, or a state a body operator sends when one of its
+  // inputs starts or ends, need not carry it.
   override def processState(state: State, port: Int): Option[State] = {
     stateArrived = true
     state.values.get(desc.conditionName).foreach { value =>

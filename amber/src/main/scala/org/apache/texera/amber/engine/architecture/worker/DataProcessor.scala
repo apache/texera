@@ -59,9 +59,7 @@ import org.apache.texera.amber.engine.common.ambermessage._
 import org.apache.texera.amber.engine.common.statetransition.WorkerStateManager
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.error.ErrorUtils.{mkConsoleMessage, mkPrintConsoleMessage, safely}
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
-import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import scala.collection.mutable
 
@@ -78,11 +76,18 @@ class DataProcessor(
   @transient private var executorWithBoundReferences: OperatorExecutor = _
 
   /**
-    * The ids of the state messages this worker has processed since it got its output ports. A
-    * message reaches a worker once per path to it, through branches that meet again or several
-    * upstream workers, so only the first copy of an id is processed then (see `processInputState`).
+    * The loop variables of the iteration this worker runs, which a loop's states (the ones stamped
+    * with their Loop Start) carried, or the operator's `processState` added to one: each name's
+    * value, per depth (`loopCounter`). A worker runs one iteration, as each iteration re-executes
+    * its regions on new workers. See `takeLoopState`.
     */
-  private val processedStateMessages = mutable.HashSet[String]()
+  private val loopValues = mutable.Map[Long, mutable.Map[String, Any]]()
+
+  /**
+    * Per depth and input port, the names the loop's states that arrived there carried: a loop's
+    * state that brings none new is a copy.
+    */
+  private val loopNames = mutable.Map[(Long, Int), mutable.Set[String]]()
 
   def initTimerService(adaptiveBatchingMonitor: WorkerTimerService): Unit = {
     this.adaptiveBatchingMonitor = adaptiveBatchingMonitor
@@ -150,67 +155,29 @@ class DataProcessor(
       state: State,
       port: Int,
       loopCounter: Long,
-      loopStartId: String,
-      messageId: String
+      loopStartId: String
   ): Unit = {
-    // A copy of a message already processed (the same id, arriving on another edge or channel) is
-    // not registered, handed to the operator or sent on again. An empty id is a state nobody
-    // issued, never a copy. A message processed while the worker has no output port is not
-    // recorded. In two-phase region execution (`RegionExecutionManager`) an operator reads its
-    // dependee input ports, the ones another of its ports depends on, in a phase of their own,
-    // before the worker has any output port (see `OutputManager.isMissingOutputPort`): what it
-    // sends then reaches no one, so the copy of the message on its other port is processed again
-    // and sent on.
-    if (
-      messageId.nonEmpty && !outputManager.isMissingOutputPort &&
-      !processedStateMessages.add(messageId)
-    ) return
     try {
-      // Before processState, which then sees the loop variables written into the setting.
-      executor.registerState(state, loopCounter)
-      val outputState = executor.processState(state, port)
-      if (outputState.isDefined) {
+      // A loop's state is taken write-once first: one that gives a name this worker holds another
+      // value throws here, and a copy is dropped. Other states are processed as they come.
+      if (loopStartId.isEmpty || takeLoopState(state, port, loopCounter)) {
+        // Before processState, which then sees the loop variables written into the setting.
+        executor.registerState(state, loopCounter)
+        val outputState = executor.processState(state, port)
         // Carry the incoming loop envelope through unchanged: loop operators
         // are Python-only, so a JVM operator inside a loop body only ever
         // forwards the envelope (the +1/-1 bookkeeping lives in the Python
-        // runtime's _process_state_frame). A state sent on unchanged is the
-        // same message and keeps its id; a changed one is a new message.
-        // A State's map cannot change, so the very state handed over (what
-        // the default processState returns) is the same message without
-        // serializing either; only another one is compared by its JSON. A
-        // value an operator edits in place inside it, such as a byte array,
-        // is not seen as a change.
-        if ((outputState.get eq state) || sameJson(outputState.get, state)) {
-          outputManager.emitState(outputState.get, loopCounter, loopStartId, messageId)
-        } else {
-          if (loopStartId.nonEmpty) {
-            // A change does not replace a loop's message (one stamped with its Loop Start): the
-            // message goes on unchanged first, under its id, and the change follows as a new
-            // message. The loop body may split before this operator and meet again after it,
-            // with the other branch sending the same message on unchanged; arriving there after
-            // the change, that branch's copy is one the meeting operator already processed and
-            // recorded, so it drops the copy, which cannot undo the change. A worker records an id
-            // only once it has output ports (see above), so an operator that reads one input before
-            // another processes the copy on its other input again: a change that reached it only
-            // through the input it reads first goes no further, and its processState gets the
-            // message before the change again after it. The operators downstream run on both
-            // messages, so each operator in a row that changes the loop's message doubles the
-            // messages after it.
-            outputManager.emitState(state, loopCounter, loopStartId, messageId)
-          }
+        // runtime's _process_state_frame). A body operator sends its loop's
+        // state on whatever processState returns.
+        if (loopStartId.nonEmpty) {
           outputManager.emitState(
-            outputState.get,
+            loopStateToSend(state, outputState, loopCounter),
             loopCounter,
-            loopStartId,
-            UUID.randomUUID().toString
+            loopStartId
           )
+        } else if (outputState.isDefined) {
+          outputManager.emitState(outputState.get, loopCounter, loopStartId)
         }
-      } else if (loopStartId.nonEmpty) {
-        // A loop's message always goes on: body operators forward their loop's messages, so one
-        // whose processState returns None for a message stamped with its Loop Start sends that
-        // message on unchanged, under its id, and the operators after it and the Loop End still
-        // get it. A state without the stamp is not sent on.
-        outputManager.emitState(state, loopCounter, loopStartId, messageId)
       }
     } catch safely {
       case e =>
@@ -219,11 +186,77 @@ class DataProcessor(
   }
 
   /**
-    * Whether two states write the same JSON, whatever the order of an object's keys: Scala's `==`
-    * would also call 2 and 2.0 equal, which their JSON tells apart.
+    * Takes a loop's state that arrived at depth `loopCounter` on input port `port` into this
+    * worker's loop variables, write-once: throws, naming the variable, when it gives a name the
+    * worker holds at that depth another value, and otherwise adds the names it does not hold.
+    * Returns whether to process it: not when it is a copy, every name it carries having arrived on
+    * this port at this depth before. The first state on a port is processed, even when the worker
+    * holds all of its values: an operator that reads one input port before another, before it has
+    * output ports, sends what it processes on the first port to no one.
     */
-  private[this] def sameJson(a: State, b: State): Boolean =
-    objectMapper.readTree(a.toJson) == objectMapper.readTree(b.toJson)
+  private[this] def takeLoopState(state: State, port: Int, loopCounter: Long): Boolean = {
+    val values = loopValues.getOrElseUpdate(loopCounter, mutable.Map())
+    for ((name, value) <- state.values; earlier <- values.get(name) if !sameValue(earlier, value))
+      throw new IllegalStateException(
+        s"loop variable $name got two different values in one iteration, $earlier and $value: " +
+          "a loop's variables must not change inside its body"
+      )
+    state.values.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
+    loopNames.get((loopCounter, port)) match {
+      case Some(names) if state.values.keySet.subsetOf(names) => false
+      case _ =>
+        loopNames.getOrElseUpdate((loopCounter, port), mutable.Set()) ++= state.values.keys
+        true
+    }
+  }
+
+  /**
+    * What a body operator sends on for a loop's state it processed at depth `loopCounter`: the state
+    * as it arrived, with the names `processState`'s output adds, so the operators after it and the
+    * Loop End get the loop's variables whatever `processState` returns, and a body operator can add
+    * names but not drop them. Throws, naming the variable, when the output gives a name the worker
+    * holds at that depth another value: a loop's variables do not change inside its body. The names
+    * the output adds are held from now on, so a later state that gives one of them another value
+    * fails on arrival.
+    */
+  private[this] def loopStateToSend(
+      state: State,
+      outputState: Option[State],
+      loopCounter: Long
+  ): State =
+    outputState.filterNot(_ eq state) match {
+      case None => state
+      case Some(output) =>
+        val values = loopValues.getOrElseUpdate(loopCounter, mutable.Map())
+        for (
+          (name, value) <- output.values; earlier <- values.get(name)
+          if !sameValue(earlier, value)
+        )
+          throw new IllegalStateException(
+            s"processState changed loop variable $name from $earlier to $value: a loop's " +
+              "variables must not change inside its body; send the new value under a new name"
+          )
+        output.values.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
+        State(state.values ++ output.values)
+    }
+
+  /**
+    * Whether two values of a loop variable are equal: Scala's `==`, as `StateReferenceBinding`
+    * compares them, so 2 and 2.0 are equal, except that byte arrays compare by their content, also
+    * inside lists and maps, as two copies of a state decode to two arrays.
+    */
+  private[this] def sameValue(a: Any, b: Any): Boolean =
+    (a, b) match {
+      case (x: Array[Byte], y: Array[Byte]) => java.util.Arrays.equals(x, y)
+      case (x: Map[?, ?], y: Map[?, ?]) =>
+        val other = y.asInstanceOf[Map[Any, Any]]
+        x.size == y.size && x.forall {
+          case (key, value) => other.get(key).exists(sameValue(value, _))
+        }
+      case (x: Iterable[?], y: Iterable[?]) =>
+        x.size == y.size && x.iterator.zip(y.iterator).forall { case (p, q) => sameValue(p, q) }
+      case _ => a == b
+    }
 
   /** transfer one tuple from iterator to downstream.
     * this function is only called by the DP thread
@@ -322,8 +355,8 @@ class DataProcessor(
         )
         inputManager.initBatch(channelId, tuples)
         processInputTuple(inputManager.getNextTuple)
-      case StateFrame(state, loopCounter, loopStartId, messageId) =>
-        processInputState(state, portId.id, loopCounter, loopStartId, messageId)
+      case StateFrame(state, loopCounter, loopStartId) =>
+        processInputState(state, portId.id, loopCounter, loopStartId)
     }
     statisticsManager.increaseDataProcessingTime(System.nanoTime() - dataProcessingStartTime)
   }

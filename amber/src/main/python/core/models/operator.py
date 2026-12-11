@@ -21,7 +21,6 @@ import pandas
 from functools import lru_cache
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from types import MappingProxyType
 from typing import (
     Any,
     Iterator,
@@ -31,6 +30,7 @@ from typing import (
     Union,
     MutableMapping,
     Protocol,
+    Tuple as TypingTuple,
 )
 
 from . import Table, TableLike, Tuple, TupleLike, Batch, BatchLike, Schema
@@ -54,6 +54,42 @@ def require_yielded(result, method_name: str):
             "Replace `return x` with `yield x`."
         )
     return result
+
+
+class _LoopVariables(Mapping):
+    """
+    A read-only view of an operator's loop variables. Reading a name that got
+    two different values from the same loop raises the error a JVM operator
+    whose setting refers to that name raises (``StateReferenceBinding``); the
+    other names read as usual, and the name itself is still listed.
+    """
+
+    def __init__(
+        self,
+        values: Mapping[str, Any],
+        conflicts: Mapping[str, TypingTuple[Any, Any]],
+    ) -> None:
+        self._values = values
+        self._conflicts = conflicts
+
+    def __getitem__(self, name: str) -> Any:
+        if name in self._conflicts:
+            earlier, later = self._conflicts[name]
+            raise RuntimeError(
+                f"loop variable {name} got two different values in one iteration, "
+                f"{earlier} and {later}: a loop's variables must not change inside "
+                "its body"
+            )
+        return self._values[name]
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._values
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
 
 
 class Operator(ABC):
@@ -110,6 +146,11 @@ class Operator(ABC):
     # no loop variables until a state arrives.
     __internal_loop_variables: Optional[MutableMapping[str, Any]] = None
     __internal_loop_variable_depths: Optional[MutableMapping[str, int]] = None
+    # The names that got two different values at the depth they are held at,
+    # with those two values; see ``register_state``.
+    __internal_loop_variable_conflicts: Optional[
+        MutableMapping[str, TypingTuple[Any, Any]]
+    ] = None
 
     @property
     @overrides.final
@@ -119,9 +160,14 @@ class Operator(ABC):
         block, the values the state messages handed to this operator carried,
         by name. The runtime registers each message (``register_state``) right
         before ``process_state`` runs, so the callback and every call after it
-        can read them. Empty until a state message arrives.
+        can read them. Empty until a state message arrives. Reading a name
+        that got two different values from the same loop raises an error; see
+        ``register_state``.
         """
-        return MappingProxyType(self.__internal_loop_variables or {})
+        return _LoopVariables(
+            self.__internal_loop_variables or {},
+            self.__internal_loop_variable_conflicts or {},
+        )
 
     @overrides.final
     def register_state(self, state: State, loop_counter: int = 0) -> None:
@@ -133,18 +179,15 @@ class Operator(ABC):
         such as one an operator returns from ``produce_state_on_finish``,
         travels at depth 0.
 
-        For each name, the value from the smallest depth wins, and within one
-        depth the later message's. So an inner loop's variable shadows an
-        enclosing one of the same name, even when the enclosing message arrives
-        later, and a state adds only the names it carries. The runtime drops
-        the copies of a message the worker processed with its output ports
-        (they keep its id), and an operator that changes a loop's message sends
-        the message on unchanged before the change, so a copy arriving after
-        the change on another path is dropped instead of undoing it. A change
-        that reaches an operator only through the input it reads first, before
-        it has output ports, is lost there and downstream: the copy of the
-        message before the change on its other input is processed again and
-        puts that message's values back.
+        For each name, the value from the smallest depth wins. So an inner
+        loop's variable shadows an enclosing one of the same name, even when the
+        enclosing message arrives later, and a state adds only the names it
+        carries. A message from the same depth may repeat a value, as copies
+        from several upstream workers or branches do, but must not change it:
+        reading a name that got two different values from one depth raises the
+        error a JVM operator whose setting refers to it raises
+        (``StateReferenceBinding``), until a value from a smaller depth replaces
+        both.
 
         :param state: State, the state message that arrived.
         :param loop_counter: int, the message's nesting depth.
@@ -152,11 +195,19 @@ class Operator(ABC):
         if self.__internal_loop_variables is None:
             self.__internal_loop_variables = {}
             self.__internal_loop_variable_depths = {}
+            self.__internal_loop_variable_conflicts = {}
         for name, value in state.items():
             depth = self.__internal_loop_variable_depths.get(name)
-            if depth is None or loop_counter <= depth:
+            if depth is None or loop_counter < depth:
                 self.__internal_loop_variables[name] = value
                 self.__internal_loop_variable_depths[name] = loop_counter
+                self.__internal_loop_variable_conflicts.pop(name, None)
+            elif loop_counter == depth:
+                earlier = self.__internal_loop_variables[name]
+                if earlier != value:
+                    self.__internal_loop_variable_conflicts.setdefault(
+                        name, (earlier, value)
+                    )
 
     @property
     @overrides.final
@@ -208,20 +259,12 @@ class Operator(ABC):
         """
         Process an input State from the given link.
         The default implementation is to pass the State to all downstream operators.
-        Returning None sends nothing on, except for the loop's state inside a
-        loop: that is passed on unchanged whatever process_state returns, and a
-        returned State that differs from it is sent as a new state after it. So
-        inside a loop, process_state also receives the loop's state as it was
-        before an operator upstream changed it, ahead of the change: a value an
-        upstream operator adds to the state may be missing from the first one.
-        Set any name a process_state may add in Loop Start's initialization as
-        well, so that every message of the loop carries it. An operator that
-        reads one input to its end before another, such as a two-input UDF,
-        runs process_state once for each copy of a state on the input it reads
-        first, and once more when the state reaches the other. A change that
-        reaches it only through the input it reads first is lost there and
-        downstream: the copy of the state before the change, on its other
-        input, puts the earlier values back.
+        Inside a loop, a state of the loop that brings no name new to its input
+        port is a copy, and is not handed over again. process_state may add
+        names to a loop's state but must not change one: the loop's state goes
+        on, with the names the returned State adds, also when process_state
+        returns None, and a returned State (or an edit in place) that changes a
+        loop variable fails the operator, naming the variable.
         :param state: State, a State from an input port to be processed.
         :param port: int, input port index of the current exhausted port.
         :return: State, producing one State object
@@ -438,6 +481,13 @@ class TableOperator(TupleOperatorV2):
 _TABLE_KEY = "table"
 _RESERVED_STATE_KEYS: frozenset = frozenset({_TABLE_KEY})
 
+# The name under which a Loop Start's state lists the loop's own variables, the
+# names it sends. Body operators may add names to the loop's state, so the Loop
+# End reads which names are Loop Start's from this list, to save them for the
+# next iteration (MainLoop._next_iteration_state). Like every name that starts
+# and ends with two underscores, it belongs to the runtime and is never saved.
+LOOP_VARIABLES = "__loop_variables__"
+
 
 def _reserved_name_error(name: str) -> ValueError:
     return ValueError(
@@ -578,10 +628,14 @@ class LoopStartOperator(TableOperator):
         # update/condition namespaces, so flag the collision here. A module, a
         # function or a class the initialization defined stays in self.state,
         # for the output expression, but is not sent, and neither is a name
-        # Python binds itself (without_definitions).
+        # Python binds itself (without_definitions). The state lists the names
+        # it sends under LOOP_VARIABLES, so the Loop End can tell them from the
+        # names a body operator adds.
         if _TABLE_KEY in self.state:
             raise _reserved_name_error(_TABLE_KEY)
-        return without_definitions(self.state)
+        variables = without_definitions(self.state)
+        variables[LOOP_VARIABLES] = sorted(variables)
+        return variables
 
 
 class LoopEndOperator(TableOperator):
@@ -633,8 +687,8 @@ class LoopEndOperator(TableOperator):
         # The names the user's `update` bound at top level when it ran,
         # recorded by a successful run_update. Like Loop Start's variables,
         # they are the loop's own variables, so the runtime saves them for the
-        # next iteration even when only the loop body's changes carried them
-        # (MainLoop._next_iteration_state).
+        # next iteration even when only a name a body operator sent carried
+        # them (MainLoop._next_iteration_state).
         self.bound_names: frozenset[str] = frozenset()
 
     @overrides.final
