@@ -644,6 +644,10 @@ def is_dirty(svc: Service) -> bool:
         lock = REPO_ROOT / svc.node_dir / "bun.lock"
     else:
         return False
+    # As in main.sh's needs_yarn_install: a checkout from before the service
+    # existed has no package.json and nothing to install.
+    if not (REPO_ROOT / svc.node_dir / "package.json").exists():
+        return False
     if not nm.exists() or not lock.exists():
         return True
     return lock.stat().st_mtime > nm.stat().st_mtime
