@@ -20,6 +20,7 @@
 package org.apache.texera.service.resource
 
 import jakarta.ws.rs.core.Response
+import jakarta.ws.rs.core.Response.Status
 import org.apache.texera.auth.SessionUser
 import io.fabric8.kubernetes.client.KubernetesClientException
 import org.apache.texera.dao.DatabaseFlatSpec
@@ -54,9 +55,8 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
 }
 import org.jooq.JSONB
 
-import com.sun.net.httpserver.HttpServer
-
-import java.net.InetSocketAddress
+import com.sun.net.httpserver.HttpExchange
+import org.apache.texera.service.util.JupyterTestServer._
 
 import scala.jdk.CollectionConverters._
 import java.sql.Timestamp
@@ -163,14 +163,17 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   ): String =
     s"""{"wid": $testWid, "notebook": $notebook, "mapping": $mapping}"""
 
-  private def fetchPayload(): String =
+  private def workflowPayload: String =
     s"""{"wid": $testWid}"""
 
-  private def deletePayload(): String =
-    s"""{"wid": $testWid}"""
+  private def storedNotebookEntity: String =
+    NotebookMigrationResource.fetchNotebookAndMapping(workflowPayload, writerUid).getEntity.toString
 
   private def deleteNotebookPayload(name: String = "notebook.ipynb"): String =
     s"""{"notebookName": "$name"}"""
+
+  private def setNotebookPayload(name: String = "notebook.ipynb"): String =
+    s"""{"notebookName": "$name", "notebookData": {"cells": []}}"""
 
   private val resource = new NotebookMigrationResource()
 
@@ -180,52 +183,46 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     new SessionUser(u)
   }
 
+  private def assertBadWidRejected(
+      storeAndFetchBody: String,
+      deleteBody: String
+  ): Unit = {
+    NotebookMigrationResource
+      .storeNotebookAndMapping(storeAndFetchBody, writerUid)
+      .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
+    NotebookMigrationResource
+      .fetchNotebookAndMapping(storeAndFetchBody, writerUid)
+      .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
+    NotebookMigrationResource
+      .deleteNotebookAndMapping(deleteBody, writerUid)
+      .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
+    getDSLContext.fetchCount(NOTEBOOK) shouldBe 0
+  }
+
   // Runs `test` with a stub Jupyter server on localhost:9100 (the configured
   // jupyter URL): GET /api returns 200 so isJupyterAvailable() passes, and PUT
   // /api/contents/<name> returns `contentsStatus`. Lets the HTTP success/failure
   // paths run without a real Jupyter. Sequential test execution (Tags.limit) keeps
   // this from colliding with the "unreachable" test, which needs the port free.
-  private def withFakeJupyter(contentsStatus: Int, apiStatus: Int = 200)(test: => Unit): Unit = {
-    val server = HttpServer.create(new InetSocketAddress("localhost", 9100), 0)
-    server.createContext(
-      "/api",
-      (exchange: com.sun.net.httpserver.HttpExchange) => {
-        exchange.getRequestBody.readAllBytes()
-        val body = """{"version":"2.7.0"}""".getBytes("UTF-8")
-        exchange.sendResponseHeaders(apiStatus, body.length)
-        val os = exchange.getResponseBody
-        os.write(body)
-        os.close()
-      }
-    )
-    // Longest-prefix match means /api/contents/... routes here, not to /api.
-    server.createContext(
-      "/api/contents",
-      (exchange: com.sun.net.httpserver.HttpExchange) => {
-        exchange.getRequestBody.readAllBytes()
-        lastContentsRequest = Some((exchange.getRequestMethod, exchange.getRequestURI.getPath))
-        if (contentsStatus == 204) {
-          // 204 carries no body, so send the headers with a -1 length.
-          exchange.sendResponseHeaders(contentsStatus, -1)
-        } else {
-          val body = "{}".getBytes("UTF-8")
-          exchange.sendResponseHeaders(contentsStatus, body.length)
-          val os = exchange.getResponseBody
-          os.write(body)
-          os.close()
+  private def withFakeJupyter(contentsStatus: Int, apiStatus: Int = 200)(test: => Unit): Unit =
+    withJupyterServer(9100) { server =>
+      serveApi(server, apiStatus)
+      // Longest-prefix match means /api/contents/... routes here, not to /api.
+      server.createContext(
+        "/api/contents",
+        (exchange: HttpExchange) => {
+          exchange.getRequestBody.readAllBytes()
+          lastContentsRequest = Some((exchange.getRequestMethod, exchange.getRequestURI.getPath))
+          respond(exchange, contentsStatus, "{}")
         }
-      }
-    )
-    server.start()
-    try test
-    finally server.stop(0)
-  }
+      )
+    } { _ => test }
 
   // -- storeNotebookAndMapping ------------------------------------------------
 
   "storeNotebookAndMapping" should "insert one notebook and one mapping tied to the workflow version" in {
     val response = NotebookMigrationResource.storeNotebookAndMapping(storePayload(), writerUid)
-    response.getStatus shouldBe Response.Status.OK.getStatusCode
+    response.getStatus shouldBe Status.OK.getStatusCode
 
     getDSLContext.fetchCount(NOTEBOOK) shouldBe 1
     getDSLContext.fetchCount(WORKFLOW_NOTEBOOK_MAPPING) shouldBe 1
@@ -280,7 +277,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     val payload =
       s"""{"wid": $testWid, "vid": 999999, "notebook": $sampleNotebook, "mapping": $sampleMapping}"""
     val response = NotebookMigrationResource.storeNotebookAndMapping(payload, writerUid)
-    response.getStatus shouldBe Response.Status.OK.getStatusCode
+    response.getStatus shouldBe Status.OK.getStatusCode
 
     val mappingRow = getDSLContext.selectFrom(WORKFLOW_NOTEBOOK_MAPPING).fetchOne()
     mappingRow.get(WORKFLOW_NOTEBOOK_MAPPING.VID) shouldBe seededVid
@@ -292,7 +289,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     getDSLContext.deleteFrom(WORKFLOW_VERSION).where(WORKFLOW_VERSION.WID.eq(testWid)).execute()
 
     val response = NotebookMigrationResource.storeNotebookAndMapping(storePayload(), writerUid)
-    response.getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
+    response.getStatus shouldBe Status.BAD_REQUEST.getStatusCode
     getDSLContext.fetchCount(NOTEBOOK) shouldBe 0
     getDSLContext.fetchCount(WORKFLOW_NOTEBOOK_MAPPING) shouldBe 0
   }
@@ -302,10 +299,10 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     // rejected with an explicit 409 (not a 500 from the constraint violation), and
     // must not add a second notebook or mapping row.
     val first = NotebookMigrationResource.storeNotebookAndMapping(storePayload(), writerUid)
-    first.getStatus shouldBe Response.Status.OK.getStatusCode
+    first.getStatus shouldBe Status.OK.getStatusCode
 
     val second = NotebookMigrationResource.storeNotebookAndMapping(storePayload(), writerUid)
-    second.getStatus shouldBe Response.Status.CONFLICT.getStatusCode
+    second.getStatus shouldBe Status.CONFLICT.getStatusCode
 
     getDSLContext.fetchCount(NOTEBOOK) shouldBe 1
     getDSLContext.fetchCount(WORKFLOW_NOTEBOOK_MAPPING) shouldBe 1
@@ -314,19 +311,15 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   // -- fetchNotebookAndMapping ------------------------------------------------
 
   "fetchNotebookAndMapping" should "return exists=false when no notebook is stored for the workflow" in {
-    val response = NotebookMigrationResource.fetchNotebookAndMapping(fetchPayload(), writerUid)
-    response.getStatus shouldBe Response.Status.OK.getStatusCode
+    val response = NotebookMigrationResource.fetchNotebookAndMapping(workflowPayload, writerUid)
+    response.getStatus shouldBe Status.OK.getStatusCode
     response.getEntity.toString should include("\"exists\": false")
   }
 
   it should "return exists=true with the stored notebook and mapping when a row exists" in {
     NotebookMigrationResource.storeNotebookAndMapping(storePayload(), writerUid)
 
-    val entity =
-      NotebookMigrationResource
-        .fetchNotebookAndMapping(fetchPayload(), writerUid)
-        .getEntity
-        .toString
+    val entity = storedNotebookEntity
     entity should include("\"exists\": true")
     entity should include("\"notebook\":")
     entity should include("\"mapping\":")
@@ -344,11 +337,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
       writerUid
     )
 
-    val entity =
-      NotebookMigrationResource
-        .fetchNotebookAndMapping(fetchPayload(), writerUid)
-        .getEntity
-        .toString
+    val entity = storedNotebookEntity
     entity should include("\"v1\"")
   }
 
@@ -365,11 +354,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     workflowVersionDao.insert(newerVersion)
     newerVersion.getVid.intValue() should be > seededVid.intValue()
 
-    val entity =
-      NotebookMigrationResource
-        .fetchNotebookAndMapping(fetchPayload(), writerUid)
-        .getEntity
-        .toString
+    val entity = storedNotebookEntity
     entity should include("\"exists\": true")
   }
 
@@ -380,8 +365,8 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     getDSLContext.fetchCount(NOTEBOOK) shouldBe 1
     getDSLContext.fetchCount(WORKFLOW_NOTEBOOK_MAPPING) shouldBe 1
 
-    val response = NotebookMigrationResource.deleteNotebookAndMapping(deletePayload(), writerUid)
-    response.getStatus shouldBe Response.Status.OK.getStatusCode
+    val response = NotebookMigrationResource.deleteNotebookAndMapping(workflowPayload, writerUid)
+    response.getStatus shouldBe Status.OK.getStatusCode
     response.getEntity.toString should include("\"deleted\":1")
 
     // Deleting the notebook row cascades to workflow_notebook_mapping via the FK.
@@ -390,8 +375,8 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   }
 
   it should "be idempotent, returning success with deleted=0 when nothing is stored" in {
-    val response = NotebookMigrationResource.deleteNotebookAndMapping(deletePayload(), writerUid)
-    response.getStatus shouldBe Response.Status.OK.getStatusCode
+    val response = NotebookMigrationResource.deleteNotebookAndMapping(workflowPayload, writerUid)
+    response.getStatus shouldBe Status.OK.getStatusCode
     response.getEntity.toString should include("\"deleted\":0")
   }
 
@@ -400,8 +385,8 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
 
     // readerUid holds only READ access; delete requires WRITE.
     NotebookMigrationResource
-      .deleteNotebookAndMapping(deletePayload(), readerUid)
-      .getStatus shouldBe Response.Status.FORBIDDEN.getStatusCode
+      .deleteNotebookAndMapping(workflowPayload, readerUid)
+      .getStatus shouldBe Status.FORBIDDEN.getStatusCode
 
     getDSLContext.fetchCount(NOTEBOOK) shouldBe 1
     getDSLContext.fetchCount(WORKFLOW_NOTEBOOK_MAPPING) shouldBe 1
@@ -411,41 +396,31 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     // Malformed input is a client error, caught by parseBody before the generic 500 handler.
     resource
       .deleteNotebookAndMapping("not json", sessionUser(writerUid))
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
+      .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
   }
+
+  private def verifySetNotebook(
+      contentsStatus: Int,
+      expectedHttpStatus: Int = Status.OK.getStatusCode,
+      expectedSubstring: Option[String] = None
+  ): Unit =
+    withFakeJupyter(contentsStatus = contentsStatus) {
+      val resp = resource.setNotebook(setNotebookPayload(), sessionUser(writerUid))
+      resp.getStatus shouldBe expectedHttpStatus
+      expectedSubstring.foreach(s => resp.getEntity.toString should include(s))
+    }
 
   // -- wid validation ---------------------------------------------------------
 
   "store/fetch/delete" should "return 400 Bad Request when 'wid' is missing from the body" in {
     // A missing wid must be a client error, not a 500 from the null.asInt() NPE.
-    val noWid = """{"notebook": {}, "mapping": {}}"""
-    NotebookMigrationResource
-      .storeNotebookAndMapping(noWid, writerUid)
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-    NotebookMigrationResource
-      .fetchNotebookAndMapping(noWid, writerUid)
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-    NotebookMigrationResource
-      .deleteNotebookAndMapping("""{}""", writerUid)
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-
-    getDSLContext.fetchCount(NOTEBOOK) shouldBe 0
+    assertBadWidRejected("""{"notebook": {}, "mapping": {}}""", """{}""")
   }
 
   it should "return 400 Bad Request when 'wid' is not an integer" in {
     // A non-integer wid must be rejected rather than silently coerced to 0 by asInt().
     val badWid = """{"wid": "not-an-int"}"""
-    NotebookMigrationResource
-      .storeNotebookAndMapping(badWid, writerUid)
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-    NotebookMigrationResource
-      .fetchNotebookAndMapping(badWid, writerUid)
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-    NotebookMigrationResource
-      .deleteNotebookAndMapping(badWid, writerUid)
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-
-    getDSLContext.fetchCount(NOTEBOOK) shouldBe 0
+    assertBadWidRejected(badWid, badWid)
   }
 
   // -- workflow write-access enforcement --------------------------------------
@@ -455,11 +430,11 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     // be rejected with a 403 and no notebook may be written.
     NotebookMigrationResource
       .storeNotebookAndMapping(storePayload(), readerUid)
-      .getStatus shouldBe Response.Status.FORBIDDEN.getStatusCode
+      .getStatus shouldBe Status.FORBIDDEN.getStatusCode
 
     NotebookMigrationResource
-      .fetchNotebookAndMapping(fetchPayload(), readerUid)
-      .getStatus shouldBe Response.Status.FORBIDDEN.getStatusCode
+      .fetchNotebookAndMapping(workflowPayload, readerUid)
+      .getStatus shouldBe Status.FORBIDDEN.getStatusCode
 
     getDSLContext.fetchCount(NOTEBOOK) shouldBe 0
   }
@@ -469,10 +444,10 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   "the resource class endpoints" should "store and fetch via the authenticated class methods for a write-access user" in {
     resource
       .storeNotebookAndMapping(storePayload(), sessionUser(writerUid))
-      .getStatus shouldBe Response.Status.OK.getStatusCode
+      .getStatus shouldBe Status.OK.getStatusCode
 
     resource
-      .fetchNotebookAndMapping(fetchPayload(), sessionUser(writerUid))
+      .fetchNotebookAndMapping(workflowPayload, sessionUser(writerUid))
       .getEntity
       .toString should include("\"exists\": true")
   }
@@ -480,19 +455,17 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "reject the class methods for a read-only user with 403" in {
     resource
       .storeNotebookAndMapping(storePayload(), sessionUser(readerUid))
-      .getStatus shouldBe Response.Status.FORBIDDEN.getStatusCode
+      .getStatus shouldBe Status.FORBIDDEN.getStatusCode
     resource
-      .fetchNotebookAndMapping(fetchPayload(), sessionUser(readerUid))
-      .getStatus shouldBe Response.Status.FORBIDDEN.getStatusCode
+      .fetchNotebookAndMapping(workflowPayload, sessionUser(readerUid))
+      .getStatus shouldBe Status.FORBIDDEN.getStatusCode
   }
 
   it should "return 500 from the Jupyter endpoints when the Jupyter server is unreachable" in {
     // No Jupyter server runs in the unit-test environment, so isJupyterAvailable
     // fails the connection and these endpoints surface a 500 rather than crashing.
     val user = sessionUser(writerUid)
-    val validNotebook = """{"notebookName": "notebook.ipynb", "notebookData": {"cells": []}}"""
-
-    resource.setNotebook(validNotebook, user).getStatus shouldBe 500
+    resource.setNotebook(setNotebookPayload(), user).getStatus shouldBe 500
     resource.getJupyterURL(user).getStatus shouldBe 500
     resource.getJupyterIframeURL(null, user).getStatus shouldBe 500
     resource.deleteNotebook(deleteNotebookPayload(), user).getStatus shouldBe 500
@@ -501,36 +474,28 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "return 400 when the request body is malformed JSON" in {
     // Malformed input is a client error: parseBody rejects it before any downstream work.
     val user = sessionUser(writerUid)
-    val badRequest = Response.Status.BAD_REQUEST.getStatusCode
+    val badRequest = Status.BAD_REQUEST.getStatusCode
     resource.setNotebook("not json", user).getStatus shouldBe badRequest
     resource.storeNotebookAndMapping("not json", user).getStatus shouldBe badRequest
     resource.fetchNotebookAndMapping("not json", user).getStatus shouldBe badRequest
   }
 
   it should "upload the notebook and return success when Jupyter accepts it" in {
-    withFakeJupyter(contentsStatus = 201) {
-      val body = """{"notebookName": "notebook.ipynb", "notebookData": {"cells": []}}"""
-      val resp = resource.setNotebook(body, sessionUser(writerUid))
-      resp.getStatus shouldBe Response.Status.OK.getStatusCode
-      resp.getEntity.toString should include("success")
-    }
+    verifySetNotebook(contentsStatus = 201, expectedSubstring = Some("success"))
   }
 
   it should "return 500 when Jupyter rejects the notebook upload" in {
-    withFakeJupyter(contentsStatus = 500) {
-      val body = """{"notebookName": "notebook.ipynb", "notebookData": {"cells": []}}"""
-      resource.setNotebook(body, sessionUser(writerUid)).getStatus shouldBe 500
-    }
+    verifySetNotebook(contentsStatus = 500, expectedHttpStatus = 500)
   }
 
   it should "return the Jupyter URL and iframe URL when the server is reachable" in {
     withFakeJupyter(contentsStatus = 201) {
       val urlResp = resource.getJupyterURL(sessionUser(writerUid))
-      urlResp.getStatus shouldBe Response.Status.OK.getStatusCode
+      urlResp.getStatus shouldBe Status.OK.getStatusCode
       urlResp.getEntity.toString should include("localhost:9100")
 
       val iframeResp = resource.getJupyterIframeURL(null, sessionUser(writerUid))
-      iframeResp.getStatus shouldBe Response.Status.OK.getStatusCode
+      iframeResp.getStatus shouldBe Status.OK.getStatusCode
       iframeResp.getEntity.toString should include("/notebooks/work/notebook.ipynb")
     }
   }
@@ -566,6 +531,9 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
 
   private val specSecret = "resolver-spec-secret"
 
+  private def resolvePerUser(uid: Integer): Option[JupyterEndpoints] =
+    JupyterEndpointResolver.resolve(uid, jupyterEnabled = true, tokenSecret = specSecret)
+
   "JupyterEndpointResolver" should "resolve every user to the configured Jupyter while the feature is off" in {
     // How single-node and local dev run: one shared JupyterLab, no registry rows.
     JupyterEndpointResolver.resolve(writerUid, jupyterEnabled = false) shouldBe Some(
@@ -576,7 +544,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "resolve a registered user to their own Jupyter" in {
     registerJupyter(writerUid, internalUrl = "http://jupyter-1:8888")
     val resolved =
-      JupyterEndpointResolver.resolve(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+      resolvePerUser(writerUid)
     resolved.map(_.internalUrl) shouldBe Some("http://jupyter-1:8888")
     resolved.map(_.publicUrl) shouldBe Some("http://192.0.2.1:1234")
   }
@@ -584,41 +552,29 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "return None for an unregistered user rather than falling back to the shared Jupyter" in {
     // The isolation property: falling back here would hand an unprovisioned user somebody
     // else's notebooks, which is the whole point of resolving per user.
-    JupyterEndpointResolver.resolve(
-      writerUid,
-      jupyterEnabled = true,
-      tokenSecret = specSecret
-    ) shouldBe None
+    resolvePerUser(writerUid) shouldBe None
   }
 
   it should "never return one user's Jupyter to another" in {
     registerJupyter(writerUid, internalUrl = "http://jupyter-writer:8888")
-    JupyterEndpointResolver
-      .resolve(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    resolvePerUser(writerUid)
       .map(_.internalUrl) shouldBe Some("http://jupyter-writer:8888")
-    JupyterEndpointResolver.resolve(
-      readerUid,
-      jupyterEnabled = true,
-      tokenSecret = specSecret
-    ) shouldBe None
+    resolvePerUser(readerUid) shouldBe None
   }
 
   it should "derive the registered user's token rather than reading one from the row" in {
     // No token column exists, so the resolver has to rebuild it from the uid.
     registerJupyter(writerUid)
-    JupyterEndpointResolver
-      .resolve(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    resolvePerUser(writerUid)
       .map(_.token) shouldBe Some(JupyterTokenDeriver.derive(writerUid, specSecret))
   }
 
   it should "give two registered users different tokens" in {
     registerJupyter(writerUid)
     registerJupyter(readerUid)
-    val writerToken = JupyterEndpointResolver
-      .resolve(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val writerToken = resolvePerUser(writerUid)
       .map(_.token)
-    val readerToken = JupyterEndpointResolver
-      .resolve(readerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val readerToken = resolvePerUser(readerUid)
       .map(_.token)
     writerToken should not be readerToken
   }
@@ -668,21 +624,41 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     }
   }
 
-  // Short windows so the "never ready" path does not sit in a real timeout.
-  private def provisionerFor(
-      kubernetes: JupyterKubernetesClient,
-      accepts: (String, String) => Boolean,
+  private class Provisioning(
+      accepts: (String, String) => Boolean = (_, _) => true,
       publicUrlTemplate: String = "",
-      maxConcurrentProvisions: Int = 4
-  ) =
-    new JupyterProvisioner(
-      kubernetes,
+      maxConcurrentProvisions: Int = 4,
+      val pods: StubKubernetes = new StubKubernetes
+  ) {
+    // Keep the same permit pool across calls. Short windows bound the never-ready cases.
+    val service = new JupyterProvisioner(
+      pods,
       accepts,
       publicUrlTemplate,
       readinessTimeoutMillis = 50,
       readinessPollMillis = 10,
       maxConcurrentProvisions
     )
+
+    def ensure(uid: Int = writerUid): Option[JupyterEndpoints] =
+      service.ensure(uid, jupyterEnabled = true, tokenSecret = specSecret)
+
+    def writerPodUrl: Option[String] =
+      Some(s"http://${pods.generatePodURI(writerUid)}${pods.basePathFor(writerUid)}")
+  }
+
+  private def staleWriter(url: String): Provisioning = {
+    registerJupyter(writerUid, internalUrl = url)
+    new Provisioning(accepts = (endpoint, _) => endpoint != url)
+  }
+
+  private def assertWriterRebuilt(url: String): Unit = {
+    val f = staleWriter(url)
+    val result = f.ensure()
+    f.pods.deleted shouldBe List(writerUid.intValue())
+    f.pods.created.map(_._1) shouldBe List(writerUid.intValue())
+    result.map(_.internalUrl) shouldBe f.writerPodUrl
+  }
 
   private def registeredUids(): List[Integer] =
     getDSLContext
@@ -693,210 +669,165 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
       .toList
 
   "JupyterProvisioner.ensure" should "return the configured Jupyter and start nothing while the feature is off" in {
-    val kubernetes = new StubKubernetes
+    val f = new Provisioning
     val result =
-      provisionerFor(kubernetes, (_, _) => true).ensure(writerUid, jupyterEnabled = false)
+      f.service.ensure(writerUid, jupyterEnabled = false)
     result shouldBe Some(JupyterEndpoints.configured)
-    kubernetes.created shouldBe empty
+    f.pods.created shouldBe empty
     registeredUids() shouldBe empty
   }
 
   it should "start and register a Jupyter for a user who has none" in {
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning
+    val result = f.ensure()
 
-    kubernetes.created.map(_._1) shouldBe List(writerUid.intValue())
+    f.pods.created.map(_._1) shouldBe List(writerUid.intValue())
     registeredUids() shouldBe List(writerUid)
-    result.map(_.internalUrl) shouldBe Some(
-      s"http://${kubernetes.generatePodURI(writerUid)}${kubernetes.basePathFor(writerUid)}"
-    )
+    result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
   it should "give the pod the user's own derived token" in {
     // What makes one user's token useless against another's Jupyter.
-    val kubernetes = new StubKubernetes
-    provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
-    kubernetes.created.map(_._2) shouldBe List(JupyterTokenDeriver.derive(writerUid, specSecret))
+    val f = new Provisioning
+    f.ensure()
+    f.pods.created.map(_._2) shouldBe List(JupyterTokenDeriver.derive(writerUid, specSecret))
   }
 
   it should "reuse a registered Jupyter that still answers" in {
     registerJupyter(writerUid)
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning
+    val result = f.ensure()
 
-    kubernetes.created shouldBe empty
+    f.pods.created shouldBe empty
     result.map(_.internalUrl) shouldBe Some("http://localhost:9100")
   }
 
   it should "rebuild a registered Jupyter whose pod is gone" in {
     // The row would otherwise outlive the pod and point every later request at nothing.
-    registerJupyter(writerUid, internalUrl = "http://stale:8888")
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (url, _) => url != "http://stale:8888")
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
-
-    kubernetes.deleted shouldBe List(writerUid.intValue())
-    kubernetes.created.map(_._1) shouldBe List(writerUid.intValue())
-    result.map(_.internalUrl) shouldBe Some(
-      s"http://${kubernetes.generatePodURI(writerUid)}${kubernetes.basePathFor(writerUid)}"
-    )
+    assertWriterRebuilt("http://stale:8888")
   }
 
   it should "register nothing and clean up when the pod never becomes ready" in {
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (_, _) => false)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning(accepts = (_, _) => false)
+    val result = f.ensure()
 
     result shouldBe None
-    kubernetes.deleted shouldBe List(writerUid.intValue())
+    f.pods.deleted shouldBe List(writerUid.intValue())
     registeredUids() shouldBe empty
   }
 
   it should "record the user's own base path in the internal address" in {
     // Jupyter serves /api under its base path too, so an address without the prefix would
     // make every later probe and contents call 404.
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning
+    val result = f.ensure()
 
-    result.map(_.internalUrl) shouldBe Some(
-      s"http://${kubernetes.generatePodURI(writerUid)}${kubernetes.basePathFor(writerUid)}"
-    )
+    result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
   it should "build the public URL from the configured template" in {
-    val kubernetes = new StubKubernetes
     val result =
-      provisionerFor(kubernetes, (_, _) => true, "https://texera.example.com/jupyter/{uid}")
-        .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+      new Provisioning(publicUrlTemplate = "https://texera.example.com/jupyter/{uid}").ensure()
     result.map(_.publicUrl) shouldBe Some(s"https://texera.example.com/jupyter/$writerUid")
   }
 
   it should "adopt an existing pod instead of creating a second one" in {
     // A pod can outlive its row, so provisioning must be idempotent on the Kubernetes side.
-    val kubernetes = new StubKubernetes
-    kubernetes.alreadyExists = true
-    val result = provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning
+    f.pods.alreadyExists = true
+    val result = f.ensure()
 
-    kubernetes.created shouldBe empty
+    f.pods.created shouldBe empty
     result should not be empty
     registeredUids() shouldBe List(writerUid)
   }
 
   it should "reuse one Kubernetes client across calls" in {
     // The client is built lazily and held, so a second request must not construct another.
-    val kubernetes = new StubKubernetes
-    val provisioner = provisionerFor(kubernetes, (_, _) => true)
-    provisioner.ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
-    provisioner.ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning
+    f.ensure()
+    f.ensure()
 
     // Second call finds the row it just wrote, so it provisions once in total.
-    kubernetes.created.map(_._1) shouldBe List(writerUid.intValue())
+    f.pods.created.map(_._1) shouldBe List(writerUid.intValue())
     registeredUids() shouldBe List(writerUid)
   }
 
   it should "refuse to provision once the concurrency cap is reached" in {
     // Every provision parks its request thread on the readiness wait, so the cap is what keeps
     // a burst of first-time users from draining the HTTP worker pool.
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (_, _) => true, maxConcurrentProvisions = 0)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning(maxConcurrentProvisions = 0)
+    val result = f.ensure()
 
     result shouldBe empty
-    kubernetes.created shouldBe empty
+    f.pods.created shouldBe empty
     registeredUids() shouldBe empty
   }
 
   it should "release its permit after provisioning succeeds" in {
     // A permit leak would wedge the service after maxConcurrentProvisions successful starts.
     // A second user, so this provisions twice rather than taking the fast path.
-    val kubernetes = new StubKubernetes
-    val provisioner = provisionerFor(kubernetes, (_, _) => true, maxConcurrentProvisions = 1)
-    provisioner.ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
-    provisioner
-      .ensure(readerUid, jupyterEnabled = true, tokenSecret = specSecret) should not be empty
+    val f = new Provisioning(maxConcurrentProvisions = 1)
+    f.ensure()
+    f.ensure(readerUid) should not be empty
 
-    kubernetes.created.map(_._1) should contain allOf (writerUid.intValue(), readerUid.intValue())
+    f.pods.created.map(_._1) should contain allOf (writerUid.intValue(), readerUid.intValue())
   }
 
   it should "release its permit after provisioning fails" in {
     // The failure path returns through the same permit, so a cluster refusing pods must not
     // burn the cap down.
-    val kubernetes = new StubKubernetes
-    kubernetes.failCreate = true
-    val provisioner = provisionerFor(kubernetes, (_, _) => true, maxConcurrentProvisions = 1)
-    provisioner.ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret) shouldBe empty
+    val f = new Provisioning(maxConcurrentProvisions = 1)
+    f.pods.failCreate = true
+    f.ensure() shouldBe empty
 
-    kubernetes.failCreate = false
-    provisioner
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret) should not be empty
+    f.pods.failCreate = false
+    f.ensure() should not be empty
   }
 
   it should "not spend a permit on a user whose pod already works" in {
     // The fast path never blocks, so the cap must not apply to it.
     registerJupyter(writerUid, internalUrl = "http://live:8888")
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (_, _) => true, maxConcurrentProvisions = 0)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning(maxConcurrentProvisions = 0)
+    val result = f.ensure()
 
     result.map(_.internalUrl) shouldBe Some("http://live:8888")
-    kubernetes.created shouldBe empty
+    f.pods.created shouldBe empty
   }
 
   it should "rebuild a registered pod that no longer accepts its token" in {
     // After a token-secret rotation the pod is still alive but holds the superseded token,
     // so liveness alone would keep handing out a token the pod rejects.
-    registerJupyter(writerUid, internalUrl = "http://rotated:8888")
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (url, _) => url != "http://rotated:8888")
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
-
-    kubernetes.deleted shouldBe List(writerUid.intValue())
-    kubernetes.created.map(_._1) shouldBe List(writerUid.intValue())
-    result.map(_.internalUrl) shouldBe Some(
-      s"http://${kubernetes.generatePodURI(writerUid)}${kubernetes.basePathFor(writerUid)}"
-    )
+    assertWriterRebuilt("http://rotated:8888")
   }
 
   it should "wait out a discarded pod before creating its replacement" in {
     // Deletion is asynchronous, and a Terminating pod still satisfies podExists. Returning
     // from discard too early would skip the create and poll the dying pod to the deadline.
-    registerJupyter(writerUid, internalUrl = "http://rotated:8888")
-    val kubernetes = new StubKubernetes
-    kubernetes.terminatingPolls = 2
-    val result = provisionerFor(kubernetes, (url, _) => url != "http://rotated:8888")
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = staleWriter("http://rotated:8888")
+    f.pods.terminatingPolls = 2
+    val result = f.ensure()
 
-    kubernetes.created.map(_._1) shouldBe List(writerUid.intValue())
-    result.map(_.internalUrl) shouldBe Some(
-      s"http://${kubernetes.generatePodURI(writerUid)}${kubernetes.basePathFor(writerUid)}"
-    )
+    f.pods.created.map(_._1) shouldBe List(writerUid.intValue())
+    result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
   it should "not rebuild when the discarded pod never terminates" in {
     // A pod stuck Terminating keeps its name, so a create would be skipped. Reporting
     // unavailable beats polling a pod that cannot accept the new token.
-    registerJupyter(writerUid, internalUrl = "http://rotated:8888")
-    val kubernetes = new StubKubernetes
-    kubernetes.terminatingPolls = Int.MaxValue
-    val result = provisionerFor(kubernetes, (url, _) => url != "http://rotated:8888")
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = staleWriter("http://rotated:8888")
+    f.pods.terminatingPolls = Int.MaxValue
+    val result = f.ensure()
 
-    kubernetes.deleted shouldBe List(writerUid.intValue())
-    kubernetes.created shouldBe empty
+    f.pods.deleted shouldBe List(writerUid.intValue())
+    f.pods.created shouldBe empty
     result shouldBe empty
   }
 
   it should "pass the derived token to the readiness check, not just the address" in {
     // Guards the rotation fix: a probe that ignored the token would accept any live pod.
-    val kubernetes = new StubKubernetes
     var seen: List[String] = Nil
-    provisionerFor(kubernetes, (_, tok) => { seen ::= tok; true })
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    new Provisioning(accepts = (_, tok) => { seen ::= tok; true }).ensure()
 
     seen.distinct shouldBe List(JupyterTokenDeriver.derive(writerUid, specSecret))
   }
@@ -904,23 +835,19 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "succeed when another request created the pod first" in {
     // Check-then-act on a uid-keyed pod: two concurrent first requests both find it absent
     // and both create. The loser's 409 is the winner's pod, which is the one it wanted.
-    val kubernetes = new StubKubernetes
-    kubernetes.createConflicts = true
-    val result = provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning
+    f.pods.createConflicts = true
+    val result = f.ensure()
 
-    result.map(_.internalUrl) shouldBe Some(
-      s"http://${kubernetes.generatePodURI(writerUid)}${kubernetes.basePathFor(writerUid)}"
-    )
-    kubernetes.deleted shouldBe empty
+    result.map(_.internalUrl) shouldBe f.writerPodUrl
+    f.pods.deleted shouldBe empty
     registeredUids() shouldBe List(writerUid)
   }
 
   it should "report unavailable when the cluster refuses to create the pod" in {
-    val kubernetes = new StubKubernetes
-    kubernetes.failCreate = true
-    val result = provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning
+    f.pods.failCreate = true
+    val result = f.ensure()
 
     result shouldBe None
     registeredUids() shouldBe empty
@@ -932,32 +859,24 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
       override def createPod(uid: Int, token: String) =
         throw new KubernetesClientException("quota exceeded", 403, null)
     }
-    provisionerFor(kubernetes, (_, _) => true)
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret) shouldBe None
+    new Provisioning(pods = kubernetes).ensure() shouldBe None
     registeredUids() shouldBe empty
   }
 
   it should "still rebuild when the stale pod cannot be deleted" in {
     // The pod may already be gone, which is the state the delete was trying to reach.
-    registerJupyter(writerUid, internalUrl = "http://stale:8888")
-    val kubernetes = new StubKubernetes
-    kubernetes.failDelete = true
-    val result = provisionerFor(kubernetes, (url, _) => url != "http://stale:8888")
-      .ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = staleWriter("http://stale:8888")
+    f.pods.failDelete = true
+    val result = f.ensure()
 
-    kubernetes.created.map(_._1) shouldBe List(writerUid.intValue())
-    result.map(_.internalUrl) shouldBe Some(
-      s"http://${kubernetes.generatePodURI(writerUid)}${kubernetes.basePathFor(writerUid)}"
-    )
+    f.pods.created.map(_._1) shouldBe List(writerUid.intValue())
+    result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
   it should "report unavailable when registration fails for a reason other than a race" in {
     // A uid with no user row violates the foreign key. Only a duplicate primary key means
     // "another request won"; anything else has to surface rather than be swallowed.
-    val orphanUid = 999999
-    val kubernetes = new StubKubernetes
-    val result = provisionerFor(kubernetes, (_, _) => true)
-      .ensure(orphanUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val result = (new Provisioning).ensure(999999)
 
     result shouldBe None
     registeredUids() shouldBe empty
@@ -966,12 +885,11 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "keep the winning row when two requests provision at once" in {
     // The readiness probe runs just before the insert, so registering there stands in for a
     // concurrent request winning the race.
-    val kubernetes = new StubKubernetes
-    val racing = provisionerFor(
-      kubernetes,
-      (_, _) => { if (registeredUids().isEmpty) registerJupyter(writerUid); true }
-    )
-    val result = racing.ensure(writerUid, jupyterEnabled = true, tokenSecret = specSecret)
+    val f = new Provisioning(accepts = (_, _) => {
+      if (registeredUids().isEmpty) registerJupyter(writerUid)
+      true
+    })
+    val result = f.ensure()
 
     result should not be empty
     registeredUids() shouldBe List(writerUid)
@@ -982,7 +900,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     // have no per-user endpoints to hand in.
     withFakeJupyter(contentsStatus = 201) {
       val response = NotebookMigrationResource.getJupyterURL()
-      response.getStatus shouldBe Response.Status.OK.getStatusCode
+      response.getStatus shouldBe Status.OK.getStatusCode
       response.getEntity.toString should include(JupyterEndpoints.configured.publicUrl)
     }
   }
@@ -990,26 +908,37 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   "the internal/public URL split" should "dial the internal URL and return only the public one" in {
     withFakeJupyter(contentsStatus = 201) {
       val urlResp = NotebookMigrationResource.getJupyterURL(splitEndpoints)
-      urlResp.getStatus shouldBe Response.Status.OK.getStatusCode
+      urlResp.getStatus shouldBe Status.OK.getStatusCode
       urlResp.getEntity.toString should include("192.0.2.1:1234")
       urlResp.getEntity.toString should not include "localhost:9100"
 
       val iframe = NotebookMigrationResource.getJupyterIframeURL("notebook.ipynb", splitEndpoints)
-      iframe.getStatus shouldBe Response.Status.OK.getStatusCode
+      iframe.getStatus shouldBe Status.OK.getStatusCode
       iframe.getEntity.toString should include("192.0.2.1:1234")
       iframe.getEntity.toString should not include "localhost:9100"
     }
   }
 
+  private val invalidNotebookNames =
+    Seq("../../etc/evil.ipynb", "notebook.txt", "work/notebook.ipynb")
+
+  private def verifyDeleteNotebook(
+      contentsStatus: Int,
+      expectedHttpStatus: Int = Status.OK.getStatusCode,
+      expectedDeletedCount: Option[Int] = None
+  ): Unit =
+    withFakeJupyter(contentsStatus = contentsStatus) {
+      val resp = resource.deleteNotebook(deleteNotebookPayload(), sessionUser(writerUid))
+      resp.getStatus shouldBe expectedHttpStatus
+      expectedDeletedCount.foreach(n => resp.getEntity.toString should include(s""""deleted":$n"""))
+    }
+
   it should "send the notebook to the internal URL, not the public one" in {
     withFakeJupyter(contentsStatus = 201) {
-      val resp = NotebookMigrationResource.setNotebook(
-        """{"notebookName": "notebook.ipynb", "notebookData": {"cells": []}}""",
-        splitEndpoints
-      )
+      val resp = NotebookMigrationResource.setNotebook(setNotebookPayload(), splitEndpoints)
       // Reaching the stub at all proves the upload used internalUrl: the public one is
       // unroutable, so a swap would surface here as a 500.
-      resp.getStatus shouldBe Response.Status.OK.getStatusCode
+      resp.getStatus shouldBe Status.OK.getStatusCode
       lastContentsRequest shouldBe Some(("PUT", "/api/contents/work/notebook.ipynb"))
     }
   }
@@ -1020,7 +949,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
         """{"notebookName": "notebook.ipynb"}""",
         splitEndpoints
       )
-      resp.getStatus shouldBe Response.Status.OK.getStatusCode
+      resp.getStatus shouldBe Status.OK.getStatusCode
       lastContentsRequest shouldBe Some(("DELETE", "/api/contents/work/notebook.ipynb"))
     }
   }
@@ -1046,7 +975,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "build the iframe URL from an explicit notebook name" in {
     withFakeJupyter(contentsStatus = 201) {
       val resp = resource.getJupyterIframeURL("other.ipynb", sessionUser(writerUid))
-      resp.getStatus shouldBe Response.Status.OK.getStatusCode
+      resp.getStatus shouldBe Status.OK.getStatusCode
       resp.getEntity.toString should include("/notebooks/work/other.ipynb")
     }
   }
@@ -1056,7 +985,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     // rejected without a running server.
     NotebookMigrationResource
       .getJupyterIframeURL("../../etc/evil.ipynb")
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
+      .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
   }
 
   it should "not be affected by a prior setNotebook call (no shared iframe state)" in {
@@ -1066,11 +995,11 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     withFakeJupyter(contentsStatus = 201) {
       val user = sessionUser(writerUid)
       resource
-        .setNotebook("""{"notebookName": "other.ipynb", "notebookData": {"cells": []}}""", user)
-        .getStatus shouldBe Response.Status.OK.getStatusCode
+        .setNotebook(setNotebookPayload("other.ipynb"), user)
+        .getStatus shouldBe Status.OK.getStatusCode
 
       val iframe = resource.getJupyterIframeURL(null, user)
-      iframe.getStatus shouldBe Response.Status.OK.getStatusCode
+      iframe.getStatus shouldBe Status.OK.getStatusCode
       iframe.getEntity.toString should include("/notebooks/work/notebook.ipynb")
       iframe.getEntity.toString should not include "other.ipynb"
     }
@@ -1079,9 +1008,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "treat a 403 from Jupyter's /api as reachable" in {
     // isJupyterAvailable accepts 200 OR 403 (403 = server up but auth-gated).
     withFakeJupyter(contentsStatus = 201, apiStatus = 403) {
-      resource
-        .getJupyterURL(sessionUser(writerUid))
-        .getStatus shouldBe Response.Status.OK.getStatusCode
+      resource.getJupyterURL(sessionUser(writerUid)).getStatus shouldBe Status.OK.getStatusCode
     }
   }
 
@@ -1093,12 +1020,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
 
   it should "treat a 200 from the contents API as a successful upload" in {
     // Jupyter returns 200 when overwriting an existing notebook, 201 when creating.
-    withFakeJupyter(contentsStatus = 200) {
-      val body = """{"notebookName": "notebook.ipynb", "notebookData": {"cells": []}}"""
-      resource
-        .setNotebook(body, sessionUser(writerUid))
-        .getStatus shouldBe Response.Status.OK.getStatusCode
-    }
+    verifySetNotebook(contentsStatus = 200)
   }
 
   // -- deleteNotebook (Jupyter file) ------------------------------------------
@@ -1107,7 +1029,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     withFakeJupyter(contentsStatus = 204) {
       val name = s"notebook_$testWid.ipynb"
       val resp = resource.deleteNotebook(deleteNotebookPayload(name), sessionUser(writerUid))
-      resp.getStatus shouldBe Response.Status.OK.getStatusCode
+      resp.getStatus shouldBe Status.OK.getStatusCode
       resp.getEntity.toString should include("\"deleted\":1")
       // Pins the verb and the work/ path, the two things that make this the counterpart
       // of setNotebook's PUT rather than a delete of some other file.
@@ -1117,38 +1039,26 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
 
   it should "treat a 200 from Jupyter as a successful delete, reporting deleted=1" in {
     // Some Jupyter versions answer 200 instead of 204 on a delete; both mean success.
-    withFakeJupyter(contentsStatus = 200) {
-      val resp = resource.deleteNotebook(deleteNotebookPayload(), sessionUser(writerUid))
-      resp.getStatus shouldBe Response.Status.OK.getStatusCode
-      resp.getEntity.toString should include("\"deleted\":1")
-    }
+    verifyDeleteNotebook(contentsStatus = 200, expectedDeletedCount = Some(1))
   }
 
   it should "treat a 404 from Jupyter as a no-op, reporting deleted=0" in {
     // A workflow whose notebook was never uploaded must still delete cleanly.
-    withFakeJupyter(contentsStatus = 404) {
-      val resp = resource.deleteNotebook(deleteNotebookPayload(), sessionUser(writerUid))
-      resp.getStatus shouldBe Response.Status.OK.getStatusCode
-      resp.getEntity.toString should include("\"deleted\":0")
-    }
+    verifyDeleteNotebook(contentsStatus = 404, expectedDeletedCount = Some(0))
   }
 
   it should "return 500 when Jupyter rejects the delete" in {
-    withFakeJupyter(contentsStatus = 500) {
-      resource
-        .deleteNotebook(deleteNotebookPayload(), sessionUser(writerUid))
-        .getStatus shouldBe 500
-    }
+    verifyDeleteNotebook(contentsStatus = 500, expectedHttpStatus = 500)
   }
 
   it should "reject a notebook name that is not a plain .ipynb filename with 400" in {
     // Validated before any Jupyter call, so no server is needed. Covers path traversal,
     // a wrong extension, and an embedded subpath.
-    Seq("../../etc/evil.ipynb", "notebook.txt", "work/notebook.ipynb").foreach { name =>
+    invalidNotebookNames.foreach { name =>
       withClue(s"name=$name: ") {
         NotebookMigrationResource
           .deleteNotebook(deleteNotebookPayload(name))
-          .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
+          .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
       }
       lastContentsRequest shouldBe None
     }
@@ -1160,7 +1070,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
       withClue(s"body=$body: ") {
         NotebookMigrationResource
           .deleteNotebook(body)
-          .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
+          .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
       }
     }
   }
@@ -1168,7 +1078,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   it should "return 400 when the request body is malformed JSON" in {
     resource
       .deleteNotebook("not json", sessionUser(writerUid))
-      .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
+      .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
   }
 
   // -- setNotebook ------------------------------------------------------------
@@ -1177,12 +1087,11 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     // The name is validated before any Jupyter call, so these are rejected with a
     // 400 without a running Jupyter server. Covers path traversal, a wrong
     // extension, and an embedded subpath.
-    Seq("../../etc/evil.ipynb", "notebook.txt", "work/notebook.ipynb").foreach { name =>
-      val body = s"""{"notebookName": "$name", "notebookData": {"cells": []}}"""
+    invalidNotebookNames.foreach { name =>
       withClue(s"name=$name: ") {
         NotebookMigrationResource
-          .setNotebook(body)
-          .getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
+          .setNotebook(setNotebookPayload(name))
+          .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
       }
     }
   }
