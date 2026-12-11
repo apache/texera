@@ -1,0 +1,103 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/*
+ * The one stylesheet of the React UI, loaded by main.tsx. It turns the tokens in tokens.css into
+ * Tailwind classes. It holds no design value and defines no class of its own, and tokens.spec.ts
+ * checks both.
+ */
+
+/* Tailwind CSS: its base styles (Preflight) and a utility class for each class name the source files use. */
+@import "tailwindcss";
+/* The enter and exit animations that shadcn/ui components use, such as animate-in and fade-in-0. */
+@import "tw-animate-css";
+/* The variants and utilities that shadcn/ui components use, such as data-open: and no-scrollbar. */
+@import "shadcn/tailwind.css";
+/* The design tokens. */
+@import "./tokens.css";
+
+/* Make "dark:" classes apply inside an element that has the class "dark", as shadcn/ui components expect. */
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  /* Remove Tailwind's built-in colors, such as bg-blue-500, so the tokens are the only colors there are. */
+  --color-*: initial;
+}
+
+/*
+ * Derive Tailwind's classes from the tokens: --color-primary gives bg-primary, text-primary and so on,
+ * --radius-lg gives rounded-lg, and --font-sans gives font-sans. "inline" makes each class read the token
+ * where it is used, so a class inside ".dark" picks up the dark value.
+ *
+ * The names and the radius steps are the ones that `shadcn init` writes for the base-nova style. Only
+ * --radius-xs is added. Tailwind's own rounded-xs is a fixed 0.125rem. 0.2 × --radius equals it at the
+ * default --radius, and follows --radius when it changes.
+ */
+@theme inline {
+  --font-sans: var(--typeface-sans);
+  --font-heading: var(--typeface-heading);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* Every radius is a multiple of the --radius token. These replace all of Tailwind's built-in radii. */
+  --radius-xs: calc(var(--radius) * 0.2);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Defaults for plain elements, as shadcn/ui components expect them. */
+@layer base {
+  * {
+    /* A border or outline that names no color uses the border and ring tokens. */
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    /* Draw the browser's own controls and scrollbars to match the theme. */
+    color-scheme: light;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}

@@ -2,5 +2,8 @@
   // Entry point for `tsc -b` and editors. The app and the Vite config are checked as two projects
   // because the app runs in the browser and the Vite config in Node.
   "files": [],
+  // The shadcn CLI reads the "@/" alias from this file to find src/ when it adds a component.
+  // tsc and Vite read the same alias from tsconfig.app.json.
+  "compilerOptions": { "paths": { "@/*": ["./src/*"] } },
   "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.node.json" }]
 }
