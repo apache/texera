@@ -195,10 +195,6 @@ class LargeBinaryOutputStream(IOBase):
         """Return True if the stream can be written to."""
         return not self.closed
 
-    def seekable(self) -> bool:
-        """Return False - this stream does not support seeking."""
-        return False
-
     def flush(self) -> None:
         """
         Flush the write buffer.
@@ -233,7 +229,6 @@ class LargeBinaryOutputStream(IOBase):
                     except queue.Full:
                         pass
                 self._upload_thread.join()
-                self._upload_complete.wait()
 
                 with self._lock:
                     exception = self._upload_exception

@@ -33,11 +33,9 @@ from proto.org.apache.texera.amber.engine.architecture.rpc import (
 
 def _initialize(handler, **kwargs) -> EmptyReturn:
     request = InitializeExecutorRequest(
-        total_worker_count=1,
         op_exec_init_info=OpExecInitInfo(
             op_exec_with_code=OpExecWithCode(code="# code", language="python")
         ),
-        is_source=False,
         **kwargs,
     )
     return asyncio.run(handler.initialize_executor(request))
@@ -45,10 +43,7 @@ def _initialize(handler, **kwargs) -> EmptyReturn:
 
 @pytest.fixture
 def handler() -> InitializeExecutorHandler:
-    context = SimpleNamespace(
-        executor_manager=MagicMock(),
-        loop_start_port_uris={},
-    )
+    context = SimpleNamespace(executor_manager=MagicMock())
     return InitializeExecutorHandler(context)
 
 
