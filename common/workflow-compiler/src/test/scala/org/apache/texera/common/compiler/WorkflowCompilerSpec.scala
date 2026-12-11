@@ -20,7 +20,18 @@
 package org.apache.texera.common.compiler
 
 import com.fasterxml.jackson.annotation.JsonProperty
-import org.apache.texera.common.compiler.WorkflowCompilerSpec.ColumnReadingPyOp
+import org.apache.texera.common.compiler.WorkflowCompilerSpec.{
+  ColumnReadingPyOp,
+  ElementWritingPyOp,
+  FlagCheckingPyOp,
+  FlagWritingPyOp,
+  IntWritingPyOp,
+  LongWritingPyOp,
+  RatioWritingPyOp,
+  ScalingColumnPyOp,
+  TwoInputRatioWritingPyOp,
+  generations
+}
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
 import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName, OpExecWithCode}
 import org.apache.texera.amber.core.state.State
@@ -51,6 +62,8 @@ import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor, Te
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.decoderExpression
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
+
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
   * Direct unit coverage for the unified [[WorkflowCompiler]].
@@ -1335,8 +1348,20 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(ex.getMessage == message)
   }
 
-  private val numericPropertiesReason = "numeric and boolean properties are written into its " +
-    "generated code before the loop runs"
+  private def valueLookup(name: String, kind: String): String =
+    s"self.loop_variable_value('$name', '$kind')"
+
+  private val generatedFromValueReason = "its code is generated from the value before the loop runs"
+
+  private val unreadValueReason = "its code does not read the value when the loop runs"
+
+  private val valueInTextReason =
+    "its value lands inside a text or a comment of the generated code"
+
+  private val checkedValueReason = "it checks or adjusts the value before the loop runs"
+
+  private val startupValueReason =
+    "its code reads the value when the operator starts, before the iteration's state arrives"
 
   private val embeddedTextReason = "its code embeds the text before the loop runs"
 
@@ -1418,14 +1443,16 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "report a typed reference on an operator whose code is generated, naming its pointer" in {
-    // The Boolean `parametersSource` holds the placeholder false: its code is generated from it.
-    // The text "$c" next to it is read from the loop state, so the error does not name it.
+    // The Boolean `parametersSource` picks the code's shape: generated with true, the row reads its
+    // parameter from the second input, and with false from its value, so no one place in the code
+    // is the value. Whether the code reads the text "$c" depends on it too, so the error does not
+    // judge the text: the code it was generated with, from true, does not.
     val trainer = svrTrainerOp("$c", "\"$fromPort\"")
     assertOnlyError(
       twoInputLoop(trainer),
       trainer,
       s"SVM Regressor cannot refer to loop variables in /paraList/0/parametersSource yet: " +
-        numericPropertiesReason
+        generatedFromValueReason
     )
   }
 
@@ -1461,18 +1488,55 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     pojo(List(src, start, body, end), chain(src, start, body, end))
   }
 
-  it should "report a typed reference ahead of the code generation it breaks, and no text reference" in {
-    // The placeholder 0 fails Histogram2D's "X Bins must be > 0": the loop-variable error is the
-    // one reported. The generation failed, so there is no code to read "$col" from; nothing says
-    // it could not be read either.
+  it should "read a typed reference and a text one of Radar Chart inside a loop block from the loop state" in {
+    // Its code is generated from probe values, and each place a probe landed reads the variable.
+    val radar = parsed(
+      """{"nameColumn":"$col","valueColumns":["line"],"fillOpacity":"$r",
+        |"operatorType":"RadarChart"}""".stripMargin
+    )
+
+    val result = newCompiler().compile(oneInputLoop(radar))
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    val code = codeOf(result, radar)
+    assert(code.contains(s"opacity=${valueLookup("r", "number")}\n"), code)
+    assert(code.contains(s"name=str(row[${lookup("col")}])"), code)
+    assert(!code.contains("EXCEPTION DURING CODE GENERATION"), code)
+  }
+
+  it should "report the bins of Histogram2D inside a loop block, which it checks before the loop runs" in {
+    // "X Bins must be > 0" never sees the loop's value: were it read from the loop state, a 0
+    // would reach plotly unchecked. The "$col" text is judged once they are bound.
     val histogram = parsed(
-      """{"xColumn":"$col","yColumn":"line","xBins":"$n","operatorType":"Histogram2D"}"""
+      """{"xColumn":"$col","yColumn":"line","xBins":"$n","yBins":"$m",
+        |"operatorType":"Histogram2D"}""".stripMargin
     )
     assertOnlyError(
       oneInputLoop(histogram),
       histogram,
-      s"Histogram2D cannot refer to loop variables in /xBins yet: $numericPropertiesReason"
+      s"Histogram2D cannot refer to loop variables in /xBins, /yBins yet: $checkedValueReason"
     )
+  }
+
+  it should "report why the code generation failed, not a typed reference, when no probe value helps" in {
+    // Y Bins is 0, which Histogram2D rejects whatever $n is: that is the error, and neither the
+    // "$n" nor the "$col" is said to be the problem.
+    val histogram = parsed(
+      """{"xColumn":"$col","yColumn":"line","xBins":"$n","yBins":0,
+        |"operatorType":"Histogram2D"}""".stripMargin
+    )
+
+    val result = newCompiler().compile(oneInputLoop(histogram))
+
+    assert(result.operatorIdToError.keySet == Set(histogram.operatorIdentifier))
+    val message = result.operatorIdToError(histogram.operatorIdentifier).message
+    assert(
+      message.contains(
+        "Operator is not configured properly: assertion failed: Y Bins must be > 0, but got 0"
+      ),
+      s"unexpected message: $message"
+    )
+    assert(!message.contains("loop variables"), s"unexpected message: $message")
   }
 
   it should "report why the code generation failed, not a text reference in it" in {
@@ -2098,6 +2162,593 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(codeOf(result, body).contains(lookup("col")))
   }
 
+  /**
+    * An `IntWritingPyOp` whose `n` refers to `n`, as parsed: the placeholder 0, recorded. Its
+    * generation rejects every `n` in `rejected`.
+    */
+  private def intWriting(template: String, rejected: Int*): IntWritingPyOp = {
+    val op = new IntWritingPyOp
+    op.n = 0
+    op.template = template
+    op.rejected = rejected.toList
+    op.stateReferences = Map("/n" -> "n")
+    op
+  }
+
+  /** Code whose process_tuple yields each tuple's line and `expression` next to it. */
+  private def yielding(expression: String): String =
+    s"""class ProcessTupleOperator(UDFOperatorV2):
+       |    @overrides
+       |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+       |        yield {"line": tuple_["line"], "v": $expression}
+       |""".stripMargin
+
+  it should "read an integer that generated code holds from the loop state" in {
+    val body = intWriting(yielding("<n>"))
+
+    val result = newCompiler().compile(oneInputLoop(body))
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    assert(codeOf(result, body) == yielding(valueLookup("n", "integer")))
+  }
+
+  it should "report an integer reference whose descriptor rejects a value it is generated with" in {
+    // A probe (3, 5, then 70, 90) or an edge value (0, 1, -1, 1000000) rejected is a check the
+    // iteration's value would skip: rejecting 3 fails the code every variant is compared with,
+    // rejecting 5 one variant, and either way the next pair generates, but the check remains.
+    Seq(Seq(3), Seq(5), Seq(70), Seq(0), Seq(1), Seq(-1), Seq(1000000)).foreach { rejected =>
+      val body = intWriting(yielding("<n>"), rejected: _*)
+      assertOnlyError(
+        oneInputLoop(body),
+        body,
+        s"Int writing cannot refer to loop variables in /n yet: $checkedValueReason"
+      )
+    }
+  }
+
+  it should "report an integer reference whose descriptor adjusts the value before it lands" in {
+    // At most 10: the probes land as they are, 1000000 does not.
+    val body = intWriting(yielding("<n min 10>"))
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /n yet: $checkedValueReason"
+    )
+  }
+
+  it should "report an integer reference its descriptor rejects at every probe, not a probe it rejects" in {
+    // No probe pair generates the code (3 and 70 rejected), but the copy with n's default, 1,
+    // does: the check is why n is not bound, and "n cannot be 3" names a value the user never
+    // typed.
+    val body = intWriting(yielding("<n>"), 0, 3, 70)
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /n yet: $checkedValueReason"
+    )
+  }
+
+  it should "probe a list element, and a property with no default, with their first pair when no probe pair generates the code" in {
+    // n rejects 3 and 70, so the baseline sets n to its default, 1. The first ratio, an element of
+    // a list, and limit, null by default, have no default to start from: they keep their first
+    // probe pairs, land as they are and are read from the loop state, while n is reported.
+    val body = new ElementWritingPyOp
+    body.n = 0
+    body.ratios = List(0.0)
+    body.limit = 0
+    body.template = yielding("(<n>, <ratio>, <limit>)")
+    body.rejected = List(0, 3, 70)
+    body.stateReferences = Map("/n" -> "n", "/ratios/0" -> "r", "/limit" -> "limit")
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Element writing cannot refer to loop variables in /n yet: $checkedValueReason"
+    )
+    assert(
+      body.loopVariableBinding.code ==
+        yielding(s"(1, ${valueLookup("r", "number")}, ${valueLookup("limit", "integer")})")
+    )
+  }
+
+  it should "report Figure Factory Table's Row Height inside a loop block as it does Font Size, not a probe it rejects" in {
+    // Row Height must be at least 30, and every probe is below it, so no probe pair generates the
+    // code; Font Size, at least 0, takes every probe. Either way the error is the check the loop's
+    // value would skip, never "Row height must be at least 30" about a value the user never typed.
+    def table(more: String): LogicalOp =
+      parsed(
+        s"""{"add attribute":[{"attributeName":"line"}]$more,
+           |"operatorType":"FigureFactoryTable"}""".stripMargin
+      )
+    Seq(
+      ""","rowHeight":"$h"""" -> "/rowHeight",
+      ""","fontSize":"$f"""" -> "/fontSize",
+      ""","fontSize":"$f","rowHeight":"$h"""" -> "/fontSize, /rowHeight"
+    ).foreach {
+      case (more, pointers) =>
+        val op = table(more)
+        assertOnlyError(
+          oneInputLoop(op),
+          op,
+          s"Figure Factory Table cannot refer to loop variables in $pointers yet: " +
+            checkedValueReason
+        )
+    }
+  }
+
+  it should "report an integer reference that generated code computes with before the loop runs" in {
+    val body = intWriting(yielding("<2n>"))
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /n yet: $generatedFromValueReason"
+    )
+  }
+
+  it should "report an integer reference whose value decides whether generated code has a line" in {
+    // The value lands as it is, but the code from 5 has one more line than the code from 3, or
+    // one fewer: the two codes also differ where one of them ends.
+    Seq("<row if n > 4>", "<row if n < 4>").foreach { row =>
+      val body = intWriting(yielding("<n>") + row)
+      assertOnlyError(
+        oneInputLoop(body),
+        body,
+        s"Int writing cannot refer to loop variables in /n yet: $generatedFromValueReason"
+      )
+    }
+  }
+
+  it should "report an integer reference that lands in a text, a comment or next to a name" in {
+    Seq(
+      yielding("\"bins=<n>\""),
+      yielding("f'{<n>}'"),
+      yielding("1  # at most <n>"),
+      yielding("bins<n>"),
+      yielding("<n>j"),
+      yielding("<n>.0"),
+      yielding("1.<n>"),
+      """class ProcessTupleOperator(UDFOperatorV2):
+        |    '''
+        |    Writes at most <n> bins.
+        |    '''
+        |""".stripMargin
+    ).foreach { template =>
+      val body = intWriting(template)
+      assertOnlyError(
+        oneInputLoop(body),
+        body,
+        s"Int writing cannot refer to loop variables in /n yet: $valueInTextReason"
+      )
+    }
+  }
+
+  it should "report an integer reference that generated code does not hold" in {
+    val body = intWriting(yielding("1"))
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /n yet: $unreadValueReason"
+    )
+  }
+
+  it should "report an integer reference that generated code reads when the operator starts" in {
+    // The value lands as it is, but in open, which the worker runs before any state message.
+    val body = intWriting(
+      """class ProcessTupleOperator(UDFOperatorV2):
+        |    def open(self):
+        |        self.n = <n>
+        |
+        |    @overrides
+        |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+        |        yield {"line": tuple_["line"], "v": self.n}
+        |""".stripMargin
+    )
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /n yet: $startupValueReason"
+    )
+  }
+
+  it should "read an integer reference as its property takes it: an Int's in 32 bits, a Long's in 64" in {
+    // A JVM operator's Int property refuses a value past 32 bits when it binds it; a Long takes it.
+    val int = intWriting(yielding("<n>"))
+    val long = new LongWritingPyOp
+    long.template = yielding("<n>")
+    long.stateReferences = Map("/n" -> "n")
+
+    val intResult = newCompiler().compile(oneInputLoop(int))
+    val longResult = newCompiler().compile(oneInputLoop(long))
+
+    assert(intResult.operatorIdToError.isEmpty, s"unexpected: ${intResult.operatorIdToError}")
+    assert(codeOf(intResult, int) == yielding(valueLookup("n", "integer")))
+    assert(longResult.operatorIdToError.isEmpty, s"unexpected: ${longResult.operatorIdToError}")
+    assert(codeOf(longResult, long) == yielding(valueLookup("n", "long")))
+  }
+
+  /** `intWriting`, with `m` referring to `m` as well, and rejecting every `m` in `rejectedM`. */
+  private def intsWriting(template: String, rejected: Int*)(rejectedM: Int*): IntWritingPyOp = {
+    val op = intWriting(template, rejected: _*)
+    op.m = 0
+    op.rejectedM = rejectedM.toList
+    op.stateReferences += "/m" -> "m"
+    op
+  }
+
+  it should "bind the references it can when every variant of another one is rejected" in {
+    // Rejecting 5 and 90 fails n's variant in either pair, never the baseline, so the first
+    // baseline is the code: m is read from the loop state, and n keeps the probe it was generated
+    // with, reported (the operator never runs).
+    val body = intsWriting(yielding("(<n>, <m>)"), 5, 90)()
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /n yet: $checkedValueReason"
+    )
+    assert(body.loopVariableBinding.unbound == Map("/n" -> checkedValueReason))
+    assert(body.loopVariableBinding.code == yielding(s"(3, ${valueLookup("m", "integer")})"))
+  }
+
+  it should "bind a reference with the next probe pair when another one rejects the first" in {
+    // m rejects 3, so no code is generated with both at 3: both are generated from the next pair,
+    // 70 and 90, and n is read from the loop state. m, which rejects a value, is reported.
+    val body = intsWriting(yielding("(<n>, <m>)"))(3)
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /m yet: $checkedValueReason"
+    )
+    assert(body.loopVariableBinding.code == yielding(s"(${valueLookup("n", "integer")}, 70)"))
+  }
+
+  it should "report two references whose values seem to land in one place" in {
+    // n + m - 3 lands as either one alone, the other one at its first probe, 3: it is neither.
+    val body = intsWriting(yielding("<n+m-3>"))()
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /m, /n yet: $generatedFromValueReason"
+    )
+    assert(body.loopVariableBinding.code == yielding("3"))
+  }
+
+  it should "report two references whose values the descriptor adjusts with each other" in {
+    // The larger of n and m is at least the other one's probe: 0 and -1 do not land as they are.
+    val body = intsWriting(yielding("<max>"))()
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Int writing cannot refer to loop variables in /m, /n yet: $checkedValueReason"
+    )
+  }
+
+  it should "leave generated code as it is when none of its properties refers to a loop variable" in {
+    // Outside every loop block, and inside one: the code holds the value itself.
+    def writingFour(): IntWritingPyOp = {
+      val op = new IntWritingPyOp
+      op.n = 4
+      op.template = yielding("<n>")
+      op
+    }
+    val src = textInputOp("1\n2")
+    val outside = writingFour()
+    val inside = writingFour()
+
+    val outsideResult = newCompiler().compile(
+      pojo(List(src, outside), List(linked(src, outside)))
+    )
+    val insideResult = newCompiler().compile(oneInputLoop(inside))
+
+    Seq(outsideResult -> outside, insideResult -> inside).foreach {
+      case (result, op) =>
+        assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+        assert(op.stateReferences.isEmpty)
+        assert(codeOf(result, op) == yielding("4"))
+    }
+  }
+
+  it should "read a boolean that generated code holds as a Python literal from the loop state" in {
+    def flagWriting(template: String): FlagWritingPyOp = {
+      val op = new FlagWritingPyOp
+      op.flag = false
+      op.template = template
+      op.stateReferences = Map("/flag" -> "f")
+      op
+    }
+    val body = flagWriting(yielding("<Flag>"))
+
+    val result = newCompiler().compile(oneInputLoop(body))
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    assert(codeOf(result, body) == yielding(valueLookup("f", "boolean")))
+
+    // As Scala writes it, "true" is no Python boolean.
+    val scala = flagWriting(yielding("<flag>"))
+    assertOnlyError(
+      oneInputLoop(scala),
+      scala,
+      s"Flag writing cannot refer to loop variables in /flag yet: $generatedFromValueReason"
+    )
+  }
+
+  private def ratioWriting(namesColumn: Boolean, rejected: Double*): RatioWritingPyOp = {
+    val op = new RatioWritingPyOp
+    op.ratio = 0.0
+    op.namesColumn = namesColumn
+    op.rejected = rejected.toList
+    op.stateReferences = Map("/ratio" -> "r")
+    op
+  }
+
+  it should "generate a number's code from its next probe pair, and report the value rejected" in {
+    // 0.25 rejected, the code is generated from the next pair, 2.5 and 7.5: they land as they
+    // are, but the check that rejects 0.25 remains.
+    val body = ratioWriting(namesColumn = false, 0.25)
+    assertOnlyError(
+      oneInputLoop(body),
+      body,
+      s"Ratio writing cannot refer to loop variables in /ratio yet: $checkedValueReason"
+    )
+    assert(body.loopVariableBinding.code.contains("""float(tuple_["line"]) * 2.5}"""))
+  }
+
+  it should "read a number that generated code holds from the loop state, its schema from a probe" in {
+    // The placeholder 0.0 would fail the schema's "ratio must be > 0"; the probes pass it.
+    val body = ratioWriting(namesColumn = false)
+
+    val result = newCompiler().compile(oneInputLoop(body))
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    val code = codeOf(result, body)
+    assert(code.contains(s"""float(tuple_["line"]) * ${valueLookup("r", "number")}"""), code)
+    assert(
+      result.operatorIdToOutputSchemas(body.operatorIdentifier)(PortIdentity()).get ==
+        Schema().add(new Attribute("line", AttributeType.STRING))
+    )
+  }
+
+  it should "report a number reference that decides the output schema" in {
+    val body = ratioWriting(namesColumn = true)
+
+    val result = newCompiler().compile(oneInputLoop(body))
+
+    assert(result.physicalPlan.isEmpty)
+    val message = result.operatorIdToError(body.operatorIdentifier).message
+    assert(
+      message.contains(
+        "Ratio writing cannot refer to loop variables in /ratio yet: the value decides its " +
+          "output schema"
+      ),
+      s"unexpected message: $message"
+    )
+  }
+
+  it should "name the code's reason for a reference whose value also decides the output schema" in {
+    // 0.25 is rejected, so the ratio is checked; its column name would decide the schema too. The
+    // reason the code gives comes first, as one reason per property is reported. (The schema the
+    // ratio leaves unknown is the Loop End's error, so only the strict compile names one error.)
+    val body = ratioWriting(namesColumn = true, 0.25)
+    val ex = intercept[UnsupportedOperationException] {
+      newCompiler()
+        .compile(oneInputLoop(body), CompilationErrorHandling.Strict)
+    }
+    assert(
+      ex.getMessage ==
+        s"Ratio writing cannot refer to loop variables in /ratio yet: $checkedValueReason"
+    )
+  }
+
+  it should "not say a number decides the output schema before every input of the operator has a schema" in {
+    // As the schema propagation, which computes an operator's output schema only once every input
+    // has one. The second input here has none, as the Projection before it fails on a column the
+    // lines lack, though the ratio would decide the schema from the first input alone.
+    def twoInputRatioWriting(): TwoInputRatioWritingPyOp = {
+      val op = new TwoInputRatioWritingPyOp
+      op.ratio = 0.0
+      op.namesColumn = true
+      op.stateReferences = Map("/ratio" -> "r")
+      op
+    }
+    val body = twoInputRatioWriting()
+    val src = textInputOp("1\n2")
+    val start = loopStartOp()
+    val broken = projectOp(List("missing"))
+    val end = loopEndOp()
+
+    val result = newCompiler().compile(
+      pojo(
+        List(src, start, broken, body, end),
+        List(
+          linked(src, start),
+          linked(start, body),
+          linked(start, broken),
+          linked(broken, body, 1),
+          linked(body, end)
+        )
+      )
+    )
+
+    // The second input has no schema, so neither has the output: that is the body's error.
+    assert(result.operatorIdToOutputSchemas(broken.operatorIdentifier)(PortIdentity()).isEmpty)
+    val error = result.operatorIdToError(body.operatorIdentifier).message
+    assert(error.contains("schema is not available"), s"unexpected message: $error")
+    assert(!error.contains("loop variables"), s"unexpected message: $error")
+
+    // Once both inputs have one, the ratio decides it.
+    val fed = twoInputRatioWriting()
+    val both = newCompiler().compile(insideLoopBlock(fed))
+    val message = both.operatorIdToError(fed.operatorIdentifier).message
+    assert(
+      message.contains(
+        "Ratio writing cannot refer to loop variables in /ratio yet: the value decides its " +
+          "output schema"
+      ),
+      s"unexpected message: $message"
+    )
+  }
+
+  it should "report in one error every reference a generated operator leaves unbound, one that decides its schema too" in {
+    // Bins, which must be positive, is checked; the ratio names a column the schema adds. The
+    // check of the operator's one binding finds both, ahead of the schema the ratio leaves unknown.
+    val body = ratioWriting(namesColumn = true)
+    body.bins = 0
+    body.stateReferences += "/bins" -> "b"
+    val message =
+      s"Ratio writing cannot refer to loop variables in /bins yet: $checkedValueReason; " +
+        "Ratio writing cannot refer to loop variables in /ratio yet: the value decides its " +
+        "output schema"
+
+    val result = newCompiler().compile(oneInputLoop(body))
+
+    assert(result.physicalPlan.isEmpty)
+    val reported = result.operatorIdToError(body.operatorIdentifier).message
+    assert(reported.contains(message), s"unexpected message: $reported")
+    val ex = intercept[UnsupportedOperationException] {
+      newCompiler()
+        .compile(oneInputLoop(body), CompilationErrorHandling.Strict)
+    }
+    assert(ex.getMessage == message)
+  }
+
+  /**
+    * The Machine Learning Scorer as the frontend sends it, its Regression given as JSON, with no
+    * Scorer Function selected and the lines as both its Actual Value and its Predicted Value.
+    */
+  private def scorerOp(regression: String): LogicalOp =
+    parsed(
+      s"""{"isRegression":$regression,"actualValueColumn":"line","predictValueColumn":"line",
+         |"classificationFlag":[],"regressionFlag":[],"operatorType":"Scorer"}""".stripMargin
+    )
+
+  it should "report a true/false reference whose probe fails the output schema, not the probe's failure" in {
+    // Xiaozhen's workflow on #9359: inside a loop where v stays False, the scorer's Regression is
+    // "$v" and its Actual Value is the text column "line". Its code reads v from the loop state,
+    // but its output schema is computed before the loop runs, from the probe True, which fails "A
+    // regression metric needs a numeric Actual Value column"; False passes. So the scorer checks
+    // the value, and the error says so instead of what the probe True failed.
+    val scorer = scorerOp("\"$v\"")
+    val src = textInputOp("1\n2")
+    val start = loopStartOp()
+    start.initialization = "i = 0\nv = False"
+    val end = loopEndOp()
+    val plan = pojo(List(src, start, scorer, end), chain(src, start, scorer, end))
+    val message =
+      "Machine Learning Scorer cannot refer to loop variables in /isRegression yet: " +
+        checkedValueReason
+
+    val result = newCompiler().compile(plan)
+
+    assert(result.physicalPlan.isEmpty)
+    val reported = result.operatorIdToError(scorer.operatorIdentifier).message
+    assert(reported.contains(message), s"unexpected message: $reported")
+    val ex = intercept[UnsupportedOperationException] {
+      newCompiler().compile(plan, CompilationErrorHandling.Strict)
+    }
+    assert(ex.getMessage == message)
+    // The scorer's physical operator fails the same way when it propagates the schema.
+    val context = newContext()
+    val propagated = intercept[UnsupportedOperationException] {
+      scorer
+        .getPhysicalOp(context.workflowId, context.executionId)
+        .propagateSchema
+        .func(Map(PortIdentity() -> Schema().add(new Attribute("line", AttributeType.STRING))))
+    }
+    assert(propagated.getMessage == message)
+  }
+
+  /** A `FlagCheckingPyOp` whose flag is "$f", its output schema rejecting each of `rejected`. */
+  private def flagChecking(rejected: Boolean*): FlagCheckingPyOp = {
+    val op = new FlagCheckingPyOp
+    op.rejected = rejected.toList
+    op.stateReferences = Map("/flag" -> "f")
+    op
+  }
+
+  it should "report a true/false reference as checked wherever a probe fails the output schema" in {
+    // The code reads the flag from the loop state. The output schema rejects the baseline's probe,
+    // True; the variant's, False, where the baseline's schema computes; or each of them with its
+    // own failure. Each time the operator checks the value before the loop runs.
+    for (rejected <- Seq(Seq(true), Seq(false), Seq(true, false))) {
+      val body = flagChecking(rejected: _*)
+      val ex = intercept[UnsupportedOperationException] {
+        newCompiler().compile(oneInputLoop(body), CompilationErrorHandling.Strict)
+      }
+      assert(
+        ex.getMessage ==
+          s"Flag checking cannot refer to loop variables in /flag yet: $checkedValueReason",
+        s"rejecting $rejected"
+      )
+    }
+  }
+
+  it should "report the output schema's own failure where every probe fails it alike" in {
+    // The column the schema requires is not on the input, whatever the flag: the error is that
+    // failure, as it is for the operator with a plain flag.
+    val body = flagChecking()
+    body.column = "missing"
+
+    val result = newCompiler().compile(oneInputLoop(body))
+
+    val message = result.operatorIdToError(body.operatorIdentifier).message
+    assert(
+      message.contains("requirement failed: column missing is not in the input"),
+      s"unexpected message: $message"
+    )
+    assert(!message.contains("loop variables"), s"unexpected message: $message")
+  }
+
+  /** A `ScalingColumnPyOp` whose column is "$c" and whose ratio is "$r", avoiding `avoid`. */
+  private def scalingColumn(avoid: String): ScalingColumnPyOp = {
+    val op = new ScalingColumnPyOp
+    op.column = "$c"
+    op.avoid = avoid
+    op.ratio = 0.0
+    op.stateReferences = Map("/ratio" -> "r")
+    op
+  }
+
+  it should "report a text reference that generated code checks where a number's placeholder fails its schema" in {
+    // The operator holds the placeholder 0.0 for "$r", which its schema rejects: every copy of
+    // the operator itself fails its schema alike, whatever its column, so the check that the
+    // column is not "total" would never show. The code and the schema come from the copy holding
+    // a probe there, and the text is judged on that copy too.
+    val checked = scalingColumn(avoid = "total")
+    assertOnlyError(
+      oneInputLoop(checked),
+      checked,
+      s"Scaling column cannot refer to loop variables in /column yet: $checkedTextReason"
+    )
+
+    // With nothing to avoid, the text and the number are both read from the loop state.
+    val unchecked = scalingColumn(avoid = "")
+    val result = newCompiler().compile(oneInputLoop(unchecked))
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+    val code = codeOf(result, unchecked)
+    assert(code.contains(s"float(tuple_[${lookup("c")}]) * ${valueLookup("r", "number")}"), code)
+  }
+
+  it should "generate a generated operator's code from the probe values once per compile" in {
+    // Its physical operator runs the code of the one probing, and the check of its references
+    // reads the same binding rather than generating the code from every probe value again.
+    def generationsOf(work: => Unit): Int = {
+      val before = generations.get
+      work
+      generations.get - before
+    }
+    val body = intWriting(yielding("<n>"), 5)
+    val probing = generationsOf(body.loopVariableBinding)
+    assert(probing > 1)
+
+    val compile = generationsOf {
+      val result = newCompiler().compile(oneInputLoop(body))
+      assert(
+        onlyErrorOf(result, body)
+          .contains(s"Int writing cannot refer to loop variables in /n yet: $checkedValueReason")
+      )
+    }
+
+    assert(compile == probing)
+  }
+
   /** TextInput -> LoopStart -> `op` -> LoopEnd, every input of `op` fed by the LoopStart. */
   private def insideLoopBlock(op: LogicalOp): LogicalPlanPojo = {
     val src = textInputOp("0\n1")
@@ -2331,11 +2982,212 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 }
 
 /**
-  * Test-only generated operators whose texts refer to loop variables. The compiler checks their
-  * texts on copies it parses from their JSON, and Jackson builds no inner class, so these live
-  * here rather than in the spec class.
+  * Test-only generated operators whose properties refer to loop variables. `LoopVariableBinding`
+  * parses copies of them from their JSON, to probe their numbers and to check their texts, and
+  * Jackson builds no inner class, so these live here rather than in the spec class.
   */
 object WorkflowCompilerSpec {
+
+  /** How many times an `IntWritingPyOp`, or a copy of one, has generated its code. */
+  private val generations = new AtomicInteger()
+
+  /**
+    * A test-only generated operator that writes its Ints `n` and `m` into its code where
+    * `template` says: each `<n>` / `<m>` as Scala writes it, each `<2n>` twice `n`, each
+    * `<n min 10>` `n`, at most 10, each `<max>` the larger of the two, each `<n+m-3>` their sum
+    * less 3, and each `<row if n > 4>` / `<row if n < 4>` one more line yielding the tuple's line
+    * where `n` is so. Generating rejects every `n` in `rejected` and every `m` in `rejectedM`, as
+    * a descriptor's own validation would.
+    */
+  private class IntWritingPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var n: Int = 1
+    @JsonProperty var m: Int = 1
+    @JsonProperty var template: String = ""
+    @JsonProperty var rejected: List[Int] = List.empty
+    @JsonProperty var rejectedM: List[Int] = List.empty
+    override def generatePythonCode(): String = {
+      generations.incrementAndGet()
+      require(!rejected.contains(n), s"n cannot be $n")
+      require(!rejectedM.contains(m), s"m cannot be $m")
+      val row = """        yield {"line": tuple_["line"], "v": 0}""" + "\n"
+      template
+        .replace("<row if n > 4>", if (n > 4) row else "")
+        .replace("<row if n < 4>", if (n < 4) row else "")
+        .replace("<2n>", (2 * n).toString)
+        .replace("<n min 10>", n.min(10).toString)
+        .replace("<max>", n.max(m).toString)
+        .replace("<n+m-3>", (n + m - 3).toString)
+        .replace("<n>", n.toString)
+        .replace("<m>", m.toString)
+    }
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Int writing",
+        "writes its n into its code where its template says",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /**
+    * A test-only generated operator that writes its Int `n`, the first of its Doubles `ratios` and
+    * its Integer `limit`, which has no default, into its code where `template` says `<n>`,
+    * `<ratio>` and `<limit>`. Generating rejects every `n` in `rejected`.
+    */
+  private class ElementWritingPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var n: Int = 1
+    @JsonProperty var ratios: List[Double] = List.empty
+    @JsonProperty var limit: java.lang.Integer = null
+    @JsonProperty var template: String = ""
+    @JsonProperty var rejected: List[Int] = List.empty
+    override def generatePythonCode(): String = {
+      require(!rejected.contains(n), s"n cannot be $n")
+      template
+        .replace("<n>", n.toString)
+        .replace("<ratio>", ratios.headOption.fold("")(_.toString))
+        .replace("<limit>", String.valueOf(limit))
+    }
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Element writing",
+        "writes its n, its first ratio and its limit into its code where its template says",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /** A test-only generated operator that writes its Long `n` into its code where `template` says `<n>`. */
+  private class LongWritingPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var n: Long = 0L
+    @JsonProperty var template: String = ""
+    override def generatePythonCode(): String = template.replace("<n>", n.toString)
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Long writing",
+        "writes its n into its code where its template says",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /**
+    * A test-only generated operator that writes its Boolean `flag` into its code where `template`
+    * says: each `<Flag>` as Python writes it (True / False), each `<flag>` as Scala does.
+    */
+  private class FlagWritingPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var flag: Boolean = true
+    @JsonProperty var template: String = ""
+    override def generatePythonCode(): String =
+      template.replace("<Flag>", if (flag) "True" else "False").replace("<flag>", flag.toString)
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Flag writing",
+        "writes its flag into its code where its template says",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /**
+    * A test-only generated operator that writes its Boolean `flag` into its code as Python writes
+    * it. Its output schema requires the input column its text `column` names, then rejects each
+    * flag in `rejected`, naming it, as a descriptor's own validation would.
+    */
+  private class FlagCheckingPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var flag: Boolean = false
+    @JsonProperty var rejected: List[Boolean] = List.empty
+    @JsonProperty var column: String = "line"
+    override def generatePythonCode(): String =
+      s"""class ProcessTupleOperator(UDFOperatorV2):
+         |    @overrides
+         |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+         |        if ${if (flag) "True" else "False"}:
+         |            yield tuple_
+         |""".stripMargin
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = {
+      val input = inputSchemas.values.head
+      require(input.containsAttribute(column), s"column $column is not in the input")
+      require(!rejected.contains(flag), s"flag cannot be $flag")
+      Map(PortIdentity() -> input)
+    }
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Flag checking",
+        "writes its flag into its code, and checks it in its output schema",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /**
+    * A test-only generated operator that scales each line by its Double `ratio`, which must be
+    * positive; with `namesColumn` its output adds a column named after the ratio. Generating
+    * rejects every `ratio` in `rejected`, and `bins` unless it is positive.
+    */
+  private class RatioWritingPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var ratio: Double = 1.0
+    @JsonProperty var namesColumn: Boolean = false
+    @JsonProperty var rejected: List[Double] = List.empty
+    @JsonProperty var bins: Int = 1
+    override def generatePythonCode(): String = {
+      require(!rejected.contains(ratio), s"ratio cannot be $ratio")
+      require(bins > 0, s"bins must be > 0, but got $bins")
+      s"""class ProcessTupleOperator(UDFOperatorV2):
+         |    bins = $bins
+         |
+         |    @overrides
+         |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+         |        yield {"line": tuple_["line"], "v": float(tuple_["line"]) * $ratio}
+         |""".stripMargin
+    }
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = {
+      require(ratio > 0, s"ratio must be > 0, but got $ratio")
+      val input = inputSchemas.values.head
+      Map(
+        PortIdentity() ->
+          (if (namesColumn) input.add(s"times $ratio", AttributeType.DOUBLE) else input)
+      )
+    }
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Ratio writing",
+        "scales each line by its ratio",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /** A `RatioWritingPyOp` with a second input, which its output schema does not use. */
+  private class TwoInputRatioWritingPyOp extends RatioWritingPyOp {
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] =
+      super.getOutputSchemas(Map(PortIdentity() -> inputSchemas(PortIdentity())))
+    override def operatorInfo: OperatorInfo =
+      super.operatorInfo.copy(inputPorts = List(InputPort(), InputPort(PortIdentity(1))))
+  }
 
   /**
     * A test-only generated operator that outputs the input column its text `column` names as "v",
@@ -2366,6 +3218,38 @@ object WorkflowCompilerSpec {
       OperatorInfo(
         "Column reading",
         "outputs the input column its text names",
+        OperatorGroupConstants.PYTHON_GROUP,
+        List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
+  /**
+    * A test-only generated operator that outputs the input column its text `column` names, times
+    * its Double `ratio`, as "v". Its output schema requires the ratio to be positive and the
+    * column not to be its text `avoid`, as a descriptor's own validation would.
+    */
+  private class ScalingColumnPyOp extends PythonOperatorDescriptor {
+    @JsonProperty var column: String = ""
+    @JsonProperty var avoid: String = ""
+    @JsonProperty var ratio: Double = 1.0
+    override def generatePythonCode(): String =
+      s"""class ProcessTupleOperator(UDFOperatorV2):
+         |    @overrides
+         |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+         |        yield {"v": float(tuple_[${decoderExpression(column)}]) * $ratio}
+         |""".stripMargin
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] = {
+      require(ratio > 0, s"ratio must be > 0, but got $ratio")
+      require(column != avoid, s"column cannot be $avoid")
+      Map(PortIdentity() -> Schema().add("v", AttributeType.DOUBLE))
+    }
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        "Scaling column",
+        "outputs the input column its text names times its ratio",
         OperatorGroupConstants.PYTHON_GROUP,
         List(InputPort()),
         List(OutputPort())

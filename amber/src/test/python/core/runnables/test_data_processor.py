@@ -662,6 +662,30 @@ class TestBindLoopVariables:
         )
         assert outputs == []
 
+    @pytest.mark.timeout(2)
+    def test_another_value_from_the_bound_depth_stops_it_on_arrival(
+        self, context, data_processor, outputs
+    ):
+        # A JVM operator fails as a message from the depth its loop variable
+        # was bound at carries another value (StateReferenceBinding.write), and
+        # neither processes nor forwards that message. So does this; the tuple
+        # before it read the bound value.
+        executor = _BoundTextReader()
+        executor.require_loop_variables(["i"])
+        context.executor_manager.executor = executor
+
+        self._state(data_processor, context, {"i": 1}, 0)
+        self._tuple(data_processor, context)
+        context.state_processing_manager.current_output_state = None
+        self._state(data_processor, context, {"i": 2}, 0)
+
+        assert self._reported(context) == (
+            "loop variable i got two different values in one iteration, 1 and 2: "
+            "a loop's variables must not change inside its body"
+        )
+        assert context.state_processing_manager.current_output_state is None
+        assert outputs == [("1", 1)]
+
 
 class TestExecutorSession:
     @pytest.mark.timeout(2)

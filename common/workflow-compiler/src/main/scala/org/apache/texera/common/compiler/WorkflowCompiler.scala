@@ -32,8 +32,7 @@ import org.apache.texera.common.compiler.model.{LogicalPlan, LogicalPlanPojo}
 import org.apache.texera.amber.core.executor.OpExecWithCode
 import org.apache.texera.amber.core.state.StateReferencing.{
   literalReferences,
-  noLoopVariableReferences,
-  textReferences
+  noLoopVariableReferences
 }
 import org.apache.texera.amber.core.storage.ScanFileResolver
 import org.apache.texera.amber.core.tuple.Schema
@@ -48,13 +47,7 @@ import org.apache.texera.amber.core.workflow.{
 }
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
-import org.apache.texera.amber.operator.PythonOperatorDescriptor.{
-  checkedText,
-  loopVariableLookup,
-  runsAtStartup,
-  textDecidesSchema
-}
-import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor}
+import org.apache.texera.amber.operator.{LogicalOp, LoopVariableBinding, PythonOperatorDescriptor}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.StackTraceUtils.getStackTraceWithAllCauses
 
@@ -176,72 +169,32 @@ object WorkflowCompiler {
     * state message writes the loop variable into the descriptor that executor parsed. An operator
     * whose executor runs code instead -- a UDF, or a descriptor that generates Python from its
     * properties, such as the sklearn operators -- never takes that path: its code is built before
-    * the loop runs. A UDF's code and properties are the user's, and nothing binds them. In
-    * generated code a typed placeholder is a value, so nothing binds it either. A String
-    * property's `$name` is bound only where pyb's decoder rendered it, which
-    * `PythonOperatorDescriptor` turned into a read of the loop state, `loopVariableLookup(name)`,
-    * and then only if the code holds the text `$name` nowhere (where it does, the code pastes it
-    * in as it is), the code reads it nowhere when the operator starts (in `open` or `__init__`,
-    * `PythonOperatorDescriptor.runsAtStartup`), before the iteration's state can arrive, no
-    * output column the operator adds holds the text (its schema is computed from the literal),
-    * and no copy of the operator with a column of an input or another of its texts in the
-    * reference's place shows it checking the text, or computing its output schemas from it, both
-    * of which it does from the literal too (`PythonOperatorDescriptor.textsReadBeforeTheLoop`,
-    * asked only once every input has a schema). When the generation failed there is no code to
-    * read either way, and the code-generation check reports why it failed instead.
+    * the loop runs. A UDF's code and properties are the user's, and nothing binds them.
+    *
+    * For a generated operator, `binding`, its `loopVariableBinding`, holds the code its physical
+    * operator runs and decides why each numeric, boolean or text reference is not bound: from that
+    * code, from copies of the descriptor, and from the input schemas once every input has one
+    * (`LoopVariableBinding.reasons`). This check only reports those reasons. When the generation
+    * failed there is no code to read, and the code-generation check reports why it failed instead.
     *
     * @param physicalOps the operator's own physical operators, their schemas propagated.
+    * @param binding the operator's `loopVariableBinding`, if it generates its code.
     */
   def unbindableStateReferences(
       logicalOp: LogicalOp,
-      physicalOps: Iterable[PhysicalOp]
+      physicalOps: Iterable[PhysicalOp],
+      binding: Option[LoopVariableBinding]
   ): Option[Throwable] = {
-    val codes = physicalOps.toSeq.map(_.opExecInitInfo).collect {
-      case OpExecWithCode(code, language) => (code, language)
+    val languages = physicalOps.toSeq.map(_.opExecInitInfo).collect {
+      case OpExecWithCode(_, language) => language
     }
-    if (logicalOp.stateReferences.isEmpty || codes.isEmpty) {
+    if (logicalOp.stateReferences.isEmpty || languages.isEmpty) {
       None
     } else {
-      val unbound: Seq[(Iterable[String], String)] = logicalOp match {
-        case generator: PythonOperatorDescriptor if codes.forall(_._2 == "python") =>
-          val tree = objectMapper.valueToTree[ObjectNode](logicalOp)
-          val text = textReferences(tree, logicalOp.stateReferences)
-          val scripts = codes.map(_._1)
-          val added = addedColumns(physicalOps)
-          def whyUnbound(name: String): Option[String] = {
-            val lookup = loopVariableLookup(name)
-            if (scripts.exists(_.contains("$" + name))) Some(pastedIntoCode)
-            else if (!scripts.exists(_.contains(lookup))) Some(unreadByCode)
-            else if (scripts.exists(code => offsetsOf(code, lookup).exists(runsAtStartup(code, _))))
-              Some(readAtStartup)
-            else if (added.exists(_.contains("$" + name))) Some(namesOutputColumn)
-            else None
-          }
-          val textReasons: Map[String, String] =
-            if (
-              scripts.exists(_.startsWith(PythonOperatorDescriptor.CodeGenerationFailureMarker))
-            ) {
-              Map.empty
-            } else {
-              val inCode = text.flatMap {
-                case (pointer, name) => whyUnbound(name).map(pointer -> _)
-              }
-              // As the schema propagation calls it: only once every input has a schema.
-              inCode ++ inputSchemasOf(physicalOps).fold(Map.empty[String, String])(
-                generator.textsReadBeforeTheLoop(text -- inCode.keys, _)
-              )
-            }
-          ((logicalOp.stateReferences -- text.keys).keys -> writtenIntoCode) +:
-            Seq(
-              pastedIntoCode,
-              unreadByCode,
-              readAtStartup,
-              namesOutputColumn,
-              checkedText,
-              textDecidesSchema
-            ).map { why =>
-              textReasons.collect { case (pointer, `why`) => pointer } -> why
-            }
+      val unbound: Seq[(Iterable[String], String)] = binding match {
+        case Some(generated) if languages.forall(_ == "python") =>
+          // As the schema propagation calls it: only once every input has a schema.
+          generated.reasons(inputSchemasOf(physicalOps))
         case _ =>
           Seq(logicalOp.stateReferences.keys -> fixedInUdf)
       }
@@ -257,14 +210,6 @@ object WorkflowCompiler {
 
   // Why a reference of an operator whose executor runs code is not bound, as the error says it.
   private val fixedInUdf = "its code and properties are fixed before the loop runs"
-  private val writtenIntoCode =
-    "numeric and boolean properties are written into its generated code before the loop runs"
-  private val pastedIntoCode = "its code embeds the text before the loop runs"
-  private val unreadByCode = "its code does not read the text when the loop runs"
-  private val readAtStartup =
-    "its code reads the text when the operator starts, before the iteration's state arrives"
-  private val namesOutputColumn =
-    "the text names an output column, which is set before the loop runs"
 
   /** The input schemas of `physicalOps`, when every input port of theirs has one. */
   private def inputSchemasOf(
@@ -274,23 +219,6 @@ object WorkflowCompiler {
     val schemas = ports.collect { case (port, (_, _, Right(schema))) => port -> schema }
     Option.when(schemas.size == ports.size)(schemas.toMap)
   }
-
-  /** The columns `physicalOps` add: on an output port of theirs, but on no input port. */
-  private def addedColumns(physicalOps: Iterable[PhysicalOp]): Set[String] = {
-    def columns(schemas: Iterable[(PortIdentity, Either[Throwable, Schema])]): Set[String] =
-      schemas
-        .collect {
-          case (port, Right(schema)) if !port.internal => schema.getAttributeNames
-        }
-        .flatten
-        .toSet
-    columns(physicalOps.flatMap(_.outputPorts.map { case (port, (_, _, s)) => port -> s })) --
-      columns(physicalOps.flatMap(_.inputPorts.map { case (port, (_, _, s)) => port -> s }))
-  }
-
-  /** Where `text` starts in `code`, each time it occurs. */
-  private def offsetsOf(code: String, text: String): Iterator[Int] =
-    Iterator.iterate(code.indexOf(text))(at => code.indexOf(text, at + 1)).takeWhile(_ >= 0)
 
   /** A descriptor's references as the compile errors name them: `/pointer -> $name, ...`. */
   private def formatReferences(references: Map[String, String]): String =
@@ -385,7 +313,19 @@ class WorkflowCompiler(
           }
         // Before the physical plan: the descriptor serializes its sidecar into its descString.
         normalizeStateReferences(logicalOp, logicalPlan).foreach(report)
-        val subPlan = logicalOp.getPhysicalPlan(context.workflowId, context.executionId)
+        // A generated operator's code is generated once, from probe values where a numeric or
+        // boolean property refers to a loop variable: its physical operator runs that code, and
+        // the check of its references below reads the same binding.
+        val (subPlan, binding) = logicalOp match {
+          case generator: PythonOperatorDescriptor =>
+            val binding = generator.loopVariableBinding
+            (
+              generator.getPhysicalPlan(context.workflowId, context.executionId, binding),
+              Some(binding)
+            )
+          case _ =>
+            (logicalOp.getPhysicalPlan(context.workflowId, context.executionId), None)
+        }
         subPlan
           .topologicalIterator()
           .map(subPlan.getOperator)
@@ -412,12 +352,12 @@ class WorkflowCompiler(
                 .foldLeft(physicalPlan) { (plan, link) => plan.addLink(link) }
             }
           })
-        // The operator's own physical operators, their schemas propagated: a reference may name
-        // a column they add.
+        // The operator's own physical operators, their schemas propagated: the check of its
+        // references reads their input schemas.
         val physicalOps = subPlan.topologicalIterator().map(physicalPlan.getOperator).toList
         // Before the code-generation check below: the first error per operator is reported, and
         // code generated from a placeholder may fail on it with a less specific message.
-        unbindableStateReferences(logicalOp, physicalOps).foreach(report)
+        unbindableStateReferences(logicalOp, physicalOps, binding).foreach(report)
 
         // **Check for Python-based operator errors during code generation**
         physicalOps.filter(_.isPythonBased).foreach { physicalOp =>
