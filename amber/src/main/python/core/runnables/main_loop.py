@@ -108,6 +108,12 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # _consume_pending_loop_state for why the table read must not overlap
         # this worker's own materialization reader).
         self._pending_loop_state: Optional[State] = None
+        # Whether this inner LoopEnd already forwarded an enclosing loop's
+        # state. Before forwarding the first one, it clears the output left
+        # from the previous enclosing iteration; the flag keeps a later one
+        # from clearing it again and dropping the states already forwarded,
+        # so the output is cleared only once per enclosing iteration even
+        # when several enclosing states arrive.
         self._forwarded_enclosing_state = False
 
         self.context = Context(worker_id, input_queue)
