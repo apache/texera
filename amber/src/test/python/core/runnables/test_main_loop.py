@@ -3655,6 +3655,69 @@ class TestMainLoop:
         assert (ports, closed, completed) == ([], [], [])
         assert executor.state == State({"i": 0})
 
+    def _end_the_loop_at_end_channel(self, main_loop, monkeypatch, mock_raw_schema):
+        """Finish the only input port of the Loop End of loop "loop-start",
+        whose condition is false, and return its storage and coordinator calls
+        in order."""
+        main_loop.context.executor_manager.executor = _FalseLoopEnd()
+        main_loop._loop_start_id = "loop-start"
+        main_loop.context.loop_start_port_uris = {"loop-start": "vfs:///wf/port/start"}
+        self._give_one_finished_port(main_loop, mock_raw_schema)
+        calls = []
+        self._patch_create_document(monkeypatch, calls)
+        self._patch_open_document(monkeypatch, [], calls)
+        _, _, completed = self._capture_end_channel_effects(main_loop, monkeypatch)
+
+        class _Coordinator:
+            def port_completed(self, request):
+                calls.append(("port_completed", request.input))
+
+            def jump_to_operator_region(self, request):
+                calls.append(("jump", request.target_operator_id.id))
+
+        monkeypatch.setattr(
+            main_loop._async_rpc_client, "coordinator_stub", lambda: _Coordinator()
+        )
+
+        main_loop._process_end_channel()
+
+        assert completed == [True]
+        return calls
+
+    @pytest.mark.timeout(2)
+    def test_loopend_clears_its_checkpoint_when_a_continuation_ends_the_loop(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # An earlier jump wrote the checkpoint. When the condition is false on
+        # a continuation, the Loop End drops it before any port completes,
+        # since a completion can start another region.
+        main_loop.context.is_loop_continuation = True
+
+        calls = self._end_the_loop_at_end_channel(
+            main_loop, monkeypatch, mock_raw_schema
+        )
+
+        uri = VFSURIFactory.loop_checkpoint_uri("vfs:///wf/port/start", "loop-start")
+        assert calls == [
+            ("open", uri),
+            ("clear",),
+            ("port_completed", True),
+            ("port_completed", False),
+        ]
+
+    @pytest.mark.timeout(2)
+    def test_loopend_leaves_the_checkpoint_alone_when_its_first_iteration_ends(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # A loop whose condition is false on its first iteration never jumped,
+        # so no checkpoint exists: the Loop End neither writes, opens nor
+        # clears one.
+        calls = self._end_the_loop_at_end_channel(
+            main_loop, monkeypatch, mock_raw_schema
+        )
+
+        assert calls == [("port_completed", True), ("port_completed", False)]
+
     # ------------------------------------------------------------------ #
     # Deferred loop consume: the "nothing was stashed" shape
     # ------------------------------------------------------------------ #
