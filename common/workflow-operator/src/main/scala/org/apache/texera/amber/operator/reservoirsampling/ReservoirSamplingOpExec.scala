@@ -45,11 +45,18 @@ class ReservoirSamplingOpExec(descString: String, idx: Int, workerCount: Int)
   }
 
   override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = {
+    // Checked at each pass's first tuple rather than in open(): inside a loop block `k` is
+    // written in after open(). It comes before the reservoir is sized, because a negative k
+    // gives a negative share.
+    if (n == 0)
+      require(desc.k >= 1, s"Reservoir Sampling needs a sample size of at least 1, got ${desc.k}")
     if (reservoir == null) reservoir = Array.ofDim(count)
     if (n < count) {
       reservoir(n) = tuple
     } else {
-      val i = rand.nextInt(n)
+      // Algorithm R: draw over the n + 1 tuples seen so far, this one included. A worker whose
+      // share of k is 0 never draws below it, so it keeps nothing.
+      val i = rand.nextInt(n + 1)
       if (i < count) {
         reservoir(i) = tuple
       }
@@ -59,10 +66,9 @@ class ReservoirSamplingOpExec(descString: String, idx: Int, workerCount: Int)
   }
 
   // Only the first n slots are filled when the input is smaller than the reservoir;
-  // take(n) keeps the trailing unfilled (null) slots from being emitted.
-  override def onFinish(port: Int): Iterator[TupleLike] = {
-    if (reservoir == null) reservoir = Array.ofDim(count)
-    reservoir.iterator.take(n)
-  }
+  // take(n) keeps the trailing unfilled (null) slots from being emitted. With no input
+  // there is no reservoir to read, so nothing is sized from a negative share.
+  override def onFinish(port: Int): Iterator[TupleLike] =
+    if (reservoir == null) Iterator.empty else reservoir.iterator.take(n)
 
 }
