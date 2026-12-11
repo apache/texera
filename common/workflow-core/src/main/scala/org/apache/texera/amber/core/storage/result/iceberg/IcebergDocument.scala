@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.core.storage.result.iceberg
 
+import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.storage.IcebergCatalogInstance
 import org.apache.texera.amber.core.storage.model.{BufferedItemWriter, VirtualDocument}
 import org.apache.texera.amber.core.storage.util.StorageUtil.{withLock, withReadLock, withWriteLock}
@@ -26,7 +27,6 @@ import org.apache.texera.amber.util.IcebergUtil
 import org.apache.commons.io.IOUtils
 import org.apache.iceberg.catalog.{Catalog, TableIdentifier}
 import org.apache.iceberg.data.Record
-import org.apache.iceberg.exceptions.NoSuchTableException
 import org.apache.iceberg.io.CloseableIterator
 import org.apache.iceberg.types.{Conversions, Types}
 import org.apache.iceberg.{FileScanTask, Table}
@@ -41,6 +41,7 @@ import java.util.zip.{ZipEntry, ZipOutputStream}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import scala.util.Using
+import scala.util.control.NonFatal
 
 object Constants {
   // Default buffer size for streaming Parquet files to outside
@@ -69,7 +70,8 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     val deserde: (org.apache.iceberg.Schema, Record) => T,
     val warehouse: Option[String] = None
 ) extends VirtualDocument[T]
-    with OnIceberg {
+    with OnIceberg
+    with LazyLogging {
 
   private val lock = new ReentrantReadWriteLock()
 
@@ -83,14 +85,7 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     *
     * @throws NoSuchTableException if the table does not exist.
     */
-  override def getURI: URI = {
-    val table = IcebergUtil
-      .loadTableMetadata(catalog, tableNamespace, tableName)
-      .getOrElse(
-        throw new NoSuchTableException(f"table ${tableNamespace}.${tableName} doesn't exist")
-      )
-    URI.create(table.location())
-  }
+  override def getURI: URI = URI.create(requireTable().location())
 
   /**
     * Deletes the table and clears its contents.
@@ -168,6 +163,12 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
   ): CloseableIterator[Record] =
     IcebergUtil.readDataFileAsIterator(task.file(), schema, table)
 
+  /** The table's schema, narrowed to the attributes `columns` names if any. */
+  private def projection(columns: Option[Seq[String]]): org.apache.iceberg.Schema =
+    columns.fold(tableSchema)(cols =>
+      tableSchema.select(cols.map(IcebergUtil.toIcebergFieldName(tableSchema, _)).asJava)
+    )
+
   /**
     * Util iterator to get T in certain range
     *
@@ -183,6 +184,8 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     withReadLock(lock) {
       new Iterator[T] {
         private val iteLock = new ReentrantLock()
+        // Computed once: it is the same for every file and record.
+        private val schemaToUse = projection(columns)
         // No eager load: the constructor-time seekToUsableFile() below resolves the
         // table, so loading here would be an immediately-overwritten REST round trip.
         private var table: Option[Table] = None
@@ -234,10 +237,6 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             throw new IllegalStateException("no pending file to open")
           )
           pendingFile = None
-          val schemaToUse = columns match {
-            case Some(cols) => tableSchema.select(cols.asJava)
-            case None       => tableSchema
-          }
           // Release the prior file's reader before opening the next.
           closeCurrentReader()
           val nextIter = openDataFile(task, schemaToUse, table.get)
@@ -272,7 +271,21 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             // bound to a catalog the bounded cache may have closed, and re-resolving
             // also keeps this warehouse's cache entry live for as long as the reader
             // polls. Snapshot continuity lives in lastSnapshotId, not in the Table.
-            table = loadTableMetadata()
+            //
+            // Once resolved, a later seek only looks for rows committed since, after every row
+            // seen so far has been returned. Failing it must not fail the read, so the table
+            // resolved last stands in: it has nothing newer. A first resolve still throws, since
+            // a table that was never resolved must not read as empty.
+            table =
+              try loadTableMetadata()
+              catch {
+                case NonFatal(e) if table.isDefined =>
+                  logger.warn(
+                    s"Could not look for newer rows of $tableNamespace.$tableName",
+                    e
+                  )
+                  table
+              }
 
             // Retrieve and sort the file scan tasks by file sequence number.
             // Materialize inside `Using.resource` so the `planFiles()`
@@ -391,10 +404,6 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
             // (e.g. getRange) rarely make.
             closeCurrentReader()
           }
-          val schemaToUse = columns match {
-            case Some(cols) => tableSchema.select(cols.asJava)
-            case None       => tableSchema
-          }
           deserde(schemaToUse, record)
         }
       }
@@ -412,41 +421,47 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     * @throws NoSuchTableException if the table does not exist in the catalog.
     */
   override def getTableStatistics: Map[String, Map[String, Any]] = {
-    val table = IcebergUtil
-      .loadTableMetadata(catalog, tableNamespace, tableName)
-      .getOrElse(
-        throw new NoSuchTableException(f"table ${tableNamespace}.${tableName} doesn't exist")
-      )
+    val table = requireTable()
 
     val schema = table.schema()
 
     // Extract field names, IDs, and types from the schema
-    val fieldTypes =
-      schema.columns().asScala.map(col => col.name() -> (col.fieldId(), col.`type`())).toMap
+    val fieldTypes = schema
+      .columns()
+      .asScala
+      .iterator
+      .map { column =>
+        val fieldType = column.`type`()
+        val numeric = fieldType == Types.IntegerType.get() || fieldType == Types.LongType
+          .get() || fieldType == Types.DoubleType.get()
+        val timestamp =
+          fieldType == Types.TimestampType.withoutZone() || fieldType == Types.TimestampType
+            .withZone()
+        // Keyed by attribute name: a LARGE_BINARY attribute is stored under a suffixed name.
+        val attributeName = IcebergUtil.toAttributeName(column.name())
+        attributeName -> (column.fieldId(), fieldType, numeric, timestamp)
+      }
+      .toMap
     val fieldStats = mutable.Map[String, mutable.Map[String, Any]]()
     val dateFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
-    // Initialize statistics for each field
-    fieldTypes.foreach {
-      case (field, (_, fieldType)) =>
-        val initialStats = mutable.Map[String, Any](
-          "not_null_count" -> 0L
-        )
-        if (
-          fieldType == Types.IntegerType.get() || fieldType == Types.LongType
-            .get() || fieldType == Types.DoubleType.get()
-        ) {
-          initialStats("min") = Double.MaxValue
-          initialStats("max") = Double.MinValue
-        } else if (
-          fieldType == Types.TimestampType.withoutZone() || fieldType == Types.TimestampType
-            .withZone()
-        ) {
-          initialStats("min") = LocalDate.MAX.format(dateFormatter)
-          initialStats("max") = LocalDate.MIN.format(dateFormatter)
-        }
+    // Each column starts with only a non-null count. min and max come from the files' bounds, so
+    // a column with no bounds (an empty result, or only nulls) has neither.
+    fieldTypes.keys.foreach { field =>
+      fieldStats(field) = mutable.Map[String, Any]("not_null_count" -> 0L)
+    }
 
-        fieldStats(field) = initialStats
+    // Stores the first bound as is, and compares each later one with it using `pick`.
+    def mergeBound[A](stat: mutable.Map[String, Any], key: String, value: A)(
+        pick: (A, A) => A
+    ): Unit =
+      stat(key) = stat.get(key).fold(value)(stored => pick(stored.asInstanceOf[A], value))
+
+    def asUtcDate(buffer: ByteBuffer): LocalDate = {
+      val epochMicros = Conversions
+        .fromByteBuffer(Types.TimestampType.withoutZone(), buffer)
+        .asInstanceOf[Long]
+      Instant.ofEpochMilli(epochMicros / 1000).atZone(ZoneOffset.UTC).toLocalDate
     }
 
     // Scan table files and aggregate statistics
@@ -455,78 +470,47 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
         val fileStats = file.file()
         // Extract column-level statistics
         val lowerBounds =
-          Option(fileStats.lowerBounds()).getOrElse(Map.empty[Integer, ByteBuffer].asJava)
+          Option(fileStats.lowerBounds())
+            .getOrElse(java.util.Collections.emptyMap[Integer, ByteBuffer]())
         val upperBounds =
-          Option(fileStats.upperBounds()).getOrElse(Map.empty[Integer, ByteBuffer].asJava)
+          Option(fileStats.upperBounds())
+            .getOrElse(java.util.Collections.emptyMap[Integer, ByteBuffer]())
         val nullCounts =
-          Option(fileStats.nullValueCounts()).getOrElse(Map.empty[Integer, java.lang.Long].asJava)
+          Option(fileStats.nullValueCounts())
+            .getOrElse(java.util.Collections.emptyMap[Integer, java.lang.Long]())
         val nanCounts =
-          Option(fileStats.nanValueCounts()).getOrElse(Map.empty[Integer, java.lang.Long].asJava)
+          Option(fileStats.nanValueCounts())
+            .getOrElse(java.util.Collections.emptyMap[Integer, java.lang.Long]())
 
         fieldTypes.foreach {
-          case (field, (fieldId, fieldType)) =>
-            val lowerBound = Option(lowerBounds.get(fieldId))
-            val upperBound = Option(upperBounds.get(fieldId))
+          case (field, (fieldId, fieldType, numeric, timestamp)) =>
             val nullCount: Long = Option(nullCounts.get(fieldId)).map(_.toLong).getOrElse(0L)
             val nanCount: Long = Option(nanCounts.get(fieldId)).map(_.toLong).getOrElse(0L)
             val fieldStat = fieldStats(field)
 
             // Process min/max values for numerical types
-            if (
-              fieldType == Types.IntegerType.get() || fieldType == Types.LongType
-                .get() || fieldType == Types.DoubleType.get()
-            ) {
-              lowerBound.foreach { buffer =>
+            if (numeric) {
+              Option(lowerBounds.get(fieldId)).foreach { buffer =>
                 val minValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("min") = Math.min(fieldStat("min").asInstanceOf[Double], minValue)
+                mergeBound(fieldStat, "min", minValue)(Math.min)
               }
 
-              upperBound.foreach { buffer =>
+              Option(upperBounds.get(fieldId)).foreach { buffer =>
                 val maxValue =
                   Conversions.fromByteBuffer(fieldType, buffer).asInstanceOf[Number].doubleValue()
-                fieldStat("max") = Math.max(fieldStat("max").asInstanceOf[Double], maxValue)
+                mergeBound(fieldStat, "max", maxValue)(Math.max)
               }
-            }
-            // Process min/max values for timestamp types
-            else if (
-              fieldType == Types.TimestampType.withoutZone() || fieldType == Types.TimestampType
-                .withZone()
-            ) {
-              lowerBound.foreach { buffer =>
-                val epochMicros = Conversions
-                  .fromByteBuffer(Types.TimestampType.withoutZone(), buffer)
-                  .asInstanceOf[Long]
-                val dateValue =
-                  Instant.ofEpochMilli(epochMicros / 1000).atZone(ZoneOffset.UTC).toLocalDate
-                fieldStat("min") =
-                  if (
-                    dateValue
-                      .isBefore(
-                        LocalDate.parse(fieldStat("min").asInstanceOf[String], dateFormatter)
-                      )
-                  )
-                    dateValue.format(dateFormatter)
-                  else
-                    fieldStat("min")
+            } else if (timestamp) {
+              Option(lowerBounds.get(fieldId)).foreach { buffer =>
+                mergeBound(fieldStat, "min", asUtcDate(buffer))((min, date) =>
+                  if (date.isBefore(min)) date else min
+                )
               }
-
-              upperBound.foreach { buffer =>
-                val epochMicros = Conversions
-                  .fromByteBuffer(Types.TimestampType.withoutZone(), buffer)
-                  .asInstanceOf[Long]
-                val dateValue =
-                  Instant.ofEpochMilli(epochMicros / 1000).atZone(ZoneOffset.UTC).toLocalDate
-                fieldStat("max") =
-                  if (
-                    dateValue
-                      .isAfter(
-                        LocalDate.parse(fieldStat("max").asInstanceOf[String], dateFormatter)
-                      )
-                  )
-                    dateValue.format(dateFormatter)
-                  else
-                    fieldStat("max")
+              Option(upperBounds.get(fieldId)).foreach { buffer =>
+                mergeBound(fieldStat, "max", asUtcDate(buffer))((max, date) =>
+                  if (date.isAfter(max)) date else max
+                )
               }
             }
             // Update non-null count
@@ -535,9 +519,12 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
         }
       }
     }
-    fieldStats.map {
+    fieldStats.iterator.map {
       case (field, stats) =>
-        field -> stats.toMap
+        field -> stats.iterator.map {
+          case (key, date: LocalDate) => key -> date.format(dateFormatter)
+          case entry                  => entry
+        }.toMap
     }.toMap
   }
 
@@ -548,24 +535,23 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     * @throws NoSuchTableException if the table does not exist.
     */
   override def getTotalFileSize: Long = {
-    val table = IcebergUtil
-      .loadTableMetadata(catalog, tableNamespace, tableName)
-      .getOrElse(
-        throw new NoSuchTableException(f"table ${tableNamespace}.${tableName} doesn't exist")
-      )
-    var filesSize: Long = 0L
-
+    val table = requireTable()
     try {
-      filesSize = table.currentSnapshot().summary().getOrDefault("total-files-size", "0").toLong
+      table.currentSnapshot().summary().getOrDefault("total-files-size", "0").toLong
     } catch {
-      case e: Exception => println(s"Failed to get total-files-size: ${e.getMessage}")
+      case e: Exception =>
+        println(s"Failed to get total-files-size: ${e.getMessage}")
+        0L
     }
-    filesSize
   }
 
-  private def getParquetFileStream(fileTask: FileScanTask): InputStream = {
+  private def getParquetFileStream(
+      fileTask: FileScanTask,
+      identifier: TableIdentifier
+  ): InputStream = {
     val file = fileTask.file()
-    val table = catalog.loadTable(TableIdentifier.of(tableNamespace, tableName))
+    // Loaded per part, never held across the export: it could outlive its catalog (#7290).
+    val table = catalog.loadTable(identifier)
     table.io().newInputFile(file.location()).newStream()
   }
 
@@ -576,12 +562,11 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     * @return An InputStream that streams the contents of the Iceberg table as a ZIP archive.
     */
   override def asInputStream(): InputStream = {
-    val fileScanTasks: Seq[FileScanTask] = {
-      val table = this.catalog.loadTable(TableIdentifier.of(this.tableNamespace, this.tableName))
-      table.refresh()
-      Using.resource(table.newScan().planFiles()) { tasks =>
-        tasks.iterator().asScala.toSeq
-      }
+    val identifier = TableIdentifier.of(tableNamespace, tableName)
+    val table = catalog.loadTable(identifier)
+    table.refresh()
+    val fileScanTasks = Using.resource(table.newScan().planFiles()) { tasks =>
+      tasks.iterator().asScala.toSeq
     }
 
     if (fileScanTasks.isEmpty) {
@@ -595,18 +580,16 @@ private[storage] class IcebergDocument[T >: Null <: AnyRef](
     val processingThread = new Thread(() => {
       try {
         Using.resource(new ZipOutputStream(pipeOut)) { zipOut =>
-          for (i <- fileScanTasks.indices) {
-            val fileTask = fileScanTasks(i)
-            val entryName = s"part-${String.format("%05d", i)}.parquet"
-            zipOut.putNextEntry(new ZipEntry(entryName))
-            Using.resource(getParquetFileStream(fileTask)) { fileInputStream =>
-              IOUtils.copy(fileInputStream, zipOut)
-            }
-            zipOut.closeEntry()
+          fileScanTasks.iterator.zipWithIndex.foreach {
+            case (fileTask, i) =>
+              val entryName = f"part-$i%05d.parquet"
+              zipOut.putNextEntry(new ZipEntry(entryName))
+              Using.resource(getParquetFileStream(fileTask, identifier)) { fileInputStream =>
+                IOUtils.copy(fileInputStream, zipOut)
+              }
+              zipOut.closeEntry()
           }
         }
-      } catch {
-        case e: Exception => throw e
       } finally {
         pipeOut.close()
       }

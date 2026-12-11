@@ -33,8 +33,6 @@ import { RouterTestingModule } from "@angular/router/testing";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { JointUIService } from "../../../service/joint-ui/joint-ui.service";
 import { WorkflowUtilService } from "../../../service/workflow-graph/util/workflow-util.service";
-import { NzDropDownModule } from "ng-zorro-antd/dropdown";
-import { NzCollapseModule } from "ng-zorro-antd/collapse";
 import type { NzAutocompleteOptionComponent } from "ng-zorro-antd/auto-complete";
 import type * as joint from "jointjs";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
@@ -60,8 +58,6 @@ describe("OperatorPanelComponent", () => {
       imports: [
         OperatorMenuComponent,
         OperatorLabelComponent,
-        NzDropDownModule,
-        NzCollapseModule,
         BrowserAnimationsModule,
         RouterTestingModule.withRoutes([]),
       ],

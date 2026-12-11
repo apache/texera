@@ -34,10 +34,7 @@ import {
 import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
 import { MarkdownService } from "ngx-markdown";
 import { NgIf, NgFor } from "@angular/common";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactButtonBaseImports, iconImports } from "../../../../common/component/ng-zorro-imports";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzInputDirective } from "ng-zorro-antd/input";
 import { FormsModule } from "@angular/forms";
@@ -73,10 +70,8 @@ const TOOLBAR = [
   styleUrls: ["./markdown-description.component.scss"],
   imports: [
     NgIf,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...compactButtonBaseImports,
+    ...iconImports,
     NgFor,
     NzTooltipDirective,
     NzInputDirective,

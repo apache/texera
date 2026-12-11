@@ -19,7 +19,7 @@
 
 import { ComponentFixture, TestBed, fakeAsync, tick, discardPeriodicTasks } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
+import { provideNzNoAnimation } from "ng-zorro-antd/core/animation";
 import { NZ_ICONS } from "ng-zorro-antd/icon";
 import {
   DeleteOutline,
@@ -53,8 +53,11 @@ describe("AdminCuImageComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [AdminCuImageComponent, HttpClientTestingModule, NoopAnimationsModule],
+      imports: [AdminCuImageComponent, HttpClientTestingModule],
       providers: [
+        // ng-zorro's modal waits for an animationend that jsdom never fires, so a closed modal would
+        // never be detached; the no-animation mode closes it at once.
+        provideNzNoAnimation(),
         // Registered so nz-icon renders inline instead of fetching each SVG over HTTP.
         {
           provide: NZ_ICONS,

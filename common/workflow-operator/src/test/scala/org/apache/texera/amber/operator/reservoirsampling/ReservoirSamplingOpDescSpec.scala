@@ -21,8 +21,8 @@ package org.apache.texera.amber.operator.reservoirsampling
 
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
-  canImport,
-  configuredPython
+  requirePython,
+  runSource
 }
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
@@ -32,10 +32,6 @@ import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
 
 class ReservoirSamplingOpDescSpec extends AnyFlatSpec with Matchers {
 
@@ -57,8 +53,7 @@ class ReservoirSamplingOpDescSpec extends AnyFlatSpec with Matchers {
   private def runExported(
       cases: Seq[(ReservoirSamplingOpDesc, Seq[Int])]
   ): (Int, String, String) = {
-    val python = configuredPython().getOrElse(cancel("No runnable python executable"))
-    if (!canImport(python, "pandas")) cancel(s"'$python' cannot import pandas")
+    val python = requirePython("pandas")
 
     val body = cases.zipWithIndex.map {
       case ((d, ids), c) =>
@@ -71,38 +66,8 @@ class ReservoirSamplingOpDescSpec extends AnyFlatSpec with Matchers {
          |${SamplingHelpers.JavaRandom}
          |${body.mkString("\n")}
          |""".stripMargin
-    val (exit, out) = runPython(python, driver)
+    val (exit, out) = runSource(python, "reservoir-export-", driver, timeoutSeconds = 60)
     (exit, out, driver)
-  }
-
-  // The output goes to a file rather than a pipe, so the timeout holds even when the script
-  // hangs; a script still running then is killed and the test fails with what it printed.
-  private def runPython(
-      python: String,
-      driver: String,
-      timeoutSeconds: Long = 60
-  ): (Int, String) = {
-    val script = Files.createTempFile("reservoir-export-", ".py")
-    val output = Files.createTempFile("reservoir-export-", ".log")
-    try {
-      Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-      val process = new ProcessBuilder(python, script.toString)
-        .redirectErrorStream(true)
-        .redirectOutput(output.toFile)
-        .start()
-      val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-      if (!finished) {
-        process.destroyForcibly()
-        process.waitFor(5, TimeUnit.SECONDS)
-      }
-      val out = new String(Files.readAllBytes(output), StandardCharsets.UTF_8)
-      if (!finished)
-        fail(s"python did not finish within $timeoutSeconds s:\n$out\nscript:\n$driver")
-      (process.exitValue(), out)
-    } finally {
-      Files.deleteIfExists(script)
-      Files.deleteIfExists(output)
-    }
   }
 
   private def printedIds(out: String, c: Int): List[Int] =

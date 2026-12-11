@@ -35,6 +35,10 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-jupyter-prepuller
+      {{- if .Values.jupyterPool.prepullerPodAnnotations }}
+      annotations:
+        {{- toYaml .Values.jupyterPool.prepullerPodAnnotations | nindent 8 }}
+      {{- end }}
     spec:
       restartPolicy: Always
       tolerations:

@@ -19,7 +19,6 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { ActivatedRoute, convertToParamMap, Router } from "@angular/router";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { HttpErrorResponse } from "@angular/common/http";
 import { of, ReplaySubject, throwError } from "rxjs";
 import { vi } from "vitest";
@@ -79,7 +78,7 @@ describe("OrcidCallbackComponent", () => {
     routerMock = { navigateByUrl: vi.fn() };
 
     await TestBed.configureTestingModule({
-      imports: [OrcidCallbackComponent, HttpClientTestingModule],
+      imports: [OrcidCallbackComponent],
       providers: [
         { provide: UserService, useValue: userServiceMock },
         { provide: NotificationService, useValue: notificationServiceMock },

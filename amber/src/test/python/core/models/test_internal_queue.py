@@ -48,34 +48,49 @@ class SystemCommand:
     pass
 
 
+def _inbound_channel(source, is_control=False):
+    return ChannelIdentity(
+        ActorVirtualIdentity(source),
+        ActorVirtualIdentity("dummy_worker_id"),
+        is_control,
+    )
+
+
 class TestInternalQueue:
+    def _start_producers(self, queue, count, channels_for):
+        start = threading.Barrier(count + 1)
+        errors = []
+
+        def producer(index):
+            channels = channels_for(index)
+            try:
+                start.wait()
+                for channel in channels:
+                    queue.put(self.data_element(channel))
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        producers = [threading.Thread(target=producer, args=(i,)) for i in range(count)]
+        for thread in producers:
+            thread.start()
+        start.wait()
+        return producers, errors
+
     @pytest.fixture
     def queue(self):
         return InternalQueue()
 
     @pytest.fixture
     def control_channel(self):
-        return ChannelIdentity(
-            ActorVirtualIdentity("CONTROLLER"),
-            ActorVirtualIdentity("dummy_worker_id"),
-            True,
-        )
+        return _inbound_channel("CONTROLLER", is_control=True)
 
     @pytest.fixture
     def data_channel(self):
-        return ChannelIdentity(
-            ActorVirtualIdentity("upstream_worker_id"),
-            ActorVirtualIdentity("dummy_worker_id"),
-            False,
-        )
+        return _inbound_channel("upstream_worker_id")
 
     @pytest.fixture
     def second_data_channel(self):
-        return ChannelIdentity(
-            ActorVirtualIdentity("another_upstream_worker_id"),
-            ActorVirtualIdentity("dummy_worker_id"),
-            False,
-        )
+        return _inbound_channel("another_upstream_worker_id")
 
     @staticmethod
     def data_element(channel):
@@ -461,28 +476,12 @@ class TestInternalQueue:
         # only the final state is asserted, deterministically.
         n_threads = 8
         elements_per_thread = 25
-        start_barrier = threading.Barrier(n_threads + 1)
-        errors = []
 
-        def producer(thread_index):
-            channel = ChannelIdentity(
-                ActorVirtualIdentity(f"upstream_{thread_index}"),
-                ActorVirtualIdentity("dummy_worker_id"),
-                False,
-            )
-            try:
-                start_barrier.wait()
-                for _ in range(elements_per_thread):
-                    queue.put(self.data_element(channel))
-            except Exception as exc:  # pragma: no cover - failure path
-                errors.append(exc)
+        def channels_for(thread_index):
+            channel = _inbound_channel(f"upstream_{thread_index}")
+            return [channel] * elements_per_thread
 
-        threads = [
-            threading.Thread(target=producer, args=(i,)) for i in range(n_threads)
-        ]
-        for thread in threads:
-            thread.start()
-        start_barrier.wait()
+        threads, errors = self._start_producers(queue, n_threads, channels_for)
         for _ in range(5):
             queue.disable_data(InternalQueue.DisableType.DISABLE_BY_PAUSE)
             queue.enable_data(InternalQueue.DisableType.DISABLE_BY_PAUSE)
@@ -519,28 +518,12 @@ class TestInternalQueue:
         threads, channels_per_thread, toggles = 4, 10, 10
         for _ in range(5):
             queue = InternalQueue()
-            errors = []
-            start = threading.Barrier(threads + 1)
 
-            def producer(thread_id):
-                try:
-                    start.wait()
-                    for i in range(channels_per_thread):
-                        channel = ChannelIdentity(
-                            ActorVirtualIdentity(f"upstream-{thread_id}-{i}"),
-                            ActorVirtualIdentity("dummy_worker_id"),
-                            False,
-                        )
-                        queue.put(self.data_element(channel))
-                except Exception as exc:  # pragma: no cover - failure path
-                    errors.append(exc)
+            def channels_for(thread_id):
+                for i in range(channels_per_thread):
+                    yield _inbound_channel(f"upstream-{thread_id}-{i}")
 
-            producers = [
-                threading.Thread(target=producer, args=(t,)) for t in range(threads)
-            ]
-            for producer_thread in producers:
-                producer_thread.start()
-            start.wait()
+            producers, errors = self._start_producers(queue, threads, channels_for)
             for _ in range(toggles):
                 queue.disable_data(InternalQueue.DisableType.DISABLE_BY_PAUSE)
                 queue.enable_data(InternalQueue.DisableType.DISABLE_BY_PAUSE)
@@ -625,11 +608,7 @@ class TestInternalQueue:
             @property
             def is_control(self):
                 self.fired += 1
-                late_channel = ChannelIdentity(
-                    ActorVirtualIdentity(f"late_upstream_{self.fired}"),
-                    ActorVirtualIdentity("dummy_worker_id"),
-                    False,
-                )
+                late_channel = _inbound_channel(f"late_upstream_{self.fired}")
                 queue.put(outer.data_element(late_channel))
                 return False
 
@@ -652,28 +631,12 @@ class TestInternalQueue:
         # as main_loop's _check_and_process_control does
         queue = InternalQueue()
         n_threads, channels_per_thread = 4, 200
-        start_barrier = threading.Barrier(n_threads + 1)
-        errors = []
 
-        def producer(thread_id):
-            try:
-                start_barrier.wait()
-                for i in range(channels_per_thread):
-                    channel = ChannelIdentity(
-                        ActorVirtualIdentity(f"upstream_{thread_id}_{i}"),
-                        ActorVirtualIdentity("dummy_worker_id"),
-                        False,
-                    )
-                    queue.put(self.data_element(channel))
-            except Exception as exc:  # pragma: no cover - failure path
-                errors.append(exc)
+        def channels_for(thread_id):
+            for i in range(channels_per_thread):
+                yield _inbound_channel(f"upstream_{thread_id}_{i}")
 
-        producers = [
-            threading.Thread(target=producer, args=(t,)) for t in range(n_threads)
-        ]
-        for producer_thread in producers:
-            producer_thread.start()
-        start_barrier.wait()
+        producers, errors = self._start_producers(queue, n_threads, channels_for)
         # a RuntimeError from any query fails the test right here
         while any(producer_thread.is_alive() for producer_thread in producers):
             queue.is_control_empty()

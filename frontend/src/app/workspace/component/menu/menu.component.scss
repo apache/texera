@@ -22,16 +22,6 @@
   width: 100%;
 }
 
-#logo {
-  display: inline-block;
-  vertical-align: top;
-}
-
-.disabled-menu-item {
-  pointer-events: none;
-  opacity: 0.5;
-}
-
 #menu-content {
   display: inline-block;
   width: 100%;
@@ -63,10 +53,6 @@
 
 #metadata {
   width: 100%;
-}
-
-#user-icon {
-  width: 120px;
 }
 
 #button-groups {
@@ -111,12 +97,6 @@ i {
 [nz-button] {
   width: 32px;
   padding: 0;
-}
-
-#save-state {
-  font-size: 10px;
-  color: royalblue;
-  font-style: italic;
 }
 
 #run-button {
@@ -219,7 +199,15 @@ texera-coeditor-user-icon {
 
 .workflow-python-modal-toolbar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.workflow-python-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
 }
 
 .workflow-python-code {
@@ -234,12 +222,6 @@ texera-coeditor-user-icon {
   border-radius: 4px;
   font-size: 12px;
   line-height: 1.5;
-}
-
-.jupyter-notebook-icon {
-  height: 1.1em;
-  width: auto;
-  vertical-align: -0.2em;
 }
 
 /* One workflow, two ways of working on it. Rendered identically in the operator canvas
