@@ -19,7 +19,7 @@
 
 package org.apache.texera.auth.util
 
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   ComputingUnitUserAccessDao,
@@ -31,19 +31,12 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   User,
   WorkflowComputingUnit
 }
-import org.scalatest.BeforeAndAfterAll
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 // Exercises getComputingUnitAccess against an embedded Postgres seeded with a
 // computing unit (cuid=100) owned by uid=1, plus a READ grant (uid=2) and a
 // WRITE grant (uid=3). Covers every branch of the single-join resolution:
 // missing unit, owner, explicit grant, a user with no grant, and sharing disabled.
-class ComputingUnitAccessSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+class ComputingUnitAccessSpec extends DatabaseFlatSpec() {
 
   private val cuid = 100
 
@@ -54,8 +47,7 @@ class ComputingUnitAccessSpec
     u
   }
 
-  override def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
+  override protected def onBeforeAll(): Unit = {
     val config = getDSLContext.configuration()
 
     val userDao = new UserDao(config)
@@ -79,8 +71,6 @@ class ComputingUnitAccessSpec
         accessDao.insert(access)
     }
   }
-
-  override def afterAll(): Unit = closeConnectionPool()
 
   "getComputingUnitAccess" should "return NONE when the computing unit does not exist" in {
     ComputingUnitAccess.getComputingUnitAccess(999, 1) shouldBe PrivilegeEnum.NONE
