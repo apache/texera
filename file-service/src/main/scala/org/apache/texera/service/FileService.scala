@@ -86,7 +86,6 @@ class FileService extends Application[FileServiceConfiguration] with LazyLogging
     // check if we can connect to the lakeFS service
     LakeFSStorageClient.healthCheck()
 
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[HealthCheckResource])

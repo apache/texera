@@ -159,7 +159,6 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
     )
 
     // register SessionHandler
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[PveResource])

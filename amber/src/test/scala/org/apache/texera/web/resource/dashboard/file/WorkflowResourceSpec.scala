@@ -132,19 +132,6 @@ class WorkflowResourceSpec
     workflow
   }
 
-  private val exampleEmailAddress = "name@example.com"
-  private val exampleWord1 = "Lorem"
-  private val exampleWord2 = "Ipsum"
-
-  private val testWorkflowWithSpecialCharacters: Workflow = {
-    val workflow = new Workflow()
-    workflow.setName("workflow_with_special_characters")
-    workflow.setDescription(exampleWord1 + " " + exampleWord2 + " " + exampleEmailAddress)
-    workflow.setContent(exampleContent)
-
-    workflow
-  }
-
   private val sessionUser1: SessionUser = {
     new SessionUser(testUser)
   }
