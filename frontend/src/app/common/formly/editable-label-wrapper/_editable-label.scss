@@ -17,9 +17,10 @@
  * under the License.
  */
 
-/* The author's two label controls -- the dashed name box and the quiet eye -- as one definition,
-   so a host that draws them itself (a table's column header, see props.labelHosted) shows the same
-   control the wrapper draws everywhere else, and a change to either lands in both. */
+/* The author's two label controls -- the dashed name box and the quiet eye -- and the reader's
+   static title, as one definition each, so a host that draws them itself (a table's column header,
+   see props.labelHosted; the rows of the UDF parameter table) shows the same control the wrapper
+   draws everywhere else, and a change to any lands in both. */
 
 @mixin editable-label-input {
   flex: 1;
@@ -77,4 +78,12 @@
   &.off {
     color: #1890ff;
   }
+}
+
+/* The reader's title over a field, and what a later row of a repeated section shows while authoring. */
+@mixin editable-label-static {
+  display: block;
+  font-size: 13px;
+  color: rgba(0, 0, 0, 0.85);
+  margin-bottom: 2px;
 }
