@@ -5272,6 +5272,45 @@ class TestMainLoop:
         assert emitted == [State({"i": 1})]
 
     @pytest.mark.timeout(2)
+    def test_loopstart_continuation_keeps_what_initialization_defines(
+        self, main_loop, monkeypatch, mock_raw_schema
+    ):
+        # Opening this worker re-ran Initialization, which imports a module and
+        # defines a function and a class for the output expression. None of
+        # them is a loop variable, so the checkpoint never holds them: they
+        # stay while the checkpoint replaces the variables, and the name the
+        # previous Update deleted stays deleted.
+        executor = self._continued_loop_start(
+            main_loop,
+            "import math\n"
+            "def pick(at):\n"
+            "    return at\n"
+            "class Box:\n"
+            "    pass\n"
+            "x = 1\n"
+            "i = 0",
+        )
+        self._give_one_finished_port(main_loop, mock_raw_schema)
+        self._patch_open_document(monkeypatch, [State({"i": 1}).to_tuple(0)], [])
+        self._capture_end_channel_effects(main_loop, monkeypatch)
+        emitted = []
+        monkeypatch.setattr(
+            main_loop,
+            "process_input_state",
+            lambda *args, **kwargs: emitted.append(State(executor.state)),
+        )
+
+        main_loop._process_end_channel()
+
+        (state,) = emitted
+        assert sorted(state) == ["Box", "i", "math", "pick"]
+        assert state["i"] == 1
+        assert executor.eval_output("pick(i) + math.floor(2.5)", None) == 3
+        assert executor.produce_state_on_finish(0) == State(
+            {"i": 1, "__loop_variables__": ["i"]}
+        )
+
+    @pytest.mark.timeout(2)
     @pytest.mark.parametrize(
         "checkpoint, error",
         [
