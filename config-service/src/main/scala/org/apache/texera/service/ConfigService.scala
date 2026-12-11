@@ -55,6 +55,9 @@ class ConfigService extends Application[ConfigServiceConfiguration] with LazyLog
   override def run(configuration: ConfigServiceConfiguration, environment: Environment): Unit = {
     // Bridge this service's logs to the OTel collector under its own service.name.
     org.apache.texera.observability.OtelInit.init("config-service")
+    // Per-request RED metrics and a server span, so this service's health is
+    // visible like the engine's (issue #9851).
+    environment.jersey.register(classOf[org.apache.texera.observability.HttpServerTelemetryFilter])
     // Serve backend at /api
     environment.jersey.setUrlPattern("/api/*")
 
