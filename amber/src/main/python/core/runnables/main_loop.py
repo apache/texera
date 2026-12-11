@@ -588,7 +588,9 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 start_id = get_logical_op_id(self.context.worker_id)
                 doc, _ = DocumentFactory.open_document(self._checkpoint_uri(start_id))
                 (row,) = doc.get()
-                executor.state.update(State.from_tuple(row))
+                # Replace rather than merge: open() ran Initialization again,
+                # and a name the previous Update deleted must stay deleted.
+                executor.state = State.from_tuple(row)
             except Exception as err:
                 self.context.report_exception(err)
                 self._check_exception()
