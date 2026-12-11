@@ -26,7 +26,7 @@ import jakarta.ws.rs.{
   ServiceUnavailableException
 }
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.enums.{
   PrivilegeEnum,
   UserRoleEnum,
@@ -50,18 +50,11 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
 }
 import org.apache.texera.service.resource.ComputingUnitMountResource.MountRequest
 import org.apache.texera.service.util.{ComputingUnitNodeLocator, MounterClient}
-import org.scalatest.BeforeAndAfterAll
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import scala.collection.mutable
 import scala.reflect.ClassTag
 
-class ComputingUnitMountResourceSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+class ComputingUnitMountResourceSpec extends DatabaseFlatSpec() {
 
   /** A regular user whose email is `name@test.com`. */
   private def makeUser(uid: Int, name: String): User = {
@@ -179,8 +172,7 @@ class ComputingUnitMountResourceSpec
     mounter.mounts shouldBe empty
   }
 
-  override protected def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
+  override protected def onBeforeAll(): Unit = {
     val userDao = new UserDao(getDSLContext.configuration())
     userDao.insert(owner)
     userDao.insert(reader)
@@ -205,8 +197,6 @@ class ComputingUnitMountResourceSpec
     datasetAccess.setPrivilege(PrivilegeEnum.READ)
     new DatasetUserAccessDao(getDSLContext.configuration()).insert(datasetAccess)
   }
-
-  override protected def afterAll(): Unit = closeConnectionPool()
 
   "mount" should "forward the request to the mounter on the unit's own node" in {
     val mounter = new RecordingMounter

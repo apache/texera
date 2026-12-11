@@ -22,14 +22,11 @@ package org.apache.texera.service.resource
 import jakarta.ws.rs.core.Response
 import jakarta.ws.rs.{BadRequestException, ForbiddenException}
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.jooq.{DSLContext, Record}
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
 
 import scala.jdk.CollectionConverters._
 
@@ -45,11 +42,7 @@ import scala.jdk.CollectionConverters._
   * @param tables the resource's tables
   */
 abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: ResourceTables[R, A])
-    extends AnyFlatSpec
-    with Matchers
-    with MockTexeraDB
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach {
+    extends DatabaseFlatSpec() {
 
   private val label = tables.label
   private val Label = label.capitalize
@@ -138,10 +131,7 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
   ): List[ResourceAccess.AccessEntry] =
     accessListOf(id, user).asScala.toList
 
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-    initializeDBAndReplaceDSLContext()
-
+  override protected def onBeforeAll(): Unit = {
     val userDao = new UserDao(getDSLContext.configuration())
     userDao.insert(ownerUser)
     userDao.insert(readGranteeUser)
@@ -162,16 +152,9 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
     )
   }
 
-  override protected def beforeEach(): Unit = {
-    super.beforeEach()
-    // every test starts with no explicit grants
+  // every test starts with no explicit grants
+  override protected def cleanup(): Unit =
     getDSLContext.deleteFrom(tables.accessTable).execute()
-  }
-
-  override protected def afterAll(): Unit = {
-    try shutdownDB()
-    finally super.afterAll()
-  }
 
   // ===========================================================================
   // Privilege helpers
