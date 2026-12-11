@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796906949891,
+  "lastUpdate": 1796993989796,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -26483,6 +26483,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 723.511160122214,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "68c7678c56915692d0b985c04bdc7ecfa6540be6",
+          "message": "feat(amber): retain enclosing variables across inner iterations (#9412)\n\n### What changes were proposed in this PR?\n\nAn inner Loop End saved its counter by replacing its producer’s state\ntable. On the second inner iteration, a Filter referring to the outer\n`$k` then failed to bind it. This change writes the inner variables to a\nseparate checkpoint before requesting a jump. The producer’s messages\nremain available in their original order.\n\nWhen Loop End requests another iteration, the coordinator marks it and\nits matching Loop Start. This lets Loop Start restore its own variables\nand Loop End keep earlier results. Starting the inner loop again from\nthe outer loop gets a fresh counter and fresh output.\n\nLoop End now checks its Condition and requests the jump before it\nreports its ports complete. A Condition error therefore stops the run at\nLoop End, before downstream operators start.\n\n### Any related issues, documentation, discussions?\n\nRelated to #9409. This covers reads by inner **body operators** across\niterations. Reading enclosing names in boundary expressions and\nisolating inner writes to those names remain open.\n\n### How was this PR tested?\n\nOn `main` at `cc1f201596`, the new workflow failed on its second inner\niteration with “no state message carried it”. With this change, the\nouter result is `[1, 1, 2, 2]` and the last inner result is `[2, 2]`.\nThe Iceberg regression also checks that two successive jumps preserve\nthe producer’s updates in both orders.\n\nFrom the repository root (all 11 loop integration tests passed):\n\n```sh\nsbt \"WorkflowExecutionService/testOnly *LoopIntegrationSpec -- -oD\"\n```\n\nFrom `amber/` (246 tests passed):\n\n```sh\npython -m pytest -q --tb=short --timeout=30 \\\n  src/test/python/core/runnables/test_main_loop.py \\\n  src/test/python/core/architecture/packaging/test_state_materialization_e2e.py \\\n  src/test/python/core/architecture/packaging/test_output_manager.py \\\n  src/test/python/core/models/test_loop_operators.py \\\n  src/test/python/core/storage/test_vfs_uri_factory.py \\\n  src/test/python/core/architecture/handlers/control/test_initialize_executor_handler.py \\\n  src/test/python/core/runnables/test_network_receiver.py \\\n  src/test/python/core/runnables/test_network_sender.py \\\n  src/test/python/core/models/test_state.py \\\n  src/test/python/core/runnables/test_data_processor.py \\\n  src/test/python/core/storage/runnables/test_input_port_materialization_reader_runnable.py \\\n  src/test/python/core/storage/iceberg/test_iceberg_document.py::TestIcebergDocumentWithMockCatalog\n```\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: OpenAI Codex (GPT-6), Claude Code (Claude Opus 5.5)",
+          "timestamp": "2026-12-11T11:00:59Z",
+          "url": "https://github.com/apache/texera/commit/68c7678c56915692d0b985c04bdc7ecfa6540be6"
+        },
+        "date": 1796993988638,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 757.6414221282251,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1334.0225668536136,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1458.4747595995418,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 931.8700731726374,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1342.865674364774,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1471.9786504386113,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 989.8658166258638,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1391.9077004535045,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1461.0589477371475,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 854.3302641221003,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1117.0166706428606,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1175.4836891507048,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 871.5982548056129,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1131.937698221534,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1171.3073133830712,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 863.7491866532775,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1108.741613495621,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1136.3176732757486,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 530.3177934866258,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 633.8342707485494,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 650.1757638542401,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 538.9129327423728,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 623.6033517420976,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 640.1527452569185,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 502.0385574337539,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 588.3104288344123,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 598.1493340098691,
             "unit": "tuples/sec"
           }
         ]
