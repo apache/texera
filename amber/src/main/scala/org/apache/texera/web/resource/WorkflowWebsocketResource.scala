@@ -93,10 +93,6 @@ class WorkflowWebsocketResource extends LazyLogging {
       request match {
         case _: HeartBeatRequest =>
           sessionState.send(HeartBeatResponse())
-        case paginationRequest: ResultPaginationRequest =>
-          workflowStateOpt.foreach(state =>
-            sessionState.send(state.resultService.handleResultPagination(paginationRequest))
-          )
         case modifyLogicRequest: ModifyLogicRequest =>
           if (workflowStateOpt.isDefined) {
             // Reconfiguration needs the execution, not merely the workflow. `executionService` is a
