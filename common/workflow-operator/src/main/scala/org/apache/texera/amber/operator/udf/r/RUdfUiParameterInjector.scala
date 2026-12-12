@@ -45,13 +45,14 @@ object RUdfUiParameterInjector {
         .mkString(",")
 
     val typeEntries = formatEntries(UiUdfParameterContract.typesByToken)(_.getName)
-    val resourceEntries = formatEntries(UiUdfParameterContract.resourceInputTypes)(identity)
+    // Only the kinds an R script may name: the plugin must not learn one the backend refuses.
+    val resourceEntries = formatEntries(UiUdfParameterContract.resourceInputTypesFor("r"))(identity)
     s"attribute_types=list($typeEntries), resources=list($resourceEntries)"
   }
 
   def inject(code: String, uiParameters: List[UiUDFParameter]): String = {
     val parameters = Option(uiParameters).getOrElse(Nil)
-    UiUdfParameterContract.validate(parameters)
+    UiUdfParameterContract.validate(parameters, "r")
     val userCode = Option(code).getOrElse("")
     if (parameters.isEmpty) return userCode
     // Unlike Rscript's file reader, rpy2 parses the string directly and rejects CRLF input.
