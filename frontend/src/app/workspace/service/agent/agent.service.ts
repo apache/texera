@@ -243,13 +243,11 @@ export class AgentService {
    * Build HTTP headers for agent-service requests.
    * Includes X-Agent-Workflow-Id for consistent hash routing in k8s.
    */
-  private agentHeaders(agentId?: string): { headers: HttpHeaders } {
+  private agentHeaders(agentId?: string, workflowId?: number): { headers: HttpHeaders } {
     let headers = new HttpHeaders();
-    if (agentId) {
-      const wid = this.agentStateTracking.get(agentId)?.workflowId;
-      if (wid !== undefined) {
-        headers = headers.set("X-Agent-Workflow-Id", String(wid));
-      }
+    const wid = (agentId ? this.agentStateTracking.get(agentId)?.workflowId : undefined) ?? workflowId;
+    if (wid !== undefined) {
+      headers = headers.set("X-Agent-Workflow-Id", String(wid));
     }
     return { headers };
   }
@@ -491,7 +489,14 @@ export class AgentService {
           tracking.stateSubject.next(AgentState.UNAVAILABLE);
           // The snapshot sent on reconnect has no workflow, so follow the database until live steps resume.
           tracking.wsWorkflowActive = false;
-          this.scheduleReconnect(agentId, tracking, event.code);
+          // 1008 (Policy Violation) means the token was rejected after upgrade; retrying
+          // every second with the same token only loops, so require a manual reconnect.
+          if (event.code === 1008) {
+            console.error(`Agent ${agentId} WebSocket closed (code ${event.code}); not reconnecting`);
+            tracking.connectionSubject.next(AgentConnectionState.LOST);
+          } else {
+            this.scheduleReconnect(agentId, tracking, event.code);
+          }
         }
       }
     };
@@ -763,26 +768,28 @@ export class AgentService {
         body.computingUnitId = selectedUnit.computingUnit.cuid;
       }
 
-      return this.http.post<ApiAgentInfo>(`${this.AGENT_API_BASE}/agents`, body).pipe(
-        map(response => {
-          const agentInfo = this.mapApiAgentInfo(response);
+      return this.http
+        .post<ApiAgentInfo>(`${this.AGENT_API_BASE}/agents`, body, this.agentHeaders(undefined, workflowId))
+        .pipe(
+          map(response => {
+            const agentInfo = this.mapApiAgentInfo(response);
 
-          this.agents.set(response.id, agentInfo);
-          // Pass workflowId to enable workflow polling from backend database
-          const tracking = this.getOrCreateStateTracking(response.id, workflowId);
-          // Set the initial state from the API response (agent is AVAILABLE after creation)
-          tracking.stateSubject.next(agentInfo.state || AgentState.AVAILABLE);
-          this.agentChangeSubject.next();
+            this.agents.set(response.id, agentInfo);
+            // Pass workflowId to enable workflow polling from backend database
+            const tracking = this.getOrCreateStateTracking(response.id, workflowId);
+            // Set the initial state from the API response (agent is AVAILABLE after creation)
+            tracking.stateSubject.next(agentInfo.state || AgentState.AVAILABLE);
+            this.agentChangeSubject.next();
 
-          return agentInfo;
-        }),
-        catchError((error: unknown) => {
-          const err = error as { error?: { error?: string }; message?: string };
-          const errorMsg = err.error?.error || err.message || "Failed to create agent";
-          this.notificationService.error(errorMsg);
-          return throwError(() => new Error(errorMsg));
-        })
-      );
+            return agentInfo;
+          }),
+          catchError((error: unknown) => {
+            const err = error as { error?: { error?: string }; message?: string };
+            const errorMsg = err.error?.error || err.message || "Failed to create agent";
+            this.notificationService.error(errorMsg);
+            return throwError(() => new Error(errorMsg));
+          })
+        );
     });
   }
 

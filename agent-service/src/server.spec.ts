@@ -21,7 +21,7 @@ import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { buildApp, start, resolveAgentName, _resetAgentStoreForTests, _getAgentForTests } from "./server";
 import { TexeraAgent } from "./agent/texera-agent";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
-import { mintTestToken } from "./api/test-token";
+import { mintTestToken, signTestToken } from "./api/test-token";
 import { env } from "./config/env";
 import { ConsoleMessageType, OperatorState } from "./types/execution";
 
@@ -94,6 +94,56 @@ describe(`GET ${API}/healthcheck`, () => {
     const body = await readJson<{ status: string; timestamp: string }>(res);
     expect(body.status).toBe("ok");
     expect(typeof body.timestamp).toBe("string");
+  });
+
+  test("does not require a token (readiness probe)", async () => {
+    const res = await app.handle(new Request(url(`${API}/healthcheck`)));
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("auth guard on agent routes", () => {
+  const roleToken = (role: string) =>
+    signTestToken({
+      sub: "tester",
+      userId: 1,
+      email: "tester@example.com",
+      role,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+
+  test("rejects an unauthenticated POST with invalid body as 401 rather than validation 400", async () => {
+    const res = await postJson(`${API}/agents`, {}, {});
+    expect(res.status).toBe(401);
+  });
+
+  test("rejects an expired token (401)", async () => {
+    const expired = signTestToken({
+      sub: "tester",
+      userId: 1,
+      role: "REGULAR",
+      exp: Math.floor(Date.now() / 1000) - 3600,
+    });
+    const res = await getJson(`${API}/agents`, expired);
+    expect(res.status).toBe(401);
+    expect(await readJson<{ error: string }>(res)).toEqual({ error: "Invalid or expired token" });
+  });
+
+  test.each(["INACTIVE", "RESTRICTED"])("rejects a %s user role (403)", async role => {
+    const res = await getJson(`${API}/agents`, roleToken(role));
+    expect(res.status).toBe(403);
+    expect(await readJson<{ error: string }>(res)).toEqual({ error: "Forbidden" });
+  });
+
+  test("rejects an INACTIVE user role on POST with invalid body as 403", async () => {
+    const res = await postJson(`${API}/agents`, {}, bearer(roleToken("INACTIVE")));
+    expect(res.status).toBe(403);
+    expect(await readJson<{ error: string }>(res)).toEqual({ error: "Forbidden" });
+  });
+
+  test("accepts an ADMIN user role (200)", async () => {
+    const res = await getJson(`${API}/agents`, roleToken("ADMIN"));
+    expect(res.status).toBe(200);
   });
 });
 
