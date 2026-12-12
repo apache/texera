@@ -68,8 +68,14 @@ export class ConstrainedValueComponent extends FieldType<FieldTypeConfig> {
     return matchingValueRule(this.props.valueRules, this.field?.parent?.model);
   }
 
+  /**
+   * The values this control offers. A sibling-driven rule wins where one matches; otherwise a
+   * caller that already knows the set hands it over directly, which is how a Python UDF's
+   * `choices=[...]` parameter reaches this control -- its row has no scalar sibling for a
+   * rule to key on.
+   */
   get acceptedValues(): ReadonlyArray<string> {
-    return this.rule?.enum ?? [];
+    return this.rule?.enum ?? this.props.acceptedValues ?? [];
   }
 
   /** A number input where the rules call for a number, so a keyboard offers digits and the
