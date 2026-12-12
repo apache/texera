@@ -489,7 +489,14 @@ export class AgentService {
           tracking.stateSubject.next(AgentState.UNAVAILABLE);
           // The snapshot sent on reconnect has no workflow, so follow the database until live steps resume.
           tracking.wsWorkflowActive = false;
-          this.scheduleReconnect(agentId, tracking, event.code);
+          // 1008 (Policy Violation) means the token was rejected after upgrade; retrying
+          // every second with the same token only loops, so require a manual reconnect.
+          if (event.code === 1008) {
+            console.error(`Agent ${agentId} WebSocket closed (code ${event.code}); not reconnecting`);
+            tracking.connectionSubject.next(AgentConnectionState.LOST);
+          } else {
+            this.scheduleReconnect(agentId, tracking, event.code);
+          }
         }
       }
     };

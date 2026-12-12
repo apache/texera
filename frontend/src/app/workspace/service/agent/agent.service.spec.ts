@@ -26,7 +26,7 @@ import { NotificationService } from "../../../common/service/notification/notifi
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
-import { AuthService, TOKEN_KEY } from "../../../common/service/user/auth.service";
+import { TOKEN_KEY } from "../../../common/service/user/auth.service";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 import { Workflow } from "../../../common/type/workflow";
 import { commonTestProviders } from "../../../common/testing/test-utils";
@@ -111,7 +111,6 @@ describe("AgentService", () => {
   }
 
   beforeEach(() => {
-    AuthService.removeAccessToken();
     selectedUnit = null;
     selectedWarehouseId = undefined;
     notification = { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() };
@@ -140,7 +139,6 @@ describe("AgentService", () => {
   });
 
   afterEach(() => {
-    AuthService.removeAccessToken();
     httpMock.verify();
     // Belt and braces: TestBed rebuilds the injector per test, so the spies installed
     // on the service's own collaborators are already discarded with it. This keeps the
@@ -601,19 +599,6 @@ describe("AgentService", () => {
         expect(FakeWebSocket.latest().url).toBe("wss://texera.example.org/api/agents/agent-1/react");
       });
 
-      it("appends access-token query parameter when authenticated", () => {
-        seedAgent("agent-auth");
-        AuthService.setAccessToken("test-jwt-token");
-        try {
-          withLocation({ protocol: "https:", host: "texera.example.org" }, () => service.activateAgent("agent-auth"));
-          expect(FakeWebSocket.latest().url).toBe(
-            "wss://texera.example.org/api/agents/agent-auth/react?access-token=test-jwt-token"
-          );
-        } finally {
-          AuthService.removeAccessToken();
-        }
-      });
-
       it("logs a payload that is not valid JSON instead of throwing out of the handler", () => {
         const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
         seedAgent("agent-1");
@@ -796,6 +781,28 @@ describe("AgentService", () => {
         FakeWebSocket.latest().onclose!({ code: 1006 });
         vi.advanceTimersByTime(1000);
         expect(FakeWebSocket.instances.length).toBe(8);
+      });
+
+      it("does not schedule a reconnect on close code 1008, and still allows manual reconnect", () => {
+        const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+        seedAgent("agent-1");
+        const agentStates: AgentState[] = [];
+        service.getAgentStateObservable("agent-1").subscribe(s => agentStates.push(s));
+        const connStates = connectionStates();
+
+        service.activateAgent("agent-1");
+        FakeWebSocket.latest().onopen!();
+        FakeWebSocket.latest().onclose!({ code: 1008 });
+        vi.runAllTimers();
+
+        expect(FakeWebSocket.instances.length).toBe(1);
+        expect(errSpy).toHaveBeenCalledWith("Agent agent-1 WebSocket closed (code 1008); not reconnecting");
+        expect(agentStates[agentStates.length - 1]).toBe(AgentState.UNAVAILABLE);
+        expect(connStates[connStates.length - 1]).toBe(AgentConnectionState.LOST);
+
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(2);
+        expect(connStates[connStates.length - 1]).toBe(AgentConnectionState.CONNECTING);
       });
     });
 

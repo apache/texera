@@ -149,7 +149,8 @@ object AccessControlResource extends LazyLogging {
   }
 
   // Phase 1 agent authorization: authenticate the JWT and require a
-  // REGULAR/ADMIN role. Per-agent ownership is enforced in agent-service; on
+  // REGULAR/ADMIN role (mirrors `isAuthorizedRole` in agent-service/src/server.ts;
+  // change the two together). Per-agent ownership is enforced in agent-service; on
   // success, forward the user identity headers downstream.
   private def checkAgentAccess(
       uriInfo: UriInfo,

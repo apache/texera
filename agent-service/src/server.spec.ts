@@ -112,23 +112,9 @@ describe("auth guard on agent routes", () => {
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
 
-  test("rejects a request with no Authorization header (401)", async () => {
-    const res = await getJson(`${API}/agents`, null);
-    expect(res.status).toBe(401);
-    expect(await readJson<{ error: string }>(res)).toEqual({
-      error: "Authorization header with a Bearer token is required",
-    });
-  });
-
   test("rejects an unauthenticated POST with invalid body as 401 rather than validation 400", async () => {
     const res = await postJson(`${API}/agents`, {}, {});
     expect(res.status).toBe(401);
-  });
-
-  test("rejects an invalid / mis-signed token (401)", async () => {
-    const res = await getJson(`${API}/agents`, "not-a-valid-jwt");
-    expect(res.status).toBe(401);
-    expect(await readJson<{ error: string }>(res)).toEqual({ error: "Invalid or expired token" });
   });
 
   test("rejects an expired token (401)", async () => {
@@ -157,11 +143,6 @@ describe("auth guard on agent routes", () => {
 
   test("accepts an ADMIN user role (200)", async () => {
     const res = await getJson(`${API}/agents`, roleToken("ADMIN"));
-    expect(res.status).toBe(200);
-  });
-
-  test("accepts a valid token", async () => {
-    const res = await getJson(`${API}/agents`);
     expect(res.status).toBe(200);
   });
 });

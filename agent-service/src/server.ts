@@ -226,6 +226,8 @@ const ERROR_STATUS: Record<string, number> = {
   "modelType is required": 400,
 };
 
+// Mirrors the role check in AccessControlResource.checkAgentAccess (the gateway's
+// ext_authz); change the two together.
 function isAuthorizedRole(role: string): boolean {
   return role === "REGULAR" || role === "ADMIN";
 }

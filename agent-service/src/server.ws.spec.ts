@@ -196,7 +196,8 @@ describe(`WS ${API}/agents/:id/react`, () => {
   });
 
   // An agent answers only to its owner: the answer for another authenticated user
-  // is the same as for an agent that does not exist, and the socket never joins.
+  // is the same as for an agent that does not exist, and the socket never joins
+  // the agent's clients.
   test("refuses a socket carrying another user's token", async () => {
     const id = await createAgent();
     const { ws, messages } = connect(id, OTHER_USER_TOKEN);
