@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797079576976,
+  "lastUpdate": 1797079579655,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -98110,6 +98110,433 @@ window.BENCHMARK_DATA = {
           {
             "name": "latency p99 / bs=1000 sw=50 sl=512",
             "value": 1765001.701,
+            "unit": "us"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "c10aada9779467f4da6757bbd1641027648253cb",
+          "message": "feat(amber): set each loop variable once per iteration (#9366)\n\n### What changes were proposed in this PR?\n\nInside a loop (`Loop Start ... Loop End`), the loop variables travel\nbetween operators as state messages (states, below): Loop Start sends\none with the loop's variables before its rows in every iteration, and a\nbody operator can send its own, from `process_state` or when one of its\ninputs starts or ends. Loop Start puts its operator id on the state it\nsends (the *stamp*), and operators carry the stamp on; a state an\noperator sends when one of its inputs starts or ends has none. A state's\n*depth* (`loop_counter`) is 0 for the loop around the operator and 1 for\nthe loop around that one. The engine copies a state onto every outgoing\nedge and to every downstream worker, so where two branches of the body\nmeet, or after an operator with several workers, a state arrives once\nper branch and per worker.\n\nThis PR makes each loop variable take one value per iteration, the same\nat every operator and at Loop End:\n\n- **A loop variable is set once per iteration and depth.** Each worker\nkeeps the values that its loop's states (the stamped ones) carried in\nthe iteration it runs. A name it does not hold is added, an equal value\nis ignored, and a different value fails where it arrives, naming the\nvariable: `loop variable x got two different values in one iteration, 1\nand 2: a loop's variables must not change inside its body`. Values are\ncompared with Python's `==` and Scala's `==`, except that NaN equals\nNaN, a boolean equals no number (Python's `==` takes `False` for `0`), a\ntuple equals the list with the same items (both are one JSON array;\nPython's `==` keeps them apart), and the JVM compares byte arrays by\ncontent, also inside lists and maps. An operator compares the copies it\nregisters, one per input port, the same way; once a Python operator has\nbound the loop variables its settings refer to, a copy must also repeat\neach bound one as a JVM operator would take it (`_same_on_the_jvm`),\nwhere NaN repeats NaN too. The write-once check holds at every body\noperator for a loop's state, whether or not a setting refers to the name\nand before or after the operator's first row, and at Loop End for every\nstate of its loop. An inner Loop Start or Loop End passes an enclosing\nloop's state on without checking it. Other states are checked as before,\nwhere a setting or a read uses the name.\n- **A copy is dropped.** At a body operator, a loop's state that brings\nno name new to its input port is neither registered nor handed to\n`process_state` nor sent again. An inner Loop Start or Loop End passes\nevery copy of an enclosing loop's state on, and the body operators after\nit drop them. Copies are judged per input port, so an operator with\nseveral input ports processes a loop's state once on each port it\nreaches, and its `process_state` should return the same names and values\nfor the same state. An operator that reads one input before another (the\nIf, a HashJoin, a two-input UDF) sends the loop's state on from the port\nit reads last: what it sends before it has output ports reaches no one,\nso the names `process_state` adds there are not held, and a name added\nonly on the port read first is read there but not sent on.\n- **Body operators send new names.** A Python `process_state` gets a\ncopy of a loop's state, and a JVM `processState` an immutable `State`;\neither may add names but must not change one. A change, in a returned\nState or in place, also inside a list or a dict, fails that operator,\nnaming the variable, and nothing is sent: `process_state changed loop\nvariable err from 1.0 to 0.1: a loop's variables must not change inside\nits body; send the new value under a new name`. Loop End's update is\nwhere a loop variable changes (`err = next_err`).\n- **A body operator sends its loop's state on**, whatever\n`process_state` returns: with every name the state arrived with, also\none `process_state` deleted from its copy, and the names `process_state`\nadded. Each name the worker holds goes on with the value it holds, so an\nequal value of another type (`2.0` for `2`) changes nothing. A\n`process_state` that raises sends nothing.\n- **Loop End reads every state of its loop, merged.** Stamped or not,\nthey are merged the same write-once way, so the order they arrive in\ndoes not matter, and the update and the condition read the merged\nvalues. A conflict holds the region: no update, no back-edge write.\n- **What Loop End saves for the next iteration**: Loop Start's names,\nwhich Loop Start's state lists under `__loop_variables__`, and the names\nthe update binds, with their values after the update. A value only the\nbody sent lasts one iteration unless the update keeps it under a name\nthe body does not send (`prev = score`); an update that rebinds the\nbody's own name (`score = score * 2`) makes it a loop variable, and the\nbody's next value then fails at Loop End, naming it. The list rides in\nthe loop's state, so a UDF sees it there; names that start and end with\ntwo underscores belong to the runtime. Modules, functions, classes and\nnames that start and end with two underscores that the initialization or\nthe update binds are neither sent nor saved.\n- **The If** passes on a state without its condition and keeps its\nroute, takes the route of the next state that carries it, and, once a\nstate has arrived, fails a tuple while none of the states that arrived\nset the route (before any state arrives, a tuple takes the True port, as\non main). Its errors name the Condition State setting: `the If's\nCondition State is flag, but no state message carried flag`.\n- **None survives a JVM operator**: `State`'s JSON keeps null values, as\nPython's does.\n\n| | Before | After |\n| --- | --- | --- |\n| Copies of a state where branches meet, or from several workers | Each\ncopy is processed: `process_state` runs once per copy, and the copies\nmultiply downstream | A body operator drops a copy of a loop's state\nbefore it is registered, processed or sent; an operator with several\ninput ports processes Loop Start's state once on each port |\n| A body operator's `process_state` changes a loop variable | In a body\nwithout branches the change goes on and Loop End reads it; where\nbranches meet, Loop End takes whichever stamped state arrives first |\nThat operator fails, naming the variable; the body sends the new value\nunder a new name, and the update moves it into the loop variable |\n| Two values of one name in an iteration, from two branches or two\nworkers | A JVM operator whose setting refers to the name fails, and so\ndoes a Python read of it; any other operator and Loop End go on, Loop\nEnd with the first stamped state | The second value fails where it\narrives, at any body operator for a loop's state and at Loop End for any\nstate of its loop, and Loop End holds the region |\n| A body operator's `process_state` returns None for the loop's state |\nNothing is sent; when no state of the loop reaches Loop End, the loop\nstops after one iteration with no error | The loop's state goes on\nunchanged |\n| A value a body operator sends when its input ends | Loop End sends it\non, out of the loop, so the update and the condition never see it | The\nupdate and the condition read it, and it stays inside the loop |\n| What Loop End saves for the next iteration | Everything the update's\nnamespace holds after it runs | Loop Start's names and the names the\nupdate binds |\n| Loop Start sets `score = 0`, and the body sends its score | Loop End\nreads Loop Start's 0 and never the body's score | Loop End fails: `loop\nvariable score got two different values in one iteration, 0 and 3: ...`;\nleave `score` out of Loop Start |\n| A module, function or class the update or Loop Start's initialization\ndefines or imports | Sent and saved like values, which fails: \"State\nvalue of type module is not JSON serializable\" | Usable where it is\ndefined, the initialization's in Loop Start's output and the update's in\nthe update and the condition, but neither sent nor saved |\n| A state without the If's condition | The If fails: \"key not found:\neven\" | The If passes it on and keeps its route; once a state has\narrived, a tuple fails while none carried the condition, naming the\nCondition State |\n| A variable set to None, through a JVM operator | Dropped from the\nstate | Kept |\n\nImplementation notes:\n\n- `DataProcessor.scala` and `main_loop.py` (`MainLoop`) keep each\nworker's values per depth and the names seen per depth and input port,\ntake a loop's state write-once on arrival (`takeLoopState`,\n`_take_loop_state`), and build what a body operator sends on, checking\n`process_state`'s output against the values held (`loopStateToSend`,\n`_loop_state_to_send`). Values are compared by `State.sameValue` and\n`same_value` (`state.py`), which `StateReferenceBinding` and\n`Operator.register_state` also use; #9359's check after binding\n(`_same_on_the_jvm`) takes NaN for NaN too. The arrival and output\nchecks use one write-once loop (`holdOnce`; `_check_once` and\n`_merge_once`). `MainLoop` hands `process_state` a deep copy of a loop's\nstate. States without a stamp take main's path.\n- `main_loop.py`: Loop End merges its loop's states into one dict as\nthey arrive, pops `__loop_variables__` at EndChannel before the update\nruns, and saves Loop Start's names and `bound_names` in the loop's\ncheckpoint (`_next_iteration_state`). It records a state's stamp before\nmerging it, so a conflict is not also taken for a lost envelope. When\nthe checkpoint replaces a continued Loop Start's variables, Loop Start\nkeeps the modules, functions and classes its initialization defined,\nwhich are never saved, for its output.\n- `operator.py`: Loop Start's state lists its names under\n`LOOP_VARIABLES` (`__loop_variables__`) and leaves definitions out\n(`without_definitions`); `run_update` records the names the update binds\n(`bound_names`).\n- `IfOpExec.scala`: the pass-through, the route by the last state that\ncarried the condition, and the errors naming the Condition State.\n- `State.scala`: `NullNode` for null values, and `sameValue`, moved out\nof `DataProcessor`.\n\n### Any related issues, documentation, discussions?\n\nCloses #9365, with write-once loop variables in place of the message ids\nand the later-value-wins rule it proposes; its first example runs with\n`score` left out of Loop Start.\n\n### How was this PR tested?\n\nRun against main's code (9834009676), the tests this PR adds or changes\nfail as follows. In Python, 96 of the 178 tests in `test_main_loop.py`\n(91 of 150) and `test_loop_operators.py` (5 of 28) fail, every one a\ntest this PR adds or changes, and so do 10 of the 15 cases this PR adds\nto `test_operator.py` and the one it adds to `test_data_processor.py`:\ncopies are processed again; a second value, or a `process_state` that\nchanges a loop variable, also inside a list or a dict, passes; an\noperator registers two NaNs of one name as two values, before and after\nbinding, and `False` and `0` as one value before binding; a loop's state\nstops at a `process_state` that returns None; a body operator sends what\n`process_state` returns, so its new names go on without the loop's state\nand a numpy value it computes again cannot be written; Loop End sends a\nbody operator's state out of the loop instead of reading it; Loop\nStart's state has no list of its names; Loop End saves everything its\nupdate's namespace holds; and a continued Loop Start loses the modules,\nfunctions and classes its initialization defined. On the JVM, 12 of the\n30 `DataProcessorSpec` cases, 4 of the 19 If specs, `StateSpec`'s null\ncase and `StateReferenceBindingSpec`'s NaN case fail.\n\nWhat the tests cover:\n\n- `test_main_loop.py`: a copy dropped per input port; a second value,\n`2` after `1` or `0` after `False`, failing on arrival, naming it, with\nnothing of it registered, processed or sent, and the worker paused; one\nname at two depths as two variables; a `process_state` that changes a\nloop variable failing and sending nothing, in a new State, in place, in\nplace returning None, or inside a list or a dict in place, where a later\ncopy adds no error; a name `process_state` deletes with `del`, `pop` or\n`clear` still going on; the loop's state going on when `process_state`\nreturns None, hands it back, or returns equal values and a new name,\nwith the value the worker holds (`2`, not `2.0`), and not for a state\nwithout a stamp; a name a body operator adds held from then on; a NaN\nloop variable, at top level or inside a list or a dict, passing a body\noperator, its copies taken as one at the next operator and at Loop End,\nand a NaN `process_state` computes again counting as the same value; a\nNaN that Loop Start feeds to both ports of a two-input worker read there\nwithout error; a `process_state` that turns a boolean into a number\n(`False` into `0`, `True` into `1` or `1.0`, inside a list too, or\n`False` into a numpy array of `0`) failing, while a numpy boolean, a\nnumpy array of one boolean, a numpy NaN or a tuple for a list repeats\nthe value; a `process_state` that raises sending nothing; states without\na stamp processed as before; a name one branch adds read where the\nbranches meet, in either order; a two-input worker processing Loop\nStart's state once on each port, holding no name `process_state` added\nbefore it had output ports, reading a name added only on its first port\nwithout sending it on, and failing on two values across its ports; an\ninner Loop End resetting its output once for the enclosing loop's\nstates. At Loop End: copies and additions merged; two branches' new\nnames read in all six orders; a loop variable read with the type Loop\nStart gave it whichever state arrives first; a conflict reported and the\nregion held, for #9365's loop with `score = 0` in Loop Start in either\norder and for two branches adding one name with two values, `1` and `2`,\n`False` and `0`, or `[]` and `{}`, in all six orders; Loop Start's\nlisted names and the names the update binds saved, and only the latter\nwithout the list; a body value saved only when the update binds it, and\nan update that rebinds the body's `score` failing in the next iteration,\nnaming it; imports, definitions, `__annotations__` and `__doc__` left\nout; an iteration forgotten once its back-edge is written; a continued\nLoop Start keeping what its initialization defined while the checkpoint\nreplaces its variables. A stopping loop whose first UDF divides `err` by\n10 in `process_state` fails there, naming `err`; written with new names\nit reads `diverged` once from two workers and runs its 3 iterations;\n#9365's stopping loop with the body's `score` stops when the score drops\nfrom 0.5 to 0.4. Through the real threads, a loop's state goes on ahead\nof a tuple when `process_state` returns None.\n- `test_operator.py`: an operator registering copies that carry NaN, at\ntop level or inside a list or a dict, as one value, a NaN and a number\nas two, and `False` and `0`, `True` and `1` or `1.0` of one name as two,\nalso inside a list or a dict; after binding, a copy of NaN taken as the\nsame value for a number or a text property, and a number as another.\n- `test_data_processor.py`: a copy of a NaN on a second port, after the\nfirst tuple bound the variable, processed with no error.\n- `test_loop_operators.py`: Loop Start's state lists its names under\n`__loop_variables__`, leaving out definitions and names that start and\nend with two underscores; the update records the names it binds at top\nlevel and no name bound only in a generator, a comprehension, a function\nor a branch that did not run.\n- `DataProcessorSpec`: a second value of a name, unstamped (main's\ncase), after the first tuple, or with no setting referring to it,\nfailing; a copy dropped per port; one name at two depths; a\n`processState` that changes a loop variable failing and sending nothing;\nthe loop's state sent on with the names `processState` adds and with `n`\nas the `2L` the worker holds when `processState` returns `2.0`, and a\nlater state giving an added name another value failing; two copies taken\nas one when they carry byte arrays inside a map and a list, or NaN at\ntop level and inside a list; an empty list and an empty map of one name\nfailing; a two-input worker holding no name `processState` added before\nit had output ports; states without a stamp processed as before; the\nloop's state sent on when `processState` returns None, and nothing when\nit throws. The built-in If, run as the engine runs it: one state with\nthe condition an operator added, routed to True and sent once to each\nreceiver; Loop Start's state processed once on each port and a further\ncopy dropped; a condition added on the Condition branch only; and\noutside a loop.\n- `IfOpExecSpec`: a state without the condition is passed on and keeps\nthe route; the errors name the Condition State.\n- `StateSpec`: null values survive `State`'s JSON, nested ones too.\n- `StateReferenceBindingSpec`: copies that carry NaN taken as one value,\na NaN and a number as two, and `false` and `0` of one name failing.\n- `LoopIntegrationSpec`: #9365's stopping loop past a Limit, with\n`score` left out of Loop Start; a UDF where two branches meet processes\nLoop Start's state once per iteration; a Filter binds `$score`, which\nthe body sends, before its first row in each iteration; a branch adding\n`doubled = x * 2` meets Loop Start's unchanged state at Loop End; an\nouter body adds `half = lr // 2` before an inner loop and the outer\nupdate moves it into `lr`; an If whose Condition port gets the loop's\nstate; and a HashJoin whose build side a body operator feeds.\n\n```\nsbt \"WorkflowCore/testOnly org.apache.texera.amber.core.state.* org.apache.texera.amber.core.executor.* org.apache.texera.amber.util.ArrowUtilsSpec\"\n# 127 passed\nsbt \"WorkflowExecutionService/testOnly org.apache.texera.amber.engine.architecture.worker.DataProcessorSpec org.apache.texera.amber.engine.common.ambermessage.DataPayloadSpec org.apache.texera.amber.engine.architecture.messaginglayer.OutputManagerSpec org.apache.texera.amber.engine.architecture.pythonworker.PythonProxyClientSpec org.apache.texera.amber.engine.architecture.pythonworker.PythonProxyServerSpec org.apache.texera.amber.engine.architecture.worker.managers.InputPortMaterializationReaderThreadSpec org.apache.texera.amber.engine.architecture.worker.promisehandlers.EndChannelHandlerSpec org.apache.texera.amber.engine.architecture.worker.promisehandlers.StartChannelHandlerSpec org.apache.texera.amber.engine.architecture.messaginglayer.NetworkInputGatewaySpec org.apache.texera.amber.engine.architecture.sendsemantics.partitioners.NetworkOutputBufferSpec org.apache.texera.amber.engine.architecture.sendsemantics.partitioners.PartitionersSpec\"\n# 147 passed, 1 pending (NetworkOutputBufferSpec's pendingUntilFixed, as on main), with the hadoop Iceberg catalog\nsbt \"WorkflowOperator/testOnly org.apache.texera.amber.operator.ifStatement.*\"\n# 19 passed\nsbt \"WorkflowExecutionService/testOnly org.apache.texera.amber.engine.e2e.LoopIntegrationSpec\"\n# 21 passed: main's 14 cases and the 7 this PR adds\nsbt \"WorkflowCore/scalafmtCheckAll\" \"WorkflowOperator/scalafmtCheckAll\" \"WorkflowExecutionService/scalafmtCheckAll\" \"WorkflowCore/scalafixAll --check\" \"WorkflowOperator/scalafixAll --check\" \"WorkflowExecutionService/scalafixAll --check\"\n# clean\ncd amber && pytest src/test/python/core\n# 1706 passed, 9 skipped, 1 xfailed; 5 failed and 8 errors, all Windows-only (`test_tuple`'s hash, 2 expression-evaluator cases) or local Iceberg catalog setup (9 in test_iceberg_document.py, 1 REST catalog)\nruff check src/main/python src/test/python && ruff format --check src/main/python src/test/python\n# clean\n```\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (Claude Opus 5.5)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+          "timestamp": "2026-12-11T22:22:31Z",
+          "url": "https://github.com/apache/texera/commit/c10aada9779467f4da6757bbd1641027648253cb"
+        },
+        "date": 1797079579440,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=8",
+            "value": 10187.114,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=8",
+            "value": 12867.268,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=8",
+            "value": 15208.584,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=8",
+            "value": 57066.082,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=8",
+            "value": 64450.409,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=8",
+            "value": 69226.961,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=8",
+            "value": 520576.122,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=8",
+            "value": 552113.832,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=8",
+            "value": 572526.382,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=64",
+            "value": 8167.028,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=64",
+            "value": 9664.663,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=64",
+            "value": 11605.051,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=64",
+            "value": 56024.9,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=64",
+            "value": 62435.994,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=64",
+            "value": 81742.374,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=64",
+            "value": 523023.427,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=64",
+            "value": 556317.882,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=64",
+            "value": 566896.771,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=512",
+            "value": 7613.355,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=512",
+            "value": 10616.307,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=512",
+            "value": 11469.561,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=512",
+            "value": 55701.808,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=512",
+            "value": 62073.056,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=512",
+            "value": 75251.76,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=512",
+            "value": 525414.878,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=512",
+            "value": 558054.383,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=512",
+            "value": 611274.289,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=8",
+            "value": 9182.642,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=8",
+            "value": 11905.264,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=8",
+            "value": 13434.908,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=8",
+            "value": 67755.062,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=8",
+            "value": 77728.308,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=8",
+            "value": 82870.002,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=8",
+            "value": 665721.597,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=8",
+            "value": 705178.812,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=8",
+            "value": 731708.01,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=64",
+            "value": 8846.306,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=64",
+            "value": 11769.49,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=64",
+            "value": 13609.225,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=64",
+            "value": 67600.418,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=64",
+            "value": 76710.777,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=64",
+            "value": 86030.316,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=64",
+            "value": 668394.937,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=64",
+            "value": 712134.456,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=64",
+            "value": 750944.521,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=512",
+            "value": 8570.092,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=512",
+            "value": 11421.605,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=512",
+            "value": 13967.302,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=512",
+            "value": 70109.42,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=512",
+            "value": 79805.564,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=512",
+            "value": 84117.055,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=512",
+            "value": 679043.609,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=512",
+            "value": 727286.589,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=512",
+            "value": 768482.855,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=8",
+            "value": 14699.393,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=8",
+            "value": 17360.35,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=8",
+            "value": 20706.108,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=8",
+            "value": 129114.824,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=8",
+            "value": 136971.131,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=8",
+            "value": 142928.025,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=8",
+            "value": 1276049.216,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=8",
+            "value": 1325879.247,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=8",
+            "value": 1356469.423,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=64",
+            "value": 14870.846,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=64",
+            "value": 16877.017,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=64",
+            "value": 18323.05,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=64",
+            "value": 131727.523,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=64",
+            "value": 143174.247,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=64",
+            "value": 156321.43,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=64",
+            "value": 1294923.709,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=64",
+            "value": 1339972.726,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=64",
+            "value": 1358286.717,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=512",
+            "value": 16370.108,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=512",
+            "value": 19902.061,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=512",
+            "value": 23432.591,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=512",
+            "value": 136695.951,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=512",
+            "value": 147251.39,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=512",
+            "value": 156275.725,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=512",
+            "value": 1387369.914,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=512",
+            "value": 1426979.7,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=512",
+            "value": 1477004.566,
             "unit": "us"
           }
         ]
