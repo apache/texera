@@ -149,9 +149,8 @@ object AccessControlResource extends LazyLogging {
   }
 
   // Phase 1 agent authorization: authenticate the JWT and require a
-  // REGULAR/ADMIN role. Any such user may reach any agent for now; per-agent
-  // ownership is deferred (see #5302 / #5561). On success, return the user
-  // identity headers for future per-agent authorization in agent-service.
+  // REGULAR/ADMIN role. Per-agent ownership is enforced in agent-service; on
+  // success, forward the user identity headers downstream.
   private def checkAgentAccess(
       uriInfo: UriInfo,
       headers: HttpHeaders,

@@ -61,6 +61,7 @@ import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.error.ErrorUtils.{mkConsoleMessage, mkPrintConsoleMessage, safely}
 
 import java.util.concurrent.LinkedBlockingQueue
+import scala.collection.mutable
 
 class DataProcessor(
     actorId: ActorVirtualIdentity,
@@ -73,6 +74,20 @@ class DataProcessor(
 
   /** The executor whose loop-variable references `bindStateReferences` has bound. */
   @transient private var executorWithBoundReferences: OperatorExecutor = _
+
+  /**
+    * The loop variables of the iteration this worker runs, which a loop's states (the ones stamped
+    * with their Loop Start) carried, or the operator's `processState` added to one: each name's
+    * value, per depth (`loopCounter`). A worker runs one iteration, as each iteration re-executes
+    * its regions on new workers. See `takeLoopState`.
+    */
+  private val loopValues = mutable.Map[Long, mutable.Map[String, Any]]()
+
+  /**
+    * Per depth and input port, the names the loop's states that arrived there carried: a loop's
+    * state that brings none new is a copy.
+    */
+  private val loopNames = mutable.Map[(Long, Int), mutable.Set[String]]()
 
   def initTimerService(adaptiveBatchingMonitor: WorkerTimerService): Unit = {
     this.adaptiveBatchingMonitor = adaptiveBatchingMonitor
@@ -98,7 +113,7 @@ class DataProcessor(
     * provide API for actor to get stats of this operator
     */
   def collectStatistics(): WorkerStatistics =
-    statisticsManager.getStatistics(executor)
+    statisticsManager.getStatistics()
 
   /**
     * `OperatorExecutor.bindStateReferences`, before the executor first sees data or finishes; after
@@ -143,20 +158,101 @@ class DataProcessor(
       loopStartId: String
   ): Unit = {
     try {
-      // Before processState, which then sees the loop variables written into the setting.
-      executor.registerState(state, loopCounter)
-      val outputState = executor.processState(state, port)
-      if (outputState.isDefined) {
+      // A loop's state is taken write-once first: one that gives a name this worker holds another
+      // value throws here, and a copy is dropped. Other states are processed as they come.
+      if (loopStartId.isEmpty || takeLoopState(state, port, loopCounter)) {
+        // Before processState, which then sees the loop variables written into the setting.
+        executor.registerState(state, loopCounter)
+        val outputState = executor.processState(state, port)
         // Carry the incoming loop envelope through unchanged: loop operators
         // are Python-only, so a JVM operator inside a loop body only ever
         // forwards the envelope (the +1/-1 bookkeeping lives in the Python
-        // runtime's _process_state_frame).
-        outputManager.emitState(outputState.get, loopCounter, loopStartId)
+        // runtime's _process_state_frame). A body operator sends its loop's
+        // state on whatever processState returns.
+        if (loopStartId.nonEmpty) {
+          outputManager.emitState(
+            loopStateToSend(state, outputState, loopCounter),
+            loopCounter,
+            loopStartId
+          )
+        } else if (outputState.isDefined) {
+          outputManager.emitState(outputState.get, loopCounter, loopStartId)
+        }
       }
     } catch safely {
       case e =>
         handleExecutorException(e)
     }
+  }
+
+  /**
+    * Takes a loop's state that arrived at depth `loopCounter` on input port `port` into this
+    * worker's loop variables, write-once: throws, naming the variable, when it gives a name the
+    * worker holds at that depth another value, and otherwise adds the names it does not hold.
+    * Returns whether to process it: not when it is a copy, every name it carries having arrived on
+    * this port at this depth before. The first state on a port is processed, even when the worker
+    * holds all of its values: an operator that reads one input port before another, before it has
+    * output ports, sends what it processes on the first port to no one.
+    */
+  private[this] def takeLoopState(state: State, port: Int, loopCounter: Long): Boolean = {
+    holdOnce(loopValues.getOrElseUpdate(loopCounter, mutable.Map()), state.values) {
+      (name, earlier, later) =>
+        new IllegalStateException(
+          s"loop variable $name got two different values in one iteration, $earlier and $later: " +
+            "a loop's variables must not change inside its body"
+        )
+    }
+    loopNames.get((loopCounter, port)) match {
+      case Some(names) if state.values.keySet.subsetOf(names) => false
+      case _ =>
+        loopNames.getOrElseUpdate((loopCounter, port), mutable.Set()) ++= state.values.keys
+        true
+    }
+  }
+
+  /**
+    * What a body operator sends on for a loop's state it processed at depth `loopCounter`: the state
+    * as it arrived, with the names `processState`'s output adds, so the operators after it and the
+    * Loop End get the loop's variables whatever `processState` returns, and a body operator can add
+    * names but not drop them. Throws, naming the variable, when the output gives a name the worker
+    * holds at that depth another value: a loop's variables do not change inside its body. Every
+    * name the worker holds goes on with the value it holds, so an equal value of another type (2.0
+    * for 2) changes nothing. The names the output adds are held from now on, so a later state that
+    * gives one of them another value fails on arrival; but what the worker sends before it has
+    * output ports reaches no one (an operator that reads one input port before another), so the
+    * names added then are not held, and `processState` may give them another value on the next
+    * port.
+    */
+  private[this] def loopStateToSend(
+      state: State,
+      outputState: Option[State],
+      loopCounter: Long
+  ): State = {
+    val values = loopValues.getOrElseUpdate(loopCounter, mutable.Map())
+    val sent =
+      state.values ++ outputState.filterNot(_ eq state).fold(Map.empty[String, Any])(_.values)
+    holdOnce(values, sent, hold = !outputManager.isMissingOutputPort) { (name, earlier, later) =>
+      new IllegalStateException(
+        s"processState changed loop variable $name from $earlier to $later: a loop's variables " +
+          "must not change inside its body; send the new value under a new name"
+      )
+    }
+    State(sent.map { case (name, value) => name -> values.getOrElse(name, value) })
+  }
+
+  /**
+    * Checks `entries` against the loop variables `values` holds at one depth, write-once: throws
+    * `error(name, held, new)` for the first name `values` holds with another value, before anything
+    * is added, and otherwise, when `hold`, adds the names `values` lacks.
+    */
+  private[this] def holdOnce(
+      values: mutable.Map[String, Any],
+      entries: Map[String, Any],
+      hold: Boolean = true
+  )(error: (String, Any, Any) => Throwable): Unit = {
+    for ((name, value) <- entries; earlier <- values.get(name) if !State.sameValue(earlier, value))
+      throw error(name, earlier, value)
+    if (hold) entries.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
   }
 
   /** transfer one tuple from iterator to downstream.

@@ -20,10 +20,6 @@
 package org.apache.texera.amber.engine.e2e
 
 import com.twitter.util.Duration
-import org.apache.pekko.actor.{ActorSystem, Props}
-import org.apache.pekko.testkit.{ImplicitSender, TestKit}
-import org.apache.pekko.util.Timeout
-import org.apache.texera.amber.clustering.SingleNodeListener
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
@@ -32,23 +28,26 @@ import org.apache.texera.amber.core.workflow.{
   WorkflowContext,
   WorkflowSettings
 }
-import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.e2e.TestUtils.{
   buildWorkflow,
-  cleanupWorkflowExecutionData,
-  initiateTexeraDBForTestCases,
   runWorkflowAndReadResults,
-  setUpWorkflowExecutionData,
   workflowContext
 }
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
 import org.apache.texera.amber.operator.filter.{
   ComparisonType,
   FilterPredicate,
   SpecializedFilterOpDesc
 }
+import org.apache.texera.amber.operator.hashJoin.{HashJoinOpDesc, JoinType}
+import org.apache.texera.amber.operator.ifStatement.IfOpDesc
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
+import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.SVRTrainer.{
+  SklearnAdvancedSVRParameters,
+  SklearnAdvancedSVRTrainerOpDesc
+}
+import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.HyperParameters
 import org.apache.texera.amber.operator.sleep.SleepOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
@@ -56,10 +55,6 @@ import org.apache.texera.amber.operator.union.UnionOpDesc
 import org.apache.texera.amber.tags.IntegrationTest
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.scalatest.flatspec.AnyFlatSpecLike
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach, Outcome, Retries}
-
-import scala.concurrent.duration.DurationInt
 
 /**
   * End-to-end loop tests: run a real TextInput -> LoopStart -> LoopEnd workflow
@@ -95,41 +90,14 @@ import scala.concurrent.duration.DurationInt
   *
   * Tagged @IntegrationTest because it spawns Python workers; routed to the
   * `amber-integration` CI job.
+  *
+  * `specId` 6 keeps the seeded user/workflow/version/execution rows (and the
+  * context's workflow/execution ids) apart from the other integration suites
+  * running against the shared test database (#5888); 1-5 are taken by the
+  * other e2e/integration specs (5 by MultiRegionWorkflowIntegrationSpec).
   */
 @IntegrationTest
-class LoopIntegrationSpec
-    extends TestKit(ActorSystem("LoopIntegrationSpec", AmberRuntime.pekkoConfig))
-    with ImplicitSender
-    with AnyFlatSpecLike
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach
-    with Retries {
-
-  override def withFixture(test: NoArgTest): Outcome =
-    withRetry { super.withFixture(test) }
-
-  implicit val timeout: Timeout = Timeout(5.seconds)
-
-  // Unique per-suite id so the seeded user/workflow/version/execution rows
-  // (and the context's workflow/execution ids) don't collide with the other
-  // integration suites running against the shared test database (#5888).
-  // 1-4 and 5 are taken by the other e2e/integration specs (5 by
-  // MultiRegionWorkflowIntegrationSpec), so this suite uses 6.
-  private val specId = 6
-
-  override protected def beforeEach(): Unit = setUpWorkflowExecutionData(specId)
-
-  override protected def afterEach(): Unit = cleanupWorkflowExecutionData(specId)
-
-  override def beforeAll(): Unit = {
-    system.actorOf(Props[SingleNodeListener](), "cluster-info")
-    Class.forName("org.postgresql.Driver")
-    initiateTexeraDBForTestCases()
-  }
-
-  override def afterAll(): Unit = {
-    TestKit.shutdownActorSystem(system)
-  }
+class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec", specId = 6) {
 
   // Loops require MATERIALIZED execution mode (the cross-region state channel
   // is the loop back-edge). Built on the suite's specId so the context's
@@ -193,6 +161,22 @@ class LoopIntegrationSpec
   private def sleep(seconds: Int): SleepOpDesc = {
     val op = new SleepOpDesc()
     op.sleepTime = seconds
+    op
+  }
+
+  /**
+    * An SVM regressor fitting the sales CSV's Unit Cost on its Unit Price, with one hyperparameter
+    * row: `C = c`. A Python operator whose code the descriptor generates before the loop runs; its
+    * `Parameters` output column records each fit's hyperparameters as text ("C = 2.0,").
+    */
+  private def svrTrainer(c: String): SklearnAdvancedSVRTrainerOpDesc = {
+    val op = new SklearnAdvancedSVRTrainerOpDesc()
+    val row = new HyperParameters[SklearnAdvancedSVRParameters]()
+    row.parameter = SklearnAdvancedSVRParameters.C
+    row.value = c
+    op.paraList = List(row)
+    op.selectedFeatures = List("Unit Price")
+    op.groundTruthAttribute = "Unit Cost"
     op
   }
 
@@ -278,8 +262,128 @@ class LoopIntegrationSpec
     op
   }
 
+  /** A pass-through Python UDF that publishes the row it saw as `score` when its input ends. */
+  private def scoringPythonUDF(): PythonUDFOpDescV2 = {
+    val op = new PythonUDFOpDescV2()
+    op.code = """from pytexera import *
+                |
+                |class ProcessTupleOperator(UDFOperatorV2):
+                |
+                |    @overrides
+                |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+                |        self.score = int(tuple_["line"])
+                |        yield tuple_
+                |
+                |    @overrides
+                |    def produce_state_on_finish(self, port: int) -> Optional[State]:
+                |        return State({"score": self.score})
+                |""".stripMargin
+    op.workers = 1
+    op.retainInputColumns = true
+    op
+  }
+
+  /** A pass-through Python UDF that adds one row for each state its process_state runs on. */
+  private def stateCountingPythonUDF(): PythonUDFOpDescV2 = {
+    val op = new PythonUDFOpDescV2()
+    op.code = """from pytexera import *
+                |
+                |class ProcessTupleOperator(UDFOperatorV2):
+                |
+                |    @overrides
+                |    def open(self) -> None:
+                |        self.states = 0
+                |
+                |    @overrides
+                |    def process_state(self, state: State, port: int) -> Optional[State]:
+                |        self.states += 1
+                |        return state
+                |
+                |    @overrides
+                |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+                |        yield tuple_
+                |
+                |    @overrides
+                |    def on_finish(self, port: int) -> Iterator[Optional[TupleLike]]:
+                |        for _ in range(self.states):
+                |            yield Tuple({"line": "state"})
+                |""".stripMargin
+    op.workers = 1
+    op.retainInputColumns = true
+    op
+  }
+
+  /** A pass-through Python UDF whose process_state adds `doubled`, twice the loop variable `x`. */
+  private def doublingPythonUDF(): PythonUDFOpDescV2 = {
+    val op = new PythonUDFOpDescV2()
+    op.code = """from pytexera import *
+                |
+                |class ProcessTupleOperator(UDFOperatorV2):
+                |
+                |    @overrides
+                |    def process_state(self, state: State, port: int) -> Optional[State]:
+                |        return State({"doubled": state["x"] * 2})
+                |
+                |    @overrides
+                |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+                |        yield tuple_
+                |""".stripMargin
+    op.workers = 1
+    op.retainInputColumns = true
+    op
+  }
+
+  /**
+    * A pass-through Python UDF whose process_state adds `half`, half the loop variable `lr`, when
+    * `lr` is there.
+    */
+  private def halfAddingPythonUDF(): PythonUDFOpDescV2 = {
+    val op = new PythonUDFOpDescV2()
+    op.code = """from pytexera import *
+                |
+                |class ProcessTupleOperator(UDFOperatorV2):
+                |
+                |    @overrides
+                |    def process_state(self, state: State, port: int) -> Optional[State]:
+                |        if "lr" in state:
+                |            return State({"half": state["lr"] // 2})
+                |        return state
+                |
+                |    @overrides
+                |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+                |        yield tuple_
+                |""".stripMargin
+    op.workers = 1
+    op.retainInputColumns = true
+    op
+  }
+
   private def link(from: LogicalOp, to: LogicalOp): LogicalLink =
     LogicalLink(from.operatorIdentifier, PortIdentity(), to.operatorIdentifier, PortIdentity())
+
+  private def portLink(from: LogicalOp, fromPort: Int, to: LogicalOp, toPort: Int): LogicalLink =
+    LogicalLink(
+      from.operatorIdentifier,
+      PortIdentity(fromPort),
+      to.operatorIdentifier,
+      PortIdentity(toPort)
+    )
+
+  /** Run the loop workflow and return the lines the Loop End `end` materialized, sorted. */
+  private def runAndGetLines(
+      operators: List[LogicalOp],
+      links: List[LogicalLink],
+      end: LogicalOp
+  ): List[String] =
+    runWorkflowAndReadResults(
+      system,
+      buildWorkflow(operators, links, materializedContext()),
+      List(end.operatorIdentifier),
+      _.get().toList,
+      Duration.fromSeconds(90)
+    ).getOrElse(end.operatorIdentifier, Nil)
+      .map(_.getField[String]("line"))
+      .sorted
 
   /** Run the loop workflow and return the (line, i) rows the Loop End `end` materialized, sorted. */
   private def runAndGetLinesWithLoopVariable(
@@ -392,6 +496,130 @@ class LoopIntegrationSpec
     )
   }
 
+  it should "read a $i loop-variable reference in a Python-generated operator's property on every iteration" in {
+    // Sales CSV -> LoopStart(i = 1 / table) -> SVR trainer(C = $i) -> LoopEnd(i <= 3).
+    //
+    // The trainer's Python is generated before the loop runs. pyb renders the C value "$i" as an
+    // expression the operator evaluates when it trains, and because the trainer sits inside the
+    // block, the compiler had that expression read `i` from the iteration's state message
+    // (self.loop_variable_text('i')), which the region's input reader replays before the tuples.
+    // LoopStart hands the whole table to both inputs (training, then parameter) every iteration,
+    // so each iteration fits once and the LoopEnd accumulates one row per iteration, its
+    // Parameters naming the C that fit used. The literal "$i" would fail float("$i") and fail
+    // the run; a reference that never rebinds to the new i would repeat one C.
+    val src = TestOperators.smallCsvScanOpDesc()
+    val start = loopStart("i = 1", "table")
+    val trainer = svrTrainer("$i")
+    val end = loopEnd("i += 1", "i <= 3")
+    val results = runWorkflowAndReadResults(
+      system,
+      buildWorkflow(
+        List(src, start, trainer, end),
+        List(
+          link(src, start),
+          link(start, trainer),
+          LogicalLink(
+            start.operatorIdentifier,
+            PortIdentity(),
+            trainer.operatorIdentifier,
+            PortIdentity(1)
+          ),
+          link(trainer, end)
+        ),
+        materializedContext()
+      ),
+      List(end.operatorIdentifier),
+      _.get().toList,
+      Duration.fromSeconds(90)
+    )
+    val parameters =
+      results.getOrElse(end.operatorIdentifier, Nil).map(_.getField[String]("Parameters")).sorted
+    assert(
+      parameters == List("C = 1.0,", "C = 2.0,", "C = 3.0,"),
+      s"each iteration's fit must use its own i as C: got $parameters"
+    )
+  }
+
+  /** Run the loop workflow and return the charts (html-content) the Loop End `end` materialized. */
+  private def runAndGetCharts(
+      operators: List[LogicalOp],
+      links: List[LogicalLink],
+      end: LogicalOp
+  ): List[String] =
+    runWorkflowAndReadResults(
+      system,
+      buildWorkflow(operators, links, materializedContext()),
+      List(end.operatorIdentifier),
+      _.get().toList,
+      Duration.fromSeconds(90)
+    ).getOrElse(end.operatorIdentifier, Nil).map(_.getField[String]("html-content"))
+
+  /** Each number or true/false value of `key` in a chart's figure JSON, in order. */
+  private def figureValues(chart: String, key: String): List[String] =
+    s""""$key":([0-9A-Za-z.+-]+)""".r.findAllMatchIn(chart).map(_.group(1)).toList
+
+  it should "read a $o loop-variable reference in a Python-generated operator's number property on every iteration" in {
+    // Sales CSV -> LoopStart(o = 0.25 / table) -> Radar Chart(fill opacity = $o)
+    //   -> LoopEnd(o += 0.25 / o <= 0.75).
+    //
+    // The chart's Python is generated before the loop runs, from probe values in the opacity's
+    // place. It writes the opacity into the code as it is, so inside the block the compiler had
+    // the code read it from the iteration's state message instead
+    // (self.loop_variable_value('o', 'number')). Each iteration draws one chart, every trace of
+    // which carries that iteration's o, and the LoopEnd accumulates the 3 charts. The opacity the
+    // code was generated with would draw every chart alike; an o that never rebinds to the new
+    // value would repeat one.
+    val src = TestOperators.smallCsvScanOpDesc()
+    val start = loopStart("o = 0.25", "table")
+    val chart = objectMapper.readValue(
+      """{"operatorType":"RadarChart","nameColumn":"Region",
+        |"valueColumns":["Unit Price","Unit Cost"],"fillOpacity":"$o"}""".stripMargin,
+      classOf[LogicalOp]
+    )
+    val end = loopEnd("o += 0.25", "o <= 0.75")
+    val opacities = runAndGetCharts(
+      List(src, start, chart, end),
+      List(link(src, start), link(start, chart), link(chart, end)),
+      end
+    ).map(figureValues(_, "opacity").distinct).sortBy(_.mkString)
+    assert(
+      opacities == List(List("0.25"), List("0.5"), List("0.75")),
+      s"each iteration's chart must use its own o as the opacity: got $opacities"
+    )
+  }
+
+  it should "read a $legend loop-variable reference in a Python-generated operator's true/false property on every iteration" in {
+    // Sales CSV -> LoopStart(i = 0, legend = True / table.head(i + 1))
+    //   -> Radar Plot(show legend = $legend) -> LoopEnd(i += 1, legend = not legend / i < 2).
+    //
+    // The plot's Python holds show_legend = True or False, the property as Python writes it; inside
+    // the block the code reads it from the iteration's state message instead
+    // (self.loop_variable_value('legend', 'boolean')). Iteration i plots i + 1 rows, one trace
+    // each, so a plot's trace count (its "theta" lists; plotly's template names the trace type
+    // once more) tells which iteration drew it: the first iteration's plot shows its legend and
+    // the second's does not. The placeholder false would hide both legends, a legend that never
+    // rebinds to the new value would show both, and a value read the wrong way round would swap
+    // them.
+    val src = TestOperators.smallCsvScanOpDesc()
+    val start = loopStart("i = 0\nlegend = True", "table.head(i + 1)")
+    val plot = objectMapper.readValue(
+      """{"operatorType":"RadarPlot","selectedAttributes":["Unit Price","Unit Cost"],
+        |"linePattern":"solid","showLegend":"$legend"}""".stripMargin,
+      classOf[LogicalOp]
+    )
+    val end = loopEnd("i += 1\nlegend = not legend", "i < 2")
+    val legends = runAndGetCharts(
+      List(src, start, plot, end),
+      List(link(src, start), link(start, plot), link(plot, end)),
+      end
+    ).map(chart => "\"theta\":".r.findAllMatchIn(chart).size -> figureValues(chart, "showlegend"))
+      .sortBy(_._1)
+    assert(
+      legends == List(1 -> List("true"), 2 -> List("false")),
+      s"each iteration's plot, by its trace count, must use its own legend: got $legends"
+    )
+  }
+
   it should "bind a $n loop-variable reference in a JVM operator's number setting on every iteration" in {
     // TextInput(3 rows) -> LoopStart(n = 1 / table) -> Limit($n)
     //   -> LoopEnd(n += 1 / n <= len(table)).
@@ -411,6 +639,27 @@ class LoopIntegrationSpec
       s"Limit($$n) must pass n rows on iterations n = 1, 2, 3: expected 6, got $endRows " +
         s"(all: $materialized)"
     )
+  }
+
+  it should "bind an enclosing variable on every inner iteration" in {
+    val src = textInput("1\n2")
+    val outerStart = loopStart("k = 1", "table")
+    val innerStart = loopStart("j = 1", "table")
+    val filter = filterEquals("line", "$k")
+    val innerEnd = loopEnd("j += 1", "j <= 2")
+    val outerEnd = loopEnd("k += 1", "k <= 2")
+    val operators = List(src, outerStart, innerStart, filter, innerEnd, outerEnd)
+    val links = operators.zip(operators.tail).map { case (from, to) => link(from, to) }
+    val rows = runWorkflowAndReadResults(
+      system,
+      buildWorkflow(operators, links, materializedContext()),
+      List(innerEnd.operatorIdentifier, outerEnd.operatorIdentifier),
+      _.get().map(_.getField[String]("line")).toList,
+      Duration.fromSeconds(90)
+    )
+
+    assert(rows(outerEnd.operatorIdentifier) == List("1", "1", "2", "2"))
+    assert(rows(innerEnd.operatorIdentifier) == List("2", "2"))
   }
 
   it should "bind the inner loop's variable where it shadows the outer loop's of the same name" in {
@@ -532,11 +781,11 @@ class LoopIntegrationSpec
     // The UDF emits boundary state via produce_state_on_finish (a public API
     // on both engine sides), which reaches the LoopEnd with the "no loop"
     // envelope (counter 0, no LoopStart stamp) AFTER the forwarded loop
-    // state. The LoopEnd must pass that unstamped state through instead of
-    // consuming it: taking it would clobber the captured back-jump id with ""
-    // and then fail the deferred consume's bookkeeping-URI lookup ("no loop
-    // bookkeeping URI configured for LoopStart ''"). Regression test for
-    // #discussion_r3648708075 on #6661.
+    // state. The LoopEnd collects it with the loop state, and it must not
+    // clobber the captured back-jump id with "": that would fail the deferred
+    // consume's bookkeeping-URI lookup ("no loop bookkeeping URI configured
+    // for LoopStart ''"). Regression test for #discussion_r3648708075 on
+    // #6661.
     val src = textInput("1\n2\n3")
     val start = loopStart("i = 0", "table.iloc[i]")
     val mid = statefulPythonUDF()
@@ -593,6 +842,218 @@ class LoopIntegrationSpec
     assert(
       rows == List(("a", 0), ("b", 1), ("c", 2)),
       s"each iteration's row must carry that iteration's i: got $rows"
+    )
+  }
+
+  it should "stop a loop once a score computed in its body stops improving, past a JVM operator" in {
+    // TextInput("3","5","4","6") -> LoopStart(i = 0, prev = None / table.iloc[i])
+    //   -> Limit(10) -> scoring UDF -> LoopEnd(again = prev is None or score > prev;
+    //   prev = score; i += 1 / again).
+    // The UDF sends the row it saw as `score`, a name Loop Start does not set, when its input
+    // ends. The scores are 3, 5, 4: the third does not improve, so the loop stops after 3
+    // iterations. Loop End saves i, prev and again, and not score, which the body sends again in
+    // the next iteration. Loop Start's state passes the Limit, a JVM operator, on its way to Loop
+    // End, whose update reads `prev` in the first iteration, so `prev = None` must still be there.
+    val src = textInput("3\n5\n4\n6")
+    val start = loopStart("i = 0\nprev = None", "table.iloc[i]")
+    val jvm = limit(10)
+    val mid = scoringPythonUDF()
+    val end = loopEnd("again = prev is None or score > prev\nprev = score\ni += 1", "again")
+    val materialized = runAndGetMaterializedRowCounts(
+      List(src, start, jvm, mid, end),
+      List(link(src, start), link(start, jvm), link(jvm, mid), link(mid, end))
+    )
+    val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
+    assert(
+      endRows == 3,
+      s"prev = None must reach Loop End through the Limit, and the loop must stop on the first " +
+        s"score that does not improve (3, 5, 4): expected 3 iterations, got $endRows " +
+        s"(all: $materialized)"
+    )
+  }
+
+  it should "run a body operator's process_state once for the copies of a state where two branches meet" in {
+    // TextInput("0","1","2") -> LoopStart(i = 0 / table.iloc[i]) -> Limit(10) and Sleep(0)
+    //   -> both into one input port of a state-counting UDF -> LoopEnd.
+    // Loop Start's state reaches the UDF once per branch, and the second copy brings no name new
+    // to the port. Each iteration's row passes both branches (2 rows) and the UDF adds a row per
+    // state it processed: 1, so 3 rows on each of 3 iterations. Processing every copy would add 2
+    // and give 12.
+    val src = textInput("0\n1\n2")
+    val start = loopStart("i = 0", "table.iloc[i]")
+    val left = limit(10)
+    val right = sleep(0)
+    val mid = stateCountingPythonUDF()
+    val end = loopEnd("i += 1", "i < len(table)")
+    val materialized = runAndGetMaterializedRowCounts(
+      List(src, start, left, right, mid, end),
+      List(
+        link(src, start),
+        link(start, left),
+        link(start, right),
+        link(left, mid),
+        link(right, mid),
+        link(mid, end)
+      )
+    )
+    val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
+    assert(
+      endRows == 9,
+      s"the UDF must process Loop Start's state once per iteration, not once per branch: " +
+        s"expected 9, got $endRows (all: $materialized)"
+    )
+  }
+
+  it should "give a JVM operator the value the loop body sends under a name Loop Start does not set" in {
+    // TextInput("1","2","3") -> LoopStart(i = 0 / table.iloc[i]) -> scoring UDF
+    //   -> Filter(line = $score) -> LoopEnd(i += 1 / i < len(table)).
+    // The UDF sends the row it saw as `score` when its input ends, and the Filter gets every state
+    // before its rows, so it binds that score before its first row: each iteration's row passes
+    // its Filter, 3 rows. Loop Start does not set score, so the body's is its only value in an
+    // iteration, and Loop End saves i only.
+    val src = textInput("1\n2\n3")
+    val start = loopStart("i = 0", "table.iloc[i]")
+    val mid = scoringPythonUDF()
+    val filter = filterEquals("line", "$score")
+    val end = loopEnd("i += 1", "i < len(table)")
+    val materialized = runAndGetMaterializedRowCounts(
+      List(src, start, mid, filter, end),
+      List(link(src, start), link(start, mid), link(mid, filter), link(filter, end))
+    )
+    val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
+    assert(
+      endRows == 3,
+      s"Filter(line = $$score) must bind the score the body sends: expected 3, got $endRows " +
+        s"(all: $materialized)"
+    )
+  }
+
+  it should "read a name one branch adds where it meets Loop Start's unchanged state at Loop End" in {
+    // TextInput("a","b","c") -> LoopStart(i = 0, x = 1 / table.iloc[i]) -> a Python UDF whose
+    //   process_state adds doubled = x * 2 -> LoopEnd(i += 1 / doubled == 2 and i < len(table)),
+    //   and LoopStart -> Sleep(0) -> the same LoopEnd port.
+    // Loop End receives the UDF's state, which carries Loop Start's names and doubled, and,
+    // through the Sleep, Loop Start's state unchanged, in either order. It merges them, so the
+    // condition reads doubled = 2 and the loop runs all 3 iterations, each row reaching Loop End
+    // once per branch: 6 rows. Taking only the state that arrives last would miss doubled
+    // whenever Loop Start's comes last, and fail the condition.
+    val src = textInput("a\nb\nc")
+    val start = loopStart("i = 0\nx = 1", "table.iloc[i]")
+    val changing = doublingPythonUDF()
+    val unchanged = sleep(0)
+    val end = loopEnd("i += 1", "doubled == 2 and i < len(table)")
+    val materialized = runAndGetMaterializedRowCounts(
+      List(src, start, changing, unchanged, end),
+      List(
+        link(src, start),
+        link(start, changing),
+        link(start, unchanged),
+        link(changing, end),
+        link(unchanged, end)
+      )
+    )
+    val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
+    assert(
+      endRows == 6,
+      s"Loop End must read the body's doubled = 2 in every iteration: expected 6, got $endRows " +
+        s"(all: $materialized)"
+    )
+  }
+
+  it should "carry a name the outer body adds before an inner loop to the outer Loop End" in {
+    // TextInput("1") -> OuterStart(i = 0, lr = 4 / table) -> a Python UDF whose process_state
+    //   adds half = lr // 2 -> InnerStart(j = 0 / table) -> InnerEnd(j += 1 / j < 1)
+    //   -> OuterEnd(lr = half; i += 1 / lr > 1 and i < 3).
+    // The outer loop's state passes the inner loop with half, and the outer Loop End's update
+    // moves half into lr: lr goes 4, 2, 1, and the outer loop runs 2 iterations of one row each.
+    // An outer Loop End that missed half would fail its update in the first iteration.
+    val src = textInput("1")
+    val outerStart = loopStart("i = 0\nlr = 4", "table")
+    val halve = halfAddingPythonUDF()
+    val innerStart = loopStart("j = 0", "table")
+    val innerEnd = loopEnd("j += 1", "j < 1")
+    val outerEnd = loopEnd("lr = half\ni += 1", "lr > 1 and i < 3")
+    val materialized = runAndGetMaterializedRowCounts(
+      List(src, outerStart, halve, innerStart, innerEnd, outerEnd),
+      List(
+        link(src, outerStart),
+        link(outerStart, halve),
+        link(halve, innerStart),
+        link(innerStart, innerEnd),
+        link(innerEnd, outerEnd)
+      )
+    )
+    val outerRows = materialized.getOrElse(outerEnd.operatorIdentifier, -1L)
+    assert(
+      outerRows == 2,
+      s"the outer loop must move half into lr for its next iteration and stop after 2: " +
+        s"expected 2, got $outerRows (all: $materialized)"
+    )
+  }
+
+  it should "route each iteration's row at an If whose condition comes from the loop's state" in {
+    // TextInput("a","b") -> LoopStart(i = 0, take = False / table.iloc[i]) -> Limit(0)
+    //   -> the If's Condition port (0); LoopStart -> the If's data port (1); the If's True port
+    //   -> LoopEnd(i += 1; take = i == 1 / i < len(table)).
+    // The If's data port depends on its Condition port, so the engine runs the Condition port
+    // first, before the If has any output port. The first iteration's row "a" takes the False
+    // port, which leads nowhere, and the second iteration's row "b" reaches Loop End. An If that
+    // loses Loop Start's state on its data port stops the loop after its first iteration, with no
+    // row at Loop End.
+    val src = textInput("a\nb")
+    val start = loopStart("i = 0\ntake = False", "table.iloc[i]")
+    val noRows = limit(0)
+    val branch = new IfOpDesc()
+    branch.conditionName = "take"
+    val end = loopEnd("i += 1\ntake = i == 1", "i < len(table)")
+    val lines = runAndGetLines(
+      List(src, start, noRows, branch, end),
+      List(
+        link(src, start),
+        link(start, noRows),
+        portLink(noRows, 0, branch, 0),
+        portLink(start, 0, branch, 1),
+        portLink(branch, 1, end, 0)
+      ),
+      end
+    )
+    assert(
+      lines == List("b"),
+      s"the If must route by take in both iterations and pass Loop Start's state on: " +
+        s"expected List(b), got $lines"
+    )
+  }
+
+  it should "run a loop whose body joins Loop Start's rows with what a body operator builds" in {
+    // TextInput("a","b") -> LoopStart(i = 0 / table.iloc[i]) -> Limit(10) -> the HashJoin's build
+    //   port (0); LoopStart -> its probe port (1), joined on line -> LoopEnd(i += 1 / i < len(table)).
+    // The probe port depends on the build port, so the engine runs the build port first, before
+    // the join has any output port. Each iteration's row joins itself: one row on each of 2
+    // iterations. A join that loses Loop Start's state on its probe port stops the loop after its
+    // first iteration (1 row).
+    val src = textInput("a\nb")
+    val start = loopStart("i = 0", "table.iloc[i]")
+    val build = limit(10)
+    val join = new HashJoinOpDesc[String]()
+    join.buildAttributeName = "line"
+    join.probeAttributeName = "line"
+    join.joinType = JoinType.INNER
+    val end = loopEnd("i += 1", "i < len(table)")
+    val materialized = runAndGetMaterializedRowCounts(
+      List(src, start, build, join, end),
+      List(
+        link(src, start),
+        link(start, build),
+        portLink(build, 0, join, 0),
+        portLink(start, 0, join, 1),
+        link(join, end)
+      )
+    )
+    val endRows = materialized.getOrElse(end.operatorIdentifier, -1L)
+    assert(
+      endRows == 2,
+      s"the join must pass Loop Start's state on in both iterations: expected 2, got " +
+        s"$endRows (all: $materialized)"
     )
   }
 

@@ -210,7 +210,7 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
 
     DashboardModel(
       targetModel,
-      getOwner(ctx, mid).getEmail,
+      getOwnerEmail(ctx, mid),
       userAccessPrivilege,
       isOwner,
       withLakeFSErrorHandling(s"retrieving the size of model '${targetModel.getName}'") {
@@ -285,24 +285,26 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
           }
       }
 
-      // update repository name of the created model
-      createdModel.setRepositoryName(repositoryName)
-      createdModel.update()
+      LakeFSStorageClient.withRepoRollback(repositoryName) {
+        // update repository name of the created model
+        createdModel.setRepositoryName(repositoryName)
+        createdModel.update()
 
-      // Insert the requester as the WRITE access user for this model
-      val modelUserAccess = new ModelUserAccess()
-      modelUserAccess.setMid(createdModel.getMid)
-      modelUserAccess.setUid(uid)
-      modelUserAccess.setPrivilege(PrivilegeEnum.WRITE)
-      modelUserAccessDao.insert(modelUserAccess)
+        // Insert the requester as the WRITE access user for this model
+        val modelUserAccess = new ModelUserAccess()
+        modelUserAccess.setMid(createdModel.getMid)
+        modelUserAccess.setUid(uid)
+        modelUserAccess.setPrivilege(PrivilegeEnum.WRITE)
+        modelUserAccessDao.insert(modelUserAccess)
 
-      DashboardModel(
-        createdModel.into(classOf[Model]),
-        user.getEmail,
-        PrivilegeEnum.WRITE,
-        isOwner = true,
-        0
-      )
+        DashboardModel(
+          createdModel.into(classOf[Model]),
+          user.getEmail,
+          PrivilegeEnum.WRITE,
+          isOwner = true,
+          0
+        )
+      }
     }
   }
 
@@ -488,11 +490,18 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
     }
   }
 
+  /**
+    * Models the caller was granted, and with `includePublic` also every public model.
+    *
+    * Your Work lists granted models only; a picker choosing a model to read, such as a UDF's
+    * `Resource.MODEL` parameter, passes `includePublic=true`, as `/dataset/list` does always.
+    */
   @GET
   @RolesAllowed(Array("REGULAR", "ADMIN"))
   @Path("/list")
   def listModels(
-      @Auth user: SessionUser
+      @Auth user: SessionUser,
+      @QueryParam("includePublic") @DefaultValue("false") includePublic: Boolean = false
   ): List[DashboardModel] = {
     val uid = user.getUid
     withTransaction(context)(ctx => {
@@ -502,7 +511,7 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
         uid,
         classOf[Model],
         (model: Model) => model.getMid,
-        includePublic = false
+        includePublic = includePublic
       )(
         fromGrant = (model, ownerEmail, privilege, isOwner) =>
           Some(
@@ -804,7 +813,7 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
         LakeFSFileNode
           .fromLakeFSRepositoryCommittedObjects(
             ResourceType.Model,
-            Map((getOwner(ctx, mid).getEmail, modelName, newVersionName) -> fileNodes)
+            Map((getOwnerEmail(ctx, mid), modelName, newVersionName) -> fileNodes)
           )
       )
     }
@@ -1008,7 +1017,7 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
 
       val document = CoverImageUtils.openCoverOrBadRequest(
         ResourceType.Model,
-        getOwner(ctx, mid).getEmail,
+        getOwnerEmail(ctx, mid),
         model.getName,
         normalized
       )
@@ -1035,7 +1044,7 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
       )
 
       val document = CoverImageUtils
-        .openCover(ResourceType.Model, getOwner(ctx, mid).getEmail, model.getName, coverImage)
+        .openCover(ResourceType.Model, getOwnerEmail(ctx, mid), model.getName, coverImage)
         .getOrElse(throw new NotFoundException("No cover image"))
 
       Response
@@ -1063,7 +1072,7 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
         case None => Response.ok(Map("url" -> null)).build()
         case Some(coverImage) =>
           val url = CoverImageUtils
-            .openCover(ResourceType.Model, getOwner(ctx, mid).getEmail, model.getName, coverImage)
+            .openCover(ResourceType.Model, getOwnerEmail(ctx, mid), model.getName, coverImage)
             .map(CoverImageUtils.presignedUrl(_, coverImage))
           Response.ok(Map("url" -> url.orNull)).build()
       }
@@ -1124,7 +1133,7 @@ class ModelResource extends LazyLogging with ResourceUploadSupport {
     ResourceUploadService
       .versionRootFileNodes(
         ResourceType.Model,
-        getOwner(ctx, mid).getEmail,
+        getOwnerEmail(ctx, mid),
         model.getName,
         modelVersion.getName,
         model.getRepositoryName,

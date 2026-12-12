@@ -53,12 +53,20 @@ import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzIconDirective } from "ng-zorro-antd/icon";
-import { asyncScheduler, filter, throttleTime } from "rxjs";
+import { asyncScheduler, filter, Subscription, throttleTime } from "rxjs";
 
 // how often, at most, a table on a port past the first asks for its page again while a run updates
 export const OTHER_PORT_REFRESH_MS = 1000;
 
 export type MediaCellType = "video" | "audio" | "image" | "text";
+
+// A page read a table is waiting for: what it asked for, and whether a refresh of that same page
+// came in meanwhile, so the page is read once more when it is back.
+interface PageRead {
+  readonly key: string;
+  again: boolean;
+  subscription?: Subscription;
+}
 
 /**
  * The Component will display the result in an excel table format,
@@ -112,6 +120,11 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
   isFrontPagination: boolean = true;
 
   isLoadingResult: boolean = false;
+  // the page read the table is waiting for
+  private pageRead?: PageRead;
+  // Result-service refuses this user the rows, as for a run another user started on a computing
+  // unit this user cannot use, or a deleted run, so a note takes the table's place.
+  isReadRefused: boolean = false;
 
   // paginator section, used when displaying rows
 
@@ -124,7 +137,6 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
   currentColumnOffset = 0;
   columnLimit = 25;
   columnSearch = "";
-  panelHeight = 0;
   tableStats: Record<string, Record<string, number>> = {};
   prevTableStats: Record<string, Record<string, number>> = {};
 
@@ -134,6 +146,11 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
    */
   get hasTableStats(): boolean {
     return Object.keys(this.tableStats).length > 0;
+  }
+
+  /** Whether the rows shown were restored from result-service, which are not offered for export. */
+  get isRestoredResult(): boolean {
+    return this.workflowResultService.hasRestoredResults();
   }
   widthPercent: string = "";
   isOperatorFinished: boolean = false;
@@ -238,6 +255,45 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
         untilDestroyed(this)
       )
       .subscribe(() => this.changePaginatedResultData());
+
+    // The rows shown may be out of date with no page marked changed: an update named another
+    // execution, or a read was refused or found this result gone. The table reads its page again.
+    this.workflowResultService
+      .getResultChangedStream()
+      .pipe(
+        filter(
+          change =>
+            change.operatorID === undefined ||
+            (change.operatorID === this.operatorId && change.portIndex === this.portIndex)
+        ),
+        untilDestroyed(this)
+      )
+      .subscribe(() => this.changePaginatedResultData());
+
+    // The results were cleared, as when the computing unit's first push replaces restored ones, so
+    // the rows shown are no longer the result's. They go now rather than with the next read of the
+    // page, which can fail and leave them on show beside an export of another execution's rows.
+    this.workflowResultService
+      .getResultClearedStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(() => {
+        this.pageRead?.subscription?.unsubscribe();
+        this.pageRead = undefined;
+        this.isLoadingResult = false;
+        this.isReadRefused = false;
+        this.currentResult = [];
+        this.currentColumns = undefined;
+        // The next result can have fewer rows or columns, and a page past its end would leave the
+        // table hidden, pager and all, so it is read from its first page and column.
+        this.currentPageIndex = 1;
+        this.currentColumnOffset = 0;
+        this.totalNumTuples = 0;
+        // A push carries statistics only for the operators whose results changed, so the ones shown
+        // go here rather than on a push that has none for this operator.
+        this.tableStats = {};
+        this.prevTableStats = {};
+        this.changeDetectorRef.detectChanges();
+      });
 
     this.workflowResultService
       .getResultTableStats()
@@ -371,7 +427,6 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
 
   /** As many rows to a page as fill the result panel, keeping the page within the result. */
   private fitPageSize(height: number): void {
-    this.panelHeight = height;
     this.adjustPageSizeBasedOnPanelSize(height);
     this.keepPageWithinResult();
   }
@@ -427,7 +482,7 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
    *  pretty json format when clicked. User can view the details
    *  in a larger, expanded format.
    */
-  open(indexInPage: number, rowData: IndexableObject): void {
+  open(indexInPage: number): void {
     const currentRowIndex = indexInPage + (this.currentPageIndex - 1) * this.pageSize;
     // open the modal component
     const modalRef: NzModalRef<RowModalComponent> = this.modalService.create({
@@ -487,14 +542,37 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
     if (!paginatedResultService) {
       return;
     }
-    this.isLoadingResult = true;
     // A reply can arrive after the table moved on to another operator or port; it is not theirs.
     const operatorId = this.operatorId;
     const portIndex = this.portIndex;
-    paginatedResultService
+    const key = JSON.stringify([
+      operatorId,
+      portIndex,
+      this.currentPageIndex,
+      this.pageSize,
+      this.currentColumnOffset,
+      this.columnLimit,
+      this.columnSearch,
+    ]);
+    // A refresh of the page being read waits for that read, which then reads the page once more.
+    // Updates come every few seconds while a run goes on, and if each replaced the read before it,
+    // a read taking longer than that would never finish.
+    if (this.pageRead?.key === key) {
+      this.pageRead.again = true;
+      return;
+    }
+    this.isLoadingResult = true;
+    // Replies to page reads can arrive out of order, so a read of another page or other columns is
+    // dropped: its page or columns, arriving last, would replace the ones asked for now.
+    this.pageRead?.subscription?.unsubscribe();
+    const read: PageRead = { key, again: false };
+    this.pageRead = read;
+    read.subscription = paginatedResultService
       .selectPage(this.currentPageIndex, this.pageSize, this.currentColumnOffset, this.columnLimit, this.columnSearch)
       .pipe(untilDestroyed(this))
       .subscribe(pageData => {
+        // the page is back, so a refresh from here on reads it anew
+        if (this.pageRead === read) this.pageRead = undefined;
         if (
           this.operatorId !== operatorId ||
           this.portIndex !== portIndex ||
@@ -502,10 +580,13 @@ export class ResultTableFrameComponent implements OnInit, OnChanges {
         ) {
           return;
         }
+        this.isReadRefused = paginatedResultService.isReadRefused();
         this.setupResultTable(pageData.table, paginatedResultService.getCurrentTotalNumTuples(), pageData.schema);
         this.changeDetectorRef.detectChanges();
         // the rows are drawn now, so a table in a window can measure what fits
         if (isDefined(this.containerHeight)) this.fitPageSizeToContainer(this.containerHeight);
+        // the rows may have changed since this page was asked for
+        if (read.again) this.changePaginatedResultData();
       });
   }
 

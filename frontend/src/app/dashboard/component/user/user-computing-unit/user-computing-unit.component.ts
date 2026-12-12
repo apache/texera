@@ -23,15 +23,10 @@ import { DashboardEntry } from "../../../type/dashboard-entry";
 import { DashboardWorkflowComputingUnit } from "../../../../common/type/workflow-computing-unit";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
-import { UserService } from "../../../../common/service/user/user.service";
 import { ComputingUnitActionsService } from "../../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import { interval } from "rxjs";
 import { NzCardComponent } from "ng-zorro-antd/card";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactIconButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { ɵɵCdkVirtualScrollViewport, ɵɵCdkFixedSizeVirtualScroll, ɵɵCdkVirtualForOf } from "@angular/cdk/overlay";
 import { NzListComponent } from "ng-zorro-antd/list";
 import { UserComputingUnitListItemComponent } from "./user-computing-unit-list-item/user-computing-unit-list-item.component";
@@ -44,11 +39,7 @@ import { ComputingUnitCreateModalComponent } from "../../../../common/component/
   styleUrls: ["user-computing-unit.component.scss"],
   imports: [
     NzCardComponent,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...compactIconButtonImports,
     ɵɵCdkVirtualScrollViewport,
     ɵɵCdkFixedSizeVirtualScroll,
     NzListComponent,
@@ -59,9 +50,6 @@ import { ComputingUnitCreateModalComponent } from "../../../../common/component/
 })
 export class UserComputingUnitComponent implements OnInit {
   public entries: DashboardEntry[] = [];
-  public isLogin = this.userService.isLogin();
-  public currentUid = this.userService.getCurrentUser()?.uid;
-
   allComputingUnits: DashboardWorkflowComputingUnit[] = [];
 
   // visibility of the shared create-computing-unit modal
@@ -69,18 +57,9 @@ export class UserComputingUnitComponent implements OnInit {
 
   constructor(
     private notificationService: NotificationService,
-    private userService: UserService,
     private computingUnitStatusService: ComputingUnitStatusService,
     private computingUnitActionsService: ComputingUnitActionsService
-  ) {
-    this.userService
-      .userChanged()
-      .pipe(untilDestroyed(this))
-      .subscribe(() => {
-        this.isLogin = this.userService.isLogin();
-        this.currentUid = this.userService.getCurrentUser()?.uid;
-      });
-  }
+  ) {}
 
   ngOnInit() {
     this.computingUnitStatusService

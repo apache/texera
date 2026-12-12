@@ -19,7 +19,7 @@
 
 import { z } from "zod";
 
-const EnvSchema = z.object({
+export const EnvSchema = z.object({
   PORT: z.coerce.number().default(3001),
   API_PREFIX: z.string().default("/api"),
   TEXERA_SERVICE_LOG_LEVEL: z
@@ -34,12 +34,21 @@ const EnvSchema = z.object({
   WORKFLOW_EXECUTION_SERVICE_ENDPOINT: z.string().url().default("http://localhost:8085"),
   EXECUTION_ENDPOINT_TEMPLATE: z.string().optional(),
 
-  // Shared JWT secret (HS256). Overrides the default in auth.conf, mirroring
-  // common/config AuthConfig. When unset, the secret is read from auth.conf.
-  AUTH_JWT_SECRET: z.string().optional(),
-  // Path to auth.conf; defaults are probed in config/jwt.ts (bundled in the
-  // image, or the repo path in local dev).
-  AUTH_CONF_PATH: z.string().optional(),
+  // The secret the dashboard service signs login tokens with (HS256). The same
+  // variable overrides it there, and the default here is the one in
+  // common/config/src/main/resources/auth.conf, so the two agree unless a
+  // deployment sets it for one service and not the other. It is read the way
+  // AuthConfig.scala reads it: lowercased, since the dashboard service signs with
+  // the lowercased value, and never "random", which there makes each process
+  // invent its own key that no other service can know.
+  AUTH_JWT_SECRET: z
+    .string()
+    .min(1)
+    .default("8a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d")
+    .transform(secret => secret.toLowerCase())
+    .refine(secret => secret !== "random", {
+      message: "AUTH_JWT_SECRET cannot be 'random': set it to the secret the dashboard service signs login tokens with",
+    }),
 });
 
 export const env = EnvSchema.parse(process.env);

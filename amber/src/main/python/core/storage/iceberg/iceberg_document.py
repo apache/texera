@@ -109,6 +109,15 @@ class IcebergDocument(VirtualDocument[T]):
             return 0
         return sum(f.file.record_count for f in table.scan().plan_files())
 
+    def replace_one(self, item: T) -> None:
+        with self.lock.gen_wlock():
+            table = self.catalog.load_table((self.table_namespace, self.table_name))
+            row = self.serde(self.table_schema, [item])
+            if table.current_snapshot() is None:
+                table.append(row)
+            else:
+                table.overwrite(row)
+
     def writer(self, writer_identifier: str):
         """
         Creates a BufferedItemWriter for writing data to the table.
@@ -170,7 +179,9 @@ class IcebergIterator(Iterator[T]):
         self.num_of_returned_records = 0
         # Total number of records to return, used for termination condition
         self.total_records_to_return = (
-            self.until_index - self.from_index if until_index else float("inf")
+            self.until_index - self.from_index
+            if until_index is not None
+            else float("inf")
         )
         # Load the table instance, initially the table instance may not exist
         self.table = self._load_table_metadata()

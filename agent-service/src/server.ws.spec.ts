@@ -24,10 +24,11 @@
 // perform WS upgrades.
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { createHmac } from "node:crypto";
 import { buildApp, _resetAgentStoreForTests, _getAgentForTests } from "./server";
+import { mintTestToken, signTestToken } from "./api/test-token";
 import { env } from "./config/env";
-import { JWT_SECRET } from "./config/jwt";
+import { AgentState } from "./types/agent";
+import { MockLanguageModelV4 } from "ai/test";
 
 const API = env.API_PREFIX;
 
@@ -35,29 +36,24 @@ let app: ReturnType<typeof buildApp>;
 let port: number;
 const openSockets: WebSocket[] = [];
 
-function b64url(input: string | Buffer): string {
-  return Buffer.from(input).toString("base64url");
-}
-
-function mintTestToken(claims: Record<string, unknown> = {}): string {
-  const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const payload = b64url(
-    JSON.stringify({
-      sub: "tester",
-      userId: 1,
-      email: "tester@example.com",
-      role: "REGULAR",
-      exp: Math.floor(Date.now() / 1000) + 3600,
-      ...claims,
-    })
-  );
-  const signature = b64url(
-    createHmac("sha256", new TextEncoder().encode(JWT_SECRET)).update(`${header}.${payload}`).digest()
-  );
-  return `${header}.${payload}.${signature}`;
-}
-
 const TOKEN = mintTestToken();
+const OTHER_USER_TOKEN = mintTestToken(2);
+// TOKEN's claims under a signature the dashboard service did not make.
+const FORGED_TOKEN = mintTestToken(1, "not-the-secret");
+const INACTIVE_TOKEN = signTestToken({
+  sub: "tester",
+  userId: 1,
+  email: "tester@example.com",
+  role: "INACTIVE",
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
+const RESTRICTED_TOKEN = signTestToken({
+  sub: "tester",
+  userId: 1,
+  email: "tester@example.com",
+  role: "RESTRICTED",
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
 
 async function createAgent(): Promise<string> {
   const res = await app.handle(
@@ -121,6 +117,7 @@ function collect(ws: WebSocket): Collector {
   };
 }
 
+// A browser cannot set headers on a WebSocket, so the token rides in the query.
 function connect(agentId: string, token: string | null = TOKEN): { ws: WebSocket; messages: Collector } {
   const query = token ? `?access-token=${encodeURIComponent(token)}` : "";
   const ws = new WebSocket(`ws://localhost:${port}${API}/agents/${agentId}/react${query}`);
@@ -161,32 +158,22 @@ afterEach(() => {
 });
 
 describe(`WS ${API}/agents/:id/react`, () => {
-  test("rejects connection without token", async () => {
+  test.each([
+    ["no token", null],
+    ["a token that is not a JWT", "bad-token"],
+    ["the owner's claims under a forged signature", FORGED_TOKEN],
+    ["an INACTIVE user token", INACTIVE_TOKEN],
+    ["a RESTRICTED user token", RESTRICTED_TOKEN],
+  ])("rejects connection with %s (1008 Unauthorized)", async (_label, token) => {
     const id = await createAgent();
-    const { ws, messages } = connect(id, null);
-    const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
-    expect(err.error).toBe("Unauthorized");
-    const closeEvent = await new Promise<CloseEvent>(resolve => ws.addEventListener("close", resolve, { once: true }));
-    expect(closeEvent.code).toBe(1008);
-  });
+    const { ws, messages } = connect(id, token);
+    const closed = new Promise<CloseEvent>(resolve => ws.addEventListener("close", resolve, { once: true }));
 
-  test("rejects connection with invalid token", async () => {
-    const id = await createAgent();
-    const { ws, messages } = connect(id, "bad-token");
     const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
     expect(err.error).toBe("Unauthorized");
-    const closeEvent = await new Promise<CloseEvent>(resolve => ws.addEventListener("close", resolve, { once: true }));
+    const closeEvent = await closed;
     expect(closeEvent.code).toBe(1008);
-  });
-
-  test("rejects connection for INACTIVE user", async () => {
-    const id = await createAgent();
-    const inactiveToken = mintTestToken({ role: "INACTIVE" });
-    const { ws, messages } = connect(id, inactiveToken);
-    const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
-    expect(err.error).toBe("Unauthorized");
-    const closeEvent = await new Promise<CloseEvent>(resolve => ws.addEventListener("close", resolve, { once: true }));
-    expect(closeEvent.code).toBe(1008);
+    expect(_getAgentForTests(id)!.getClients().size).toBe(0);
   });
 
   test("sends a results-free snapshot frame on connect", async () => {
@@ -208,8 +195,44 @@ describe(`WS ${API}/agents/:id/react`, () => {
     expect(err.error).toBe("Agent not found");
   });
 
-  test("a stop command broadcasts a STOPPING status frame", async () => {
+  // An agent answers only to its owner: the answer for another authenticated user
+  // is the same as for an agent that does not exist, and the socket never joins.
+  test("refuses a socket carrying another user's token", async () => {
     const id = await createAgent();
+    const { ws, messages } = connect(id, OTHER_USER_TOKEN);
+    const closed = new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }));
+
+    const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
+    expect(err.error).toBe("Agent not found");
+    await closed;
+    expect(_getAgentForTests(id)!.getClients().size).toBe(0);
+  });
+
+  test("ignores a prompt sent on a socket that does not belong to the owner", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)!;
+    let ran = false;
+    (agent as any).sendMessage = async () => {
+      ran = true;
+      return { response: "", messages: [], usage: {}, stopped: false };
+    };
+
+    const { ws, messages } = connect(id, OTHER_USER_TOKEN);
+    // Send as soon as the socket opens, before the server's close reaches the client.
+    ws.addEventListener(
+      "open",
+      () => ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "run as the owner" })),
+      { once: true }
+    );
+    await new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }));
+    await messages.waitFor(m => m.type === "WsServerErrorEvent");
+
+    expect(ran).toBe(false);
+  });
+
+  test("a stop command mid-run broadcasts a STOPPING status frame", async () => {
+    const id = await createAgent();
+    (_getAgentForTests(id)! as any).state = "GENERATING";
     const { ws, messages } = connect(id);
     await waitOpen(ws);
     await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
@@ -218,6 +241,19 @@ describe(`WS ${API}/agents/:id/react`, () => {
 
     const status = await messages.waitFor(m => m.type === "WsServerStatusEvent");
     expect(status.state).toBe("STOPPING");
+  });
+
+  test("a stop command on an idle agent leaves it AVAILABLE for the next prompt", async () => {
+    const id = await createAgent();
+    const { ws, messages } = connect(id);
+    await waitOpen(ws);
+    await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+
+    ws.send(JSON.stringify({ type: "WsClientStopCommand" }));
+
+    const status = await messages.waitFor(m => m.type === "WsServerStatusEvent");
+    expect(status.state).toBe("AVAILABLE");
+    expect(_getAgentForTests(id)!.getState()).toBe(AgentState.AVAILABLE);
   });
 
   test("a prompt with empty content yields an error frame", async () => {
@@ -336,6 +372,104 @@ describe(`WS ${API}/agents/:id/react`, () => {
     // is not left stuck on GENERATING.
     const resting = await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
     expect(resting.state).toBe("AVAILABLE");
+  });
+
+  test("a prompt sent while a run is in flight is rejected, not interleaved (#8711)", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)! as any;
+
+    // Pin an initial warehouse so we can assert the busy-rejected prompt below
+    // never reaches setDelegateWarehouse and re-points it mid-run (#8711).
+    agent.setDelegateConfig({ userToken: "t", workflowId: 1, warehouseId: 7 });
+
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    let callCount = 0;
+    agent.sendMessage = async function (this: any) {
+      callCount++;
+      this.state = "GENERATING";
+      await gate;
+      this.state = "AVAILABLE";
+      return {
+        response: "done",
+        messages: [],
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        stopped: false,
+      };
+    };
+    agent.getReActSteps = () => [];
+
+    const { ws, messages } = connect(id);
+    await waitOpen(ws);
+    await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "first", warehouseId: 7 }));
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "GENERATING");
+    expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
+
+    // Second prompt, mid-run, picks a *different* warehouse. It must be
+    // rejected before setDelegateWarehouse runs, so the in-flight run keeps
+    // writing to warehouse 7, not 99.
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "second", warehouseId: 99 }));
+    const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
+    expect(err.error).toBe("Agent is busy processing another message");
+    expect(callCount).toBe(1);
+    expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
+
+    release();
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
+    expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
+  });
+
+  test("deleting an agent mid-run aborts the run and sends nothing more to its open sockets", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)! as any;
+
+    // A real run whose model call hangs until the run's signal aborts.
+    let modelCalled!: () => void;
+    const modelCalledP = new Promise<void>(r => (modelCalled = r));
+    let aborted!: () => void;
+    const abortedP = new Promise<void>(r => (aborted = r));
+    agent.model = new MockLanguageModelV4({
+      doGenerate: ({ abortSignal }) => {
+        modelCalled();
+        return new Promise((_, reject) =>
+          abortSignal?.addEventListener("abort", () => {
+            aborted();
+            reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+          })
+        );
+      },
+    });
+
+    const { ws, messages } = connect(id);
+    await waitOpen(ws);
+    await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "hello" }));
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "GENERATING");
+    await messages.waitFor(m => m.type === "WsServerStepEvent" && m.step.role === "user");
+    await modelCalledP;
+
+    const afterDelete: any[] = [];
+    ws.addEventListener("message", ev => afterDelete.push(ev.data));
+
+    const res = await app.handle(
+      new Request(`http://localhost${API}/agents/${id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(_getAgentForTests(id)).toBeUndefined();
+
+    await abortedP;
+    // Let the run unwind through the server's finally.
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(afterDelete).toEqual([]);
+    expect(agent.getAllSteps()).toEqual([]);
+    expect(agent.getState()).toBe(AgentState.AVAILABLE);
   });
 
   test("a message for an agent that no longer exists yields an error frame", async () => {

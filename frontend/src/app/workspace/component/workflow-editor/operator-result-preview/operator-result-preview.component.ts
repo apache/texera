@@ -83,6 +83,8 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
 
   // The first rows of a table result, one string per shown column; undefined while they load.
   rows: readonly (readonly string[])[] | undefined = undefined;
+  // The columns the rows were stored with, as their page names them; undefined until rows come.
+  private rowColumns?: readonly string[];
   private rowsSubscription?: Subscription;
 
   constructor(
@@ -103,6 +105,19 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
         untilDestroyed(this)
       )
       .subscribe(() => this.loadRows(true));
+    // The rows on show can be out of date though the preview is full, as when an update names another
+    // execution, which the computing unit's first push does when it replaces restored results.
+    this.workflowResultService
+      .getResultChangedStream()
+      .pipe(
+        // the preview is of the first output port, so a change about another port leaves it alone
+        filter(
+          change =>
+            change.operatorID === undefined || (change.operatorID === this.operatorId && (change.portIndex ?? 0) === 0)
+        ),
+        untilDestroyed(this)
+      )
+      .subscribe(() => this.loadRows(true));
   }
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -117,17 +132,26 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
     const paginated = this.workflowResultService.getPaginatedResultService(this.operatorId);
     if (!paginated || paginated.getCurrentTotalNumTuples() === 0) {
       this.rows = [];
+      this.rowColumns = undefined;
       return;
     }
-    if (!refresh) this.rows = undefined;
-    const columns = this.outputColumns(this.operatorId).slice(0, PREVIEW_COLUMN_LIMIT);
+    if (!refresh) {
+      this.rows = undefined;
+      this.rowColumns = undefined;
+    }
     // Replaced when another operator is hovered, and dropped with the preview when the pointer leaves.
     this.rowsSubscription = paginated
       .peekFirstRows(PREVIEW_ROW_LIMIT)
       .pipe(untilDestroyed(this))
       .subscribe(page => {
+        // Read by the columns the rows were stored with, which their page names: the workflow as
+        // compiled now can have others, as when the run was of an earlier version of it, and has none
+        // until it compiles. A page with no rows, as when the read failed, names none worth showing.
+        const columns = page.schema.map(attribute => attribute.attributeName);
+        this.rowColumns = page.table.length > 0 ? columns : undefined;
+        const shown = columns.slice(0, PREVIEW_COLUMN_LIMIT);
         this.rows = page.table.map(row =>
-          columns.map(column => formatPreviewCell((row as Record<string, unknown>)[column]))
+          shown.map(column => formatPreviewCell((row as Record<string, unknown>)[column]))
         );
         this.changeDetectorRef.detectChanges();
       });
@@ -157,7 +181,8 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
 
     const paginated = this.workflowResultService.getPaginatedResultService(id);
     if (paginated) {
-      const columns = this.outputColumns(id);
+      // the columns of the rows on show, so the header names what is under it
+      const columns = this.rowColumns ?? this.outputColumns(id);
       const rows = paginated.getCurrentTotalNumTuples();
       // The preview is of the first output port; the pinned window has a tab for each.
       const outputCount = operator?.outputPorts.length ?? 1;

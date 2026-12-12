@@ -19,8 +19,7 @@
 
 import { SimpleChange } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
+import { provideNzNoAnimation } from "ng-zorro-antd/core/animation";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { Subject, of } from "rxjs";
 import { WarehouseCreateModalComponent } from "./warehouse-create-modal.component";
@@ -47,8 +46,11 @@ describe("WarehouseCreateModalComponent", () => {
     warehouseActions = { create: vi.fn().mockReturnValue(of(created)) };
 
     await TestBed.configureTestingModule({
-      imports: [WarehouseCreateModalComponent, NoopAnimationsModule, HttpClientTestingModule],
+      imports: [WarehouseCreateModalComponent],
       providers: [
+        // ng-zorro's modal waits for an animationend that jsdom never fires, so a closed modal would
+        // never be detached; the no-animation mode closes it at once.
+        provideNzNoAnimation(),
         // The rendered <nz-modal> injects NzModalService itself.
         NzModalService,
         { provide: WarehouseActionsService, useValue: warehouseActions },

@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/oven/bun:1.3.3-alpine@sha256:d2bc1fbc3afcd3d70afc2bb2544235bf559caae2a3084e9abed126e233797511
+FROM docker.io/oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b
 
 WORKDIR /app
 
@@ -37,10 +37,6 @@ RUN bun install --frozen-lockfile --production \
 
 COPY agent-service/src ./src
 COPY agent-service/tsconfig.json ./
-
-# Shared JWT secret default (HS256) used to verify Bearer tokens. The effective
-# secret is AUTH_JWT_SECRET when set; otherwise this file's default is used.
-COPY common/config/src/main/resources/auth.conf ./auth.conf
 
 COPY agent-service/LICENSE-binary ./LICENSE
 COPY NOTICE ./NOTICE

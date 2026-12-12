@@ -29,13 +29,11 @@ import { WorkflowResultService } from "src/app/workspace/service/workflow-result
 import { WorkflowResultExportService } from "src/app/workspace/service/workflow-result-export/workflow-result-export.service";
 import { OperatorMenuService } from "src/app/workspace/service/operator-menu/operator-menu.service";
 import { BehaviorSubject, of } from "rxjs";
-import { ReactiveFormsModule } from "@angular/forms";
 import { BrowserAnimationsModule } from "@angular/platform-browser/animations";
-import { NzDropDownModule } from "ng-zorro-antd/dropdown";
 import { NzMenuItemComponent } from "ng-zorro-antd/menu";
 import { ValidationWorkflowService } from "src/app/workspace/service/validation/validation-workflow.service";
 import { WorkflowCompilingService } from "src/app/workspace/service/compile-workflow/workflow-compiling.service";
-import { NzModalModule, NzModalService } from "ng-zorro-antd/modal";
+import { NzModalService } from "ng-zorro-antd/modal";
 import { commonTestProviders } from "../../../../../common/testing/test-utils"; // Import NzModalModule and NzModalService
 import type { Mocked } from "vitest";
 import { JointGraphWrapper } from "src/app/workspace/service/workflow-graph/model/joint-graph-wrapper";
@@ -79,6 +77,8 @@ describe("ContextMenuComponent", () => {
       hasLinkWithID: vi.fn(),
       bundleActions: vi.fn(),
       getSubDAG: vi.fn(),
+      getCommentBox: vi.fn(),
+      hasCommentBox: vi.fn(),
     };
 
     const workflowActionServiceSpy = {
@@ -89,6 +89,10 @@ describe("ContextMenuComponent", () => {
       getWorkflowMetadata: vi.fn(),
       getTexeraGraph: vi.fn(),
       deleteLinkWithID: vi.fn(),
+      anchorCommentBox: vi.fn(),
+      detachCommentBox: vi.fn(),
+      addCommentBoxToOperator: vi.fn(),
+      isCommentBoxWithinAnchorReach: vi.fn(),
     };
     workflowActionServiceSpy.getJointGraphWrapper.mockReturnValue(jointGraphWrapperSpy);
     workflowActionServiceSpy.getWorkflowModificationEnabledStream.mockReturnValue(of(true));
@@ -145,14 +149,7 @@ describe("ContextMenuComponent", () => {
         NzModalService, // Provide NzModalService
         ...commonTestProviders,
       ],
-      imports: [
-        ContextMenuComponent,
-        HttpClientTestingModule,
-        ReactiveFormsModule,
-        BrowserAnimationsModule,
-        NzDropDownModule,
-        NzModalModule, // Import NzModalModule
-      ],
+      imports: [ContextMenuComponent, HttpClientTestingModule, BrowserAnimationsModule],
     }).compileComponents();
 
     workflowActionService = TestBed.inject(WorkflowActionService) as unknown as Mocked<WorkflowActionService>;
@@ -821,6 +818,139 @@ describe("ContextMenuComponent", () => {
       expect(spy).toHaveBeenCalledTimes(1);
     });
   });
+  describe("comment box anchoring", () => {
+    const norm = (s: string | null) => (s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    const ANCHOR = "anchor to operator";
+    const DETACH = "detach from operator";
+    const ADD_COMMENT = "add comment";
+    let anchors: Record<string, string | undefined>;
+
+    function renderedLabels(): string[] {
+      return fixture.debugElement.queryAll(By.css("li[nz-menu-item]")).map(li => norm(li.nativeElement.textContent));
+    }
+
+    function clickItem(label: string): void {
+      const item = fixture.debugElement
+        .queryAll(By.css("li[nz-menu-item]"))
+        .find(li => norm(li.nativeElement.textContent) === label);
+      if (!item) throw new Error(`menu item "${label}" not rendered; present: [${renderedLabels().join(" | ")}]`);
+      item.nativeElement.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    }
+
+    function select(operatorIDs: string[], commentBoxIDs: string[]): void {
+      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(operatorIDs);
+      jointGraphWrapperSpy.getCurrentHighlightedCommentBoxIDs.mockReturnValue(commentBoxIDs);
+      highlightedOperatorsSubject.next(operatorIDs);
+      highlightedCommentBoxesSubject.next(commentBoxIDs);
+      fixture.detectChanges();
+    }
+
+    beforeEach(() => {
+      anchors = { "box-floating": undefined, "box-anchored": "op1" };
+      // "execute to this operator" renders beside the anchoring items for a lone selected operator.
+      validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
+      (workflowActionService.getTexeraGraph().hasCommentBox as any).mockImplementation((id: string) => id in anchors);
+      (workflowActionService.getTexeraGraph().getCommentBox as any).mockImplementation((id: string) => ({
+        ...mockCommentBox,
+        commentBoxID: id,
+        anchoredOperatorID: anchors[id],
+      }));
+      workflowActionService.isCommentBoxWithinAnchorReach.mockReturnValue(true);
+      component.isWorkflowModifiable = true;
+    });
+
+    it("offers no anchor when a selected comment box is too far from the operator to stay anchored", () => {
+      workflowActionService.isCommentBoxWithinAnchorReach.mockImplementation(
+        (commentBoxID: string) => commentBoxID !== "box-anchored"
+      );
+      select(["op2"], ["box-floating", "box-anchored"]);
+      expect(renderedLabels()).not.toContain(ANCHOR);
+      select(["op2"], ["box-floating"]);
+      expect(renderedLabels()).toContain(ANCHOR);
+      expect(workflowActionService.isCommentBoxWithinAnchorReach).toHaveBeenCalledWith("box-floating", "op2");
+    });
+
+    it("anchors every selected comment box to the one selected operator, in one bundled action", () => {
+      select(["op2"], ["box-floating", "box-anchored"]);
+      const bundle = workflowActionService.getTexeraGraph().bundleActions as any;
+      bundle.mockClear();
+
+      clickItem(ANCHOR);
+
+      expect(bundle).toHaveBeenCalledTimes(1);
+      expect(workflowActionService.anchorCommentBox).toHaveBeenCalledWith("box-floating", "op2");
+      expect(workflowActionService.anchorCommentBox).toHaveBeenCalledWith("box-anchored", "op2");
+    });
+
+    it("offers no anchor without exactly one operator and at least one comment box selected", () => {
+      select(["op1", "op2"], ["box-floating"]);
+      expect(renderedLabels()).not.toContain(ANCHOR);
+      select(["op1"], []);
+      expect(renderedLabels()).not.toContain(ANCHOR);
+      select([], ["box-floating"]);
+      expect(renderedLabels()).not.toContain(ANCHOR);
+    });
+
+    it("offers no anchor or detach while the workflow cannot be modified", () => {
+      component.isWorkflowModifiable = false;
+      select(["op1"], ["box-anchored"]);
+      expect(renderedLabels()).not.toContain(ANCHOR);
+      select([], ["box-anchored"]);
+      expect(renderedLabels()).not.toContain(DETACH);
+    });
+
+    it("offers no anchor or detach under a structure lock", () => {
+      component.structureLocked = true;
+      select(["op1"], ["box-anchored"]);
+      expect(renderedLabels()).not.toContain(ANCHOR);
+      select([], ["box-anchored"]);
+      expect(renderedLabels()).not.toContain(DETACH);
+    });
+
+    it("detaches only the anchored comment boxes among the selection", () => {
+      select([], ["box-floating", "box-anchored"]);
+
+      clickItem(DETACH);
+
+      expect(workflowActionService.detachCommentBox).toHaveBeenCalledTimes(1);
+      expect(workflowActionService.detachCommentBox).toHaveBeenCalledWith("box-anchored");
+    });
+
+    it("offers no detach when every selected comment box floats", () => {
+      select([], ["box-floating"]);
+      expect(renderedLabels()).not.toContain(DETACH);
+    });
+
+    it("ignores a selected comment box that has just been deleted", () => {
+      select([], ["box-deleted"]);
+      expect(renderedLabels()).not.toContain(DETACH);
+      expect(workflowActionService.getTexeraGraph().getCommentBox).not.toHaveBeenCalledWith("box-deleted");
+    });
+
+    it("adds a comment box to the one selected operator", () => {
+      select(["op1"], []);
+
+      clickItem(ADD_COMMENT);
+
+      expect(workflowActionService.addCommentBoxToOperator).toHaveBeenCalledTimes(1);
+      expect(workflowActionService.addCommentBoxToOperator).toHaveBeenCalledWith("op1");
+    });
+
+    it("offers adding a comment only for exactly one selected operator and nothing else", () => {
+      select(["op1", "op2"], []);
+      expect(renderedLabels()).not.toContain(ADD_COMMENT);
+      select(["op1"], ["box-floating"]);
+      expect(renderedLabels()).not.toContain(ADD_COMMENT);
+      select([], ["box-floating"]);
+      expect(renderedLabels()).not.toContain(ADD_COMMENT);
+    });
+
+    it("offers adding a comment only while the workflow can be modified", () => {
+      component.isWorkflowModifiable = false;
+      select(["op1"], []);
+      expect(renderedLabels()).not.toContain(ADD_COMMENT);
+    });
+  });
 });
 
 describe("ContextMenuComponent onDelete with real WorkflowActionService", () => {
@@ -859,14 +989,7 @@ describe("ContextMenuComponent onDelete with real WorkflowActionService", () => 
         NzModalService,
         ...commonTestProviders,
       ],
-      imports: [
-        ContextMenuComponent,
-        HttpClientTestingModule,
-        ReactiveFormsModule,
-        BrowserAnimationsModule,
-        NzDropDownModule,
-        NzModalModule,
-      ],
+      imports: [ContextMenuComponent, HttpClientTestingModule, BrowserAnimationsModule],
     }).compileComponents();
 
     workflowActionService = TestBed.inject(WorkflowActionService);

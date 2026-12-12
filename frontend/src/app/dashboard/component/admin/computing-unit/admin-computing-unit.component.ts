@@ -22,14 +22,11 @@ import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { EMPTY, interval } from "rxjs";
 import { catchError, exhaustMap, finalize, startWith } from "rxjs/operators";
 import { DatePipe, NgFor, NgIf } from "@angular/common";
+import { sortableTableRowImports } from "../../../../common/component/ng-zorro-imports";
 import {
   NzTableComponent,
   NzTheadComponent,
   NzTbodyComponent,
-  NzTrDirective,
-  NzTableCellDirective,
-  NzThMeasureDirective,
-  NzThAddOnComponent,
   NzTdAddOnComponent,
   NzTableSortFn,
   NzTableFilterFn,
@@ -82,10 +79,7 @@ type SpecKey = Exclude<keyof WorkflowComputingUnitResourceLimit, "nodeAddresses"
     NzTableComponent,
     NzTheadComponent,
     NzTbodyComponent,
-    NzTrDirective,
-    NzTableCellDirective,
-    NzThMeasureDirective,
-    NzThAddOnComponent,
+    ...sortableTableRowImports,
     NzTdAddOnComponent,
     NzBadgeComponent,
     NzTooltipDirective,

@@ -19,17 +19,23 @@
 
 import { TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { of, throwError } from "rxjs";
+import { Observable, of, take, throwError } from "rxjs";
 import { AgentService, AgentInfo, AgentSettingsApi, ModelType, OperatorExecutionSummary } from "./agent.service";
-import { AgentState, ReActStep } from "./agent-types";
+import { AgentConnectionState, AgentState, ReActStep, ToolOperatorAccess } from "./agent-types";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
+import { AuthService, TOKEN_KEY } from "../../../common/service/user/auth.service";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 import { Workflow } from "../../../common/type/workflow";
 import { commonTestProviders } from "../../../common/testing/test-utils";
-import { AuthService } from "../../../common/service/user/auth.service";
+
+function readSnapshot<T>(source: Observable<T>): T | undefined {
+  let current: T | undefined;
+  source.pipe(take(1)).subscribe(value => (current = value));
+  return current;
+}
 
 /**
  * Minimal WebSocket double. Installed with vi.stubGlobal so the service's
@@ -47,6 +53,7 @@ class FakeWebSocket {
   public onmessage: ((event: { data: string }) => void) | null = null;
   public onerror: ((event: unknown) => void) | null = null;
   public onclose: ((event: { code: number }) => void) | null = null;
+  public onopen: (() => void) | null = null;
   public send = vi.fn();
   public close = vi.fn(() => {
     this.readyState = FakeWebSocket.CLOSED;
@@ -194,7 +201,6 @@ describe("AgentService", () => {
                   },
                 ],
               ],
-              totalTuplesCount: 1,
             },
           },
         },
@@ -286,60 +292,19 @@ describe("AgentService", () => {
     });
   });
 
-  describe("getAgent", () => {
-    it("serves cache hits without issuing a request", () => {
-      seedAgent("agent-1");
-      let got: AgentInfo | undefined;
+  describe("nextDefaultAgentName", () => {
+    it("is the first Agent N none of the user's agents uses", () => {
+      expect(service.nextDefaultAgentName()).toBe("Agent 1");
 
-      service.getAgent("agent-1").subscribe(a => (got = a));
+      for (const [id, name] of [
+        ["agent-1", "Agent 1"],
+        ["agent-2", "Agent 3"],
+      ]) {
+        service.createAgent("gpt-5-mini").subscribe();
+        httpMock.expectOne(r => r.method === "POST" && r.url === "/api/agents").flush({ ...apiAgent, id, name });
+      }
 
-      httpMock.expectNone(r => r.url === "/api/agents/agent-1");
-      expect(got?.id).toBe("agent-1");
-      expect(got?.name).toBe("Bob");
-    });
-
-    it("fetches, maps and caches an unknown agent", () => {
-      let got: AgentInfo | undefined;
-      service.getAgent("agent-9").subscribe(a => (got = a));
-
-      httpMock
-        .expectOne(r => r.method === "GET" && r.url === "/api/agents/agent-9")
-        .flush({
-          id: "agent-9",
-          name: "Eve",
-          modelType: "o3",
-          state: "GENERATING",
-          createdAt: "2026-06-11T00:00:00.000Z",
-          delegate: {
-            userToken: "secret",
-            userInfo: { uid: 1, name: "u", email: "u@example.com", role: "REGULAR" },
-            workflowId: 42,
-            workflowName: "wf",
-          },
-        });
-
-      expect(got?.createdAt).toBeInstanceOf(Date);
-      expect(got?.createdAt.getTime()).toBe(new Date("2026-06-11T00:00:00.000Z").getTime());
-      expect(got?.state).toBe(AgentState.GENERATING);
-      expect(got?.delegate?.workflowId).toBe(42);
-      expect((got?.delegate as any).userToken).toBeUndefined();
-
-      // Second lookup is a cache hit.
-      let again: AgentInfo | undefined;
-      service.getAgent("agent-9").subscribe(a => (again = a));
-      httpMock.expectNone(r => r.url === "/api/agents/agent-9");
-      expect(again).toBe(got);
-    });
-
-    it("maps a 404 to a descriptive error", () => {
-      let message: string | undefined;
-      service.getAgent("ghost").subscribe({ error: (e: unknown) => (message = (e as Error).message) });
-
-      httpMock
-        .expectOne(r => r.method === "GET" && r.url === "/api/agents/ghost")
-        .flush("not found", { status: 404, statusText: "Not Found" });
-
-      expect(message).toBe("Agent with ID ghost not found");
+      expect(service.nextDefaultAgentName()).toBe("Agent 2");
     });
   });
 
@@ -370,9 +335,10 @@ describe("AgentService", () => {
         });
 
       expect(result?.map(a => a.id)).toEqual(["agent-2"]);
+      expect(result?.[0]).toMatchObject({ name: "Eve", modelType: "o3" });
       expect(result?.[0].state).toBe(AgentState.GENERATING);
-      expect(result?.[0].createdAt).toBeInstanceOf(Date);
       expect(result?.[0].delegate?.workflowId).toBe(7);
+      expect((result?.[0].delegate as any).userToken).toBeUndefined();
       // agent-1 was not on the backend: cache and tracking are gone.
       expect((service as any).agents.has("agent-1")).toBe(false);
       expect((service as any).agentStateTracking.has("agent-1")).toBe(false);
@@ -501,6 +467,22 @@ describe("AgentService", () => {
 
         expect(service.activateAgent("agent-1")).toBe(true);
         expect(FakeWebSocket.instances.length).toBe(1);
+      });
+
+      it("sends the signed-in user's token in the websocket query, where the agent service reads it", () => {
+        // The agent service opens the socket only for the agent's owner; a browser cannot set
+        // headers on a WebSocket, so the token has to travel in the URL.
+        localStorage.setItem(TOKEN_KEY, "header.payload.signature+/=");
+        try {
+          seedAgent("agent-1");
+          service.activateAgent("agent-1");
+
+          const url = new URL(FakeWebSocket.latest().url);
+          expect(url.pathname).toBe("/api/agents/agent-1/react");
+          expect(url.searchParams.get("access-token")).toBe("header.payload.signature+/=");
+        } finally {
+          localStorage.removeItem(TOKEN_KEY);
+        }
       });
 
       it("closes the socket and recreates stopPolling$ on deactivate, then reconnects on activate", () => {
@@ -675,6 +657,146 @@ describe("AgentService", () => {
         expect((service as any).agentStateTracking.get("agent-1").websocket).toBe(current);
         expect(states).toEqual([AgentState.AVAILABLE]);
       });
+
+      it("ignores a message from a socket that has already been replaced", () => {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const stale = FakeWebSocket.latest();
+        const states: AgentState[] = [];
+        service.getAgentStateObservable("agent-1").subscribe(s => states.push(s));
+
+        service.deactivateAgent("agent-1");
+        service.activateAgent("agent-1");
+
+        stale.onmessage!({ data: JSON.stringify({ type: "WsServerStatusEvent", state: "GENERATING" }) });
+
+        expect(states).toEqual([AgentState.AVAILABLE]);
+      });
+    });
+
+    describe("reconnecting", () => {
+      const connectionStates = (): AgentConnectionState[] => {
+        const states: AgentConnectionState[] = [];
+        service.getConnectionStateObservable("agent-1").subscribe(s => states.push(s));
+        return states;
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
+
+      it("reports the socket connected once it opens", () => {
+        seedAgent("agent-1");
+        const states = connectionStates();
+
+        service.activateAgent("agent-1");
+        FakeWebSocket.latest().onopen!();
+
+        expect(states).toEqual([
+          AgentConnectionState.CONNECTING,
+          AgentConnectionState.CONNECTING,
+          AgentConnectionState.CONNECTED,
+        ]);
+      });
+
+      it("ignores an open event from a socket that has already been replaced", () => {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const stale = FakeWebSocket.latest();
+        service.deactivateAgent("agent-1");
+        service.activateAgent("agent-1");
+        const states = connectionStates();
+
+        stale.onopen!();
+
+        expect(states).toEqual([AgentConnectionState.CONNECTING]);
+      });
+
+      it("reopens a dropped socket with growing delays, then gives up", () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const states = connectionStates();
+
+        for (const [i, delay] of AgentService.RECONNECT_DELAYS_MS.entries()) {
+          FakeWebSocket.latest().onclose!({ code: 1006 });
+          expect(warnSpy).toHaveBeenLastCalledWith(
+            `Agent agent-1 WebSocket closed (code 1006); reconnect ${i + 1} of 5 in ${delay} ms`
+          );
+          vi.advanceTimersByTime(delay - 1);
+          expect(FakeWebSocket.instances.length).toBe(i + 1);
+          vi.advanceTimersByTime(1);
+          expect(FakeWebSocket.instances.length).toBe(i + 2);
+        }
+
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.runAllTimers();
+
+        expect(FakeWebSocket.instances.length).toBe(6);
+        expect(errSpy).toHaveBeenCalledWith("Agent agent-1 WebSocket closed (code 1006); gave up after 5 reconnects");
+        expect(states[states.length - 1]).toBe(AgentConnectionState.LOST);
+      });
+
+      it("starts the delays over after a reconnect succeeds", () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+        FakeWebSocket.latest().onopen!();
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+
+        expect(FakeWebSocket.instances.length).toBe(3);
+      });
+
+      it("drops a pending reconnect when the agent is deactivated or removed", () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        seedAgent("agent-2");
+        service.activateAgent("agent-1");
+        service.activateAgent("agent-2");
+        FakeWebSocket.instances[0].onclose!({ code: 1006 });
+        FakeWebSocket.instances[1].onclose!({ code: 1006 });
+
+        service.deactivateAgent("agent-1");
+        service.getAllAgents().subscribe();
+        httpMock.expectOne(r => r.method === "GET" && r.url === "/api/agents").flush({ agents: [] });
+        vi.runAllTimers();
+
+        expect(FakeWebSocket.instances.length).toBe(2);
+      });
+
+      it("reconnects on demand only for an active agent without a socket", () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        service.reconnectAgent("nope");
+        seedAgent("agent-1");
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(0);
+
+        service.activateAgent("agent-1");
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(1);
+
+        // Use up every attempt, then reconnect by hand: the delays start over.
+        for (const delay of AgentService.RECONNECT_DELAYS_MS) {
+          FakeWebSocket.latest().onclose!({ code: 1006 });
+          vi.advanceTimersByTime(delay);
+        }
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        const states = connectionStates();
+        expect(states).toEqual([AgentConnectionState.LOST]);
+
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(7);
+        expect(states[states.length - 1]).toBe(AgentConnectionState.CONNECTING);
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+        expect(FakeWebSocket.instances.length).toBe(8);
+      });
     });
 
     describe("sendMessage", () => {
@@ -683,10 +805,70 @@ describe("AgentService", () => {
         expect(notification.error).toHaveBeenCalledWith("Agent with ID nope not found");
       });
 
-      it("reports when no websocket connection is available", () => {
+      it("tells the user to open the tab of an agent that is not active", () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
         seedAgent("agent-1");
+
         service.sendMessage("agent-1", "hi");
-        expect(notification.error).toHaveBeenCalledWith("WebSocket connection not available");
+
+        expect(warnSpy).toHaveBeenCalledWith("Message to agent agent-1 not sent: WebSocket is not open");
+        expect(notification.error).toHaveBeenCalledWith(
+          '"Bob" is not connected. Open its tab in the agent panel to connect.'
+        );
+        expect(FakeWebSocket.instances.length).toBe(0);
+      });
+
+      it("reconnects an active agent whose socket dropped and asks the user to resend", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        expect(FakeWebSocket.instances.length).toBe(1);
+
+        service.sendMessage("agent-1", "hi");
+
+        expect(FakeWebSocket.instances.length).toBe(2);
+        expect(notification.warning).toHaveBeenCalledWith(
+          'Reconnecting to "Bob". Send the message again once it is connected.'
+        );
+      });
+
+      it("replaces a socket that is closing instead of waiting for its close event", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const closing = FakeWebSocket.latest();
+        closing.readyState = FakeWebSocket.CLOSING;
+        const tracking = (service as any).agentStateTracking.get("agent-1");
+        tracking.wsWorkflowActive = true;
+
+        service.sendMessage("agent-1", "hi");
+
+        expect(FakeWebSocket.instances.length).toBe(2);
+        expect(tracking.websocket).toBe(FakeWebSocket.latest());
+        expect(tracking.wsWorkflowActive).toBe(false);
+        expect(notification.warning).toHaveBeenCalledWith(
+          'Reconnecting to "Bob". Send the message again once it is connected.'
+        );
+
+        // The old socket's close event no longer schedules a second retry.
+        closing.onclose!({ code: 1006 });
+        vi.runAllTimers();
+        expect(FakeWebSocket.instances.length).toBe(2);
+      });
+
+      it("leaves a socket that is still opening alone", () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+
+        service.sendMessage("agent-1", "hi");
+
+        expect(warnSpy).toHaveBeenCalledWith("Message to agent agent-1 not sent: WebSocket is in readyState 0");
+        expect(FakeWebSocket.instances.length).toBe(1);
+        expect(FakeWebSocket.latest().send).not.toHaveBeenCalled();
       });
 
       it("carries the warehouse picked right now, not the one fixed at agent creation", () => {
@@ -788,7 +970,7 @@ describe("AgentService", () => {
         expect(step.operatorAccess).toBeInstanceOf(Map);
         expect(step.operatorAccess?.get(0)?.viewedOperatorIds).toEqual(["v1"]);
 
-        expect(service.getHeadId("agent-1")).toBe("h1");
+        expect(readSnapshot(service.getHeadIdObservable("agent-1"))).toBe("h1");
         expect(workflow!.content).toEqual({ operators: ["op"] });
         expect((service as any).agentStateTracking.get("agent-1").wsWorkflowActive).toBe(true);
 
@@ -813,7 +995,7 @@ describe("AgentService", () => {
         });
         expect(steps.length).toBe(1);
         expect(steps[0].isEnd).toBe(false);
-        expect(service.getHeadId("agent-1")).toBe("s1");
+        expect(readSnapshot(service.getHeadIdObservable("agent-1"))).toBe("s1");
 
         // Same messageId + stepId: the existing step is replaced, not appended.
         emit(ws, {
@@ -822,7 +1004,7 @@ describe("AgentService", () => {
         });
         expect(steps.length).toBe(1);
         expect(steps[0].isEnd).toBe(true);
-        expect(service.getVisibleSteps("agent-1").length).toBe(1);
+        expect(readSnapshot(service.getReActStepsObservable("agent-1"))?.length).toBe(1);
 
         // A new step with afterWorkflowContent also updates the workflow.
         emit(ws, {
@@ -836,7 +1018,7 @@ describe("AgentService", () => {
           },
         });
         expect(steps.length).toBe(2);
-        expect(service.getHeadId("agent-1")).toBe("s2");
+        expect(readSnapshot(service.getHeadIdObservable("agent-1"))).toBe("s2");
         expect(workflow!.content).toEqual({ operators: [1] });
         expect((service as any).agentStateTracking.get("agent-1").wsWorkflowActive).toBe(true);
       });
@@ -870,6 +1052,8 @@ describe("AgentService", () => {
       });
 
       it("marks the agent UNAVAILABLE only on abnormal socket close", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
         seedAgent("agent-1");
         service.activateAgent("agent-1");
         const states: AgentState[] = [];
@@ -911,7 +1095,7 @@ describe("AgentService", () => {
         emit(FakeWebSocket.latest(), { type: "WsServerStepEvent" });
 
         expect(steps).toEqual([]);
-        expect(service.getHeadId("agent-1")).toBeNull();
+        expect(readSnapshot(service.getHeadIdObservable("agent-1"))).toBeNull();
       });
 
       it("advances HEAD to the synthesised id when the step carries none", () => {
@@ -925,7 +1109,7 @@ describe("AgentService", () => {
 
         // convertApiReActStep falls back to `${messageId}-${stepId || 0}`, which is
         // always a non-empty string, so a step never fails the HEAD guard.
-        expect(service.getHeadId("agent-1")).toBe("m9-0");
+        expect(readSnapshot(service.getHeadIdObservable("agent-1"))).toBe("m9-0");
       });
 
       it("ignores a status event that carries no state", () => {
@@ -1024,6 +1208,40 @@ describe("AgentService", () => {
         service.deactivateAgent("agent-1");
       });
 
+      it("polls again after an unexpected close, since the reconnect snapshot carries no workflow", () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        seedAgent("agent-1", 42);
+        service.activateAgent("agent-1");
+        let workflow: Workflow | null = null;
+        service.getWorkflowObservable("agent-1").subscribe(w => (workflow = w));
+
+        // A live step with workflow content suppresses the poll.
+        FakeWebSocket.latest().onmessage!({
+          data: JSON.stringify({
+            type: "WsServerStepEvent",
+            step: {
+              messageId: "m1",
+              stepId: 1,
+              id: "s1",
+              timestamp: "2026-06-11T00:00:01.000Z",
+              afterWorkflowContent: { operators: [1] },
+            },
+          }),
+        });
+        workflowPersist.retrieveWorkflow.mockClear();
+        vi.advanceTimersByTime(1000);
+        expect(workflowPersist.retrieveWorkflow).not.toHaveBeenCalled();
+
+        // The socket drops, so the canvas follows what the agent saved to the database.
+        FakeWebSocket.latest().onclose!({ code: 1006 });
+        vi.advanceTimersByTime(1000);
+        expect(workflowPersist.retrieveWorkflow).toHaveBeenCalledWith(42);
+        expect(workflow).toBe(stubWorkflow);
+
+        service.deactivateAgent("agent-1");
+      });
+
       it("swallows polling errors and keeps the interval alive", () => {
         vi.useFakeTimers();
         workflowPersist.retrieveWorkflow.mockReturnValue(throwError(() => new Error("db down")));
@@ -1107,47 +1325,6 @@ describe("AgentService", () => {
     });
   });
 
-  describe("getReActStepsByOperatorAccess", () => {
-    it("collects viewing and modifying steps exactly once each", () => {
-      let result: { viewedBy: ReActStep[]; modifiedBy: ReActStep[] } | undefined;
-      service.getReActStepsByOperatorAccess("agent-1", "op-7").subscribe(r => (result = r));
-
-      httpMock
-        .expectOne(r => r.method === "GET" && r.url === "/api/agents/agent-1/react-steps")
-        .flush({
-          state: "AVAILABLE",
-          steps: [
-            {
-              messageId: "viewer",
-              timestamp: "2026-06-11T00:00:00.000Z",
-              // Two accesses mention op-7: the step must appear only once.
-              operatorAccess: {
-                "0": { viewedOperatorIds: ["op-7"], addedOperatorIds: [], modifiedOperatorIds: [] },
-                "1": { viewedOperatorIds: ["op-7"], addedOperatorIds: [], modifiedOperatorIds: [] },
-              },
-            },
-            {
-              messageId: "modifier",
-              timestamp: "2026-06-11T00:00:00.000Z",
-              operatorAccess: {
-                "0": { viewedOperatorIds: [], addedOperatorIds: [], modifiedOperatorIds: ["op-7"] },
-              },
-            },
-            {
-              messageId: "bystander",
-              timestamp: "2026-06-11T00:00:00.000Z",
-              operatorAccess: {
-                "0": { viewedOperatorIds: ["other"], addedOperatorIds: [], modifiedOperatorIds: [] },
-              },
-            },
-          ],
-        });
-
-      expect(result?.viewedBy.map(s => s.messageId)).toEqual(["viewer"]);
-      expect(result?.modifiedBy.map(s => s.messageId)).toEqual(["modifier"]);
-    });
-  });
-
   describe("agent request routing and fallbacks", () => {
     it("attaches X-Agent-Workflow-Id when the agent's tracking has a workflowId", () => {
       service.ensureWorkflowPolling("agent-1", 42);
@@ -1185,7 +1362,6 @@ describe("AgentService", () => {
         executionTimeoutMinutes: 10,
         disabledTools: [],
         maxSteps: 10,
-        allowedOperatorTypes: [],
       });
     });
 
@@ -1216,53 +1392,13 @@ describe("AgentService", () => {
       expect(notification.error).toHaveBeenCalledWith("nope");
     });
 
-    it("posts operator ids and converts the returned steps", () => {
-      service.ensureWorkflowPolling("agent-1", 42);
-      let result: { steps: ReActStep[] } | undefined;
-      service.getStepsByOperatorIds("agent-1", ["op-1"]).subscribe(r => (result = r));
-
-      const req = httpMock.expectOne(r => r.method === "POST" && r.url === "/api/agents/agent-1/steps-by-operators");
-      expect(req.request.body).toEqual({ operatorIds: ["op-1"] });
-      expect(req.request.headers.get("X-Agent-Workflow-Id")).toBe("42");
-      req.flush({ steps: [{ messageId: "m1", timestamp: "2026-06-11T00:00:00.000Z" }] });
-
-      expect(result?.steps.length).toBe(1);
-      expect(result?.steps[0].id).toBe("m1-0");
-    });
-
-    it("falls back for system-info, operator-types and steps-by-operators failures", () => {
+    it("falls back for system-info failures", () => {
       let systemInfo: { systemPrompt: string; tools: unknown[] } | undefined;
       service.getSystemInfo("agent-1").subscribe(s => (systemInfo = s));
       httpMock
         .expectOne(r => r.url === "/api/agents/agent-1/system-info")
         .flush("boom", { status: 500, statusText: "Server Error" });
       expect(systemInfo).toEqual({ systemPrompt: "Unable to retrieve system prompt", tools: [] });
-
-      let operatorTypes: Array<{ type: string; description: string }> | undefined;
-      service.getAvailableOperatorTypes("agent-1").subscribe(t => (operatorTypes = t));
-      httpMock
-        .expectOne(r => r.url === "/api/agents/agent-1/operator-types")
-        .flush("boom", { status: 500, statusText: "Server Error" });
-      expect(operatorTypes).toEqual([]);
-
-      let steps: { steps: ReActStep[] } | undefined;
-      service.getStepsByOperatorIds("agent-1", ["op-1"]).subscribe(s => (steps = s));
-      httpMock
-        .expectOne(r => r.url === "/api/agents/agent-1/steps-by-operators")
-        .flush("boom", { status: 500, statusText: "Server Error" });
-      expect(steps).toEqual({ steps: [] });
-    });
-  });
-
-  describe("canvas annotation toggles", () => {
-    it("togglePortShapes drives showPortShapes$ and the synchronous getter", () => {
-      const seen: boolean[] = [];
-      service.showPortShapes$.subscribe(v => seen.push(v));
-
-      service.togglePortShapes(false);
-
-      expect(seen).toEqual([true, false]);
-      expect(service.getShowPortShapes()).toBe(false);
     });
   });
 
@@ -1270,49 +1406,34 @@ describe("AgentService", () => {
   // State accessors: the untracked side of each (an id with no tracking entry)
   // ---------------------------------------------------------------------------
   describe("state accessors without tracking", () => {
-    it("getAgentState returns the tracked value, or UNAVAILABLE for an unknown id", () => {
-      // Subscribing to the observable getter is what creates the tracking entry.
+    it("getAgentStateSnapshot returns the tracked value synchronously, or UNAVAILABLE without creating tracking", () => {
       service.getAgentStateObservable("agent-1").subscribe();
       (service as any).agentStateTracking.get("agent-1").stateSubject.next(AgentState.GENERATING);
+      expect(service.getAgentStateSnapshot("agent-1")).toBe(AgentState.GENERATING);
 
-      let tracked: AgentState | undefined;
-      service.getAgentState("agent-1").subscribe(s => (tracked = s));
-      expect(tracked).toBe(AgentState.GENERATING);
-
-      let unknown: AgentState | undefined;
-      service.getAgentState("ghost").subscribe(s => (unknown = s));
-      expect(unknown).toBe(AgentState.UNAVAILABLE);
+      expect(service.getAgentStateSnapshot("ghost")).toBe(AgentState.UNAVAILABLE);
+      expect((service as any).agentStateTracking.has("ghost")).toBe(false);
     });
 
-    it("isAgentConnected is false for an unavailable/unknown agent and true otherwise", () => {
-      let unknown: boolean | undefined;
-      service.isAgentConnected("ghost").subscribe(v => (unknown = v));
-      expect(unknown).toBe(false);
-
-      service.getAgentStateObservable("agent-1").subscribe();
-      (service as any).agentStateTracking.get("agent-1").stateSubject.next(AgentState.AVAILABLE);
-      let connected: boolean | undefined;
-      service.isAgentConnected("agent-1").subscribe(v => (connected = v));
-      expect(connected).toBe(true);
-    });
-
-    it("getHeadId / getHeadIdObservable return the tracked HEAD, or null when untracked", () => {
+    it("getHeadIdObservable returns the tracked HEAD, or null after creating tracking for a new id", () => {
       const emitted: (string | null)[] = [];
       service.getHeadIdObservable("agent-1").subscribe(v => emitted.push(v));
       (service as any).agentStateTracking.get("agent-1").headIdSubject.next("m1-2");
 
       expect(emitted).toEqual([null, "m1-2"]);
-      expect(service.getHeadId("agent-1")).toBe("m1-2");
-      expect(service.getHeadId("ghost")).toBeNull();
+      expect(readSnapshot(service.getHeadIdObservable("agent-1"))).toBe("m1-2");
+      expect(readSnapshot(service.getHeadIdObservable("ghost"))).toBeNull();
+      expect((service as any).agentStateTracking.has("ghost")).toBe(true);
     });
 
-    it("getVisibleSteps returns the tracked snapshot, or [] when untracked", () => {
+    it("getReActStepsObservable returns the tracked steps, or [] after creating tracking for a new id", () => {
       service.getReActStepsObservable("agent-1").subscribe();
       const step = { messageId: "m1", stepId: 0 } as unknown as ReActStep;
       (service as any).agentStateTracking.get("agent-1").reActStepsSubject.next([step]);
 
-      expect(service.getVisibleSteps("agent-1")).toEqual([step]);
-      expect(service.getVisibleSteps("ghost")).toEqual([]);
+      expect(readSnapshot(service.getReActStepsObservable("agent-1"))).toEqual([step]);
+      expect(readSnapshot(service.getReActStepsObservable("ghost"))).toEqual([]);
+      expect((service as any).agentStateTracking.has("ghost")).toBe(true);
     });
 
     it("getWorkflowObservable emits the tracked workflow, or null when untracked", () => {
@@ -1325,28 +1446,6 @@ describe("AgentService", () => {
       let untracked: Workflow | null | undefined = stubWorkflow;
       service.getWorkflowObservable("ghost").subscribe(w => (untracked = w));
       expect(untracked).toBeNull();
-    });
-
-    it("getAgentWorkflowId walks the delegate chain: missing agent, no delegate, full", () => {
-      expect(service.getAgentWorkflowId("ghost")).toBeUndefined();
-
-      (service as any).agents.set("no-delegate", { id: "no-delegate", name: "x" });
-      expect(service.getAgentWorkflowId("no-delegate")).toBeUndefined();
-
-      seedAgent("with-wf", 42);
-      expect(service.getAgentWorkflowId("with-wf")).toBe(42);
-    });
-
-    it("getAgentCount reports the number of registered agents", () => {
-      let empty: number | undefined;
-      service.getAgentCount().subscribe(c => (empty = c));
-      expect(empty).toBe(0);
-
-      seedAgent("agent-1");
-      seedAgent("agent-2");
-      let count: number | undefined;
-      service.getAgentCount().subscribe(c => (count = c));
-      expect(count).toBe(2);
     });
   });
 
@@ -1367,22 +1466,6 @@ describe("AgentService", () => {
     it("is a no-op when the agent has no tracking", () => {
       // No tracking entry exists for this id, so the method must return without throwing.
       expect(() => service.setHoveredMessage("ghost", { messageId: "m1" } as unknown as ReActStep)).not.toThrow();
-    });
-  });
-
-  describe("getReActStepsByOperatorAccess without operator access", () => {
-    it("skips steps whose operatorAccess is absent", () => {
-      let result: { viewedBy: ReActStep[]; modifiedBy: ReActStep[] } | undefined;
-      service.getReActStepsByOperatorAccess("agent-1", "op-7").subscribe(r => (result = r));
-
-      httpMock
-        .expectOne(r => r.method === "GET" && r.url === "/api/agents/agent-1/react-steps")
-        .flush({
-          state: "AVAILABLE",
-          steps: [{ messageId: "no-access", timestamp: "2026-06-11T00:00:00.000Z" }],
-        });
-
-      expect(result).toEqual({ viewedBy: [], modifiedBy: [] });
     });
   });
 
@@ -1471,6 +1554,48 @@ describe("AgentService", () => {
 
       expect(message).toBe("Failed to update agent settings");
       expect(notification.error).toHaveBeenCalledWith("Failed to update agent settings");
+    });
+  });
+
+  describe("getReActSteps success", () => {
+    it("converts the fetched steps, turning each step's keyed operator access into a Map", () => {
+      let steps: ReActStep[] | undefined;
+      service.getReActSteps("agent-1").subscribe(s => (steps = s));
+
+      const viewed: ToolOperatorAccess = {
+        viewedOperatorIds: ["op-7"],
+        addedOperatorIds: [],
+        modifiedOperatorIds: [],
+      };
+      const modified: ToolOperatorAccess = {
+        viewedOperatorIds: [],
+        addedOperatorIds: [],
+        modifiedOperatorIds: ["op-7"],
+      };
+      httpMock
+        .expectOne(r => r.method === "GET" && r.url === "/api/agents/agent-1/react-steps")
+        .flush({
+          state: "AVAILABLE",
+          steps: [
+            {
+              messageId: "m1",
+              stepId: 2,
+              timestamp: "2026-06-11T00:00:00.000Z",
+              operatorAccess: { "0": viewed, "1": modified },
+            },
+            { messageId: "m2", timestamp: "2026-06-11T00:00:01.000Z" },
+          ],
+        });
+
+      expect(steps?.map(s => s.id)).toEqual(["m1-2", "m2-0"]);
+      expect(steps?.[0].timestamp).toEqual(new Date("2026-06-11T00:00:00.000Z"));
+      expect(steps?.[0].operatorAccess).toEqual(
+        new Map([
+          [0, viewed],
+          [1, modified],
+        ])
+      );
+      expect(steps?.[1].operatorAccess).toBeUndefined();
     });
   });
 
