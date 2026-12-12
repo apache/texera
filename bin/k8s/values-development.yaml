@@ -20,6 +20,13 @@ texera:
   # Override these to use a different registry or version
   imageRegistry: ghcr.io/apache
   imageTag: latest
+  # Optional digests that pin each Texera image to exact bytes, keyed by imageName.
+  # A tag such as `latest` or a -SNAPSHOT version can be pushed again; a digest cannot.
+  # When an image has a digest here, it is pulled as <registry>/<imageName>:<tag>@<digest>.
+  # Find a digest with: docker buildx imagetools inspect <registry>/<imageName>:<tag>
+  # Example:
+  #   texera-dashboard-service: sha256:0123...
+  imageDigests: {}
 
 global:
   # Required by the Bitnami postgresql sub-chart to allow custom images
@@ -41,7 +48,11 @@ persistence:
 postgresql:
   image:
     repository: groonga/pgroonga
-    tag: latest
+    # Pinned to one PostgreSQL major version (18) and an image digest. Do not use `latest`:
+    # when upstream moves `latest` to a new PostgreSQL major version, the new server refuses
+    # to open the existing data directory and the database stops starting. Moving to a new
+    # major version needs a data migration (pg_upgrade, or dump and restore).
+    tag: "4.1.1-debian-18@sha256:ff2103db59bca325b5c82758d9a40dbd4df76ffa559d2beca4aef141ee2aed30"
     debug: true
   auth:
     postgresPassword: root_password  # for executing init script with superuser
@@ -476,13 +487,15 @@ texeraEnvVars:
 yWebsocketServer:
   name: y-websocket-server
   replicaCount: 1
-  image: texera/y-websocket-server:latest
+  # Pinned by digest: `latest` can change under a running cluster.
+  image: texera/y-websocket-server:1.1.3-test@sha256:21bf269ca71e6da87e7e503d0313f86952680203348f72f7e56ba7c964e8e76e
 
 
 pythonLanguageServer:
   name: python-language-server
   replicaCount: 1
-  image: texera/pylsp:latest
+  # Pinned by digest: `latest` can change under a running cluster.
+  image: texera/pylsp:1.1.3-test@sha256:4c2ac54636a4f82e26ffc2c832ab4488bfe7de6b7360be68e1c62d724b7208d4
   imagePullPolicy: IfNotPresent
   imagePullSecret: regcred
   resources:

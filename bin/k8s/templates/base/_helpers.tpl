@@ -362,3 +362,19 @@ Usage: include "texera.annotations" (dict "root" $ "annotations" .Values.webserv
 {{- toYaml $result -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Full image reference for a Texera service image.
+Usage: {{ include "texera.image" (dict "root" $ "name" .Values.webserver.imageName) }}
+Renders <registry>/<name>:<tag>, plus @<digest> when texera.imageDigests has one for
+<name>, so a deployment can pin each image to exact bytes instead of a tag that can move.
+*/}}
+{{- define "texera.image" -}}
+{{- $texera := .root.Values.texera -}}
+{{- $ref := printf "%s/%s:%s" $texera.imageRegistry .name $texera.imageTag -}}
+{{- $digest := get ($texera.imageDigests | default dict) .name -}}
+{{- if $digest -}}
+{{- $ref = printf "%s@%s" $ref $digest -}}
+{{- end -}}
+{{- $ref -}}
+{{- end -}}
