@@ -23,6 +23,7 @@ import { ObjectTypeComponent } from "./object.type";
 import { MultiSchemaTypeComponent } from "./multischema.type";
 import { FormlyFieldConfig } from "@ngx-formly/core";
 import { SearchableSelectTypeComponent } from "./searchable-select.type";
+import { PaginatedArrayComponent } from "./paginated-array.type";
 import { AbstractControl } from "@angular/forms";
 import { DelimiterTypeComponent } from "./delimiter/delimiter.type";
 import { DelimiterMode, delimiterError } from "./delimiter/delimiter-presets";
@@ -88,6 +89,7 @@ export const TEXERA_FORMLY_CONFIG = {
     { name: "enum", extends: "select", component: SearchableSelectTypeComponent },
     { name: "null", component: NullTypeComponent, wrappers: ["form-field"] },
     { name: "array", component: ArrayTypeComponent },
+    { name: "paginated-array", component: PaginatedArrayComponent, wrappers: ["form-field"] },
     { name: "object", component: ObjectTypeComponent },
     { name: "multischema", component: MultiSchemaTypeComponent },
     { name: "codearea", component: CodeareaCustomTemplateComponent },
