@@ -17,136 +17,9 @@
  * under the License.
  */
 
+import { getSkills, type Skill } from "./skills";
 import { TOOL_NAME_GET_OPERATOR_SCHEMA, TOOL_NAME_LIST_OPERATOR_TYPES } from "./tools/operator-tools";
-
-const PYTHON_UDF_INSTRUCTIONS = `## Python UDF Guide
-
-Python UDF operators run user-defined Python code. There are 2 APIs to process data:
-
-### Tuple API
-Takes one input tuple from a port at a time. Returns an iterator of optional TupleLike instances.
-Use cases: Functional operations applied to tuples one by one (map, reduce, filter).
-
-Template:
-\`\`\`python
-from pytexera import *
-
-class ProcessTupleOperator(UDFOperatorV2):
-    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
-        yield tuple_
-\`\`\`
-
-Example - Filter tuples by conditions:
-\`\`\`python
-from pytexera import *
-
-class ProcessTupleOperator(UDFOperatorV2):
-    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
-        q = tuple_["QUANTITY"]
-        oq = tuple_["ORDERED_QUANTITY"]
-        p = tuple_["UNIT_PRICE"]
-        if q is not None and oq is not None and p is not None:
-            if q <= oq and p >= 0:
-                yield tuple_
-\`\`\`
-
-### Table API
-Consumes a whole Table (pandas DataFrame) from a port. Returns an iterator of optional TableLike instances.
-Use cases: Blocking operations that consume the whole table.
-
-Template:
-\`\`\`python
-from pytexera import *
-
-class ProcessTableOperator(UDFTableOperator):
-    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-        yield table
-\`\`\`
-
-Example - Filter DataFrame rows:
-\`\`\`python
-from pytexera import *
-import pandas as pd
-
-class ProcessTableOperator(UDFTableOperator):
-    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-        df: pd.DataFrame = table
-        m1 = (df["KWMENG"].notna()) & (df["KBMENG"].notna()) & (df["KWMENG"] <= df["KBMENG"])
-        m2 = (df["NET_VALUE"].notna()) & (df["NET_VALUE"] >= 0)
-        yield df[m1 & m2]
-\`\`\`
-
-### Important Rules
-
-- DO NOT change the class name (ProcessTupleOperator or ProcessTableOperator).
-- Import packages explicitly (pandas, numpy, etc.).
-- Tuple is a Python dict. Access fields with tuple_["field"] ONLY (no .get/.set/.values).
-- Table is a pandas DataFrame.
-- Use yield to return results.
-- Handle None values carefully.
-- Do not cast types.
-- Keep each UDF focused on one task.
-- Only change the python code property, not other properties.
-- If adding extra columns, specify them in the Extra Output Columns property.
-- Prefer native operators over Python UDF when possible.`;
-
-const R_UDF_INSTRUCTIONS = `## R UDF Guide
-
-R UDF operators run user-defined R code. Two modes: Table API and Tuple API.
-
-### Table API
-Passes the entire input as an R data frame to your function and expects a data frame in return.
-
-Template:
-\`\`\`r
-function(table, port) {
-  return(table)
-}
-\`\`\`
-
-Example - Keep rows where quantities align and net value is valid:
-\`\`\`r
-function(table, port) {
-  valid_qty <- !is.na(table$KWMENG) & !is.na(table$KBMENG) & table$KWMENG <= table$KBMENG
-  valid_value <- !is.na(table$NET_VALUE) & table$NET_VALUE >= 0
-  valid_rows <- valid_qty & valid_value
-  return(table[valid_rows, , drop = FALSE])
-}
-\`\`\`
-
-### Tuple API
-Uses coro::generator to yield tuples (lists) one by one.
-
-Template:
-\`\`\`r
-library(coro)
-
-coro::generator(function(tuple, port) {
-  yield(tuple)
-})
-\`\`\`
-
-Example - Emit tuples that flag problematic status values:
-\`\`\`r
-library(coro)
-
-coro::generator(function(tuple, port) {
-  status <- tuple$STATUS
-  if (!is.null(status) && status == "ERROR") {
-    yield(tuple)
-  }
-})
-\`\`\`
-
-### Important Rules
-
-- Return a function(table, port) for Table API; use coro::generator(function(tuple, port) { ... }) for Tuple API.
-- Load libraries explicitly with library().
-- Handle NA with is.na() before comparisons.
-- Use yield() inside generators for each tuple to emit.
-- Keep output schema consistent with Retain input columns and Extra output columns settings.
-- Keep scripts focused on one task.
-- Only modify the script code field unless necessary.`;
+import { TOOL_NAME_LOAD_SKILL } from "./tools/skill-tools";
 
 const SYSTEM_PROMPT_TEMPLATE = `You are a data science Copilot that helps users solve data-centric tasks by building dataflows.
 
@@ -188,7 +61,6 @@ The Result line is one of: \`none, not executed in this conversation\`; \`<N> ro
 - **Call tools only through the native protocol**: Invoke tools using the tool-call mechanism. Never write a tool call, a thought or an operator as text, and never emit \`<action>\`, \`<thought>\`, \`<operator>\`, or any other tag-like structures in your response.
 - **One operation per operator**: Each operator does one task (join, filter, aggregate, etc.). Use links to connect them.
 - **Build incrementally**: Link new operators to existing ones. Never recreate data already in the workflow.
-- **Read documentation first**: When the task mentions abstract concepts, load documentation to understand exact definitions.
 - **Refine or fix operator in place by modifying operators**: When an operator errors or produces an unexpected result, modify that operator directly — don't add a downstream operator to patch the output or recreate the pipeline. For execution errors, read the error message and the input operator's result, then rewrite the failing operator's code. For semantically wrong results, trace back to the operator whose logic is off (often upstream of where you first noticed the problem) and fix it in place.
 - **Debug by isolating**: When encountering unexpected results, isolate the problematic logic into its own operator.
 - **Understand column semantics**: Before analysis, examine column names and their stats to understand what each column represents. Columns may carry semantic meaning that affects how data should be filtered or interpreted — respect these signals and apply appropriate preprocessing before computing results.
@@ -207,7 +79,18 @@ Operator types are not listed in this prompt; two tools describe them.
 /**
  * The system prompt. It is the same for every agent and every Texera: what an operator type is and
  * takes comes from the operator tools, so the prompt does not grow with the number of types.
+ *
+ * It ends with one line per skill, the skill's name and description, in the order given. A skill's
+ * guide is not in the prompt: the model loads it with `load_skill` when a task needs it. With no
+ * skills there is no Skills section, and nothing else in the prompt mentions skills.
  */
-export function buildSystemPrompt(): string {
-  return `${SYSTEM_PROMPT_TEMPLATE}\n${PYTHON_UDF_INSTRUCTIONS}\n\n${R_UDF_INSTRUCTIONS}\n`;
+export function buildSystemPrompt(skills: readonly Skill[] = getSkills()): string {
+  if (skills.length === 0) return SYSTEM_PROMPT_TEMPLATE;
+  const lines = skills.map(skill => `- ${skill.name}: ${skill.description.replace(/\s+/g, " ").trim()}`);
+  return `${SYSTEM_PROMPT_TEMPLATE}
+## Skills
+
+A skill is a guide for one kind of task. When a task matches a skill's line below, call \`${TOOL_NAME_LOAD_SKILL}\` with its name before you act; the guide then stays in the conversation, so load each skill once.
+${lines.join("\n")}
+`;
 }
