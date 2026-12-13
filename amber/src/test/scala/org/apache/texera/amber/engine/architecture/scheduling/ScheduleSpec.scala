@@ -191,4 +191,53 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     schedule.jumpTo(source.getOperators.head.id.logicalOpId)
     assert(schedule.toList == levels)
   }
+
+  it should "hold a repeat and Loop End's consumer behind a side branch when regions run concurrently" in {
+    val source = region(0, "source")
+    val start = region(1, "start").copy(physicalOps = Set(op("start").copy(isLoopStart = true)))
+    val evaluate = region(2, "evaluate")
+    val end = region(3, "end").copy(physicalOps = Set(op("end").copy(isLoopEnd = true)))
+    val sideA = region(4, "sideA")
+    val sideB = region(5, "sideB")
+    val report = region(6, "report")
+    val independent = region(7, "independent")
+    val plan = RegionPlan(
+      Set(source, start, evaluate, end, sideA, sideB, report, independent),
+      Seq(
+        source -> start,
+        start -> evaluate,
+        evaluate -> end,
+        evaluate -> sideA,
+        sideA -> sideB,
+        end -> report,
+        source -> independent
+      ).map { case (from, to) => RegionLink(from.id, to.id) }.toSet
+    )
+    val generator = new ScheduleGenerator(
+      new WorkflowContext(),
+      PhysicalPlan(Set.empty, Set.empty)
+    ) {
+      override def generate(): (Schedule, PhysicalPlan) = (Schedule(Map.empty), physicalPlan)
+    }
+    val schedule = generator.generateScheduleFromRegionPlan(plan, maxConcurrentRegions = 3)
+    val batches = List.newBuilder[Set[Region]]
+    var repeats = 1
+    while (schedule.hasNext) {
+      val batch = schedule.next()
+      batches += batch
+      if (batch.contains(end) && repeats > 0) {
+        repeats -= 1
+        schedule.jumpTo(start.getOperators.head.id.logicalOpId)
+      }
+    }
+    val observed = batches.result()
+    def positions(r: Region): List[Int] =
+      observed.indices.filter(i => observed(i).contains(r)).toList
+    assert(observed.forall(_.size <= 3) && observed.exists(_.size > 1))
+    assert(positions(start).size == 2 && positions(end).size == 2 && positions(sideB).size == 2)
+    // The side branch's tail finishes before the loop repeats and before Loop End's consumer.
+    assert(positions(sideB).head < positions(start).last)
+    assert(positions(sideB).last < positions(report).head)
+    Seq(source, independent, report).foreach(r => assert(positions(r).size == 1))
+  }
 }

@@ -29,7 +29,6 @@ private object ScheduleStep {
 
 case class Schedule(
     levelSets: Map[Int, Set[Region]],
-    initialLevelIndex: Int = 0,
     loopMembers: Map[OperatorIdentity, Set[RegionIdentity]] = Map.empty
 ) extends Iterator[Set[Region]] {
   require(
@@ -55,9 +54,8 @@ case class Schedule(
           .map(Barrier)
     }
 
-  private var currentLevel = initialLevelIndex
   private lazy val allSteps = steps(0)
-  private var remaining = if (loopMembers.isEmpty) Nil else steps(initialLevelIndex)
+  private var remaining = allSteps
   private var requested = Set.empty[OperatorIdentity]
   private lazy val replay = loopMembers.map {
     case (start, members) =>
@@ -80,31 +78,23 @@ case class Schedule(
             level
         }
         .foreach { level =>
-          currentLevel = level
+          remaining = steps(level)
           requested = Set.empty
-          if (loopMembers.nonEmpty) remaining = steps(level)
         }
   }
 
   def getRegions: List[Region] = levelSets.values.flatten.toList
 
   override def hasNext: Boolean =
-    if (loopMembers.isEmpty) levelSets.contains(currentLevel)
-    else
-      remaining.exists {
-        case Batch(_)       => true
-        case Barrier(start) => requested(start)
-      }
+    remaining.exists {
+      case Batch(_)       => true
+      case Barrier(start) => requested(start)
+    }
 
-  override def next(): Set[Region] = {
-    if (loopMembers.nonEmpty) return nextLoopBatch()
-    val batch = levelSets(currentLevel)
-    currentLevel += 1
-    batch
-  }
+  override def next(): Set[Region] = nextBatch()
 
   @scala.annotation.tailrec
-  private def nextLoopBatch(): Set[Region] =
+  private def nextBatch(): Set[Region] =
     remaining match {
       case Batch(batch) :: tail =>
         remaining = tail
@@ -112,7 +102,7 @@ case class Schedule(
       case Barrier(start) :: tail =>
         remaining = if (requested(start)) replay(start) ::: tail else tail
         requested -= start
-        nextLoopBatch()
+        nextBatch()
       case Nil => throw new NoSuchElementException("no remaining region batches")
     }
 }

@@ -46,10 +46,14 @@ abstract class ScheduleGenerator(
 
   /**
     * A schedule is a ranking on the regions of a region plan.
-    * Regions are dispatched in batches of up to ApplicationConfig.maxConcurrentRegions, respecting the DAG dependencies.
+    * Regions are dispatched in batches of up to maxConcurrentRegions (ApplicationConfig.maxConcurrentRegions by
+    * default), respecting the DAG dependencies.
     * When maxConcurrentRegions == 1, this is equivalent to a total order (fully sequential execution).
     */
-  def generateScheduleFromRegionPlan(plan: RegionPlan): Schedule = {
+  def generateScheduleFromRegionPlan(
+      plan: RegionPlan,
+      maxConcurrentRegions: Int = ApplicationConfig.maxConcurrentRegions
+  ): Schedule = {
     val loops = plan.loopIterations
     val regionPlan = plan.withLoopBarriers(loops)
     val inDegree = mutable.Map.empty[RegionIdentity, Int]
@@ -73,7 +77,7 @@ abstract class ScheduleGenerator(
     // 4. Increment level and repeat.
     while (readyRegionsQueue.nonEmpty) {
       val batch = Set.newBuilder[RegionIdentity]
-      var remaining = ApplicationConfig.maxConcurrentRegions
+      var remaining = maxConcurrentRegions
       while (remaining > 0 && readyRegionsQueue.nonEmpty) {
         batch += readyRegionsQueue.dequeue()
         remaining -= 1
