@@ -19,15 +19,25 @@
 
 package org.apache.texera.web.resource
 
+import javax.ws.rs.ServiceUnavailableException
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class HealthCheckResourceSpec extends AnyFlatSpec with Matchers {
 
-  // The /healthcheck endpoint is what readiness probes hit. The contract is
-  // an exact `{"status": "ok"}` JSON body; any change here would also need
-  // a coordinated update in deployment manifests.
-  "HealthCheckResource.healthCheck" should "return the canonical status map" in {
-    new HealthCheckResource().healthCheck shouldBe Map("status" -> "ok")
+  // The /healthcheck endpoint is what readiness probes hit. On success the
+  // contract is still an exact `{"status": "ok"}` JSON body, so deployment
+  // manifests need no change; the new behavior is only the failure path.
+  "HealthCheckResource.healthCheck" should "return the canonical status map when the database answers" in {
+    new HealthCheckResource(() => ()).healthCheck shouldBe Map("status" -> "ok")
+  }
+
+  it should "report 503 when the database check fails" in {
+    val resource =
+      new HealthCheckResource(() => throw new RuntimeException("database down"))
+    val thrown = intercept[ServiceUnavailableException] {
+      resource.healthCheck
+    }
+    thrown.getResponse.getStatus shouldBe 503
   }
 }
