@@ -102,6 +102,34 @@ groups:
             At least one workflow has stayed active while no workflow has
             completed or been cancelled in the last 30 minutes; the engine is
             likely stalled.
+  - name: texera-auth
+    rules:
+      - alert: LoginErrorRateHigh
+        # Share of login attempts that fail server-side (5xx) over 10m. The
+        # webserver records http.server.request.duration for every /api request,
+        # and the matched route template for the primary login endpoint is
+        # /auth/login, so http_route pins this to login only. Wrong-password
+        # responses are 401, not 5xx, so they do not count here. The volume
+        # guard keeps a single error in a quiet window from tripping the alert.
+        expr: |
+          (
+            sum(rate(http_server_request_duration_seconds_count{http_route="/auth/login",http_response_status_code=~"5.."}[10m]))
+            /
+            sum(rate(http_server_request_duration_seconds_count{http_route="/auth/login"}[10m]))
+          ) > 0.2
+          and
+          sum(increase(http_server_request_duration_seconds_count{http_route="/auth/login"}[10m])) >= 5
+        for: 10m
+        labels:
+          severity: warning
+          component: webserver
+        annotations:
+          summary: "Texera login is failing for more than 20% of attempts"
+          description: >-
+            More than 20% of login attempts have returned a server error over
+            the last 10 minutes (at least 5 attempts in the window). Users are
+            likely unable to sign in; check the webserver logs and its database
+            and auth dependencies.
   - name: texera-telemetry-pipeline
     rules:
       - alert: TexeraWorkflowTelemetryMissing

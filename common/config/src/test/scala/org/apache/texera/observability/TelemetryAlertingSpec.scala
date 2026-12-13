@@ -73,7 +73,14 @@ class TelemetryAlertingSpec extends AnyFlatSpec with Matchers {
     "TexeraWorkflowFailureSpike",
     "TexeraWorkflowP95RuntimeHigh",
     "TexeraWorkflowsStuck",
+    "LoginErrorRateHigh",
     "TexeraWorkflowTelemetryMissing"
+  )
+
+  // The webserver app that must register the HTTP telemetry filter, or the
+  // login metric the LoginErrorRateHigh rule reads is never produced.
+  private val webApp = resolveBundled(
+    "amber/src/main/scala/org/apache/texera/web/TexeraWebApplication.scala"
   )
 
   // Metrics the engine actually emits today (WorkflowMetrics.scala), in their
@@ -88,10 +95,11 @@ class TelemetryAlertingSpec extends AnyFlatSpec with Matchers {
 
   // ----- alert rules ----------------------------------------------------
 
-  "texera-alerts.yml" should "exist and declare the two rule groups" in {
+  "texera-alerts.yml" should "exist and declare the rule groups" in {
     Files.exists(rules) shouldBe true
     val text = read(rules)
     text should include("name: texera-workflows")
+    text should include("name: texera-auth")
     text should include("name: texera-telemetry-pipeline")
   }
 
@@ -120,13 +128,33 @@ class TelemetryAlertingSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "NOT reference metrics Texera does not emit on this branch" in {
-    // Tripwire: a rule over an absent series silently never fires. UDF and
-    // HTTP-server metrics live on other branches; if one is wired in here,
-    // this reminds the author to confirm the signal actually reaches
-    // VictoriaMetrics first.
+    // Tripwire: a rule over an absent series silently never fires. UDF metrics
+    // live on a branch not merged here; if one is wired in, this reminds the
+    // author to confirm the signal actually reaches VictoriaMetrics first. The
+    // HTTP-server metric IS emitted here (the webserver and services register
+    // the telemetry filter), so it is intentionally no longer on this list.
     val text = read(rules)
     text should not include "texera_udf"
-    text should not include "http_server_request_duration"
+  }
+
+  it should "alert on the login error rate from the instrumented login route" in {
+    val text = read(rules)
+    text should include("alert: LoginErrorRateHigh")
+    // Scoped to the login route template and server errors only (not 401).
+    text should include("""http_route="/auth/login"""")
+    text should include("""http_response_status_code=~"5.."""")
+    text should include("http_server_request_duration_seconds_count")
+    text should include("name: texera-auth")
+  }
+
+  it should "register the HTTP telemetry filter on the webserver" in {
+    // The login rule only produces data if /auth/login is measured, which
+    // requires the webserver to register the filter that emits the metric.
+    Files.exists(webApp) shouldBe true
+    val text = read(webApp)
+    text should include(
+      "classOf[org.apache.texera.observability.HttpServerTelemetryFilter]"
+    )
   }
 
   // ----- Alertmanager config -------------------------------------------

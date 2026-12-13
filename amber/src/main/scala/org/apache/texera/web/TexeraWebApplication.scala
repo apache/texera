@@ -103,6 +103,10 @@ class TexeraWebApplication
     // serve backend at /api
     environment.jersey.setUrlPattern("/api/*")
 
+    // Record RED metrics and server spans for every /api request, including
+    // /auth/login, so request rate, latency, and error rate are observable.
+    environment.jersey.register(classOf[org.apache.texera.observability.HttpServerTelemetryFilter])
+
     SqlServer.initConnection(
       StorageConfig.jdbcUrl,
       StorageConfig.jdbcUsername,
