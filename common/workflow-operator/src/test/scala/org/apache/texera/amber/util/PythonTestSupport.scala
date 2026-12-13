@@ -123,7 +123,11 @@ private[amber] object PythonTestSupport {
       environment
     )
 
-  /** Minimal pytexera module for table drivers that execute the generated operator with pandas. */
+  /**
+    * Minimal pytexera module for table drivers that execute the generated operator with pandas.
+    * The driver must already import `base64`, `sys`, `types`, `pandas as pd`, and `Iterator`
+    * and `Optional` from `typing`, since the stub refers to them by name.
+    */
   val pytexeraTableStub: String =
     """class UDFTableOperator:
       |    def decode_python_template(self, data):

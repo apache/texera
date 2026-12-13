@@ -183,14 +183,14 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
     )
   }
 
-  // The rules are built from the enum bound to the descriptor's type argument, so they need a
-  // real operator rather than the stub above, whose TestParam is a class and has no constants.
   private def parameterRow(schema: JsonNode): JsonNode = {
     val definition =
       schema.at("/properties/paraList/items/$ref").asText().stripPrefix("#/definitions/")
     schema.path("definitions").path(definition)
   }
 
+  // The rules are built from the enum bound to the descriptor's type argument, so they need a
+  // real operator rather than the stub above, whose TestParam is a class and has no constants.
   private def valueRulesOf(opClass: Class[_ <: org.apache.texera.amber.operator.LogicalOp]) = {
     val schema = OperatorMetadataGenerator.generateOperatorJsonSchema(opClass)
     val row = parameterRow(schema)
