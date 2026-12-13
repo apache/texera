@@ -169,4 +169,26 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     assert(schedule.hasNext)
     assert(schedule.toList == batches)
   }
+
+  it should "drop a pending loop repeat when a jump goes to an ordinary operator" in {
+    val source = region(0, "source")
+    val start = region(1, "start")
+    val end = region(2, "end")
+    val side = region(3, "side")
+    val report = region(4, "report")
+    val levels = List(Set(source), Set(start), Set(end), Set(side), Set(report))
+    val target = start.getOperators.head.id.logicalOpId
+    val schedule = Schedule(
+      levels.indices.map(i => i -> levels(i)).toMap,
+      loopMembers = Map(target -> Set(start.id, end.id, side.id))
+    )
+    assert(schedule.next() == Set(source))
+    assert(schedule.next() == Set(start))
+    assert(schedule.next() == Set(end))
+    // Loop End asks for another iteration, but a jump to an ordinary operator comes first: the
+    // schedule resumes at that operator's batch, and the barrier no longer repeats the loop.
+    schedule.jumpTo(target)
+    schedule.jumpTo(source.getOperators.head.id.logicalOpId)
+    assert(schedule.toList == levels)
+  }
 }
