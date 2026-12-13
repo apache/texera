@@ -19,14 +19,9 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingDecisionTreeOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingDecisionTreeOpDesc,
-    "SklearnTrainingDecisionTree",
-    "Training: Decision Tree",
-    "from sklearn.tree import DecisionTreeClassifier"
-  )
+  sklearnTrainer(SklearnModelCases.decisionTree.trainer, "SklearnTrainingDecisionTree")
 }
