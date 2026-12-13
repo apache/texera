@@ -29,6 +29,7 @@ import org.apache.texera.common.compiler.WorkflowCompilerSpec.{
   LongWritingPyOp,
   RatioWritingPyOp,
   ScalingColumnPyOp,
+  TestPyOp,
   TwoInputRatioWritingPyOp,
   generations
 }
@@ -146,92 +147,53 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     * this is the only way to pin the compiler's strip-the-marker + `trim`
     * extraction of the marker's payload.
     */
-  private class PaddedFailurePyOp extends PythonOperatorDescriptor {
-    override def asSource(): Boolean = true
+  private class PaddedFailurePyOp
+      extends TestPyOp("padded", "raises a padded message during code generation", source = true) {
     override def generatePythonCode(): String =
       throw new RuntimeException("   padded codegen failure   ")
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "padded",
-        "raises a padded message during code generation",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List.empty,
-        List(OutputPort())
-      )
   }
 
   /** A test-only Python operator whose generated code mentions the marker in a comment. */
-  private class MarkerInCommentPyOp extends PythonOperatorDescriptor {
-    override def asSource(): Boolean = true
-    override def generatePythonCode(): String =
-      "x = 1\n# a note about #EXCEPTION DURING CODE GENERATION: markers\nyield x\n"
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
+  private class MarkerInCommentPyOp
+      extends TestPyOp(
         "marker-in-comment",
         "mentions the marker inside its own code",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List.empty,
-        List(OutputPort())
-      )
+        source = true
+      ) {
+    override def generatePythonCode(): String =
+      "x = 1\n# a note about #EXCEPTION DURING CODE GENERATION: markers\nyield x\n"
   }
 
   /** A test-only Python operator whose code generation throws an exception with no message. */
-  private class NullMessageFailurePyOp extends PythonOperatorDescriptor {
-    override def asSource(): Boolean = true
-    override def generatePythonCode(): String = throw new RuntimeException()
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
+  private class NullMessageFailurePyOp
+      extends TestPyOp(
         "null-message",
         "raises an exception without a message during code generation",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List.empty,
-        List(OutputPort())
-      )
+        source = true
+      ) {
+    override def generatePythonCode(): String = throw new RuntimeException()
   }
 
   /** A test-only Python operator whose code generation fails with a multi-line message. */
-  private class MultiLineFailurePyOp extends PythonOperatorDescriptor {
-    override def asSource(): Boolean = true
-    override def generatePythonCode(): String =
-      throw new RuntimeException("first line of the failure\nsecond line of the failure")
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
+  private class MultiLineFailurePyOp
+      extends TestPyOp(
         "multi-line",
         "raises a multi-line message during code generation",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List.empty,
-        List(OutputPort())
-      )
+        source = true
+      ) {
+    override def generatePythonCode(): String =
+      throw new RuntimeException("first line of the failure\nsecond line of the failure")
   }
 
   /** A test-only Python operator whose code generation fails with a CRLF multi-line message. */
-  private class CrlfFailurePyOp extends PythonOperatorDescriptor {
-    override def asSource(): Boolean = true
-    override def generatePythonCode(): String =
-      throw new RuntimeException("first line\r\nsecond line")
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> Schema())
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
+  private class CrlfFailurePyOp
+      extends TestPyOp(
         "crlf",
         "raises a CRLF multi-line message during code generation",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List.empty,
-        List(OutputPort())
-      )
+        source = true
+      ) {
+    override def generatePythonCode(): String =
+      throw new RuntimeException("first line\r\nsecond line")
   }
 
   private def rUdfOp(code: String): RUDFOpDesc = {
@@ -1638,7 +1600,11 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     * code as it is. No shipped operator does both with one variable, so this is the only way to
     * pin that a lookup elsewhere in the code does not excuse a pasted `$name`.
     */
-  private class DecodedAndPastedPyOp extends PythonOperatorDescriptor {
+  private class DecodedAndPastedPyOp
+      extends TestPyOp(
+        "Decoded and pasted",
+        "renders one property through pyb and pastes another"
+      ) {
     @JsonProperty var label: String = ""
     @JsonProperty var raw: String = ""
     override def generatePythonCode(): String =
@@ -1646,17 +1612,6 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
          |    def process_tuple(self, tuple_, port):
          |        yield {"label": ${decoderExpression(label)}, "raw": '$raw'}
          |""".stripMargin
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Decoded and pasted",
-        "renders one property through pyb and pastes another",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   it should "report a text reference that generated code both reads and pastes in as it is" in {
@@ -1708,22 +1663,12 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     * pyb renders `label` as: where the code evaluates that expression decides whether the
     * iteration's state has arrived by then.
     */
-  private class LabelReadingPyOp extends PythonOperatorDescriptor {
+  private class LabelReadingPyOp
+      extends TestPyOp("Label reading", "reads one property where its template says") {
     @JsonProperty var label: String = "$i"
     @JsonProperty var template: String = ""
     override def generatePythonCode(): String =
       template.replace("LABEL", decoderExpression(label))
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Label reading",
-        "reads one property where its template says",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   private def labelReading(template: String): LabelReadingPyOp = {
@@ -2988,6 +2933,28 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   */
 object WorkflowCompilerSpec {
 
+  /**
+    * A test-only generated operator called `name` and described by `description`, with one
+    * output port. A source has no input port and outputs an empty schema; any other has one input
+    * port and, unless it overrides `getOutputSchemas`, outputs its input's schema.
+    */
+  private abstract class TestPyOp(name: String, description: String, source: Boolean = false)
+      extends PythonOperatorDescriptor {
+    override def asSource(): Boolean = source
+    override def getOutputSchemas(
+        inputSchemas: Map[PortIdentity, Schema]
+    ): Map[PortIdentity, Schema] =
+      Map(PortIdentity() -> (if (source) Schema() else inputSchemas.values.head))
+    override def operatorInfo: OperatorInfo =
+      OperatorInfo(
+        name,
+        description,
+        OperatorGroupConstants.PYTHON_GROUP,
+        if (source) List.empty else List(InputPort()),
+        List(OutputPort())
+      )
+  }
+
   /** How many times an `IntWritingPyOp`, or a copy of one, has generated its code. */
   private val generations = new AtomicInteger()
 
@@ -2999,7 +2966,8 @@ object WorkflowCompilerSpec {
     * where `n` is so. Generating rejects every `n` in `rejected` and every `m` in `rejectedM`, as
     * a descriptor's own validation would.
     */
-  private class IntWritingPyOp extends PythonOperatorDescriptor {
+  private class IntWritingPyOp
+      extends TestPyOp("Int writing", "writes its n into its code where its template says") {
     @JsonProperty var n: Int = 1
     @JsonProperty var m: Int = 1
     @JsonProperty var template: String = ""
@@ -3020,17 +2988,6 @@ object WorkflowCompilerSpec {
         .replace("<n>", n.toString)
         .replace("<m>", m.toString)
     }
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Int writing",
-        "writes its n into its code where its template says",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   /**
@@ -3038,7 +2995,11 @@ object WorkflowCompilerSpec {
     * its Integer `limit`, which has no default, into its code where `template` says `<n>`,
     * `<ratio>` and `<limit>`. Generating rejects every `n` in `rejected`.
     */
-  private class ElementWritingPyOp extends PythonOperatorDescriptor {
+  private class ElementWritingPyOp
+      extends TestPyOp(
+        "Element writing",
+        "writes its n, its first ratio and its limit into its code where its template says"
+      ) {
     @JsonProperty var n: Int = 1
     @JsonProperty var ratios: List[Double] = List.empty
     @JsonProperty var limit: java.lang.Integer = null
@@ -3051,57 +3012,26 @@ object WorkflowCompilerSpec {
         .replace("<ratio>", ratios.headOption.fold("")(_.toString))
         .replace("<limit>", String.valueOf(limit))
     }
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Element writing",
-        "writes its n, its first ratio and its limit into its code where its template says",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   /** A test-only generated operator that writes its Long `n` into its code where `template` says `<n>`. */
-  private class LongWritingPyOp extends PythonOperatorDescriptor {
+  private class LongWritingPyOp
+      extends TestPyOp("Long writing", "writes its n into its code where its template says") {
     @JsonProperty var n: Long = 0L
     @JsonProperty var template: String = ""
     override def generatePythonCode(): String = template.replace("<n>", n.toString)
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Long writing",
-        "writes its n into its code where its template says",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   /**
     * A test-only generated operator that writes its Boolean `flag` into its code where `template`
     * says: each `<Flag>` as Python writes it (True / False), each `<flag>` as Scala does.
     */
-  private class FlagWritingPyOp extends PythonOperatorDescriptor {
+  private class FlagWritingPyOp
+      extends TestPyOp("Flag writing", "writes its flag into its code where its template says") {
     @JsonProperty var flag: Boolean = true
     @JsonProperty var template: String = ""
     override def generatePythonCode(): String =
       template.replace("<Flag>", if (flag) "True" else "False").replace("<flag>", flag.toString)
-    override def getOutputSchemas(
-        inputSchemas: Map[PortIdentity, Schema]
-    ): Map[PortIdentity, Schema] = Map(PortIdentity() -> inputSchemas.values.head)
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Flag writing",
-        "writes its flag into its code where its template says",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   /**
@@ -3109,7 +3039,11 @@ object WorkflowCompilerSpec {
     * it. Its output schema requires the input column its text `column` names, then rejects each
     * flag in `rejected`, naming it, as a descriptor's own validation would.
     */
-  private class FlagCheckingPyOp extends PythonOperatorDescriptor {
+  private class FlagCheckingPyOp
+      extends TestPyOp(
+        "Flag checking",
+        "writes its flag into its code, and checks it in its output schema"
+      ) {
     @JsonProperty var flag: Boolean = false
     @JsonProperty var rejected: List[Boolean] = List.empty
     @JsonProperty var column: String = "line"
@@ -3128,14 +3062,6 @@ object WorkflowCompilerSpec {
       require(!rejected.contains(flag), s"flag cannot be $flag")
       Map(PortIdentity() -> input)
     }
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Flag checking",
-        "writes its flag into its code, and checks it in its output schema",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   /**
@@ -3143,7 +3069,8 @@ object WorkflowCompilerSpec {
     * positive; with `namesColumn` its output adds a column named after the ratio. Generating
     * rejects every `ratio` in `rejected`, and `bins` unless it is positive.
     */
-  private class RatioWritingPyOp extends PythonOperatorDescriptor {
+  private class RatioWritingPyOp
+      extends TestPyOp("Ratio writing", "scales each line by its ratio") {
     @JsonProperty var ratio: Double = 1.0
     @JsonProperty var namesColumn: Boolean = false
     @JsonProperty var rejected: List[Double] = List.empty
@@ -3169,14 +3096,6 @@ object WorkflowCompilerSpec {
           (if (namesColumn) input.add(s"times $ratio", AttributeType.DOUBLE) else input)
       )
     }
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Ratio writing",
-        "scales each line by its ratio",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   /** A `RatioWritingPyOp` with a second input, which its output schema does not use. */
@@ -3195,7 +3114,8 @@ object WorkflowCompilerSpec {
     * has no such column), else as text. Generating rejects the column `avoid`, "line" unless set,
     * as a descriptor's own validation would.
     */
-  private class ColumnReadingPyOp extends PythonOperatorDescriptor {
+  private class ColumnReadingPyOp
+      extends TestPyOp("Column reading", "outputs the input column its text names") {
     @JsonProperty var column: String = ""
     @JsonProperty var typed: Boolean = false
     @JsonProperty var avoid: String = "line"
@@ -3214,14 +3134,6 @@ object WorkflowCompilerSpec {
       val vType = if (typed) named.getOrElse(AttributeType.STRING) else AttributeType.STRING
       Map(PortIdentity() -> Schema().add("v", vType))
     }
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Column reading",
-        "outputs the input column its text names",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   /**
@@ -3229,7 +3141,11 @@ object WorkflowCompilerSpec {
     * its Double `ratio`, as "v". Its output schema requires the ratio to be positive and the
     * column not to be its text `avoid`, as a descriptor's own validation would.
     */
-  private class ScalingColumnPyOp extends PythonOperatorDescriptor {
+  private class ScalingColumnPyOp
+      extends TestPyOp(
+        "Scaling column",
+        "outputs the input column its text names times its ratio"
+      ) {
     @JsonProperty var column: String = ""
     @JsonProperty var avoid: String = ""
     @JsonProperty var ratio: Double = 1.0
@@ -3246,13 +3162,5 @@ object WorkflowCompilerSpec {
       require(column != avoid, s"column cannot be $avoid")
       Map(PortIdentity() -> Schema().add("v", AttributeType.DOUBLE))
     }
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "Scaling column",
-        "outputs the input column its text names times its ratio",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 }
