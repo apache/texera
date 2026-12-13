@@ -5588,18 +5588,8 @@ class TestMainLoop:
 
     @pytest.mark.timeout(5)
     def test_failing_element_reports_exception_and_stops_batch(
-        self, main_loop, monkeypatch, mock_raw_schema
+        self, main_loop, monkeypatch, console_msgs, pauses, mock_raw_schema
     ):
-        console_msgs = []
-        pauses = []
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
-        )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda reason: pauses.append(reason),
-        )
         schema = Schema(raw_schema=mock_raw_schema)
         port_0 = PortIdentity(0, internal=False)
         channel = self._register_input_port(main_loop, schema, port_0, "sender")
@@ -5636,6 +5626,5 @@ class TestMainLoop:
         assert attempted == [0]
         assert main_loop.context.exception_manager.has_exception()
         assert pauses == [PauseType.EXCEPTION_PAUSE]
-        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
-        assert len(error_msgs) == 1
-        assert "statistics backend unavailable" in error_msgs[0].title
+        error = self._only_error(console_msgs)
+        assert "statistics backend unavailable" in error.title
