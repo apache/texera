@@ -56,6 +56,9 @@ import org.apache.texera.amber.tags.IntegrationTest
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.common.compiler.model.LogicalLink
 
+import java.nio.file.Files
+import scala.jdk.CollectionConverters._
+
 /**
   * End-to-end loop tests: run a real TextInput -> LoopStart -> LoopEnd workflow
   * through the engine (controller + Python workers + the DCM back-jump and
@@ -353,6 +356,50 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
                 |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
                 |        yield tuple_
                 |""".stripMargin
+    op.workers = 1
+    op.retainInputColumns = true
+    op
+  }
+
+  /** A pass-through Python UDF that appends each row's line to the file at `path`. */
+  private def appendingPythonUDF(path: String): PythonUDFOpDescV2 = {
+    val op = new PythonUDFOpDescV2()
+    op.code = s"""from pytexera import *
+                 |
+                 |class ProcessTupleOperator(UDFOperatorV2):
+                 |
+                 |    @overrides
+                 |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+                 |        with open(r"$path", "a") as written:
+                 |            print(tuple_["line"], file=written)
+                 |        yield tuple_
+                 |""".stripMargin
+    op.workers = 1
+    op.retainInputColumns = true
+    op
+  }
+
+  /** A Python UDF that reads the file at `path` when it opens and emits one row per line in it. */
+  private def readingAtOpenPythonUDF(path: String): PythonUDFOpDescV2 = {
+    val op = new PythonUDFOpDescV2()
+    op.code = s"""from pytexera import *
+                 |
+                 |class ProcessTupleOperator(UDFOperatorV2):
+                 |
+                 |    @overrides
+                 |    def open(self) -> None:
+                 |        with open(r"$path") as written:
+                 |            self.lines = written.read().split()
+                 |
+                 |    @overrides
+                 |    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+                 |        yield None
+                 |
+                 |    @overrides
+                 |    def on_finish(self, port: int) -> Iterator[Optional[TupleLike]]:
+                 |        for line in self.lines:
+                 |            yield Tuple({"line": line})
+                 |""".stripMargin
     op.workers = 1
     op.retainInputColumns = true
     op
@@ -1055,6 +1102,45 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
       s"the join must pass Loop Start's state on in both iterations: expected 2, got " +
         s"$endRows (all: $materialized)"
     )
+  }
+
+  it should "run a side branch of the body in every iteration, before the next and before Loop End's consumer" in {
+    // TextInput("1","2") -> LoopStart(i = 0 / table.iloc[i]) -> Limit -> LoopEnd(i += 1 /
+    //   i < len(table)) -> reader; the Limit also feeds Limit -> Limit -> writer, a side branch
+    //   that never meets Loop End. The writer appends each iteration's row to a file, and the
+    //   reader, Loop End's consumer, reads that file when it opens. A schedule that repeats the
+    //   loop as soon as Loop End decides loses the first write, and one that opens the consumer
+    //   before the side branch drains reads too few lines.
+    val written = Files.createTempFile("loop-side-branch", ".txt")
+    try {
+      val path = written.toAbsolutePath.toString.replace('\\', '/')
+      val src = textInput("1\n2")
+      val start = loopStart("i = 0", "table.iloc[i]")
+      val body = limit(10)
+      val end = loopEnd("i += 1", "i < len(table)")
+      val sideA = limit(10)
+      val sideB = limit(10)
+      val writer = appendingPythonUDF(path)
+      val reader = readingAtOpenPythonUDF(path)
+      val read = runAndGetLines(
+        List(src, start, body, end, sideA, sideB, writer, reader),
+        List(
+          link(src, start),
+          link(start, body),
+          link(body, end),
+          link(body, sideA),
+          link(sideA, sideB),
+          link(sideB, writer),
+          link(end, reader)
+        ),
+        reader
+      )
+      val writes = Files.readAllLines(written).asScala.toList
+      assert(writes == List("1", "2"), s"the side branch must write once per iteration: $writes")
+      assert(read == List("1", "2"), s"Loop End's consumer must open after the last write: $read")
+    } finally {
+      Files.deleteIfExists(written)
+    }
   }
 
 }
