@@ -151,7 +151,7 @@ object AccessControlResource extends LazyLogging {
   // Phase 1 agent authorization: authenticate the JWT and require a
   // REGULAR/ADMIN role (mirrors `isAuthorizedRole` in agent-service/src/server.ts;
   // change the two together). Per-agent ownership is enforced in agent-service; on
-  // success, forward the user identity headers downstream.
+  // success, return the user identity headers (only the k8s gateway forwards them).
   private def checkAgentAccess(
       uriInfo: UriInfo,
       headers: HttpHeaders,
@@ -318,9 +318,9 @@ object AccessControlResource extends LazyLogging {
 }
 // The routing proxy authenticates each request itself via parseToken in the
 // resource body (the /api/agents branch returns 401 for a missing or invalid token
-// and 403 for a disallowed role; the computing-unit branches return 403 for both),
-// so it must opt out of the filter's eager 401 check. @PermitAll lets requests
-// reach the resource code, which then performs its own auth.
+// and 403 for a disallowed role; the computing-unit branches return 403 when a check
+// fails). @PermitAll lets a request without an Authorization header reach that code;
+// JwtAuthFilter still answers 401 for a header token that parseToken rejects.
 @Produces(Array(MediaType.APPLICATION_JSON))
 @Path("/auth")
 @PermitAll

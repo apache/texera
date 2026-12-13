@@ -88,7 +88,7 @@ class AgentAccessAuthSpec extends AnyFlatSpec with Matchers {
     authorize(agentPath, None).getStatus shouldBe 401
   }
 
-  it should "return 401 for a malformed / mis-signed token" in {
+  it should "return 401 for a malformed token" in {
     authorize(agentPath, Some("Bearer not-a-real-jwt")).getStatus shouldBe 401
   }
 
@@ -108,5 +108,13 @@ class AgentAccessAuthSpec extends AnyFlatSpec with Matchers {
       "auth/wsapi/x/api/agents",
       Some(s"Bearer ${token(UserRoleEnum.REGULAR)}")
     ).getStatus shouldBe 403
+  }
+
+  it should "return 200 for a REGULAR token in the access-token query parameter" in {
+    val (uriInfo, headers) = buildMocks(s"$agentPath/react", None)
+    val query = new MultivaluedHashMap[String, String]()
+    query.add("access-token", token(UserRoleEnum.REGULAR))
+    when(uriInfo.getQueryParameters()).thenReturn(query)
+    AccessControlResource.authorize(uriInfo, headers).getStatus shouldBe 200
   }
 }
