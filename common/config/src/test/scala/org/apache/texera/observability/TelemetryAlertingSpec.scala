@@ -66,6 +66,10 @@ class TelemetryAlertingSpec extends AnyFlatSpec with Matchers {
     resolveBundled("bin/k8s/templates/base/observability/vmalert.yaml")
   private val k8sAlertmanager =
     resolveBundled("bin/k8s/templates/base/observability/alertmanager.yaml")
+  private val collectorConfig =
+    resolveBundled("bin/observability/otel-collector/config.yaml")
+  private val k8sCollectorConfig =
+    resolveBundled("bin/k8s/templates/base/observability/otel-collector-configmap.yaml")
 
   // The alert set, kept here as the single source of truth the files are
   // checked against. Adding an alert means adding it here too.
@@ -73,6 +77,7 @@ class TelemetryAlertingSpec extends AnyFlatSpec with Matchers {
     "TexeraWorkflowFailureSpike",
     "TexeraWorkflowP95RuntimeHigh",
     "TexeraWorkflowsStuck",
+    "TexeraPostgresDown",
     "TexeraWorkflowTelemetryMissing"
   )
 
@@ -92,6 +97,7 @@ class TelemetryAlertingSpec extends AnyFlatSpec with Matchers {
     Files.exists(rules) shouldBe true
     val text = read(rules)
     text should include("name: texera-workflows")
+    text should include("name: texera-datastore")
     text should include("name: texera-telemetry-pipeline")
   }
 
@@ -127,6 +133,32 @@ class TelemetryAlertingSpec extends AnyFlatSpec with Matchers {
     val text = read(rules)
     text should not include "texera_udf"
     text should not include "http_server_request_duration"
+  }
+
+  it should "detect Postgres being unreachable as a critical absence alert" in {
+    val text = read(rules)
+    // The database health signal comes from the collector's postgresql
+    // receiver (postgresql_backends); absence of it means Postgres is down.
+    text should include("alert: TexeraPostgresDown")
+    text should include("absent_over_time(postgresql_backends[5m])")
+    text should include("name: texera-datastore")
+  }
+
+  // ----- collector postgres scrape -------------------------------------
+
+  "otel-collector config" should "scrape Postgres into the metrics pipeline" in {
+    // The alert above only works if the receiver that produces
+    // postgresql_backends exists and feeds the metrics pipeline, in both the
+    // compose file and the k8s ConfigMap.
+    val composeText = read(collectorConfig)
+    composeText should include("postgresql:")
+    composeText should include("receivers: [otlp, postgresql]")
+    composeText should include("databases:")
+    val k8sText = read(k8sCollectorConfig)
+    k8sText should include("postgresql:")
+    k8sText should include("receivers: [otlp, postgresql]")
+    // Password is injected, never hard-coded into the rendered ConfigMap.
+    k8sText should include("${env:POSTGRES_PASSWORD}")
   }
 
   // ----- Alertmanager config -------------------------------------------

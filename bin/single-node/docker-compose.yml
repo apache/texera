@@ -634,6 +634,9 @@ services:
     read_only: true
     security_opt:
       - no-new-privileges:true
+    # Supplies POSTGRES_USER / POSTGRES_PASSWORD to the postgresql receiver.
+    env_file:
+      - .env
     volumes:
       - ../observability/otel-collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro,z
     command: ["--config=/etc/otelcol-contrib/config.yaml"]

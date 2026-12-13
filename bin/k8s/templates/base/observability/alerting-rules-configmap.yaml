@@ -86,6 +86,21 @@ data:
                 At least one workflow has stayed active while no workflow has
                 completed or been cancelled in the last 30 minutes; the engine is
                 likely stalled.
+      - name: texera-datastore
+        rules:
+          - alert: TexeraPostgresDown
+            expr: absent_over_time(postgresql_backends[5m])
+            for: 2m
+            labels:
+              severity: critical
+              component: datastore
+            annotations:
+              summary: "Postgres is not reporting to the telemetry pipeline"
+              description: >-
+                postgresql_backends has reported no samples for 5 minutes; the
+                Texera database is unreachable from the collector (down, crash
+                looping, or a broken scrape). Login and every database-backed
+                service are likely failing.
       - name: texera-telemetry-pipeline
         rules:
           - alert: TexeraWorkflowTelemetryMissing

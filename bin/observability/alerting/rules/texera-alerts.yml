@@ -102,6 +102,28 @@ groups:
             At least one workflow has stayed active while no workflow has
             completed or been cancelled in the last 30 minutes; the engine is
             likely stalled.
+  - name: texera-datastore
+    rules:
+      - alert: TexeraPostgresDown
+        # The collector's postgresql receiver scrapes the database every 30s
+        # and emits `postgresql_backends` on each successful scrape. When
+        # Postgres is unreachable the scrape fails and no sample arrives, so a
+        # full absence over the window means the database is down or the
+        # collector cannot reach it. This is the signal that was missing during
+        # the dknet-ai login outage, when Postgres crash-looped and no alert
+        # fired. Same absence pattern as TexeraWorkflowTelemetryMissing.
+        expr: absent_over_time(postgresql_backends[5m])
+        for: 2m
+        labels:
+          severity: critical
+          component: datastore
+        annotations:
+          summary: "Postgres is not reporting to the telemetry pipeline"
+          description: >-
+            postgresql_backends has reported no samples for 5 minutes; the
+            Texera database is unreachable from the collector (down, crash
+            looping, or a broken scrape). Login and every database-backed
+            service are likely failing.
   - name: texera-telemetry-pipeline
     rules:
       - alert: TexeraWorkflowTelemetryMissing
