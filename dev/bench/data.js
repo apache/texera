@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797079579655,
+  "lastUpdate": 1797165397394,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -26797,6 +26797,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 720.4369155069592,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "ali risheh",
+            "username": "aicam",
+            "email": "ali.risheh876@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "d2fd465a725fc3f0095675a43ecc570c0006714d",
+          "message": "fix(ci): give the Default Branch Protection bypass team by numeric ID (#10002)\n\n### What changes were proposed in this PR?\n\nWrite the `Default Branch Protection` ruleset in `.asf.yaml` in raw\nform, with the ASF Infra team (`apache/root`) given by its numeric ID\n`118420` instead of `bypass_teams: [\"root\"]`.\n\nSince 2026-12-08 the .asf.yaml tooling gets a 403 when it looks up a\nteam by name (`get-a-team-by-name`, \"Resource not accessible by personal\naccess token\"). It resolves every ruleset before applying any, so that\none lookup stops all of them. Every push to main since #9940 has sent\nthis error to commits@, and the `Merge Queue` ruleset still doesn't\ninclude `release/v1.4`, so that branch has no merge queue, required\nreview or required checks.\n\nWith a numeric ID the tooling makes no lookup. The `Merge Queue` and\n`Restrict Branch Creation` rulesets already give the same team as\n`118420`. The ruleset itself doesn't change: it still covers\n`~DEFAULT_BRANCH` and `refs/heads/release/*`, blocks deletion and force\npushes, and lets ASF Infra bypass. The tooling matches rulesets by name,\nso the existing ruleset is updated in place.\n\n### Any related issues, documentation, discussions?\n\nUnblocks #9940 (release/v1.4 in the merge-queue ruleset). Related: #9964\n(v1.4.0-incubating release tracking).\n\nSame failure in other ASF projects: INFRA-28789 (TinkerPop), INFRA-28786\n(Xerces-C). Apache Druid made the same change in\napache/druid-website-src@7a8b17d, and its rulesets applied right after.\nApache Airflow fixed it by removing teams altogether\n(apache/airflow-ci-infra#102).\n\n### How was this PR tested?\n\n- `asfyaml-validate` from apache/infrastructure-asfyaml passes on the\nchanged file.\n- `gh api /orgs/apache/teams/root` returns id `118420`.\n- The new block matches the live ruleset (id 16663487): target `branch`,\nenforcement `active`, include `~DEFAULT_BRANCH` and\n`refs/heads/release/*`, rules `deletion` and `non_fast_forward`.\n\nAfter merge, `gh api repos/apache/texera/rules/branches/release/v1.4`\nshould list `merge_queue`, and no new error mail should reach commits@.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (claude-opus-5-5)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T20:38:28Z",
+          "url": "https://github.com/apache/texera/commit/d2fd465a725fc3f0095675a43ecc570c0006714d"
+        },
+        "date": 1797165396552,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 1332.5466892695279,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 2505.5753790854087,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 2746.6244370299323,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1618.220365147137,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 2611.263906520295,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 2728.2385714339866,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1818.1317765839383,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 2645.8622342794456,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 2716.0801234953124,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 1433.5541494609765,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 2066.961395677328,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 2107.6738849116086,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 1479.859860911627,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 2052.830223408485,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 2112.8838465458857,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 1559.5218894831603,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 2008.1463589760183,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1990.9481552672798,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 912.4825499061333,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 1081.0077258835195,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 1093.4355704782422,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 905.3996941318997,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 1078.463314020808,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 1071.5463128474937,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 808.394949705015,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 976.3724572535242,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 1002.7647072269816,
             "unit": "tuples/sec"
           }
         ]
