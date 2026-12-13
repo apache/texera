@@ -915,10 +915,11 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
     // undefined outside every block, where the form keeps today's controls untouched.
     const loopVariableNames = this.loopVariableNamesInScope();
     this.loopVariableScope = loopVariableNames;
-    // The operator's current properties from the graph.
+    // The operator's current properties from the graph, when it is registered.
+    const graph = this.workflowActionService.getTexeraGraph();
     const currentOperatorProperties =
-      this.currentOperatorId !== undefined
-        ? this.workflowActionService.getTexeraGraph().getOperator(this.currentOperatorId)?.operatorProperties
+      this.currentOperatorId !== undefined && graph.hasOperator(this.currentOperatorId)
+        ? graph.getOperator(this.currentOperatorId).operatorProperties
         : undefined;
     // intercept JsonSchema -> FormlySchema process, adding custom options
     // this requires a one-to-one mapping.
