@@ -482,7 +482,7 @@ class LakeFSStorageClientSpec
     LakeFSStorageClient.retrieveRepositorySize(repo) shouldEqual 35L
   }
 
-  it should "measure the newest commit when no commit hash is given" in {
+  it should "measure the newest commit, not the first one listed" in {
     val repo = "texera-size-head"
     // Deliberately out of order, and with the newest neither first nor last in the response, so
     // neither `.head` nor `.last` of the raw list would pick it.

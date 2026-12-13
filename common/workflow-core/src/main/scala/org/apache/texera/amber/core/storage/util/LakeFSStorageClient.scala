@@ -352,24 +352,12 @@ object LakeFSStorageClient extends LazyLogging {
     }
   }
 
-  def retrieveRepositorySize(repoName: String): Long = {
-    val versionList = retrieveVersionsOfRepository(repoName)
-    val versionHash: String =
-      if (versionList.isEmpty) {
-        ""
-      } else {
-        versionList.head.getId
-      }
-
-    if (versionHash.isEmpty) {
-      0
-    } else {
-      LakeFSStorageClient
-        .retrieveObjectsOfVersion(repoName, versionHash)
-        .map(_.getSizeBytes.longValue())
-        .sum
+  def retrieveRepositorySize(repoName: String): Long =
+    retrieveVersionsOfRepository(repoName).headOption match {
+      case None => 0L
+      case Some(newest) =>
+        retrieveObjectsOfVersion(repoName, newest.getId).map(_.getSizeBytes.longValue()).sum
     }
-  }
 
   /**
     * Retrieves a list of uncommitted (staged) objects in a repository branch.
