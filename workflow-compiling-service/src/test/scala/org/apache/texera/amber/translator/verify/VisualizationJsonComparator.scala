@@ -43,17 +43,15 @@ object VisualizationJsonComparator extends LazyLogging {
 
   def assertEqual(
       actualVisualizationJsonl: Path,
-      expectedPlotlyJson: Path,
-      pythonExe: String = resolvePython()
+      expectedPlotlyJson: Path
   ): Unit = {
-    val (exit, stdout, stderr) =
-      compare(actualVisualizationJsonl, expectedPlotlyJson, pythonExe)
+    val (exit, _, stderr) =
+      compare(actualVisualizationJsonl, expectedPlotlyJson, resolvePython())
     if (exit != 0) {
       throw new VisualizationJsonMismatchException(
         actual = actualVisualizationJsonl,
         expected = expectedPlotlyJson,
         exitCode = exit,
-        stdout = stdout,
         stderr = stderr
       )
     }
@@ -109,10 +107,9 @@ object VisualizationJsonComparator extends LazyLogging {
 }
 
 final class VisualizationJsonMismatchException(
-    val actual: Path,
-    val expected: Path,
-    val exitCode: Int,
-    val stdout: String,
+    actual: Path,
+    expected: Path,
+    exitCode: Int,
     val stderr: String
 ) extends RuntimeException(
       s"""Visualization JSON mismatch (compare.py --plotly exit $exitCode):

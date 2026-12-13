@@ -267,7 +267,7 @@ object ConfigGenerator {
           val ordinal = new Ordinal
           val taken = mutable.Set.empty[(Int, String)] ++ used
           optionalColumnFills(opClass, schemas, taken, baseNode) ++
-            optionalScalarFills(opClass, baseNode, "", schemas, taken, rowCount, ordinal) ++
+            optionalScalarFills(opClass, baseNode, schemas, taken, rowCount, ordinal) ++
             extraRowFills(opClass, baseNode, schemas, taken, rowCount, ordinal) ++
             switches.toSeq.sortBy(_._1).map {
               case (field, value) => Variant(s"$field=${value.asText}", Seq((s"/$field", value)))
@@ -527,14 +527,13 @@ object ConfigGenerator {
   private def optionalScalarFills(
       clazz: Class[_],
       baseNode: JsonNode,
-      path: String,
       schemas: Map[Int, Schema],
       used: mutable.Set[(Int, String)],
       rowCount: Int,
       ordinal: Ordinal
   ): Seq[Variant] =
-    configFields(clazz).filterNot(hiddenBySibling(_, baseNode.at(path))).flatMap { f =>
-      val childPath = pointerOf(f, path)
+    configFields(clazz).filterNot(hiddenBySibling(_, baseNode)).flatMap { f =>
+      val childPath = pointerOf(f, "")
       rowType(f) match {
         case Some(row) =>
           // Recurse into containers whatever their own required-ness: an optional
@@ -545,7 +544,7 @@ object ConfigGenerator {
             else Some(Variant(s"${rowPath.stripPrefix("/")}=filled", fills))
           }
         case None =>
-          leafFill(clazz, f, baseNode, childPath, schemas, rowCount)
+          leafFill(clazz, f, baseNode, childPath, rowCount)
             .map(fill => Variant(s"${fill._1.stripPrefix("/")}=${fill._2.asText}", Seq(fill)))
             .toSeq
       }
@@ -826,7 +825,7 @@ object ConfigGenerator {
         case None if hasAutofill(f) =>
           columnFill(clazz, f, baseNode, childPath, schemas, used, baseNode.at(path)).toSeq
         case None =>
-          val fill = leafFill(clazz, f, baseNode, childPath, schemas, rowCount, ordinal.peek)
+          val fill = leafFill(clazz, f, baseNode, childPath, rowCount, ordinal.peek)
           if (fill.nonEmpty) ordinal.taken()
           fill.toSeq
       }
@@ -856,7 +855,7 @@ object ConfigGenerator {
     val untouched = defaultsOf(owner).path(jsonNameOf(f))
     if (required || baseNode.at(childPath) != untouched) None
     else {
-      val spec = autofillSpec(f).getOrElse(AutofillSpec(port = 0, holdsList = false))
+      val spec = autofillSpec(f).get
       // A list knob takes every matching column here exactly as it does in the
       // base config: `required` decides WHETHER a field is filled, not how many
       // values go in once it is. Filled with one, a list knob runs the same code
@@ -989,7 +988,6 @@ object ConfigGenerator {
       f: Field,
       baseNode: JsonNode,
       childPath: String,
-      schemas: Map[Int, Schema],
       rowCount: Int,
       ordinal: Int = 0
   ): Option[(String, JsonNode)] = {
@@ -1024,7 +1022,7 @@ object ConfigGenerator {
       scalarNode(
         scalarType,
         None,
-        schemas,
+        Map.empty,
         mutable.Set.empty,
         NumHint(declaredRange(f), rowCount)
       ).toOption
@@ -1422,7 +1420,7 @@ object ConfigGenerator {
       scope: SchemaScope
   ): Decision = {
     val jp = Option(f.getAnnotation(classOf[JsonProperty]))
-    val jsonName = jp.map(_.value).filter(_.nonEmpty).getOrElse(f.getName)
+    val jsonName = jsonNameOf(f)
     val required = isRequired(f, scope, siblings)
     val autofill = hasAutofill(f)
     // An optional knob is judged by what it WRAPS: `Option[Double]` is a number the
@@ -1537,13 +1535,7 @@ object ConfigGenerator {
     */
   private def declaredEnumDefault(f: Field): JsonNode = {
     val declared = declaredEnumValues(f)
-    Option(f.getAnnotation(classOf[JsonSchemaInject]))
-      .map(_.json)
-      .filter(_.nonEmpty)
-      .flatMap(js => Try(objectMapper.readTree(js).path("default")).toOption)
-      .filterNot(_.isMissingNode)
-      .filter(declared.contains)
-      .getOrElse(declared.head)
+    schemaKey(f, "default").filter(declared.contains).getOrElse(declared.head)
   }
 
   /** What the base config should carry for a scalar field, before this generator

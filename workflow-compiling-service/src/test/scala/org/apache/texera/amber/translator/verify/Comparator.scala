@@ -49,17 +49,23 @@ object Comparator extends LazyLogging {
       orderSensitive: Boolean = true,
       ignoreColumns: Seq[String] = Seq.empty,
       modelColumns: Seq[String] = Seq.empty,
-      probePath: Option[Path] = None,
-      pythonExe: String = resolvePython()
+      probePath: Option[Path] = None
   ): Unit = {
-    val (exit, stdout, stderr) =
-      compare(actual, expected, orderSensitive, ignoreColumns, modelColumns, probePath, pythonExe)
+    val (exit, _, stderr) =
+      compare(
+        actual,
+        expected,
+        orderSensitive,
+        ignoreColumns,
+        modelColumns,
+        probePath,
+        resolvePython()
+      )
     if (exit != 0) {
       throw new ComparatorMismatchException(
         actual = actual,
         expected = expected,
         exitCode = exit,
-        stdout = stdout,
         stderr = stderr
       )
     }
@@ -170,11 +176,10 @@ object Comparator extends LazyLogging {
 }
 
 final class ComparatorMismatchException(
-    val actual: Path,
-    val expected: Path,
-    val exitCode: Int,
-    val stdout: String,
-    val stderr: String
+    actual: Path,
+    expected: Path,
+    exitCode: Int,
+    stderr: String
 ) extends RuntimeException(
       s"""DataFrame mismatch (compare.py exit $exitCode):
          |  actual:   $actual
