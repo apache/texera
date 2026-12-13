@@ -45,6 +45,7 @@ import org.apache.texera.amber.operator.filter.{
   FilterPredicate,
   SpecializedFilterOpDesc
 }
+import org.apache.texera.amber.operator.hashJoin.{HashJoinOpDesc, JoinType}
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
@@ -1296,6 +1297,158 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     exec.bindStateReferences()
     assert(exec.processTuple(line("1"), 0).toList == List(line("1")))
     assert(exec.processTuple(line("$i"), 0).isEmpty)
+  }
+
+  private def hashJoinOp(): HashJoinOpDesc[String] = {
+    val op = new HashJoinOpDesc[String]()
+    op.buildAttributeName = "line"
+    op.probeAttributeName = "line"
+    op.joinType = JoinType.INNER
+    op
+  }
+
+  private val sidePathMessage =
+    "Hash Join is reached both through a loop's Loop End and by a side path that leaves that " +
+      "loop without passing it, so it would get the states of two different loops at one " +
+      "nesting level"
+
+  /**
+    * `first` -> outer Loop Start -> inner Loop Start -> body -> inner Loop End -> join -> outer
+    * Loop End, and body -> side -> join: the side path leaves the inner loop without passing its
+    * Loop End. Returns the operators and links, the join, and the outer Loop End.
+    */
+  private def sidePathIntoOuterLoop(
+      first: LogicalOp
+  ): (List[LogicalOp], List[LogicalLink], LogicalOp, LogicalOp) = {
+    val outerStart = loopStartOp()
+    val innerStart = loopStartOp()
+    val body = limitOp(10)
+    val innerEnd = loopEndOp()
+    val side = limitOp(10)
+    val join = hashJoinOp()
+    val outerEnd = loopEndOp()
+    (
+      List(outerStart, innerStart, body, innerEnd, side, join, outerEnd),
+      chain(first, outerStart, innerStart, body, innerEnd, join, outerEnd) ++
+        List(linked(body, side), linked(side, join, toPort = 1)),
+      join,
+      outerEnd
+    )
+  }
+
+  it should "report where a path that leaves an inner loop past its Loop End meets one through it" in {
+    val src = textInputOp("1\n2")
+    val (operators, links, join, _) = sidePathIntoOuterLoop(src)
+    val plan = pojo(src :: operators, links)
+
+    val result = newCompiler().compile(plan)
+
+    assert(result.physicalPlan.isEmpty)
+    assert(onlyErrorOf(result, join).contains(sidePathMessage))
+    val ex = intercept[IllegalArgumentException] {
+      newCompiler().compile(plan, CompilationErrorHandling.Strict)
+    }
+    assert(ex.getMessage == sidePathMessage)
+  }
+
+  it should "report that meeting after a top-level loop whose side branch meets its Loop End's output" in {
+    // Loop Start -> body -> Loop End -> rejoin, and body -> rejoin: valid on its own, and the loop
+    // after it starts from the rejoin.
+    val src = textInputOp("1\n2")
+    val (start, body, end, rejoin) = (loopStartOp(), limitOp(10), loopEndOp(), hashJoinOp())
+    val (operators, links, join, _) = sidePathIntoOuterLoop(rejoin)
+
+    val result = newCompiler().compile(
+      pojo(
+        List(src, start, body, end, rejoin) ++ operators,
+        chain(src, start, body, end, rejoin) ++ List(linked(body, rejoin, toPort = 1)) ++ links
+      )
+    )
+
+    assert(onlyErrorOf(result, join).contains(sidePathMessage))
+  }
+
+  it should "report a later loop's side branch meeting a Loop End output that carries an earlier loop's state" in {
+    // Two loops in a row, each body also joined with its Loop End's output: the first loop's state
+    // leaves its join into the second loop, which carries it past the second Loop End at the level
+    // where the second loop's side branch brings its own state.
+    val src = textInputOp("1\n2")
+    val (start1, body1, end1, join1) = (loopStartOp(), limitOp(10), loopEndOp(), hashJoinOp())
+    val (start2, body2, end2, join2) = (loopStartOp(), limitOp(10), loopEndOp(), hashJoinOp())
+
+    val result = newCompiler().compile(
+      pojo(
+        List(src, start1, body1, end1, join1, start2, body2, end2, join2),
+        chain(src, start1, body1, end1, join1, start2, body2, end2, join2) ++
+          List(linked(body1, join1, toPort = 1), linked(body2, join2, toPort = 1))
+      )
+    )
+
+    assert(onlyErrorOf(result, join2).contains(sidePathMessage))
+  }
+
+  it should "report only where the side path first meets the Loop End's output" in {
+    // The side path also reaches an operator past the outer Loop End, which the outer Loop End
+    // feeds too: the run stops at the join, so only the join is reported.
+    val src = textInputOp("1\n2")
+    val (operators, links, join, outerEnd) = sidePathIntoOuterLoop(src)
+    val side = operators(4)
+    val past = hashJoinOp()
+
+    val result = newCompiler().compile(
+      pojo(
+        src :: past :: operators,
+        links ++ List(linked(outerEnd, past), linked(side, past, toPort = 1))
+      )
+    )
+
+    assert(onlyErrorOf(result, join).contains(sidePathMessage))
+  }
+
+  it should "compile a top-level loop whose side branch meets the Loop End's output" in {
+    // Loop Start -> body -> Loop End -> join, and body -> side -> join: outside every loop, the
+    // Loop End's output carries no loop's state for the side branch's to meet.
+    val src = textInputOp("1\n2")
+    val start = loopStartOp()
+    val body = limitOp(10)
+    val end = loopEndOp()
+    val side = limitOp(10)
+    val join = hashJoinOp()
+
+    val result = newCompiler().compile(
+      pojo(
+        List(src, start, body, end, side, join),
+        chain(src, start, body, end, join) ++ List(
+          linked(body, side),
+          linked(side, join, toPort = 1)
+        )
+      )
+    )
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
+  }
+
+  it should "compile nested loops whose inner side branches end inside the outer loop or past it" in {
+    // outer Loop Start -> inner Loop Start -> body -> inner Loop End -> outer Loop End -> report,
+    // with body -> sink inside the outer loop, and body -> past -> report past the outer Loop End.
+    val src = textInputOp("1\n2")
+    val outerStart = loopStartOp()
+    val innerStart = loopStartOp()
+    val body = limitOp(10)
+    val innerEnd = loopEndOp()
+    val outerEnd = loopEndOp()
+    val sink = limitOp(10)
+    val past = limitOp(10)
+    val report = hashJoinOp()
+    val result = newCompiler().compile(
+      pojo(
+        List(src, outerStart, innerStart, body, innerEnd, outerEnd, sink, past, report),
+        chain(src, outerStart, innerStart, body, innerEnd, outerEnd, report) ++
+          List(linked(body, sink), linked(body, past), linked(past, report, toPort = 1))
+      )
+    )
+
+    assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
   }
 
   it should "bind a frontend '$n' in Limit's Int property inside a loop block when the state arrives, end to end" in {
