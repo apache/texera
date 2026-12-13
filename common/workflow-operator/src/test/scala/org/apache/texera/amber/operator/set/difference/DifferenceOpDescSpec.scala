@@ -21,24 +21,18 @@ package org.apache.texera.amber.operator.set.difference
 
 import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{
   HashPartition,
   PortIdentity,
   SinglePartition,
   UnknownPartition
 }
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.testsupport.setop.SetRows
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class DifferenceOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class DifferenceOpDescSpec extends OperatorDescSpec {
 
   private val schemaA: Schema =
     Schema().add(new Attribute("col", AttributeType.STRING))
@@ -75,12 +69,7 @@ class DifferenceOpDescSpec extends AnyFlatSpec with Matchers {
   "DifferenceOpDesc.getPhysicalOp" should
     "wire the DifferenceOpExec class name into the OpExecInitInfo" in {
     val physical = (new DifferenceOpDesc).getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.set.difference.DifferenceOpExec"
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.set.difference.DifferenceOpExec")
   }
 
   it should "require HashPartition on BOTH input ports" in {

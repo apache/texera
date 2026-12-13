@@ -19,22 +19,18 @@
 
 package org.apache.texera.amber.operator.source.apis.twitter.v2
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.AttributeType
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.operator.source.apis.twitter.TwitterSourceOpDesc
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import scala.annotation.nowarn
 
 // The Twitter source operators are @deprecated (no longer executable) but retained so
 // legacy workflows still deserialize; the coverage below pins that backward-compatible contract.
 @nowarn("cat=deprecation")
-class TwitterSearchSourceOpDescSpec extends AnyFlatSpec with TwitterSourceOpDescSpecSupport {
+class TwitterSearchSourceOpDescSpec extends TwitterSourceOpDescSpecSupport {
 
   "TwitterSearchSourceOpDesc.operatorInfo" should
     "advertise the Twitter Search API source in the External API group" in {
@@ -65,9 +61,7 @@ class TwitterSearchSourceOpDescSpec extends AnyFlatSpec with TwitterSourceOpDesc
     d.stopWhenRateLimited = true
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"TwitterSearch\"")
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[TwitterSearchSourceOpDesc]
-    val r = restored.asInstanceOf[TwitterSearchSourceOpDesc]
+    val r = restore[TwitterSearchSourceOpDesc](json)
     r.searchQuery shouldBe "texera"
     r.limit shouldBe 50
     r.apiKey shouldBe "k"
@@ -85,7 +79,7 @@ class TwitterSearchSourceOpDescSpec extends AnyFlatSpec with TwitterSourceOpDesc
 }
 
 @nowarn("cat=deprecation")
-private[v2] trait TwitterSourceOpDescSpecSupport extends Matchers {
+private[v2] trait TwitterSourceOpDescSpecSupport extends OperatorDescSpec {
 
   protected def checkOperatorInfo(desc: TwitterSourceOpDesc, title: String): Unit = {
     val info = desc.operatorInfo
@@ -108,13 +102,11 @@ private[v2] trait TwitterSourceOpDescSpecSupport extends Matchers {
   }
 
   protected def checkSourceWiring(desc: TwitterSourceOpDesc, executorName: String): Unit = {
-    val physical = desc.getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe s"org.apache.texera.amber.operator.source.apis.twitter.v2.$executorName"
-        descString should include("texera")
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    val physical = desc.getPhysicalOp(workflowId, executionId)
+    expectJvmExecutor(
+      physical,
+      s"org.apache.texera.amber.operator.source.apis.twitter.v2.$executorName"
+    ) should include("texera")
     physical.inputPorts shouldBe empty
     physical.outputPorts should have size 1
 

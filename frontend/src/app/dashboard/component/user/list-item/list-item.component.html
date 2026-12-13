@@ -169,8 +169,7 @@
         class="like-button"
         title="Like"
         [disabled]="!currentUid"
-        (click)="toggleLike(); $event.stopPropagation()"
-        [attr.disabled]="!currentUid ? true : null">
+        (click)="toggleLike(); $event.stopPropagation()">
         <i
           nz-icon
           [nzType]="'like'"

@@ -49,10 +49,7 @@ import { UserDatasetContributorEditorComponent } from "./user-dataset-contributo
 import { NzCardComponent, NzCardMetaComponent } from "ng-zorro-antd/card";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzTagComponent } from "ng-zorro-antd/tag";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
+import { iconImports, compactButtonBaseImports } from "../../../../../common/component/ng-zorro-imports";
 import { NzPopconfirmDirective } from "ng-zorro-antd/popconfirm";
 import { MarkdownDescriptionComponent } from "../../markdown-description/markdown-description.component";
 import { NzTabsComponent, NzTabComponent } from "ng-zorro-antd/tabs";
@@ -73,10 +70,8 @@ import { ResourceDetailSettingsComponent } from "../../resource-detail-settings.
     NzTooltipDirective,
     NzTagComponent,
     NgClass,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
+    ...iconImports,
+    ...compactButtonBaseImports,
     NzPopconfirmDirective,
     MarkdownDescriptionComponent,
     NzTabsComponent,

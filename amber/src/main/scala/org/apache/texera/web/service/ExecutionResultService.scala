@@ -387,6 +387,7 @@ class ExecutionResultService(
           }
         Iterable(
           WebResultUpdateEvent(
+            executionId.id,
             buf.toMap,
             allTableStats.toMap
           )

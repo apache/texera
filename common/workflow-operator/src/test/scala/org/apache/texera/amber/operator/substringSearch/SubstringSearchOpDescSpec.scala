@@ -21,9 +21,8 @@ package org.apache.texera.amber.operator.substringSearch
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{FilterSearchSpecSupport, LogicalOp}
+import org.apache.texera.amber.operator.FilterSearchSpecSupport
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 
 class SubstringSearchOpDescSpec extends FilterSearchSpecSupport {
@@ -61,10 +60,7 @@ class SubstringSearchOpDescSpec extends FilterSearchSpecSupport {
 
   "SubstringSearchOpDesc JSON round-trip" should
     "preserve attribute, substring, and isCaseSensitive via the polymorphic base" in {
-    val json = objectMapper.writeValueAsString(newDesc("body", "lo", caseSensitive = true))
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[SubstringSearchOpDesc]
-    val ss = restored.asInstanceOf[SubstringSearchOpDesc]
+    val ss = roundTrip(newDesc("body", "lo", caseSensitive = true))
     ss.attribute shouldBe "body"
     ss.substring shouldBe "lo"
     ss.isCaseSensitive shouldBe true

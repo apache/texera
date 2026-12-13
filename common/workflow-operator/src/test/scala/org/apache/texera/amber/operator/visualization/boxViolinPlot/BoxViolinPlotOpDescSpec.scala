@@ -35,8 +35,7 @@ class BoxViolinPlotOpDescSpec
   }
 
   it should "throw AssertionError naming the Value Column when value is left empty" in {
-    val ex = expectError[AssertionError]("cannot be empty")(opDesc.manipulateTable())
-    fieldPart(ex.getMessage) should include("value")
+    expectEmptyFieldError("value")(opDesc.manipulateTable())
   }
 
   it should "render the configured value column in manipulateTable" in {

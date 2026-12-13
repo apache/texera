@@ -28,8 +28,7 @@ import { FormsModule } from "@angular/forms";
 import { NzCardComponent, NzCardMetaComponent } from "ng-zorro-antd/card";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzTagComponent } from "ng-zorro-antd/tag";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconImports } from "../../../../../common/component/ng-zorro-imports";
 import { NzSelectComponent, NzOptionComponent } from "ng-zorro-antd/select";
 import { NzTabsComponent, NzTabComponent } from "ng-zorro-antd/tabs";
 import { NzDividerComponent } from "ng-zorro-antd/divider";
@@ -72,8 +71,7 @@ import { ResourceDetailSettingsComponent } from "../../resource-detail-settings.
     NzCardMetaComponent,
     NzTooltipDirective,
     NzTagComponent,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconImports,
     NzSelectComponent,
     NzOptionComponent,
     NzTabsComponent,

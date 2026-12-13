@@ -22,7 +22,7 @@ package org.apache.texera.amber.core.storage.result.iceberg
 import org.apache.texera.amber.core.storage.IcebergCatalogInstance
 import org.apache.texera.amber.core.storage.LocalHadoopIcebergCatalog
 import org.apache.texera.amber.core.storage.model.VirtualDocument
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.tuple.{AttributeType, LargeBinary, Schema, Tuple}
 import org.apache.texera.amber.util.IcebergUtil
 import org.apache.iceberg.catalog.{Catalog, TableIdentifier}
 import org.apache.iceberg.data.Record
@@ -72,23 +72,29 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
   private def freshTableName(): String =
     s"tbl_${UUID.randomUUID().toString.replace("-", "")}"
 
-  private def createBackingTable(tableName: String): Unit =
+  private def createBackingTable(tableName: String, schema: IcebergSchema = icebergSchema): Unit =
     IcebergUtil.createTable(
       IcebergCatalogInstance.getInstance(),
       tableNamespace,
       tableName,
-      icebergSchema,
+      schema,
       overrideIfExists = true
     )
 
   /** A document for `tableName`, without creating its table. */
-  private def newDocumentHandle(tableName: String = freshTableName()): IcebergDocument[Tuple] =
-    new IcebergDocument[Tuple](tableNamespace, tableName, icebergSchema, serde, deserde)
+  private def newDocumentHandle(
+      tableName: String = freshTableName(),
+      schema: IcebergSchema = icebergSchema
+  ): IcebergDocument[Tuple] =
+    new IcebergDocument[Tuple](tableNamespace, tableName, schema, serde, deserde)
 
   /** Create the backing table and return a document handle for it. */
-  private def newDocument(tableName: String = freshTableName()): IcebergDocument[Tuple] = {
-    createBackingTable(tableName)
-    newDocumentHandle(tableName)
+  private def newDocument(
+      tableName: String = freshTableName(),
+      schema: IcebergSchema = icebergSchema
+  ): IcebergDocument[Tuple] = {
+    createBackingTable(tableName, schema)
+    newDocumentHandle(tableName, schema)
   }
 
   /**
@@ -229,6 +235,33 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     idsOf(doc.getRange(0, 4, Some(Seq("id")))) shouldBe List(0, 1, 2, 3)
   }
 
+  /** A document over a new table of an `id` and a LARGE_BINARY `image`, holding `ids`. */
+  private def documentWithImages(ids: Seq[Int]): IcebergDocument[Tuple] = {
+    val schema = Schema().add("id", AttributeType.INTEGER).add("image", AttributeType.LARGE_BINARY)
+    val doc = newDocument(schema = IcebergUtil.toIcebergSchema(schema))
+    write(
+      doc,
+      ids.map(id =>
+        Tuple
+          .builder(schema)
+          .addSequentially(Array(Int.box(id), new LargeBinary(s"s3://bucket/image-$id.png")))
+          .build()
+      )
+    )
+    doc
+  }
+
+  it should "page a LARGE_BINARY column by its attribute name" in {
+    // Both result readers page by the attribute names of the result's schema.
+    val page = documentWithImages(1 to 2).getRange(0, 2, Some(Seq("id", "image"))).toList
+    page.map(_.getSchema.getAttributeNames) shouldBe List.fill(2)(List("id", "image"))
+    page.head.getField[LargeBinary]("image").getUri shouldBe "s3://bucket/image-1.png"
+  }
+
+  it should "key a LARGE_BINARY column's statistics by its attribute name" in {
+    documentWithImages(1 to 2).getTableStatistics.keySet shouldBe Set("id", "image")
+  }
+
   it should "read incrementally across multiple committed files" in {
     val doc = newDocumentWith(0 until 5, 5 until 10)
 
@@ -324,6 +357,43 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     // Timestamp field exposes min/max as ISO local-date strings.
     stats("ts") should contain key "min"
     stats("ts") should contain key "max"
+  }
+
+  it should "report no min or max for a column no data file bounds, as in an empty result" in {
+    val stats = newDocument().getTableStatistics
+    Seq("id", "amount", "score", "ts").foreach { field =>
+      stats(field) shouldBe Map("not_null_count" -> 0L)
+    }
+  }
+
+  it should "take a column's min and max only from the data files that bound it" in {
+    val doc = newDocument()
+    // One file whose scores are all null, so it bounds every column but that one.
+    write(
+      doc,
+      (1 to 3).map { id =>
+        Tuple
+          .builder(amberSchema)
+          .addSequentially(
+            Array(
+              Int.box(id),
+              Long.box(id * 100L),
+              null,
+              s"name-$id",
+              new Timestamp(1_600_000_000_000L + id)
+            )
+          )
+          .build()
+      }
+    )
+    doc.getTableStatistics("score") shouldBe Map("not_null_count" -> 0L)
+
+    write(doc, (4 to 5).map(tuple))
+    val stats = doc.getTableStatistics
+    stats("score")("min") shouldBe 4.5
+    stats("score")("max") shouldBe 5.5
+    stats("id")("min") shouldBe 1.0
+    stats("id")("max") shouldBe 5.0
   }
 
   it should "throw NoSuchTableException from getTableStatistics when the table is missing" in {

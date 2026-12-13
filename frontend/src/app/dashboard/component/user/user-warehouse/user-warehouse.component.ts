@@ -23,11 +23,8 @@ import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { EMPTY, Subject, catchError, switchMap } from "rxjs";
 
 import { ɵɵCdkVirtualScrollViewport, ɵɵCdkFixedSizeVirtualScroll, ɵɵCdkVirtualForOf } from "@angular/cdk/overlay";
-import { NzButtonComponent } from "ng-zorro-antd/button";
+import { iconButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { NzCardComponent } from "ng-zorro-antd/card";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { NzIconDirective } from "ng-zorro-antd/icon";
 import { NzListComponent } from "ng-zorro-antd/list";
 
 import { WarehouseCreateModalComponent } from "../../../../common/component/warehouse-create-modal/warehouse-create-modal.component";
@@ -52,10 +49,7 @@ import { UserWarehouseListItemComponent } from "./user-warehouse-list-item/user-
   imports: [
     NgIf,
     NzCardComponent,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconButtonImports,
     ɵɵCdkVirtualScrollViewport,
     ɵɵCdkFixedSizeVirtualScroll,
     NzListComponent,

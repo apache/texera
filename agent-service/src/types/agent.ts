@@ -75,7 +75,6 @@ export interface AgentSettings {
   toolTimeoutMs: number;
   executionTimeoutMs: number;
   maxSteps: number;
-  allowedOperatorTypes: string[];
 }
 
 /**
@@ -94,26 +93,6 @@ export const DEFAULT_AGENT_SETTINGS: Omit<AgentSettings, "systemPrompt"> = {
   // Model calls allowed per user message. Real turns take about 3 and the largest measured took
   // 13, while a looping agent stops only at this limit, so it stays close to real use.
   maxSteps: 25,
-  allowedOperatorTypes: [
-    "CSVFileScan",
-    "Filter",
-    "Projection",
-    "TypeCasting",
-    "Sort",
-    "Limit",
-    "Distinct",
-    "Union",
-    "KeywordSearch",
-    "HashJoin",
-    "Aggregate",
-    "LineChart",
-    "BarChart",
-    "PieChart",
-    "Histogram",
-    "Scatterplot",
-    "WordCloud",
-    "PythonUDFV2",
-  ],
 };
 
 export interface UserInfo {
@@ -144,7 +123,6 @@ export interface AgentSettingsApi {
   executionTimeoutMinutes?: number;
   disabledTools?: string[];
   maxSteps?: number;
-  allowedOperatorTypes?: string[];
 }
 
 export interface AgentInfo {
@@ -173,5 +151,4 @@ export interface UpdateAgentSettingsRequest {
   executionTimeoutMinutes?: number;
   disabledTools?: string[];
   maxSteps?: number;
-  allowedOperatorTypes?: string[];
 }

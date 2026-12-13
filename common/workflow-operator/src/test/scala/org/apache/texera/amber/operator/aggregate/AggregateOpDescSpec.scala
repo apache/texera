@@ -488,8 +488,8 @@ class AggregateOpDescSpec extends AnyFlatSpec with Matchers {
   // The engine compares timestamps by getTime, so two in the same millisecond
   // tie and MIN and MAX keep the one they met first, with its own digits past
   // the millisecond. Group "a" makes MIN keep the later digits, "b" makes MAX
-  // keep the earlier ones, "c" holds only a null, and "d" ties before 1970,
-  // where MAX is null. Both sides run in UTC so "d" is before the epoch.
+  // keep the earlier ones, "c" holds only a null, and "d" ties before 1970.
+  // Both sides run in UTC so "d" is before the epoch.
   it should "pick a timestamp MIN and MAX by the millisecond as the engine does" taggedAs NeedsPythonPackages in {
     val python = requirePython("pandas", "numpy")
 

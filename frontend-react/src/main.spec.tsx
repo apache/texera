@@ -17,14 +17,17 @@
  * under the License.
  */
 
-import type { OperatorExecutionSummary } from "../../types/execution";
-import { formatOperatorOutput, getOperatorErrorText } from "./tools-utility";
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import indexHtml from "../index.html?raw";
 
-export function formatOperatorResult(operatorId: string, opInfo: OperatorExecutionSummary): string {
-  const errorText = getOperatorErrorText(opInfo);
-  if (errorText) {
-    return `[ERROR] ${errorText}`;
-  }
+describe("main", () => {
+  it("mounts the app into the root element of index.html", async () => {
+    document.body.innerHTML = new DOMParser().parseFromString(indexHtml, "text/html").body.innerHTML;
+    window.history.replaceState(null, "", import.meta.env.BASE_URL);
 
-  return formatOperatorOutput(operatorId, opInfo);
-}
+    await import("./main");
+
+    expect(await screen.findByRole("heading", { name: "Texera" })).toBeVisible();
+  });
+});

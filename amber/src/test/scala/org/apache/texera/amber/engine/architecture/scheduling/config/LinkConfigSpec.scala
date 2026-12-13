@@ -19,7 +19,6 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling.config
 
-import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.core.workflow.{
   BroadcastPartition,
   HashPartition,
@@ -39,24 +38,16 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class LinkConfigSpec extends AnyFlatSpec with Matchers {
+  import ChannelConfigSpec._
 
-  private val w1 = ActorVirtualIdentity("w1")
-  private val w2 = ActorVirtualIdentity("w2")
-  private val w3 = ActorVirtualIdentity("w3")
-  private val u1 = ActorVirtualIdentity("u1")
-  private val u2 = ActorVirtualIdentity("u2")
-  private val u3 = ActorVirtualIdentity("u3")
   private val batch = 64
-
-  private def endpoints(channels: Seq[ChannelIdentity]): Seq[(String, String)] =
-    channels.map(c => (c.fromWorkerId.name, c.toWorkerId.name))
 
   // ----- HashPartition -----
 
   "toPartitioning" should "produce a HashBasedShufflePartitioning with full cross product channels" in {
     val out = LinkConfig.toPartitioning(
-      List(w1, w2),
-      List(u1, u2, u3),
+      twoSenders,
+      receivers,
       HashPartition(List("k1", "k2")),
       batch
     )
@@ -64,14 +55,7 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
     val hp = out.asInstanceOf[HashBasedShufflePartitioning]
     hp.batchSize shouldBe batch
     hp.hashAttributeNames shouldBe Seq("k1", "k2")
-    endpoints(hp.channels) shouldBe Seq(
-      ("w1", "u1"),
-      ("w1", "u2"),
-      ("w1", "u3"),
-      ("w2", "u1"),
-      ("w2", "u2"),
-      ("w2", "u3")
-    )
+    endpoints(hp.channels) shouldBe expectedCrossProduct(twoSenders, receivers)
     hp.channels.foreach(_.isControl shouldBe false)
   }
 
@@ -79,8 +63,8 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
 
   "RangePartition" should "produce a RangeBasedShufflePartitioning carrying the range bounds and cross-product channels" in {
     val out = LinkConfig.toPartitioning(
-      List(w1),
-      List(u1, u2),
+      oneSender,
+      twoReceivers,
       RangePartition(List("k"), 0L, 100L),
       batch
     )
@@ -90,15 +74,15 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
     rp.rangeAttributeNames shouldBe Seq("k")
     rp.rangeMin shouldBe 0L
     rp.rangeMax shouldBe 100L
-    endpoints(rp.channels) shouldBe Seq(("w1", "u1"), ("w1", "u2"))
+    endpoints(rp.channels) shouldBe expectedCrossProduct(oneSender, twoReceivers)
   }
 
   // ----- SinglePartition -----
 
   "SinglePartition" should "produce a OneToOnePartitioning with one channel per from-worker to the single to-worker" in {
     val out = LinkConfig.toPartitioning(
-      List(w1, w2, w3),
-      List(u1),
+      senders,
+      oneReceiver,
       SinglePartition(),
       batch
     )
@@ -110,7 +94,7 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
 
   it should "raise an AssertionError when more than one to-worker is supplied" in {
     assertThrows[AssertionError] {
-      LinkConfig.toPartitioning(List(w1, w2), List(u1, u2), SinglePartition(), batch)
+      LinkConfig.toPartitioning(twoSenders, twoReceivers, SinglePartition(), batch)
     }
   }
 
@@ -118,8 +102,8 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
 
   "OneToOnePartition" should "produce a OneToOnePartitioning with zip pairing for equal-length inputs" in {
     val out = LinkConfig.toPartitioning(
-      List(w1, w2, w3),
-      List(u1, u2, u3),
+      senders,
+      receivers,
       OneToOnePartition(),
       batch
     )
@@ -133,8 +117,8 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
     // Documenting the parallel here so a fix that aligns the two helpers
     // surfaces this spec at the same time.
     val out = LinkConfig.toPartitioning(
-      List(w1, w2, w3),
-      List(u1, u2),
+      senders,
+      twoReceivers,
       OneToOnePartition(),
       batch
     )
@@ -146,63 +130,41 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
 
   "BroadcastPartition" should "produce a BroadcastPartitioning with the full sender x receiver cross product" in {
     val out = LinkConfig.toPartitioning(
-      List(w1, w2, w3),
-      List(u1, u2, u3),
+      senders,
+      receivers,
       BroadcastPartition(),
       batch
     )
     out shouldBe a[BroadcastPartitioning]
     val bp = out.asInstanceOf[BroadcastPartitioning]
     bp.batchSize shouldBe batch
-    endpoints(bp.channels) shouldBe Seq(
-      ("w1", "u1"),
-      ("w1", "u2"),
-      ("w1", "u3"),
-      ("w2", "u1"),
-      ("w2", "u2"),
-      ("w2", "u3"),
-      ("w3", "u1"),
-      ("w3", "u2"),
-      ("w3", "u3")
-    )
+    endpoints(bp.channels) shouldBe expectedCrossProduct(senders, receivers)
   }
 
   it should "emit the full cross product even when sender and receiver counts differ" in {
     val out = LinkConfig.toPartitioning(
-      List(w1, w2, w3),
-      List(u1, u2),
+      senders,
+      twoReceivers,
       BroadcastPartition(),
       batch
     )
     val bp = out.asInstanceOf[BroadcastPartitioning]
-    endpoints(bp.channels) shouldBe Seq(
-      ("w1", "u1"),
-      ("w1", "u2"),
-      ("w2", "u1"),
-      ("w2", "u2"),
-      ("w3", "u1"),
-      ("w3", "u2")
-    )
+    endpoints(bp.channels) shouldBe expectedCrossProduct(senders, twoReceivers)
   }
 
   // ----- UnknownPartition -----
 
   "UnknownPartition" should "produce a RoundRobinPartitioning with the full cross product" in {
     val out = LinkConfig.toPartitioning(
-      List(w1, w2),
-      List(u1, u2),
+      twoSenders,
+      twoReceivers,
       UnknownPartition(),
       batch
     )
     out shouldBe a[RoundRobinPartitioning]
     val rr = out.asInstanceOf[RoundRobinPartitioning]
     rr.batchSize shouldBe batch
-    endpoints(rr.channels) shouldBe Seq(
-      ("w1", "u1"),
-      ("w1", "u2"),
-      ("w2", "u1"),
-      ("w2", "u2")
-    )
+    endpoints(rr.channels) shouldBe expectedCrossProduct(twoSenders, twoReceivers)
   }
 
   // ----- empty inputs -----
@@ -214,7 +176,7 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
   "toPartitioning" should "return empty channels when fromWorkerIds is empty (cross-product arm)" in {
     val out = LinkConfig.toPartitioning(
       Nil,
-      List(u1, u2),
+      twoReceivers,
       HashPartition(),
       batch
     )
@@ -223,7 +185,7 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
 
   it should "return empty channels when toWorkerIds is empty (cross-product arm)" in {
     val out = LinkConfig.toPartitioning(
-      List(w1, w2),
+      twoSenders,
       Nil,
       HashPartition(),
       batch
@@ -236,8 +198,8 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
   it should "propagate dataTransferBatchSize verbatim regardless of partitioning arm" in {
     val customBatch = 1024
     val out = LinkConfig.toPartitioning(
-      List(w1),
-      List(u1),
+      oneSender,
+      oneReceiver,
       OneToOnePartition(),
       customBatch
     )
@@ -254,8 +216,8 @@ class LinkConfigSpec extends AnyFlatSpec with Matchers {
     // dropping into a default partitioning.
     assertThrows[UnsupportedOperationException] {
       LinkConfig.toPartitioning(
-        List(w1),
-        List(u1),
+        oneSender,
+        oneReceiver,
         null,
         batch
       )

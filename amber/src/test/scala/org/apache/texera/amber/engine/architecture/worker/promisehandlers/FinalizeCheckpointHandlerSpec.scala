@@ -20,12 +20,12 @@
 package org.apache.texera.amber.engine.architecture.worker.promisehandlers
 
 import org.apache.texera.amber.core.executor.OperatorExecutor
-import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
+import org.apache.texera.amber.core.tuple.TupleLike
 import org.apache.texera.amber.core.virtualidentity.EmbeddedControlMessageIdentity
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.engine.architecture.RpcHandlerFixture.PlainExecutor
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.FinalizeCheckpointRequest
 import org.apache.texera.amber.engine.architecture.worker.DataProcessorRPCHandlerInitializer
-import org.apache.texera.amber.engine.architecture.worker.promisehandlers.CheckpointHandlerSpecSupport.PlainExecutor
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage
 import org.apache.texera.amber.engine.common.{CheckpointState, CheckpointSupport, SerializedState}
@@ -72,19 +72,30 @@ class FinalizeCheckpointHandlerSpec
       handler.finalizeCheckpoint(FinalizeCheckpointRequest(checkpointId, writeTo), rpcContext)
     ).size
 
+  private def estimateSize(executor: OperatorExecutor, writeTo: String): Long =
+    finalizeSize(bareHandler(executor), writeTo)
+
+  /** A live worker and its handler, with a fresh checkpoint registered under `checkpointId`. */
+  private def registeredCheckpoint() = {
+    val (worker, handler) = liveHandler()
+    val checkpoint = new CheckpointState()
+    handler.dp.ecmManager.checkpoints(checkpointId) = checkpoint
+    (worker, handler, checkpoint)
+  }
+
   private def storageAt(uri: String): SequentialRecordStorage[CheckpointState] =
     SequentialRecordStorage.getStorage[CheckpointState](Some(new URI(uri)))
 
   behavior of "FinalizeCheckpointHandler"
 
   it should "report zero for an operator that cannot checkpoint" in {
-    assert(finalizeSize(newDpHandler(new PlainExecutor), "ram:///finalize-plain-estimate/") == 0L)
+    assert(estimateSize(new PlainExecutor, "ram:///finalize-plain-estimate/") == 0L)
   }
 
   it should "report the operator's own estimated cost when it can checkpoint" in {
     assert(
-      finalizeSize(
-        newDpHandler(new EstimatingExecutor(estimatedCost = 4242L)),
+      estimateSize(
+        new EstimatingExecutor(estimatedCost = 4242L),
         "ram:///finalize-supported-estimate/"
       ) == 4242L
     )
@@ -92,8 +103,8 @@ class FinalizeCheckpointHandlerSpec
 
   it should "not create the destination folder for an estimate-only request" in {
     val parent = "ram:///finalize-estimate-no-write/"
-    finalizeSize(
-      newDpHandler(new EstimatingExecutor(estimatedCost = 1L)),
+    estimateSize(
+      new EstimatingExecutor(estimatedCost = 1L),
       parent + "checkpoint-folder/"
     )
 
@@ -103,13 +114,10 @@ class FinalizeCheckpointHandlerSpec
 
   it should "persist and restore a non-empty worker checkpoint" in {
     val destination = "ram:///finalize-persist/"
-    val worker = liveWorker()
-    val dp = worker.underlyingActor.dp
-    val checkpoint = new CheckpointState()
+    val (_, handler, checkpoint) = registeredCheckpoint()
     checkpoint.save("unicode-payload", "checkpoint-δ")
-    dp.ecmManager.checkpoints(checkpointId) = checkpoint
 
-    val size = finalizeSize(new DataProcessorRPCHandlerInitializer(dp), destination)
+    val size = finalizeSize(handler, destination)
 
     val restored = SequentialRecordStorage
       .fetchAllRecords(storageAt(destination), workerId.name.replace("Worker:", ""))
@@ -120,19 +128,15 @@ class FinalizeCheckpointHandlerSpec
   }
 
   it should "fold this checkpoint's recorded messages in and stop only its recording" in {
-    val worker = liveWorker()
-    val dp = worker.underlyingActor.dp
+    val (worker, handler, checkpoint) = registeredCheckpoint()
     // A distinctive estimate: a handler that fell through to the estimate branch would neither
     // touch the recorded inputs nor populate the checkpoint below.
-    dp.executor = new EstimatingExecutor(estimatedCost = 4242L)
-    val checkpoint = new CheckpointState()
-    dp.ecmManager.checkpoints(checkpointId) = checkpoint
+    handler.dp.executor = new EstimatingExecutor(estimatedCost = 4242L)
     val recorded = ArrayBuffer(queryStatisticsMessage(1), queryStatisticsMessage(2))
-    worker.underlyingActor.recordedInputs(checkpointId) = recorded
-    worker.underlyingActor.recordedInputs(unrelatedCheckpointId) =
-      ArrayBuffer(queryStatisticsMessage(99))
+    worker.recordedInputs(checkpointId) = recorded
+    worker.recordedInputs(unrelatedCheckpointId) = ArrayBuffer(queryStatisticsMessage(99))
 
-    finalizeSize(new DataProcessorRPCHandlerInitializer(dp), "ram:///finalize-fold/")
+    finalizeSize(handler, "ram:///finalize-fold/")
 
     assert(
       checkpoint.load[mutable.ArrayBuffer[WorkflowFIFOMessage]](
@@ -140,17 +144,14 @@ class FinalizeCheckpointHandlerSpec
       ) == recorded
     )
     // Recording is per-checkpoint: this one is done, the other must keep going.
-    assert(!worker.underlyingActor.recordedInputs.contains(checkpointId))
-    assert(worker.underlyingActor.recordedInputs.contains(unrelatedCheckpointId))
+    assert(!worker.recordedInputs.contains(checkpointId))
+    assert(worker.recordedInputs.contains(unrelatedCheckpointId))
   }
 
   it should "record an empty in-flight buffer when nothing was recorded for the checkpoint" in {
-    val worker = liveWorker()
-    val dp = worker.underlyingActor.dp
-    val checkpoint = new CheckpointState()
-    dp.ecmManager.checkpoints(checkpointId) = checkpoint
+    val (_, handler, checkpoint) = registeredCheckpoint()
 
-    finalizeSize(new DataProcessorRPCHandlerInitializer(dp), "ram:///finalize-fold-empty/")
+    finalizeSize(handler, "ram:///finalize-fold-empty/")
 
     // `WorkflowWorker.loadFromCheckpoint` reads this key unconditionally, so it has to be present
     // even when no input arrived between prepare and finalize.
@@ -164,9 +165,7 @@ class FinalizeCheckpointHandlerSpec
 
 object FinalizeCheckpointHandlerSpec {
 
-  class EstimatingExecutor(estimatedCost: Long) extends OperatorExecutor with CheckpointSupport {
-    override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
-
+  class EstimatingExecutor(estimatedCost: Long) extends PlainExecutor with CheckpointSupport {
     override def serializeState(
         currentIteratorState: Iterator[(TupleLike, Option[PortIdentity])],
         checkpoint: CheckpointState

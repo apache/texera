@@ -21,7 +21,7 @@ package org.apache.texera.web.resource.auth
 
 import org.apache.texera.dao.jooq.generated.Tables.AUTH_PROVIDER
 import org.apache.texera.dao.jooq.generated.enums.{ProviderTypeEnum, UserRoleEnum}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{AuthProvider, User}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 
 import javax.ws.rs.WebApplicationException
 import javax.ws.rs.core.Response
@@ -48,10 +48,7 @@ class LocalAuthProvisionerSpec extends AuthDatabaseSpec("@local-provisioner-test
   // ---- helpers -------------------------------------------------------------
 
   private def newUser(name: String, localPart: String, placeholder: Boolean = false): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(localPart + emailDomain)
-    user.setRole(UserRoleEnum.INACTIVE)
+    val user = userRow(name, localPart + emailDomain, UserRoleEnum.INACTIVE)
     user.setIsPlaceholder(placeholder)
     user
   }
@@ -61,12 +58,8 @@ class LocalAuthProvisionerSpec extends AuthDatabaseSpec("@local-provisioner-test
     val user = newUser(name, localPart)
     user.setRole(UserRoleEnum.REGULAR)
     userDao.insert(user)
-    val auth = new AuthProvider
-    auth.setUid(user.getUid)
-    auth.setProviderType(ProviderTypeEnum.LOCAL)
-    auth.setProviderId(handle)
-    auth.setPassword(LocalAuthProvisioner.hashPassword("seeded-pw"))
-    authDao.insert(auth)
+    val hash = LocalAuthProvisioner.hashPassword("seeded-pw")
+    insertProvider(user.getUid, ProviderTypeEnum.LOCAL, handle, Some(hash))
     user
   }
 
@@ -120,12 +113,8 @@ class LocalAuthProvisionerSpec extends AuthDatabaseSpec("@local-provisioner-test
     // A placeholder someone else already claimed: it holds a LOCAL row under *their* handle,
     // so the handle this caller asks for is free and only the primary key can fire.
     val claimed = seedPlaceholder("contributor")
-    val auth = new AuthProvider
-    auth.setUid(claimed.getUid)
-    auth.setProviderType(ProviderTypeEnum.LOCAL)
-    auth.setProviderId("first-claimer")
-    auth.setPassword(LocalAuthProvisioner.hashPassword("pw"))
-    authDao.insert(auth)
+    val hash = LocalAuthProvisioner.hashPassword("pw")
+    insertProvider(claimed.getUid, ProviderTypeEnum.LOCAL, "first-claimer", Some(hash))
 
     claimed.setIsPlaceholder(false)
     val thrown = conflictFrom(
