@@ -17,42 +17,9 @@
 
 package org.apache.texera.service.util
 
-import com.sun.net.httpserver.{HttpExchange, HttpServer}
+import com.sun.net.httpserver.HttpExchange
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-
-import java.net.InetSocketAddress
-import java.nio.charset.StandardCharsets.UTF_8
-
-private[service] object JupyterTestServer {
-  def withJupyterServer(port: Int)(configure: HttpServer => Unit)(test: String => Unit): Unit = {
-    val server = HttpServer.create(new InetSocketAddress("localhost", port), 0)
-    configure(server)
-    server.start()
-    try test(s"http://localhost:${server.getAddress.getPort}")
-    finally server.stop(0)
-  }
-
-  def serveApi(server: HttpServer, status: Int): Unit =
-    server.createContext(
-      "/api",
-      (exchange: HttpExchange) => {
-        exchange.getRequestBody.readAllBytes()
-        respond(exchange, status, """{"version":"2.7.0"}""")
-      }
-    )
-
-  def respond(exchange: HttpExchange, status: Int, body: String): Unit =
-    if (status == 204) {
-      exchange.sendResponseHeaders(status, -1)
-    } else {
-      val bytes = body.getBytes(UTF_8)
-      exchange.sendResponseHeaders(status, bytes.length)
-      val output = exchange.getResponseBody
-      output.write(bytes)
-      output.close()
-    }
-}
 
 class JupyterProbeSpec extends AnyFlatSpec with Matchers {
   import JupyterTestServer._
