@@ -22,14 +22,11 @@ import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { EMPTY, interval } from "rxjs";
 import { catchError, exhaustMap, finalize, startWith } from "rxjs/operators";
 import { DatePipe, NgFor, NgIf } from "@angular/common";
+import { sortableTableRowImports } from "../../../../common/component/ng-zorro-imports";
 import {
   NzTableComponent,
   NzTheadComponent,
   NzTbodyComponent,
-  NzTrDirective,
-  NzTableCellDirective,
-  NzThMeasureDirective,
-  NzThAddOnComponent,
   NzTdAddOnComponent,
   NzTableSortFn,
   NzTableFilterFn,
@@ -57,6 +54,7 @@ import { formatRelativeTime } from "../../../../common/util/format.util";
 import { extractErrorMessage } from "../../../../common/util/error";
 import { UserAvatarComponent } from "../../user/user-avatar/user-avatar.component";
 import { ComputingUnitState } from "../../../../common/type/computing-unit-connection.interface";
+import { AdminClusterCapacityComponent } from "./cluster-capacity/admin-cluster-capacity.component";
 
 // Same cadence as the admin executions page.
 const COMPUTING_UNIT_REFRESH_INTERVAL_MS = 5000;
@@ -81,15 +79,13 @@ type SpecKey = Exclude<keyof WorkflowComputingUnitResourceLimit, "nodeAddresses"
     NzTableComponent,
     NzTheadComponent,
     NzTbodyComponent,
-    NzTrDirective,
-    NzTableCellDirective,
-    NzThMeasureDirective,
-    NzThAddOnComponent,
+    ...sortableTableRowImports,
     NzTdAddOnComponent,
     NzBadgeComponent,
     NzTooltipDirective,
     NzSpinComponent,
     UserAvatarComponent,
+    AdminClusterCapacityComponent,
     NgFor,
     NgIf,
     DatePipe,

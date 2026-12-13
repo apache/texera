@@ -19,15 +19,11 @@
 
 package org.apache.texera.amber.operator.visualization.funnelPlot
 
-import org.apache.texera.amber.core.tuple.AttributeType
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class FunnelPlotOpDescSpec extends AnyFlatSpec with Matchers {
+class FunnelPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   private def configured: FunnelPlotOpDesc = {
     val op = new FunnelPlotOpDesc
@@ -35,13 +31,6 @@ class FunnelPlotOpDescSpec extends AnyFlatSpec with Matchers {
     op.y = "count"
     op
   }
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
-
-  // The part of an assert message that names the offending field.
-  private def fieldPart(msg: String): String =
-    msg.toLowerCase.replace("cannot be empty", "")
 
   "FunnelPlotOpDesc.operatorInfo" should "advertise the user-friendly name and Financial group" in {
     val info = (new FunnelPlotOpDesc).operatorInfo
@@ -56,13 +45,7 @@ class FunnelPlotOpDescSpec extends AnyFlatSpec with Matchers {
 
   "FunnelPlotOpDesc.getOutputSchemas" should "return a single-port schema with an html-content STRING column" in {
     val op = configured
-    val schemas = op.getOutputSchemas(Map.empty)
-    schemas should have size 1
-    val (portId, schema) = schemas.head
-    portId shouldBe op.operatorInfo.outputPorts.head.id
-    schema.getAttributes should have length 1
-    schema.getAttributes.head.getName shouldBe "html-content"
-    schema.getAttributes.head.getType shouldBe AttributeType.STRING
+    assertHtmlOutputSchema(op)
   }
 
   "FunnelPlotOpDesc.generatePythonCode" should "render a UDFTableOperator source with runtime decode sites for x and y" in {
@@ -106,19 +89,13 @@ class FunnelPlotOpDescSpec extends AnyFlatSpec with Matchers {
   it should "throw AssertionError naming the X Column when only x is missing" in {
     val op = new FunnelPlotOpDesc
     op.y = "count"
-    val ex = intercept[AssertionError](op.generatePythonCode())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("x")
+    expectEmptyFieldError("x")(op.generatePythonCode())
   }
 
   it should "throw AssertionError naming the Y Column when only y is missing" in {
     val op = new FunnelPlotOpDesc
     op.x = "stage"
-    val ex = intercept[AssertionError](op.generatePythonCode())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("y")
+    expectEmptyFieldError("y")(op.generatePythonCode())
   }
 
   it should "carry the configured x and y columns (as runtime decode payloads) in the generated code" in {

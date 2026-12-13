@@ -298,6 +298,8 @@ SERVICES: list[Service] = [
          "computing-unit-managing-service/src"),
     _jvm("notebook-migration-service",      9098, "NotebookMigrationService",
          "notebook-migration-service/src"),
+    _jvm("result-service",                  9102, "ResultService",
+         "result-service/src"),
     _jvm("texera-web",                      8080, "WorkflowExecutionService",
          "amber/src"),
     Service("agent-service", "bun",  3001),
@@ -924,11 +926,6 @@ STATE_STYLE = {
     "exited":    ("✓", "grey50"),
     "stopped":   ("○", "grey50"),
 }
-
-
-def state_cell(state: str) -> Text:
-    sym, style = STATE_STYLE.get(state, ("○", "grey50"))
-    return Text(f"{sym}  {state}", style=style)
 
 
 class LocalDevApp(App):

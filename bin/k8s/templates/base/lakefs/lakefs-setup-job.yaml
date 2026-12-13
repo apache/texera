@@ -25,6 +25,11 @@ spec:
   template:
     metadata:
       name: {{ .Release.Name }}-lakefs-setup-job
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.lakefs.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       {{- if .Values.global.texeraMicroServiceRuntimeClass }}
       runtimeClassName: {{ .Values.global.texeraMicroServiceRuntimeClass | quote }}
@@ -32,7 +37,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: setup-lakefs
-          image: curlimages/curl:latest
+          image: curlimages/curl:8.22.0
           env:
             - name: STORAGE_LAKEFS_ENDPOINT
               value: http://{{ .Release.Name }}-lakefs:8000/api/v1

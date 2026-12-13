@@ -24,7 +24,23 @@ import * as FileSaver from "file-saver";
   providedIn: "root",
 })
 export class FileSaverService {
+  // Stubbable delegate to file-saver's saveAs.
+  protected saveAsFn: typeof FileSaver.saveAs = FileSaver.saveAs;
+
   saveAs(data: Blob | string, filename?: string, options?: FileSaver.FileSaverOptions): void {
-    FileSaver.saveAs(data, filename, options);
+    this.saveAsFn(data, filename, options);
+  }
+
+  /**
+   * Hands a URL to the browser's own download manager, so the bytes stream to disk instead of being buffered in
+   * memory first. The response must carry `Content-Disposition: attachment`, otherwise the browser navigates to it.
+   */
+  saveFromUrl(url: string): void {
+    const link = document.createElement("a");
+    link.href = url;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   }
 }

@@ -19,39 +19,10 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
-import org.apache.texera.amber.core.executor.OpExecInitInfo
-import org.apache.texera.amber.core.virtualidentity.{
-  ExecutionIdentity,
-  OperatorIdentity,
-  PhysicalOpIdentity,
-  WorkflowIdentity
-}
-import org.apache.texera.amber.core.workflow.{
-  GlobalPortIdentity,
-  PhysicalLink,
-  PhysicalOp,
-  PortIdentity
-}
+import org.apache.texera.amber.engine.common.BarePhysicalPlanFixture
 import org.scalatest.flatspec.AnyFlatSpec
 
-class RegionPlanSpec extends AnyFlatSpec {
-
-  private def physicalOpId(opId: String): PhysicalOpIdentity =
-    PhysicalOpIdentity(OperatorIdentity(opId), "main")
-
-  private def op(opId: String): PhysicalOp =
-    PhysicalOp(
-      physicalOpId(opId),
-      WorkflowIdentity(0),
-      ExecutionIdentity(0),
-      OpExecInitInfo.Empty
-    )
-
-  private def link(fromOp: String, toOp: String): PhysicalLink =
-    PhysicalLink(physicalOpId(fromOp), PortIdentity(0), physicalOpId(toOp), PortIdentity(0))
-
-  private def globalPort(opId: String): GlobalPortIdentity =
-    GlobalPortIdentity(physicalOpId(opId), PortIdentity(0), input = true)
+class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
 
   "RegionPlan.getRegion" should "return the region with the given id" in {
     val r0 = Region(RegionIdentity(0), Set(op("a")), Set.empty)
@@ -264,5 +235,95 @@ class RegionPlanSpec extends AnyFlatSpec {
     }
     assert(order.head == ids(0))
     assert(order.last == ids(8))
+  }
+
+  private def loopStart(regionId: Long, name: String): Region =
+    region(regionId, name).copy(physicalOps = Set(op(name).copy(isLoopStart = true)))
+
+  private def loopEnd(regionId: Long, name: String): Region =
+    region(regionId, name).copy(physicalOps = Set(op(name).copy(isLoopEnd = true)))
+
+  private def planOf(links: (Region, Region)*): RegionPlan =
+    RegionPlan(
+      links.flatMap { case (from, to) => Seq(from, to) }.toSet,
+      links.map { case (from, to) => RegionLink(from.id, to.id) }.toSet
+    )
+
+  private def iteration(start: Region, ends: Set[Region], members: Set[Region]): LoopIteration =
+    LoopIteration(start.getOperators.head.id.logicalOpId, ends.map(_.id), members.map(_.id))
+
+  "RegionPlan.loopIterations" should "keep a join fed by a side branch and Loop End outside the loop" in {
+    val start = loopStart(0, "start")
+    val body = region(1, "body")
+    val end = loopEnd(2, "end")
+    val side = region(3, "side")
+    val join = region(4, "join")
+    val sink = region(5, "sink")
+    val plan =
+      planOf(start -> body, body -> end, body -> side, end -> join, side -> join, join -> sink)
+
+    assert(plan.loopIterations == List(iteration(start, Set(end), Set(start, body, end, side))))
+  }
+
+  it should "nest a loop whose Loop End feeds the outer Loop End" in {
+    val outer = loopStart(0, "outer")
+    val inner = loopStart(1, "inner")
+    val body = region(2, "body")
+    val innerEnd = loopEnd(3, "innerEnd")
+    val outerEnd = loopEnd(4, "outerEnd")
+    val report = region(5, "report")
+    val plan = planOf(
+      outer -> inner,
+      inner -> body,
+      body -> innerEnd,
+      innerEnd -> outerEnd,
+      outerEnd -> report
+    )
+
+    assert(
+      plan.loopIterations.toSet == Set(
+        iteration(inner, Set(innerEnd), Set(inner, body, innerEnd)),
+        iteration(outer, Set(outerEnd), Set(outer, inner, body, innerEnd, outerEnd))
+      )
+    )
+  }
+
+  it should "keep a consumer past the outer Loop End outside both loops" in {
+    // The inner side branch reaches the consumer with no path through the inner Loop End.
+    val outer = loopStart(0, "outer")
+    val inner = loopStart(1, "inner")
+    val innerEnd = loopEnd(2, "innerEnd")
+    val outerEnd = loopEnd(3, "outerEnd")
+    val side = region(4, "side")
+    val report = region(5, "report")
+    val plan = planOf(
+      outer -> outerEnd,
+      outer -> inner,
+      inner -> innerEnd,
+      inner -> side,
+      side -> report,
+      outerEnd -> report
+    )
+
+    assert(
+      plan.loopIterations.toSet == Set(
+        iteration(inner, Set(innerEnd), Set(inner, innerEnd, side)),
+        iteration(outer, Set(outerEnd), Set(outer, inner, innerEnd, side, outerEnd))
+      )
+    )
+  }
+
+  "RegionPlan.withLoopBarriers" should "hold Loop End's consumers behind the tail of each side branch" in {
+    val start = loopStart(0, "start")
+    val body = region(1, "body")
+    val end = loopEnd(2, "end")
+    val sideA = region(3, "sideA")
+    val sideB = region(4, "sideB")
+    val report = region(5, "report")
+    val plan =
+      planOf(start -> body, body -> end, body -> sideA, sideA -> sideB, end -> report)
+
+    val barriers = plan.withLoopBarriers(plan.loopIterations).regionLinks -- plan.regionLinks
+    assert(barriers == Set(RegionLink(sideB.id, report.id)))
   }
 }

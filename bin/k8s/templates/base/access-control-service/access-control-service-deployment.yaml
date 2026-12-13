@@ -31,6 +31,11 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.accessControlService.name }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.accessControlService.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       {{- if .Values.mounter.enabled }}
       # Only needed to authenticate to the mounter; without it this service has no reason
@@ -89,6 +94,7 @@ spec:
             - name: {{ .name }}
               value: "{{ .value }}"
             {{- end }}
+            {{- include "texera.observability.env" . | nindent 12 }}
           livenessProbe:
             httpGet:
               path: /api/healthcheck

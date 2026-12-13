@@ -18,7 +18,6 @@
  */
 
 import { TestBed } from "@angular/core/testing";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { firstValueFrom, of, throwError } from "rxjs";
 import { ResourceRegistryService } from "./resource-registry.service";
 import { DashboardEntry } from "../../../type/dashboard-entry";
@@ -75,7 +74,6 @@ describe("ResourceRegistryService", () => {
       getModel: vi.fn().mockReturnValue(of({ model: { isPublic: true } })),
       updateModelPublicity: vi.fn().mockReturnValue(of({})),
       getModelCoverUrl: vi.fn().mockReturnValue(of({ url: "http://cover" })),
-      updateModelCoverImage: vi.fn().mockReturnValue(of({})),
     };
 
     downloadService = {
@@ -88,7 +86,6 @@ describe("ResourceRegistryService", () => {
     };
 
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
       providers: [
         { provide: DownloadService, useValue: downloadService },
         { provide: HubService, useValue: hubService },
@@ -252,10 +249,8 @@ describe("ResourceRegistryService", () => {
     expect(await firstValueFrom(model.isPublic!(3))).toBe(true);
     model.setPublished!(3, false);
     expect(await firstValueFrom(model.coverUrl!(3))).toBe("http://cover");
-    model.setCover!(3, "v1/preview.png");
 
     expect(modelService["updateModelPublicity"]).toHaveBeenCalledWith(3);
-    expect(modelService["updateModelCoverImage"]).toHaveBeenCalledWith(3, "v1/preview.png");
   });
 
   it("reads ownership off the kind's own payload", () => {
@@ -278,6 +273,12 @@ describe("ResourceRegistryService", () => {
     expect(registry.entryLink(dataset, 99)).toEqual([HUB_DATASET_RESULT_DETAIL, "5"]);
   });
 
+  it("routes the owner to the private page even without an access row", () => {
+    const dataset = entry({ type: EntityType.Dataset, id: 5, ownerId: 42, accessibleUserIds: [] });
+    expect(registry.entryLink(dataset, 42)).toEqual([USER_DATASET, "5"]);
+    expect(registry.entryLink(dataset, 99)).toEqual([HUB_DATASET_RESULT_DETAIL, "5"]);
+  });
+
   it("routes a model the same way, to its own page or to the hub", () => {
     const model = entry({ type: EntityType.Model, id: 9, accessibleUserIds: [42] });
     expect(registry.entryLink(model, 42)).toEqual([USER_MODEL, "9"]);
@@ -292,7 +293,6 @@ describe("ResourceRegistryService", () => {
   const registryWithModelAs = (descriptor: ResourceDescriptor): ResourceRegistryService => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
       providers: [
         { provide: DownloadService, useValue: downloadService },
         { provide: WorkflowPersistService, useValue: workflowPersistService },

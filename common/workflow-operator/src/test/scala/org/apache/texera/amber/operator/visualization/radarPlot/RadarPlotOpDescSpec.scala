@@ -19,26 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.radarPlot
 
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.EncodedGeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class RadarPlotOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
-
-  // EncodableString axes are always base64-wrapped in .encode mode
-  // (self.decode_python_template('<base64>')), so assert on the base64 form only rather than
-  // the raw column name, which could appear in the generated Python for unrelated reasons.
-  private def carries(output: String, name: String): Boolean =
-    output.contains(b64(name))
+class RadarPlotOpDescSpec extends AnyFlatSpec with EncodedGeneratedCodeAssertionChecks {
 
   "RadarPlotOpDesc.operatorInfo" should
     "advertise the name and Scientific visualization group with a 1-in/1-out shape" in {
@@ -65,9 +52,7 @@ class RadarPlotOpDescSpec extends AnyFlatSpec with Matchers {
   "RadarPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new RadarPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "RadarPlotOpDesc.generatePythonCode" should

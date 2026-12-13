@@ -23,6 +23,7 @@ import jakarta.annotation.security.RolesAllowed
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs._
 import org.apache.texera.auth.SessionUser
+import org.apache.texera.auth.util.{ComputingUnitAccess, OwnerAccess}
 import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.SqlServer.withTransaction
@@ -53,10 +54,7 @@ object ComputingUnitAccessResource {
     * @return boolean value indicating yes/no
     */
   def hasReadAccess(cuid: Integer, uid: Integer): Boolean = {
-    isOwner(cuid, uid) || getPrivilege(cuid, uid).eq(PrivilegeEnum.READ) || hasWriteAccess(
-      cuid,
-      uid
-    )
+    ComputingUnitAccess.getComputingUnitAccess(cuid, uid) != PrivilegeEnum.NONE
   }
 
   /**
@@ -67,7 +65,7 @@ object ComputingUnitAccessResource {
     * @return boolean value indicating yes/no
     */
   def hasWriteAccess(cuid: Integer, uid: Integer): Boolean = {
-    isOwner(cuid, uid) || getPrivilege(cuid, uid).eq(PrivilegeEnum.WRITE)
+    ComputingUnitAccess.getComputingUnitAccess(cuid, uid) == PrivilegeEnum.WRITE
   }
 
   /**
@@ -81,19 +79,6 @@ object ComputingUnitAccessResource {
     val workflowComputingUnitDao = new WorkflowComputingUnitDao(context.configuration())
     val unit = workflowComputingUnitDao.fetchOneByCuid(cuid)
     unit != null && unit.getUid.equals(uid)
-  }
-
-  def getPrivilege(cuid: Integer, uid: Integer): PrivilegeEnum = {
-    val computingUnitUserAccessDao = new ComputingUnitUserAccessDao(context.configuration())
-    val accessList = computingUnitUserAccessDao
-      .fetchByUid(uid)
-      .asScala
-      .find(_.getCuid.equals(cuid))
-
-    accessList match {
-      case Some(access) => access.getPrivilege
-      case None         => null
-    }
   }
 
   case class AccessEntry(email: String, name: String, privilege: EnumType) {}
@@ -118,13 +103,10 @@ class ComputingUnitAccessResource {
     * account matches — the service registers no ExceptionMapper for IllegalArgumentException,
     * so that would otherwise surface as an opaque HTTP 500. Shared by grant/revoke.
     */
-  private def resolveUidByEmail(email: String): Integer = {
-    val user = userDao.fetchOneByEmail(email)
-    if (user == null || user.getIsPlaceholder) {
-      throw new BadRequestException("User with the given email does not exist")
-    }
-    user.getUid
-  }
+  private def resolveUidByEmail(email: String): Integer =
+    OwnerAccess
+      .registeredUid(context, email)
+      .getOrElse(throw new BadRequestException("User with the given email does not exist"))
 
   @GET
   @Produces(Array(MediaType.APPLICATION_JSON))
@@ -135,10 +117,17 @@ class ComputingUnitAccessResource {
   ): List[AccessEntry] = {
     ensureSharingIsEnabled()
     withTransaction(context) { ctx =>
-      val computingUnitUserAccessDao = new ComputingUnitUserAccessDao(ctx.configuration())
-      computingUnitUserAccessDao
-        .fetchByCuid(cuid)
-        .asScala
+      val unit = new WorkflowComputingUnitDao(ctx.configuration()).fetchOneByCuid(cuid)
+      val grants = new ComputingUnitUserAccessDao(ctx.configuration()).fetchByCuid(cuid).asScala
+      val canRead =
+        unit != null && (unit.getUid.equals(user.getUid) || grants.exists(
+          _.getUid.equals(user.getUid)
+        ))
+      if (!canRead) {
+        throw new ForbiddenException(s"You do not have access to computing unit $cuid")
+      }
+      grants
+        .filterNot(_.getUid.equals(unit.getUid))
         .map(access => {
           val user = userDao.fetchOneByUid(access.getUid)
           AccessEntry(
@@ -165,6 +154,7 @@ class ComputingUnitAccessResource {
     }
 
     val granteeId = resolveUidByEmail(email)
+    OwnerAccess.requireNotOwner(isOwner(cuid, granteeId))
 
     withTransaction(context) { ctx =>
       val computingUnitUserAccessDao = new ComputingUnitUserAccessDao(ctx.configuration())
@@ -192,6 +182,7 @@ class ComputingUnitAccessResource {
     }
 
     val granteeId = resolveUidByEmail(email)
+    OwnerAccess.requireNotOwner(isOwner(cuid, granteeId))
 
     withTransaction(context) { ctx =>
       ctx

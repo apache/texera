@@ -26,10 +26,6 @@
   justify-content: space-between;
 }
 
-texera-filters-instructions {
-  margin-right: 10px;
-}
-
 texera-search-bar {
   flex: 1;
   max-width: calc(100% - 20px);
@@ -107,11 +103,6 @@ nz-content {
   width: 100%;
 }
 
-#googleButton {
-  float: right;
-  padding: 5px 0;
-}
-
 #build-number {
   position: absolute;
   left: 5px;
@@ -141,10 +132,6 @@ nz-content {
       text-decoration: underline;
     }
   }
-}
-
-.hidden {
-  display: none;
 }
 
 #nav {

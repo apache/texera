@@ -21,7 +21,6 @@ import { Component, EventEmitter, forwardRef, Input, Output, TemplateRef } from 
 import { ComponentFixture, fakeAsync, TestBed, tick } from "@angular/core/testing";
 import { ActivatedRoute, provideRouter } from "@angular/router";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { By } from "@angular/platform-browser";
 import { NzIconModule } from "ng-zorro-antd/icon";
 import { NzModalService } from "ng-zorro-antd/modal";
@@ -148,13 +147,11 @@ describe("HubSearchResultComponent", () => {
     });
   }
 
-  function build(entityType?: EntityType, detectChanges: boolean = true): void {
+  function build(entityType?: EntityType): void {
     configure(entityType);
     fixture = TestBed.createComponent(HubSearchResultComponent);
     component = fixture.componentInstance;
-    if (detectChanges) {
-      fixture.detectChanges();
-    }
+    fixture.detectChanges();
   }
 
   function makeFiltersMock(list: ReadonlyArray<string> = ["a"]): FiltersMock {
@@ -479,7 +476,6 @@ describe("HubSearchResultComponent rendered template", () => {
         HubSearchResultComponent,
         NzIconModule.forChild([BarsOutline, AppstoreOutline]),
         HttpClientTestingModule,
-        NoopAnimationsModule,
       ],
       providers: [
         provideRouter([]),

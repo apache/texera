@@ -19,6 +19,7 @@
 
 import {
   ChangeDetectorRef,
+  Component,
   ElementRef,
   EventEmitter,
   Input,
@@ -27,7 +28,6 @@ import {
   SimpleChanges,
   ViewChild,
 } from "@angular/core";
-import { Component } from "@angular/core";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { DashboardEntry } from "src/app/dashboard/type/dashboard-entry";
@@ -90,9 +90,7 @@ export class ListItemComponent implements OnChanges {
   public canShare: boolean = false;
   @Input() currentUid: number | undefined;
   @ViewChild("nameInput") nameInput!: ElementRef;
-  @ViewChild("descriptionInput") descriptionInput!: ElementRef;
   editingName = false;
-  editingDescription = false;
   renderedDescription = "";
 
   likeCount: number = 0;
@@ -328,8 +326,6 @@ export class ListItemComponent implements OnChanges {
   private setEditingState(propertyName: "name" | "description", state: boolean): void {
     if (propertyName === "name") {
       this.editingName = state;
-    } else if (propertyName === "description") {
-      this.editingDescription = state;
     }
   }
 

@@ -19,26 +19,22 @@
 
 package org.apache.texera.amber.operator.visualization.tablesChart
 
+import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.verifyTableChartCases
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class TablesPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
+class TablesPlotOpDescSpec
+    extends AnyFlatSpec
+    with BeforeAndAfter
+    with GeneratedCodeAssertionChecks {
 
   var opDesc: TablesPlotOpDesc = _
 
   before {
     opDesc = new TablesPlotOpDesc()
   }
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
-
-  private def carries(output: String, name: String): Boolean =
-    output.contains(name) || output.contains(b64(name))
 
   private def column(name: String): TablesConfig = {
     val config = new TablesConfig()
@@ -47,15 +43,11 @@ class TablesPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers
   }
 
   it should "throw AssertionError with a 'cannot be empty' message when included columns list is empty (manipulateTable)" in {
-    val ex = intercept[AssertionError](opDesc.manipulateTable())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
+    expectError[AssertionError]("cannot be empty")(opDesc.manipulateTable())
   }
 
   it should "throw AssertionError with a 'cannot be empty' message when included columns list is empty (createPlotlyFigure)" in {
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
+    expectError[AssertionError]("cannot be empty")(opDesc.createPlotlyFigure())
   }
 
   it should "render the configured columns when the included columns list is set" in {
@@ -89,14 +81,15 @@ class TablesPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers
     code should not include "')','"
   }
 
-  it should "define the render_error the empty-table branches call" in {
-    // Both empty-table branches call self.render_error; without the definition they
-    // raised AttributeError instead of rendering the message.
+  // Stubs only the pytexera import seam, then hands the operator a table that arrives
+  // empty, one whose every row has a hole in a chosen column, and one that draws.
+  // Both empty branches call self.render_error, which once was not defined.
+  it should "render its message when the table is empty or every row has a hole" taggedAs NeedsPythonPackages in {
     opDesc.includedColumns = List(column("col_one"), column("col_two"))
-    val code = opDesc.generatePythonCode()
-    code should include("def render_error(self, error_msg) -> str:")
-    code should include(
-      """return f"<h1>Tables Plot is not available.</h1><p>Reason is: {error_msg}</p>""""
+    verifyTableChartCases(
+      "tables_plot",
+      opDesc.generatePythonCode(),
+      "Tables Plot"
     )
   }
 }

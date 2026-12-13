@@ -21,6 +21,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from core.architecture.managers.executor_manager import ExecutorManager
+from core.models import State
 
 
 # Sample operator code for testing
@@ -49,6 +50,52 @@ class NonAsciiOperator(UDFOperatorV2):
 
     def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
         yield tuple_
+"""
+
+# Code the compiler generated for an operator inside a control block: two of
+# its text properties refer to loop variable t and one to m, which it reads
+# through loop_variable_text. It also decodes a plain text, and reads a name
+# it computes, which no property refers to.
+GENERATED_LOOKUPS_CODE = """
+from pytexera import *
+
+class ProcessTableOperator(UDFTableOperator):
+    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
+        name = "i"
+        yield {
+            "title": self.loop_variable_text('t'),
+            "model": self.loop_variable_text('m'),
+            "label": self.loop_variable_text('t'),
+            "plain": self.decode_python_template('eA=='),
+            "computed": self.loop_variable_text(name),
+        }
+"""
+
+# Code generated where numeric and boolean properties refer to loop variables
+# too: an integer property twice, a number one, and a text one.
+GENERATED_VALUE_LOOKUPS_CODE = """
+from pytexera import *
+
+class ProcessTableOperator(UDFTableOperator):
+    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
+        yield {
+            "x": self.loop_variable_value('n', 'integer'),
+            "y": self.loop_variable_value('n', 'integer'),
+            "opacity": self.loop_variable_value('alpha', 'number'),
+            "title": self.loop_variable_text('t'),
+        }
+"""
+
+# The same reads in a generated source operator, which binds before it produces.
+GENERATED_SOURCE_LOOKUPS_CODE = """
+from pytexera import *
+
+class GenerateOperator(UDFSourceOperator):
+    def produce(self) -> Iterator[Union[TupleLike, TableLike, None]]:
+        yield {
+            "model": self.loop_variable_text('m'),
+            "title": self.loop_variable_text('t'),
+        }
 """
 
 
@@ -95,8 +142,9 @@ class TestExecutorManager:
         assert executor_manager.executor is None
         assert executor_manager.operator_module_name is None
 
-    def test_reject_r_tuple_language(self, executor_manager):
+    def test_reject_r_tuple_language(self, executor_manager, monkeypatch):
         """Test that 'r-tuple' language is rejected with ImportError when plugin is not available."""
+        monkeypatch.setitem(sys.modules, "texera_r", None)
         with pytest.raises(ImportError) as exc_info:
             executor_manager.initialize_executor(
                 code=SAMPLE_OPERATOR_CODE, is_source=False, language="r-tuple"
@@ -107,8 +155,9 @@ class TestExecutorManager:
             exc_info.value
         )
 
-    def test_reject_r_table_language(self, executor_manager):
+    def test_reject_r_table_language(self, executor_manager, monkeypatch):
         """Test that 'r-table' language is rejected with ImportError when plugin is not available."""
+        monkeypatch.setitem(sys.modules, "texera_r", None)
         with pytest.raises(ImportError) as exc_info:
             executor_manager.initialize_executor(
                 code=SAMPLE_OPERATOR_CODE, is_source=False, language="r-table"
@@ -118,6 +167,33 @@ class TestExecutorManager:
         assert "texera-rudf" in str(exc_info.value) or "R operators require" in str(
             exc_info.value
         )
+
+    @pytest.mark.parametrize("language", ["r-tuple", "r-table"])
+    def test_ui_parameters_reject_an_old_plugin(self, executor_manager, language):
+        name = "RTupleExecutor" if language == "r-tuple" else "RTableExecutor"
+        plugin, _ = self._mock_r_plugin(name, is_source=False)
+        plugin.UI_PARAMETERS_API_VERSION = 0
+        try:
+            with pytest.raises(ImportError, match="texera-rudf >= 0.2.0"):
+                executor_manager.initialize_executor(
+                    "# Texera UI parameters: SDK v1\n...", False, language
+                )
+            getattr(plugin, name).assert_not_called()
+        finally:
+            self._cleanup_r_plugin()
+
+    @pytest.mark.parametrize("language", ["r-tuple", "r-table"])
+    def test_ui_parameters_accept_a_capable_plugin(self, executor_manager, language):
+        name = "RTupleExecutor" if language == "r-tuple" else "RTableExecutor"
+        plugin, executor = self._mock_r_plugin(name, is_source=False)
+        plugin.UI_PARAMETERS_API_VERSION = 1
+        try:
+            executor_manager.initialize_executor(
+                "# Texera UI parameters: SDK v1\n...", False, language
+            )
+            assert executor_manager.executor is executor
+        finally:
+            self._cleanup_r_plugin()
 
     def test_accept_r_tuple_language_with_plugin(self, executor_manager):
         """Test that 'r-tuple' language is accepted when plugin is available."""
@@ -276,6 +352,82 @@ class TestExecutorManager:
         )
         assert executor_manager.executor.GREETING == "café"
 
+    @pytest.mark.parametrize("is_source", [False, True])
+    def test_binding_requires_the_loop_variables_the_code_reads(
+        self, executor_manager, is_source
+    ):
+        # The paper (sec. 5) reports a required value missing when the operator
+        # binds its properties: the ones the compiler had its generated code
+        # read through loop_variable_text, each once, in name order. A decoded
+        # text and a name the code computes are no property's reference.
+        code = GENERATED_SOURCE_LOOKUPS_CODE if is_source else GENERATED_LOOKUPS_CODE
+        executor_manager.initialize_executor(
+            code=code, is_source=is_source, language="python"
+        )
+        executor = executor_manager.executor
+        executor.register_state(State({"i": 1}))
+        with pytest.raises(RuntimeError) as exc_info:
+            executor.bind_loop_variables()
+        assert str(exc_info.value) == "; ".join(
+            f"the operator refers to loop variable ${name}, but no state message "
+            "carried it before the operator's first tuple or the end of an input"
+            for name in ("m", "t")
+        )
+        # Once both arrive, the binding takes them. A later message from a
+        # more deeply nested loop leaves them as bound.
+        executor.register_state(State({"t": "x", "m": "y"}), 1)
+        executor.bind_loop_variables()
+        executor.register_state(State({"t": "z"}), 0)
+        assert executor.loop_variable_text("t") == "x"
+
+    def test_binding_requires_the_loop_variable_values_the_code_reads(
+        self, executor_manager
+    ):
+        # The numeric and boolean properties' references too: each once, by
+        # name and kind, after the text ones. The last state comes from a more
+        # deeply nested loop, so it replaces the value.
+        executor_manager.initialize_executor(
+            code=GENERATED_VALUE_LOOKUPS_CODE, is_source=False, language="python"
+        )
+        executor = executor_manager.executor
+        executor.register_state(State({"i": 1}))
+        with pytest.raises(RuntimeError) as exc_info:
+            executor.bind_loop_variables()
+        assert str(exc_info.value) == "; ".join(
+            f"the operator refers to loop variable ${name}, but no state message "
+            "carried it before the operator's first tuple or the end of an input"
+            for name in ("t", "alpha", "n")
+        )
+        executor.register_state(State({"t": "x", "alpha": 0.5, "n": 3000000000}), 1)
+        with pytest.raises(RuntimeError, match="does not fit its property"):
+            executor.bind_loop_variables()
+        executor.register_state(State({"n": 3}), 0)
+        executor.bind_loop_variables()
+        assert executor.loop_variable_value("n", "integer") == 3
+
+    def test_another_value_of_a_loop_variable_the_code_reads_fails_after_binding(
+        self, executor_manager
+    ):
+        # Xiaozhen's case on #9359: alpha = 0.25 before the first tuple, then
+        # alpha = 0.75 from another branch of the same loop. As a JVM operator
+        # does, the operator fails as the second message arrives and keeps the
+        # bound value; another value of i, which its code does not read, is
+        # no error.
+        executor_manager.initialize_executor(
+            code=GENERATED_VALUE_LOOKUPS_CODE, is_source=False, language="python"
+        )
+        executor = executor_manager.executor
+        executor.register_state(State({"t": "x", "alpha": 0.25, "n": 3, "i": 1}))
+        executor.bind_loop_variables()
+        executor.register_state(State({"i": 2}))
+        with pytest.raises(RuntimeError) as exc_info:
+            executor.register_state(State({"alpha": 0.75}))
+        assert str(exc_info.value) == (
+            "loop variable alpha got two different values in one iteration, "
+            "0.25 and 0.75: a loop's variables must not change inside its body"
+        )
+        assert executor.loop_variable_value("alpha", "number") == 0.25
+
     def test_tmp_dir_is_reclaimed_when_manager_is_abandoned(self):
         # `fs` reclaimed the tmp directory on GC (FS.__del__ -> TempFS.close()
         # -> clean()). A manager dropped without close() must still not leak,
@@ -318,6 +470,70 @@ class TestExecutorManager:
         manager.close()
         assert sys.path == before
         assert "tmp_dir" not in manager.__dict__
+
+
+# A reduced copy of the default Python UDF template (PythonUDFOpDescV2.
+# defaultValue): the import is active and every class is commented out. The
+# Scala specs check the real template text; this checks how it loads.
+DEFAULT_TEMPLATE_CODE = """# Keep exactly ONE class below: uncomment it and delete the others.
+
+from pytexera import *
+
+# class ProcessTupleOperator(UDFOperatorV2):
+#
+#     @overrides
+#     def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
+#         yield tuple_
+#
+# class ProcessBatchOperator(UDFBatchOperator):
+#     BATCH_SIZE = 10 # must be a positive integer
+#
+#     @overrides
+#     def process_batch(self, batch: Batch, port: int) -> Iterator[Optional[BatchLike]]:
+#         yield batch
+#
+# class ProcessTableOperator(UDFTableOperator):
+#
+#     @overrides
+#     def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
+#         yield table
+"""
+
+
+def uncomment_class(code: str, class_name: str) -> str:
+    """Uncomment one `# class <name>` block of a template, as a user would."""
+    lines, in_block = [], False
+    for line in code.splitlines():
+        if line.startswith("# class "):
+            in_block = line.startswith(f"# class {class_name}")
+        if in_block and line.startswith("#"):
+            line = line[1:].removeprefix(" ")
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+class TestDefaultTemplate:
+    @pytest.fixture
+    def executor_manager(self):
+        manager = ExecutorManager()
+        yield manager
+        manager.close()
+
+    def test_untouched_template_reports_no_operator(self, executor_manager):
+        with pytest.raises(AssertionError) as exc_info:
+            executor_manager.load_executor_definition(DEFAULT_TEMPLATE_CODE)
+        assert "one and only one Operator" in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "class_name",
+        ["ProcessTupleOperator", "ProcessBatchOperator", "ProcessTableOperator"],
+    )
+    def test_uncommenting_one_class_loads_without_adding_an_import(
+        self, executor_manager, class_name
+    ):
+        code = uncomment_class(DEFAULT_TEMPLATE_CODE, class_name)
+        executor = executor_manager.load_executor_definition(code)
+        assert executor.__name__ == class_name
 
 
 REPLACEMENT_OPERATOR_CODE = """

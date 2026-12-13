@@ -20,7 +20,7 @@
 package org.apache.texera.common.compiler.model
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.FileResolver
+import org.apache.texera.amber.core.storage.ScanFileResolver
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
@@ -93,9 +93,9 @@ case class LogicalPlan(
     * whose two ends match, each with the LoopStarts of the blocks it is inside: those with a path
     * to it on which no LoopEnd closes their block (a LoopEnd closes the innermost block the path
     * opened). A control operator is not inside its own block, but an inner block's are inside the
-    * outer one. The property panel decides where it offers `$K` with its own walk from each
-    * operator (`getEnclosingLoopStarts`, loop-block.util.ts); `LogicalPlanSpec` checks that the
-    * two agree on the same graph.
+    * outer one. The property panel decides where it offers `$K` with a port of this
+    * (`enclosingLoopStarts`, loop-block.util.ts); `LogicalPlanSpec` and the port's spec run the same
+    * cases (loop-blocks.json), so the two agree.
     */
   lazy val enclosingLoopStarts: Map[OperatorIdentity, Set[OperatorIdentity]] = {
     val order = getTopologicalOpIds.asScala.toList
@@ -132,13 +132,72 @@ case class LogicalPlan(
   def operatorsInsideLoopBlocks: Set[OperatorIdentity] = enclosingLoopStarts.keySet
 
   /**
+    * The operators where a side path that left a loop block without passing its LoopEnd first
+    * meets a path through that LoopEnd, the two bringing different blocks' states at one nesting
+    * level. On a path, a block is open from its LoopStart until a LoopEnd closes the innermost
+    * block the path opened, and the innermost open block's state travels at the deepest level.
+    * The side path still has the block open, while past the LoopEnd a block around it, or one
+    * opened after it, travels at that level, so the operator would get two loops' states at once.
+    * Outside every block, the LoopEnd's output carries no loop's state, and the side path's meets
+    * nothing. Operators downstream of a meeting are not listed again.
+    */
+  lazy val loopSidePathMeetings: Set[OperatorIdentity] = {
+    // One path to an operator: the blocks it leaves open after it, the innermost last, and the
+    // blocks it closed.
+    type Path = (List[OperatorIdentity], Set[OperatorIdentity])
+    val upstream = links.groupMap(_.toOpId)(_.fromOpId).withDefaultValue(Nil)
+    // One path has a block open that the other closed, and counted from the innermost block
+    // outward the two have different blocks open at a level both have.
+    def meet(paths: Set[Path]): Boolean =
+      paths.exists {
+        case (open, _) =>
+          paths.exists {
+            case (otherOpen, closed) =>
+              open.exists(closed) &&
+                open.reverseIterator.zip(otherOpen.reverseIterator).exists { case (a, b) => a != b }
+          }
+      }
+    val none =
+      (
+        Map.empty[OperatorIdentity, Set[Path]],
+        Set.empty[OperatorIdentity],
+        Set.empty[OperatorIdentity]
+      )
+    getTopologicalOpIds.asScala
+      .foldLeft(none) {
+        case ((paths, pastAMeeting, meetings), id) =>
+          val arriving: Set[Path] =
+            if (upstream(id).isEmpty) Set((Nil, Set.empty))
+            else upstream(id).flatMap(paths).toSet
+          val leaving = operatorMap(id) match {
+            case _: LoopStartOpDesc => arriving.map { case (open, closed) => (open :+ id, closed) }
+            case _: LoopEndOpDesc =>
+              arriving.map {
+                case (open, closed) => (open.dropRight(1), closed ++ open.lastOption)
+              }
+            case _ => arriving
+          }
+          val downstream = upstream(id).exists(pastAMeeting)
+          val meetsHere = !downstream && meet(arriving)
+          (
+            paths.updated(id, leaving),
+            if (downstream || meetsHere) pastAMeeting + id else pastAMeeting,
+            if (meetsHere) meetings + id else meetings
+          )
+      }
+      ._3
+  }
+
+  /**
     * Resolves each scan source operator's user-given file name to a URI and sets it on the
     * operator via `setResolvedFileName`.
     *
+    * @param fileResolver resolves scan source file names to URIs
     * @param errorList if given, errors encountered during resolution are appended to it;
     *                  otherwise the first error is thrown
     */
   def resolveScanSourceOpFileName(
+      fileResolver: ScanFileResolver,
       errorList: Option[ArrayBuffer[(OperatorIdentity, Throwable)]]
   ): Unit = {
     operators.foreach {
@@ -150,7 +209,7 @@ case class LogicalPlan(
               "No file selected. Please select a file from the 'File' dropdown in the right panel."
             )
           )
-          val fileUri = FileResolver.resolve(fileName) // Convert to URI
+          val fileUri = fileResolver.resolve(fileName) // Convert to URI
 
           // Set the URI in the ScanSourceOpDesc
           scanOp.setResolvedFileName(fileUri)

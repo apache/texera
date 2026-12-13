@@ -26,7 +26,7 @@
       nz-menu-item
       (click)="closePanel()"
       *ngIf="width"
-      nz-tooltip="Close Result Panel{{operatorTitle ? ': ' + operatorTitle : ''}}">
+      nz-tooltip="Close Console">
       <span
         nz-icon
         nzType="minus"></span>
@@ -38,7 +38,7 @@
       nz-menu-item
       (click)="openPanel()"
       *ngIf="!width"
-      nz-tooltip="Open Result Panel{{operatorTitle ? ': ' + operatorTitle : ''}}">
+      nz-tooltip="Open Console">
       <span
         nz-icon
         nzType="border"></span>
@@ -55,11 +55,11 @@
   [nzMinHeight]="250"
   [nzMaxWidth]="window.innerWidth"
   [nzMaxHeight]="window.innerHeight"
+  [style.top.px]="-defaultHeight"
   [style.width.px]="width"
   [style.height.px]="height"
   (nzResize)="onResize($event)"
   [cdkDragFreeDragPosition]="dragPosition"
-  (cdkDragStarted)="handleStartDrag()"
   (cdkDragEnded)="handleEndDrag($event)">
   <ul
     nz-menu
@@ -83,36 +83,38 @@
         nzType="minus"></span>
     </li>
   </ul>
+  <!-- cdkScrollable: an overlay opened inside follows this panel's scrolling only once the scroller
+       is registered with the CDK; see the property editor's #content. The console's selects also
+       close once their control has scrolled out of view; its dropdowns only follow, since
+       nz-dropdown opens its overlay with the CDK's reposition strategy directly and the app's
+       follow-or-close strategy never reaches it. -->
   <div
     id="content"
+    cdkScrollable
     *ngIf="width">
     <h4
       id="title"
       cdkDragHandle>
-      Result Panel{{operatorTitle ? ': ' + operatorTitle : ''}}
+      Console
     </h4>
+    <!-- the console stays in a tab of its own, so the AI Fix tab coming and going never rebuilds it -->
     <nz-tabs
       class="result-content"
       [nzSize]="'small'"
       [nzTabPosition]="'left'">
-      <div *ngIf="frameComponentConfigs.size === 0">
-        <nz-tab nzTitle="Result">
-          <div style="text-align: center">
-            <h4>No results available to display.</h4>
-            <p>Tip: enable the eye icon on the operator and execute the workflow to view its results.</p>
-          </div>
-        </nz-tab>
-      </div>
-      <div *ngFor="let config of frameComponentConfigs | keyvalue">
-        <nz-tab nzTitle="{{config.key}}">
-          <div
-            #dynamicComponent
-            class="result-content">
-            <ng-container
-              *ngComponentOutlet="config.value.component;inputs: config.value.componentInputs"></ng-container>
-          </div>
-        </nz-tab>
-      </div>
+      <nz-tab nzTitle="Console">
+        <texera-console-frame
+          class="tab-content"
+          [operatorId]="currentOperatorId"
+          [consoleInputEnabled]="consoleInputEnabled"></texera-console-frame>
+      </nz-tab>
+      <nz-tab
+        *ngIf="aiFixOperatorId"
+        nzTitle="AI Fix">
+        <texera-ai-fix-frame
+          class="tab-content"
+          [operatorId]="aiFixOperatorId"></texera-ai-fix-frame>
+      </nz-tab>
     </nz-tabs>
   </div>
   <nz-resize-handles

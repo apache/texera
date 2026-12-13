@@ -19,14 +19,15 @@
 
 package org.apache.texera.amber.operator.visualization.carpetPlot
 
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.verifyStandaloneChartCases
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class CarpetPlotOpDescSpec extends AnyFlatSpec with Matchers {
+class CarpetPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   "CarpetPlotOpDesc.operatorInfo" should
     "advertise the name and Scientific visualization group" in {
@@ -48,9 +49,7 @@ class CarpetPlotOpDescSpec extends AnyFlatSpec with Matchers {
   "CarpetPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new CarpetPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "CarpetPlotOpDesc.generatePythonCode" should "emit a Plotly Carpet figure" in {
@@ -61,6 +60,64 @@ class CarpetPlotOpDescSpec extends AnyFlatSpec with Matchers {
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("go.Carpet(")
+  }
+
+  // The operator answers bad input with a page saying what is wrong. The script
+  // has to answer the same, rather than raising: a column that is not there used
+  // to reach the drop as a KeyError, and a value that is not a number reached
+  // astype as a ValueError, both of them ending the whole exported run.
+  "CarpetPlotOpDesc.generateStandaloneCode" should
+    "write the page the operator yields for input it cannot plot" taggedAs NeedsPythonPackages in {
+    val d = new CarpetPlotOpDesc
+    d.a = "ax"
+    d.b = "bx"
+    d.y = "yx"
+    verifyStandaloneChartCases(
+      "carpet",
+      d.generateStandaloneCode(),
+      casesScript = """cases = {
+          |    "good": pd.DataFrame({"ax": [1.0, 2.0], "bx": [1.0, 2.0], "yx": [3.0, 4.0]}),
+          |    "missing": pd.DataFrame({"ax": [1.0], "yx": [3.0]}),
+          |    "words": pd.DataFrame({"ax": ["one", "two"], "bx": [1.0, 2.0], "yx": [3.0, 4.0]}),
+          |    "empty": pd.DataFrame({"ax": [], "bx": [], "yx": []}),
+          |    "nulls": pd.DataFrame({"ax": [None, None], "bx": [1.0, 2.0], "yx": [3.0, 4.0]}),
+          |}""".stripMargin,
+      verdictBody = """    # An answer page is the whole file and opens with the heading, where a
+          |    # chart is a plotly document that happens to contain any wording.
+          |    if not page.startswith("<h3>"):
+          |        verdict = "CHART"
+          |    elif page.startswith("<h3>Column '"):
+          |        verdict = "COLUMN_NOT_FOUND"
+          |    elif page.startswith("<h3>Error converting input columns"):
+          |        verdict = "NOT_NUMERIC"
+          |    elif page.startswith("<h3>Input table is empty"):
+          |        verdict = "EMPTY"
+          |    elif page.startswith("<h3>No valid rows"):
+          |        verdict = "NO_VALID_ROWS"
+          |    else:
+          |        verdict = "OTHER_PAGE"""".stripMargin,
+      expectedVerdicts = Map(
+        "missing" -> "COLUMN_NOT_FOUND",
+        "words" -> "NOT_NUMERIC",
+        "empty" -> "EMPTY",
+        "nulls" -> "NO_VALID_ROWS",
+        "good" -> "CHART"
+      ),
+      plotlyScopeBinding = Some(("plotly.graph_objects", "go")),
+      timeoutMessage = "Carpet driver timed out after 120s"
+    )
+  }
+
+  // The generated code the operator emits for the native path, which the pages
+  // above are written to match.
+  "CarpetPlotOpDesc.generatePythonCode" should "answer bad input with a page of its own" in {
+    val d = new CarpetPlotOpDesc
+    d.a = "ax"
+    d.b = "bx"
+    d.y = "yx"
+    val code = d.generatePythonCode()
+    code should include("Column '{col}' not found")
+    code should include("Error converting input columns to numeric values")
   }
 
   "CarpetPlotOpDesc" should "round-trip a / b / y through the polymorphic base" in {

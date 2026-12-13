@@ -19,17 +19,11 @@
 
 package org.apache.texera.amber.operator.source.fetcher
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.AttributeType
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class URLFetcherOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class URLFetcherOpDescSpec extends OperatorDescSpec {
 
   private def configured(decoding: DecodingMethod): URLFetcherOpDesc = {
     val op = new URLFetcherOpDesc
@@ -84,12 +78,50 @@ class URLFetcherOpDescSpec extends AnyFlatSpec with Matchers {
     // toString output, which is brittle to scalapb formatting changes.
     val op = configured(DecodingMethod.UTF_8)
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.source.fetcher.URLFetcherOpExec"
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.source.fetcher.URLFetcherOpExec")
+  }
+
+  "URLFetcherOpDesc.generateStandaloneCode" should
+    "fetch the URL and decode the body as UTF-8 text" in {
+    configured(DecodingMethod.UTF_8).generateStandaloneCode() shouldBe
+      """import http.client
+        |import urllib.request
+        |_url = "https://example.test/data"
+        |try:
+        |    with urllib.request.urlopen(_url) as _resp:
+        |        _content = _resp.read()
+        |except (OSError, http.client.HTTPException):
+        |    _content = f"Fetch failed for URL: {_url}".encode("utf-8")
+        |out1df = pd.DataFrame({"URL content": [_content.decode("utf-8", errors="replace")]})""".stripMargin
+  }
+
+  // IOUtils.toString substitutes U+FFFD for a malformed byte, so the executor returns a
+  // string for any body. A strict decode raised instead, failing the whole script on a
+  // response the executor reads.
+  it should "decode a malformed body the way the executor does, by replacement" in {
+    configured(DecodingMethod.UTF_8).generateStandaloneCode() should
+      include("""_content.decode("utf-8", errors="replace")""")
+  }
+
+  // The executor guards only the fetch, so a value with no scheme stops it. `Exception`
+  // would swallow that too and hand back a row where the platform stopped.
+  it should "let a value that is not a URL through, not just fetch failures" in {
+    val code = configured(DecodingMethod.UTF_8).generateStandaloneCode()
+    code should include("except (OSError, http.client.HTTPException):")
+    code should not include "except Exception:"
+  }
+
+  it should "keep the raw bytes when decoding is not UTF-8" in {
+    configured(DecodingMethod.RAW_BYTES).generateStandaloneCode() should
+      endWith("""out1df = pd.DataFrame({"URL content": [_content]})""")
+  }
+
+  // The URL is user-supplied and lands inside the generated Python source, so
+  // it goes through JSON string encoding rather than raw interpolation.
+  it should "emit the URL as an escaped Python string literal" in {
+    val op = configured(DecodingMethod.UTF_8)
+    op.url = """https://example.test/a"b\c"""
+    op.generateStandaloneCode() should include("""_url = "https://example.test/a\"b\\c"""")
   }
 
   it should "propagate sourceSchema onto the single output port" in {

@@ -19,19 +19,26 @@
 
 package org.apache.texera.amber.operator.source.scan.csv
 
+import org.apache.texera.amber.util.PythonTestSupport.{
+  NeedsPythonPackages,
+  canImport,
+  configuredPython,
+  runSource
+}
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.TextNode
 import com.github.fge.jsonschema.main.JsonSchemaFactory
-import org.apache.texera.amber.core.storage.FileResolver
+import org.apache.texera.amber.core.executor.SourceOperatorExecutor
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.WorkflowContext.{
   DEFAULT_EXECUTION_ID,
   DEFAULT_WORKFLOW_ID
 }
-import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
+import org.apache.texera.amber.operator.{LogicalOp, StandaloneCodeGenerator, TestOperators}
 import org.apache.texera.amber.operator.metadata.OperatorMetadataGenerator
 import org.apache.texera.amber.operator.source.scan.ScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.csvOld.CSVOldScanSourceOpDesc
+import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -68,50 +75,65 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
       .validate(TextNode.valueOf(delimiter))
       .isSuccess
 
-  // Writes a CSV whose header row has an empty column (the third position),
-  // e.g. `id,name,,age`, and returns the absolute path.
-  private def writeCsvWithEmptyHeader(): String = {
-    val tmpFile = Files.createTempFile("empty-header-", ".csv")
+  // A CSV whose header row has an empty column (the third position).
+  private val emptyHeaderCsv = "id,name,,age\n1,Alice,x,30\n2,Bob,y,25\n"
+
+  // A three-column `;`-separated CSV.
+  private val semicolonCsv = "id;name;age\n1;Alice;30\n2;Bob;25\n"
+
+  // Writes `body` to a temporary CSV and returns the absolute path.
+  private def writeCsv(body: String): String = {
+    val tmpFile = Files.createTempFile("csv-", ".csv")
     tmpFile.toFile.deleteOnExit()
-    Files.write(
-      tmpFile,
-      "id,name,,age\n1,Alice,x,30\n2,Bob,y,25\n".getBytes(StandardCharsets.UTF_8)
-    )
+    Files.write(tmpFile, body.getBytes(StandardCharsets.UTF_8))
     tmpFile.toString
   }
 
-  // Writes a three-column `;`-separated CSV and returns the absolute path.
-  private def writeSemicolonCsv(): String = {
-    val tmpFile = Files.createTempFile("semicolon-", ".csv")
-    tmpFile.toFile.deleteOnExit()
-    Files.write(
-      tmpFile,
-      "id;name;age\n1;Alice;30\n2;Bob;25\n".getBytes(StandardCharsets.UTF_8)
-    )
-    tmpFile.toString
+  // Points `opDesc` at the file at `path`, resolved as a local file URI.
+  private def pointAt[T <: ScanSourceOpDesc](opDesc: T, path: String): T = {
+    opDesc.setResolvedFileName(TestOperators.localFileUri(path))
+    opDesc
   }
 
-  private def columnNames(opDesc: ScanSourceOpDesc, path: String): List[String] = {
-    opDesc.fileName = Some(path)
-    opDesc.setResolvedFileName(FileResolver.resolve(path))
-    opDesc.sourceSchema().getAttributes.map(_.getName).toList
+  private def columnNames(opDesc: ScanSourceOpDesc, path: String): List[String] =
+    pointAt(opDesc, path).sourceSchema().getAttributes.map(_.getName).toList
+
+  // Runs the executor `newExec` builds from `opDesc`'s JSON, as the engine does, and
+  // returns the fields of every row it produces.
+  private def rowsOf(opDesc: ScanSourceOpDesc)(
+      newExec: String => SourceOperatorExecutor
+  ): List[List[Any]] = {
+    val exec = newExec(objectMapper.writeValueAsString(opDesc))
+    exec.open()
+    try exec.produceTuple().map(_.getFields.toList).toList
+    finally exec.close()
   }
 
-  // Writes a numeric column with one blank cell and returns the absolute path.
-  private def writeCsvWithBlankNumericCell(): String = {
-    val tmpFile = Files.createTempFile("blank-cell-", ".csv")
-    tmpFile.toFile.deleteOnExit()
-    Files.write(
-      tmpFile,
-      "id,measure\n1,2.5\n2,\n3,4.5\n".getBytes(StandardCharsets.UTF_8)
-    )
-    tmpFile.toString
+  // Each country sales sample has 14 columns, `integerColumn` read as INTEGER and
+  // `doubleColumn` as DOUBLE.
+  private def assertCountrySalesSchema(
+      opDesc: ScanSourceOpDesc,
+      integerColumn: String,
+      doubleColumn: String
+  ): Unit = {
+    val inferredSchema: Schema = opDesc.sourceSchema()
+    assert(inferredSchema.getAttributes.length == 14)
+    assert(inferredSchema.getAttribute(integerColumn).getType == AttributeType.INTEGER)
+    assert(inferredSchema.getAttribute(doubleColumn).getType == AttributeType.DOUBLE)
+  }
+
+  // The export reads the multi-line sample through the `sourceFile` placeholder, under
+  // the file's own name, instead of inlining its bytes.
+  private def assertReadsByPlaceholder(opDesc: CSVScanSourceOpDesc): Unit = {
+    val code = opDesc.generateStandaloneCode()
+    assert(code.contains("filepath_or_buffer=sourceFile"))
+    assert(opDesc.standaloneSourceName().contains("country_sales_small_multi_line.csv"))
+    assert(!code.contains("base64.b64decode"))
+    assert(!code.contains("io.BytesIO"))
   }
 
   it should "infer a numeric column as DOUBLE even when one of its cells is blank" in {
-    val path = writeCsvWithBlankNumericCell()
-    csvScanSourceOpDesc.fileName = Some(path)
-    csvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(path))
+    pointAt(csvScanSourceOpDesc, writeCsv("id,measure\n1,2.5\n2,\n3,4.5\n"))
 
     // A blank used to read as "" while inferring and as null while executing. The ""
     // fell through inferField to STRING, so one empty cell retyped the whole column
@@ -122,93 +144,162 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "infer schema from single-line-data csv" in {
-
-    parallelCsvScanSourceOpDesc.fileName = Some(TestOperators.CountrySalesSmallCsvPath)
     parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
     parallelCsvScanSourceOpDesc.hasHeader = true
-    parallelCsvScanSourceOpDesc.setResolvedFileName(
-      FileResolver.resolve(parallelCsvScanSourceOpDesc.fileName.get)
-    )
-    val inferredSchema: Schema = parallelCsvScanSourceOpDesc.sourceSchema()
-
-    assert(inferredSchema.getAttributes.length == 14)
-    assert(inferredSchema.getAttribute("Order ID").getType == AttributeType.INTEGER)
-    assert(inferredSchema.getAttribute("Unit Price").getType == AttributeType.DOUBLE)
-
+    pointAt(parallelCsvScanSourceOpDesc, TestOperators.CountrySalesSmallCsvPath)
+    assertCountrySalesSchema(parallelCsvScanSourceOpDesc, "Order ID", "Unit Price")
   }
 
   it should "infer schema from headerless single-line-data csv" in {
-
-    parallelCsvScanSourceOpDesc.fileName = Some(TestOperators.CountrySalesHeaderlessSmallCsvPath)
     parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
     parallelCsvScanSourceOpDesc.hasHeader = false
-    parallelCsvScanSourceOpDesc.setResolvedFileName(
-      FileResolver.resolve(parallelCsvScanSourceOpDesc.fileName.get)
-    )
-
-    val inferredSchema: Schema = parallelCsvScanSourceOpDesc.sourceSchema()
-
-    assert(inferredSchema.getAttributes.length == 14)
-    assert(inferredSchema.getAttribute("column-10").getType == AttributeType.DOUBLE)
-    assert(inferredSchema.getAttribute("column-7").getType == AttributeType.INTEGER)
+    pointAt(parallelCsvScanSourceOpDesc, TestOperators.CountrySalesHeaderlessSmallCsvPath)
+    assertCountrySalesSchema(parallelCsvScanSourceOpDesc, "column-7", "column-10")
   }
 
   it should "infer schema from multi-line-data csv" in {
-
-    csvScanSourceOpDesc.fileName = Some(TestOperators.CountrySalesSmallMultiLineCsvPath)
     csvScanSourceOpDesc.customDelimiter = Some(",")
     csvScanSourceOpDesc.hasHeader = true
-    csvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(csvScanSourceOpDesc.fileName.get))
-
-    val inferredSchema: Schema = csvScanSourceOpDesc.sourceSchema()
-
-    assert(inferredSchema.getAttributes.length == 14)
-    assert(inferredSchema.getAttribute("Order ID").getType == AttributeType.INTEGER)
-    assert(inferredSchema.getAttribute("Unit Price").getType == AttributeType.DOUBLE)
+    pointAt(csvScanSourceOpDesc, TestOperators.CountrySalesSmallMultiLineCsvPath)
+    assertCountrySalesSchema(csvScanSourceOpDesc, "Order ID", "Unit Price")
   }
 
   it should "infer schema from headerless multi-line-data csv" in {
-
-    csvScanSourceOpDesc.fileName = Some(TestOperators.CountrySalesHeaderlessSmallCsvPath)
     csvScanSourceOpDesc.customDelimiter = Some(",")
     csvScanSourceOpDesc.hasHeader = false
-    csvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(csvScanSourceOpDesc.fileName.get))
+    pointAt(csvScanSourceOpDesc, TestOperators.CountrySalesHeaderlessMultiLineDataCsvPath)
+    assertCountrySalesSchema(csvScanSourceOpDesc, "column-7", "column-10")
 
-    val inferredSchema: Schema = csvScanSourceOpDesc.sourceSchema()
-
-    assert(inferredSchema.getAttributes.length == 14)
-    assert(inferredSchema.getAttribute("column-10").getType == AttributeType.DOUBLE)
-    assert(inferredSchema.getAttribute("column-7").getType == AttributeType.INTEGER)
+    val rows = rowsOf(csvScanSourceOpDesc)(new CSVScanSourceOpExec(_))
+    assert(rows.length == 100)
+    assert(rows.forall(_.length == 14))
+    assert(rows(8)(1) == "Republic,of,the,Congo")
+    assert(rows(53)(2) == "Office\n\n\nSupplies")
+    assert(rows(98)(2) == "Personal\n\nCare")
   }
 
   it should "infer schema from headerless multi-line-data csv with custom delimiter" in {
-
-    csvScanSourceOpDesc.fileName =
-      Some(TestOperators.CountrySalesSmallMultiLineCustomDelimiterCsvPath)
     csvScanSourceOpDesc.customDelimiter = Some(";")
     csvScanSourceOpDesc.hasHeader = false
-    csvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(csvScanSourceOpDesc.fileName.get))
-
-    val inferredSchema: Schema = csvScanSourceOpDesc.sourceSchema()
-
-    assert(inferredSchema.getAttributes.length == 14)
-    assert(inferredSchema.getAttribute("column-10").getType == AttributeType.DOUBLE)
-    assert(inferredSchema.getAttribute("column-7").getType == AttributeType.INTEGER)
+    pointAt(csvScanSourceOpDesc, TestOperators.CountrySalesSmallMultiLineCustomDelimiterCsvPath)
+    assertCountrySalesSchema(csvScanSourceOpDesc, "column-7", "column-10")
   }
 
   it should "create one worker with multi-line-data csv" in {
-
-    csvScanSourceOpDesc.fileName =
-      Some(TestOperators.CountrySalesSmallMultiLineCustomDelimiterCsvPath)
     csvScanSourceOpDesc.customDelimiter = Some(";")
     csvScanSourceOpDesc.hasHeader = false
-    csvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(csvScanSourceOpDesc.fileName.get))
+    pointAt(csvScanSourceOpDesc, TestOperators.CountrySalesSmallMultiLineCustomDelimiterCsvPath)
 
     assert(
       !csvScanSourceOpDesc
         .getPhysicalOp(DEFAULT_WORKFLOW_ID, DEFAULT_EXECUTION_ID)
         .parallelizable
     )
+  }
+
+  // The name is left to the translator, which is the only thing that can see a
+  // second source wanting it. What the operator owes is the path and the name it
+  // would like.
+  it should "offer the csv basename and read the file by placeholder" in {
+    csvScanSourceOpDesc.customDelimiter = Some(",")
+    csvScanSourceOpDesc.hasHeader = true
+    pointAt(csvScanSourceOpDesc, TestOperators.CountrySalesSmallMultiLineCsvPath)
+
+    assertReadsByPlaceholder(csvScanSourceOpDesc)
+    assert(csvScanSourceOpDesc.standaloneSourcePath() == csvScanSourceOpDesc.fileName)
+  }
+
+  it should "offer the unresolved csv basename" in {
+    csvScanSourceOpDesc.fileName = Some(TestOperators.CountrySalesSmallMultiLineCsvPath)
+    csvScanSourceOpDesc.customDelimiter = Some(",")
+    csvScanSourceOpDesc.hasHeader = true
+
+    assertReadsByPlaceholder(csvScanSourceOpDesc)
+  }
+
+  // pandas raises nothing for a type asked of a name it has no column for, so
+  // under a blank header the type was dropped without a word and the column
+  // was inferred as floats, rounding 9007199254740993 to ...992.
+  it should "ask pandas for a type under a blank header by its position for parallel CSV" in {
+    val path = writeCsv("id,\n1,9007199254740993\n2,\n3,9007199254740995\n")
+    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
+    parallelCsvScanSourceOpDesc.hasHeader = true
+    pointAt(parallelCsvScanSourceOpDesc, path)
+
+    assert(
+      parallelCsvScanSourceOpDesc.sourceSchema().getAttribute("column-2").getType ==
+        AttributeType.STRING
+    )
+    assert(parallelCsvScanSourceOpDesc.generateStandaloneCode().contains("""dtype={1: "string"}"""))
+  }
+
+  // sourceSchema reads this operator's file with scala-csv, which hands a blank
+  // back as "", so one blank cell types the whole column STRING — while the
+  // executor's block reader nulls the blank and parses the rest as that STRING.
+  // pandas sees the blank as missing and infers a number instead, which read a
+  // column of ids back as floats and rounded 9007199254740993 to ...992.
+  it should "read a parallel CSV column the schema typed STRING as text" in {
+    val path = writeCsv("id,big\n1,9007199254740993\n2,\n3,9007199254740995\n")
+    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
+    pointAt(parallelCsvScanSourceOpDesc, path)
+
+    assert(
+      parallelCsvScanSourceOpDesc.sourceSchema().getAttribute("big").getType ==
+        AttributeType.STRING
+    )
+
+    val rows = rowsOf(parallelCsvScanSourceOpDesc)(new ParallelCSVScanSourceOpExec(_))
+    assert(rows.map(_(1)) == List("9007199254740993", null, "9007199254740995"))
+
+    assert(
+      parallelCsvScanSourceOpDesc
+        .generateStandaloneCode()
+        .contains("""dtype={1: "string"}""")
+    )
+  }
+
+  // The block reader nulls an omitted field and leaves every other text alone, so
+  // "NA" is the country code it says it is. pandas reads it as missing by default,
+  // so the export read a column of codes as a column of nulls.
+  it should "read only an empty field as null for parallel CSV, the way its reader does" in {
+    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
+    pointAt(parallelCsvScanSourceOpDesc, writeCsv("code,note\nNA,x\n,y\n"))
+
+    val rows = rowsOf(parallelCsvScanSourceOpDesc)(new ParallelCSVScanSourceOpExec(_))
+    assert(rows == List(List("NA", "x"), List(null, "y")))
+
+    val code = parallelCsvScanSourceOpDesc.generateStandaloneCode()
+    assert(code.contains("keep_default_na=False"))
+    assert(code.contains("""na_values=[""]"""))
+  }
+
+  it should "give the parallel CSV frame the names the schema gives it" in {
+    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
+    parallelCsvScanSourceOpDesc.hasHeader = true
+    pointAt(parallelCsvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
+
+    assert(
+      parallelCsvScanSourceOpDesc
+        .generateStandaloneCode()
+        .contains("""out1df.columns = ["id", "name", "column-3", "age"]""")
+    )
+  }
+
+  // ParallelCSVScanSourceOpExec.open carves the file into byte ranges and leaves
+  // limit and offset as TODOs, so the window the panel offers never reaches the
+  // rows. Slicing in the export handed back fewer rows than the workflow did.
+  it should "leave limit and offset out of the parallel CSV read, as its reader ignores them" in {
+    pointAt(parallelCsvScanSourceOpDesc, writeCsv("id,name\n1,a\n2,b\n3,c\n4,d\n5,e\n6,f\n"))
+    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
+    parallelCsvScanSourceOpDesc.offset = Some(2)
+    parallelCsvScanSourceOpDesc.limit = Some(2)
+
+    assert(rowsOf(parallelCsvScanSourceOpDesc)(new ParallelCSVScanSourceOpExec(_)).size == 6)
+
+    val code = parallelCsvScanSourceOpDesc.generateStandaloneCode()
+    assert(!code.contains("skiprows"))
+    assert(!code.contains("nrows"))
+    assert(code.startsWith("# NOTE: this operator's limit and offset are ignored"))
   }
 
   it should "use comma as the default delimiter when customDelimiter is not set for parallel CSV" in {
@@ -244,36 +335,27 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "auto-rename empty CSV column headers to column-N" in {
-    val path = writeCsvWithEmptyHeader()
-    csvScanSourceOpDesc.fileName = Some(path)
     csvScanSourceOpDesc.customDelimiter = Some(",")
     csvScanSourceOpDesc.hasHeader = true
-    csvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(path))
 
-    val names = csvScanSourceOpDesc.sourceSchema().getAttributes.map(_.getName).toList
+    val names = columnNames(csvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
     assert(names == List("id", "name", "column-3", "age"))
   }
 
   it should "auto-rename empty CSV column headers to column-N for parallel CSV" in {
-    val path = writeCsvWithEmptyHeader()
-    parallelCsvScanSourceOpDesc.fileName = Some(path)
     parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
     parallelCsvScanSourceOpDesc.hasHeader = true
-    parallelCsvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(path))
 
-    val names = parallelCsvScanSourceOpDesc.sourceSchema().getAttributes.map(_.getName).toList
+    val names = columnNames(parallelCsvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
     assert(names == List("id", "name", "column-3", "age"))
   }
 
   it should "auto-rename empty CSV column headers to column-N for old CSV" in {
-    val path = writeCsvWithEmptyHeader()
     val oldCsvScanSourceOpDesc = new CSVOldScanSourceOpDesc()
-    oldCsvScanSourceOpDesc.fileName = Some(path)
     oldCsvScanSourceOpDesc.customDelimiter = Some(",")
     oldCsvScanSourceOpDesc.hasHeader = true
-    oldCsvScanSourceOpDesc.setResolvedFileName(FileResolver.resolve(path))
 
-    val names = oldCsvScanSourceOpDesc.sourceSchema().getAttributes.map(_.getName).toList
+    val names = columnNames(oldCsvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
     assert(names == List("id", "name", "column-3", "age"))
   }
 
@@ -324,27 +406,23 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     "space" -> " "
   )
 
-  private def writeCsv(delimiter: String, body: String): String = {
-    val tmpFile = Files.createTempFile("delimited-", ".csv")
-    tmpFile.toFile.deleteOnExit()
-    Files.write(tmpFile, body.replace(",", delimiter).getBytes(StandardCharsets.UTF_8))
-    tmpFile.toString
-  }
-
-  private def allReaders(delimiter: String): List[ScanSourceOpDesc] = {
+  // The three CSV scans, each configured with `delimiter` and `limit`.
+  private def allReaders(delimiter: String, limit: Option[Int] = None): List[ScanSourceOpDesc] = {
     val csv = new CSVScanSourceOpDesc()
     csv.customDelimiter = Some(delimiter)
     val parallelCsv = new ParallelCSVScanSourceOpDesc()
     parallelCsv.customDelimiter = Some(delimiter)
     val oldCsv = new CSVOldScanSourceOpDesc()
     oldCsv.customDelimiter = Some(delimiter)
-    List(csv, parallelCsv, oldCsv)
+    val readers = List(csv, parallelCsv, oldCsv)
+    readers.foreach(_.limit = limit)
+    readers
   }
 
   it should "read a file separated by each delimiter the picker offers" in {
     pickerPresets.foreach {
       case (name, delimiter) =>
-        val path = writeCsv(delimiter, "id,name,age\n1,Alice,30\n2,Bob,25\n")
+        val path = writeCsv("id,name,age\n1,Alice,30\n2,Bob,25\n".replace(",", delimiter))
         allReaders(delimiter).foreach { reader =>
           withClue(s"$name, ${reader.getClass.getSimpleName}: ") {
             assert(columnNames(reader, path) == List("id", "name", "age"))
@@ -366,7 +444,7 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "read a custom non-ASCII delimiter" in {
-    val path = writeCsv("§", "id,name,age\n1,Alice,30\n")
+    val path = writeCsv("id,name,age\n1,Alice,30\n".replace(",", "§"))
     allReaders("§").foreach { reader =>
       withClue(s"${reader.getClass.getSimpleName}: ") {
         assert(columnNames(reader, path) == List("id", "name", "age"))
@@ -375,18 +453,29 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "keep a quoted field whole when it contains the delimiter" in {
-    val tmpFile = Files.createTempFile("quoted-", ".csv")
-    tmpFile.toFile.deleteOnExit()
-    Files.write(tmpFile, "id;name\n1;\"Smith; J\"\n".getBytes(StandardCharsets.UTF_8))
+    val path = writeCsv("id;name\n1;\"Smith; J\"\n")
     allReaders(";").foreach { reader =>
       withClue(s"${reader.getClass.getSimpleName}: ") {
-        assert(columnNames(reader, tmpFile.toString) == List("id", "name"))
+        assert(columnNames(reader, path) == List("id", "name"))
       }
     }
   }
 
+  // The translator keeps only the helpers a script calls, so the column loop
+  // names only the readers this table's types need.
+  it should "name only the column readers the table needs" in {
+    def code(body: String): String =
+      pointAt(new CSVScanSourceOpDesc(), writeCsv(body)).generateStandaloneCode()
+    val plain = code("id,name\n1,Alice\n")
+    assert(plain.contains("""_schema = {"id": "Int32", "name": "object"}"""))
+    assert(!plain.contains("for _c"))
+    val doubles = code("id,score\n1,1.5\n")
+    assert(doubles.contains("_texera_read_doubles"))
+    assert(!doubles.contains("_texera_text_to_timestamp"))
+  }
+
   it should "fall back to a comma when the delimiter is cleared" in {
-    val path = writeCsv(",", "id,name,age\n1,Alice,30\n")
+    val path = writeCsv("id,name,age\n1,Alice,30\n")
     allReaders("").foreach { reader =>
       withClue(s"${reader.getClass.getSimpleName}: ") {
         assert(columnNames(reader, path) == List("id", "name", "age"))
@@ -398,17 +487,127 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     // What the constraint gives up: a saved workflow holding a longer delimiter now
     // shows as invalid in the property editor. Its run is unchanged, which is what
     // this pins -- the characters past the first never reached a parser.
-    val path = writeSemicolonCsv()
-    val csv = new CSVScanSourceOpDesc()
-    csv.customDelimiter = Some(";abc")
-    val parallelCsv = new ParallelCSVScanSourceOpDesc()
-    parallelCsv.customDelimiter = Some(";abc")
-    val oldCsv = new CSVOldScanSourceOpDesc()
-    oldCsv.customDelimiter = Some(";abc")
-
-    assert(columnNames(csv, path) == List("id", "name", "age"))
-    assert(columnNames(parallelCsv, path) == List("id", "name", "age"))
-    assert(columnNames(oldCsv, path) == List("id", "name", "age"))
+    val path = writeCsv(semicolonCsv)
+    allReaders(";abc").foreach { reader =>
+      withClue(s"${reader.getClass.getSimpleName}: ") {
+        assert(columnNames(reader, path) == List("id", "name", "age"))
+      }
+    }
   }
 
+  // The limit bounded the sample the inference reads as well as the rows the
+  // operator emits, so a Limit of 0 had nothing to infer from. The three readers
+  // then failed differently on the same file: these two declared a schema of no
+  // columns at all, and the old one threw, its header still asking each column
+  // for a type the empty sample could not give. A file's columns do not depend
+  // on how many of its rows were asked for.
+  it should "keep the file's columns when the window asks for no rows" in {
+    val path = writeCsv(semicolonCsv)
+    allReaders(";", limit = Some(0)).foreach { reader =>
+      withClue(s"${reader.getClass.getSimpleName}: ") {
+        assert(columnNames(reader, path) == List("id", "name", "age"))
+      }
+    }
+  }
+
+  // With no header line left after the offset, pandas had nothing to count the
+  // columns from and the script raised EmptyDataError where the engine emits no
+  // rows.
+  it should "read no rows with the schema's columns, as the engine does, when a headerless offset passes the end" taggedAs NeedsPythonPackages in {
+    val python = configuredPython().getOrElse(cancel("No runnable python executable"))
+    if (!canImport(python, "pandas")) cancel(s"'$python' cannot import pandas")
+
+    val path = writeCsv("1,a\n2,b\n")
+    csvScanSourceOpDesc.customDelimiter = Some(",")
+    csvScanSourceOpDesc.hasHeader = false
+    csvScanSourceOpDesc.offset = Some(10)
+    pointAt(csvScanSourceOpDesc, path)
+
+    assert(rowsOf(csvScanSourceOpDesc)(new CSVScanSourceOpExec(_)).isEmpty)
+
+    val out =
+      runStandalone(python, csvScanSourceOpDesc, path, "print(len(out1df), list(out1df.columns))")
+    assert(out.trim == "0 ['column-1', 'column-2']")
+    assert(
+      csvScanSourceOpDesc.sourceSchema().getAttributes.map(_.getName).toList ==
+        List("column-1", "column-2")
+    )
+  }
+
+  // The engine reads a field with `toDouble`, so "NaN", "2d" and "0x1p3" are
+  // numbers and the column is DOUBLE. pandas' float parser takes none of them
+  // and kept the column as strings, and a blank beside a "NaN" has to stay null.
+  // `u` holds a "NaN" and no blank, which a float64 column would still report
+  // as missing to every operator that reads its mask. "0x1p1024" is past the
+  // largest double, which Java reads as an infinity.
+  it should "read a DOUBLE column the way the engine's toDouble does" taggedAs NeedsPythonPackages in {
+    val python = configuredPython().getOrElse(cancel("No runnable python executable"))
+    if (!canImport(python, "pandas")) cancel(s"'$python' cannot import pandas")
+
+    val path = writeCsv(
+      "v,w,u\n1.5,1.5,1.5\nNaN,2d,NaN\n,0x1p3,2.5\n-Infinity,3f,3.5\n4.5,0x1p1024,-0x1p1024\n"
+    )
+    csvScanSourceOpDesc.customDelimiter = Some(",")
+    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
+
+    val readers
+        : Seq[(ScanSourceOpDesc with StandaloneCodeGenerator, String => SourceOperatorExecutor)] =
+      Seq(
+        csvScanSourceOpDesc -> (s => new CSVScanSourceOpExec(s)),
+        parallelCsvScanSourceOpDesc -> (s => new ParallelCSVScanSourceOpExec(s))
+      )
+    readers.foreach {
+      case (desc, exec) =>
+        pointAt(desc, path)
+        assert(desc.sourceSchema().getAttribute("w").getType == AttributeType.DOUBLE)
+        assert(desc.sourceSchema().getAttribute("u").getType == AttributeType.DOUBLE)
+
+        val engineText = rowsOf(desc)(exec).map(
+          _.map(f => if (f == null) "null" else f.toString).mkString(",")
+        )
+
+        val out = runStandalone(python, desc, path, renderRows)
+        withClue(s"${desc.getClass.getSimpleName}:\n$out") {
+          assert(out.trim.linesIterator.toList == engineText)
+        }
+    }
+  }
+
+  /** Prints each row of `out1df` as the engine's fields print: a null as
+    * "null" and a double as Java's `Double.toString` writes these values. A
+    * cell is null where the frame's mask says so, as every operator downstream
+    * reads it, and not where its value happens to be NaN.
+    */
+  private val renderRows =
+    """def _show(x, missing):
+      |    if missing:
+      |        return "null"
+      |    if isinstance(x, float):
+      |        if x != x:
+      |            return "NaN"
+      |        if x in (float("inf"), float("-inf")):
+      |            return "Infinity" if x > 0 else "-Infinity"
+      |        return repr(float(x))
+      |    return str(x)
+      |for _row, _missing in zip(out1df.itertuples(index=False), out1df.isna().to_numpy()):
+      |    print(",".join(_show(v, m) for v, m in zip(_row, _missing)))""".stripMargin
+
+  private def runStandalone(
+      python: String,
+      desc: ScanSourceOpDesc with StandaloneCodeGenerator,
+      path: String,
+      report: String
+  ): String = {
+    val driver =
+      s"""import pandas as pd
+         |${desc.standaloneImports().mkString("\n")}
+         |${desc.standaloneHelpers().mkString("\n")}
+         |sourceFile = ${objectMapper.writeValueAsString(path)}
+         |${desc.generateStandaloneCode()}
+         |$report
+         |""".stripMargin
+    val (exitCode, out) = runSource(python, "csv-standalone-", driver)
+    withClue(s"python said:\n$out\nscript:\n$driver")(assert(exitCode == 0))
+    out
+  }
 }

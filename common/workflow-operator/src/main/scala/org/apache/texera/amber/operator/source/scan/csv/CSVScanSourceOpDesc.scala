@@ -22,24 +22,19 @@ package org.apache.texera.amber.operator.source.scan.csv
 import com.fasterxml.jackson.annotation.{JsonInclude, JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import com.univocity.parsers.csv.{CsvFormat, CsvParser, CsvParserSettings}
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.storage.DocumentFactory
 import org.apache.texera.amber.core.tuple.AttributeTypeUtils.inferSchemaFromRows
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{PhysicalOp, SchemaPropagationFunc}
+import org.apache.texera.amber.core.workflow.PhysicalOp
 import org.apache.texera.amber.operator.metadata.annotations.UIWidget
 import org.apache.texera.amber.operator.source.scan.ScanSourceOpDesc
-import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpExec
-import org.apache.texera.amber.util.JSONUtils.objectMapper
+import org.apache.texera.amber.operator.{StandaloneCodeGenerator, StandaloneHelpers}
 
 import java.io.{IOException, InputStreamReader}
-import java.net.URI
 
-class CSVScanSourceOpDesc extends ScanSourceOpDesc {
+class CSVScanSourceOpDesc extends ScanSourceOpDesc with StandaloneCodeGenerator {
 
-  // One character: every reader narrows this with charAt(0), because univocity's
-  // setDelimiter and scala-csv's DefaultCSVFormat both take a Char.
   @JsonProperty(defaultValue = ",")
   @JsonSchemaTitle("Delimiter")
   @JsonPropertyDescription("single character separating the fields on each line")
@@ -59,45 +54,20 @@ class CSVScanSourceOpDesc extends ScanSourceOpDesc {
       workflowId: WorkflowIdentity,
       executionId: ExecutionIdentity
   ): PhysicalOp = {
-    // fill in default values
     if (customDelimiter.forall(_.isEmpty)) {
       customDelimiter = Option(",")
     }
-
-    PhysicalOp
-      .sourcePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpExec",
-          objectMapper.writeValueAsString(this)
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
-      .withPropagateSchema(
-        SchemaPropagationFunc(_ => Map(operatorInfo.outputPorts.head.id -> sourceSchema()))
-      )
+    sourcePhysicalOp(
+      workflowId,
+      executionId,
+      "org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpExec"
+    )
   }
 
   override def sourceSchema(): Schema = {
-    val delimiterChar = customDelimiter.filter(_.nonEmpty).getOrElse(",").charAt(0)
-    require(
-      fileResolved(),
-      "No file selected. Please select a valid .csv file from the 'File' dropdown in the right panel."
-    )
-
-    val uri = new URI(fileName.get)
-    if (uri.getScheme == "file") {
-      require(
-        new java.io.File(uri).isFile,
-        "The selected item is a folder or does not exist. Please select an actual .csv file from the 'File' dropdown."
-      )
-    }
+    val (uri, delimiterChar) = CsvScanSupport.resolveCsvUriAndDelimiter(this, customDelimiter)
     val stream = DocumentFactory.openReadonlyDocument(uri).asInputStream()
-    val inputReader =
-      new InputStreamReader(stream, fileEncoding.getCharset)
+    val inputReader = new InputStreamReader(stream, fileEncoding.getCharset)
 
     val csvFormat = new CsvFormat()
     csvFormat.setDelimiter(delimiterChar)
@@ -108,10 +78,6 @@ class CSVScanSourceOpDesc extends ScanSourceOpDesc {
     csvSetting.setMaxColumns(maxColumns)
     csvSetting.setFormat(csvFormat)
     csvSetting.setHeaderExtractionEnabled(hasHeader)
-    // No setNullValue here, so a blank cell reads as null exactly as it does at
-    // execution time (CSVScanSourceOpExec builds its parser without one). Reading it
-    // as "" instead made inferField fall through to STRING, which typed a numeric
-    // column by its one empty cell rather than by its values.
     val parser = new CsvParser(csvSetting)
     parser.beginParsing(inputReader)
 
@@ -137,13 +103,29 @@ class CSVScanSourceOpDesc extends ScanSourceOpDesc {
       else (1 to attributeTypeList.length).map(i => "column-" + i).toArray
 
     header.indices.foldLeft(Schema()) { (schema, i) =>
-      // Auto-rename blank header positions to `column-N` so empty CSV headers
-      // (e.g. a trailing comma) do not propagate empty attribute names to
-      // downstream Iceberg/Parquet writers, which reject them.
       val name = Option(header(i)).filter(_.nonEmpty).getOrElse(s"column-${i + 1}")
       schema.add(name, attributeTypeList(i))
     }
-
   }
 
+  override def standaloneSourcePath(): Option[String] = fileName
+
+  override def standaloneHelpers(): Seq[String] = Seq(StandaloneHelpers.AttributeCasts)
+
+  override def generateStandaloneCode(): String =
+    CsvScanSupport.generateStandaloneCode(
+      this,
+      customDelimiter,
+      hasHeader,
+      dtypeByType = Map(
+        AttributeType.INTEGER -> "Int32",
+        AttributeType.LONG -> "Int64",
+        AttributeType.BOOLEAN -> "boolean",
+        AttributeType.TIMESTAMP -> "object"
+      ),
+      includeNaValuesBlank = true,
+      includeWindow = true,
+      declaredSchemaBody = (readCall, declared) =>
+        s"$readCall\n${StandaloneCodeGenerator.readAsDeclared("out1df", declared)}"
+    )
 }

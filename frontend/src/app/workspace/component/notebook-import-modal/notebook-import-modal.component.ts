@@ -18,27 +18,139 @@
  */
 
 import { Component, HostListener, inject, OnDestroy } from "@angular/core";
-import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from "@angular/forms";
+import { FormBuilder, FormControl, FormGroup, Validators, ReactiveFormsModule } from "@angular/forms";
 import { NZ_MODAL_DATA, NzModalRef } from "ng-zorro-antd/modal";
 import { NzUploadComponent, NzUploadFile } from "ng-zorro-antd/upload";
 import { Observable } from "rxjs";
-import { AsyncPipe, NgIf, NgFor, NgOptimizedImage, NgTemplateOutlet } from "@angular/common";
+import { AsyncPipe, NgIf, NgFor, NgOptimizedImage } from "@angular/common";
 import { NzFormModule } from "ng-zorro-antd/form";
 import { NzSelectModule } from "ng-zorro-antd/select";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 import { NzTabsComponent, NzTabComponent, NzTabDirective } from "ng-zorro-antd/tabs";
+import { NzSegmentedComponent, NzSegmentedItemComponent } from "ng-zorro-antd/segmented";
+import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NotebookMigrationService } from "../../service/notebook-migration/notebook-migration.service";
 import { folderRootName, pickedFilePath } from "../../service/notebook-migration/folder-assembly";
 import { NotificationService } from "../../../common/service/notification/notification.service";
+import { GuiConfigService } from "../../../common/service/gui-config.service";
+import { MigrationLanguage } from "../../service/notebook-migration/migration-llm";
 
 // Passed in via nzData. requestImport resolves true to close the modal, false to keep it open
 // with the user's selection intact (bad file or a retryable failure). A folder is handed over as
 // the whole picked list, which is also how the opener tells a folder from a single file.
 export interface NotebookImportModalData {
-  requestImport: (selection: NzUploadFile | NzUploadFile[], model: string) => Promise<boolean>;
+  requestImport: (
+    selection: NzUploadFile | NzUploadFile[],
+    model: string,
+    language: MigrationLanguage
+  ) => Promise<boolean>;
 }
+
+export const R_DISABLED_TOOLTIP = "R is not enabled on this deployment.";
+
+interface ImportUploadConfig {
+  accept?: string;
+  label: string;
+  action: string;
+  directory?: boolean;
+}
+
+interface ImportPaneContent {
+  diagramSrc: string;
+  diagramAlt: string;
+  intro: string;
+  referenceItem: string;
+  upload: ImportUploadConfig;
+}
+
+type ImportTab = { title: string } & (
+  | { kind: "notebook"; panesByLanguage: Record<MigrationLanguage, ImportPaneContent> }
+  | { kind: "file" | "folder"; language: MigrationLanguage; pane: ImportPaneContent }
+);
+
+const SCRIPT_REFERENCE_ITEM = "A floating Jupyter window containing your script, divided into cells, for reference.";
+const FOLDER_REFERENCE_ITEM =
+  "A floating Jupyter window containing the file that runs your project, divided into cells, for reference.";
+const NOTEBOOK_REFERENCE_ITEM = "A floating Jupyter window containing the uploaded notebook for reference.";
+
+const IMPORT_TABS: readonly ImportTab[] = [
+  {
+    kind: "notebook",
+    title: "Jupyter Notebook",
+    panesByLanguage: {
+      python: {
+        diagramSrc: "assets/notebook_migration_tool/tool_popup_diagram.png",
+        diagramAlt: "Notebook to Workflow",
+        intro:
+          "This tool converts a Python Jupyter Notebook into a Texera workflow using LLM capabilities. After you submit a notebook, the LLM service generates a corresponding Texera workflow. The conversion time depends on the notebook's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+        referenceItem: NOTEBOOK_REFERENCE_ITEM,
+        upload: { accept: ".ipynb", label: "Upload Python Jupyter Notebook", action: "Upload notebook" },
+      },
+      r: {
+        diagramSrc: "assets/notebook_migration_tool/r_notebook_diagram.png",
+        diagramAlt: "R Notebook to Workflow",
+        intro:
+          "This tool converts an R Jupyter Notebook into a Texera workflow using LLM capabilities. Every generated operator is an R UDF, so the computing unit that runs the workflow needs the texera-rudf package installed. The conversion time depends on the notebook's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+        referenceItem: NOTEBOOK_REFERENCE_ITEM,
+        upload: { accept: ".ipynb", label: "Upload R Jupyter Notebook", action: "Upload R notebook" },
+      },
+    },
+  },
+  {
+    kind: "file",
+    title: "Python File",
+    language: "python",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/python_file_diagram.png",
+      diagramAlt: "Python File to Workflow",
+      intro:
+        "This tool converts a Python file into a Texera workflow using LLM capabilities. After you submit a script, the LLM service generates a corresponding Texera workflow. A script has no notebook cells, so the LLM also divides it into sections and records which section became which operator. The conversion time depends on the script's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: SCRIPT_REFERENCE_ITEM,
+      upload: { accept: ".py", label: "Upload Python File", action: "Upload Python file" },
+    },
+  },
+  {
+    kind: "folder",
+    title: "Python Folder",
+    language: "python",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/python_folder_diagram.png",
+      diagramAlt: "Python Folder to Workflow",
+      intro:
+        "This tool converts a folder of Python files into a single Texera workflow using LLM capabilities. The folder's Python files are joined into one document, each behind a heading naming the file it came from, and sent together so the LLM can follow logic that crosses files. Code one file imports from another is copied into the operator that needs it. The conversion time depends on the folder's size and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: FOLDER_REFERENCE_ITEM,
+      upload: { label: "Upload Python Folder", action: "Upload Python folder", directory: true },
+    },
+  },
+  {
+    kind: "file",
+    title: "R File",
+    language: "r",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/r_file_diagram.png",
+      diagramAlt: "R File to Workflow",
+      intro:
+        "This tool converts an R file into a Texera workflow using LLM capabilities. Every generated operator is an R UDF, so the computing unit that runs the workflow needs the texera-rudf package installed. A script has no notebook cells, so the LLM also divides it into sections and records which section became which operator. The conversion time depends on the script's complexity and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: SCRIPT_REFERENCE_ITEM,
+      upload: { accept: ".R,.r", label: "Upload R File", action: "Upload R file" },
+    },
+  },
+  {
+    kind: "folder",
+    title: "R Folder",
+    language: "r",
+    pane: {
+      diagramSrc: "assets/notebook_migration_tool/r_folder_diagram.png",
+      diagramAlt: "R Folder to Workflow",
+      intro:
+        "This tool converts a folder of R files into a single Texera workflow of R UDFs using LLM capabilities. The folder's R files are joined into one document, each behind a heading naming the file it came from, so the LLM can follow logic that crosses files. The conversion time depends on the folder's size and can take 1-5 minutes. Once generation finishes, you are taken to the new workflow, which opens with:",
+      referenceItem: FOLDER_REFERENCE_ITEM,
+      upload: { label: "Upload R Folder", action: "Upload R folder", directory: true },
+    },
+  },
+];
 
 // How long after the last rejected file a drop is treated as over: long enough that a slow
 // directory walk stays one burst, short enough that a second drop is reported again.
@@ -53,8 +165,8 @@ function describeFolderSelection(files: readonly NzUploadFile[]): string {
 
 /**
  * The "AI Generate Workflow from Source Code" modal body: a tab per accepted input kind
- * (Jupyter notebook, Python script, Python folder), each with its own diagram, description and
- * upload control, over a shared model dropdown and footer.
+ * (Jupyter notebook in Python or R, Python script, Python folder, R script, R folder), each with its own
+ * diagram, description and upload control, over a shared model dropdown and footer.
  *
  * On Submit it hands the selection and model to requestImport and shows a loading state until
  * it resolves; the opener dispatches on a folder's list shape, or on a single file's extension.
@@ -68,7 +180,6 @@ function describeFolderSelection(files: readonly NzUploadFile[]): string {
     NgFor,
     AsyncPipe,
     NgOptimizedImage,
-    NgTemplateOutlet,
     ReactiveFormsModule,
     NzFormModule,
     NzSelectModule,
@@ -79,6 +190,9 @@ function describeFolderSelection(files: readonly NzUploadFile[]): string {
     NzTabsComponent,
     NzTabComponent,
     NzTabDirective,
+    NzSegmentedComponent,
+    NzSegmentedItemComponent,
+    NzTooltipDirective,
   ],
 })
 export class NotebookImportModalComponent implements OnDestroy {
@@ -87,6 +201,7 @@ export class NotebookImportModalComponent implements OnDestroy {
   private readonly notebookMigrationService = inject(NotebookMigrationService);
   private readonly notificationService = inject(NotificationService);
   private readonly data: NotebookImportModalData = inject(NZ_MODAL_DATA);
+  private readonly config = inject(GuiConfigService);
 
   public readonly importForm: FormGroup = this.fb.group({
     file: [null, Validators.required],
@@ -101,11 +216,34 @@ export class NotebookImportModalComponent implements OnDestroy {
   // Held as a field rather than an inline literal so the binding keeps a stable reference.
   public readonly tabAnimation = { inkBar: true, tabPane: false };
 
-  // Tab order: 0 = Jupyter notebook, 1 = Python file, 2 = Python folder.
   public selectedTabIndex = 0;
 
+  // A control rather than a field so the switch shows the right option when the tab re-renders.
+  public readonly notebookLanguage = new FormControl<MigrationLanguage>("python", { nonNullable: true });
+
+  public readonly importTabs = IMPORT_TABS;
+
+  public readonly rDisabledTooltip = R_DISABLED_TOOLTIP;
+
+  public paneFor(tab: ImportTab): ImportPaneContent {
+    return tab.kind === "notebook" ? tab.panesByLanguage[this.notebookLanguage.value] : tab.pane;
+  }
+
+  public get rMigrationEnabled(): boolean {
+    return this.config.env.rNotebookMigrationEnabled;
+  }
+
+  private get selectedTab(): ImportTab {
+    return IMPORT_TABS[this.selectedTabIndex];
+  }
+
   public get isFolderTab(): boolean {
-    return this.selectedTabIndex === 2;
+    return this.selectedTab.kind === "folder";
+  }
+
+  public get language(): MigrationLanguage {
+    const tab = this.selectedTab;
+    return tab.kind === "notebook" ? this.notebookLanguage.value : tab.language;
   }
 
   /** What the upload row shows once something is picked, or null while nothing is. */
@@ -124,6 +262,10 @@ export class NotebookImportModalComponent implements OnDestroy {
    */
   public onTabChange(index: number): void {
     this.selectedTabIndex = index;
+    this.clearSelection();
+  }
+
+  public clearSelection(): void {
     const fileControl = this.importForm.get("file");
     fileControl?.reset(null);
     fileControl?.updateValueAndValidity();
@@ -215,7 +357,7 @@ export class NotebookImportModalComponent implements OnDestroy {
     this.modalRef.updateConfig({ nzClosable: false, nzMaskClosable: false, nzKeyboard: false });
     try {
       // Close only on success, so a failure leaves the modal open with the selection preserved.
-      if (await this.data.requestImport(selection, model)) {
+      if (await this.data.requestImport(selection, model, this.language)) {
         this.modalRef.close();
         return;
       }

@@ -42,6 +42,16 @@ class TestTuple:
     def test_tuple_from_series(self, target_tuple):
         assert Tuple(pandas.Series({"x": 1, "y": "a"})) == target_tuple
 
+    def test_tuple_copy_has_independent_field_storage(self, target_tuple):
+        copied = Tuple(target_tuple)
+        assert copied == target_tuple
+
+        copied["x"] = 2
+        target_tuple["y"] = "b"
+
+        assert target_tuple["x"] == 1
+        assert copied["y"] == "a"
+
     def test_tuple_as_key_value_pairs(self, target_tuple):
         assert target_tuple.as_key_value_pairs() == [("x", 1), ("y", "a")]
 
@@ -197,13 +207,12 @@ class TestTuple:
         assert tuple_["count"] == expected
         assert type(tuple_["count"]) is int
 
-    def test_finalize_tuples_from_pandas_promoted_int_column(self):
-        # Mirrors the real pipeline: pandas promotes the INT column to
-        # float64 inside Table.from_tuple_likes because of the null row
-        # (119 -> 119.0, None -> NaN). finalize() must restore the int
-        # and map NaN back to None.
+    def test_finalize_tuples_from_a_holed_int_column(self):
+        # Mirrors the real pipeline: Table.from_tuple_likes builds an INT
+        # column with a null row as nullable Int64 (None -> pd.NA).
+        # finalize() must give back a plain int and map NA back to None.
         table = Table([{"weight": 119}, {"weight": None}])
-        assert table["weight"].dtype == "float64"
+        assert table["weight"].dtype == "Int64"
         schema = Schema(raw_schema={"weight": "INTEGER"})
         finalized = []
         for tuple_ in table.as_tuples():
@@ -560,6 +569,10 @@ class TestTuple:
             schema,
         )
         assert hash(tuple5) == -2099556631  # calculated with Java
+
+    def test_hash_binary_with_high_byte_matches_java(self):
+        schema = Schema(raw_schema={"data": "BINARY"})
+        assert hash(Tuple({"data": b"\xff"}, schema)) == 61
 
     def test_tuple_with_large_binary(self):
         """Test tuple with largebinary field."""

@@ -33,7 +33,6 @@ export interface WorkflowComputingUnit {
   uid: number;
   name: string;
   creationTime: number;
-  terminateTime: number | undefined;
   type: WorkflowComputingUnitType;
   uri: string;
   resource: WorkflowComputingUnitResourceLimit;
@@ -54,4 +53,17 @@ export interface DashboardWorkflowComputingUnit {
   accessPrivilege: "READ" | "WRITE" | "NONE";
   ownerAvatar: string;
   ownerName: string;
+}
+
+// CPU in millicores, memory in bytes, GPU in devices.
+export interface ResourceCapacity {
+  total: number;
+  allocated: number;
+  available: number;
+}
+
+export interface ClusterCapacity {
+  cpu: ResourceCapacity;
+  memory: ResourceCapacity;
+  gpu: ResourceCapacity;
 }

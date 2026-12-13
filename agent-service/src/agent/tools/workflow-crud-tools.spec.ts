@@ -19,6 +19,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { createAddOperatorTool, createModifyOperatorTool, createDeleteOperatorTool } from "./workflow-crud-tools";
+import { isErrorResult } from "./tools-utility";
 import { WorkflowState } from "../workflow-state";
 import { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
 import type { OperatorMetadata } from "../../api/backend-api";
@@ -53,6 +54,20 @@ const OPERATOR_METADATA: OperatorMetadata = {
         dynamicOutputPorts: false,
       },
     },
+    {
+      operatorType: "TestJoinOp",
+      jsonSchema: TEST_OP_SCHEMA,
+      operatorVersion: "1.0",
+      additionalMetadata: {
+        userFriendlyName: "Test Join Operator",
+        operatorGroupName: "Test",
+        operatorDescription: "A test operator with two input ports",
+        inputPorts: [{ displayName: "in-0" }, { displayName: "in-1" }],
+        outputPorts: [{ displayName: "out-0" }],
+        dynamicInputPorts: false,
+        dynamicOutputPorts: false,
+      },
+    },
   ],
   groups: [],
 };
@@ -65,7 +80,10 @@ function buildMetadataStore(): WorkflowSystemMetadata {
 
 const metadataStore = buildMetadataStore();
 const context = { metadataStore };
-const operatorSchemas = new Map<string, any>([["TestOp", TEST_OP_SCHEMA]]);
+const operatorSchemas = new Map<string, any>([
+  ["TestOp", TEST_OP_SCHEMA],
+  ["TestJoinOp", TEST_OP_SCHEMA],
+]);
 
 // Invoke a tool's execute() with the minimal ToolExecutionOptions the SDK requires.
 async function runTool(agentTool: any, args: Record<string, any>): Promise<string> {
@@ -224,9 +242,10 @@ describe("createModifyOperatorTool", () => {
 
     expect(result).toContain("[ERROR]");
     expect(result).toContain("non-negative integer");
-    // Existing incoming links are dropped before the port indices are validated,
-    // so the failed modify leaves the operator disconnected.
-    expect(state.getAllLinks()).toHaveLength(0);
+    // The port indices are validated before anything changes, so the failed
+    // modify keeps the existing link and doesn't rename the operator.
+    expect(state.getAllLinks().map(link => link.linkID)).toEqual(["l0"]);
+    expect(state.getOperator("op1")!.customDisplayName).toBeUndefined();
   });
 
   test("returns an error when an input port index is negative", async () => {
@@ -261,6 +280,23 @@ describe("createModifyOperatorTool", () => {
     expect(state.getAllLinks()).toHaveLength(0);
   });
 
+  test.each(["1abc", "1.5"])("returns an error when an input port index is not all digits: %p", async portKey => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    state.addOperator(makeOperator("op1", 2, 1));
+
+    const result = await runTool(createModifyOperatorTool(state), {
+      operatorId: "op1",
+      inputOperatorIds: { [portKey]: ["op0"] },
+      summary: "bad port",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain("non-negative integer");
+    // parseInt alone would read the key as port 1, which exists here.
+    expect(state.getAllLinks()).toHaveLength(0);
+  });
+
   test("returns an error when a referenced source operator does not exist", async () => {
     const state = new WorkflowState();
     state.addOperator(makeOperator("op1"));
@@ -274,6 +310,109 @@ describe("createModifyOperatorTool", () => {
     expect(result).toContain("[ERROR]");
     expect(result).toContain('Source operator "ghost" not found');
     expect(state.getAllLinks()).toHaveLength(0);
+  });
+
+  test("returns an error and keeps the links when the operator names itself as a source", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    state.addOperator(makeOperator("op1"));
+    state.addLink({
+      linkID: "l0",
+      source: { operatorID: "op0", portID: "output-0" },
+      target: { operatorID: "op1", portID: "input-0" },
+    });
+    const before = structuredClone(state.getWorkflowContent());
+
+    const result = await runTool(createModifyOperatorTool(state), {
+      operatorId: "op1",
+      inputOperatorIds: { "0": ["op1"] },
+      summary: "self",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain('Operator "op1" cannot be its own input source');
+    expect(state.getWorkflowContent()).toEqual(before);
+  });
+
+  test("leaves properties, display name and links unchanged when a new source does not exist", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    state.addOperator({
+      ...makeOperator("op1"),
+      operatorProperties: { title: "original" },
+      customDisplayName: "original",
+    });
+    state.addLink({
+      linkID: "l0",
+      source: { operatorID: "op0", portID: "output-0" },
+      target: { operatorID: "op1", portID: "input-0" },
+    });
+    const before = structuredClone(state.getWorkflowContent());
+
+    const result = await runTool(createModifyOperatorTool(state, context), {
+      operatorId: "op1",
+      properties: { title: "changed" },
+      inputOperatorIds: { "0": ["ghost"] },
+      summary: "changed",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain('Source operator "ghost" not found');
+    expect(state.getWorkflowContent()).toEqual(before);
+  });
+
+  test("leaves the existing links unchanged when a later port names a missing source", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    state.addOperator(makeOperator("op1", 0, 1));
+    state.addOperator(makeOperator("op2", 2, 1));
+    state.addLink({
+      linkID: "l0",
+      source: { operatorID: "op0", portID: "output-0" },
+      target: { operatorID: "op2", portID: "input-0" },
+    });
+    state.addLink({
+      linkID: "l1",
+      source: { operatorID: "op1", portID: "output-0" },
+      target: { operatorID: "op2", portID: "input-1" },
+    });
+    const before = structuredClone(state.getWorkflowContent());
+
+    // Port 0 is valid and would be relinked first; port 1 names a source that does not exist.
+    const result = await runTool(createModifyOperatorTool(state), {
+      operatorId: "op2",
+      inputOperatorIds: { "0": ["op1"], "1": ["ghost"] },
+      summary: "re-link",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain('Source operator "ghost" not found');
+    expect(state.getWorkflowContent()).toEqual(before);
+  });
+
+  test("emits no change events when the call fails", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    state.addOperator(makeOperator("op1"));
+    state.addLink({
+      linkID: "l0",
+      source: { operatorID: "op0", portID: "output-0" },
+      target: { operatorID: "op1", portID: "input-0" },
+    });
+    const events: unknown[] = [];
+    const subscription = state.getWorkflowChangedStream().subscribe(event => events.push(event));
+
+    const result = await runTool(createModifyOperatorTool(state, context), {
+      operatorId: "op1",
+      properties: { title: "changed" },
+      inputOperatorIds: { "0": ["ghost"] },
+      summary: "changed",
+    });
+    subscription.unsubscribe();
+
+    expect(result).toContain("[ERROR]");
+    // Subscribers such as auto-persist see nothing from a failed call.
+    expect(events).toHaveLength(0);
   });
 
   test("wraps an unexpected state failure with the operator id", async () => {
@@ -434,6 +573,24 @@ describe("createAddOperatorTool", () => {
     expect(result).toContain("non-negative integer");
   });
 
+  test.each(["1abc", "1.5"])("returns an error when an input port index is not all digits: %p", async portKey => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    const before = structuredClone(state.getWorkflowContent());
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "TestJoinOp",
+      properties: {},
+      inputOperatorIds: { [portKey]: ["op0"] },
+      summary: "x",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain("non-negative integer");
+    expect(state.getWorkflowContent()).toEqual(before);
+  });
+
   test("returns an error when a referenced source operator does not exist", async () => {
     const state = new WorkflowState();
 
@@ -448,6 +605,80 @@ describe("createAddOperatorTool", () => {
     expect(result).toContain("[ERROR]");
     expect(result).toContain("Source operator");
     expect(result).toContain("not found");
+  });
+
+  test("returns an error when the operator names itself as a source", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    const before = structuredClone(state.getWorkflowContent());
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "TestOp",
+      properties: {},
+      inputOperatorIds: { "0": ["op1"] },
+      summary: "x",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain('Operator "op1" cannot be its own input source');
+    expect(state.getWorkflowContent()).toEqual(before);
+  });
+
+  test("leaves the workflow unchanged when an input port index is out of range", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    const before = structuredClone(state.getWorkflowContent());
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "TestOp",
+      properties: {},
+      inputOperatorIds: { "5": ["op0"] },
+      summary: "x",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain("Input port index 5 out of range");
+    expect(state.getWorkflowContent()).toEqual(before);
+  });
+
+  test("leaves the workflow unchanged when a later port names a missing source", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    const before = structuredClone(state.getWorkflowContent());
+
+    // Port 0 is valid and would be linked first; port 1 names a source that does not exist.
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "TestJoinOp",
+      properties: {},
+      inputOperatorIds: { "0": ["op0"], "1": ["ghost"] },
+      summary: "x",
+    });
+
+    expect(result).toContain("[ERROR]");
+    expect(result).toContain('Source operator "ghost" not found');
+    expect(state.getWorkflowContent()).toEqual(before);
+  });
+
+  test("emits no change events when the call fails", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    const events: unknown[] = [];
+    const subscription = state.getWorkflowChangedStream().subscribe(event => events.push(event));
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "TestJoinOp",
+      properties: {},
+      inputOperatorIds: { "0": ["op0"], "1": ["ghost"] },
+      summary: "x",
+    });
+    subscription.unsubscribe();
+
+    expect(result).toContain("[ERROR]");
+    expect(events).toHaveLength(0);
   });
 
   test("adds a source operator with no input links", async () => {
@@ -486,6 +717,53 @@ describe("createAddOperatorTool", () => {
     expect(links[0].target.operatorID).toBe("op2");
   });
 
+  test("links each input port of a multi-port operator", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    state.addOperator(makeOperator("op1", 0, 1));
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op2",
+      operatorType: "TestJoinOp",
+      properties: {},
+      inputOperatorIds: { "0": ["op0"], "1": ["op1"] },
+      summary: "join",
+    });
+
+    expect(result).toBe(
+      "Added operator op2, input ports: 2, output ports: 1, created links: [op0 --> op2, op1 --> op2]"
+    );
+    expect(state.getAllLinks().map(link => [link.source.operatorID, link.target.portID])).toEqual([
+      ["op0", "input-0"],
+      ["op1", "input-1"],
+    ]);
+  });
+
+  test("accepts the same operator id again after a failed add", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op0", 0, 1));
+    const addTool = createAddOperatorTool(state, operatorSchemas, context);
+    const failed = await runTool(addTool, {
+      operatorId: "op1",
+      operatorType: "TestOp",
+      properties: {},
+      inputOperatorIds: { "0": ["ghost"] },
+      summary: "x",
+    });
+    expect(failed).toContain("[ERROR]");
+
+    const result = await runTool(addTool, {
+      operatorId: "op1",
+      operatorType: "TestOp",
+      properties: {},
+      inputOperatorIds: { "0": ["op0"] },
+      summary: "x",
+    });
+
+    expect(result).toContain("Added operator op1");
+    expect(result).toContain("created links: [op0 --> op1]");
+  });
+
   test("reports an unexpected state failure without adding the operator", async () => {
     const state = new WorkflowState();
     // Force the state layer to blow up so the tool's catch block is exercised.
@@ -503,5 +781,103 @@ describe("createAddOperatorTool", () => {
     // Unlike modifyOperator, addOperator reports the raw message with no id prefix.
     expect(result).toBe("[ERROR] insert failed");
     expect(state.getAllOperators()).toHaveLength(0);
+  });
+});
+
+// With `executeOperator` in the context, a change that goes through executes the operator it changed,
+// and the tool's result carries the execution's result after its own line.
+describe("executing the changed operator", () => {
+  const EXECUTED = "Executed operator op1\nOutput table shape: (3, 2)\n\ta\tb\n0\t1\t2";
+  const ADD_OP1 = { operatorId: "op1", operatorType: "TestOp", properties: {}, summary: "x" };
+
+  /** A context whose executions return `outcome`, or throw it when it is an error, and record each call. */
+  function executingContext(outcome: string | Error) {
+    const calls: Array<{ operatorId: string; abortSignal?: AbortSignal }> = [];
+    const executeOperator = async (operatorId: string, options: { abortSignal?: AbortSignal }) => {
+      calls.push({ operatorId, abortSignal: options.abortSignal });
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    };
+    return { calls, context: { metadataStore, executeOperator } };
+  }
+
+  test("addOperator executes the new operator and appends the result, passing the call's abort signal", async () => {
+    const { calls, context: executing } = executingContext(EXECUTED);
+    const abortSignal = new AbortController().signal;
+
+    const result = await (createAddOperatorTool(new WorkflowState(), operatorSchemas, executing) as any).execute(
+      ADD_OP1,
+      { toolCallId: "test-call", messages: [], abortSignal }
+    );
+
+    expect(result).toBe(`Added operator op1, input ports: 1, output ports: 1\n${EXECUTED}`);
+    expect(calls).toEqual([{ operatorId: "op1", abortSignal }]);
+  });
+
+  test("modifyOperator executes the modified operator and appends the result", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op1", 0, 1));
+    const { calls, context: executing } = executingContext(EXECUTED);
+
+    const result = await runTool(createModifyOperatorTool(state, executing), {
+      operatorId: "op1",
+      properties: { title: "t" },
+      summary: "retitled",
+    });
+
+    expect(result).toBe(`Operator op1 modified\n${EXECUTED}`);
+    expect(calls.map(call => call.operatorId)).toEqual(["op1"]);
+  });
+
+  test("a change that is refused executes nothing", async () => {
+    const state = new WorkflowState();
+    const { calls, context: executing } = executingContext(EXECUTED);
+
+    const added = await runTool(createAddOperatorTool(state, operatorSchemas, executing), {
+      ...ADD_OP1,
+      inputOperatorIds: { "0": ["ghost"] },
+    });
+    const modified = await runTool(createModifyOperatorTool(state, executing), { operatorId: "ghost", summary: "x" });
+
+    expect(isErrorResult(added)).toBe(true);
+    expect(isErrorResult(modified)).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  test("a failed execution follows the change and does not turn it into a failure", async () => {
+    const state = new WorkflowState();
+    const failure = "[ERROR] Execution failed due to the following error:\nExecution error:\n  op1: boom";
+    const { context: executing } = executingContext(failure);
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, executing), ADD_OP1);
+
+    expect(result).toBe(`Added operator op1, input ports: 1, output ports: 1\n${failure}`);
+    expect(isErrorResult(result)).toBe(false);
+    expect(state.getOperator("op1")).toBeDefined();
+  });
+
+  test("an execution that is stopped is reported after the change, which stands", async () => {
+    const state = new WorkflowState();
+    const aborted = Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
+    const { context: executing } = executingContext(aborted);
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, executing), ADD_OP1);
+
+    expect(result).toBe(
+      "Added operator op1, input ports: 1, output ports: 1\n[ERROR] Execution did not finish: The operation was aborted."
+    );
+    expect(isErrorResult(result)).toBe(false);
+    expect(state.getOperator("op1")).toBeDefined();
+  });
+
+  test("the tool descriptions mention the execution only when there is one", () => {
+    const state = new WorkflowState();
+    const { context: executing } = executingContext(EXECUTED);
+    const note = "The operator is then executed";
+
+    expect(createAddOperatorTool(state, operatorSchemas, executing).description).toContain(note);
+    expect(createModifyOperatorTool(state, executing).description).toContain(note);
+    expect(createAddOperatorTool(state, operatorSchemas, context).description).not.toContain(note);
+    expect(createModifyOperatorTool(state, context).description).not.toContain(note);
   });
 });
