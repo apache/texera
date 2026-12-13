@@ -49,10 +49,12 @@ def handler() -> InitializeExecutorHandler:
 
 class TestInitializeExecutorHandler:
     def test_returns_empty_return_and_initializes_executor(self, handler):
-        result = _initialize(handler)
+        # is_source is set to the non-default value so the assertion tells
+        # req.is_source apart from a hard-coded False.
+        result = _initialize(handler, is_source=True)
         assert isinstance(result, EmptyReturn)
         handler.context.executor_manager.initialize_executor.assert_called_once_with(
-            "# code", False, "python"
+            "# code", True, "python"
         )
 
     def test_stores_loop_start_port_uris_on_context(self, handler):

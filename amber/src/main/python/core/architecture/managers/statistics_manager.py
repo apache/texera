@@ -59,13 +59,13 @@ class StatisticsManager:
     def increase_input_statistics(self, port_id: PortIdentity, size: int) -> None:
         if size < 0:
             raise ValueError("Tuple size must be non-negative")
-        count, total_size = self._input_tuple_metrics.setdefault(port_id, (0, 0))
+        count, total_size = self._input_tuple_metrics.get(port_id, (0, 0))
         self._input_tuple_metrics[port_id] = (count + 1, total_size + size)
 
     def increase_output_statistics(self, port_id: PortIdentity, size: int) -> None:
         if size < 0:
             raise ValueError("Tuple size must be non-negative")
-        count, total_size = self._output_tuple_metrics.setdefault(port_id, (0, 0))
+        count, total_size = self._output_tuple_metrics.get(port_id, (0, 0))
         self._output_tuple_metrics[port_id] = (count + 1, total_size + size)
 
     def increase_data_processing_time(self, time: int) -> None:
