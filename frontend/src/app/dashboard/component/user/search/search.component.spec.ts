@@ -31,7 +31,6 @@ import { UserService } from "../../../../common/service/user/user.service";
 import { SortMethod } from "../../../type/sort-method";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { FormsModule } from "@angular/forms";
 import { JWT_OPTIONS, JwtHelperService } from "@auth0/angular-jwt";
 import { NzDropDownModule } from "ng-zorro-antd/dropdown";
 import { NzModalModule } from "ng-zorro-antd/modal";
@@ -339,7 +338,7 @@ describe("SearchComponent rendered template", () => {
     executeSearch = vi.fn(() => of({ entries: [], more: false }));
 
     await TestBed.configureTestingModule({
-      imports: [SearchComponent, NzModalModule, NzDropDownModule, FormsModule, HttpClientTestingModule],
+      imports: [SearchComponent, NzModalModule, NzDropDownModule, HttpClientTestingModule],
       providers: [
         JwtHelperService,
         { provide: JWT_OPTIONS, useValue: {} },

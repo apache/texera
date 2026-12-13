@@ -20,13 +20,11 @@
 package org.apache.texera.amber.operator.source.apis.reddit
 
 import org.apache.texera.amber.core.tuple.AttributeType
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class RedditSearchSourceOpDescSpec extends AnyFlatSpec with Matchers {
+class RedditSearchSourceOpDescSpec extends OperatorDescSpec {
 
   "RedditSearchSourceOpDesc.operatorInfo" should
     "advertise the Reddit Search source in the External API group" in {
@@ -100,9 +98,7 @@ class RedditSearchSourceOpDescSpec extends AnyFlatSpec with Matchers {
     d.sorting = RedditSourceOperatorFunction.New
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"RedditSearch\"")
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[RedditSearchSourceOpDesc]
-    val r = restored.asInstanceOf[RedditSearchSourceOpDesc]
+    val r = restore[RedditSearchSourceOpDesc](json)
     r.clientId shouldBe "id"
     r.clientSecret shouldBe "secret"
     r.query shouldBe "texera"

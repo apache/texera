@@ -24,7 +24,7 @@ import { CoeditorUserIconComponent } from "./coeditor-user-icon.component";
 import { CoeditorPresenceService } from "../../../service/workflow-graph/model/coeditor-presence.service";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { NzDropdownMenuComponent, NzDropDownModule } from "ng-zorro-antd/dropdown";
+import { NzDropdownMenuComponent } from "ng-zorro-antd/dropdown";
 import { StubUserService } from "../../../../common/service/user/stub-user.service";
 import { UserService } from "../../../../common/service/user/user.service";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
@@ -36,7 +36,7 @@ describe("CoeditorUserIconComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [CoeditorUserIconComponent, HttpClientTestingModule, NzDropDownModule],
+      imports: [CoeditorUserIconComponent, HttpClientTestingModule],
       providers: [
         WorkflowActionService,
         CoeditorPresenceService,

@@ -19,16 +19,14 @@
 
 import { Component, OnInit } from "@angular/core";
 import { GmailService } from "../../../../common/service/gmail/gmail.service";
-import { FormBuilder, FormGroup, Validators, FormsModule, ReactiveFormsModule } from "@angular/forms";
+import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from "@angular/forms";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { NzCardComponent } from "ng-zorro-antd/card";
 import { NzFormDirective, NzFormItemComponent, NzFormLabelComponent, NzFormControlComponent } from "ng-zorro-antd/form";
 import { NzRowDirective, NzColDirective } from "ng-zorro-antd/grid";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzInputDirective } from "ng-zorro-antd/input";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { buttonImports } from "../../../../common/component/ng-zorro-imports";
 
 @UntilDestroy()
 @Component({
@@ -36,7 +34,6 @@ import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patc
   templateUrl: "./admin-gmail.component.html",
   imports: [
     NzCardComponent,
-    FormsModule,
     NzFormDirective,
     ReactiveFormsModule,
     NzRowDirective,
@@ -46,9 +43,7 @@ import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patc
     NzFormControlComponent,
     NzSpaceCompactItemDirective,
     NzInputDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
+    ...buttonImports,
   ],
 })
 export class AdminGmailComponent implements OnInit {

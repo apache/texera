@@ -512,6 +512,18 @@ class TestIcebergDocumentWithMockCatalog:
 
         assert load_table_metadata.call_args.args == (document.catalog, "ns", "tbl")
 
+    def test_get_count_reports_an_unavailable_catalog_instead_of_zero(self, document):
+        document.catalog.load_table.side_effect = ConnectionError("catalog unavailable")
+
+        with pytest.raises(ConnectionError, match="catalog unavailable"):
+            document.get_count()
+
+    def test_reading_reports_an_unavailable_catalog_instead_of_no_rows(self, document):
+        document.catalog.load_table.side_effect = ConnectionError("catalog unavailable")
+
+        with pytest.raises(ConnectionError, match="catalog unavailable"):
+            list(document.get())
+
     def test_a_negative_offset_is_rejected_rather_than_read_as_zero(self, document):
         """
         IcebergIterator guards its file seek against having already skipped past
@@ -544,6 +556,12 @@ class TestIcebergDocumentWithMockCatalog:
                 next(document.get_after(offset))
 
         assert load_table_metadata.call_args.args == (document.catalog, "ns", "tbl")
+
+    def test_an_empty_range_returns_no_records(self, document):
+        with patch.object(iceberg_document, "load_table_metadata", return_value=None):
+            iterator = document.get_range(0, 0)
+            iterator.current_record_iterator = iter(["unexpected row"])
+            assert list(iterator) == []
 
     @pytest.mark.parametrize(
         "read, from_index, until_index, total",
@@ -602,3 +620,42 @@ class TestIcebergDocumentWithMockCatalog:
         document.lock.gen_wlock.assert_called_once_with()
         document.lock.gen_rlock.assert_not_called()
         document.catalog.drop_table.assert_called_once_with("ns.tbl")
+
+    @pytest.mark.parametrize(
+        "has_snapshot, commit",
+        [(False, "append"), (True, "overwrite")],
+        ids=["empty-table", "table-with-a-snapshot"],
+    )
+    def test_replace_one_commits_under_the_write_lock(
+        self, document, has_snapshot, commit
+    ):
+        """
+        replace_one() replaces the table's contents, so like clear() it must
+        take the write lock rather than the shared read lock the readers take,
+        and hold it from loading the table through the commit. MagicMock (not
+        Mock) is required: the lock is used as a context manager.
+        """
+        events = []
+        document.lock = MagicMock()
+        write_lock = document.lock.gen_wlock.return_value
+        write_lock.__enter__.side_effect = lambda: events.append("acquire")
+        write_lock.__exit__.side_effect = lambda *exc_info: events.append("release")
+        table = Mock()
+        table.current_snapshot.return_value = Mock() if has_snapshot else None
+        table.append.side_effect = lambda row: events.append(("append", row))
+        table.overwrite.side_effect = lambda row: events.append(("overwrite", row))
+        document.catalog.load_table.side_effect = lambda identifier: (
+            events.append(("load", identifier)) or table
+        )
+        document.serde = Mock(return_value="row")
+
+        document.replace_one("item")
+
+        assert events == [
+            "acquire",
+            ("load", ("ns", "tbl")),
+            (commit, "row"),
+            "release",
+        ]
+        document.lock.gen_rlock.assert_not_called()
+        document.serde.assert_called_once_with(document.table_schema, ["item"])

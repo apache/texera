@@ -338,6 +338,13 @@ This product bundles code derived from inner-class:
   Source: https://github.com/sebkeim/inner-class
   License: MIT License (licenses-3rd-party-code/sebkeim-inner-class.txt)
 
+This product bundles a patch to Vitest's @vitest/spy package, applied by Yarn to the
+copy the frontend unit tests install:
+  - frontend/.yarn/patches/@vitest-spy-npm-4.1.12-801f4da1aa.patch
+  Copyright (c) 2021-Present VoidZero Inc. and Vitest contributors
+  Source: https://github.com/vitest-dev/vitest
+  License: MIT License (licenses-3rd-party-code/vitest.txt)
+
 This product includes SVG icons from SVGRepo:
   - frontend/src/assets/svg/operator-view-result.svg
   - frontend/src/assets/svg/operator-reuse-cache-valid.svg
@@ -430,16 +437,6 @@ This product includes icons from Lucide:
   Copyright (c) 2026 Lucide Icons and Contributors
   Source: https://github.com/lucide-icons/lucide (lucide-static 1.64.0)
   License: ISC License (licenses/LICENSE-ISC.txt)
-
-BSD 2-Clause License
---------------------------------------
-
-This product bundles the Yarn package manager release used by the frontend
-build:
-  - frontend/.yarn/releases/yarn-4.14.1.cjs
-  Copyright (c) 2016-present, Yarn Contributors
-  Source: https://github.com/yarnpkg/berry
-  License: BSD 2-Clause License (licenses-3rd-party-code/yarn.txt)
 
 BSD 3-Clause License
 --------------------------------------
