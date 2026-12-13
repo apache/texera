@@ -171,6 +171,30 @@ class PortColumnsTableOperator(UDFTableOperator):
 
 
 class TestMainLoop:
+    @staticmethod
+    def _rpc_request(channel, method_name, command_id, request):
+        command = set_one_of(ControlRequest, request)
+        payload = set_one_of(
+            DirectControlMessagePayloadV2,
+            ControlInvocation(
+                method_name=method_name, command_id=command_id, command=command
+            ),
+        )
+        return DCMElement(tag=channel, payload=payload)
+
+    @staticmethod
+    def _initialize_request(channel, command_id, operator_class):
+        operator_code = "from pytexera import *\n" + inspect.getsource(operator_class)
+        request = InitializeExecutorRequest(
+            op_exec_init_info=set_one_of(
+                OpExecInitInfo, OpExecWithCode(operator_code, "python")
+            ),
+            is_source=False,
+        )
+        return TestMainLoop._rpc_request(
+            channel, "InitializeExecutor", command_id, request
+        )
+
     @pytest.fixture
     def command_sequence(self):
         return 1
@@ -331,42 +355,18 @@ class TestMainLoop:
 
     @pytest.fixture
     def mock_end_of_upstream(self, mock_tuple, mock_data_input_channel):
-        return ECMElement(
-            tag=mock_data_input_channel,
-            payload=EmbeddedControlMessage(
-                EmbeddedControlMessageIdentity("EndChannel"),
-                EmbeddedControlMessageType.PORT_ALIGNMENT,
-                [],
-                {
-                    mock_data_input_channel.to_worker_id.name: ControlInvocation(
-                        "EndChannel",
-                        ControlRequest(empty_request=EmptyRequest()),
-                        AsyncRpcContext(ActorVirtualIdentity(), ActorVirtualIdentity()),
-                        -1,
-                    )
-                },
-            ),
+        return self._channel_ecm(
+            mock_data_input_channel,
+            "EndChannel",
+            EmbeddedControlMessageType.PORT_ALIGNMENT,
         )
 
     @pytest.fixture
     def mock_start_channel(self, mock_data_input_channel):
-        # Mirror of mock_end_of_upstream but a StartChannel ECM with
-        # NO_ALIGNMENT (the alignment a real StartChannel bracket uses).
-        return ECMElement(
-            tag=mock_data_input_channel,
-            payload=EmbeddedControlMessage(
-                EmbeddedControlMessageIdentity("StartChannel"),
-                EmbeddedControlMessageType.NO_ALIGNMENT,
-                [],
-                {
-                    mock_data_input_channel.to_worker_id.name: ControlInvocation(
-                        "StartChannel",
-                        ControlRequest(empty_request=EmptyRequest()),
-                        AsyncRpcContext(ActorVirtualIdentity(), ActorVirtualIdentity()),
-                        -1,
-                    )
-                },
-            ),
+        return self._channel_ecm(
+            mock_data_input_channel,
+            "StartChannel",
+            EmbeddedControlMessageType.NO_ALIGNMENT,
         )
 
     @pytest.fixture
@@ -378,27 +378,9 @@ class TestMainLoop:
         command_sequence,
         mock_raw_schema,
     ):
-        operator_code = "from pytexera import *\n" + inspect.getsource(
-            EmptyOnFinishOperator
+        return self._initialize_request(
+            mock_control_input_channel, command_sequence, EmptyOnFinishOperator
         )
-        command = set_one_of(
-            ControlRequest,
-            InitializeExecutorRequest(
-                op_exec_init_info=set_one_of(
-                    OpExecInitInfo, OpExecWithCode(operator_code, "python")
-                ),
-                is_source=False,
-            ),
-        )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="InitializeExecutor",
-                command_id=command_sequence,
-                command=command,
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     # A second input port, and a channel of its own feeding it. Everything
     # below mirrors the port-0 fixtures; only the port id and the sender differ.
@@ -422,19 +404,14 @@ class TestMainLoop:
         mock_second_port_id,
         command_sequence,
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AssignPort",
+            command_sequence,
             AssignPortRequest(
                 port_id=mock_second_port_id, input=True, schema=mock_raw_schema
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AssignPort", command_id=command_sequence, command=command
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_add_second_input_channel(
@@ -444,21 +421,14 @@ class TestMainLoop:
         mock_second_port_id,
         command_sequence,
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AddInputChannel",
+            command_sequence,
             AddInputChannelRequest(
                 mock_second_data_input_channel, port_id=mock_second_port_id
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AddInputChannel",
-                command_id=command_sequence,
-                command=command,
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_second_start_channel(self, mock_second_data_input_channel):
@@ -480,27 +450,9 @@ class TestMainLoop:
     def mock_initialize_port_columns_executor(
         self, mock_control_input_channel, command_sequence
     ):
-        operator_code = "from pytexera import *\n" + inspect.getsource(
-            PortColumnsTableOperator
+        return self._initialize_request(
+            mock_control_input_channel, command_sequence, PortColumnsTableOperator
         )
-        command = set_one_of(
-            ControlRequest,
-            InitializeExecutorRequest(
-                op_exec_init_info=set_one_of(
-                    OpExecInitInfo, OpExecWithCode(operator_code, "python")
-                ),
-                is_source=False,
-            ),
-        )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="InitializeExecutor",
-                command_id=command_sequence,
-                command=command,
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @staticmethod
     def _channel_ecm(channel_id, method_name, alignment):
@@ -533,37 +485,27 @@ class TestMainLoop:
     def mock_assign_input_port(
         self, mock_raw_schema, mock_control_input_channel, mock_link, command_sequence
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AssignPort",
+            command_sequence,
             AssignPortRequest(
                 port_id=mock_link.to_port_id, input=True, schema=mock_raw_schema
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AssignPort", command_id=command_sequence, command=command
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_assign_output_port(
         self, mock_raw_schema, mock_control_input_channel, command_sequence
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AssignPort",
+            command_sequence,
             AssignPortRequest(
                 port_id=PortIdentity(id=0), input=False, schema=mock_raw_schema
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AssignPort", command_id=command_sequence, command=command
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_assign_input_port_binary(
@@ -573,37 +515,27 @@ class TestMainLoop:
         mock_link,
         command_sequence,
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AssignPort",
+            command_sequence,
             AssignPortRequest(
                 port_id=mock_link.to_port_id, input=True, schema=mock_binary_raw_schema
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AssignPort", command_id=command_sequence, command=command
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_assign_output_port_binary(
         self, mock_binary_raw_schema, mock_control_input_channel, command_sequence
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AssignPort",
+            command_sequence,
             AssignPortRequest(
                 port_id=PortIdentity(id=0), input=False, schema=mock_binary_raw_schema
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AssignPort", command_id=command_sequence, command=command
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_add_input_channel(
@@ -614,8 +546,10 @@ class TestMainLoop:
         mock_link,
         command_sequence,
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AddInputChannel",
+            command_sequence,
             AddInputChannelRequest(
                 ChannelIdentity(
                     from_worker_id=mock_sender_actor,
@@ -625,15 +559,6 @@ class TestMainLoop:
                 port_id=mock_link.to_port_id,
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AddInputChannel",
-                command_id=command_sequence,
-                command=command,
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_raw_schema(self):
@@ -652,25 +577,9 @@ class TestMainLoop:
         command_sequence,
         mock_raw_schema,
     ):
-        operator_code = "from pytexera import *\n" + inspect.getsource(EchoOperator)
-        command = set_one_of(
-            ControlRequest,
-            InitializeExecutorRequest(
-                op_exec_init_info=set_one_of(
-                    OpExecInitInfo, OpExecWithCode(operator_code, "python")
-                ),
-                is_source=False,
-            ),
+        return self._initialize_request(
+            mock_control_input_channel, command_sequence, EchoOperator
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="InitializeExecutor",
-                command_id=command_sequence,
-                command=command,
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_initialize_batch_count_executor(
@@ -681,27 +590,9 @@ class TestMainLoop:
         command_sequence,
         mock_raw_schema,
     ):
-        operator_code = "from pytexera import *\n" + inspect.getsource(
-            CountBatchOperator
+        return self._initialize_request(
+            mock_control_input_channel, command_sequence, CountBatchOperator
         )
-        command = set_one_of(
-            ControlRequest,
-            InitializeExecutorRequest(
-                op_exec_init_info=set_one_of(
-                    OpExecInitInfo, OpExecWithCode(operator_code, "python")
-                ),
-                is_source=False,
-            ),
-        )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="InitializeExecutor",
-                command_id=command_sequence,
-                command=command,
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_add_partitioning(
@@ -711,8 +602,10 @@ class TestMainLoop:
         command_sequence,
         mock_link,
     ):
-        command = set_one_of(
-            ControlRequest,
+        return self._rpc_request(
+            mock_control_input_channel,
+            "AddPartitioning",
+            command_sequence,
             AddPartitioningRequest(
                 tag=mock_link,
                 partitioning=set_one_of(
@@ -730,56 +623,33 @@ class TestMainLoop:
                 ),
             ),
         )
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="AddPartitioning",
-                command_id=command_sequence,
-                command=command,
-            ),
-        )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_query_statistics(
         self, mock_control_input_channel, mock_sender_actor, command_sequence
     ):
-        command = set_one_of(ControlRequest, EmptyRequest())
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="QueryStatistics",
-                command_id=command_sequence,
-                command=command,
-            ),
+        return self._rpc_request(
+            mock_control_input_channel,
+            "QueryStatistics",
+            command_sequence,
+            EmptyRequest(),
         )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_pause(
         self, mock_control_input_channel, mock_sender_actor, command_sequence
     ):
-        command = set_one_of(ControlRequest, EmptyRequest())
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="PauseWorker", command_id=command_sequence, command=command
-            ),
+        return self._rpc_request(
+            mock_control_input_channel, "PauseWorker", command_sequence, EmptyRequest()
         )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def mock_resume(
         self, mock_control_input_channel, mock_sender_actor, command_sequence
     ):
-        command = set_one_of(ControlRequest, EmptyRequest())
-        payload = set_one_of(
-            DirectControlMessagePayloadV2,
-            ControlInvocation(
-                method_name="ResumeWorker", command_id=command_sequence, command=command
-            ),
+        return self._rpc_request(
+            mock_control_input_channel, "ResumeWorker", command_sequence, EmptyRequest()
         )
-        return DCMElement(tag=mock_control_input_channel, payload=payload)
 
     @pytest.fixture
     def main_loop(self, input_queue, output_queue, mock_link):
@@ -851,62 +721,16 @@ class TestMainLoop:
         main_loop_thread.start()
 
         # can process AssignPort
-        input_queue.put(mock_assign_input_port)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-        input_queue.put(mock_assign_output_port)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddInputChannel
-        input_queue.put(mock_add_input_channel)
-
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddPartitioning
-        input_queue.put(mock_add_partitioning)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process InitializeExecutor
-        input_queue.put(mock_initialize_executor)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
+            mock_assign_input_port,
+            mock_assign_output_port,
+            mock_add_input_channel,
+            mock_add_partitioning,
+            mock_initialize_executor,
         )
 
         # can process a DataFrame
@@ -958,92 +782,36 @@ class TestMainLoop:
             state_version=worker_metrics_response.metrics.state_version,
         )
 
-        assert elem == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=1,
-                    return_value=ControlReturn(
-                        worker_metrics_response=WorkerMetricsResponse(metrics=metrics),
-                    ),
-                ),
+        assert elem == self._reply(
+            mock_control_output_channel,
+            1,
+            ControlReturn(
+                worker_metrics_response=WorkerMetricsResponse(metrics=metrics)
             ),
         )
 
         input_queue.put(mock_end_of_upstream)
         output_queue.disable_data(InternalQueue.DisableType.DISABLE_BY_PAUSE)
         # the input port should complete
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                control_invocation=ControlInvocation(
-                    method_name="PortCompleted",
-                    command_id=0,
-                    context=AsyncRpcContext(
-                        sender=ActorVirtualIdentity(name="dummy_worker_id"),
-                        receiver=ActorVirtualIdentity(name="COORDINATOR"),
-                    ),
-                    command=ControlRequest(
-                        port_completed_request=PortCompletedRequest(
-                            port_id=mock_link.to_port_id, input=True
-                        )
-                    ),
-                )
-            ),
+        assert output_queue.get() == self._expected_port_completed_dcm(
+            mock_control_output_channel, 0, mock_link.to_port_id, True
         )
 
         # the output port should complete
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                control_invocation=ControlInvocation(
-                    method_name="PortCompleted",
-                    command_id=1,
-                    context=AsyncRpcContext(
-                        sender=ActorVirtualIdentity(name="dummy_worker_id"),
-                        receiver=ActorVirtualIdentity(name="COORDINATOR"),
-                    ),
-                    command=ControlRequest(
-                        port_completed_request=PortCompletedRequest(
-                            port_id=PortIdentity(id=0), input=False
-                        )
-                    ),
-                )
-            ),
+        assert output_queue.get() == self._expected_port_completed_dcm(
+            mock_control_output_channel, 1, PortIdentity(id=0), False
         )
 
         # WorkerExecutionCompletedV2 should be triggered when workflow finishes
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                control_invocation=ControlInvocation(
-                    method_name="WorkerExecutionCompleted",
-                    command_id=2,
-                    context=AsyncRpcContext(
-                        sender=ActorVirtualIdentity(name="dummy_worker_id"),
-                        receiver=ActorVirtualIdentity(name="COORDINATOR"),
-                    ),
-                    command=ControlRequest(empty_request=EmptyRequest()),
-                )
-            ),
+        assert output_queue.get() == self._expected_worker_completed_dcm(
+            mock_control_output_channel
         )
 
         output_queue.enable_data(InternalQueue.DisableType.DISABLE_BY_PAUSE)
-        assert output_queue.get() == ECMElement(
-            tag=mock_data_output_channel,
-            payload=EmbeddedControlMessage(
-                EmbeddedControlMessageIdentity("EndChannel"),
-                EmbeddedControlMessageType.PORT_ALIGNMENT,
-                [],
-                {
-                    mock_data_output_channel.to_worker_id.name: ControlInvocation(
-                        "EndChannel",
-                        ControlRequest(empty_request=EmptyRequest()),
-                        AsyncRpcContext(ActorVirtualIdentity(), ActorVirtualIdentity()),
-                        -1,
-                    )
-                },
-            ),
+        assert output_queue.get() == self._channel_ecm(
+            mock_data_output_channel,
+            "EndChannel",
+            EmbeddedControlMessageType.PORT_ALIGNMENT,
         )
 
         # can process ReturnInvocation
@@ -1092,61 +860,16 @@ class TestMainLoop:
         main_loop_thread.start()
 
         # can process AssignPort
-        input_queue.put(mock_assign_input_port)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-        input_queue.put(mock_assign_output_port)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddInputChannel
-        input_queue.put(mock_add_input_channel)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddPartitioning
-        input_queue.put(mock_add_partitioning)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process InitializeExecutor
-        input_queue.put(mock_initialize_batch_count_executor)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
+            mock_assign_input_port,
+            mock_assign_output_port,
+            mock_add_input_channel,
+            mock_add_partitioning,
+            mock_initialize_batch_count_executor,
         )
         executor = main_loop.context.executor_manager.executor
         output_data_elements = []
@@ -1284,61 +1007,16 @@ class TestMainLoop:
         main_loop_thread.start()
 
         # can process AssignPort
-        input_queue.put(mock_assign_input_port_binary)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-        input_queue.put(mock_assign_output_port_binary)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddInputChannel
-        input_queue.put(mock_add_input_channel)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddPartitioning
-        input_queue.put(mock_add_partitioning)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process InitializeExecutor
-        input_queue.put(mock_initialize_executor)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
+            mock_assign_input_port_binary,
+            mock_assign_output_port_binary,
+            mock_add_input_channel,
+            mock_add_partitioning,
+            mock_initialize_executor,
         )
 
         input_queue.put(mock_binary_data_element)
@@ -1355,6 +1033,41 @@ class TestMainLoop:
         reraise()
 
     @staticmethod
+    def _reply(channel, command_id, value):
+        return DCMElement(
+            tag=channel,
+            payload=DirectControlMessagePayloadV2(
+                return_invocation=ReturnInvocation(
+                    command_id=command_id, return_value=value
+                )
+            ),
+        )
+
+    @staticmethod
+    def _setup_worker(input_queue, output_queue, reply_channel, command_id, *requests):
+        for request in requests:
+            input_queue.put(request)
+            assert output_queue.get() == TestMainLoop._reply(
+                reply_channel, command_id, ControlReturn(empty_return=EmptyReturn())
+            )
+
+    @staticmethod
+    def _expect_state_reply(output_queue, reply_channel, command_id, state):
+        reply = output_queue.get()
+        # The version is a positive logical clock. Its exact value is tested in StateManager.
+        state_version = reply.payload.return_invocation.return_value.worker_state_response.state_version
+        assert state_version > 0
+        assert reply == TestMainLoop._reply(
+            reply_channel,
+            command_id,
+            ControlReturn(
+                worker_state_response=WorkerStateResponse(
+                    state, state_version=state_version
+                )
+            ),
+        )
+
+    @staticmethod
     def send_pause(
         command_sequence,
         input_queue,
@@ -1363,24 +1076,11 @@ class TestMainLoop:
         output_queue,
     ):
         input_queue.put(mock_pause)
-        elem = output_queue.get()
-        # version is the worker's logical state clock; read it from the actual
-        # report rather than pinning a brittle count (covered by StateManager tests).
-        state_version = elem.payload.return_invocation.return_value.worker_state_response.state_version
-        # a missing/dropped version would echo through the read-back; guard it
-        assert state_version > 0
-        assert elem == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(
-                        worker_state_response=WorkerStateResponse(
-                            WorkerState.PAUSED, state_version=state_version
-                        )
-                    ),
-                )
-            ),
+        TestMainLoop._expect_state_reply(
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
+            WorkerState.PAUSED,
         )
 
     @staticmethod
@@ -1392,24 +1092,11 @@ class TestMainLoop:
         output_queue,
     ):
         input_queue.put(mock_resume)
-        elem = output_queue.get()
-        # version is the worker's logical state clock; read it from the actual
-        # report rather than pinning a brittle count (covered by StateManager tests).
-        state_version = elem.payload.return_invocation.return_value.worker_state_response.state_version
-        # a missing/dropped version would echo through the read-back; guard it
-        assert state_version > 0
-        assert elem == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(
-                        worker_state_response=WorkerStateResponse(
-                            WorkerState.RUNNING, state_version=state_version
-                        )
-                    ),
-                )
-            ),
+        TestMainLoop._expect_state_reply(
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
+            WorkerState.RUNNING,
         )
 
     @pytest.mark.timeout(2)
@@ -1491,61 +1178,16 @@ class TestMainLoop:
         main_loop_thread.start()
 
         # can process AssignPort
-        input_queue.put(mock_assign_input_port_binary)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-        input_queue.put(mock_assign_output_port_binary)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddInputChannel
-        input_queue.put(mock_add_input_channel)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process AddPartitioning
-        input_queue.put(mock_add_partitioning)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
-        )
-
-        # can process InitializeExecutor
-        input_queue.put(mock_initialize_executor)
-        assert output_queue.get() == DCMElement(
-            tag=mock_control_output_channel,
-            payload=DirectControlMessagePayloadV2(
-                return_invocation=ReturnInvocation(
-                    command_id=command_sequence,
-                    return_value=ControlReturn(empty_return=EmptyReturn()),
-                )
-            ),
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
+            mock_assign_input_port_binary,
+            mock_assign_output_port_binary,
+            mock_add_input_channel,
+            mock_add_partitioning,
+            mock_initialize_executor,
         )
 
         scope = [mock_control_input_channel, mock_data_input_channel]
@@ -1619,6 +1261,23 @@ class TestMainLoop:
         ] == b"pickle    " + pickle.dumps(mock_binary_tuple["test-1"])
         reraise()
 
+    def _capture_saved_states(self, main_loop, monkeypatch, output_channel=None):
+        saved_states: list[State] = []
+
+        def emit_state(state, loop_counter, *_):
+            if output_channel is None:
+                return []
+            return [(output_channel.to_worker_id, StateFrame(state))]
+
+        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
+        monkeypatch.setattr(main_loop.context.output_manager, "emit_state", emit_state)
+        monkeypatch.setattr(
+            main_loop.context.output_manager,
+            "save_state_to_storage_if_needed",
+            lambda state, loop_counter, *_: saved_states.append(state),
+        )
+        return saved_states
+
     @pytest.mark.timeout(2)
     def test_process_input_state_persists_output_state_to_storage(
         self,
@@ -1634,20 +1293,9 @@ class TestMainLoop:
             def process_state(state: State, port: int) -> State:
                 return State({"value": state["value"] + 1, "port": port})
 
-        saved_states: list[State] = []
         main_loop.context.executor_manager.executor = DummyExecutor()
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, loop_counter, *_: [
-                (mock_data_output_channel.to_worker_id, StateFrame(state))
-            ],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, loop_counter, *_: saved_states.append(state),
+        saved_states = self._capture_saved_states(
+            main_loop, monkeypatch, mock_data_output_channel
         )
 
         def fake_switch_context():
@@ -1695,20 +1343,9 @@ class TestMainLoop:
                 # was forwarded.
                 return State({**on_start_state, "port": port})
 
-        saved_states: list[State] = []
         main_loop.context.executor_manager.executor = DummyExecutor()
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, loop_counter, *_: [
-                (mock_data_output_channel.to_worker_id, StateFrame(state))
-            ],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, loop_counter, *_: saved_states.append(state),
+        saved_states = self._capture_saved_states(
+            main_loop, monkeypatch, mock_data_output_channel
         )
         # _send_ecm_to_data_channels touches output_manager state we don't
         # set up here; for this test the ECM forwarding is irrelevant -- the
@@ -1763,18 +1400,7 @@ class TestMainLoop:
         # When the executor returns no output state (process_state returned
         # None), save_state_to_storage_if_needed must not be called -- no
         # state means nothing to materialize.
-        save_calls: list[State] = []
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "emit_state",
-            lambda state, loop_counter, *_: [],
-        )
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "save_state_to_storage_if_needed",
-            lambda state, loop_counter, *_: save_calls.append(state),
-        )
+        save_calls = self._capture_saved_states(main_loop, monkeypatch)
         # Pretend DataProc consumed the input but produced no output.
         monkeypatch.setattr(main_loop, "_switch_context", lambda: None)
 
@@ -1809,23 +1435,17 @@ class TestMainLoop:
         # produces an additional output via produce_state_on_finish.
         main_loop_thread.start()
 
-        for setup_msg in [
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
             mock_assign_input_port,
             mock_assign_output_port,
             mock_add_input_channel,
             mock_add_partitioning,
             mock_initialize_executor,
-        ]:
-            input_queue.put(setup_msg)
-            assert output_queue.get() == DCMElement(
-                tag=mock_control_output_channel,
-                payload=DirectControlMessagePayloadV2(
-                    return_invocation=ReturnInvocation(
-                        command_id=command_sequence,
-                        return_value=ControlReturn(empty_return=EmptyReturn()),
-                    )
-                ),
-            )
+        )
 
         # Going through the InitializeExecutor RPC above sets up the rest of
         # the worker state (output schema, partitioning bookkeeping). Swap
@@ -1912,23 +1532,17 @@ class TestMainLoop:
         # every state's processed output in order.
         main_loop_thread.start()
 
-        for setup_msg in [
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
             mock_assign_input_port,
             mock_assign_output_port,
             mock_add_input_channel,
             mock_add_partitioning,
             mock_initialize_executor,
-        ]:
-            input_queue.put(setup_msg)
-            assert output_queue.get() == DCMElement(
-                tag=mock_control_output_channel,
-                payload=DirectControlMessagePayloadV2(
-                    return_invocation=ReturnInvocation(
-                        command_id=command_sequence,
-                        return_value=ControlReturn(empty_return=EmptyReturn()),
-                    )
-                ),
-            )
+        )
 
         main_loop.context.executor_manager.executor = state_processing_executor
 
@@ -1996,23 +1610,17 @@ class TestMainLoop:
 
         main_loop_thread.start()
 
-        for setup_msg in [
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
             mock_assign_input_port,
             mock_assign_output_port,
             mock_add_input_channel,
             mock_add_partitioning,
             mock_initialize_executor,
-        ]:
-            input_queue.put(setup_msg)
-            assert output_queue.get() == DCMElement(
-                tag=mock_control_output_channel,
-                payload=DirectControlMessagePayloadV2(
-                    return_invocation=ReturnInvocation(
-                        command_id=command_sequence,
-                        return_value=ControlReturn(empty_return=EmptyReturn()),
-                    )
-                ),
-            )
+        )
 
         main_loop.context.executor_manager.executor = LoopVariableReader()
 
@@ -2075,23 +1683,17 @@ class TestMainLoop:
 
         main_loop_thread.start()
 
-        for setup_msg in [
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
             mock_assign_input_port,
             mock_assign_output_port,
             mock_add_input_channel,
             mock_add_partitioning,
             mock_initialize_executor,
-        ]:
-            input_queue.put(setup_msg)
-            assert output_queue.get() == DCMElement(
-                tag=mock_control_output_channel,
-                payload=DirectControlMessagePayloadV2(
-                    return_invocation=ReturnInvocation(
-                        command_id=command_sequence,
-                        return_value=ControlReturn(empty_return=EmptyReturn()),
-                    )
-                ),
-            )
+        )
 
         main_loop.context.executor_manager.executor = BoundTextReader()
 
@@ -2159,25 +1761,6 @@ class TestMainLoop:
         )
 
     @staticmethod
-    def _forwarded_ecm(mock_data_output_channel, method_name, alignment):
-        return ECMElement(
-            tag=mock_data_output_channel,
-            payload=EmbeddedControlMessage(
-                EmbeddedControlMessageIdentity(method_name),
-                alignment,
-                [],
-                {
-                    mock_data_output_channel.to_worker_id.name: ControlInvocation(
-                        method_name,
-                        ControlRequest(empty_request=EmptyRequest()),
-                        AsyncRpcContext(ActorVirtualIdentity(), ActorVirtualIdentity()),
-                        -1,
-                    )
-                },
-            ),
-        )
-
-    @staticmethod
     def _drain_until(output_queue, done, timeout=15.0):
         # Non-blocking drain of the output queue against a deadline. A
         # regression that deadlocks the MainLoop/DataProcessor handshake never
@@ -2234,23 +1817,17 @@ class TestMainLoop:
         main_loop_thread.daemon = True
         main_loop_thread.start()
 
-        for setup_msg in [
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
             mock_assign_input_port,
             mock_assign_output_port,
             mock_add_input_channel,
             mock_add_partitioning,
             mock_initialize_executor,
-        ]:
-            input_queue.put(setup_msg)
-            assert output_queue.get() == DCMElement(
-                tag=mock_control_output_channel,
-                payload=DirectControlMessagePayloadV2(
-                    return_invocation=ReturnInvocation(
-                        command_id=command_sequence,
-                        return_value=ControlReturn(empty_return=EmptyReturn()),
-                    )
-                ),
-            )
+        )
 
         # The worker is READY here and never enters RUNNING (no data element).
         assert main_loop.context.state_manager.confirm_state(WorkerState.READY)
@@ -2290,7 +1867,7 @@ class TestMainLoop:
 
         # Both ECMs are forwarded downstream on the data output channel.
         assert (
-            self._forwarded_ecm(
+            self._channel_ecm(
                 mock_data_output_channel,
                 "StartChannel",
                 EmbeddedControlMessageType.NO_ALIGNMENT,
@@ -2298,7 +1875,7 @@ class TestMainLoop:
             in collected
         )
         assert (
-            self._forwarded_ecm(
+            self._channel_ecm(
                 mock_data_output_channel,
                 "EndChannel",
                 EmbeddedControlMessageType.PORT_ALIGNMENT,
@@ -2353,7 +1930,11 @@ class TestMainLoop:
         main_loop_thread.daemon = True
         main_loop_thread.start()
 
-        for setup_msg in [
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
             mock_assign_input_port,
             mock_assign_second_input_port,
             mock_assign_output_port,
@@ -2361,17 +1942,7 @@ class TestMainLoop:
             mock_add_second_input_channel,
             mock_add_partitioning,
             mock_initialize_port_columns_executor,
-        ]:
-            input_queue.put(setup_msg)
-            assert output_queue.get() == DCMElement(
-                tag=mock_control_output_channel,
-                payload=DirectControlMessagePayloadV2(
-                    return_invocation=ReturnInvocation(
-                        command_id=command_sequence,
-                        return_value=ControlReturn(empty_return=EmptyReturn()),
-                    )
-                ),
-            )
+        )
 
         input_queue.put(mock_start_channel)
         input_queue.put(mock_data_element)
@@ -2436,23 +2007,17 @@ class TestMainLoop:
         main_loop_thread.daemon = True
         main_loop_thread.start()
 
-        for setup_msg in [
+        self._setup_worker(
+            input_queue,
+            output_queue,
+            mock_control_output_channel,
+            command_sequence,
             mock_assign_input_port,
             mock_assign_output_port,
             mock_add_input_channel,
             mock_add_partitioning,
             mock_initialize_empty_on_finish_executor,
-        ]:
-            input_queue.put(setup_msg)
-            assert output_queue.get() == DCMElement(
-                tag=mock_control_output_channel,
-                payload=DirectControlMessagePayloadV2(
-                    return_invocation=ReturnInvocation(
-                        command_id=command_sequence,
-                        return_value=ControlReturn(empty_return=EmptyReturn()),
-                    )
-                ),
-            )
+        )
 
         # The loaded executor must be our zero-yield-on_finish operator, not a
         # stale cached class from another test.
@@ -2499,7 +2064,7 @@ class TestMainLoop:
 
         # The EndChannel ECM is forwarded downstream on the data output channel.
         assert (
-            self._forwarded_ecm(
+            self._channel_ecm(
                 mock_data_output_channel,
                 "EndChannel",
                 EmbeddedControlMessageType.PORT_ALIGNMENT,
@@ -2508,6 +2073,39 @@ class TestMainLoop:
         )
 
         reraise()
+
+    @pytest.fixture
+    def console_msgs(self, main_loop, monkeypatch):
+        messages = []
+        monkeypatch.setattr(main_loop, "_send_console_message", messages.append)
+        return messages
+
+    @pytest.fixture
+    def pauses(self, main_loop, monkeypatch):
+        reasons = []
+
+        def record_pause(pause_type, change_state=True):
+            reasons.append(pause_type)
+
+        monkeypatch.setattr(main_loop.context.pause_manager, "pause", record_pause)
+        return reasons
+
+    @staticmethod
+    def _only_error(messages):
+        errors = [m for m in messages if m.msg_type == ConsoleMessageType.ERROR]
+        assert len(errors) == 1
+        return errors[0]
+
+    @staticmethod
+    def _console_print(title):
+        return ConsoleMessage(
+            worker_id="dummy_worker_id",
+            timestamp=current_time_in_local_timezone(),
+            msg_type=ConsoleMessageType.PRINT,
+            source="pytest",
+            title=title,
+            message="",
+        )
 
     @pytest.mark.timeout(2)
     def test_console_message_rpc_fires_before_exception_pause(
@@ -2563,7 +2161,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(2)
     def test_complete_reports_loopend_condition_error_instead_of_crashing(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, console_msgs, pauses
     ):
         # A user condition error must hold the region before any port completes.
         class _BoomLoopEnd(LoopEndOperator):
@@ -2580,17 +2178,7 @@ class TestMainLoop:
         executor = _BoomLoopEnd()
         main_loop.context.executor_manager.executor = executor
 
-        console_msgs = []
-        pauses = []
         jumped = []
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
-        )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: pauses.append(pause_type),
-        )
         monkeypatch.setattr(
             main_loop, "_jump_to_loop_start", lambda *args: jumped.append(True)
         )
@@ -2611,14 +2199,13 @@ class TestMainLoop:
         assert not executor.closed, "must return before completing the worker"
         assert main_loop.context.exception_manager.has_exception()
         assert pauses == [PauseType.EXCEPTION_PAUSE]
-        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
-        assert len(error_msgs) == 1
-        assert "ValueError" in error_msgs[0].title
-        assert "name 'i' is not defined" in error_msgs[0].title
+        error = self._only_error(console_msgs)
+        assert "ValueError" in error.title
+        assert "name 'i' is not defined" in error.title
 
     @pytest.mark.timeout(2)
     def test_complete_reports_loopback_write_error_instead_of_crashing(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, console_msgs, pauses
     ):
         # A failed checkpoint leaves the worker paused before it can request a jump.
         class _JumpingLoopEnd(LoopEndOperator):
@@ -2637,17 +2224,6 @@ class TestMainLoop:
         main_loop.context.executor_manager.executor = executor
         main_loop._loop_start_id = "loop-start-1"
         main_loop.context.loop_start_port_uris = {"loop-start-1": "vfs:///x"}
-
-        console_msgs = []
-        pauses = []
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
-        )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: pauses.append(pause_type),
-        )
 
         class _Doc:
             def replace_one(self, item):
@@ -2673,13 +2249,12 @@ class TestMainLoop:
         assert not executor.closed, "must return before completing the worker"
         assert main_loop.context.exception_manager.has_exception()
         assert pauses == [PauseType.EXCEPTION_PAUSE]
-        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
-        assert len(error_msgs) == 1
-        assert "iceberg commit failed" in error_msgs[0].title
+        error = self._only_error(console_msgs)
+        assert "iceberg commit failed" in error.title
 
     @pytest.mark.timeout(2)
     def test_emit_and_save_state_reports_error_instead_of_killing_thread(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, console_msgs, pauses
     ):
         # State serialization (state.to_tuple -> to_json) runs on the main loop
         # thread inside _emit_and_save_state, outside DataProcessor's guarded
@@ -2689,16 +2264,6 @@ class TestMainLoop:
         # thread, hanging the workflow with no operator-facing error. It must be
         # reported like a UDF error (exception manager + ERROR console message +
         # EXCEPTION_PAUSE) instead.
-        console_msgs = []
-        pauses = []
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
-        )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: pauses.append(pause_type),
-        )
         monkeypatch.setattr(
             main_loop.context.output_manager, "emit_state", lambda *a, **k: []
         )
@@ -2717,9 +2282,8 @@ class TestMainLoop:
 
         assert main_loop.context.exception_manager.has_exception()
         assert pauses == [PauseType.EXCEPTION_PAUSE]
-        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
-        assert len(error_msgs) == 1
-        assert "not JSON serializable" in error_msgs[0].title
+        error = self._only_error(console_msgs)
+        assert "not JSON serializable" in error.title
 
     @pytest.mark.timeout(2)
     def test_end_channel_holds_region_when_state_emit_fails(
@@ -2730,8 +2294,6 @@ class TestMainLoop:
         # RPCs would let the coordinator mark the region complete despite the
         # reported error (port-based region completion). The guard holds the
         # region so the reported error is not a false success.
-        completed = []
-        port_completed_calls = []
 
         def _boom_process_input_state(*args, **kwargs):
             # Simulate a reported state-emit failure on the main loop thread.
@@ -2742,15 +2304,8 @@ class TestMainLoop:
                 main_loop._check_exception()
 
         monkeypatch.setattr(main_loop, "process_input_state", _boom_process_input_state)
-        monkeypatch.setattr(main_loop, "process_input_tuple", lambda: None)
-        monkeypatch.setattr(main_loop, "complete", lambda: completed.append(True))
-
-        class _Coordinator:
-            def port_completed(self, request):
-                port_completed_calls.append(request)
-
-        monkeypatch.setattr(
-            main_loop._async_rpc_client, "coordinator_stub", lambda: _Coordinator()
+        port_completed_calls, completed = self._capture_end_channel_completion(
+            main_loop, monkeypatch
         )
         monkeypatch.setattr(
             main_loop.context.pause_manager,
@@ -2772,7 +2327,7 @@ class TestMainLoop:
     # the runtime (_process_state_frame) owns the +1/-1. On the nested
     # pass-through branches the operator must be skipped entirely.
 
-    def _capture_state_emit(self, main_loop, monkeypatch):
+    def _capture_state_emit(self, main_loop, monkeypatch, *, no_output_state=False):
         """Stub emit/save/switch/reset; return (emitted, switched, reset_calls).
 
         Each `emitted` entry is (state, loop_counter, loop_start_id) so tests
@@ -2807,6 +2362,12 @@ class TestMainLoop:
             "save_state_to_storage_if_needed",
             lambda state, loop_counter, loop_start_id="": None,
         )
+        if no_output_state:
+            monkeypatch.setattr(
+                main_loop.context.state_processing_manager,
+                "get_output_state",
+                lambda: None,
+            )
         return emitted, switched, reset_calls
 
     def test_loopstart_reentry_increments_counter_and_skips_operator(
@@ -2854,12 +2415,7 @@ class TestMainLoop:
         executor = StubLoopStart()
         main_loop.context.executor_manager.executor = executor
         emitted, switched, reset_calls = self._capture_state_emit(
-            main_loop, monkeypatch
-        )
-        monkeypatch.setattr(
-            main_loop.context.state_processing_manager,
-            "get_output_state",
-            lambda: None,
+            main_loop, monkeypatch, no_output_state=True
         )
 
         main_loop._process_state_frame(
@@ -2943,14 +2499,9 @@ class TestMainLoop:
         # State's keys, never the envelope names.
         executor = _FalseLoopEnd()
         main_loop.context.executor_manager.executor = executor
-        emitted, switched, reset_calls = self._capture_state_emit(
-            main_loop, monkeypatch
-        )
         # No output from the operator -> no emit work after consume.
-        monkeypatch.setattr(
-            main_loop.context.state_processing_manager,
-            "get_output_state",
-            lambda: None,
+        emitted, switched, reset_calls = self._capture_state_emit(
+            main_loop, monkeypatch, no_output_state=True
         )
         # Stub the runtime's table read (the real one opens the Loop Start's
         # input-port materialization; pinned by the jump/read URI tests).
@@ -3131,7 +2682,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(2)
     def test_end_channel_holds_the_region_when_only_unstamped_states_arrived(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, console_msgs
     ):
         # Collecting unstamped states is right for a body operator's own
         # boundary state, but it must not hide the symptom of a LOST stamp:
@@ -3146,26 +2697,13 @@ class TestMainLoop:
         main_loop.context.executor_manager.executor = executor
         self._capture_state_emit(main_loop, monkeypatch)
 
-        completed = []
-        port_completed_calls = []
-        console_msgs = []
-        monkeypatch.setattr(main_loop, "process_input_tuple", lambda: None)
-        monkeypatch.setattr(main_loop, "complete", lambda: completed.append(True))
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
+        port_completed_calls, completed = self._capture_end_channel_completion(
+            main_loop, monkeypatch
         )
         monkeypatch.setattr(
             main_loop.context.pause_manager,
             "pause",
             lambda pause_type, change_state=True: None,
-        )
-
-        class _Coordinator:
-            def port_completed(self, request):
-                port_completed_calls.append(request)
-
-        monkeypatch.setattr(
-            main_loop._async_rpc_client, "coordinator_stub", lambda: _Coordinator()
         )
 
         # The loop's own state arrives with its stamp lost upstream.
@@ -3178,9 +2716,8 @@ class TestMainLoop:
         main_loop._process_end_channel()
 
         assert main_loop.context.exception_manager.has_exception()
-        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
-        assert len(error_msgs) == 1
-        assert "loop envelope was lost upstream" in error_msgs[0].title
+        error = self._only_error(console_msgs)
+        assert "loop envelope was lost upstream" in error.title
         assert port_completed_calls == [], "no port may be reported complete"
         assert completed == [], "the worker must not complete"
 
@@ -3195,12 +2732,7 @@ class TestMainLoop:
             main_loop.context.executor_manager.executor = executor
             main_loop._took_unstamped_state = False
             main_loop._loop_start_id = ""
-            self._capture_state_emit(main_loop, monkeypatch)
-            monkeypatch.setattr(
-                main_loop.context.state_processing_manager,
-                "get_output_state",
-                lambda: None,
-            )
+            self._capture_state_emit(main_loop, monkeypatch, no_output_state=True)
 
             body = StateFrame(
                 State({"note": "from-body-op"}), loop_counter=0, loop_start_id=""
@@ -3396,7 +2928,7 @@ class TestMainLoop:
         [pytest.param(1, 2, id="1-and-2"), pytest.param(False, 0, id="false-and-0")],
     )
     def test_a_loops_state_that_gives_a_name_another_value_fails_on_arrival(
-        self, main_loop, monkeypatch, first, second
+        self, main_loop, monkeypatch, pauses, first, second
     ):
         # Two states of one loop give x two values at one depth, also False
         # and 0, which Python's == takes for one value but JSON and a JVM
@@ -3407,12 +2939,7 @@ class TestMainLoop:
         main_loop.context.executor_manager.executor = executor
         monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
         monkeypatch.setattr(main_loop, "_send_console_message", lambda msg: None)
-        pauses, sent = [], []
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: pauses.append(pause_type),
-        )
+        sent = []
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "emit_state",
@@ -4920,7 +4447,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(2)
     def test_complete_flushes_prints_from_the_user_condition(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, console_msgs
     ):
         # The worker must flush prints captured during the condition before shutting down.
         # Mirrors LoopEndOpDesc.generatePythonCode: the user's text goes
@@ -4942,10 +4469,6 @@ class TestMainLoop:
         executor.run_update("pass", State())
         main_loop.context.executor_manager.executor = executor
 
-        console_msgs = []
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
-        )
         monkeypatch.setattr(main_loop.data_processor, "stop", lambda: None)
         monkeypatch.setattr(
             main_loop.context.state_manager, "transit_to", lambda state: None
@@ -5071,7 +4594,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(2)
     def test_end_channel_holds_the_region_when_the_deferred_consume_fails(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, console_msgs
     ):
         # The deferred consume runs the table read and the user's `update`.
         # Both can fail, and the failure must hold the region: complete() is
@@ -5095,14 +4618,9 @@ class TestMainLoop:
             main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
         )
 
-        completed = []
-        port_completed_calls = []
-        console_msgs = []
         monkeypatch.setattr(main_loop, "process_input_state", lambda *a, **k: None)
-        monkeypatch.setattr(main_loop, "process_input_tuple", lambda: None)
-        monkeypatch.setattr(main_loop, "complete", lambda: completed.append(True))
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
+        port_completed_calls, completed = self._capture_end_channel_completion(
+            main_loop, monkeypatch
         )
         monkeypatch.setattr(
             main_loop.context.pause_manager,
@@ -5110,20 +4628,11 @@ class TestMainLoop:
             lambda pause_type, change_state=True: None,
         )
 
-        class _Coordinator:
-            def port_completed(self, request):
-                port_completed_calls.append(request)
-
-        monkeypatch.setattr(
-            main_loop._async_rpc_client, "coordinator_stub", lambda: _Coordinator()
-        )
-
         main_loop._process_end_channel()
 
         assert main_loop.context.exception_manager.has_exception()
-        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
-        assert len(error_msgs) == 1
-        assert "name 'i' is not defined" in error_msgs[0].title
+        error = self._only_error(console_msgs)
+        assert "name 'i' is not defined" in error.title
         assert port_completed_calls == [], "no port may be reported complete"
         assert completed == [], "the worker must not complete"
 
@@ -5422,7 +4931,14 @@ class TestMainLoop:
         ids=["read-raises", "no-row", "two-rows"],
     )
     def test_loopstart_continuation_pauses_when_its_checkpoint_cannot_be_read(
-        self, main_loop, monkeypatch, mock_raw_schema, checkpoint, error
+        self,
+        main_loop,
+        monkeypatch,
+        console_msgs,
+        pauses,
+        mock_raw_schema,
+        checkpoint,
+        error,
     ):
         # A continuation takes its variables only from a checkpoint of exactly
         # one row. Otherwise the Loop Start reports the error and pauses before
@@ -5440,23 +4956,11 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop, "process_input_state", lambda *a, **k: emitted.append(True)
         )
-        console_msgs = []
-        pauses = []
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
-        )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: pauses.append(pause_type),
-        )
-
         main_loop._process_end_channel()
 
         assert pauses == [PauseType.EXCEPTION_PAUSE]
-        error_msgs = [m for m in console_msgs if m.msg_type == ConsoleMessageType.ERROR]
-        assert len(error_msgs) == 1
-        assert error in error_msgs[0].title
+        reported = self._only_error(console_msgs)
+        assert error in reported.title
         assert emitted == [], "the Loop Start must not emit its variables"
         assert (ports, closed, completed) == ([], [], [])
         assert executor.state == State({"i": 0})
@@ -5674,21 +5178,11 @@ class TestMainLoop:
         main_loop.context.input_manager.register_input(channel_id, port_id)
         return channel_id
 
-    def _capture_end_channel_effects(self, main_loop, monkeypatch):
-        """Stub out everything _process_end_channel does apart from the
-        completion decision itself, and return
-        (port_completed_calls, closed, completed)."""
+    def _capture_end_channel_completion(self, main_loop, monkeypatch):
         port_completed_calls = []
-        closed = []
         completed = []
-        monkeypatch.setattr(main_loop, "process_input_state", lambda *a, **k: None)
         monkeypatch.setattr(main_loop, "process_input_tuple", lambda: None)
         monkeypatch.setattr(main_loop, "complete", lambda: completed.append(True))
-        monkeypatch.setattr(
-            main_loop.context.output_manager,
-            "close_port_storage_writers",
-            lambda: closed.append(True),
-        )
 
         class _Coordinator:
             def port_completed(self, request):
@@ -5696,6 +5190,22 @@ class TestMainLoop:
 
         monkeypatch.setattr(
             main_loop._async_rpc_client, "coordinator_stub", lambda: _Coordinator()
+        )
+        return port_completed_calls, completed
+
+    def _capture_end_channel_effects(self, main_loop, monkeypatch):
+        """Stub out everything _process_end_channel does apart from the
+        completion decision itself, and return
+        (port_completed_calls, closed, completed)."""
+        closed = []
+        monkeypatch.setattr(main_loop, "process_input_state", lambda *a, **k: None)
+        port_completed_calls, completed = self._capture_end_channel_completion(
+            main_loop, monkeypatch
+        )
+        monkeypatch.setattr(
+            main_loop.context.output_manager,
+            "close_port_storage_writers",
+            lambda: closed.append(True),
         )
         return port_completed_calls, closed, completed
 
@@ -5971,14 +5481,7 @@ class TestMainLoop:
         # all stub that method off the instance, so nothing pins the RPC it
         # actually makes. Let the real method run and read the resulting
         # control message off the output queue.
-        msg = ConsoleMessage(
-            worker_id="dummy_worker_id",
-            timestamp=current_time_in_local_timezone(),
-            msg_type=ConsoleMessageType.PRINT,
-            source="pytest",
-            title="hello from the operator",
-            message="",
-        )
+        msg = self._console_print("hello from the operator")
         main_loop.context.console_message_manager.put_message(msg)
 
         main_loop._check_and_report_console_messages(force_flush=True)
@@ -6014,7 +5517,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(5)
     def test_debug_event_is_reported_as_a_debugger_message_and_pauses_the_worker(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, console_msgs
     ):
         # pdb writes its output into a SingleBlockingIO that the worker polls
         # after every context switch. An event there has to reach the frontend
@@ -6023,11 +5526,7 @@ class TestMainLoop:
         # past it. The buffered prints have to go out on the same beat: the
         # worker is about to stop, so anything still sitting in the console
         # buffer when the pause lands would stay invisible until a resume.
-        console_msgs = []
         pauses = []
-        monkeypatch.setattr(
-            main_loop, "_send_console_message", lambda msg: console_msgs.append(msg)
-        )
         # The stub RECORDS change_state instead of dropping it: that kwarg is
         # what decides whether the worker actually reports itself PAUSED
         # (pause_manager.py:59-62 gates transit_to(WorkerState.PAUSED) on it).
@@ -6043,14 +5542,7 @@ class TestMainLoop:
                 (pause_type, change_state)
             ),
         )
-        buffered_print = ConsoleMessage(
-            worker_id="dummy_worker_id",
-            timestamp=current_time_in_local_timezone(),
-            msg_type=ConsoleMessageType.PRINT,
-            source="pytest",
-            title="printed just before the breakpoint",
-            message="",
-        )
+        buffered_print = self._console_print("printed just before the breakpoint")
         main_loop.context.console_message_manager.put_message(buffered_print)
         # flush() is what makes the buffered text readable; without it
         # has_debug_event() stays False and readline() would block.
