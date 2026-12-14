@@ -32,37 +32,27 @@ object JupyterProbe {
     * tell a healthy pod from one whose token no longer matches the derived value. Probes
     * an endpoint that requires authentication, so 403 means the token is wrong.
     */
-  def isAuthorized(internalUrl: String, token: String): Boolean = {
-    var conn: HttpURLConnection = null
-    try {
-      conn = new URL(s"$internalUrl/api/contents")
-        .openConnection()
-        .asInstanceOf[HttpURLConnection]
-      conn.setRequestMethod("GET")
-      conn.setRequestProperty("Authorization", s"token $token")
-      conn.setConnectTimeout(timeoutMillis)
-      conn.setReadTimeout(timeoutMillis)
-      conn.getResponseCode == 200
-    } catch {
-      case NonFatal(_) => false
-    } finally {
-      if (conn != null) conn.disconnect()
-    }
-  }
+  def isAuthorized(internalUrl: String, token: String): Boolean =
+    checkStatus(s"$internalUrl/api/contents", Some(s"token $token"))(_ == 200)
 
   /**
     * Whether Jupyter answers on `internalUrl`. /api returns the server version without a
     * token, so 403 counts as reachable: the server is up and merely refusing the request.
     */
-  def isAvailable(internalUrl: String): Boolean = {
+  def isAvailable(internalUrl: String): Boolean =
+    checkStatus(s"$internalUrl/api", None)(status => status == 200 || status == 403)
+
+  private def checkStatus(url: String, authorization: Option[String])(
+      acceptsStatus: Int => Boolean
+  ): Boolean = {
     var conn: HttpURLConnection = null
     try {
-      conn = new URL(s"$internalUrl/api").openConnection().asInstanceOf[HttpURLConnection]
+      conn = new URL(url).openConnection().asInstanceOf[HttpURLConnection]
       conn.setRequestMethod("GET")
+      authorization.foreach(value => conn.setRequestProperty("Authorization", value))
       conn.setConnectTimeout(timeoutMillis)
       conn.setReadTimeout(timeoutMillis)
-      val status = conn.getResponseCode
-      status == 200 || status == 403
+      acceptsStatus(conn.getResponseCode)
     } catch {
       case NonFatal(_) => false
     } finally {

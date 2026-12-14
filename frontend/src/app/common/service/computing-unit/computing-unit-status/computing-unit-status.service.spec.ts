@@ -18,7 +18,6 @@
  */
 
 import { TestBed } from "@angular/core/testing";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { HttpErrorResponse } from "@angular/common/http";
 import { of, throwError } from "rxjs";
 import { ComputingUnitStatusService } from "./computing-unit-status.service";
@@ -69,7 +68,6 @@ describe("ComputingUnitStatusService", () => {
     };
 
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
       providers: [
         { provide: WorkflowComputingUnitManagingService, useValue: managingStub },
         { provide: UserService, useClass: StubUserService },

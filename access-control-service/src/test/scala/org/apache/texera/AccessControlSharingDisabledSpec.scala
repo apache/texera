@@ -23,7 +23,7 @@ import jakarta.ws.rs.core.{HttpHeaders, MultivaluedHashMap, Response, UriInfo}
 import org.apache.texera.auth.JwtAuth
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.common.config.ComputingUnitConfig
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.enums.{
   PrivilegeEnum,
   UserRoleEnum,
@@ -41,9 +41,6 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
 }
 import org.apache.texera.service.resource.AccessControlResource
 import org.mockito.Mockito._
-import org.scalatest.BeforeAndAfterAll
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import java.util
@@ -53,11 +50,7 @@ import java.util
   * "*SharingDisabledSpec" in its own JVM without COMPUTING_UNIT_SHARING_ENABLED; the first case
   * guards that, so this suite fails loudly instead of passing against a sharing-enabled JVM.
   */
-class AccessControlSharingDisabledSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+class AccessControlSharingDisabledSpec extends DatabaseFlatSpec() {
 
   private def makeUser(uid: Int, name: String): User = {
     val user = new User()
@@ -82,8 +75,7 @@ class AccessControlSharingDisabledSpec
     cu
   }
 
-  override protected def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
+  override protected def onBeforeAll(): Unit = {
     val config = getDSLContext.configuration()
     new UserDao(config).insert(owner)
     new UserDao(config).insert(grantee)
@@ -91,8 +83,6 @@ class AccessControlSharingDisabledSpec
     new ComputingUnitUserAccessDao(config)
       .insert(new ComputingUnitUserAccess(sharedCU.getCuid, grantee.getUid, PrivilegeEnum.WRITE))
   }
-
-  override protected def afterAll(): Unit = closeConnectionPool()
 
   private def authorize(user: User): Response = {
     val token = JwtAuth.jwtToken(JwtAuth.jwtClaims(user))

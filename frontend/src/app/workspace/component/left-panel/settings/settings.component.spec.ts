@@ -19,7 +19,6 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { BrowserAnimationsModule } from "@angular/platform-browser/animations";
-import { FormsModule, ReactiveFormsModule } from "@angular/forms";
 import { Observable, Subject, of, throwError } from "rxjs";
 
 import { SettingsComponent } from "./settings.component";
@@ -101,7 +100,7 @@ describe("SettingsComponent", () => {
         { provide: NotificationService, useValue: notificationSpy },
         ...commonTestProviders,
       ],
-      imports: [SettingsComponent, BrowserAnimationsModule, FormsModule, ReactiveFormsModule],
+      imports: [SettingsComponent, BrowserAnimationsModule],
     }).compileComponents();
 
     workflowActionService = TestBed.inject(WorkflowActionService) as unknown as StubWorkflowActionService;

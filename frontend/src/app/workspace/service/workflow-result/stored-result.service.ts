@@ -19,12 +19,21 @@
 
 import { Injectable } from "@angular/core";
 import { HttpClient, HttpParams } from "@angular/common/http";
-import { Observable } from "rxjs";
+import { map, Observable } from "rxjs";
 import { AppSettings } from "../../../common/app-setting";
 import { IndexableObject } from "../../types/result-table.interface";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
 
 export const RESULT_API_BASE_URL = `${AppSettings.getApiEndpoint()}/results`;
+
+/** One result an execution stored, as result-service lists it. */
+export interface StoredResult {
+  readonly operatorId: string;
+  readonly portIndex: number;
+  // the port's output mode, such as "SET_SNAPSHOT"; null where the execution did not record it
+  readonly outputMode: string | null;
+  readonly rowCount: number | null;
+}
 
 /** Which page of a result to read, and which of its columns. */
 export interface StoredResultPageRequest {
@@ -44,13 +53,25 @@ export interface StoredResultPage {
 
 /**
  * Reads the results that executions store, from result-service, by execution id. An execution's
- * pages are read there while it runs and after it has finished.
+ * pages are read there while it runs and after it has finished, so they show without the
+ * computing unit that ran it.
  */
 @Injectable({
   providedIn: "root",
 })
 export class StoredResultService {
   constructor(private http: HttpClient) {}
+
+  /** The caller's own latest finished execution of the workflow. Fails when there is none. */
+  public getLatestExecutionId(wid: number): Observable<number> {
+    return this.http
+      .get<{ eid: number }>(`${RESULT_API_BASE_URL}/workflows/${wid}/latest-execution`)
+      .pipe(map(latest => latest.eid));
+  }
+
+  public getResults(eid: number): Observable<ReadonlyArray<StoredResult>> {
+    return this.http.get<ReadonlyArray<StoredResult>>(`${RESULT_API_BASE_URL}/executions/${eid}`);
+  }
 
   /** One page of an operator port's result. `pageIndex` starts from 1. */
   public getPage(
@@ -67,6 +88,17 @@ export class StoredResultService {
       .set("columnLimit", request.columnLimit)
       .set("columnSearch", request.columnSearch);
     return this.http.get<StoredResultPage>(`${this.operatorUrl(eid, operatorId)}/pages`, { params });
+  }
+
+  /** Per-column statistics of an operator port's result, keyed by column, then by statistic. */
+  public getStatistics(
+    eid: number,
+    operatorId: string,
+    portIndex: number
+  ): Observable<Record<string, Record<string, number>>> {
+    return this.http.get<Record<string, Record<string, number>>>(`${this.operatorUrl(eid, operatorId)}/statistics`, {
+      params: new HttpParams().set("port", portIndex),
+    });
   }
 
   private operatorUrl(eid: number, operatorId: string): string {

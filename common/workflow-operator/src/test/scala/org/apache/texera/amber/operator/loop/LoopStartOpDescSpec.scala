@@ -115,11 +115,14 @@ class LoopStartOpDescSpec extends AnyFlatSpec with LoopOpDescSpecMixin {
     desc().getPhysicalOp(workflowId, executionId).requiresMaterializedExecution shouldBe true
   }
 
-  it should "mark the physical op as the loop start" in {
+  it should "mark the physical op as the loop start, not a loop end" in {
     // The scheduler resolves each Loop Start's loop-back write address (the
     // state URI of its input port) from this flag and delivers it to workers
-    // at setup via InitializeExecutorRequest.loopStartPortUris.
-    desc().getPhysicalOp(workflowId, executionId).isLoopStart shouldBe true
+    // at setup via InitializeExecutorRequest.loopStartPortUris. It opens a
+    // loop iteration where the scheduler builds the iteration barriers.
+    val physicalOp = desc().getPhysicalOp(workflowId, executionId)
+    physicalOp.isLoopStart shouldBe true
+    physicalOp.isLoopEnd shouldBe false
   }
 
   it should "not reuse output storage across re-execution" in {
