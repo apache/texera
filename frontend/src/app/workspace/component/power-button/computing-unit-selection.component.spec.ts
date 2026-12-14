@@ -17,6 +17,7 @@
  * under the License.
  */
 
+import { makeDashboardComputingUnit } from "../../../common/testing/computing-unit-test-fixtures";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { By } from "@angular/platform-browser";
@@ -85,31 +86,13 @@ function makeComputingUnit(
     isOwner = true,
     accessPrivilege = "WRITE",
   } = overrides;
-  return {
-    computingUnit: {
-      cuid,
-      uid: 1,
-      name,
-      creationTime: 0,
-      type,
-      uri,
-      resource: {
-        cpuLimit: "1",
-        memoryLimit: "1Gi",
-        gpuLimit: "0",
-        jvmMemorySize: "1Gi",
-        shmSize: "64Mi",
-        nodeAddresses: [],
-      },
-    },
+  return makeDashboardComputingUnit({
+    computingUnit: { cuid, name, uri, type, resource: { jvmMemorySize: "1Gi", shmSize: "64Mi" } },
     status: status as DashboardWorkflowComputingUnit["status"],
     statusReason,
-    metrics: { cpuUsage: "N/A", memoryUsage: "N/A" },
     isOwner,
     accessPrivilege,
-    ownerAvatar: "",
-    ownerName: "owner",
-  };
+  });
 }
 
 describe("PowerButtonComponent", () => {
@@ -299,6 +282,22 @@ describe("PowerButtonComponent", () => {
       component.pves = [makeLockedPve([pkg], name)];
     }
 
+    function installSavedPve(packages: Record<string, string>, name?: string): void {
+      component.availableDbPves = [makeSaved(packages, name)];
+      component.installFromSavedPve(SAVED_VEID);
+    }
+
+    function expectScheduledInstall(index: number): void {
+      vi.runAllTimers();
+      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(index);
+    }
+
+    function expectPandasInstallOnTheLockedCard(): void {
+      expect(component.pves.length).toBe(1);
+      expect(component.pves[0].newPackages).toEqual([{ name: "pandas", versionOp: "==", version: "2.0.0" }]);
+      expectScheduledInstall(0);
+    }
+
     beforeEach(() => {
       // Avoid triggering the real create/install pipeline; we only care about
       // routing + the state the method writes onto the cards.
@@ -312,9 +311,7 @@ describe("PowerButtonComponent", () => {
 
     it("pushes a new unlocked card and schedules create when no matching locked card exists", () => {
       component.pves = [];
-      component.availableDbPves = [makeSaved({ pandas: "==2.0.0" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ pandas: "==2.0.0" });
 
       expect(component.pves.length).toBe(1);
       const card = component.pves[0];
@@ -323,15 +320,12 @@ describe("PowerButtonComponent", () => {
       expect(card.newPackages).toEqual([{ name: "pandas", versionOp: "==", version: "2.0.0" }]);
       expect(card.deletingPackages).toEqual([]);
 
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(0);
+      expectScheduledInstall(0);
     });
 
     it("routes to the locked card and installs only packages that are new in the DB", () => {
       lockedCardWith({ name: "numpy", versionOp: "==", version: "1.26.0" });
-      component.availableDbPves = [makeSaved({ numpy: "==1.26.0", pandas: "==2.0.0" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ numpy: "==1.26.0", pandas: "==2.0.0" });
 
       const locked = component.pves[0];
       expect(locked.newPackages).toEqual([{ name: "pandas", versionOp: "==", version: "2.0.0" }]);
@@ -339,8 +333,7 @@ describe("PowerButtonComponent", () => {
       expect(locked.userPackages).toEqual([{ name: "numpy", versionOp: "==", version: "1.26.0" }]);
       expect(locked.expanded).toBe(true);
 
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(0);
+      expectScheduledInstall(0);
     });
 
     it("routes to the locked card and deletes packages that were removed from the DB", () => {
@@ -350,9 +343,7 @@ describe("PowerButtonComponent", () => {
           { name: "pandas", versionOp: "==", version: "2.0.0" },
         ]),
       ];
-      component.availableDbPves = [makeSaved({ numpy: "==1.26.0" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ numpy: "==1.26.0" });
 
       const locked = component.pves[0];
       expect(locked.newPackages).toEqual([]);
@@ -361,15 +352,12 @@ describe("PowerButtonComponent", () => {
       // skip it later as "already installed".
       expect(locked.userPackages).toEqual([{ name: "numpy", versionOp: "==", version: "1.26.0" }]);
 
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(0);
+      expectScheduledInstall(0);
     });
 
     it("treats a version change as delete-then-install on the locked card", () => {
       lockedCardWith({ name: "scanpy", versionOp: "==", version: "1.11.1" });
-      component.availableDbPves = [makeSaved({ scanpy: "==1.12.0" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ scanpy: "==1.12.0" });
 
       const locked = component.pves[0];
       expect(locked.deletingPackages).toEqual([{ name: "scanpy", version: "1.11.1" }]);
@@ -377,8 +365,7 @@ describe("PowerButtonComponent", () => {
       // userPackages no longer contains scanpy so the install step won't drop it.
       expect(locked.userPackages).toEqual([]);
 
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(0);
+      expectScheduledInstall(0);
     });
 
     it("is a no-op (with a success toast) when DB and CU contents match exactly", () => {
@@ -386,9 +373,7 @@ describe("PowerButtonComponent", () => {
       const successSpy = vi.spyOn(notificationService, "success").mockImplementation(() => {});
 
       lockedCardWith({ name: "numpy", versionOp: "==", version: "1.26.0" });
-      component.availableDbPves = [makeSaved({ numpy: "==1.26.0" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ numpy: "==1.26.0" });
 
       const locked = component.pves[0];
       expect(locked.newPackages).toEqual([]);
@@ -413,38 +398,22 @@ describe("PowerButtonComponent", () => {
 
     it("matches an existing locked card when the saved name has surrounding whitespace", () => {
       lockedCardWith({ name: "numpy", versionOp: "==", version: "1.26.0" });
-      component.availableDbPves = [makeSaved({ numpy: "==1.26.0", pandas: "==2.0.0" }, "  scanpyenv  ")];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ numpy: "==1.26.0", pandas: "==2.0.0" }, "  scanpyenv  ");
 
       // No new card pushed; the existing locked card is updated.
-      expect(component.pves.length).toBe(1);
-      const locked = component.pves[0];
-      expect(locked.newPackages).toEqual([{ name: "pandas", versionOp: "==", version: "2.0.0" }]);
-
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(0);
+      expectPandasInstallOnTheLockedCard();
     });
 
     it("matches an existing locked card when the locked card name has surrounding whitespace", () => {
       component.pves = [makeLockedPve([], "  scanpyenv  ")];
-      component.availableDbPves = [makeSaved({ pandas: "==2.0.0" }, "scanpyenv")];
+      installSavedPve({ pandas: "==2.0.0" }, "scanpyenv");
 
-      component.installFromSavedPve(SAVED_VEID);
-
-      expect(component.pves.length).toBe(1);
-      const locked = component.pves[0];
-      expect(locked.newPackages).toEqual([{ name: "pandas", versionOp: "==", version: "2.0.0" }]);
-
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(0);
+      expectPandasInstallOnTheLockedCard();
     });
 
     it("treats names that differ only in case as different (case-sensitive match)", () => {
       component.pves = [makeLockedPve([], "ScanPyEnv")];
-      component.availableDbPves = [makeSaved({ pandas: "==2.0.0" }, "scanpyenv")];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ pandas: "==2.0.0" }, "scanpyenv");
 
       // Saved name didn't match the existing locked card (different case),
       // so a new unlocked card is pushed.
@@ -453,29 +422,23 @@ describe("PowerButtonComponent", () => {
       expect(pushed.name).toBe("scanpyenv");
       expect(pushed.isLocked).toBe(false);
 
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(1);
+      expectScheduledInstall(1);
     });
 
     it("preserves the saved name verbatim (with whitespace) on the newly pushed card", () => {
       component.pves = [];
-      component.availableDbPves = [makeSaved({ pandas: "==2.0.0" }, "  scanpyenv  ")];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ pandas: "==2.0.0" }, "  scanpyenv  ");
 
       expect(component.pves.length).toBe(1);
       expect(component.pves[0].name).toBe("  scanpyenv  ");
 
-      vi.runAllTimers();
-      expect(component.createVirtualEnvironment).toHaveBeenCalledWith(0);
+      expectScheduledInstall(0);
     });
 
     it("treats a card package with no version and a blank database version as unchanged", () => {
       const successSpy = vi.spyOn(TestBed.inject(NotificationService), "success").mockImplementation(() => {});
       lockedCardWith({ name: "numpy", versionOp: "==", version: undefined });
-      component.availableDbPves = [makeSaved({ numpy: "" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ numpy: "" });
 
       // Both sides fall back to "" through `?? ""`, so the diff is empty.
       expect(successSpy).toHaveBeenCalledWith(expect.stringContaining("already up to date"));
@@ -485,9 +448,7 @@ describe("PowerButtonComponent", () => {
 
     it("replaces a card package with no version when the database pins one", () => {
       lockedCardWith({ name: "numpy", versionOp: "==", version: undefined });
-      component.availableDbPves = [makeSaved({ numpy: "==1.26.0" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ numpy: "==1.26.0" });
 
       const locked = component.pves[0];
       expect(locked.deletingPackages).toEqual([{ name: "numpy", version: "" }]);
@@ -497,9 +458,7 @@ describe("PowerButtonComponent", () => {
 
     it("deletes a versionless card package the database no longer lists", () => {
       lockedCardWith({ name: "numpy", versionOp: "==", version: undefined });
-      component.availableDbPves = [makeSaved({ pandas: "==2.0.0" })];
-
-      component.installFromSavedPve(SAVED_VEID);
+      installSavedPve({ pandas: "==2.0.0" });
 
       const locked = component.pves[0];
       expect(locked.deletingPackages).toEqual([{ name: "numpy", version: "" }]);
@@ -519,47 +478,26 @@ describe("PowerButtonComponent", () => {
   });
 
   describe("parseDbPackages", () => {
-    it("returns an empty array for null packages", () => {
-      const rows = (component as any).parseDbPackages(null);
-      expect(rows).toEqual([]);
-    });
-
-    it("returns an empty array for undefined packages", () => {
-      const rows = (component as any).parseDbPackages(undefined);
-      expect(rows).toEqual([]);
-    });
-
-    it("parses ==X.Y.Z entries", () => {
-      const rows = (component as any).parseDbPackages({ numpy: "==1.26.0" });
-      expect(rows).toEqual([{ name: "numpy", versionOp: "==", version: "1.26.0" }]);
-    });
-
-    it("parses >= and <= operators", () => {
-      const rows = (component as any).parseDbPackages({
-        pandas: ">=2.0.0",
-        scanpy: "<=1.10.5",
-      });
-      expect(rows).toEqual([
-        { name: "pandas", versionOp: ">=", version: "2.0.0" },
-        { name: "scanpy", versionOp: "<=", version: "1.10.5" },
-      ]);
-    });
-
-    it("defaults to == when there is no recognized operator prefix", () => {
-      const rows = (component as any).parseDbPackages({ numpy: "1.26.0" });
-      expect(rows).toEqual([{ name: "numpy", versionOp: "==", version: "1.26.0" }]);
-    });
-
-    it("treats an empty string as no version, defaulting versionOp to ==", () => {
-      const rows = (component as any).parseDbPackages({ numpy: "" });
-      expect(rows).toEqual([{ name: "numpy", versionOp: "==", version: "" }]);
-    });
-
-    it("treats a null version as no version", () => {
+    const numpy = (version: string) => [{ name: "numpy", versionOp: "==", version }];
+    it.each([
+      ["returns an empty array for null packages", null, []],
+      ["returns an empty array for undefined packages", undefined, []],
+      ["parses ==X.Y.Z entries", { numpy: "==1.26.0" }, numpy("1.26.0")],
+      [
+        "parses >= and <= operators",
+        { pandas: ">=2.0.0", scanpy: "<=1.10.5" },
+        [
+          { name: "pandas", versionOp: ">=", version: "2.0.0" },
+          { name: "scanpy", versionOp: "<=", version: "1.10.5" },
+        ],
+      ],
+      ["defaults to == when there is no recognized operator prefix", { numpy: "1.26.0" }, numpy("1.26.0")],
+      ["treats an empty string as no version, defaulting versionOp to ==", { numpy: "" }, numpy("")],
       // A row the database stored without a spec: `raw?.match?.()` short-circuits and the
       // `?? ""` fallback keeps the row usable instead of writing `null` into the version.
-      const rows = (component as any).parseDbPackages({ numpy: null });
-      expect(rows).toEqual([{ name: "numpy", versionOp: "==", version: "" }]);
+      ["treats a null version as no version", { numpy: null }, numpy("")],
+    ] as const)("%s", (_title, packages, expected) => {
+      expect((component as any).parseDbPackages(packages)).toEqual(expected);
     });
 
     it("parses multiple packages and preserves the package name verbatim", () => {
@@ -1209,72 +1147,123 @@ describe("PowerButtonComponent", () => {
     });
   });
 
-  describe("registerWorkflowMetadataSubscription (ngOnInit)", () => {
-    // Boots a fresh component with a controlled metadata-change stream and a
-    // mutable metadata object so we can flip the wid and re-emit at will.
-    function bootWithMetaStream(
-      opts: {
-        units?: DashboardWorkflowComputingUnit[] | "subject";
-        latest?: { cuId: number | null; whId?: number } | "error";
-        latestImpl?: (wid: number) => any;
-        remembered?: string;
-      } = {}
-    ) {
-      if (opts.remembered !== undefined) {
-        localStorage.setItem("computing-unit-of-workflow-100", opts.remembered);
-      }
-      const execService = TestBed.inject(WorkflowExecutionsService);
-      const latestSpy = vi.spyOn(execService, "retrieveLatestWorkflowExecution");
-      if (opts.latestImpl) {
-        latestSpy.mockImplementation(opts.latestImpl);
-      } else if (opts.latest === "error") {
-        latestSpy.mockReturnValue(throwError(() => new Error("no execution")));
-      } else if (opts.latest !== undefined) {
-        latestSpy.mockReturnValue(of(opts.latest as unknown as WorkflowExecutionsEntry));
-      }
-      const statusService = TestBed.inject(ComputingUnitStatusService);
-      if (Array.isArray(opts.units)) {
-        vi.spyOn(statusService, "getAllComputingUnits").mockReturnValue(of(opts.units));
-      }
-      const { emit } = createMetaStream();
-      const freshFixture = TestBed.createComponent(ComputingUnitSelectionComponent);
-      freshFixture.detectChanges();
-      const comp = freshFixture.componentInstance;
-      const units$ = new Subject<DashboardWorkflowComputingUnit[]>();
-      if (opts.units === "subject") {
-        vi.spyOn(statusService, "getAllComputingUnits").mockReturnValue(units$);
-      }
-      const selectSpy = vi.spyOn(comp, "selectComputingUnit").mockImplementation(() => {});
-      return { comp, emit, fixture: freshFixture, latestSpy, selectSpy, units$ };
+  // Boots a fresh component with a controlled metadata-change stream and a
+  // mutable metadata object so we can flip the wid and re-emit at will.
+  // `remembered` is stored for workflow 100. `workflowId`, when given, is emitted
+  // once, after selectComputingUnit is stubbed.
+  function bootWithMetaStream(
+    opts: {
+      units?: DashboardWorkflowComputingUnit[] | "subject";
+      latest?: { cuId: number | null; whId?: number | null } | "error";
+      latestImpl?: (wid: number) => any;
+      remembered?: string;
+      workflowId?: number;
+    } = {}
+  ) {
+    if (opts.remembered !== undefined) {
+      localStorage.setItem("computing-unit-of-workflow-100", opts.remembered);
     }
+    const execService = TestBed.inject(WorkflowExecutionsService);
+    const latestSpy = vi.spyOn(execService, "retrieveLatestWorkflowExecution");
+    if (opts.latestImpl) {
+      latestSpy.mockImplementation(opts.latestImpl);
+    } else if (opts.latest === "error") {
+      latestSpy.mockReturnValue(throwError(() => new Error("no execution")));
+    } else if (opts.latest !== undefined) {
+      latestSpy.mockReturnValue(of(opts.latest as unknown as WorkflowExecutionsEntry));
+    }
+    const statusService = TestBed.inject(ComputingUnitStatusService);
+    if (Array.isArray(opts.units)) {
+      vi.spyOn(statusService, "getAllComputingUnits").mockReturnValue(of(opts.units));
+    }
+    const { emit } = createMetaStream();
+    const freshFixture = TestBed.createComponent(ComputingUnitSelectionComponent);
+    freshFixture.detectChanges();
+    const comp = freshFixture.componentInstance;
+    const units$ = new Subject<DashboardWorkflowComputingUnit[]>();
+    if (opts.units === "subject") {
+      vi.spyOn(statusService, "getAllComputingUnits").mockReturnValue(units$);
+    }
+    const selectSpy = vi.spyOn(comp, "selectComputingUnit").mockImplementation(() => {});
+    if (opts.workflowId !== undefined) {
+      emit(opts.workflowId);
+    }
+    return { comp, emit, fixture: freshFixture, latestSpy, selectSpy, units$ };
+  }
 
+  describe("registerWorkflowMetadataSubscription (ngOnInit)", () => {
     it("selects the computing unit from the latest execution when the workflow id changes", () => {
-      const { comp, emit, selectSpy } = bootWithMetaStream({
+      const { comp, selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         units: [makeComputingUnit({ cuid: 55, status: "Running" })],
         latest: { cuId: 55 },
       });
-
-      emit(100);
 
       expect(comp.workflowId).toBe(100);
       expect(selectSpy).toHaveBeenCalledWith(100, 55);
     });
 
-    it("falls back to the first Running unit when retrieving the latest execution fails", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [makeComputingUnit({ cuid: 1, status: "Pending" }), makeComputingUnit({ cuid: 2, status: "Running" })],
-        latest: "error",
+    const pending = { cuid: 1, status: "Pending" };
+    const running = { cuid: 2, status: "Running" };
+    const runningReadOnly = { status: "Running", isOwner: false, accessPrivilege: "READ" } as const;
+
+    it.each([
+      [
+        "falls back to the first Running unit when retrieving the latest execution fails",
+        [pending, running],
+        "error",
+        2,
+      ],
+      ["selects nothing when the fetch fails and no unit is Running", [pending], "error", null],
+      // The last execution's unit is only selected while it is still in the loaded list.
+      ["falls back to a Running unit when the last execution's unit is no longer listed", [pending, running], 55, 2],
+      // Run is disabled on a unit shared with READ access, so falling back to one would select a unit
+      // the user cannot run on.
+      [
+        "skips a Running unit the user cannot run on when falling back",
+        [{ cuid: 1, ...runningReadOnly }, running],
+        55,
+        2,
+      ],
+      [
+        "selects nothing when the only Running unit is shared with READ access",
+        [{ cuid: 1, ...runningReadOnly }],
+        55,
+        null,
+      ],
+      // Only the fallback is access-filtered; the last execution's unit is selected as is.
+      [
+        "still selects the last execution's unit when it is listed with READ access",
+        [{ cuid: 55, ...runningReadOnly }, running],
+        55,
+        55,
+      ],
+      ["selects nothing when the last execution's unit is gone and no unit is Running", [pending], 55, null],
+      [
+        "still selects the last execution's unit when it is listed but not Running",
+        [{ cuid: 55, status: "Pending" }, running],
+        55,
+        55,
+      ],
+      ["falls back to a Running unit when the latest execution has no unit", [pending, running], null, 2],
+      [
+        "picks the first Running unit in list order when several are Running",
+        [pending, running, { cuid: 3, status: "Running" }],
+        55,
+        2,
+      ],
+    ] as const)("%s", (_title, units, latest, expected) => {
+      const { selectSpy } = bootWithMetaStream({
+        workflowId: 100,
+        units: units.map(unit => makeComputingUnit(unit)),
+        latest: latest === "error" ? latest : { cuId: latest },
       });
 
-      emit(100);
-
-      expect(selectSpy).toHaveBeenCalledWith(100, 2);
+      expect(selectSpy.mock.calls).toEqual(expected === null ? [] : [[100, expected]]);
     });
 
     it("does not fetch again when the workflow id is unchanged", () => {
-      const { emit, latestSpy } = bootWithMetaStream({ latest: { cuId: 1 } });
-
-      emit(100);
+      const { emit, latestSpy } = bootWithMetaStream({ workflowId: 100, latest: { cuId: 1 } });
       latestSpy.mockClear();
       emit(100);
 
@@ -1291,100 +1280,8 @@ describe("PowerButtonComponent", () => {
       expect(latestSpy).not.toHaveBeenCalled();
     });
 
-    it("selects nothing when the fetch fails and no unit is Running", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [makeComputingUnit({ cuid: 1, status: "Pending" })],
-        latest: "error",
-      });
-
-      emit(100);
-
-      expect(selectSpy).not.toHaveBeenCalled();
-    });
-
-    // The last execution's unit is only selected while it is still in the loaded list.
-    it("falls back to a Running unit when the last execution's unit is no longer listed", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [makeComputingUnit({ cuid: 1, status: "Pending" }), makeComputingUnit({ cuid: 2, status: "Running" })],
-        latest: { cuId: 55 },
-      });
-
-      emit(100);
-
-      expect(selectSpy).toHaveBeenCalledWith(100, 2);
-      expect(selectSpy).not.toHaveBeenCalledWith(100, 55);
-    });
-
-    // Run is disabled on a unit shared with READ access, so falling back to one would select a unit
-    // the user cannot run on.
-    it("skips a Running unit the user cannot run on when falling back", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [
-          makeComputingUnit({ cuid: 1, status: "Running", accessPrivilege: "READ", isOwner: false }),
-          makeComputingUnit({ cuid: 2, status: "Running" }),
-        ],
-        latest: { cuId: 55 },
-      });
-
-      emit(100);
-
-      expect(selectSpy).toHaveBeenCalledWith(100, 2);
-      expect(selectSpy).not.toHaveBeenCalledWith(100, 1);
-    });
-
-    it("selects nothing when the only Running unit is shared with READ access", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [makeComputingUnit({ cuid: 1, status: "Running", accessPrivilege: "READ", isOwner: false })],
-        latest: { cuId: 55 },
-      });
-
-      emit(100);
-
-      expect(selectSpy).not.toHaveBeenCalled();
-    });
-
-    // Only the fallback is access-filtered; the last execution's unit is selected as is.
-    it("still selects the last execution's unit when it is listed with READ access", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [
-          makeComputingUnit({ cuid: 55, status: "Running", accessPrivilege: "READ", isOwner: false }),
-          makeComputingUnit({ cuid: 2, status: "Running" }),
-        ],
-        latest: { cuId: 55 },
-      });
-
-      emit(100);
-
-      expect(selectSpy).toHaveBeenCalledWith(100, 55);
-    });
-
-    it("selects nothing when the last execution's unit is gone and no unit is Running", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [makeComputingUnit({ cuid: 1, status: "Pending" })],
-        latest: { cuId: 55 },
-      });
-
-      emit(100);
-
-      expect(selectSpy).not.toHaveBeenCalled();
-    });
-
-    it("still selects the last execution's unit when it is listed but not Running", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [makeComputingUnit({ cuid: 55, status: "Pending" }), makeComputingUnit({ cuid: 2, status: "Running" })],
-        latest: { cuId: 55 },
-      });
-
-      emit(100);
-
-      expect(selectSpy).toHaveBeenCalledWith(100, 55);
-      expect(selectSpy).not.toHaveBeenCalledWith(100, 2);
-    });
-
     it("decides from the latest execution only once, on the first loaded list", () => {
-      const { emit, selectSpy, units$ } = bootWithMetaStream({ units: "subject", latest: { cuId: 55 } });
-
-      emit(100);
+      const { selectSpy, units$ } = bootWithMetaStream({ workflowId: 100, units: "subject", latest: { cuId: 55 } });
       units$.next([makeComputingUnit({ cuid: 55, status: "Running" })]);
       units$.next([makeComputingUnit({ cuid: 2, status: "Running" })]);
 
@@ -1393,9 +1290,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("waits for the unit list before deciding from the latest execution", () => {
-      const { emit, selectSpy, units$ } = bootWithMetaStream({ units: "subject", latest: { cuId: 55 } });
-
-      emit(100);
+      const { selectSpy, units$ } = bootWithMetaStream({ workflowId: 100, units: "subject", latest: { cuId: 55 } });
       units$.next([]);
 
       expect(selectSpy).not.toHaveBeenCalled();
@@ -1406,9 +1301,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("still falls back to a Running unit when the list arrives after the failed lookup", () => {
-      const { emit, selectSpy, units$ } = bootWithMetaStream({ units: "subject", latest: "error" });
-
-      emit(100);
+      const { selectSpy, units$ } = bootWithMetaStream({ workflowId: 100, units: "subject", latest: "error" });
 
       expect(selectSpy).not.toHaveBeenCalled();
 
@@ -1419,11 +1312,10 @@ describe("PowerButtonComponent", () => {
 
     it("drops a latest-execution decision when the list arrives after the workflow changed", () => {
       const { emit, selectSpy, units$ } = bootWithMetaStream({
+        workflowId: 100,
         units: "subject",
         latestImpl: wid => of({ cuId: wid === 100 ? 55 : 9 } as unknown as WorkflowExecutionsEntry),
       });
-
-      emit(100);
       emit(101);
       units$.next([
         makeComputingUnit({ cuid: 55, status: "Running" }),
@@ -1435,39 +1327,25 @@ describe("PowerButtonComponent", () => {
     });
 
     it("only preselects the warehouse when the unit was already settled by a remembered choice", () => {
-      const { comp, emit, selectSpy } = bootWithMetaStream({
+      const { comp, selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         remembered: "77",
         units: [makeComputingUnit({ cuid: 77, status: "Running" })],
         latest: { cuId: 55, whId: 3 },
       });
-
-      emit(100);
 
       expect(selectSpy).toHaveBeenCalledTimes(1);
       expect(selectSpy).toHaveBeenCalledWith(100, 77);
       expect((comp as any).lastExecutionWhid).toBe(3);
     });
 
-    it("falls back to a Running unit when the latest execution has no unit", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [makeComputingUnit({ cuid: 1, status: "Pending" }), makeComputingUnit({ cuid: 2, status: "Running" })],
-        latest: { cuId: null },
-      });
-
-      emit(100);
-
-      expect(selectSpy).toHaveBeenCalledTimes(1);
-      expect(selectSpy).toHaveBeenCalledWith(100, 2);
-    });
-
     it("falls back to a Running unit when both the remembered and the last execution's unit are gone", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
+      const { selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         remembered: "77",
         units: [makeComputingUnit({ cuid: 2, status: "Running" })],
         latest: { cuId: 55 },
       });
-
-      emit(100);
 
       expect(selectSpy).toHaveBeenCalledTimes(1);
       expect(selectSpy).toHaveBeenCalledWith(100, 2);
@@ -1475,9 +1353,11 @@ describe("PowerButtonComponent", () => {
     });
 
     it("drops a pending latest-execution decision once the component is destroyed", () => {
-      const { emit, fixture, selectSpy, units$ } = bootWithMetaStream({ units: "subject", latest: { cuId: 55 } });
-
-      emit(100);
+      const { fixture, selectSpy, units$ } = bootWithMetaStream({
+        workflowId: 100,
+        units: "subject",
+        latest: { cuId: 55 },
+      });
       fixture.destroy();
       units$.next([makeComputingUnit({ cuid: 55, status: "Running" })]);
 
@@ -1485,28 +1365,11 @@ describe("PowerButtonComponent", () => {
     });
 
     it.each(["Pending", "Terminating", "Failed", "Unknown"])("does not fall back to a unit that is %s", status => {
-      const { emit, selectSpy } = bootWithMetaStream({
+      const { selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         units: [makeComputingUnit({ cuid: 1, status }), makeComputingUnit({ cuid: 2, status: "Running" })],
         latest: { cuId: 55 },
       });
-
-      emit(100);
-
-      expect(selectSpy).toHaveBeenCalledTimes(1);
-      expect(selectSpy).toHaveBeenCalledWith(100, 2);
-    });
-
-    it("picks the first Running unit in list order when several are Running", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
-        units: [
-          makeComputingUnit({ cuid: 1, status: "Pending" }),
-          makeComputingUnit({ cuid: 2, status: "Running" }),
-          makeComputingUnit({ cuid: 3, status: "Running" }),
-        ],
-        latest: { cuId: 55 },
-      });
-
-      emit(100);
 
       expect(selectSpy).toHaveBeenCalledTimes(1);
       expect(selectSpy).toHaveBeenCalledWith(100, 2);
@@ -1515,11 +1378,10 @@ describe("PowerButtonComponent", () => {
     it("drops a latest-execution answer that arrives after the workflow changed underneath it", () => {
       const late$ = new Subject<WorkflowExecutionsEntry>();
       const { emit, selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         units: [makeComputingUnit({ cuid: 9, status: "Running" }), makeComputingUnit({ cuid: 55, status: "Running" })],
         latestImpl: wid => (wid === 100 ? late$ : of({ cuId: 9 } as unknown as WorkflowExecutionsEntry)),
       });
-
-      emit(100);
       emit(101); // decides at once from its own latest execution
       late$.next({ cuId: 55 } as unknown as WorkflowExecutionsEntry);
 
@@ -1530,11 +1392,10 @@ describe("PowerButtonComponent", () => {
     it("drops the running-unit fallback when the failed lookup was for a workflow no longer shown", () => {
       const late$ = new Subject<WorkflowExecutionsEntry>();
       const { emit, selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         units: [makeComputingUnit({ cuid: 2, status: "Running" }), makeComputingUnit({ cuid: 9, status: "Running" })],
         latestImpl: wid => (wid === 100 ? late$ : of({ cuId: 9 } as unknown as WorkflowExecutionsEntry)),
       });
-
-      emit(100);
       emit(101);
       late$.error(new Error("no execution"));
 
@@ -1543,13 +1404,12 @@ describe("PowerButtonComponent", () => {
     });
 
     it("prefers the remembered unit for this workflow over the latest execution", () => {
-      const { emit, latestSpy, selectSpy } = bootWithMetaStream({
+      const { latestSpy, selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         remembered: "77",
         units: [makeComputingUnit({ cuid: 77, status: "Running" }), makeComputingUnit({ cuid: 55, status: "Running" })],
         latest: { cuId: 55 },
       });
-
-      emit(100);
 
       expect(selectSpy).toHaveBeenCalledWith(100, 77);
       // The warehouse preselect (#7817) legitimately reads the latest execution
@@ -1562,13 +1422,12 @@ describe("PowerButtonComponent", () => {
     // A remembered unit that has since been terminated must not be chased: the status service
     // would wait for it to appear forever and the fallbacks would never run.
     it("forgets a remembered unit that no longer exists and uses the latest execution", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
+      const { selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         remembered: "77",
         units: [makeComputingUnit({ cuid: 55, status: "Running" })],
         latest: { cuId: 55 },
       });
-
-      emit(100);
 
       expect(selectSpy).toHaveBeenCalledWith(100, 55);
       expect(localStorage.getItem("computing-unit-of-workflow-100")).toBeNull();
@@ -1596,9 +1455,11 @@ describe("PowerButtonComponent", () => {
     // Deciding on an empty list would throw the choice away before the list has loaded, so the
     // decision waits for the first non-empty list.
     it("waits for the unit list before honouring a remembered unit", () => {
-      const { emit, latestSpy, selectSpy, units$ } = bootWithMetaStream({ remembered: "77", units: "subject" });
-
-      emit(100);
+      const { latestSpy, selectSpy, units$ } = bootWithMetaStream({
+        workflowId: 100,
+        remembered: "77",
+        units: "subject",
+      });
       units$.next([]);
 
       expect(selectSpy).not.toHaveBeenCalled();
@@ -1611,12 +1472,11 @@ describe("PowerButtonComponent", () => {
 
     it("drops a pending remembered decision once the workflow has changed underneath it", () => {
       const { emit, selectSpy, units$ } = bootWithMetaStream({
+        workflowId: 100,
         remembered: "77",
         units: "subject",
         latest: { cuId: 55 },
       });
-
-      emit(100);
       // Workflow 101 has nothing remembered, so it decides from its latest execution once the
       // list is in.
       emit(101);
@@ -1630,14 +1490,13 @@ describe("PowerButtonComponent", () => {
     });
 
     it("does not carry a remembered unit across workflows", () => {
-      // Remembered for workflow 100; the emit below opens workflow 101.
+      // Remembered for workflow 100; the boot below opens workflow 101.
       localStorage.setItem("computing-unit-of-workflow-100", "77");
-      const { emit, selectSpy } = bootWithMetaStream({
+      const { selectSpy } = bootWithMetaStream({
+        workflowId: 101,
         units: [makeComputingUnit({ cuid: 77, status: "Running" }), makeComputingUnit({ cuid: 55, status: "Running" })],
         latest: { cuId: 55 },
       });
-
-      emit(101);
 
       expect(selectSpy).toHaveBeenCalledWith(101, 55);
     });
@@ -1645,26 +1504,24 @@ describe("PowerButtonComponent", () => {
     // Number() is lenient enough to turn several kinds of junk into a "valid" cuid.
     ["0", "-3", "1.5", "", "  "].forEach(stored => {
       it(`ignores a remembered value of ${JSON.stringify(stored)}`, () => {
-        const { emit, selectSpy } = bootWithMetaStream({
+        const { selectSpy } = bootWithMetaStream({
+          workflowId: 100,
           remembered: stored,
           units: [makeComputingUnit({ cuid: 55, status: "Running" })],
           latest: { cuId: 55 },
         });
-
-        emit(100);
 
         expect(selectSpy).toHaveBeenCalledWith(100, 55);
       });
     });
 
     it("ignores a corrupt remembered value", () => {
-      const { emit, selectSpy } = bootWithMetaStream({
+      const { selectSpy } = bootWithMetaStream({
+        workflowId: 100,
         remembered: "not-a-number",
         units: [makeComputingUnit({ cuid: 55, status: "Running" })],
         latest: { cuId: 55 },
       });
-
-      emit(100);
 
       expect(selectSpy).toHaveBeenCalledWith(100, 55);
     });
@@ -2623,56 +2480,38 @@ describe("PowerButtonComponent", () => {
     const stubWarehouseStatus = (enabled: boolean, warehouses: DashboardWarehouse[]) =>
       vi.spyOn(TestBed.inject(WarehouseService), "getStatus").mockReturnValue(of({ enabled, warehouses }));
 
-    // Mirrors bootWithMetaStream, additionally pinning the warehouse status and
-    // the latest-execution response the preselection logic consumes.
-    function bootPicker(opts: {
-      enabled: boolean;
-      warehouses: DashboardWarehouse[];
-      latest?: Partial<WorkflowExecutionsEntry> | "error";
-    }) {
-      stubWarehouseStatus(opts.enabled, opts.warehouses);
-      const execService = TestBed.inject(WorkflowExecutionsService);
-      if (opts.latest === "error") {
-        vi.spyOn(execService, "retrieveLatestWorkflowExecution").mockReturnValue(
-          throwError(() => new Error("no execution"))
-        );
-      } else if (opts.latest !== undefined) {
-        vi.spyOn(execService, "retrieveLatestWorkflowExecution").mockReturnValue(
-          of(opts.latest as WorkflowExecutionsEntry)
-        );
-      }
-      const { emit } = createMetaStream();
-      const pickerFixture = TestBed.createComponent(ComputingUnitSelectionComponent);
-      pickerFixture.detectChanges();
-      const comp = pickerFixture.componentInstance;
-      vi.spyOn(comp, "selectComputingUnit").mockImplementation(() => {});
-      return { comp, pickerFixture, emit: (wid: number) => emit(wid) };
+    // bootWithMetaStream with a pinned warehouse status: enabled, with TWO_WAREHOUSES, unless overridden.
+    function bootPicker(
+      opts: {
+        enabled?: boolean;
+        warehouses?: DashboardWarehouse[];
+        latest?: Pick<WorkflowExecutionsEntry, "cuId" | "whId"> | "error";
+        workflowId?: number;
+      } = {}
+    ) {
+      stubWarehouseStatus(opts.enabled ?? true, opts.warehouses ?? TWO_WAREHOUSES);
+      const {
+        comp,
+        fixture: pickerFixture,
+        emit,
+      } = bootWithMetaStream({ latest: opts.latest, workflowId: opts.workflowId });
+      return { comp, pickerFixture, emit };
     }
 
     it("preselects the latest execution's warehouse when it still exists", () => {
-      const { emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES, latest: { cuId: 55, whId: 2 } });
-
-      emit(100);
+      bootPicker({ workflowId: 100, latest: { cuId: 55, whId: 2 } });
 
       expect(selectedWhId()).toBe(2);
     });
 
     it("falls back to the first warehouse when the latest execution used none", () => {
-      const { emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES, latest: { cuId: 55, whId: null } });
-
-      emit(100);
+      bootPicker({ workflowId: 100, latest: { cuId: 55, whId: null } });
 
       expect(selectedWhId()).toBe(1);
     });
 
     it("still preselects the first warehouse when there is no execution history", () => {
-      const { emit } = bootPicker({
-        enabled: true,
-        warehouses: [makeWarehouse(1, "first")],
-        latest: "error",
-      });
-
-      emit(100);
+      bootPicker({ workflowId: 100, warehouses: [makeWarehouse(1, "first")], latest: "error" });
 
       expect(selectedWhId()).toBe(1);
     });
@@ -2680,13 +2519,12 @@ describe("PowerButtonComponent", () => {
     it("never picks a warehouse while the feature is disabled, and hides the picker", () => {
       // Warehouses alongside enabled=false cannot come from the real backend; the
       // artificial combination pins that the flag alone suppresses preselection.
-      const { pickerFixture, emit } = bootPicker({
+      const { pickerFixture } = bootPicker({
+        workflowId: 100,
         enabled: false,
         warehouses: [makeWarehouse(1, "first")],
         latest: { cuId: 55, whId: 1 },
       });
-
-      emit(100);
 
       expect(selectedWhId()).toBeUndefined();
       expect(pickerFixture.nativeElement.querySelector(".warehouse-dropdown-button")).toBeNull();
@@ -2695,8 +2533,7 @@ describe("PowerButtonComponent", () => {
     it("a status failure keeps the last known list and pick, and reports the error", () => {
       // A transport failure is not an answer; only an authoritative response
       // (enabled:false, or a list without the pick) may clear the pick.
-      const { comp, emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES, latest: { cuId: 55, whId: 2 } });
-      emit(100);
+      const { comp } = bootPicker({ workflowId: 100, latest: { cuId: 55, whId: 2 } });
       expect(selectedWhId()).toBe(2);
       const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
       vi.spyOn(TestBed.inject(WarehouseService), "getStatus").mockReturnValue(
@@ -2713,14 +2550,13 @@ describe("PowerButtonComponent", () => {
     it("clears any stale pick when the feature is disabled or no warehouse exists", () => {
       TestBed.inject(WarehouseService).selectWarehouse(9);
 
-      const { emit } = bootPicker({ enabled: true, warehouses: [], latest: { cuId: 55, whId: 9 } });
-      emit(100);
+      bootPicker({ workflowId: 100, warehouses: [], latest: { cuId: 55, whId: 9 } });
 
       expect(selectedWhId()).toBeUndefined();
     });
 
     it("renders the dropdown trigger when enabled, and a manual pick writes through to the service", () => {
-      const { comp, pickerFixture } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES });
+      const { comp, pickerFixture } = bootPicker();
 
       pickerFixture.detectChanges();
       expect(pickerFixture.nativeElement.querySelector(".warehouse-dropdown-button")).toBeTruthy();
@@ -2731,7 +2567,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("shows the trigger with the generic label when enabled with zero warehouses", () => {
-      const { comp, pickerFixture } = bootPicker({ enabled: true, warehouses: [] });
+      const { comp, pickerFixture } = bootPicker({ warehouses: [] });
 
       pickerFixture.detectChanges();
 
@@ -2741,15 +2577,13 @@ describe("PowerButtonComponent", () => {
     });
 
     it("reports no missing warehouse once the preselect has picked one", () => {
-      const { comp } = bootPicker({ enabled: true, warehouses: [makeWarehouse(1, "first")] });
+      const { comp } = bootPicker({ warehouses: [makeWarehouse(1, "first")] });
 
       expect(comp.warehouseRequiredButMissing).toBe(false);
     });
 
     it("shows the selected warehouse's name on the dropdown trigger", () => {
-      const { comp, emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES, latest: { cuId: 55, whId: 2 } });
-
-      emit(100);
+      const { comp } = bootPicker({ workflowId: 100, latest: { cuId: 55, whId: 2 } });
       expect(comp.getWarehouseButtonText()).toBe("second");
 
       // An id that matches no warehouse falls back to the generic label.
@@ -2758,7 +2592,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("refreshes the warehouse list when the dropdown opens, not when it closes", () => {
-      const { comp } = bootPicker({ enabled: true, warehouses: [makeWarehouse(1, "first")] });
+      const { comp } = bootPicker({ warehouses: [makeWarehouse(1, "first")] });
       const statusSpy = vi.spyOn(TestBed.inject(WarehouseService), "getStatus");
       statusSpy.mockClear();
 
@@ -2770,7 +2604,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("keeps a manual pick across a dropdown-open refresh", () => {
-      const { comp } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES });
+      const { comp } = bootPicker();
       comp.onWarehouseSelected(2);
 
       comp.onWarehouseDropdownVisibilityChange(true);
@@ -2779,7 +2613,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("re-preselects when the picked warehouse no longer exists", () => {
-      const { comp } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES });
+      const { comp } = bootPicker();
       comp.onWarehouseSelected(2);
       stubWarehouseStatus(true, [makeWarehouse(1, "first")]);
 
@@ -2789,7 +2623,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("opens the create modal from the menu, and selects a warehouse created there", () => {
-      const { comp } = bootPicker({ enabled: true, warehouses: [makeWarehouse(1, "first")] });
+      const { comp } = bootPicker({ warehouses: [makeWarehouse(1, "first")] });
 
       expect(comp.addWarehouseModalVisible).toBe(false);
       comp.showAddWarehouseModalVisible();
@@ -2802,7 +2636,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("hands the warehouse to the actions service, and re-preselects after the delete", () => {
-      const { comp } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES });
+      const { comp } = bootPicker();
       const actionsService = TestBed.inject(WarehouseActionsService);
       const confirmAndDeleteSpy = vi.spyOn(actionsService, "confirmAndDelete").mockImplementation(() => {});
       const doomed = makeWarehouse(1, "first");
@@ -2819,8 +2653,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("a stale last-execution warehouse never steers the next workflow's fallback", () => {
-      const { emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES, latest: { cuId: 55, whId: 2 } });
-      emit(100);
+      const { emit } = bootPicker({ workflowId: 100, latest: { cuId: 55, whId: 2 } });
       expect(selectedWhId()).toBe(2);
 
       // The next workflow has no history: its fallback must be the FIRST
@@ -2880,8 +2713,7 @@ describe("PowerButtonComponent", () => {
       vi.spyOn(TestBed.inject(WorkflowExecutionsService), "retrieveLatestWorkflowExecution").mockReturnValue(
         inFlight.asObservable()
       );
-      const { comp, emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES });
-      emit(100);
+      const { comp } = bootPicker({ workflowId: 100 });
 
       comp.onWarehouseSelected(2);
       inFlight.next({ cuId: 55, whId: 1 } as unknown as WorkflowExecutionsEntry);
@@ -2891,8 +2723,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("switching workflows clears the pick at once, before the new preselect answers", () => {
-      const { comp, emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES, latest: { cuId: 55, whId: 2 } });
-      emit(100);
+      const { comp, emit } = bootPicker({ workflowId: 100, latest: { cuId: 55, whId: 2 } });
       comp.onWarehouseSelected(2);
 
       // The new workflow's lookup stays pending: in that window nothing of the
@@ -2909,8 +2740,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("deleting the picked warehouse removes it locally and re-preselects, with no refetch", () => {
-      const { comp, emit } = bootPicker({ enabled: true, warehouses: TWO_WAREHOUSES, latest: { cuId: 55, whId: 2 } });
-      emit(100);
+      const { comp } = bootPicker({ workflowId: 100, latest: { cuId: 55, whId: 2 } });
       expect(selectedWhId()).toBe(2);
       const statusSpy = vi.spyOn(TestBed.inject(WarehouseService), "getStatus");
       statusSpy.mockClear(); // drop the boot-time call; only the action below counts
@@ -2927,12 +2757,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("a created warehouse is appended locally and becomes the pick, with no refetch", () => {
-      const { comp, emit } = bootPicker({
-        enabled: true,
-        warehouses: [makeWarehouse(1, "first")],
-        latest: "error",
-      });
-      emit(100);
+      const { comp } = bootPicker({ workflowId: 100, warehouses: [makeWarehouse(1, "first")], latest: "error" });
       const statusSpy = vi.spyOn(TestBed.inject(WarehouseService), "getStatus");
       statusSpy.mockClear(); // drop the boot-time call; only the action below counts
 
@@ -2948,7 +2773,6 @@ describe("PowerButtonComponent", () => {
       // trigger ellipsises at 220px: one tooltip carries both facts, in the
       // same shape every time, rather than a second one nested on the name.
       const { comp, pickerFixture } = bootPicker({
-        enabled: true,
         warehouses: [makeWarehouse(1, "wh"), makeWarehouse(2, "a-very-long-warehouse-name-that-truncates")],
         latest: "error",
       });
