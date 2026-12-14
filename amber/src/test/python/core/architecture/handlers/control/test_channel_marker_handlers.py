@@ -36,36 +36,34 @@ from proto.org.apache.texera.amber.core import (
 from proto.org.apache.texera.amber.engine.architecture.rpc import EmptyRequest
 
 WORKER_ID = "worker-1"
-UPSTREAM_ID = ActorVirtualIdentity("upstream-worker")
+UPSTREAM_ID = "upstream-worker"
 
 
 def _channel(index: int) -> ChannelIdentity:
     """Return a distinct data-channel identity."""
     return ChannelIdentity(
-        ActorVirtualIdentity(f"{UPSTREAM_ID.name}-{index}"),
+        ActorVirtualIdentity(f"{UPSTREAM_ID}-{index}"),
         ActorVirtualIdentity(WORKER_ID),
         False,
     )
 
 
-def _build_context(*port_numbers: int):
+def _build_context(first_port: int, *other_ports: int):
     """Build real input state and the minimal marker-handler context."""
     manager = InputManager(WORKER_ID, InternalQueue())
-    channels = []
     ports = []
-    for index, port_number in enumerate(port_numbers):
+    for index, port_number in enumerate((first_port, *other_ports)):
         channel = _channel(index)
         port = PortIdentity(port_number, False)
         manager.add_input_port(port, Schema(), [], [])
         manager.register_input(channel, port)
-        channels.append(channel)
         ports.append(port)
     context = SimpleNamespace(
         input_manager=manager,
-        current_input_channel_id=channels[-1] if channels else _channel(99),
+        current_input_channel_id=channel,
         tuple_processing_manager=SimpleNamespace(current_internal_marker=None),
     )
-    return context, channels, ports
+    return context, ports
 
 
 @pytest.mark.parametrize(
@@ -79,10 +77,9 @@ def test_channel_marker_snapshots_the_current_ports_identity(
     handler_type, method_name, marker_type
 ):
     """Each channel retains its own port."""
-    context, channels, ports = _build_context(3, 7)
+    context, ports = _build_context(3, 7)
     handler = handler_type(context)
 
-    context.current_input_channel_id = channels[1]
     asyncio.run(getattr(handler, method_name)(EmptyRequest()))
 
     assert context.tuple_processing_manager.current_internal_marker == marker_type(
@@ -105,7 +102,7 @@ def test_unknown_channel_leaves_marker_and_known_ports_untouched(
     handler_type, method_name
 ):
     """A missing channel mapping must fail before producing any side effect."""
-    context, _, ports = _build_context(3)
+    context, ports = _build_context(3)
     context.current_input_channel_id = _channel(99)
 
     with pytest.raises(KeyError):
@@ -117,7 +114,7 @@ def test_unknown_channel_leaves_marker_and_known_ports_untouched(
 
 def test_invalid_end_channel_port_fails_before_completing_the_port():
     """An invalid marker must not complete its port."""
-    context, _, ports = _build_context(-1)
+    context, ports = _build_context(-1)
 
     with pytest.raises(ValueError, match="nonnegative integer"):
         asyncio.run(EndChannelHandler(context).end_channel(EmptyRequest()))
