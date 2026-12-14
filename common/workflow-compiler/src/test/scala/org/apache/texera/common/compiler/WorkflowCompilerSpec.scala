@@ -78,6 +78,7 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.util.concurrent.atomic.AtomicInteger
+import scala.reflect.{ClassTag, classTag}
 
 /**
   * Direct unit coverage for the unified [[WorkflowCompiler]].
@@ -1233,6 +1234,21 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     result.operatorIdToError(op.operatorIdentifier).message
   }
 
+  /**
+    * A compile for an execution reports the error of `op` as its exception reads: the class `E`,
+    * then exactly `message`.
+    */
+  private def assertErrorForExecution[E <: Throwable: ClassTag](
+      plan: LogicalPlanPojo,
+      op: LogicalOp,
+      message: String,
+      clue: String = ""
+  ): Unit = {
+    val reported =
+      compilerForExecution().compile(plan).operatorIdToError(op.operatorIdentifier).message
+    assert(reported == s"${classTag[E].runtimeClass.getName}: $message", clue)
+  }
+
   private def line(text: String): Tuple = {
     val schema = Schema().add(new Attribute("line", AttributeType.STRING))
     Tuple.builder(schema).add(schema.getAttribute("line"), text).build()
@@ -1334,10 +1350,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
     assert(result.physicalPlan.isEmpty)
     assert(onlyErrorOf(result, join).contains(sidePathMessage))
-    val ex = intercept[IllegalArgumentException] {
-      newCompiler().compile(plan, CompilationErrorHandling.Strict)
-    }
-    assert(ex.getMessage == sidePathMessage)
+    assertErrorForExecution[IllegalArgumentException](plan, join, sidePathMessage)
   }
 
   it should "report that meeting after a top-level loop whose side branch meets its Loop End's output" in {
@@ -1477,17 +1490,14 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
   private def lookup(name: String): String = s"self.loop_variable_text('$name')"
 
-  /** The one compile error of `op`, lenient; the strict compile must throw exactly `message`. */
+  /** The one compile error of `op`, which says `message`, for editing and for an execution. */
   private def assertOnlyError(plan: LogicalPlanPojo, op: LogicalOp, message: String): Unit = {
     val result = newCompiler().compile(plan)
     assert(result.physicalPlan.isEmpty)
     assert(result.operatorIdToError.keySet == Set(op.operatorIdentifier))
     val reported = result.operatorIdToError(op.operatorIdentifier).message
     assert(reported.contains(message), s"unexpected message: $reported")
-    val ex = intercept[UnsupportedOperationException] {
-      newCompiler().compile(plan, CompilationErrorHandling.Strict)
-    }
-    assert(ex.getMessage == message)
+    assertErrorForExecution[UnsupportedOperationException](plan, op, message)
   }
 
   private def valueLookup(name: String, kind: String): String =
@@ -2197,18 +2207,15 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   /**
-    * `op`'s compile error, lenient, which must say `message`, as the strict compile must throw;
-    * an operator after `op` may fail too, for want of its output schema.
+    * `op`'s compile error, which must say `message`, for editing and for an execution; an
+    * operator after `op` may fail too, for want of its output schema.
     */
   private def assertErrorOf(plan: LogicalPlanPojo, op: LogicalOp, message: String): Unit = {
     val result = newCompiler().compile(plan)
     assert(result.physicalPlan.isEmpty)
     val reported = result.operatorIdToError(op.operatorIdentifier).message
     assert(reported.contains(message), s"unexpected message: $reported")
-    val ex = intercept[UnsupportedOperationException] {
-      newCompiler().compile(plan, CompilationErrorHandling.Strict)
-    }
-    assert(ex.getMessage == message)
+    assertErrorForExecution[UnsupportedOperationException](plan, op, message)
   }
 
   it should "report a text reference whose value decides the output schema of generated code" in {
@@ -2650,15 +2657,12 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "name the code's reason for a reference whose value also decides the output schema" in {
     // 0.25 is rejected, so the ratio is checked; its column name would decide the schema too. The
     // reason the code gives comes first, as one reason per property is reported. (The schema the
-    // ratio leaves unknown is the Loop End's error, so only the strict compile names one error.)
+    // ratio leaves unknown is the Loop End's error, which the compile reports as well.)
     val body = ratioWriting(namesColumn = true, 0.25)
-    val ex = intercept[UnsupportedOperationException] {
-      newCompiler()
-        .compile(oneInputLoop(body), CompilationErrorHandling.Strict)
-    }
-    assert(
-      ex.getMessage ==
-        s"Ratio writing cannot refer to loop variables in /ratio yet: $checkedValueReason"
+    assertErrorForExecution[UnsupportedOperationException](
+      oneInputLoop(body),
+      body,
+      s"Ratio writing cannot refer to loop variables in /ratio yet: $checkedValueReason"
     )
   }
 
@@ -2727,11 +2731,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(result.physicalPlan.isEmpty)
     val reported = result.operatorIdToError(body.operatorIdentifier).message
     assert(reported.contains(message), s"unexpected message: $reported")
-    val ex = intercept[UnsupportedOperationException] {
-      newCompiler()
-        .compile(oneInputLoop(body), CompilationErrorHandling.Strict)
-    }
-    assert(ex.getMessage == message)
+    assertErrorForExecution[UnsupportedOperationException](oneInputLoop(body), body, message)
   }
 
   /**
@@ -2765,10 +2765,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(result.physicalPlan.isEmpty)
     val reported = result.operatorIdToError(scorer.operatorIdentifier).message
     assert(reported.contains(message), s"unexpected message: $reported")
-    val ex = intercept[UnsupportedOperationException] {
-      newCompiler().compile(plan, CompilationErrorHandling.Strict)
-    }
-    assert(ex.getMessage == message)
+    assertErrorForExecution[UnsupportedOperationException](plan, scorer, message)
     // The scorer's physical operator fails the same way when it propagates the schema.
     val context = newContext()
     val propagated = intercept[UnsupportedOperationException] {
@@ -2794,12 +2791,10 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     // own failure. Each time the operator checks the value before the loop runs.
     for (rejected <- Seq(Seq(true), Seq(false), Seq(true, false))) {
       val body = flagChecking(rejected: _*)
-      val ex = intercept[UnsupportedOperationException] {
-        newCompiler().compile(oneInputLoop(body), CompilationErrorHandling.Strict)
-      }
-      assert(
-        ex.getMessage ==
-          s"Flag checking cannot refer to loop variables in /flag yet: $checkedValueReason",
+      assertErrorForExecution[UnsupportedOperationException](
+        oneInputLoop(body),
+        body,
+        s"Flag checking cannot refer to loop variables in /flag yet: $checkedValueReason",
         s"rejecting $rejected"
       )
     }
