@@ -564,14 +564,14 @@ describe("DashboardComponent", () => {
         expect(appleTouchIcon.getAttribute("href")).toBe("assets/logos/apple-touch-icon.png?v=2");
       });
 
-      it("falls back to updating link[rel='icon'] without throwing on a malformed URL", () => {
-        // Expected: malformed URL input hits the catch fallback instead of
-        // aborting `loadLogos()` while still scoping writes to `link[rel='icon']`.
+      it("falls back to updating link[rel='icon'] on a malformed URL", () => {
+        // Expected: `new URL()` throws on the malformed value, matchesExistingIcon's
+        // catch treats it as no match, and the icon links are still rewritten.
         const { appleTouchIcon, icon32, icon16 } = seedIndexHtmlLinks();
         const malformedFavicon = "http://[invalid";
         mockFaviconSetting(malformedFavicon);
 
-        expect(() => component.loadLogos()).not.toThrow();
+        component.loadLogos();
 
         expect(icon32.getAttribute("href")).toBe(malformedFavicon);
         expect(icon16.getAttribute("href")).toBe(malformedFavicon);
