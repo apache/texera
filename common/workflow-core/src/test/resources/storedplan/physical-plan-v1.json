@@ -122,7 +122,8 @@
           },
           "schema": 0
         }
-      ]
+      ],
+      "isLoopEnd": true
     },
     {
       "id": {

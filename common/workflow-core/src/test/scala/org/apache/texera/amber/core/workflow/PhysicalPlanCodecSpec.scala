@@ -136,7 +136,10 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     outputs = Seq(OutputPort(internalPort) -> keyOnly)
   )
   private val globalAgg = withPorts(
-    operator("agg", "globalAgg").copy(partitionRequirement = List(Some(SinglePartition()))),
+    operator("agg", "globalAgg").copy(
+      partitionRequirement = List(Some(SinglePartition())),
+      isLoopEnd = true
+    ),
     inputs = Seq(InputPort(internalPort) -> keyOnly),
     outputs = Seq(
       OutputPort(port0, mode = OutputMode.SINGLE_SNAPSHOT, reuseStorage = true) -> keyOnly
