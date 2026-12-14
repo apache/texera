@@ -20,17 +20,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { cn } from "cn";
 import { CenteredPage } from "@/components/centered-page";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { buttonVariants } from "@/components/ui/button";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { useSession } from "@/lib/session";
 
 export const Route = createFileRoute("/")({
@@ -48,9 +39,6 @@ function StartPage() {
             <h1>Texera</h1>
           </CardTitle>
           <CardDescription>Welcome to the experimental React UI.</CardDescription>
-          <CardAction>
-            <ThemeToggle />
-          </CardAction>
         </CardHeader>
         <CardContent>
           {session ? (

@@ -30,10 +30,9 @@
  *   teal to blue. --primary is the color of its body, and the grays are tinted toward the same hue.
  * - --radius is shadcn/ui's default.
  *
- * :root is the light theme and .dark is the dark theme. A theme writes each color once: a token with
- * the same color as another refers to it, as --card-foreground refers to --foreground. .dark declares
- * every color token again, even one that only refers to another, because a reference reads the value
- * where it is declared. A token named x-foreground is the text color to use on the surface x.
+ * There is one theme, in :root. It writes each color once: a token with the same color as another
+ * refers to it, as --card-foreground refers to --foreground. A token named x-foreground is the text
+ * color to use on the surface x.
  */
 
 :root {
@@ -74,36 +73,4 @@
   --border: oklch(0.915 0.008 220);
   --input: var(--border);
   --ring: oklch(0.581 0.099 204);
-}
-
-.dark {
-  /* The page. */
-  --background: oklch(0.17 0.008 232);
-  --foreground: oklch(0.96 0.003 220);
-
-  /* Raised surfaces. */
-  --card: oklch(0.205 0.01 232);
-  --card-foreground: var(--foreground);
-  --popover: oklch(0.22 0.01 232);
-  --popover-foreground: var(--foreground);
-
-  /* The brand color. */
-  --primary: oklch(0.74 0.11 205);
-  --primary-foreground: oklch(0.17 0.02 228);
-
-  /* Quieter fills. */
-  --secondary: oklch(0.27 0.01 232);
-  --secondary-foreground: var(--foreground);
-  --muted: oklch(0.26 0.01 232);
-  --muted-foreground: oklch(0.71 0.016 225);
-  --accent: oklch(0.27 0.014 222);
-  --accent-foreground: var(--foreground);
-
-  /* Errors and actions that delete something. */
-  --destructive: oklch(0.65 0.2 25);
-
-  /* Lines. Translucent white, so a line stays visible on every dark surface. */
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 14%);
-  --ring: var(--primary);
 }

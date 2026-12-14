@@ -65,12 +65,11 @@ function blocksOf(css: string): string[] {
   return Array.from(code.matchAll(/([^{};]+)\{/g), match => match[1].trim());
 }
 
-/** Returns each class that the selectors of a stylesheet name, except "dark", which selects the theme. */
+/** Returns each class that the selectors of a stylesheet name. */
 function classesDefinedIn(css: string): string[] {
   return blocksOf(css)
     .filter(block => !block.startsWith("@"))
-    .flatMap(selector => Array.from(selector.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g), match => match[1]))
-    .filter(name => name !== "dark");
+    .flatMap(selector => Array.from(selector.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g), match => match[1]));
 }
 
 /** The blocks of at-rules that globals.css may have: the theme, and the defaults of plain elements. */
@@ -80,44 +79,24 @@ const allowedAtRules = ["@theme", "@theme inline", "@layer base"];
 const colorLiteral = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i;
 
 describe("tokens.css", () => {
-  const light = declarations(tokens, ":root");
-  const dark = declarations(tokens, ".dark");
+  const tokensOfTheme = declarations(tokens, ":root");
 
-  it("holds only the light and the dark theme", () => {
-    expect(blocksOf(tokens)).toEqual([":root", ".dark"]);
-  });
-
-  it("overrides only colors in the dark theme", () => {
-    const colors = colorsOf(dark);
-
-    expect(Array.from(dark.keys()).filter(name => !colors.includes(name))).toEqual([]);
-  });
-
-  it("declares every color of the light theme in the dark theme too", () => {
-    const colors = colorsOf(light);
-
-    expect(colors).not.toHaveLength(0);
-    expect(colors.filter(name => !dark.has(name))).toEqual([]);
-  });
-
-  it("has no token in the dark theme that the light theme lacks", () => {
-    expect(Array.from(dark.keys()).filter(name => !light.has(name))).toEqual([]);
+  it("holds only the theme", () => {
+    expect(blocksOf(tokens)).toEqual([":root"]);
   });
 
   it("writes every color as oklch()", () => {
-    const values = [...light.values(), ...dark.values()];
+    const values = Array.from(tokensOfTheme.values());
 
     expect(values.filter(value => colorLiteral.test(value) && !isColorLiteral(value))).toEqual([]);
   });
 
-  it("writes each color once in a theme", () => {
-    expect(repeatedColors(light)).toEqual([]);
-    expect(repeatedColors(dark)).toEqual([]);
+  it("writes each color once", () => {
+    expect(repeatedColors(tokensOfTheme)).toEqual([]);
   });
 
-  it("refers only to tokens that the same theme declares", () => {
-    expect(missingReferences(light)).toEqual([]);
-    expect(missingReferences(dark)).toEqual([]);
+  it("refers only to tokens that it declares", () => {
+    expect(missingReferences(tokensOfTheme)).toEqual([]);
   });
 });
 
@@ -125,19 +104,20 @@ describe("globals.css", () => {
   const theme = declarations(globals, "@theme inline");
 
   it("derives every theme value from a token", () => {
-    const light = declarations(tokens, ":root");
+    const tokensOfTheme = declarations(tokens, ":root");
     const used = Array.from(theme.values()).flatMap(value =>
       Array.from(value.matchAll(/var\((--[\w-]+)\)/g), match => match[1])
     );
 
     expect(used).not.toHaveLength(0);
-    expect(used.filter(name => !light.has(name))).toEqual([]);
+    expect(used.filter(name => !tokensOfTheme.has(name))).toEqual([]);
     expect(Array.from(theme.values()).filter(value => !value.includes("var(--"))).toEqual([]);
   });
 
   it("turns every color token into a class", () => {
     const colors = colorsOf(declarations(tokens, ":root"));
 
+    expect(colors).not.toHaveLength(0);
     expect(colors.filter(name => theme.get(`--color-${name.slice(2)}`) !== `var(${name})`)).toEqual([]);
   });
 
@@ -184,7 +164,7 @@ describe("the checks of the stylesheets", () => {
   it("find a class that a stylesheet defines", () => {
     const css = ".panel-header { display: flex; }\n@layer base {\n  .dark, a.link:hover { color: inherit; }\n}";
 
-    expect(classesDefinedIn(css)).toEqual(["panel-header", "link"]);
+    expect(classesDefinedIn(css)).toEqual(["panel-header", "dark", "link"]);
   });
 
   it("find every block of a stylesheet, at-rules included", () => {

@@ -32,7 +32,11 @@
 /* The design tokens. */
 @import "./tokens.css";
 
-/* Make "dark:" classes apply inside an element that has the class "dark", as shadcn/ui components expect. */
+/*
+ * shadcn/ui components carry "dark:" classes. This makes them apply only inside an element that has the
+ * class "dark". The app has no dark theme yet and nothing sets that class, so they do nothing. Without
+ * this line they would follow the dark mode of the operating system, while the tokens stayed light.
+ */
 @custom-variant dark (&:is(.dark *));
 
 @theme {
@@ -42,8 +46,8 @@
 
 /*
  * Derive Tailwind's classes from the tokens: --color-primary gives bg-primary, text-primary and so on,
- * --radius-lg gives rounded-lg, and --font-sans gives font-sans. "inline" makes each class read the token
- * where it is used, so a class inside ".dark" picks up the dark value.
+ * --radius-lg gives rounded-lg, and --font-sans gives font-sans. "inline" makes each class use the token
+ * itself: bg-primary is compiled to "background-color: var(--primary)".
  *
  * The names and the radius steps are the ones that `shadcn init` writes for the base-nova style. Only
  * --radius-xs is added. Tailwind's own rounded-xs is a fixed 0.125rem. 0.2 × --radius equals it at the
@@ -91,11 +95,6 @@
   }
   html {
     @apply font-sans;
-    /* Draw the browser's own controls and scrollbars to match the theme. */
-    color-scheme: light;
-  }
-  .dark {
-    color-scheme: dark;
   }
   body {
     @apply bg-background text-foreground;
