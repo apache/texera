@@ -31,7 +31,7 @@ tags: [workflow, python, export]
 Build and test a workflow in Texera, then take it with you as a plain Python script.
 {{% /pageinfo %}}
 
-Watch the [video tutorial](https://www.youtube.com/watch?v=XbceU_G-Qno) for the example at the end of this page.
+Watch the [video tutorial](https://www.youtube.com/watch?v=Y4CjftuzfRQ) for the example at the end of this page.
 
 ## Export the script
 
