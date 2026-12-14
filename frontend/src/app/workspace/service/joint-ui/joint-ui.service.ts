@@ -1133,7 +1133,7 @@ export function fromJointPaperEvent<T extends keyof joint.dia.Paper.EventMap = k
  *
  * The event name is restricted to events that report a cell: `reset` and `sort`
  * hand the handler the cells collection instead, and `change` reports a cell only
- * when a cell changed — setting a graph attribute delivers the Graph. Widen the
+ * when a cell changed (setting a graph attribute delivers the Graph). Widen the
  * union only alongside a check that the new event reports a cell.
  *
  * The graph belongs to `JointGraphWrapper`, which is root-provided, so it

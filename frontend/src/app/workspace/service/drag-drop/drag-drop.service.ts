@@ -81,7 +81,7 @@ export class DragDropService {
   /**
    * Emits the operator a user just dropped onto the canvas, after it has been
    * added to the graph. Unlike the graph's own operator-add stream, this fires
-   * only for interactive drag-drop placement — not for workflow load, undo/redo,
+   * only for interactive drag-drop placement, not for workflow load, undo/redo,
    * paste, or a remote co-editor's edits.
    */
   get operatorDropStream(): Observable<OperatorPredicate> {

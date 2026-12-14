@@ -53,6 +53,7 @@ import {
   mockResultPredicate,
   mockScanPredicate,
   mockScanResultLink,
+  mockSentimentResultLink,
   mockScanSentimentLink,
   mockSentimentPredicate,
 } from "../../service/workflow-graph/model/mock-workflow-data";
@@ -3181,7 +3182,7 @@ describe("WorkflowEditorComponent editor wiring", () => {
  * Ambient operator recommender (apache/texera#5240).
  *
  * The feature is opt-in and `handleNextOperatorSuggestions` reads the flag once
- * during ngAfterViewInit, returning early when it is off — so the flag has to
+ * during ngAfterViewInit, returning early when it is off, so the flag has to
  * be set before the first change detection, not inside the individual tests.
  */
 describe("Ambient Operator Recommender", () => {
@@ -3244,8 +3245,8 @@ describe("Ambient Operator Recommender", () => {
   });
 
   it("does not suggest when the drop already wired the output port", () => {
-    // dragDropped adds links on both branches — dropping onto an existing edge, and
-    // proximity auto-linking — so the operator can arrive with a successor.
+    // dragDropped adds links on both branches (dropping onto an existing edge, and
+    // proximity auto-linking), so the operator can arrive with a successor.
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
     workflowActionService.addOperator(mockResultPredicate, mockPoint);
     workflowActionService.addLink(mockScanResultLink);
@@ -3256,21 +3257,97 @@ describe("Ambient Operator Recommender", () => {
     expect(component.nextOperatorSuggestion).toBeNull();
   });
 
-  it("does not materialize when the anchor port acquired a link while the chips were up", () => {
-    const materializeSpy = vi.spyOn(TestBed.inject(OperatorRecommendationService), "materialize");
+  it("dismisses the suggestions when a link leaves the anchor port", () => {
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
     emitOperatorDrop(mockScanPredicate);
     expect(component.nextOperatorSuggestion).not.toBeNull();
 
-    // The user hand-draws a link out of the anchor port. That gesture starts on
-    // the port, so it never fires the blank:pointerdown that dismisses the chips.
+    // The user hand-draws a link out of the anchor port (or a co-editor wires
+    // it). That never fires the blank:pointerdown that also dismisses the chips.
     workflowActionService.addOperator(mockResultPredicate, mockPoint);
     workflowActionService.addLink(mockScanResultLink);
 
+    expect(component.nextOperatorSuggestion).toBeNull();
+  });
+
+  it("keeps the suggestions when a link leaves a different operator", () => {
+    workflowActionService.addOperator(mockScanPredicate, mockPoint);
+    workflowActionService.addOperator(mockSentimentPredicate, mockPoint);
+    workflowActionService.addOperator(mockResultPredicate, mockPoint);
+    emitOperatorDrop(mockScanPredicate);
+
+    workflowActionService.addLink(mockSentimentResultLink);
+
+    expect(component.nextOperatorSuggestion?.operatorId).toEqual(mockScanPredicate.operatorID);
+  });
+
+  it("drops a response that lands after a link left the anchor port", () => {
+    const inFlight = new Subject<OperatorRecommendation[]>();
+    getRecommendationsSpy.mockReturnValue(inFlight);
+    workflowActionService.addOperator(mockScanPredicate, mockPoint);
+    workflowActionService.addOperator(mockResultPredicate, mockPoint);
+    emitOperatorDrop(mockScanPredicate);
+
+    workflowActionService.addLink(mockScanResultLink);
+    inFlight.next(mockRecommendations);
+
+    expect(component.nextOperatorSuggestion).toBeNull();
+  });
+
+  it("does not materialize when the anchor port acquired a link while the chips were up", () => {
+    const materializeSpy = vi.spyOn(TestBed.inject(OperatorRecommendationService), "materialize");
+    workflowActionService.addOperator(mockScanPredicate, mockPoint);
+    emitOperatorDrop(mockScanPredicate);
+    const suggestion = component.nextOperatorSuggestion;
+
+    workflowActionService.addOperator(mockResultPredicate, mockPoint);
+    workflowActionService.addLink(mockScanResultLink);
+
+    // The link dismissed the chips, but a click racing it must not add a second
+    // successor on the same port.
+    component.nextOperatorSuggestion = suggestion;
     component.materializeNextOperatorSuggestion(mockRecommendations[0]);
 
     expect(materializeSpy).not.toHaveBeenCalled();
     expect(component.nextOperatorSuggestion).toBeNull();
+  });
+
+  describe("multi-output operators", () => {
+    const splitPredicate: OperatorPredicate = {
+      ...mockScanPredicate,
+      operatorID: "split",
+      outputPorts: [{ portID: "output-0" }, { portID: "output-1" }],
+    };
+    const firstPortLink: OperatorLink = {
+      linkID: "split-link-0",
+      source: { operatorID: splitPredicate.operatorID, portID: "output-0" },
+      target: { operatorID: mockResultPredicate.operatorID, portID: mockResultPredicate.inputPorts[0].portID },
+    };
+
+    it("suggests for the first free output port when the first one is already wired", () => {
+      workflowActionService.addOperator(splitPredicate, mockPoint);
+      workflowActionService.addOperator(mockResultPredicate, mockPoint);
+      workflowActionService.addLink(firstPortLink);
+
+      emitOperatorDrop(splitPredicate);
+
+      expect(getRecommendationsSpy).toHaveBeenCalledWith(splitPredicate, "output-1");
+      expect(component.nextOperatorSuggestion?.sourceOutputPortID).toEqual("output-1");
+    });
+
+    it("anchors the suggestions level with the port they were requested for", () => {
+      workflowActionService.addOperator(splitPredicate, mockPoint);
+      emitOperatorDrop(splitPredicate);
+      const besideFirstPort = component.nextOperatorSuggestion!.position;
+
+      workflowActionService.addOperator(mockResultPredicate, mockPoint);
+      workflowActionService.addLink(firstPortLink);
+      emitOperatorDrop(splitPredicate);
+      const besideSecondPort = component.nextOperatorSuggestion!.position;
+
+      expect(besideSecondPort.x).toEqual(besideFirstPort.x);
+      expect(besideSecondPort.y).toBeGreaterThan(besideFirstPort.y);
+    });
   });
 
   it("dismisses the suggestions when workflow modification is disabled", () => {
@@ -3353,6 +3430,18 @@ describe("Ambient Operator Recommender", () => {
     expect(getRecommendationsSpy).toHaveBeenCalledTimes(1);
     expect(component.nextOperatorSuggestion).not.toBeNull();
     expect(component.nextOperatorSuggestion?.operatorId).not.toEqual(mockScanPredicate.operatorID);
+  });
+
+  it("follows the canvas when it pans without a blank-canvas drag", () => {
+    workflowActionService.addOperator(mockScanPredicate, mockPoint);
+    emitOperatorDrop(mockScanPredicate);
+    const before = component.nextOperatorSuggestion!.position;
+
+    // Center View, the mini-map and resetting the offset all call paper.translate.
+    const { tx, ty } = component.paper.translate();
+    component.paper.translate(tx + 30, ty - 20);
+
+    expect(component.nextOperatorSuggestion!.position).toEqual({ x: before.x + 30, y: before.y - 20 });
   });
 
   it("skips change detection when repositioning leaves the suggestions where they are", () => {
