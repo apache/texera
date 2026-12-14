@@ -31,8 +31,6 @@ tags: [workflow, result, ui]
 After a run, look at each operator's result right next to it on the canvas, several at a time.
 {{% /pageinfo %}}
 
-Watch the [video tutorial](https://www.youtube.com/watch?v=ZSKebIr2IU4) for the example at the end of this page.
-
 ## Preview a result
 
 Run the workflow. Then rest the mouse on an operator for half a second. A card opens beside it.
