@@ -89,6 +89,7 @@ message StoredPhysicalOp {
   bool isOneToManyOp = 9;
   bool requiresMaterializedExecution = 10;
   bool isLoopStart = 11;
+  bool isLoopEnd = 17;
   // Absent: as many workers as the engine gives an operator by default.
   optional int32 suggestedWorkerNum = 12;
   // The datasets and models that the operator's code reads: the repository of each, at one commit,

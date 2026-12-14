@@ -187,6 +187,7 @@ object PhysicalPlanCodec {
       isOneToManyOp = op.isOneToManyOp,
       requiresMaterializedExecution = op.requiresMaterializedExecution,
       isLoopStart = op.isLoopStart,
+      isLoopEnd = op.isLoopEnd,
       suggestedWorkerNum = op.suggestedWorkerNum,
       repositoryMounts = op.repositoryMounts.toSeq.flatMap(_.locators).sorted,
       pveName = op.pveName
@@ -342,6 +343,7 @@ object PhysicalPlanCodec {
       isOneToManyOp = stored.isOneToManyOp,
       requiresMaterializedExecution = stored.requiresMaterializedExecution,
       isLoopStart = stored.isLoopStart,
+      isLoopEnd = stored.isLoopEnd,
       suggestedWorkerNum = stored.suggestedWorkerNum,
       repositoryMounts = Option.when(stored.repositoryMounts.nonEmpty)(
         RepositoryMounts(stored.repositoryMounts.toSet)
