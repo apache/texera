@@ -47,20 +47,11 @@ object Comparator extends LazyLogging {
       actual: Path,
       expected: Path,
       orderSensitive: Boolean = true,
-      ignoreColumns: Seq[String] = Seq.empty,
       modelColumns: Seq[String] = Seq.empty,
       probePath: Option[Path] = None
   ): Unit = {
     val (exit, _, stderr) =
-      compare(
-        actual,
-        expected,
-        orderSensitive,
-        ignoreColumns,
-        modelColumns,
-        probePath,
-        resolvePython()
-      )
+      compare(actual, expected, orderSensitive, modelColumns, probePath, resolvePython())
     if (exit != 0) {
       throw new ComparatorMismatchException(
         actual = actual,
@@ -80,7 +71,6 @@ object Comparator extends LazyLogging {
       actual: Path,
       expected: Path,
       orderSensitive: Boolean,
-      ignoreColumns: Seq[String],
       modelColumns: Seq[String],
       probePath: Option[Path],
       pythonExe: String
@@ -91,8 +81,6 @@ object Comparator extends LazyLogging {
         req.put("actual", actual.toString)
         req.put("expected", expected.toString)
         req.put("unordered", !orderSensitive)
-        val ignoreArr = req.putArray("ignoreCols")
-        ignoreColumns.foreach(ignoreArr.add)
         val modelArr = req.putArray("modelCols")
         modelColumns.foreach(modelArr.add)
         // --probe only applies with --model-cols (mirrors the CLI's guard).
@@ -109,7 +97,7 @@ object Comparator extends LazyLogging {
           )
       }
     }
-    runCli(actual, expected, orderSensitive, ignoreColumns, modelColumns, probePath, pythonExe)
+    runCli(actual, expected, orderSensitive, modelColumns, probePath, pythonExe)
   }
 
   // Original one-subprocess-per-comparison CLI path. Retained as the fallback
@@ -118,7 +106,6 @@ object Comparator extends LazyLogging {
       actual: Path,
       expected: Path,
       orderSensitive: Boolean,
-      ignoreColumns: Seq[String],
       modelColumns: Seq[String],
       probePath: Option[Path],
       pythonExe: String
@@ -131,14 +118,11 @@ object Comparator extends LazyLogging {
     // before assert_frame_equal — needed for set-semantics ops whose JVM
     // emission order doesn't match the pandas equivalent. Default stays
     // positional so deterministic-order ops still catch row-order regressions.
-    // --ignore-cols drops opaque columns whose value isn't compared.
     // --model-cols + --probe compare a model column by behavior: unpickle both
     // sides and assert their predictions on the probe feature set match (two
     // independently-trained models are functionally equal but not bit-equal).
     val baseArgs = Seq(pythonExe, scriptPath.toString)
     val flagArgs = if (!orderSensitive) Seq("--unordered") else Seq.empty
-    val ignoreArgs =
-      if (ignoreColumns.nonEmpty) Seq("--ignore-cols", ignoreColumns.mkString(",")) else Seq.empty
     val modelArgs =
       if (modelColumns.nonEmpty) Seq("--model-cols", modelColumns.mkString(",")) else Seq.empty
     val probeArgs =
@@ -147,10 +131,7 @@ object Comparator extends LazyLogging {
         .map(p => Seq("--probe", p.toString))
         .getOrElse(Seq.empty)
     val cmd =
-      baseArgs ++ flagArgs ++ ignoreArgs ++ modelArgs ++ probeArgs ++ Seq(
-        actual.toString,
-        expected.toString
-      )
+      baseArgs ++ flagArgs ++ modelArgs ++ probeArgs ++ Seq(actual.toString, expected.toString)
     val exit = Process(cmd).!(procLogger)
     (exit, outBuf.mkString("\n"), errBuf.mkString("\n"))
   }
