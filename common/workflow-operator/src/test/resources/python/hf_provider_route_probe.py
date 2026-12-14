@@ -34,7 +34,7 @@ import json
 import sys
 
 WANTED = ("_resolve_providers", "_post_with_fallback", "_post_pipeline")
-CONSTANTS = ("PROVIDER_COST_PRIORITY", "CHAT_ROUTES")
+CONSTANTS = ("PROVIDER_COST_PRIORITY", "CHAT_ROUTES", "CHAT_TASKS")
 
 
 def lift(source, name):

@@ -118,6 +118,15 @@ object HuggingFaceCodegenBase {
        |        "deepinfra": "v1/openai/chat/completions",
        |    }
        |
+       |    # Tasks that build OpenAI chat-completions payloads. Single source of
+       |    # truth for _resolve_providers (router "auto" fallback) and
+       |    # _post_with_fallback (chat-completions branch) so both stay in sync
+       |    # when chat tasks are added.
+       |    CHAT_TASKS = [
+       |        "text-generation",
+       |        "image-text-to-text",
+       |    ]
+       |
        |    # Third-party providers that speak the OpenAI chat-completions
        |    # protocol. Used by _call_provider's OpenAI-compatible branch.
        |    OPENAI_COMPATIBLE_PROVIDERS = (
@@ -195,7 +204,7 @@ object HuggingFaceCodegenBase {
        |        # The Hub can return an empty mapping for a model that providers still
        |        # serve, and hf-inference no longer serves text-generation or
        |        # image-text-to-text models.
-       |        if self.TASK in ("text-generation", "image-text-to-text"):
+       |        if self.TASK in self.CHAT_TASKS:
        |            return [{"name": "auto", "providerId": self.MODEL_ID}]
        |        return [{"name": "hf-inference", "providerId": self.MODEL_ID}]
        |
@@ -213,7 +222,7 @@ object HuggingFaceCodegenBase {
        |            is_model_author = prov.get("isModelAuthor", False)
        |            prov_task = prov.get("task", "")
        |            try:
-       |                if self.TASK in ("text-generation", "image-text-to-text"):
+       |                if self.TASK in self.CHAT_TASKS:
        |                    if provider_name == "auto":
        |                        # The router's OpenAI-compatible route picks a live
        |                        # provider for the Hub model ID itself.
