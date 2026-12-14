@@ -26,13 +26,15 @@
  *
  * The tokens are a fixed set: README.md says when one may be added. Where they come from:
  * - The names are the ones shadcn/ui components use, so a generated component needs no change.
- * - The colors come from Texera's logo, apart from the red of --destructive. Its peacock fades from
- *   teal to blue. --primary is the color of its body, and the grays are tinted toward the same hue.
+ * - The colors are the ones the Angular frontend in frontend/ shows, so the two frontends share one
+ *   palette. It loads the default theme of ng-zorro-antd unchanged (see "styles" in
+ *   frontend/angular.json). Each color below is written as that theme writes it, with a note on what
+ *   it colors there.
  * - --radius is shadcn/ui's default.
  *
  * There is one theme, in :root. It writes each color once: a token with the same color as another
- * refers to it, as --card-foreground refers to --foreground. A token named x-foreground is the text
- * color to use on the surface x.
+ * refers to it, as --card refers to --background. A token named x-foreground is the text color to
+ * use on the surface x.
  */
 
 :root {
@@ -45,32 +47,32 @@
   --typeface-heading: var(--typeface-sans);
 
   /* The page. */
-  --background: oklch(0.99 0.002 220);
-  --foreground: oklch(0.22 0.014 232);
+  --background: #fff; /* Angular: the page, and every card, menu and dialog. */
+  --foreground: rgba(0, 0, 0, 0.85); /* Angular: text. */
 
   /* Raised surfaces: cards, and menus and dialogs that float above the page. */
-  --card: oklch(1 0 0);
+  --card: var(--background);
   --card-foreground: var(--foreground);
-  --popover: var(--card);
+  --popover: var(--background);
   --popover-foreground: var(--foreground);
 
-  /* The brand color, for the main action on a page. Change this line to retheme the app. */
-  --primary: oklch(0.532 0.097 223);
-  --primary-foreground: oklch(0.985 0 0);
+  /* The brand color, for the main action on a page. */
+  --primary: #1890ff; /* Angular: a primary button, a link. */
+  --primary-foreground: var(--background); /* Angular: the text of a primary button is white too. */
 
-  /* Quieter fills: secondary actions, subdued areas, and hovered or selected items. */
-  --secondary: oklch(0.966 0.005 220);
+  /* Quieter fills: secondary actions, subdued areas, and hovered items. */
+  --secondary: #f5f5f5; /* Angular: a hovered menu item, a disabled control. */
   --secondary-foreground: var(--foreground);
   --muted: var(--secondary);
-  --muted-foreground: oklch(0.51 0.02 228);
-  --accent: oklch(0.953 0.011 214);
+  --muted-foreground: rgba(0, 0, 0, 0.45); /* Angular: secondary text. */
+  --accent: var(--secondary);
   --accent-foreground: var(--foreground);
 
   /* Errors and actions that delete something. */
-  --destructive: oklch(0.58 0.22 27);
+  --destructive: #ff4d4f; /* Angular: an error message, a danger button. */
 
   /* Lines: borders, the outline of an input, and the focus ring. */
-  --border: oklch(0.915 0.008 220);
+  --border: #d9d9d9; /* Angular: the border of a button and of an input. */
   --input: var(--border);
-  --ring: oklch(0.581 0.099 204);
+  --ring: var(--primary); /* Angular: the glow around a focused input is the brand color too. */
 }

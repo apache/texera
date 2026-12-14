@@ -30,9 +30,10 @@ function declarations(css: string, selector: string): Map<string, string> {
 /** Returns the token that a value refers to, such as "--foreground" for "var(--foreground)". */
 const referenceOf = (value: string) => /^var\((--[\w-]+)\)$/.exec(value)?.[1];
 
-const isColorLiteral = (value: string) => value.startsWith("oklch(");
+/** Tells whether a value is a color in the notation of the theme: a hex code or rgba(...), as ng-zorro writes them. */
+const isColorLiteral = (value: string) => /^(?:#[0-9a-f]{3,8}|rgba\(.+\))$/i.test(value);
 
-/** Returns the color tokens of a theme: those written as oklch(), and those that refer to one. */
+/** Returns the color tokens of a theme: those written out, and those that refer to one. */
 function colorsOf(theme: Map<string, string>): string[] {
   const isColor = (value: string, steps: number): boolean => {
     const target = theme.get(referenceOf(value) ?? "");
@@ -85,7 +86,7 @@ describe("tokens.css", () => {
     expect(blocksOf(tokens)).toEqual([":root"]);
   });
 
-  it("writes every color as oklch()", () => {
+  it("writes every color as a hex code or rgba()", () => {
     const values = Array.from(tokensOfTheme.values());
 
     expect(values.filter(value => colorLiteral.test(value) && !isColorLiteral(value))).toEqual([]);
@@ -141,9 +142,9 @@ describe("globals.css", () => {
 // The checks above pass on the real files, so these examples show that each one fails when it should.
 describe("the checks of the stylesheets", () => {
   it("find a color that a theme writes twice", () => {
-    const theme = declarations(":root {\n  --a: oklch(1 0 0);\n  --b: oklch(1 0 0);\n  --c: var(--a);\n}", ":root");
+    const theme = declarations(":root {\n  --a: #fff;\n  --b: #fff;\n  --c: var(--a);\n}", ":root");
 
-    expect(repeatedColors(theme)).toEqual(["oklch(1 0 0) in --a, --b"]);
+    expect(repeatedColors(theme)).toEqual(["#fff in --a, --b"]);
   });
 
   it("find a reference to a token that the theme lacks", () => {
@@ -154,11 +155,21 @@ describe("the checks of the stylesheets", () => {
 
   it("count a token that refers to a color as a color", () => {
     const theme = declarations(
-      ":root {\n  --a: oklch(1 0 0);\n  --b: var(--a);\n  --c: var(--b);\n  --d: 1rem;\n}",
+      ":root {\n  --a: rgba(0, 0, 0, 0.85);\n  --b: var(--a);\n  --c: var(--b);\n  --d: 1rem;\n}",
       ":root"
     );
 
     expect(colorsOf(theme)).toEqual(["--a", "--b", "--c"]);
+  });
+
+  it("tell a color in the notation of the theme from one in another notation", () => {
+    const values = ["#fff", "#1890ff", "rgba(0, 0, 0, 0.85)", "oklch(1 0 0)", "hsl(0 0% 100%)", "var(--a)", "1rem"];
+
+    expect(values.filter(isColorLiteral)).toEqual(["#fff", "#1890ff", "rgba(0, 0, 0, 0.85)"]);
+    expect(values.filter(value => colorLiteral.test(value) && !isColorLiteral(value))).toEqual([
+      "oklch(1 0 0)",
+      "hsl(0 0% 100%)",
+    ]);
   });
 
   it("find a class that a stylesheet defines", () => {
