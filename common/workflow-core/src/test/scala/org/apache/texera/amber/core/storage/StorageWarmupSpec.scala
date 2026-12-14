@@ -21,6 +21,7 @@ package org.apache.texera.amber.core.storage
 
 import org.apache.iceberg.catalog.Namespace
 import org.apache.texera.common.config.StorageConfig
+import org.apache.texera.common.tags.NonParallelTest
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -28,6 +29,11 @@ import org.scalatest.matchers.should.Matchers
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters._
 
+/**
+  * Runs in its own JVM: the warmup writes through the shared IcebergCatalogInstance,
+  * which suites running in parallel replace with stub catalogs.
+  */
+@NonParallelTest
 class StorageWarmupSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll {
 
   override def beforeAll(): Unit = {
