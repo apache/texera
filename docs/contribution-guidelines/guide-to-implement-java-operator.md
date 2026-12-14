@@ -189,7 +189,7 @@ public class SentimentAnalysisOpDesc extends MapOpDesc {
     public OperatorInfo operatorInfo() {
         return new OperatorInfo(
                 "Sentiment Analysis",
-                "analysis the sentiment of a text using machine learning",
+                "Analyze the sentiment of a text using machine learning",
                 OperatorGroupConstants.MACHINE_LEARNING_GROUP(),
                 scala.jdk.javaapi.CollectionConverters.asScala(
                         java.util.List.of(InputPort.defaultInstance())
