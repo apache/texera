@@ -1095,4 +1095,15 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
       }
     }
   }
+
+  it should "return 400 when 'notebookName' is missing or not a string" in {
+    // The name is read as for deleteNotebook, so a missing one is a client error, not a 500.
+    Seq("""{"notebookData": {}}""", """{"notebookName": 7, "notebookData": {}}""").foreach { body =>
+      withClue(s"body=$body: ") {
+        NotebookMigrationResource
+          .setNotebook(body)
+          .getStatus shouldBe Status.BAD_REQUEST.getStatusCode
+      }
+    }
+  }
 }

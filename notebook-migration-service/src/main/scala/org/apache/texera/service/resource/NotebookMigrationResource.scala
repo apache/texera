@@ -152,20 +152,21 @@ object NotebookMigrationResource extends LazyLogging {
 
   // One call to Jupyter's contents API for work/<notebookName>: parse the body, check the name
   // and that Jupyter answers, open the connection with `method`, and turn any exception into a
-  // 500 logged with `logMessage`. The connection is always closed.
+  // 500 logged with `logMessage`. The connection is always closed. A missing or non-text
+  // `notebookName` reads as "", which the name check rejects with a 400.
   private def withNotebookContents(
       body: String,
       jupyter: JupyterEndpoints,
       method: String,
-      logMessage: String,
-      readNotebookName: JsonNode => String
+      logMessage: String
   )(request: (HttpURLConnection, JsonNode) => Response): Response = {
     var conn: HttpURLConnection = null
     try {
       parseBody(body).fold(
         identity,
         json => {
-          val notebookName = readNotebookName(json)
+          val notebookName =
+            Option(json.get("notebookName")).filter(_.isTextual).map(_.asText()).getOrElse("")
           validateNotebookAndProbe(notebookName, jupyter).getOrElse {
             val url = new URL(s"${jupyter.internalUrl}/api/contents/work/$notebookName")
             conn = url.openConnection().asInstanceOf[HttpURLConnection]
@@ -192,8 +193,7 @@ object NotebookMigrationResource extends LazyLogging {
       body,
       jupyter,
       "PUT",
-      "Error sending notebook to Jupyter",
-      _.get("notebookName").asText()
+      "Error sending notebook to Jupyter"
     ) { (conn, json) =>
       conn.setDoOutput(true)
       conn.setRequestProperty("Content-Type", "application/json")
@@ -251,8 +251,7 @@ object NotebookMigrationResource extends LazyLogging {
       body,
       jupyter,
       "DELETE",
-      "Error deleting notebook from Jupyter",
-      json => Option(json.get("notebookName")).filter(_.isTextual).map(_.asText()).getOrElse("")
+      "Error deleting notebook from Jupyter"
     ) { (conn, _) =>
       conn.setConnectTimeout(2000)
       conn.setReadTimeout(2000)
