@@ -17,8 +17,8 @@
  * under the License.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,57 +55,36 @@ describe("parseSkill", () => {
   });
 
   test.each([
-    ["double quotes", 'description: "Covers a: b. It\'s quoted."', "Covers a: b. It's quoted."],
-    ["single quotes", "description: 'Says \"load it\" first.'", 'Says "load it" first.'],
-    ["no quotes, split at the first colon only", "description: Covers a: b.", "Covers a: b."],
-    ["quotes, with the spaces inside them as written", 'description: "  Covers it.  "', "  Covers it.  "],
-    ["quotes, with a quote of the other kind at its end", "description: \"Covers 'it'\"", "Covers 'it'"],
-    ["space around the colon and after the value", "description   :    Covers it.   ", "Covers it."],
-    ["no quotes, with an apostrophe and a quoted word inside", 'description: It\'s "the" guide.', 'It\'s "the" guide.'],
-  ])("reads a description in %s", (_, line, description) => {
-    expect(parseSkill("my-skill", skillFile(["name: my-skill", line]))).toMatchObject({ description });
-  });
-
-  test.each([
-    ["after a value without quotes", "description: Covers it. # TODO reword", "Covers it."],
-    ["after a value without quotes, with a tab before it", "description: Covers it.\t# TODO", "Covers it."],
-    ["after a value without quotes, with several spaces before it", "description: Covers it. \t  # TODO", "Covers it."],
-    ["after a value in quotes", 'description: "Covers it."   # TODO reword', "Covers it."],
-    ["with a second # in it", "description: Covers it. # one # two", "Covers it."],
-  ])("leaves out a comment %s", (_, line, description) => {
-    expect(parseSkill("my-skill", skillFile(["name: my-skill # the folder's name", line]))).toEqual({
+    [
+      "folded over several lines",
+      ["description: >", "  What it covers.", "  Load it before you do that."],
+      "What it covers. Load it before you do that.",
+    ],
+    [
+      "in a literal block, with its line breaks",
+      ["description: |", "  What it covers.", "  Load it before you do that."],
+      "What it covers.\nLoad it before you do that.",
+    ],
+    [
+      "in double quotes, with an escaped quote and a colon inside",
+      ['description: "Says \\"load it\\" first: a guide."'],
+      'Says "load it" first: a guide.',
+    ],
+    ["in single quotes, with a doubled quote inside", ["description: 'It''s the guide.'"], "It's the guide."],
+    ["without quotes, continued on an indented line", ["description: What it", "  covers."], "What it covers."],
+    ["in quotes, with white space around the text", ['description: "  Covers it.  "'], "Covers it."],
+    ["without quotes, with a comment after it", ["description: Covers C# and F#. # comment"], "Covers C# and F#."],
+  ])("reads a description written %s", (_, lines, description) => {
+    expect(parseSkill("my-skill", skillFile(["name: my-skill", ...lines]))).toEqual({
       name: "my-skill",
       description,
       body: "# Guide\n\nDo it this way.",
     });
   });
 
-  test.each([
-    ["no space comes before", "description: Covers C# and F#.", "Covers C# and F#."],
-    ["is inside quotes", 'description: "Covers it. # not a comment"', "Covers it. # not a comment"],
-    ["is inside single quotes", "description: 'Step #1 # and #2'", "Step #1 # and #2"],
-  ])("keeps a # that %s: it starts no comment", (_, line, description) => {
-    expect(parseSkill("my-skill", skillFile(["name: my-skill", line]))).toMatchObject({ description });
-  });
-
-  test("reads a line with a very long run of spaces in good time", () => {
-    // A comment pattern that tries every space of the run as the start of a comment takes seconds here.
-    const line = `compatibility: Needs${" ".repeat(100_000)}a computing unit`;
-    const started = performance.now();
-    expect(parseSkill("my-skill", skillFile(["name: my-skill", "description: d", line]))).toMatchObject({
-      name: "my-skill",
-      description: "d",
-    });
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
-
-  test("takes a quoted name", () => {
-    expect(parseSkill("my-skill", skillFile(['name: "my-skill"', "description: d"]))).toMatchObject({
-      name: "my-skill",
-    });
-    expect(parseSkill("my-skill", skillFile(["name: 'my-skill'", "description: d"]))).toMatchObject({
-      name: "my-skill",
-    });
+  test("keeps the last value of a key that is written twice, as the parser does", () => {
+    const text = skillFile(["name: other-skill", "description: first", "name: my-skill", "description: second"]);
+    expect(parseSkill("my-skill", text)).toMatchObject({ name: "my-skill", description: "second" });
   });
 
   test("ignores the keys it does not use, comment lines and blank lines", () => {
@@ -127,7 +106,7 @@ describe("parseSkill", () => {
     });
   });
 
-  test("ignores the indented lines under a key that has no value of its own, whatever they hold", () => {
+  test("ignores what the other keys hold, such as a name and a description nested under metadata", () => {
     const text = skillFile([
       "metadata:",
       "  author: texera",
@@ -143,7 +122,6 @@ describe("parseSkill", () => {
       "allowed-tools:   # a list, as some skills write it",
       "  - get_workflow",
       "  - get_operator_result",
-      "\t- tab: indented",
       "description: d",
     ]);
     expect(parseSkill("my-skill", text)).toEqual({
@@ -183,127 +161,57 @@ describe("parseSkill", () => {
       "the frontmatter has no description",
     ],
     [
-      "a description in a literal block",
-      skillFile(["name: my-skill", "description: |", "  What it covers."]),
-      "description is a YAML block scalar, write its value on one line",
-    ],
-    [
-      "a description in a folded block",
-      skillFile(["name: my-skill", "description: >-", "  What it covers."]),
-      "description is a YAML block scalar, write its value on one line",
-    ],
-    [
       "a whitespace-only description",
       skillFile(["name: my-skill", 'description: "   "']),
       "the frontmatter has no description",
     ],
     [
-      "a description that is only a comment",
-      skillFile(["name: my-skill", "description: # to be written"]),
-      "the frontmatter has no description",
-    ],
-    [
-      // In YAML this is the value; here a value has to be on its key's line.
-      "a description that starts on the line after its key",
-      skillFile(["name: my-skill", "description:", "  What it covers."]),
+      "a description that is the YAML null",
+      skillFile(["name: my-skill", "description: null"]),
       "the frontmatter has no description",
     ],
     ["a whitespace-only name", skillFile(["name: ' '", "description: d"]), "the frontmatter has no name"],
+    ["frontmatter with nothing in it", skillFile([]), "the frontmatter is empty"],
+    ["frontmatter of comments only", skillFile(["# name: my-skill", ""]), "the frontmatter is empty"],
     [
-      "a name on the line after its key",
-      skillFile(["name:", "  my-skill", "description: d"]),
-      "the frontmatter has no name",
+      "frontmatter that is a list",
+      skillFile(["- name: my-skill", "- description: d"]),
+      "the frontmatter is not a mapping of keys to values",
     ],
     [
-      "a description that runs on to a second line",
-      skillFile(["name: my-skill", "description: What it", "  covers."]),
-      "description continues on the next line, write its value on one line",
+      "frontmatter that is one line of text",
+      skillFile(["my-skill"]),
+      "the frontmatter is not a mapping of keys to values",
     ],
     [
-      // The second line looks like a nested key, and must not be skipped as one.
-      "a description that runs on to a second line with a colon in it",
-      skillFile([
-        "name: my-skill",
-        "description: How to write the code of a Python UDF operator, such as",
-        "  PythonUDFV2: the tuple and table APIs.",
-      ]),
-      "description continues on the next line, write its value on one line",
+      "a name that YAML reads as a number",
+      skillFile(["name: 123", "description: d"]),
+      "name is the number 123, and has to be text: write it in quotes",
     ],
     [
-      "a quoted description that runs on to a second line",
-      skillFile([
-        "name: my-skill",
-        'description: "How to write the code of a Python UDF operator, such as',
-        '  PythonUDFV2: the tuple and table APIs."',
-      ]),
-      "description opens a quote it does not close on the same line",
+      "a name that YAML reads as a boolean",
+      skillFile(["name: true", "description: d"]),
+      "name is the boolean true, and has to be text: write it in quotes",
     ],
     [
-      "a description that runs on to a line that is not indented",
-      skillFile(["name: my-skill", "description: What it", "covers."]),
-      'frontmatter line "covers." is not "key: value"',
+      "a description that YAML reads as a number",
+      skillFile(["name: my-skill", "description: 1e3"]),
+      "description is the number 1000, and has to be text: write it in quotes",
     ],
     [
-      "a name that runs on to a second line",
-      skillFile(["name: my-", "  skill", "description: d"]),
-      "name continues on the next line, write its value on one line",
+      "a description that is a list",
+      skillFile(["name: my-skill", "description:", "  - What it covers.", "  - When to load it."]),
+      "description is a list, and has to be text",
     ],
     [
-      "a list under a key that has a value",
-      skillFile(["name: my-skill", "description: d", "allowed-tools: get_workflow", "  - get_operator_result"]),
-      "allowed-tools continues on the next line, write its value on one line",
+      "a description that is a mapping",
+      skillFile(["name: my-skill", "description:", "  what: It covers this.", "  when: Before you do that."]),
+      "description is a mapping, and has to be text",
     ],
     [
-      "an indented line under a quoted empty value",
-      skillFile(["name: my-skill", "description: d", 'license: ""', "  Apache-2.0"]),
-      "license continues on the next line, write its value on one line",
-    ],
-    [
-      "an indented line with no key above it",
-      skillFile(["  name: my-skill", "description: d"]),
-      'frontmatter line "  name: my-skill" is indented under no key',
-    ],
-    [
-      "a description with quotes that do not match",
-      skillFile(["name: my-skill", "description: \"Covers it.'"]),
-      "description opens a quote it does not close on the same line",
-    ],
-    [
-      "a description with a quote at its start only",
-      skillFile(["name: my-skill", "description: 'Covers it."]),
-      "description opens a quote it does not close on the same line",
-    ],
-    [
-      "a description that is one quote",
-      skillFile(["name: my-skill", 'description: "']),
-      "description opens a quote it does not close on the same line",
-    ],
-    [
-      "a description with text after its closing quote",
-      skillFile(["name: my-skill", 'description: "Covers it." and more']),
-      "description has text after its closing quote",
-    ],
-    [
-      // YAML writes a quote inside single quotes as two; no escape is processed here, so it is refused.
-      "a description with an escaped quote in it",
-      skillFile(["name: my-skill", "description: 'It''s the guide.'"]),
-      "description has text after its closing quote",
-    ],
-    [
-      "a quoted description with a # right after its closing quote",
-      skillFile(["name: my-skill", 'description: "Covers it."# TODO']),
-      "description has text after its closing quote",
-    ],
-    [
-      "a name that opens a quote and does not close it",
-      skillFile(['name: "my-skill', "description: d"]),
-      "name opens a quote it does not close on the same line",
-    ],
-    ["two names", skillFile(["name: my-skill", "name: my-skill", "description: d"]), "the frontmatter has name twice"],
-    [
-      "two descriptions",
-      skillFile(["name: my-skill", "description: d", "description: e"]),
-      "the frontmatter has description twice",
+      "a name that is a list",
+      skillFile(["name:", "  - my-skill", "description: d"]),
+      "name is a list, and has to be text",
     ],
     ["no body", "---\nname: my-skill\ndescription: d\n---\n", "SKILL.md has no instructions after the frontmatter"],
     [
@@ -313,6 +221,33 @@ describe("parseSkill", () => {
     ],
   ])("refuses %s", (_, text, reason) => {
     expect(parseSkill("my-skill", text)).toBe(reason);
+  });
+
+  test.each([
+    ["a description without quotes that has a colon and a space in it", ["description: Covers a: b."]],
+    ["a quote that is never closed", ['description: "Covers it.']],
+    ["text after a closing quote", ['description: "Covers it." and more']],
+    ["a tab as indentation", ["description: d", "metadata:", "\tauthor: texera"]],
+  ])("refuses frontmatter that is not YAML, such as %s, with the parser's reason on one line", (_, lines) => {
+    // The parser's own words differ between versions of Bun, so they are not spelled out here.
+    expect(parseSkill("my-skill", skillFile(["name: my-skill", ...lines]))).toMatch(
+      /^the frontmatter cannot be read \(.+\): most often a value needs quotes, .+$/
+    );
+  });
+
+  test("gives the parser's message, on one line when the parser wrote several, and then what is most often wrong", () => {
+    const parse = spyOn(Bun.YAML, "parse").mockImplementation(() => {
+      throw new SyntaxError("YAML Parse error: Unexpected token\n    at line 2, column 21");
+    });
+    try {
+      expect(parseSkill("my-skill", VALID)).toBe(
+        "the frontmatter cannot be read (YAML Parse error: Unexpected token at line 2, column 21): " +
+          "most often a value needs quotes, because it has a colon and a space in it " +
+          "or starts with a character such as [, {, @ or a backtick"
+      );
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   test.each([
@@ -332,8 +267,25 @@ describe("parseSkill", () => {
     );
   });
 
-  test.each([["a"], ["7"], ["skill2"], ["a-b-c"], ["2-fast"], ["a".repeat(64)]])("takes the name %s", name => {
+  test.each([["a"], ["skill2"], ["a-b-c"], ["2-fast"], ["a".repeat(64)]])("takes the name %s", name => {
     expect(parseSkill(name, skillFile([`name: ${name}`, "description: d"]))).toMatchObject({ name });
+  });
+
+  test("takes a name of digits only in quotes: without them YAML reads a number", () => {
+    expect(parseSkill("7", skillFile(['name: "7"', "description: d"]))).toMatchObject({ name: "7" });
+    expect(parseSkill("7", skillFile(["name: 7", "description: d"]))).toBe(
+      "name is the number 7, and has to be text: write it in quotes"
+    );
+  });
+
+  test("does not trim the name, and writes a line break in a refused one as \\n", () => {
+    expect(parseSkill("my-skill", skillFile(['name: " my-skill"', "description: d"]))).toBe(
+      'name " my-skill" must be 1 to 64 lowercase letters and digits, in groups joined by single hyphens'
+    );
+    // A name in a block ends with a line break.
+    expect(parseSkill("my-skill", skillFile(["name: |", "  my-skill", "description: d"]))).toBe(
+      'name "my-skill\\n" must be 1 to 64 lowercase letters and digits, in groups joined by single hyphens'
+    );
   });
 
   test("refuses a name that is not its directory's name", () => {
@@ -346,6 +298,13 @@ describe("parseSkill", () => {
     const withDescription = (length: number) =>
       parseSkill("my-skill", skillFile(["name: my-skill", `description: ${"d".repeat(length)}`]));
     expect(withDescription(1)).toMatchObject({ description: "d" });
+    expect(withDescription(1024)).toMatchObject({ description: "d".repeat(1024) });
+    expect(withDescription(1025)).toBe("the description has 1025 characters, and at most 1024 are allowed");
+  });
+
+  test("counts the description's limit after the trim, without the line break that ends a block", () => {
+    const withDescription = (length: number) =>
+      parseSkill("my-skill", skillFile(["name: my-skill", "description: >", `  ${"d".repeat(length)}`]));
     expect(withDescription(1024)).toMatchObject({ description: "d".repeat(1024) });
     expect(withDescription(1025)).toBe("the description has 1025 characters, and at most 1024 are allowed");
   });
@@ -412,6 +371,15 @@ describe("loadSkills", () => {
       'Skill "no-name" is left out: the frontmatter has no name.',
       'Skill "wrong-name" is left out: name "good" is not the name of its directory, "wrong-name".',
     ]);
+  });
+
+  test("leaves a skill whose frontmatter is not YAML out with the parser's reason, and still loads the others", () => {
+    addSkill("good");
+    addSkill("not-yaml", skillFile(["name: not-yaml", "description: Covers a: b."]));
+    const loaded = loadSkills(dir);
+    expect(loaded.skills.map(skill => skill.name)).toEqual(["good"]);
+    expect(loaded.problems).toHaveLength(1);
+    expect(loaded.problems[0]).toStartWith('Skill "not-yaml" is left out: the frontmatter cannot be read (');
   });
 
   test("skips a directory with no SKILL.md, and a plain file, without a problem", () => {
@@ -572,18 +540,6 @@ describe("the shipped skills", () => {
       expect(skill.description).not.toContain("\n");
       expect(skill.description).toMatch(/^How to write the code of an? (Python|R) UDF operator/);
       expect(skill.description).toMatch(/ Load it before you write or change an? (Python|R) UDF's code\.$/);
-    }
-  });
-
-  test("have frontmatter that a full YAML parser reads the same way, as any other Agent Skills client would", () => {
-    // The loader reads only a subset of YAML. A shipped file must stay inside it, so that, for
-    // example, an unquoted description with ": " in it fails here and not in another client. The
-    // frontmatter holds these two keys only: a description wrapped onto an unindented line reads as
-    // a third key in YAML. A skill that adds an optional field, such as license, adds it here too.
-    for (const skill of skills) {
-      const text = readFileSync(join(SHIPPED_SKILLS_DIR, skill.name, "SKILL.md"), "utf8").replace(/\r\n/g, "\n");
-      const frontmatter = text.slice("---\n".length, text.indexOf("\n---\n"));
-      expect(Bun.YAML.parse(frontmatter)).toEqual({ name: skill.name, description: skill.description });
     }
   });
 

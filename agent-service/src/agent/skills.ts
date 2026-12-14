@@ -20,7 +20,9 @@
 // Skills are guides the agent loads only when a task needs them, so the system prompt holds one line
 // per skill and not the guides themselves. They follow the Agent Skills format (agentskills.io): a
 // folder per skill under agent-service/skills, with a SKILL.md that starts with YAML frontmatter
-// (`name`, `description`) and continues with the instructions.
+// (`name`, `description`) and continues with the instructions. The loading is the one the AI SDK's
+// guide to the format describes (ai-sdk.dev/cookbook/guides/agent-skills): the frontmatter is read
+// at startup, the prompt lists each name and description, and a tool returns the instructions.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -50,49 +52,22 @@ const MAX_DESCRIPTION_LENGTH = 1024;
 const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 /** The frontmatter fields the loader reads. A skill may have others, which it ignores. */
 const FIELDS = ["name", "description"] as const;
-
 /**
- * Reads what is written after a key's colon, already trimmed. Gives the value and whether it was in
- * quotes, or why it cannot be read: the reason goes after the key's name in a problem line.
+ * Ends the reason for frontmatter the parser cannot read. The parser's message names no line and
+ * no key, so the reason adds what is wrong in most such files. It says "most often" because it is
+ * not taken from the error: it is the same whatever the parser threw.
  */
-function readValue(written: string): { value: string; quoted: boolean } | { problem: string } {
-  const quote = written[0];
-  if (quote === '"' || quote === "'") {
-    const close = written.indexOf(quote, 1);
-    if (close < 0) return { problem: "opens a quote it does not close on the same line" };
-    // Only a comment may follow the closing quote. Anything else is a value YAML reads another way,
-    // such as one with an escaped quote in it.
-    if (!/^(\s+#.*)?$/.test(written.slice(close + 1))) return { problem: "has text after its closing quote" };
-    return { value: written.slice(1, close), quoted: true };
-  }
-  if (quote === "|" || quote === ">") return { problem: "is a YAML block scalar, write its value on one line" };
-  // Without quotes, a # at the start or after white space begins a comment. The pattern takes one
-  // white space character and trimEnd the others: with \s+ a long run of spaces is tried from each
-  // of its spaces, which takes seconds.
-  return { value: written.replace(/(^|\s)#.*$/, "").trimEnd(), quoted: false };
-}
+const QUOTING_HINT =
+  "most often a value needs quotes, because it has a colon and a space in it or starts with a character such as [, {, @ or a backtick";
 
 /**
  * Parses one SKILL.md. Returns the skill, or a one-line reason it is not valid.
  *
- * The frontmatter is not read as full YAML, which would take a dependency for two fields. It is read
- * as a small subset of YAML, top-level `key: value` lines, and the common ways a line could be
- * misread are refused:
- * - A value is on its key's line. It is plain text, or text in one pair of quotes, which is taken as
- *   written between them: no escape is processed, and a quote of the same kind inside is refused.
- *   A `#` after white space starts a comment, which is left out.
- * - A block scalar (`|` or `>`), a value that continues on an indented line, and a quote that does
- *   not close on its line are refused.
- * - A key with nothing after its colon opens a block, such as `metadata:` with its entries or a key
- *   with a list. The indented lines under it are skipped, so a nested `name` is not the skill's
- *   name. `name` and `description` themselves need a value on their own line.
- * - Blank lines and comment lines are skipped, and every key but `name` and `description` is ignored.
- *
- * Some lines are still read differently from YAML and taken as written here, such as a plain value
- * that starts with `!`, `&` or `*` (a tag, an anchor or an alias in YAML), a plain `null` or `~`, a
- * backslash escape inside double quotes, and a plain value containing `: `, which YAML rejects. A
- * test in skills.spec.ts also reads every shipped SKILL.md with a full YAML parser, so the shipped
- * files cannot depend on these differences.
+ * Bun's YAML parser reads the frontmatter, so a value may be written in any way YAML has for text:
+ * plain, in quotes, or over several lines. YAML also reads some plain values as something other
+ * than text, such as `123`, `true` and `null`. Those are refused for `name` and `description` and
+ * not turned into text, which could differ from what the file says: `1e3` would become "1000".
+ * Every other key is ignored, whatever it holds. Of a key written twice, the parser keeps the last.
  */
 export function parseSkill(dirName: string, text: string): Skill | string {
   // The body's line endings must not depend on how the file was checked out: the model reads it,
@@ -107,39 +82,47 @@ export function parseSkill(dirName: string, text: string): Skill | string {
   const end = lines.findIndex((line, index) => index > 0 && line.trimEnd() === FRONTMATTER_DELIMITER);
   if (end < 0) return `the frontmatter has no closing "${FRONTMATTER_DELIMITER}" line`;
 
-  const fields = new Map<string, string>();
-  // The top-level key read last, and whether it opened a block: nothing was written after its colon.
-  let lastKey: string | undefined;
-  let lastKeyOpensBlock = false;
-  for (const line of lines.slice(1, end)) {
-    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
-    if (/^\s/.test(line)) {
-      if (lastKey === undefined) return `frontmatter line "${line}" is indented under no key`;
-      // Under a key that has a value, an indented line is the rest of that value.
-      if (!lastKeyOpensBlock) return `${lastKey} continues on the next line, write its value on one line`;
-      continue;
-    }
-    const colon = line.indexOf(":");
-    if (colon < 0) return `frontmatter line "${line}" is not "key: value"`;
-    const key = line.slice(0, colon).trim();
-    const read = readValue(line.slice(colon + 1).trim());
-    if ("problem" in read) return `${key} ${read.problem}`;
-    if (fields.has(key)) return `the frontmatter has ${key} twice`;
-    fields.set(key, read.value);
-    lastKey = key;
-    lastKeyOpensBlock = !read.quoted && read.value === "";
+  let frontmatter: unknown;
+  try {
+    frontmatter = Bun.YAML.parse(lines.slice(1, end).join("\n"));
+  } catch (error) {
+    // Whatever the parser throws becomes this skill's reason, so that one file cannot stop the
+    // other skills or the service: text that is not YAML, and also a failure of the parser itself.
+    // The message goes into a problem line, so a line break in it is made a space.
+    return `the frontmatter cannot be read (${errorMessage(error).replace(/\s+/g, " ")}): ${QUOTING_HINT}`;
   }
-  for (const field of FIELDS) {
-    if (!fields.get(field)?.trim()) return `the frontmatter has no ${field}`;
+  // With no key in it, only blank lines or comments, the frontmatter parses to null.
+  if (frontmatter === null) return "the frontmatter is empty";
+  if (typeof frontmatter !== "object" || Array.isArray(frontmatter)) {
+    return "the frontmatter is not a mapping of keys to values";
   }
 
+  const fields = new Map<string, string>();
+  for (const field of FIELDS) {
+    const value = (frontmatter as Record<string, unknown>)[field];
+    // A key with nothing after its colon has the value null.
+    if (value === undefined || value === null) return `the frontmatter has no ${field}`;
+    if (typeof value === "object") {
+      return `${field} is a ${Array.isArray(value) ? "list" : "mapping"}, and has to be text`;
+    }
+    if (typeof value !== "string") {
+      return `${field} is the ${typeof value} ${value}, and has to be text: write it in quotes`;
+    }
+    if (value.trim() === "") return `the frontmatter has no ${field}`;
+    fields.set(field, value);
+  }
+
+  // The name is not trimmed: it has to be its directory's name as it is written, and the pattern
+  // refuses white space. A name in a block ends with a line break, which JSON.stringify writes as
+  // \n in the reason and not as a break in it.
   const name = fields.get("name")!;
   if (name.length > MAX_NAME_LENGTH || !NAME_PATTERN.test(name)) {
-    return `name "${name}" must be 1 to ${MAX_NAME_LENGTH} lowercase letters and digits, in groups joined by single hyphens`;
+    return `name ${JSON.stringify(name)} must be 1 to ${MAX_NAME_LENGTH} lowercase letters and digits, in groups joined by single hyphens`;
   }
   if (name !== dirName) return `name "${name}" is not the name of its directory, "${dirName}"`;
 
-  const description = fields.get("description")!;
+  // A description in a block (`>` or `|`) comes with the line break that ends the block.
+  const description = fields.get("description")!.trim();
   // The limit is in characters, so code points are counted: .length gives 2 for most emoji.
   const descriptionLength = [...description].length;
   if (descriptionLength > MAX_DESCRIPTION_LENGTH) {

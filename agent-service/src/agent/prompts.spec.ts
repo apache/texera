@@ -87,7 +87,7 @@ describe("buildSystemPrompt", () => {
   });
 
   test("lists a description without the spaces around it, and with its backticks and markdown as written", () => {
-    // A description in quotes keeps the spaces inside them, so the line is trimmed here.
+    // The loader trims a description, but a Skill built in code may have spaces around its own.
     const listed = buildSystemPrompt([
       { name: "a-skill", description: "  Covers `yield` and **tables**.\t", body: "BODY-A" },
     ]);
