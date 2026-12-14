@@ -50,7 +50,7 @@ object Comparator extends LazyLogging {
       modelColumns: Seq[String] = Seq.empty,
       probePath: Option[Path] = None
   ): Unit = {
-    val (exit, _, stderr) =
+    val (exit, stderr) =
       compare(actual, expected, orderSensitive, modelColumns, probePath, resolvePython())
     if (exit != 0) {
       throw new ComparatorMismatchException(
@@ -74,7 +74,7 @@ object Comparator extends LazyLogging {
       modelColumns: Seq[String],
       probePath: Option[Path],
       pythonExe: String
-  ): (Int, String, String) = {
+  ): (Int, String) = {
     if (PythonWorkerPool.enabled) {
       try {
         val req = objectMapper.createObjectNode()
@@ -89,7 +89,7 @@ object Comparator extends LazyLogging {
           case None    => req.putNull("probe")
         }
         val o = PythonWorkerPool.run(ScriptResourcePath, Seq("--serve"), pythonExe, req)
-        return (o.exit, o.stdout, o.stderr)
+        return (o.exit, o.stderr)
       } catch {
         case e: PythonWorkerPool.WorkerDiedException =>
           logger.warn(
@@ -109,11 +109,10 @@ object Comparator extends LazyLogging {
       modelColumns: Seq[String],
       probePath: Option[Path],
       pythonExe: String
-  ): (Int, String, String) = {
+  ): (Int, String) = {
     val scriptPath = extractScript()
-    val outBuf = ArrayBuffer.empty[String]
     val errBuf = ArrayBuffer.empty[String]
-    val procLogger = ProcessLogger(line => outBuf += line, line => errBuf += line)
+    val procLogger = ProcessLogger(_ => (), line => errBuf += line)
     // --unordered tells compare.py to lex-sort both DataFrames by all columns
     // before assert_frame_equal — needed for set-semantics ops whose JVM
     // emission order doesn't match the pandas equivalent. Default stays
@@ -133,7 +132,7 @@ object Comparator extends LazyLogging {
     val cmd =
       baseArgs ++ flagArgs ++ modelArgs ++ probeArgs ++ Seq(actual.toString, expected.toString)
     val exit = Process(cmd).!(procLogger)
-    (exit, outBuf.mkString("\n"), errBuf.mkString("\n"))
+    (exit, errBuf.mkString("\n"))
   }
 
   // Resources may live inside a jar at runtime; copy to a temp file so Python
