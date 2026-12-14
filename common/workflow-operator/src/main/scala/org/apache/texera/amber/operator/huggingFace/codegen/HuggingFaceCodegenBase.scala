@@ -157,9 +157,9 @@ object HuggingFaceCodegenBase {
        |    def _resolve_providers(self, token):
        |        '''Query the HF Hub API for inference providers serving this model.
        |        Returns a list of dicts with 'name' and 'providerId' sorted
-       |        cheapest-first. When the lookup fails or lists no live provider, text
-       |        generation falls back to the router's own chat route ("auto") and
-       |        every other task falls back to hf-inference.
+       |        cheapest-first. When the lookup fails or lists no live provider,
+       |        text-generation and image-text-to-text fall back to the router's own
+       |        chat route ("auto") and every other task falls back to hf-inference.
        |        '''
        |        try:
        |            resp = requests.get(
@@ -193,8 +193,9 @@ object HuggingFaceCodegenBase {
        |        except Exception:
        |            pass
        |        # The Hub can return an empty mapping for a model that providers still
-       |        # serve, and hf-inference no longer serves text-generation models.
-       |        if self.TASK == "text-generation":
+       |        # serve, and hf-inference no longer serves text-generation or
+       |        # image-text-to-text models.
+       |        if self.TASK in ("text-generation", "image-text-to-text"):
        |            return [{"name": "auto", "providerId": self.MODEL_ID}]
        |        return [{"name": "hf-inference", "providerId": self.MODEL_ID}]
        |

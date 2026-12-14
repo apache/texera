@@ -36,12 +36,11 @@ import scala.jdk.CollectionConverters._
   * Executes the *generated* provider lookup and request loop to check where each
   * request goes when the Hub's provider mapping is or is not usable (#9723).
   *
-  * The Hub now returns `"inferenceProviderMapping": {}` for models that are
-  * still served, and hf-inference no longer serves text-generation models, so
-  * falling back to hf-inference failed every text-generation row. The expected
-  * URL is the router's OpenAI-compatible route named in the issue, which picks a
-  * live provider itself and takes the Hub model ID. The probe stubs only
-  * `requests`, so nothing reaches the network.
+  * The Hub can return `"inferenceProviderMapping": {}` for a model that providers
+  * still serve, and hf-inference serves no text-generation or image-text-to-text
+  * models. The expected URL is the router's OpenAI-compatible route named in the
+  * issue, which picks a live provider itself and takes the Hub model ID. The
+  * probe stubs only `requests`, so nothing reaches the network.
   */
 class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers {
 
@@ -104,18 +103,22 @@ class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers {
         |{"cerebras": {"status": "live", "providerId": "gpt-oss-20b"}}}}""".stripMargin
     posts("text-generation", live) shouldBe
       Seq(("https://router.huggingface.co/cerebras/v1/chat/completions", "gpt-oss-20b"))
+    posts("image-text-to-text", live) shouldBe
+      Seq(("https://router.huggingface.co/cerebras/v1/chat/completions", "gpt-oss-20b"))
   }
 
-  it should "keep the hf-inference fallback for image-text-to-text" in {
-    // It shares the chat branch with text generation, but the fix for #9723 only
-    // moves text generation to the router's chat route.
-    posts("image-text-to-text", emptyMapping) shouldBe
-      Seq((s"https://router.huggingface.co/hf-inference/models/$model/v1/chat/completions", model))
+  it should "send image-text-to-text to the router's chat route when lookup is empty or fails" in {
+    // Shares the chat branch with text-generation, and hf-inference serves no
+    // image-text-to-text models either, so it uses the same router fallback.
+    posts("image-text-to-text", emptyMapping) shouldBe Seq((routerChat, model))
+    posts("image-text-to-text", """{"status": 500}""") shouldBe Seq((routerChat, model))
+    posts("image-text-to-text", """{"raise": true}""") shouldBe Seq((routerChat, model))
   }
 
   it should "keep the hf-inference fallback for pipeline tasks" in {
-    // Only text generation moves to the router's chat route; pipeline tasks have
-    // no chat payload, so they still post to hf-inference with the model in the path.
+    // Only text-generation and image-text-to-text move to the router's chat
+    // route; pipeline tasks have no chat payload, so they still post to
+    // hf-inference with the model in the path.
     posts("question-answering", emptyMapping) shouldBe
       Seq((s"https://router.huggingface.co/hf-inference/models/$model", ""))
   }
