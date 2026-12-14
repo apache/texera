@@ -21,7 +21,6 @@ import { Component, inject, OnChanges, OnDestroy } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { NZ_MODAL_DATA, NzModalRef } from "ng-zorro-antd/modal";
 import { NzButtonModule } from "ng-zorro-antd/button";
-import { NzIconModule } from "ng-zorro-antd/icon";
 import { HttpClient } from "@angular/common/http";
 import { WorkflowResultService } from "../../service/workflow-result/workflow-result.service";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
@@ -49,7 +48,7 @@ import { AppSettings } from "../../../common/app-setting";
   selector: "texera-row-modal-content",
   templateUrl: "./result-panel-modal.component.html",
   styleUrls: ["./result-panel-model.component.scss"],
-  imports: [CommonModule, NzButtonModule, NzIconModule],
+  imports: [CommonModule, NzButtonModule],
 })
 export class RowModalComponent implements OnChanges, OnDestroy {
   rowEntries: { key: string; value: string; mediaSrc: string; isVideo: boolean; isImage: boolean; isAudio: boolean }[] =

@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { Component, Input } from "@angular/core";
+import { Component, EventEmitter, Input, Output } from "@angular/core";
 import { OperatorMenuService } from "src/app/workspace/service/operator-menu/operator-menu.service";
 import { WorkflowActionService } from "src/app/workspace/service/workflow-graph/model/workflow-action.service";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
@@ -50,6 +50,12 @@ export class ContextMenuComponent {
    * do not change the graph and are left to their own rules.
    */
   @Input() structureLocked = false;
+
+  /**
+   * Asks the editor that owns this menu to pin an operator's result window. The hover card's Pin
+   * button is the other way, and it is gone while Result preview is off or the heat-map is on.
+   */
+  @Output() pinResult = new EventEmitter<string>();
 
   /** Whether the graph may be re-shaped from this menu: modification on, and no structure lock. */
   public get canModify(): boolean {
@@ -132,6 +138,10 @@ export class ContextMenuComponent {
     this.operatorMenuService.saveHighlightedElements();
   }
 
+  public onPinResult(): void {
+    this.pinResult.emit(this.highlightedOperatorIds[0]);
+  }
+
   public onPaste(): void {
     this.operatorMenuService.performPasteOperation();
   }
@@ -171,6 +181,86 @@ export class ContextMenuComponent {
         this.workflowActionService.deleteCommentBox(highlightedCommentBoxID)
       );
     });
+  }
+
+  /** A comment box is added to exactly one selected operator, with nothing else selected. */
+  public canAddCommentBoxToOperator(): boolean {
+    return (
+      this.canModify &&
+      this.highlightedOperatorIds.length === 1 &&
+      this.highlightedCommentBoxIds.length === 0 &&
+      !this.hasHighlightedLinks()
+    );
+  }
+
+  /** Adds a comment box beside the selected operator, anchored to it. */
+  public onAddCommentBoxToOperator(): void {
+    if (!this.canAddCommentBoxToOperator()) {
+      return;
+    }
+    this.workflowActionService.addCommentBoxToOperator(this.highlightedOperatorIds[0]);
+  }
+
+  /**
+   * Anchoring takes the selected comment boxes and exactly one selected operator to anchor them to,
+   * each box within <code>COMMENT_BOX_DETACH_DISTANCE</code> (px, edge to edge) of the operator.
+   */
+  public canAnchorCommentBoxes(): boolean {
+    return (
+      this.canModify &&
+      this.highlightedOperatorIds.length === 1 &&
+      this.highlightedCommentBoxIds.length > 0 &&
+      !this.hasHighlightedLinks() &&
+      this.highlightedCommentBoxIds.every(commentBoxID =>
+        this.workflowActionService.isCommentBoxWithinAnchorReach(commentBoxID, this.highlightedOperatorIds[0])
+      )
+    );
+  }
+
+  /** Anchors every selected comment box to the selected operator. */
+  public onAnchorCommentBoxes(): void {
+    if (!this.canAnchorCommentBoxes()) {
+      return;
+    }
+    const operatorID = this.highlightedOperatorIds[0];
+    const commentBoxIDs = Array.from(this.highlightedCommentBoxIds);
+    this.workflowActionService
+      .getTexeraGraph()
+      .bundleActions(() =>
+        commentBoxIDs.forEach(commentBoxID => this.workflowActionService.anchorCommentBox(commentBoxID, operatorID))
+      );
+  }
+
+  private getSelectedAnchoredCommentBoxIDs(): string[] {
+    const texeraGraph = this.workflowActionService.getTexeraGraph();
+    // The highlight stream can still name a comment box that has just been deleted.
+    return this.highlightedCommentBoxIds.filter(
+      commentBoxID =>
+        texeraGraph.hasCommentBox(commentBoxID) &&
+        texeraGraph.getCommentBox(commentBoxID).anchoredOperatorID !== undefined
+    );
+  }
+
+  public canDetachCommentBoxes(): boolean {
+    return (
+      this.canModify &&
+      this.highlightedOperatorIds.length === 0 &&
+      !this.hasHighlightedLinks() &&
+      this.getSelectedAnchoredCommentBoxIDs().length > 0
+    );
+  }
+
+  /** Detaches the selected anchored comment boxes, so they float again. */
+  public onDetachCommentBoxes(): void {
+    if (!this.canDetachCommentBoxes()) {
+      return;
+    }
+    const commentBoxIDs = this.getSelectedAnchoredCommentBoxIDs();
+    this.workflowActionService
+      .getTexeraGraph()
+      .bundleActions(() =>
+        commentBoxIDs.forEach(commentBoxID => this.workflowActionService.detachCommentBox(commentBoxID))
+      );
   }
 
   private registerWorkflowModifiableChangedHandler() {

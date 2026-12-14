@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.operator.visualization.polarChart
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
@@ -36,7 +37,7 @@ import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
 import javax.validation.constraints.NotNull
 
 // type constraint: r / theta are the polar coordinates, and the operator already
-// refuses a non-numeric column at run time with np.issubdtype -- this states the same
+// refuses a non-numeric column at run time -- this states the same
 // requirement where the form can act on it.
 @JsonSchemaInject(json = """
 {
@@ -76,7 +77,10 @@ class PolarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
       pyb"""from pytexera import *
        |import plotly.graph_objects as go
        |import plotly.io as pio
-       |import numpy as np
+       |from pandas.api.types import is_bool_dtype, is_numeric_dtype
+       |
+       |def _is_number(column):
+       |    return is_numeric_dtype(column) and not is_bool_dtype(column)
        |
        |class ProcessTableOperator(UDFTableOperator):
        |
@@ -91,7 +95,7 @@ class PolarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |            yield {'html-content': '<h3>Selected columns not found in input table</h3>'}
        |            return
        |
-       |        if not np.issubdtype(table[$r].dtype, np.number) or not np.issubdtype(table[$theta].dtype, np.number):
+       |        if not _is_number(table[$r]) or not _is_number(table[$theta]):
        |            yield {'html-content': '<h3>Selected columns must be numeric</h3>'}
        |            return
        |
@@ -147,9 +151,7 @@ class PolarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |        marker=dict(size=10, opacity=0.7, line=dict(color='white'))
        |    ))
        |    fig.update_layout(title='Polar Chart', showlegend=False)
-       |    fig.write_json(outputJson)
-       |    fig.write_html(outputHtml)
-       |    print("Polar chart saved to " + outputHtml)""".stripMargin
+       |${standaloneFigure("Polar chart", indent = 4)}""".stripMargin
   }
 
 }

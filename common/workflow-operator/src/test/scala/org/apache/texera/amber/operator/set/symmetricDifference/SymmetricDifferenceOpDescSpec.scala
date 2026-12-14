@@ -19,32 +19,15 @@
 
 package org.apache.texera.amber.operator.set.symmetricDifference
 
-import com.typesafe.config.ConfigFactory
-import org.apache.texera.amber.core.executor.OpExecWithClassName
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
+
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{HashPartition, PortIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.operator.tags.IntegrationTest
 import org.apache.texera.amber.testsupport.setop.SetRows
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.Tag
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.io.Source
-import scala.util.Try
-
-class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val NeedsPythonPackages = Tag(classOf[IntegrationTest].getName)
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class SymmetricDifferenceOpDescSpec extends OperatorDescSpec {
 
   private val schemaA = Schema().add(new Attribute("a", AttributeType.STRING))
   private val schemaDifferent = Schema().add(new Attribute("b", AttributeType.INTEGER))
@@ -63,13 +46,11 @@ class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
     "wire SymmetricDifferenceOpExec, carry port identities, and require HashPartition on both inputs" in {
     val op = new SymmetricDifferenceOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.set.symmetricDifference.SymmetricDifferenceOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.set.symmetricDifference.SymmetricDifferenceOpExec"
+    )
+    assertDeclaredPorts(op, physical)
     physical.partitionRequirement shouldBe List(Option(HashPartition()), Option(HashPartition()))
   }
 
@@ -95,8 +76,7 @@ class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
     "round-trip through the polymorphic base (pins the SymmetricDifference discriminator)" in {
     // The operator has no config fields, so this pins the @JsonSubTypes
     // discriminator + type resolution, on par with the other specs in this PR.
-    val json = objectMapper.writeValueAsString(new SymmetricDifferenceOpDesc)
-    objectMapper.readValue(json, classOf[LogicalOp]) shouldBe a[SymmetricDifferenceOpDesc]
+    roundTrip(new SymmetricDifferenceOpDesc)
   }
 
   // A missing value and a stored NaN are two values to the engine's HashSet, so
@@ -105,32 +85,11 @@ class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
   // dtype, which is what an Arrow file is read into.
   "SymmetricDifferenceOpDesc.generateStandaloneCode" should
     "keep the NaN row that a null row does not cancel" taggedAs NeedsPythonPackages in {
-    val python = resolvePython().getOrElse(cancel("No runnable python executable"))
-    if (!canImportPandas(python)) cancel(s"'$python' cannot import pandas")
-
-    val driver =
-      s"""import pandas as pd, numpy as np
-         |
-         |def col(vals, mask):
-         |    return pd.arrays.FloatingArray(np.array(vals), np.array(mask))
-         |
-         |in1df = pd.DataFrame({"v": col([0.0, np.nan], [True, False])})
-         |in2df = pd.DataFrame({"v": col([0.0], [True])})
-         |${exported()}
-         |print(len(out1df), [("NULL" if x is pd.NA else repr(float(x))) for x in out1df["v"]])
-         |""".stripMargin
-
-    val script = Files.createTempFile("symmetric-difference-null-nan-", ".py")
-    script.toFile.deleteOnExit()
-    Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-    val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(120, TimeUnit.SECONDS)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      process.exitValue() shouldBe 0
-      out.trim shouldBe "1 ['nan']"
-    }
+    SetRows.verifyNullVsNan(
+      new SymmetricDifferenceOpDesc,
+      "symmetric-difference-null-nan-",
+      "1 ['nan']"
+    )
   }
 
   // The engine's HashSet compares rows with Scala's ==, under which NaN equals
@@ -138,48 +97,10 @@ class SymmetricDifferenceOpDescSpec extends AnyFlatSpec with Matchers {
   // double's bits, so 0.0 and -0.0 are each in one. A finite value and a null
   // on both sides are the controls.
   it should "match rows by the engine's equality for NaN and signed zero" taggedAs NeedsPythonPackages in {
-    val python = resolvePython().getOrElse(cancel("No runnable python executable"))
-    if (!canImportPandas(python)) cancel(s"'$python' cannot import pandas")
-
-    val exec = new SymmetricDifferenceOpExec
-    exec.open()
-    SetRows.left.foreach(t => exec.processTuple(t, 0))
-    SetRows.right.foreach(t => exec.processTuple(t, 1))
-    exec.onFinish(0)
-    val engine = SetRows.rendered(exec.onFinish(1))
-
-    val out = SetRows.runExport(python, exported(), "symmetric-difference-nan-zero-")
-    withClue(s"script:\n${exported()}")(out shouldBe engine)
+    SetRows.verifyNanAndSignedZeroParity(
+      new SymmetricDifferenceOpDesc,
+      new SymmetricDifferenceOpExec,
+      "symmetric-difference-nan-zero-"
+    )
   }
-
-  private def exported(): String = {
-    val desc = new SymmetricDifferenceOpDesc
-    (desc.standaloneHelpers() :+ desc.generateStandaloneCode()).mkString("\n")
-  }
-
-  private def resolvePython(): Option[String] = {
-    def fromConfig: Option[String] =
-      Try(ConfigFactory.parseResources("udf.conf").resolve()).toOption
-        .orElse(Try(ConfigFactory.load()).toOption)
-        .flatMap(c => Try(c.getConfig("python").getString("path")).toOption)
-        .map(_.trim)
-        .filter(_.nonEmpty)
-
-    def runnable(exe: String): Boolean =
-      Try(new ProcessBuilder(exe, "--version").redirectErrorStream(true).start()).toOption
-        .exists { p =>
-          if (!p.waitFor(5, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-          else p.exitValue() == 0
-        }
-
-    (fromConfig.toList ++ List("python3", "python", "py")).distinct.find(runnable)
-  }
-
-  private def canImportPandas(python: String): Boolean =
-    Try(
-      new ProcessBuilder(python, "-c", "import pandas, numpy").redirectErrorStream(true).start()
-    ).toOption.exists { p =>
-      if (!p.waitFor(60, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-      else p.exitValue() == 0
-    }
 }

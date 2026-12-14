@@ -39,8 +39,7 @@ import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patc
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzInputGroupComponent, NzInputDirective, NzAutosizeDirective } from "ng-zorro-antd/input";
 import { FormsModule } from "@angular/forms";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
+import { buttonWaveImports } from "../../../../common/component/ng-zorro-imports";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 
 @UntilDestroy()
@@ -62,8 +61,7 @@ import { NzIconDirective } from "ng-zorro-antd/icon";
     NzInputDirective,
     FormsModule,
     NzAutosizeDirective,
-    NzButtonComponent,
-    NzWaveDirective,
+    ...buttonWaveImports,
     NzIconDirective,
     NzListItemActionsComponent,
     NzListItemActionComponent,

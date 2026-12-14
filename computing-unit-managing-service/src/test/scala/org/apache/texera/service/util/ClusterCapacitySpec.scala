@@ -47,6 +47,11 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
   private def capacity(nodes: Seq[Node], pods: Seq[Pod]): ClusterCapacity =
     ClusterCapacity.fromNodesAndPods(nodes, pods, gpuKey)
 
+  private def defaultNode(): Node = node("a", "4", "16Gi")
+
+  private def capacityOnDefaultNode(pods: Pod*): ClusterCapacity =
+    capacity(Seq(defaultNode()), pods)
+
   "fromNodesAndPods" should "report all zeros for an empty cluster" in {
     val result = capacity(Seq.empty, Seq.empty)
     val zero = ResourceCapacity(total = 0, allocated = 0, available = 0)
@@ -81,9 +86,8 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
   }
 
   it should "sum the requests of every container in a pod" in {
-    val result = capacity(
-      Seq(node("a", "4", "16Gi")),
-      Seq(pod("p", Some("a"), Seq(Map("cpu" -> "1"), Map("cpu" -> "250m", "memory" -> "1Gi"))))
+    val result = capacityOnDefaultNode(
+      pod("p", Some("a"), Seq(Map("cpu" -> "1"), Map("cpu" -> "250m", "memory" -> "1Gi")))
     )
     result.cpu.allocated shouldBe 1250
     result.memory.allocated shouldBe Gi
@@ -106,7 +110,7 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
       )
       .endSpec()
       .build()
-    capacity(Seq(node("a", "4", "16Gi")), Seq(bare)).cpu.allocated shouldBe 0
+    capacityOnDefaultNode(bare).cpu.allocated shouldBe 0
   }
 
   it should "charge a pod the larger of its containers and its biggest init container" in {
@@ -127,15 +131,12 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
   }
 
   it should "add a pod's runtime-class overhead to what it is charged" in {
-    val result = capacity(
-      Seq(node("a", "4", "16Gi")),
-      Seq(
-        pod(
-          "p",
-          Some("a"),
-          containers = Seq(Map("cpu" -> "1", "memory" -> "1Gi")),
-          overhead = Map("cpu" -> "250m", "memory" -> "120Mi")
-        )
+    val result = capacityOnDefaultNode(
+      pod(
+        "p",
+        Some("a"),
+        containers = Seq(Map("cpu" -> "1", "memory" -> "1Gi")),
+        overhead = Map("cpu" -> "250m", "memory" -> "120Mi")
       )
     )
     result.cpu.allocated shouldBe 1250
@@ -144,7 +145,7 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
 
   it should "leave out a cordoned node together with the pods running on it" in {
     val result = capacity(
-      Seq(node("a", "4", "16Gi"), node("cordoned", "8", "32Gi", Some("4"), cordoned = true)),
+      Seq(defaultNode(), node("cordoned", "8", "32Gi", Some("4"), cordoned = true)),
       Seq(
         pod("p1", Some("a"), Seq(Map("cpu" -> "1"))),
         pod("p2", Some("cordoned"), Seq(Map("cpu" -> "6", gpuKey -> "4")))
@@ -156,7 +157,7 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
 
   it should "leave out a node that is not Ready together with the pods running on it" in {
     val result = capacity(
-      Seq(node("a", "4", "16Gi"), node("down", "8", "32Gi", ready = false)),
+      Seq(defaultNode(), node("down", "8", "32Gi", ready = false)),
       Seq(pod("p", Some("down"), Seq(Map("cpu" -> "6"))))
     )
     result.cpu shouldBe ResourceCapacity(total = 4000, allocated = 0, available = 4000)
@@ -173,7 +174,7 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
 
   it should "leave out a node with no status at all" in {
     val statusless = new NodeBuilder().withNewMetadata().withName("new").endMetadata().build()
-    capacity(Seq(statusless, node("a", "4", "16Gi")), Seq.empty).cpu.total shouldBe 4000
+    capacity(Seq(statusless, defaultNode()), Seq.empty).cpu.total shouldBe 4000
   }
 
   it should "read GPUs under the configured resource key, whatever the vendor" in {
@@ -183,12 +184,9 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
   }
 
   it should "ignore pods the scheduler has not bound to a node" in {
-    val result = capacity(
-      Seq(node("a", "4", "16Gi")),
-      Seq(
-        pod("pending", None, Seq(Map("cpu" -> "2")), phase = "Pending"),
-        pod("blank", Some(""), Seq(Map("cpu" -> "2")), phase = "Pending")
-      )
+    val result = capacityOnDefaultNode(
+      pod("pending", None, Seq(Map("cpu" -> "2")), phase = "Pending"),
+      pod("blank", Some(""), Seq(Map("cpu" -> "2")), phase = "Pending")
     )
     result.cpu.allocated shouldBe 0
   }
@@ -210,12 +208,12 @@ class ClusterCapacitySpec extends AnyFlatSpec with Matchers {
   it should "count a pod whose status has not been populated yet" in {
     val statusless =
       new PodBuilder(pod("p", Some("a"), Seq(Map("cpu" -> "2")))).withStatus(null).build()
-    capacity(Seq(node("a", "4", "16Gi")), Seq(statusless)).cpu.allocated shouldBe 2000
+    capacityOnDefaultNode(statusless).cpu.allocated shouldBe 2000
   }
 
   it should "count a pod with no spec as zero" in {
     val specless = new PodBuilder().withNewMetadata().withName("p").endMetadata().build()
-    capacity(Seq(node("a", "4", "16Gi")), Seq(specless)).cpu.allocated shouldBe 0
+    capacityOnDefaultNode(specless).cpu.allocated shouldBe 0
   }
 
   it should "floor available at zero when requests exceed what the nodes advertise" in {

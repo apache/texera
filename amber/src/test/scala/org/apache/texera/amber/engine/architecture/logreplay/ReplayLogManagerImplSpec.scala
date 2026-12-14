@@ -19,23 +19,19 @@
 
 package org.apache.texera.amber.engine.architecture.logreplay
 
-import org.apache.texera.amber.core.virtualidentity.{
-  ActorVirtualIdentity,
-  ChannelIdentity,
-  EmbeddedControlMessageIdentity
-}
+import org.apache.texera.amber.core.virtualidentity.EmbeddedControlMessageIdentity
 import org.apache.texera.amber.engine.architecture.logreplay.ReplayLogWriterFixtures.{
   Closed,
   Flushed,
   Recorder,
   RecordingRecordWriter,
+  ReplayOutput,
   Sent,
   WriterEvent,
   Wrote,
-  terminatesWithin
+  shutdownTrace
 }
-import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.MainThreadDelegateMessage
-import org.apache.texera.amber.engine.common.ambermessage.{DataFrame, WorkflowFIFOMessage}
+import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.scalatest.flatspec.AnyFlatSpec
 
 /**
@@ -51,29 +47,34 @@ import org.scalatest.flatspec.AnyFlatSpec
   * seeded from `INIT_STEP`, so writing it on the expected side would let the two
   * sides slide together and pin nothing.
   */
-class ReplayLogManagerImplSpec extends AnyFlatSpec {
+class ReplayLogManagerImplSpec extends AnyFlatSpec with ReplayLogWriterFixtures.Messages {
 
-  private val channel =
-    ChannelIdentity(ActorVirtualIdentity("from"), ActorVirtualIdentity("to"), isControl = false)
+  private def committedTrace(
+      processed: WorkflowFIFOMessage,
+      released: ReplayOutput
+  ): List[WriterEvent] =
+    List(
+      Wrote(ProcessingStep(channel, -1L)),
+      Wrote(MessageContent(processed)),
+      Wrote(ProcessingStep(channel, 0L)),
+      Sent(released),
+      Closed
+    )
 
-  private def fifo(seq: Long): WorkflowFIFOMessage =
-    WorkflowFIFOMessage(channel, seq, DataFrame(Array.empty))
-
-  private def output(seq: Long): Either[MainThreadDelegateMessage, WorkflowFIFOMessage] =
-    Right(fifo(seq))
-
-  /** The main-thread-delegate arm of the output `Either`; see `DPThread` line 113. */
-  private def delegate(): Either[MainThreadDelegateMessage, WorkflowFIFOMessage] =
-    Left(MainThreadDelegateMessage(_ => ()))
-
-  private val shutdownBudgetMillis = 30000L
+  private def assertCommitted(processed: WorkflowFIFOMessage, released: ReplayOutput): Unit = {
+    val events = drainedEvents { manager =>
+      manager.withFaultTolerant(channel, Some(processed)) {}
+      manager.sendCommitted(released)
+    }
+    assert(events == committedTrace(processed, released))
+  }
 
   /**
     * Runs `body` against a live manager, then shuts the writer thread down and
     * returns everything the writer observed, in order, as of the instant the
     * shutdown returned. `setupWriter` starts a real `AsyncReplayLogWriter`
     * thread, and its `terminate()` blocks on an untimed future, so the shutdown
-    * is bounded (see `terminatesWithin`).
+    * is bounded (see `shutdownTrace`).
     *
     * `Flushed` is filtered out here, and only here. Unlike
     * `AsyncReplayLogWriterSpec` — which queues everything before `start()` and
@@ -91,10 +92,7 @@ class ReplayLogManagerImplSpec extends AnyFlatSpec {
     var trace = List.empty[WriterEvent]
     try body(manager)
     finally {
-      val (returned, captured) =
-        terminatesWithin(shutdownBudgetMillis, recorder)(() => manager.terminate())
-      assert(returned, "ReplayLogManagerImpl.terminate() did not return")
-      trace = captured
+      trace = shutdownTrace(recorder, "ReplayLogManagerImpl.terminate()")(manager.terminate())
     }
     trace.filterNot(_ == Flushed)
   }
@@ -142,23 +140,7 @@ class ReplayLogManagerImplSpec extends AnyFlatSpec {
     // those records to the log *before* the output is handed to the handler.
     // The absolute step values matter: -1 is the "nothing processed yet" cursor
     // and 0 is the first processed message, which is where a replay resumes.
-    val processed = fifo(7L)
-    val released = output(9L)
-
-    val events = drainedEvents { manager =>
-      manager.withFaultTolerant(channel, Some(processed)) {}
-      manager.sendCommitted(released)
-    }
-
-    assert(
-      events == List(
-        Wrote(ProcessingStep(channel, -1L)),
-        Wrote(MessageContent(processed)),
-        Wrote(ProcessingStep(channel, 0L)),
-        Sent(released),
-        Closed
-      )
-    )
+    assertCommitted(fifo(7L), output(9L))
   }
 
   it should "release a message with no log records when nothing has been processed" in {
@@ -171,23 +153,7 @@ class ReplayLogManagerImplSpec extends AnyFlatSpec {
     // Checkpoint closures reach the handler as Left(MainThreadDelegateMessage);
     // WorkflowWorker wires sendCommitted up as the outputHandler for both arms,
     // so a manager that only forwarded Rights would silently drop checkpoints.
-    val processed = fifo(2L)
-    val closure = delegate()
-
-    val events = drainedEvents { manager =>
-      manager.withFaultTolerant(channel, Some(processed)) {}
-      manager.sendCommitted(closure)
-    }
-
-    assert(
-      events == List(
-        Wrote(ProcessingStep(channel, -1L)),
-        Wrote(MessageContent(processed)),
-        Wrote(ProcessingStep(channel, 0L)),
-        Sent(closure),
-        Closed
-      )
-    )
+    assertCommitted(fifo(2L), delegate())
   }
 
   "ReplayLogManagerImpl.withFaultTolerant" should
@@ -208,14 +174,6 @@ class ReplayLogManagerImplSpec extends AnyFlatSpec {
       manager.sendCommitted(released)
     }
 
-    assert(
-      events == List(
-        Wrote(ProcessingStep(channel, -1L)),
-        Wrote(MessageContent(processed)),
-        Wrote(ProcessingStep(channel, 0L)),
-        Sent(released),
-        Closed
-      )
-    )
+    assert(events == committedTrace(processed, released))
   }
 }

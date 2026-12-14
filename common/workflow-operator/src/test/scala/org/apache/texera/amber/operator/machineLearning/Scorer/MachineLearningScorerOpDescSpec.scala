@@ -19,33 +19,25 @@
 
 package org.apache.texera.amber.operator.machineLearning.Scorer
 
+import org.apache.texera.amber.util.PythonTestSupport.{
+  NeedsPythonPackages,
+  canImport,
+  configuredPython,
+  pytexeraTableStub,
+  withDriver
+}
 import com.fasterxml.jackson.databind.node.ObjectNode
-import com.typesafe.config.ConfigFactory
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.{LogicalOp, OperatorDescSpec}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.operator.tags.IntegrationTest
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.Tag
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.Base64
-import java.util.concurrent.TimeUnit
-import scala.util.Try
-
-class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val NeedsPythonPackages = Tag(classOf[IntegrationTest].getName)
+class MachineLearningScorerOpDescSpec extends OperatorDescSpec with GeneratedCodeAssertionChecks {
 
   /** An EncodableString field renders as a runtime decode site in the emitted code. */
   private val decodeSite = "self.decode_python_template"
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
 
   /** The one emitted line that assigns metric_list, isolated from the template body. */
   private def metricListLine(code: String): String =
@@ -88,8 +80,7 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
     // runs and that type stays unpinned -- a scorer could advertise Accuracy as
     // STRING and the suite would not notice.
     val d = new MachineLearningScorerOpDesc
-    d.classificationMetrics =
-      List(classificationMetricsFnc.accuracy, classificationMetricsFnc.f1Score)
+    d.classificationMetrics = perClass
     val port = d.operatorInfo.outputPorts.head.id
     d.getOutputSchemas(Map.empty)(port).getAttributes.map(a => (a.getName, a.getType)) shouldBe
       List(
@@ -105,8 +96,7 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
   // put the same numbers under a different column order.
   it should "put Class first in the exported frame, as the schema declares it" in {
     val d = new MachineLearningScorerOpDesc
-    d.classificationMetrics =
-      List(classificationMetricsFnc.accuracy, classificationMetricsFnc.f1Score)
+    d.classificationMetrics = perClass
     d.generateStandaloneCode() should include(
       "return pd.DataFrame(result)[['Class'] + metric_list]"
     )
@@ -123,9 +113,9 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
   it should "emit one DOUBLE column per selected regression metric and no Class column" in {
     val d = new MachineLearningScorerOpDesc
     d.isRegression = true
-    d.regressionMetrics = List(regressionMetricsFnc.mse, regressionMetricsFnc.r2)
+    d.regressionMetrics = regressionScores
     // the classification list must be ignored entirely once the task is regression
-    d.classificationMetrics = List(classificationMetricsFnc.accuracy)
+    d.classificationMetrics = accuracy
     val port = d.operatorInfo.outputPorts.head.id
     d.getOutputSchemas(Map.empty)(port).getAttributes.map(a => (a.getName, a.getType)) shouldBe
       List(("MSE", AttributeType.DOUBLE), ("R2", AttributeType.DOUBLE))
@@ -150,30 +140,39 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
       )
     )
 
-  private def scorer(
-      regression: Boolean,
-      actual: String,
-      predict: String
+  private val accuracy = List(classificationMetricsFnc.accuracy)
+  private val perClass = List(classificationMetricsFnc.accuracy, classificationMetricsFnc.f1Score)
+  private val regressionScores = List(regressionMetricsFnc.mse, regressionMetricsFnc.r2)
+
+  private def scoredColumns(
+      actual: String = "y",
+      predict: String = "yhat"
   ): MachineLearningScorerOpDesc = {
     val d = new MachineLearningScorerOpDesc
-    d.isRegression = regression
     d.actualValueColumn = actual
     d.predictValueColumn = predict
     d
   }
 
+  private def classificationSchema(
+      actual: String,
+      predict: String,
+      metrics: List[classificationMetricsFnc] = accuracy
+  ): Map[PortIdentity, Schema] = {
+    val d = scoredColumns(actual, predict)
+    d.isRegression = false
+    d.classificationMetrics = metrics
+    d.getOutputSchemas(inputSchemas(d))
+  }
+
   it should "accept a classification pair whose types are both numeric" in {
     // INTEGER against LONG is one label domain read through two widths, which is
     // what an upstream predictor emitting a wider column looks like.
-    val d = scorer(regression = false, "y_int", "pred_long")
-    d.classificationMetrics = List(classificationMetricsFnc.accuracy)
-    noException should be thrownBy d.getOutputSchemas(inputSchemas(d))
+    noException should be thrownBy classificationSchema("y_int", "pred_long")
   }
 
   it should "reject a classification pair that mixes a number with a string" in {
-    val d = scorer(regression = false, "y_int", "pred_str")
-    d.classificationMetrics = List(classificationMetricsFnc.accuracy)
-    the[RuntimeException] thrownBy d.getOutputSchemas(inputSchemas(d)) should have message
+    the[RuntimeException] thrownBy classificationSchema("y_int", "pred_str") should have message
       "Actual Value 'y_int' (integer) and Predicted Value 'pred_str' (string) hold different " +
         "kinds of label, so a classification metric cannot compare them"
   }
@@ -181,38 +180,40 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
   it should "reject a matching BINARY or LARGE_BINARY pair for every metric" in {
     Seq("bin" -> "binary", "lb" -> "large_binary").foreach {
       case (prefix, typeName) =>
-        val d = scorer(regression = false, s"${prefix}_a", s"${prefix}_b")
-        d.classificationMetrics = List(classificationMetricsFnc.accuracy)
-        the[RuntimeException] thrownBy d.getOutputSchemas(inputSchemas(d)) should have message
+        the[RuntimeException] thrownBy classificationSchema(
+          s"${prefix}_a",
+          s"${prefix}_b"
+        ) should have message
           s"Actual Value '${prefix}_a' and Predicted Value '${prefix}_b' are $typeName columns, " +
             "which Accuracy cannot score as labels"
     }
   }
 
   it should "reject a matching TIMESTAMP pair for the per-class metrics only" in {
-    val d = scorer(regression = false, "ts_a", "ts_b")
-    d.classificationMetrics =
-      List(classificationMetricsFnc.accuracy, classificationMetricsFnc.f1Score)
-    the[RuntimeException] thrownBy d.getOutputSchemas(inputSchemas(d)) should have message
+    the[RuntimeException] thrownBy classificationSchema(
+      "ts_a",
+      "ts_b",
+      perClass
+    ) should have message
       "Actual Value 'ts_a' and Predicted Value 'ts_b' are timestamp columns, which F1 Score " +
         "cannot score as labels"
   }
 
   it should "accept a matching TIMESTAMP pair scored by Accuracy alone" in {
-    val d = scorer(regression = false, "ts_a", "ts_b")
-    d.classificationMetrics = List(classificationMetricsFnc.accuracy)
-    noException should be thrownBy d.getOutputSchemas(inputSchemas(d))
+    noException should be thrownBy classificationSchema("ts_a", "ts_b")
   }
 
   it should "reject a non-numeric column once the task is regression" in {
-    val d = scorer(regression = true, "label_str", "pred_str")
+    val d = scoredColumns("label_str", "pred_str")
+    d.isRegression = true
     d.regressionMetrics = List(regressionMetricsFnc.mse)
     the[RuntimeException] thrownBy d.getOutputSchemas(inputSchemas(d)) should have message
       "A regression metric needs a numeric Actual Value column, but 'label_str' is string"
   }
 
   it should "reject a column the input table does not hold" in {
-    val d = scorer(regression = false, "y_int", "absent")
+    val d = scoredColumns("y_int", "absent")
+    d.isRegression = false
     the[RuntimeException] thrownBy d.getOutputSchemas(inputSchemas(d)) should have message
       "Predicted Value column 'absent' is not in the input table"
   }
@@ -220,14 +221,13 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
   it should "say nothing about the pair while a column is still unpicked" in {
     // Half-filled is the state every operator passes through on the way to a
     // valid one; the empty field already carries its own required marker.
-    val d = scorer(regression = false, "y_int", "")
+    val d = scoredColumns("y_int", "")
+    d.isRegression = false
     noException should be thrownBy d.getOutputSchemas(inputSchemas(d))
   }
 
   "MachineLearningScorerOpDesc.generatePythonCode" should "emit the scorer table operator" in {
-    val d = new MachineLearningScorerOpDesc
-    d.actualValueColumn = "y"
-    d.predictValueColumn = "yhat"
+    val d = scoredColumns()
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("from sklearn.metrics import")
@@ -247,9 +247,7 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
     // to go before it reaches them. Both generators emit the same drop, and the
     // subset names both columns: dropping on either one alone would leave the two
     // series misaligned.
-    val d = new MachineLearningScorerOpDesc
-    d.actualValueColumn = "y"
-    d.predictValueColumn = "yhat"
+    val d = scoredColumns()
     d.generatePythonCode() should include(
       s"table = table.dropna(subset=[$decodeSite('${b64("y")}'), $decodeSite('${b64("yhat")}')])"
     )
@@ -261,27 +259,20 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
   it should "splice the selected metrics verbatim into a proper metric_list" in {
     // The metric fragment must be spliced verbatim, not re-encoded as one quoted
     // value (which would collapse the whole list into a single malformed element).
-    val d = new MachineLearningScorerOpDesc
-    d.actualValueColumn = "y"
-    d.predictValueColumn = "yhat"
-    d.classificationMetrics =
-      List(classificationMetricsFnc.accuracy, classificationMetricsFnc.f1Score)
+    val d = scoredColumns()
+    d.classificationMetrics = perClass
     val code = d.generatePythonCode()
     code should include("metric_list = ['Accuracy','F1 Score']")
     // The metric names must NOT be base64-re-encoded through the template builder.
-    val encoded =
-      Base64.getEncoder.encodeToString("'Accuracy','F1 Score'".getBytes(StandardCharsets.UTF_8))
-    code should not include encoded
+    code should not include b64("'Accuracy','F1 Score'")
   }
 
   it should "select the regression metrics and the regression branch when isRegression is set" in {
-    val d = new MachineLearningScorerOpDesc
+    val d = scoredColumns()
     d.isRegression = true
-    d.actualValueColumn = "y"
-    d.predictValueColumn = "yhat"
-    d.regressionMetrics = List(regressionMetricsFnc.mse, regressionMetricsFnc.r2)
+    d.regressionMetrics = regressionScores
     // the classification list must be ignored entirely once the task is regression
-    d.classificationMetrics = List(classificationMetricsFnc.accuracy)
+    d.classificationMetrics = accuracy
     val code = d.generatePythonCode()
 
     metricListLine(code) should include("['MSE','R2']")
@@ -307,13 +298,9 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
   }
 
   "MachineLearningScorerOpDesc" should "round-trip its config fields through the polymorphic base" in {
-    val d = new MachineLearningScorerOpDesc
+    val d = scoredColumns()
     d.isRegression = true
-    d.actualValueColumn = "y"
-    d.predictValueColumn = "yhat"
-    val restored = objectMapper.readValue(objectMapper.writeValueAsString(d), classOf[LogicalOp])
-    restored shouldBe a[MachineLearningScorerOpDesc]
-    val s = restored.asInstanceOf[MachineLearningScorerOpDesc]
+    val s = roundTrip(d)
     s.isRegression shouldBe true
     s.actualValueColumn shouldBe "y"
     s.predictValueColumn shouldBe "yhat"
@@ -322,9 +309,7 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
   it should "refuse a table the drop leaves empty, rather than scoring nothing" in {
     // The metrics answer an emptied table badly and each in its own way, so the
     // operator has to say what happened before they are reached.
-    val d = new MachineLearningScorerOpDesc
-    d.actualValueColumn = "y"
-    d.predictValueColumn = "yhat"
+    val d = scoredColumns()
     d.generatePythonCode() should include("if table.empty:")
     // The standalone path drops the same rows, so it has to answer the same way.
     d.generateStandaloneCode() should include("if scored_df.empty:")
@@ -333,46 +318,10 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  // Python executable resolution, following FilledAreaPlotOpDescSpec:
-  // udf.conf python.path (UDF_PYTHON_PATH), then python3 / python / py.
-  private def resolvePythonExecutable(): Option[String] = {
-    def fromConfig: Option[String] = {
-      val configOpt =
-        Try(ConfigFactory.parseResources("udf.conf").resolve()).toOption
-          .orElse(Try(ConfigFactory.load()).toOption)
-      configOpt
-        .flatMap(c => Try(c.getConfig("python").getString("path")).toOption)
-        .map(_.trim)
-        .filter(_.nonEmpty)
-    }
-
-    def isRunnable(exe: String): Boolean = {
-      val pTry = Try(new ProcessBuilder(exe, "--version").redirectErrorStream(true).start())
-      pTry.toOption.exists { p =>
-        val finished = p.waitFor(5, TimeUnit.SECONDS)
-        if (!finished) { p.destroyForcibly(); false }
-        else p.exitValue() == 0
-      }
-    }
-
-    (fromConfig.toList ++ List("python3", "python", "py")).distinct.find(isRunnable)
-  }
-
-  private def canImportPandasAndSklearn(python: String): Boolean = {
-    val pTry = Try(
-      new ProcessBuilder(python, "-c", "import pandas, sklearn").redirectErrorStream(true).start()
-    )
-    pTry.toOption.exists { p =>
-      val finished = p.waitFor(60, TimeUnit.SECONDS)
-      if (!finished) { p.destroyForcibly(); false }
-      else p.exitValue() == 0
-    }
-  }
-
   // Driver executed by the runtime test below. It stubs only the pytexera import seam;
   // the generated module runs unmodified, against the real scikit-learn metrics.
   private val runtimeDriverScript: String =
-    """import base64
+    raw"""import base64
       |import sys
       |import types
       |from typing import Iterator, Optional
@@ -380,18 +329,7 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
       |import numpy as np
       |import pandas as pd
       |
-      |class UDFTableOperator:
-      |    def decode_python_template(self, data):
-      |        return base64.b64decode(data).decode("utf-8")
-      |
-      |stub = types.ModuleType("pytexera")
-      |stub.UDFTableOperator = UDFTableOperator
-      |stub.overrides = lambda fn: fn
-      |stub.Table = pd.DataFrame
-      |stub.TableLike = object
-      |stub.Iterator = Iterator
-      |stub.Optional = Optional
-      |sys.modules["pytexera"] = stub
+      |$pytexeraTableStub
       |
       |ns = {"__name__": "generated_scorer"}
       |with open(sys.argv[1], encoding="utf-8") as f:
@@ -415,35 +353,26 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
       |""".stripMargin
 
   it should "score the rows it can and refuse a table that keeps none of them" taggedAs NeedsPythonPackages in {
-    val python = resolvePythonExecutable().getOrElse(
+    val python = configuredPython().getOrElse(
       cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
     )
-    if (!canImportPandasAndSklearn(python)) {
+    if (!canImport(python, "pandas", "sklearn")) {
       cancel(s"'$python' cannot import pandas and sklearn; skipping runtime verification")
     }
 
-    val d = new MachineLearningScorerOpDesc
-    d.actualValueColumn = "y"
-    d.predictValueColumn = "yhat"
-    d.classificationMetrics = List(classificationMetricsFnc.accuracy)
+    val d = scoredColumns()
+    d.classificationMetrics = accuracy
 
-    val moduleFile = Files.createTempFile("scorer_op_", ".py")
-    val driverFile = Files.createTempFile("scorer_driver_", ".py")
-    try {
-      Files.write(moduleFile, d.generatePythonCode().getBytes(StandardCharsets.UTF_8))
-      Files.write(driverFile, runtimeDriverScript.getBytes(StandardCharsets.UTF_8))
-
-      val process = new ProcessBuilder(python, driverFile.toString, moduleFile.toString)
-        .redirectErrorStream(true)
-        .start()
-      val finished = process.waitFor(120, TimeUnit.SECONDS)
-      if (!finished) {
-        process.destroyForcibly()
-        fail("Scoring driver timed out after 120s")
-      }
-      val output = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
+    withDriver(
+      python,
+      "scorer_op_",
+      "scorer_driver_",
+      d.generatePythonCode(),
+      runtimeDriverScript,
+      "Scoring driver timed out after 120s"
+    ) { (exitCode, output) =>
       withClue(s"Driver output:\n$output\n") {
-        process.exitValue() shouldBe 0
+        exitCode shouldBe 0
         // Every row usable: all three agree, so the score is 1.
         output should include("CASE filled ACCURACY 1.0")
         // Two rows dropped, three scored, two of those correct.
@@ -452,9 +381,34 @@ class MachineLearningScorerOpDescSpec extends AnyFlatSpec with Matchers {
         // handing back the NaN the classification metrics would produce.
         output should include("CASE all_blank REFUSED No rows left to score")
       }
-    } finally {
-      Files.deleteIfExists(moduleFile)
-      Files.deleteIfExists(driverFile)
     }
+  }
+
+  "MachineLearningScorerOpDesc.getOutputSchemas" should
+    "propagate classification errors eagerly on null metrics and refuse duplicate metric names" in {
+    val inputSchemas = Map(
+      PortIdentity() -> Schema(
+        List(
+          new Attribute("y", AttributeType.INTEGER),
+          new Attribute("yhat", AttributeType.INTEGER)
+        )
+      )
+    )
+
+    val nullMetricsDesc = scoredColumns()
+    nullMetricsDesc.classificationMetrics = null
+    intercept[NullPointerException](nullMetricsDesc.getOutputSchemas(inputSchemas))
+
+    val dupMetricsDesc = scoredColumns()
+    dupMetricsDesc.classificationMetrics =
+      List(classificationMetricsFnc.accuracy, classificationMetricsFnc.accuracy)
+    intercept[RuntimeException](
+      dupMetricsDesc.getOutputSchemas(inputSchemas)
+    ).getMessage should include("already exists in the schema")
+
+    val regDesc = scoredColumns()
+    regDesc.isRegression = true
+    regDesc.regressionMetrics = regressionScores
+    regDesc.getOutputSchemas(inputSchemas).values.head.getAttributeNames shouldBe List("MSE", "R2")
   }
 }

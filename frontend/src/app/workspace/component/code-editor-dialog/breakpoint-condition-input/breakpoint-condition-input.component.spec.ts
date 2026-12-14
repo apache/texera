@@ -17,9 +17,7 @@
  * under the License.
  */
 
-import { CommonModule } from "@angular/common";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { FormsModule } from "@angular/forms";
 import { BreakpointConditionInputComponent } from "./breakpoint-condition-input.component";
 import { UdfDebugService } from "../../../service/operator-debug/udf-debug.service";
 import { SimpleChanges } from "@angular/core";
@@ -39,7 +37,7 @@ describe("BreakpointConditionInputComponent", () => {
     } as unknown as Mocked<UdfDebugService>;
 
     await TestBed.configureTestingModule({
-      imports: [BreakpointConditionInputComponent, CommonModule, FormsModule],
+      imports: [BreakpointConditionInputComponent],
       providers: [{ provide: UdfDebugService, useValue: mockUdfDebugService }, ...commonTestProviders],
     }).compileComponents();
 

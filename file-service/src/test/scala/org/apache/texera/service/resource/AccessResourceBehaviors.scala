@@ -22,14 +22,11 @@ package org.apache.texera.service.resource
 import jakarta.ws.rs.core.Response
 import jakarta.ws.rs.{BadRequestException, ForbiddenException}
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.jooq.{DSLContext, Record}
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
 
 import scala.jdk.CollectionConverters._
 
@@ -45,11 +42,7 @@ import scala.jdk.CollectionConverters._
   * @param tables the resource's tables
   */
 abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: ResourceTables[R, A])
-    extends AnyFlatSpec
-    with Matchers
-    with MockTexeraDB
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach {
+    extends DatabaseFlatSpec() {
 
   private val label = tables.label
   private val Label = label.capitalize
@@ -68,7 +61,7 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
   protected def userPrivilege(ctx: DSLContext, id: Integer, uid: Integer): PrivilegeEnum
   protected def userCanRead(ctx: DSLContext, id: Integer, uid: Integer): Boolean
   protected def userCanWrite(ctx: DSLContext, id: Integer, uid: Integer): Boolean
-  protected def resourceOwner(ctx: DSLContext, id: Integer): User
+  protected def resourceOwnerEmail(ctx: DSLContext, id: Integer): String
 
   // the resource's endpoints
   protected def grant(id: Integer, email: String, privilege: String, user: SessionUser): Response
@@ -101,6 +94,21 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
   private lazy val readGranteeSession = new SessionUser(readGranteeUser)
   private lazy val strangerSession = new SessionUser(strangerUser)
 
+  // An owner with no email, and a private resource they own; inserted on first use.
+  private lazy val emaillessOwner: User = {
+    val user = new User
+    user.setName(s"${label}_emailless_owner")
+    user.setRole(UserRoleEnum.REGULAR)
+    new UserDao(getDSLContext.configuration()).insert(user)
+    user
+  }
+  private lazy val emaillessOwnedId: Integer = insertResource(
+    s"emailless-$label",
+    s"$label whose owner has no email",
+    isPublic = false,
+    emaillessOwner.getUid
+  )
+
   private def grantDirectly(id: Integer, uid: Integer, privilege: PrivilegeEnum): Unit =
     getDSLContext
       .insertInto(tables.accessTable)
@@ -123,10 +131,7 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
   ): List[ResourceAccess.AccessEntry] =
     accessListOf(id, user).asScala.toList
 
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-    initializeDBAndReplaceDSLContext()
-
+  override protected def onBeforeAll(): Unit = {
     val userDao = new UserDao(getDSLContext.configuration())
     userDao.insert(ownerUser)
     userDao.insert(readGranteeUser)
@@ -147,16 +152,9 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
     )
   }
 
-  override protected def beforeEach(): Unit = {
-    super.beforeEach()
-    // every test starts with no explicit grants
+  // every test starts with no explicit grants
+  override protected def cleanup(): Unit =
     getDSLContext.deleteFrom(tables.accessTable).execute()
-  }
-
-  override protected def afterAll(): Unit = {
-    try shutdownDB()
-    finally super.afterAll()
-  }
 
   // ===========================================================================
   // Privilege helpers
@@ -232,12 +230,16 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
     userCanWrite(getDSLContext, nonExistentId, ownerUser.getUid) shouldBe false
   }
 
-  "getOwner" should "return the owning user" in {
-    resourceOwner(getDSLContext, privateId).getEmail shouldEqual ownerUser.getEmail
+  "getOwnerEmail" should "return the owner's email" in {
+    resourceOwnerEmail(getDSLContext, privateId) shouldEqual ownerUser.getEmail
   }
 
   it should s"return null for a nonexistent $label" in {
-    resourceOwner(getDSLContext, nonExistentId) shouldBe null
+    resourceOwnerEmail(getDSLContext, nonExistentId) shouldBe null
+  }
+
+  it should "return null for an owner without an email" in {
+    resourceOwnerEmail(getDSLContext, emaillessOwnedId) shouldBe null
   }
 
   // ===========================================================================
@@ -420,6 +422,10 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
 
   it should s"be readable by anyone for a public $label" in {
     ownerEmail(publicId, strangerSession) shouldEqual ownerUser.getEmail
+  }
+
+  it should "return null, not an empty string, for an owner without an email" in {
+    ownerEmail(emaillessOwnedId, new SessionUser(emaillessOwner)) shouldBe null
   }
 
   it should s"be forbidden for a nonexistent $label" in {

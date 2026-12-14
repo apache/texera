@@ -119,6 +119,24 @@
 </nz-dropdown-menu>
 
 <div
+  *ngIf="operatorId"
+  class="operator-filter-notice">
+  Showing: {{ operatorLabel(operatorId) }}
+  <button
+    nz-button
+    nzType="text"
+    nzSize="small"
+    nz-tooltip
+    nzTooltipTitle="Show every operator's messages"
+    aria-label="Show every operator's messages"
+    (click)="showAllOperators()">
+    <span
+      nz-icon
+      nzType="close"></span>
+  </button>
+</div>
+
+<div
   *ngIf="hiddenMessageCount > 0"
   class="hidden-count-notice">
   Hidden by filter: {{ hiddenMessageCount }}
@@ -141,8 +159,7 @@
         nzSpan="1">
         <nz-badge
           [nzStatus]="getMessageLabel(entry)"
-          [nzTitle]="entry.msgType.name"
-          class="type-tag"></nz-badge>
+          [nzTitle]="entry.msgType.name"></nz-badge>
       </div>
 
       <div
@@ -154,8 +171,6 @@
           <nz-collapse-panel
             [nzShowArrow]="false"
             [nzHeader]="customHeader"
-            [nzActive]="false"
-            [nzDisabled]="false"
             class="collapse-remove-padding">
             <ng-template #customHeader>
               <div class="collapse-message-header">{{ entry.title }}</div>
@@ -181,14 +196,20 @@
             nz-col
             nzFlex="auto">
             <nz-tag
+              *ngIf="!operatorId && messageOperatorId(entry) as entryOperatorId"
+              class="operator-tag"
+              nz-tooltip
+              nzTooltipTitle="Show only this operator's messages"
+              (click)="showOperator(entryOperatorId)">
+              {{ operatorLabel(entryOperatorId) }}
+            </nz-tag>
+            <nz-tag
               *ngIf="showSource"
               class="source-tag">
               {{ entry.source }}
             </nz-tag>
           </div>
-          <div
-            nzcol
-            nz-span="12">
+          <div>
             <nz-tag
               *ngIf="showTimestamp"
               class="timestamp-tag">

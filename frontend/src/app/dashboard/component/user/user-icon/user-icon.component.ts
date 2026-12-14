@@ -37,7 +37,6 @@ import { NzMenuDirective, NzMenuItemComponent } from "ng-zorro-antd/menu";
 @Component({
   selector: "texera-user-icon",
   templateUrl: "./user-icon.component.html",
-  styleUrls: ["./user-icon.component.scss"],
   imports: [
     UserAvatarComponent,
     ɵNzTransitionPatchDirective,

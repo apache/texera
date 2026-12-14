@@ -19,36 +19,31 @@
 
 package org.apache.texera.amber.operator.visualization.filledAreaPlot
 
-import com.typesafe.config.ConfigFactory
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.{
+  parseCaseVerdicts,
+  verifyStandaloneChartCases,
+  withPytexeraTableDriver
+}
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorMetadataGenerator
-import org.apache.texera.amber.operator.tags.IntegrationTest
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.BeforeAndAfter
-import org.scalatest.Tag
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters._
-import scala.util.Try
 
-class FilledAreaPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
-
-  private val NeedsPythonPackages = Tag(classOf[IntegrationTest].getName)
+class FilledAreaPlotOpDescSpec
+    extends AnyFlatSpec
+    with BeforeAndAfter
+    with GeneratedCodeAssertionChecks {
 
   var opDesc: FilledAreaPlotOpDesc = _
 
   before {
     opDesc = new FilledAreaPlotOpDesc()
   }
-
-  // The part of an assert message that names the offending field.
-  private def fieldPart(msg: String): String =
-    msg.toLowerCase.replace("cannot be empty", "")
 
   it should "throw error if X is empty" in {
     val y = "test1"
@@ -87,28 +82,19 @@ class FilledAreaPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matc
 
   it should "throw AssertionError naming the X-axis Attribute when only x is missing" in {
     opDesc.y = "area_y"
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("x")
+    expectEmptyFieldError("x")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError naming the Y-axis Attribute when only y is missing" in {
     opDesc.x = "area_x"
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("y")
+    expectEmptyFieldError("y")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError naming the Line Group when facetColumn is enabled without a line group" in {
     opDesc.x = "area_x"
     opDesc.y = "area_y"
     opDesc.facetColumn = true
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("line")
+    expectEmptyFieldError("line")(opDesc.createPlotlyFigure())
   }
 
   it should "render the configured x and y attributes when set" in {
@@ -122,9 +108,7 @@ class FilledAreaPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matc
 
   "FilledAreaPlotOpDesc.getOutputSchemas" should
     "return exactly one html-content STRING column" in {
-    opDesc.getOutputSchemas(Map.empty) shouldBe Map(
-      opDesc.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(opDesc)
   }
 
   "FilledAreaPlotOpDesc.createPlotlyFigure" should
@@ -210,72 +194,11 @@ class FilledAreaPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matc
     code should include("X or Y attribute does not exist")
   }
 
-  // Python executable resolution, following PythonCodeRawInvalidTextSpec:
-  // udf.conf python.path (UDF_PYTHON_PATH), then python3 / python / py.
-  private def resolvePythonExecutable(): Option[String] = {
-    def fromConfig: Option[String] = {
-      val configOpt =
-        Try(ConfigFactory.parseResources("udf.conf").resolve()).toOption
-          .orElse(Try(ConfigFactory.load()).toOption)
-      configOpt
-        .flatMap(c => Try(c.getConfig("python").getString("path")).toOption)
-        .map(_.trim)
-        .filter(_.nonEmpty)
-    }
-
-    def isRunnable(exe: String): Boolean = {
-      val pTry = Try(new ProcessBuilder(exe, "--version").redirectErrorStream(true).start())
-      pTry.toOption.exists { p =>
-        val finished = p.waitFor(5, TimeUnit.SECONDS)
-        if (!finished) { p.destroyForcibly(); false }
-        else p.exitValue() == 0
-      }
-    }
-
-    (fromConfig.toList ++ List("python3", "python", "py")).distinct.find(isRunnable)
-  }
-
-  private def canImportPandasAndPlotly(python: String): Boolean = {
-    val pTry = Try(
-      new ProcessBuilder(python, "-c", "import pandas, plotly").redirectErrorStream(true).start()
-    )
-    pTry.toOption.exists { p =>
-      val finished = p.waitFor(60, TimeUnit.SECONDS)
-      if (!finished) { p.destroyForcibly(); false }
-      else p.exitValue() == 0
-    }
-  }
-
   // Driver executed by the runtime test below. It stubs only the pytexera import seam
   // (base class, decorator, and type aliases); the generated module itself runs unmodified,
   // including the real pandas groupby guard and plotly rendering.
-  private val runtimeDriverScript: String =
-    """import base64
-      |import sys
-      |import types
-      |from typing import Iterator, Optional
-      |
-      |import pandas as pd
-      |
-      |class UDFTableOperator:
-      |    def decode_python_template(self, data):
-      |        return base64.b64decode(data).decode("utf-8")
-      |
-      |stub = types.ModuleType("pytexera")
-      |stub.UDFTableOperator = UDFTableOperator
-      |stub.overrides = lambda fn: fn
-      |stub.Table = pd.DataFrame
-      |stub.TableLike = object
-      |stub.Iterator = Iterator
-      |stub.Optional = Optional
-      |sys.modules["pytexera"] = stub
-      |
-      |ns = {"__name__": "generated_filled_area_plot"}
-      |with open(sys.argv[1], encoding="utf-8") as f:
-      |    exec(compile(f.read(), sys.argv[1], "exec"), ns)
-      |op = ns["ProcessTableOperator"]()
-      |
-      |def make_df(n_groups, disjoint):
+  private val runtimeDriverBody: String =
+    """def make_df(n_groups, disjoint):
       |    rows = []
       |    for i in range(n_groups):
       |        xs = range(101, 111) if i in disjoint else range(1, 11)
@@ -307,39 +230,20 @@ class FilledAreaPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matc
       |        verdict = "MISSING"
       |    else:
       |        verdict = "CHART"
-      |    print("CASE %s %s" % (cid, verdict))
-      |""".stripMargin
+      |    print("CASE %s %s" % (cid, verdict))""".stripMargin
 
   it should "enforce the five-percent tolerance at runtime boundaries" taggedAs NeedsPythonPackages in {
-    val python = resolvePythonExecutable().getOrElse(
-      cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
-    )
-    if (!canImportPandasAndPlotly(python)) {
-      cancel(s"'$python' cannot import pandas and plotly; skipping runtime verification")
-    }
-
-    val moduleFile = Files.createTempFile("filled_area_plot_op_", ".py")
-    val driverFile = Files.createTempFile("filled_area_plot_driver_", ".py")
-    try {
-      Files.write(moduleFile, generatedGuardCode().getBytes(StandardCharsets.UTF_8))
-      Files.write(driverFile, runtimeDriverScript.getBytes(StandardCharsets.UTF_8))
-
-      val process = new ProcessBuilder(python, driverFile.toString, moduleFile.toString)
-        .redirectErrorStream(true)
-        .start()
-      val finished = process.waitFor(120, TimeUnit.SECONDS)
-      if (!finished) {
-        process.destroyForcibly()
-        fail("Runtime verification driver timed out after 120s")
-      }
-      val output = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
+    withPytexeraTableDriver(
+      "filled_area_plot",
+      generatedGuardCode(),
+      "generated_filled_area_plot",
+      "ProcessTableOperator",
+      runtimeDriverBody,
+      timeoutMessage = "Runtime verification driver timed out after 120s"
+    ) { (exitCode, output) =>
       withClue(s"Driver output:\n$output\n") {
-        process.exitValue() shouldBe 0
-        val verdicts = "CASE (\\S+) (\\S+)".r
-          .findAllMatchIn(output)
-          .map(m => m.group(1) -> m.group(2))
-          .toMap
-        verdicts shouldBe Map(
+        exitCode shouldBe 0
+        parseCaseVerdicts(output) shouldBe Map(
           "b19_1" -> "FALLBACK", // 1/19 disjoint = 5.3% > 5%
           "b20_1" -> "CHART", // exactly 5.0%, tolerance is strict >
           "b40_1" -> "CHART", // 2.5%: the original floored-tolerance bug
@@ -351,10 +255,6 @@ class FilledAreaPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matc
           "miscol" -> "MISSING" // x column absent
         )
       }
-    } finally {
-      Try(Files.deleteIfExists(moduleFile))
-      Try(Files.deleteIfExists(driverFile))
-      ()
     }
   }
 
@@ -408,76 +308,27 @@ class FilledAreaPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matc
   // and 8 are past it.
   "FilledAreaPlotOpDesc.generateStandaloneCode" should
     "refuse the same tables the operator refuses" taggedAs NeedsPythonPackages in {
-    val python = resolvePythonExecutable().getOrElse(
-      cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
-    )
-    if (!canImportPandasAndPlotly(python)) {
-      cancel(s"'$python' cannot import pandas and plotly; skipping runtime verification")
-    }
-
     opDesc.x = "x"
     opDesc.y = "y"
     opDesc.lineGroup = "grp"
-    val moduleFile = Files.createTempFile("filled_area_standalone_", ".py")
-    val driverFile = Files.createTempFile("filled_area_boundary_", ".py")
-    try {
-      Files.write(moduleFile, opDesc.generateStandaloneCode().getBytes(StandardCharsets.UTF_8))
-      Files.write(driverFile, boundaryDriverScript.getBytes(StandardCharsets.UTF_8))
-
-      val process = new ProcessBuilder(python, driverFile.toString, moduleFile.toString)
-        .redirectErrorStream(true)
-        .start()
-      if (!process.waitFor(120, TimeUnit.SECONDS)) {
-        process.destroyForcibly()
-        fail("Boundary driver timed out after 120s")
-      }
-      val output = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
-      withClue(s"Driver output:\n$output\n") {
-        process.exitValue() shouldBe 0
-        val verdicts = "CASE (\\S+) (\\S+)".r
-          .findAllMatchIn(output)
-          .map(m => m.group(1) -> m.group(2))
-          .toMap
-        verdicts shouldBe Map("7" -> "CHART", "8" -> "FALLBACK")
-      }
-    } finally {
-      Try(Files.deleteIfExists(moduleFile))
-      Try(Files.deleteIfExists(driverFile))
-      ()
-    }
+    verifyStandaloneChartCases(
+      "filled_area",
+      opDesc.generateStandaloneCode(),
+      // 150 line groups, as many of them disjoint from the first as the case name says.
+      casesScript = """def _boundary_frame(disjoint):
+          |    rows = []
+          |    for index in range(150):
+          |        value = "z%03d" % index if 1 <= index <= disjoint else "a"
+          |        rows.append({"x": value, "y": 1.0, "grp": "g%03d" % index})
+          |        rows.append({"x": value, "y": 2.0, "grp": "g%03d" % index})
+          |    return pd.DataFrame(rows)
+          |
+          |cases = {str(disjoint): _boundary_frame(disjoint) for disjoint in (7, 8)}""".stripMargin,
+      verdictBody =
+        """    verdict = "FALLBACK" if "not shared across all line groups" in page else "CHART"""".stripMargin,
+      expectedVerdicts = Map("7" -> "CHART", "8" -> "FALLBACK"),
+      plotlyScopeBinding = Some(("plotly.express", "px")),
+      timeoutMessage = "Boundary driver timed out after 120s"
+    )
   }
-
-  // Runs the exported block over 150 line groups, as many of them disjoint from
-  // the first as the case names, and reports the page it wrote.
-  private val boundaryDriverScript: String =
-    """import pathlib
-      |import sys
-      |import tempfile
-      |
-      |import pandas as pd
-      |import plotly.express as px
-      |
-      |# The module and the page are both UTF-8, which Windows does not read by
-      |# default.
-      |source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-      |
-      |for disjoint in (7, 8):
-      |    rows = []
-      |    for index in range(150):
-      |        value = "z%03d" % index if 1 <= index <= disjoint else "a"
-      |        rows.append({"x": value, "y": 1.0, "grp": "g%03d" % index})
-      |        rows.append({"x": value, "y": 2.0, "grp": "g%03d" % index})
-      |    directory = tempfile.mkdtemp()
-      |    scope = {
-      |        "in1df": pd.DataFrame(rows),
-      |        "outputHtml": directory + "/chart.html",
-      |        "outputJson": directory + "/chart.json",
-      |        "pd": pd,
-      |        "px": px,
-      |    }
-      |    exec(compile(source, "standalone", "exec"), scope)
-      |    page = pathlib.Path(scope["outputHtml"]).read_text(encoding="utf-8")
-      |    verdict = "FALLBACK" if "not shared across all line groups" in page else "CHART"
-      |    print("CASE %d %s" % (disjoint, verdict))
-      |""".stripMargin
 }

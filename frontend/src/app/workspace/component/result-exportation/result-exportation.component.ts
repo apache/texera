@@ -30,7 +30,7 @@ import { WorkflowActionService } from "../../service/workflow-graph/model/workfl
 import { WorkflowResultService } from "../../service/workflow-result/workflow-result.service";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
-import { UserDatasetVersionCreatorComponent } from "../../../dashboard/component/user/user-dataset/user-dataset-explorer/user-dataset-version-creator/user-dataset-version-creator.component";
+import { UserDatasetCreatorComponent } from "../../../dashboard/component/user/user-dataset/user-dataset-creator/user-dataset-creator.component";
 import { NgIf, NgFor } from "@angular/common";
 import { NzAlertComponent } from "ng-zorro-antd/alert";
 import { FormsModule } from "@angular/forms";
@@ -44,9 +44,7 @@ import {
   NzAutocompleteComponent,
   NzAutocompleteOptionComponent,
 } from "ng-zorro-antd/auto-complete";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { buttonImports } from "../../../common/component/ng-zorro-imports";
 import { NzDividerComponent } from "ng-zorro-antd/divider";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 
@@ -73,9 +71,7 @@ import { NzIconDirective } from "ng-zorro-antd/icon";
     NzAutocompleteComponent,
     NgFor,
     NzAutocompleteOptionComponent,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
+    ...buttonImports,
     NzDividerComponent,
     NzIconDirective,
   ],
@@ -282,10 +278,7 @@ export class ResultExportationComponent implements OnInit {
   onClickCreateNewDataset(): void {
     const modal = this.modalService.create({
       nzTitle: "Create New Dataset",
-      nzContent: UserDatasetVersionCreatorComponent,
-      nzData: {
-        isCreatingVersion: false,
-      },
+      nzContent: UserDatasetCreatorComponent,
       nzFooter: null,
       nzWidth: 500,
     });

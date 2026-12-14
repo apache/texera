@@ -44,7 +44,6 @@ type restrictedMethods =
   | "addOperator"
   | "deleteOperator"
   | "addLink"
-  | "deleteLink"
   | "deleteLinkWithID"
   | "setOperatorProperty"
   | "addPort"
@@ -59,7 +58,8 @@ type restrictedMethods =
   | "commentBoxDeleteSubject"
   | "commentBoxAddCommentSubject"
   | "commentBoxDeleteCommentSubject"
-  | "commentBoxEditCommentSubject";
+  | "commentBoxEditCommentSubject"
+  | "commentBoxAnchorChangedSubject";
 
 /**
  * WorkflowGraphReadonly is a type that only contains the readonly methods of WorkflowGraph.
@@ -74,7 +74,6 @@ export const PYTHON_UDF_V2_OP_TYPE = "PythonUDFV2";
 export const PYTHON_UDF_SOURCE_V2_OP_TYPE = "PythonUDFSourceV2";
 export const DUAL_INPUT_PORTS_PYTHON_UDF_V2_OP_TYPE = "DualInputPortsPythonUDFV2";
 export const VIEW_RESULT_OP_TYPE = "SimpleSink";
-export const VIEW_RESULT_OP_NAME = "View Results";
 
 export function isSink(operator: OperatorPredicate): boolean {
   return operator.operatorType.toLowerCase().includes("sink");
@@ -145,6 +144,7 @@ export class WorkflowGraph {
   public readonly commentBoxAddCommentSubject = new Subject<{ addedComment: Comment; commentBox: CommentBox }>();
   public readonly commentBoxDeleteCommentSubject = new Subject<{ commentBox: CommentBox }>();
   public readonly commentBoxEditCommentSubject = new Subject<{ commentBox: CommentBox }>();
+  public readonly commentBoxAnchorChangedSubject = new Subject<{ commentBox: CommentBox }>();
 
   public readonly portDisplayNameChangedSubject = new Subject<{
     operatorID: string;
@@ -379,6 +379,59 @@ export class WorkflowGraph {
   }
 
   /**
+   * Anchors the comment box to an operator, replacing any previous anchor, or detaches it (making it
+   * float) when <code>operatorID</code> is undefined.
+   * @param commentBoxID
+   * @param operatorID
+   */
+  public setCommentBoxAnchor(commentBoxID: string, operatorID: string | undefined): void {
+    this.assertCommentBoxExists(commentBoxID);
+    const commentBox = this.sharedModel.commentBoxMap.get(commentBoxID) as YType<CommentBox>;
+    if (operatorID === undefined) {
+      if (commentBox.has("anchoredOperatorID")) {
+        (commentBox as unknown as Y.Map<unknown>).delete("anchoredOperatorID");
+      }
+      return;
+    }
+    this.assertOperatorExists(operatorID);
+    commentBox.set("anchoredOperatorID", new Y.Text(operatorID));
+  }
+
+  /**
+   * Returns the IDs of the comment boxes anchored to the given operator.
+   * @param operatorID
+   */
+  public getCommentBoxesAnchoredTo(operatorID: string): string[] {
+    return this.getAnchoredCommentBoxIDsByOperator().get(operatorID) ?? [];
+  }
+
+  /**
+   * Returns the IDs of the anchored comment boxes, by the ID of the operator each is anchored to. Reads
+   * only each box's anchor, not its JSON (comments included): drags call this on every pointermove.
+   */
+  public getAnchoredCommentBoxIDsByOperator(): Map<string, string[]> {
+    const byOperator = new Map<string, string[]>();
+    this.sharedModel.commentBoxMap.forEach((_, commentBoxID) => {
+      const operatorID = this.getCommentBoxAnchor(commentBoxID);
+      if (operatorID !== undefined) {
+        byOperator.set(operatorID, [...(byOperator.get(operatorID) ?? []), commentBoxID]);
+      }
+    });
+    return byOperator;
+  }
+
+  /**
+   * Returns the ID of the operator a comment box is anchored to, if any, reading only that field rather
+   * than the box's JSON (comments included), for paths that run on every pointermove.
+   * @param commentBoxID
+   */
+  public getCommentBoxAnchor(commentBoxID: string): string | undefined {
+    this.assertCommentBoxExists(commentBoxID);
+    const commentBox = this.sharedModel.commentBoxMap.get(commentBoxID) as unknown as Y.Map<unknown>;
+    return commentBox.get("anchoredOperatorID")?.toString();
+  }
+
+  /**
    * Deletes the comment box from the model's <code>{@link commentBoxMap}</code>.
    * @param commentBoxID
    */
@@ -443,17 +496,6 @@ export class WorkflowGraph {
       throw new Error(`operator with ID ${operatorID} doesn't exist`);
     }
     return operator.isDisabled ?? false;
-  }
-
-  /**
-   * Gets disabled operators by filtering from all <code>operatorIDs</code> in the <code>OperatorIDMap</code>.
-   */
-  public getDisabledOperators(): ReadonlySet<string> {
-    return new Set(
-      Array.from(this.sharedModel.operatorIDMap.keys() as IterableIterator<string>).filter(op =>
-        this.isOperatorDisabled(op)
-      )
-    );
   }
 
   /**
@@ -738,26 +780,9 @@ export class WorkflowGraph {
    * @param linkID link ID
    */
   public deleteLinkWithID(linkID: string): void {
-    const link = this.getLinkWithID(linkID);
-    if (!link) {
-      throw new Error(`link with ID ${linkID} doesn't exist`);
-    }
+    // throws for a missing ID; operatorLinkMap.delete alone would ignore it
+    this.getLinkWithID(linkID);
     this.sharedModel.operatorLinkMap.delete(linkID);
-  }
-
-  /**
-   * Deletes a link by the source and target of the link.
-   * Throws an error if the link doesn't exist in the graph
-   * @param source source port
-   * @param target target port
-   */
-  public deleteLink(source: LogicalPort, target: LogicalPort): void {
-    const link = this.getLink(source, target);
-    if (!link) {
-      throw new Error(`link from ${source.operatorID}.${source.portID}
-        to ${target.operatorID}.${target.portID} doesn't exist`);
-    }
-    this.sharedModel.operatorLinkMap.delete(link.linkID);
   }
 
   /**
@@ -775,7 +800,7 @@ export class WorkflowGraph {
    */
   public hasLink(source: LogicalPort, target: LogicalPort): boolean {
     try {
-      const link = this.getLink(source, target);
+      this.getLink(source, target);
       return true;
     } catch (e) {
       return false;
@@ -934,6 +959,14 @@ export class WorkflowGraph {
     return this.commentBoxEditCommentSubject.asObservable();
   }
 
+  /**
+   * Emits when a comment box is anchored to an operator or detached, however the change came about:
+   * this editor, a co-editor, or undo and redo.
+   */
+  public getCommentBoxAnchorChangedStream(): Observable<{ commentBox: CommentBox }> {
+    return this.commentBoxAnchorChangedSubject.asObservable();
+  }
+
   public getViewResultOperatorsChangedStream(): Observable<{
     newViewResultOps: ReadonlyArray<string>;
     newUnviewResultOps: ReadonlyArray<string>;
@@ -1073,13 +1106,6 @@ export class WorkflowGraph {
   public assertLinkWithIDExists(linkID: string): void {
     if (!this.hasLinkWithID(linkID)) {
       throw new Error(`link with ID ${linkID} doesn't exist`);
-    }
-  }
-
-  public assertLinkExists(source: LogicalPort, target: LogicalPort): void {
-    if (!this.hasLink(source, target)) {
-      throw new Error(`link from ${source.operatorID}.${source.portID}
-        to ${target.operatorID}.${target.portID} already exists`);
     }
   }
 

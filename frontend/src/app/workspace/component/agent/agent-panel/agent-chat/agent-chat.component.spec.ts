@@ -28,7 +28,7 @@ import { BehaviorSubject, Observable, of, throwError } from "rxjs";
 import { AgentChatComponent } from "./agent-chat.component";
 import { ReActStepDetailModalComponent } from "../react-step-detail-modal/react-step-detail-modal.component";
 import { AgentInfo, AgentService, AgentSettingsApi } from "../../../../service/agent/agent.service";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../../service/agent/agent-types";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../../../common/service/workflow-persist/workflow-persist.service";
@@ -48,9 +48,13 @@ class MockAgentService {
   public stepsSubject = new BehaviorSubject<ReActStep[]>([]);
   public headIdSubject = new BehaviorSubject<string | null>(null);
   public workflowSubject = new BehaviorSubject<Workflow | null>(null);
+  public connectionSubject = new BehaviorSubject<AgentConnectionState>(AgentConnectionState.CONNECTED);
 
   public ensureWorkflowPolling = vi.fn();
-  public getAgentState = vi.fn((): Observable<AgentState> => of(this.stateSubject.getValue()));
+  public getConnectionStateObservable = vi.fn(
+    (): Observable<AgentConnectionState> => this.connectionSubject.asObservable()
+  );
+  public reconnectAgent = vi.fn();
   public getAgentStateObservable = vi.fn((): Observable<AgentState> => this.stateSubject.asObservable());
   public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => this.stepsSubject.asObservable());
   public getHeadIdObservable = vi.fn((): Observable<string | null> => this.headIdSubject.asObservable());
@@ -67,7 +71,6 @@ class MockAgentService {
     }> => of({ systemPrompt: "", tools: [] })
   );
   public getAgentSettings = vi.fn((): Observable<AgentSettingsApi> => of({}));
-  public getAvailableOperatorTypes = vi.fn((): Observable<Array<{ type: string; description: string }>> => of([]));
   public updateAgentSettings = vi.fn(
     (_agentId: string, settings: Partial<AgentSettingsApi>): Observable<AgentSettingsApi> =>
       of(settings as AgentSettingsApi)
@@ -79,8 +82,6 @@ function makeAgentInfo(overrides: Partial<AgentInfo> = {}): AgentInfo {
     id: AGENT_ID,
     name: "Test Agent",
     modelType: "gpt-test",
-    isBaselineMode: false,
-    createdAt: new Date("2026-01-01T00:00:00Z"),
     ...overrides,
   };
 }
@@ -100,6 +101,10 @@ function makeStep(overrides: Partial<ReActStep> = {}): ReActStep {
     ...overrides,
   };
 }
+
+/** What the workspace knows about the workflow it has open, apart from its content. */
+const OPEN_WORKFLOW = { wid: 42, name: "wf" };
+const USER_INFO = { uid: 1, name: "user", email: "user@example.com", role: "REGULAR" };
 
 describe("AgentChatComponent", () => {
   let fixture: ComponentFixture<AgentChatComponent>;
@@ -139,7 +144,7 @@ describe("AgentChatComponent", () => {
         // so the real service is required to render the system-info modal.
         NzModalService,
         { provide: AgentService, useValue: agentService },
-        { provide: WorkflowActionService, useValue: { reloadWorkflow } },
+        { provide: WorkflowActionService, useValue: { reloadWorkflow, getWorkflowMetadata: () => OPEN_WORKFLOW } },
         { provide: NotificationService, useValue: notification },
         { provide: WorkflowPersistService, useValue: persist },
         ...commonTestProviders,
@@ -219,6 +224,25 @@ describe("AgentChatComponent", () => {
 
       agentService.stateSubject.next(AgentState.AVAILABLE);
       expect(persist.setWorkflowPersistFlag).toHaveBeenLastCalledWith(true);
+    });
+
+    it("re-enables persistence when a run ends while the connection is down", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.GENERATING);
+      // The drop marks the agent UNAVAILABLE, and the snapshot after the reconnect says AVAILABLE.
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenCalledTimes(1);
+
+      agentService.stateSubject.next(AgentState.AVAILABLE);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenLastCalledWith(true);
+      expect(persist.setWorkflowPersistFlag).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves the flag alone when an idle agent reconnects", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      agentService.stateSubject.next(AgentState.AVAILABLE);
+      expect(persist.setWorkflowPersistFlag).not.toHaveBeenCalled();
     });
 
     it("re-enables persistence on destroy if it was left disabled", () => {
@@ -341,6 +365,27 @@ describe("AgentChatComponent", () => {
       } as unknown as Workflow);
       expect(reloadWorkflow).toHaveBeenCalledTimes(2);
     });
+
+    it("keeps the open workflow's id and name when the content of an agent bound to it arrives alone", () => {
+      // A step can reach the page before the workflow itself has been fetched, and then all there
+      // is to put on the stream is the content. Reloading that as it came wiped the workspace's
+      // workflow id and name, and the agent's own tab locked as "a different workflow".
+      createComponent(makeAgentInfo({ delegate: { userInfo: USER_INFO, workflowId: OPEN_WORKFLOW.wid } }), true);
+      const content = { operators: [{ operatorID: "op-9" }] };
+
+      agentService.workflowSubject.next({ content } as unknown as Workflow);
+
+      expect(reloadWorkflow).toHaveBeenCalledWith({ ...OPEN_WORKFLOW, content }, false, false);
+    });
+
+    it("reloads the content of an agent bound to no workflow as it came, so it is not saved over the open one", () => {
+      createComponent(makeAgentInfo(), true);
+      const workflow = { content: { operators: [{ operatorID: "op-9" }] } } as unknown as Workflow;
+
+      agentService.workflowSubject.next(workflow);
+
+      expect(reloadWorkflow).toHaveBeenCalledWith(workflow, false, false);
+    });
   });
 
   describe("sendMessage / onEnterPress", () => {
@@ -441,18 +486,16 @@ describe("AgentChatComponent", () => {
     });
   });
 
+  function numericSetting(key: string): AgentChatComponent["numericSettings"][number] {
+    return component.numericSettings.find(setting => setting.key === key)!;
+  }
+
   describe("showSystemInfo / refreshSystemInfo", () => {
-    it("populates prompt and tools, applies default settings, and sorts operator types", () => {
+    it("populates prompt and tools, and applies default settings", () => {
       createComponent();
       const tool = { name: "createOperator", description: "Creates an operator", inputSchema: {}, enabled: true };
       agentService.getSystemInfo.mockReturnValue(of({ systemPrompt: "SYSTEM PROMPT TEXT", tools: [tool] }));
       agentService.getAgentSettings.mockReturnValue(of({}));
-      agentService.getAvailableOperatorTypes.mockReturnValue(
-        of([
-          { type: "PythonUDF", description: "Runs Python code" },
-          { type: "CSVScan", description: "Reads a CSV file" },
-        ])
-      );
 
       component.showSystemInfo();
 
@@ -460,14 +503,11 @@ describe("AgentChatComponent", () => {
       expect(component.systemPrompt).toBe("SYSTEM PROMPT TEXT");
       expect(component.availableTools).toEqual([tool]);
       // ?? defaults for a settings payload with no fields set:
-      expect(component.settingsMaxCharLimit).toBe(20000);
-      expect(component.settingsMaxCellCharLimit).toBe(4000);
-      expect(component.settingsToolTimeoutSeconds).toBe(120);
-      expect(component.settingsExecutionTimeoutMinutes).toBe(10);
-      expect(component.settingsMaxSteps).toBe(10);
-      expect(component.settingsAllowedOperatorTypes).toEqual([]);
-      // Operator types come back sorted alphabetically:
-      expect(component.allAvailableOperatorTypes.map(t => t.type)).toEqual(["CSVScan", "PythonUDF"]);
+      expect(numericSetting("maxOperatorResultCharLimit").value).toBe(20000);
+      expect(numericSetting("maxOperatorResultCellCharLimit").value).toBe(4000);
+      expect(numericSetting("toolTimeoutSeconds").value).toBe(120);
+      expect(numericSetting("executionTimeoutMinutes").value).toBe(10);
+      expect(numericSetting("maxSteps").value).toBe(10);
     });
 
     it("applies explicit settings values from the server", () => {
@@ -479,18 +519,16 @@ describe("AgentChatComponent", () => {
           toolTimeoutSeconds: 33,
           executionTimeoutMinutes: 4,
           maxSteps: 5,
-          allowedOperatorTypes: ["CSVScan"],
         })
       );
 
       component.showSystemInfo();
 
-      expect(component.settingsMaxCharLimit).toBe(111);
-      expect(component.settingsMaxCellCharLimit).toBe(222);
-      expect(component.settingsToolTimeoutSeconds).toBe(33);
-      expect(component.settingsExecutionTimeoutMinutes).toBe(4);
-      expect(component.settingsMaxSteps).toBe(5);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan"]);
+      expect(numericSetting("maxOperatorResultCharLimit").value).toBe(111);
+      expect(numericSetting("maxOperatorResultCellCharLimit").value).toBe(222);
+      expect(numericSetting("toolTimeoutSeconds").value).toBe(33);
+      expect(numericSetting("executionTimeoutMinutes").value).toBe(4);
+      expect(numericSetting("maxSteps").value).toBe(5);
     });
 
     it("closeSystemInfoModal hides the modal", () => {
@@ -501,120 +539,32 @@ describe("AgentChatComponent", () => {
     });
   });
 
-  describe("settings save methods", () => {
+  describe("saveNumericSetting", () => {
     const saveCases = [
-      {
-        method: "saveMaxCharLimit",
-        prop: "settingsMaxCharLimit",
-        key: "maxOperatorResultCharLimit",
-        value: 31000,
-        toast: "Max character limit saved",
-      },
-      {
-        method: "saveMaxCellCharLimit",
-        prop: "settingsMaxCellCharLimit",
-        key: "maxOperatorResultCellCharLimit",
-        value: 512,
-        toast: "Max cell character limit saved",
-      },
-      {
-        method: "saveToolTimeout",
-        prop: "settingsToolTimeoutSeconds",
-        key: "toolTimeoutSeconds",
-        value: 90,
-        toast: "Tool timeout saved",
-      },
-      {
-        method: "saveExecutionTimeout",
-        prop: "settingsExecutionTimeoutMinutes",
-        key: "executionTimeoutMinutes",
-        value: 5,
-        toast: "Execution timeout saved",
-      },
-      {
-        method: "saveMaxSteps",
-        prop: "settingsMaxSteps",
-        key: "maxSteps",
-        value: 25,
-        toast: "Max steps saved",
-      },
+      ["maxOperatorResultCharLimit", 31000, "Max character limit saved"],
+      ["maxOperatorResultCellCharLimit", 512, "Max cell character limit saved"],
+      ["toolTimeoutSeconds", 90, "Tool timeout saved"],
+      ["executionTimeoutMinutes", 5, "Execution timeout saved"],
+      ["maxSteps", 25, "Max steps saved"],
     ] as const;
 
-    saveCases.forEach(({ method, prop, key, value, toast }) => {
-      it(`${method} sends only { ${key} } and toasts "${toast}"`, () => {
+    for (const [key, value, toast] of saveCases) {
+      it(`sends only { ${key} } and toasts "${toast}"`, () => {
         createComponent();
-        (component as any)[prop] = value;
-        (component as any)[method]();
+        const setting = numericSetting(key);
+        setting.value = value;
+        component.saveNumericSetting(setting);
         expect(agentService.updateAgentSettings).toHaveBeenCalledTimes(1);
         expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { [key]: value });
         expect(notification.success).toHaveBeenCalledWith(toast);
       });
-    });
+    }
 
     it("stays silent when the settings update errors (service already notified)", () => {
       createComponent();
       agentService.updateAgentSettings.mockReturnValue(throwError(() => new Error("nope")));
-      component.saveMaxCharLimit();
+      component.saveNumericSetting(numericSetting("maxOperatorResultCharLimit"));
       expect(notification.success).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("operator type selection", () => {
-    const csv = { type: "CSVScan", description: "Reads a CSV file" };
-    const python = { type: "PythonUDF", description: "Runs Python code" };
-
-    it("toggling on adds without duplicates and saves; toggling off removes", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-      component.settingsAllowedOperatorTypes = ["CSVScan"];
-
-      component.toggleOperatorType("PythonUDF", true);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-      expect(agentService.updateAgentSettings).toHaveBeenLastCalledWith(AGENT_ID, {
-        allowedOperatorTypes: ["CSVScan", "PythonUDF"],
-      });
-      expect(notification.success).toHaveBeenLastCalledWith("2 operators enabled");
-
-      // Enabling an already-enabled type must not duplicate it.
-      component.toggleOperatorType("PythonUDF", true);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-
-      component.toggleOperatorType("CSVScan", false);
-      expect(component.settingsAllowedOperatorTypes).toEqual(["PythonUDF"]);
-      expect(component.isOperatorTypeEnabled("PythonUDF")).toBe(true);
-      expect(component.isOperatorTypeEnabled("CSVScan")).toBe(false);
-    });
-
-    it("enableAllOperatorTypes selects every known type; deselectAllOperatorTypes clears", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-
-      component.enableAllOperatorTypes();
-      expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-      expect(notification.success).toHaveBeenLastCalledWith("2 operators enabled");
-
-      component.deselectAllOperatorTypes();
-      expect(component.settingsAllowedOperatorTypes).toEqual([]);
-      // An empty allow-list means "all operators enabled".
-      expect(notification.success).toHaveBeenLastCalledWith("All operators enabled");
-      expect(agentService.updateAgentSettings).toHaveBeenLastCalledWith(AGENT_ID, { allowedOperatorTypes: [] });
-    });
-
-    it("filters operator types by type or description, case-insensitively", () => {
-      createComponent();
-      component.allAvailableOperatorTypes = [csv, python];
-
-      component.operatorTypeSearchQuery = "";
-      expect(component.getFilteredOperatorTypes()).toEqual([csv, python]);
-
-      component.operatorTypeSearchQuery = "PYTHON";
-      expect(component.getFilteredOperatorTypes()).toEqual([python]);
-
-      component.operatorTypeSearchQuery = "csv file";
-      expect(component.getFilteredOperatorTypes()).toEqual([csv]);
-
-      component.operatorTypeSearchQuery = "zzz";
-      expect(component.getFilteredOperatorTypes()).toEqual([]);
     });
   });
 
@@ -712,6 +662,183 @@ describe("AgentChatComponent", () => {
       expect(messages[1].querySelector("button")).toBeTruthy();
     });
 
+    describe("links in a message", () => {
+      // <markdown> fills its element after an awaited parse(), so a macrotask has to pass
+      // before the rendered links exist.
+      const flushMarkdown = async (): Promise<void> => {
+        fixture.detectChanges();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        fixture.detectChanges();
+      };
+
+      const updateMessage = (content: string, role: "user" | "agent" = "agent"): Promise<void> => {
+        agentService.stepsSubject.next([makeStep({ messageId: "m1", stepId: 1, role, content, isBegin: true })]);
+        return flushMarkdown();
+      };
+
+      const renderMessage = (content: string, role?: "user" | "agent"): Promise<void> => {
+        createComponent();
+        return updateMessage(content, role);
+      };
+
+      const links = (): HTMLAnchorElement[] =>
+        Array.from(fixture.nativeElement.querySelectorAll(".messages-container a") as NodeListOf<HTMLAnchorElement>);
+
+      const linkNamed = (text: string): HTMLAnchorElement => {
+        const found = links().find(a => a.textContent === text);
+        expect(found, `expected a rendered link with the text "${text}"`).toBeTruthy();
+        return found!;
+      };
+
+      const opensInNewTab = (a: HTMLAnchorElement): boolean =>
+        a.getAttribute("target") === "_blank" && a.getAttribute("rel") === "noopener noreferrer";
+
+      const untouched = (a: HTMLAnchorElement): boolean => !a.hasAttribute("target") && !a.hasAttribute("rel");
+
+      it("opens a web link in a new tab without handing it the opener", async () => {
+        await renderMessage(
+          "See the [Limit docs](https://texera.apache.org/docs/latest/reference/operators/data-cleaning/limit/) and [plain http](http://example.com/a?b=1#c)."
+        );
+
+        const docs = linkNamed("Limit docs");
+        expect(docs.getAttribute("href")).toBe(
+          "https://texera.apache.org/docs/latest/reference/operators/data-cleaning/limit/"
+        );
+        expect(opensInNewTab(docs)).toBe(true);
+        expect(opensInNewTab(linkNamed("plain http"))).toBe(true);
+      });
+
+      it("opens a protocol-relative link and a bare URL in the text in a new tab", async () => {
+        await renderMessage("Try [cdn](//cdn.example.com/lib.js) or https://texera.apache.org/docs/latest/ directly.");
+
+        expect(opensInNewTab(linkNamed("cdn"))).toBe(true);
+        expect(opensInNewTab(linkNamed("https://texera.apache.org/docs/latest/"))).toBe(true);
+      });
+
+      // A rendered link is not a router link and the app has <base href="/">, so each of these
+      // would load another page of the app in the editor's tab.
+      it("opens an anchor link in a new tab, since it resolves to the app root", async () => {
+        await renderMessage("Jump to [the summary](#summary).");
+
+        const anchor = linkNamed("the summary");
+        expect(anchor.getAttribute("href")).toBe("#summary");
+        expect(opensInNewTab(anchor)).toBe(true);
+      });
+
+      it("opens a link without a protocol and an absolute path in a new tab", async () => {
+        await renderMessage("Open [the docs](texera.apache.org/docs) or [your datasets](/dashboard/user/dataset).");
+
+        expect(opensInNewTab(linkNamed("the docs"))).toBe(true);
+        expect(opensInNewTab(linkNamed("your datasets"))).toBe(true);
+      });
+
+      it("opens a full link to this app, and to this host on another port, in a new tab", async () => {
+        await renderMessage(
+          `Back to [this workflow](${window.location.origin}/user/workflow/9) or [the server](http://${window.location.hostname}:8080).`
+        );
+
+        expect(opensInNewTab(linkNamed("this workflow"))).toBe(true);
+        expect(opensInNewTab(linkNamed("the server"))).toBe(true);
+      });
+
+      it("opens a link with an empty address in a new tab, since it resolves to the app root", async () => {
+        await renderMessage("An [empty]() link.");
+
+        const empty = linkNamed("empty");
+        expect(empty.getAttribute("href")).toBe("");
+        expect(opensInNewTab(empty)).toBe(true);
+      });
+
+      it("leaves a link whose address cannot be parsed as it is", async () => {
+        await renderMessage("A [broken](http://) link.");
+
+        expect(untouched(linkNamed("broken"))).toBe(true);
+      });
+
+      it("replaces the target and rel a link already carries", async () => {
+        await renderMessage('Raw <a href="https://example.org/" target="_self" rel="opener">html link</a>.');
+
+        const raw = linkNamed("html link");
+        expect(raw.getAttribute("target")).toBe("_blank");
+        expect(raw.getAttribute("rel")).toBe("noopener noreferrer");
+      });
+
+      it("leaves a link that is not http as it is", async () => {
+        await renderMessage("Write to [the list](mailto:dev@texera.apache.org).");
+
+        const mail = linkNamed("the list");
+        expect(mail.getAttribute("href")).toBe("mailto:dev@texera.apache.org");
+        expect(untouched(mail)).toBe(true);
+      });
+
+      it("leaves a javascript link as it is", async () => {
+        // Angular warns when it defuses the address.
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        await renderMessage("Do not [run this](javascript:void(0)).");
+
+        const script = linkNamed("run this");
+        expect(script.getAttribute("href")).toBe("unsafe:javascript:void(0)");
+        expect(untouched(script)).toBe(true);
+      });
+
+      it("renders a message without links unchanged", async () => {
+        await renderMessage("No links here, only **bold** text.");
+
+        expect(links()).toEqual([]);
+        expect(fixture.nativeElement.querySelector(".messages-container strong")?.textContent).toBe("bold");
+      });
+
+      it("handles each link of a message on its own", async () => {
+        await renderMessage(
+          "[out](https://example.org/) then [mail](mailto:dev@texera.apache.org) then [out again](https://example.net/x)"
+        );
+
+        expect(links().map(a => [a.textContent, opensInNewTab(a)])).toEqual([
+          ["out", true],
+          ["mail", false],
+          ["out again", true],
+        ]);
+      });
+
+      it("applies to a link the user typed as well", async () => {
+        await renderMessage("what is https://texera.apache.org/docs/latest/ about?", "user");
+
+        expect(opensInNewTab(linkNamed("https://texera.apache.org/docs/latest/"))).toBe(true);
+      });
+
+      it("handles the links again when a message is rendered again with new text", async () => {
+        await renderMessage("Looking it up.");
+        expect(links()).toEqual([]);
+
+        // The same step arrives again with more text.
+        await updateMessage("Looking it up. Found the [guide](https://texera.apache.org/docs/latest/tutorials/).");
+        expect(opensInNewTab(linkNamed("guide"))).toBe(true);
+
+        // A later render turns the link into a mail link: the new-tab marks must not stick.
+        await updateMessage("Ask [guide](mailto:dev@texera.apache.org).");
+        expect(untouched(linkNamed("guide"))).toBe(true);
+      });
+
+      it("handles the links of every message in the conversation", async () => {
+        createComponent();
+        agentService.stepsSubject.next([
+          makeStep({ messageId: "m1", stepId: 0, role: "user", content: "where are the docs?" }),
+          makeStep({
+            messageId: "m1",
+            stepId: 1,
+            role: "agent",
+            content: "[first](https://a.example/)",
+            isBegin: true,
+          }),
+          makeStep({ messageId: "m1", stepId: 2, role: "agent", content: "[second](https://b.example/)", isEnd: true }),
+        ]);
+        await flushMarkdown();
+
+        expect(opensInNewTab(linkNamed("first"))).toBe(true);
+        expect(opensInNewTab(linkNamed("second"))).toBe(true);
+      });
+    });
+
     it("pluralises the tool-call summary and opens the details modal from the hover button", () => {
       createComponent();
       // A pure tool-call step carries no text, so nothing here waits on <markdown>.
@@ -789,6 +916,16 @@ describe("AgentChatComponent", () => {
       expect(agentService.stopGeneration).toHaveBeenCalledWith(AGENT_ID);
     });
 
+    it("redraws on a new agent state without an outside change-detection pass", () => {
+      createComponent();
+      const loading = (): Element | null => fixture.nativeElement.querySelector(".loading-message");
+      expect(loading()).toBeNull();
+
+      agentService.stateSubject.next(AgentState.GENERATING);
+
+      expect(loading()?.textContent).toContain("Thinking...");
+    });
+
     it("shows the stopping indicator while the agent stops", () => {
       createComponent();
       agentService.stateSubject.next(AgentState.STOPPING);
@@ -796,14 +933,16 @@ describe("AgentChatComponent", () => {
       expect(fixture.nativeElement.querySelector(".loading-message").textContent).toContain("Stopping...");
     });
 
-    it("shows the disconnected banner and hides the clear button when unavailable", () => {
+    it("shows the connecting banner and hides the clear button when unavailable", () => {
       createComponent();
+      agentService.connectionSubject.next(AgentConnectionState.CONNECTING);
       agentService.stateSubject.next(AgentState.UNAVAILABLE);
       fixture.detectChanges();
 
       const warning = fixture.nativeElement.querySelector(".connection-warning");
       expect(warning).toBeTruthy();
-      expect(warning.textContent).toContain("Agent is disconnected. Please check your connection.");
+      expect(warning.textContent).toContain("Connecting to the agent...");
+      expect(warning.querySelector(".reconnect-button")).toBeNull();
       // Clear button (*ngIf isAvailable) is gone: only info + export remain.
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(2);
 
@@ -811,6 +950,19 @@ describe("AgentChatComponent", () => {
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector(".connection-warning")).toBeNull();
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(3);
+    });
+
+    it("says the connection is lost and reconnects from the banner's button", () => {
+      createComponent();
+      agentService.stateSubject.next(AgentState.UNAVAILABLE);
+      agentService.connectionSubject.next(AgentConnectionState.LOST);
+      fixture.detectChanges();
+
+      const warning = fixture.nativeElement.querySelector(".connection-warning");
+      expect(warning.textContent).toContain("Could not reconnect to the agent service.");
+      warning.querySelector(".reconnect-button").click();
+
+      expect(agentService.reconnectAgent).toHaveBeenCalledWith(AGENT_ID);
     });
 
     it("disables the send button until there is input and the agent is available", () => {
@@ -849,6 +1001,13 @@ describe("AgentChatComponent", () => {
       // without depending on full zone stability while the overlay is open.
       const flushAsyncRendering = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
 
+      const openSystemInfo = async (open: () => void = () => component.showSystemInfo()): Promise<void> => {
+        open();
+        fixture.detectChanges();
+        await flushAsyncRendering();
+        flushOverlay();
+      };
+
       const clickTab = (label: string): void => {
         // Prefer the innermost [role="tab"] node: HTMLElement.click() bubbles,
         // so this reaches the tab's click listener wherever nz-tabs attached it.
@@ -862,14 +1021,6 @@ describe("AgentChatComponent", () => {
         flushOverlay();
       };
 
-      const buttonWithText = (label: string): HTMLButtonElement => {
-        const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-          candidate => (candidate.textContent ?? "").trim() === label
-        );
-        expect(button, `expected a button labelled "${label}"`).toBeTruthy();
-        return button!;
-      };
-
       beforeEach(() => {
         createComponent();
         agentService.getSystemInfo.mockReturnValue(
@@ -878,36 +1029,24 @@ describe("AgentChatComponent", () => {
             tools: [{ name: "createOperator", description: "Creates an operator", inputSchema: {}, enabled: true }],
           })
         );
-        agentService.getAvailableOperatorTypes.mockReturnValue(
-          of([
-            { type: "PythonUDF", description: "Runs Python code" },
-            { type: "CSVScan", description: "Reads a CSV file" },
-          ])
-        );
       });
 
-      it("opens from the toolbar info button and renders all four tab headers", async () => {
+      it("opens from the toolbar info button and renders its three tab headers", async () => {
         const infoButton = fixture.nativeElement.querySelector(".chat-toolbar button") as HTMLButtonElement;
-        infoButton.click();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
+        await openSystemInfo(() => infoButton.click());
 
         const bodyText = document.body.textContent ?? "";
         expect(bodyText).toContain("Agent System Information");
         expect(bodyText).toContain("System Prompt");
         expect(bodyText).toContain("Tools (1)");
         expect(bodyText).toContain("Parameters");
-        expect(bodyText).toContain("Operators");
+        expect(document.querySelectorAll(".ant-tabs-tab").length).toBe(3);
         // The first tab is active by default and shows the fetched prompt.
         expect(bodyText).toContain("SYSTEM PROMPT TEXT");
       });
 
-      it("renders the tools list, parameter inputs, and sorted operator toggles per tab", async () => {
-        component.showSystemInfo();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
+      it("renders the tools list and the parameter inputs per tab", async () => {
+        await openSystemInfo();
 
         clickTab("Tools (1)");
         expect(document.body.textContent).toContain("createOperator");
@@ -915,32 +1054,40 @@ describe("AgentChatComponent", () => {
 
         clickTab("Parameters");
         expect(document.querySelectorAll("nz-input-number").length).toBe(5);
-        const paramsText = document.body.textContent ?? "";
-        expect(paramsText).toContain("Max Operator Result Character Limit");
-        expect(paramsText).toContain("Max Cell Character Limit");
-        expect(paramsText).toContain("Tool Execution Timeout (seconds)");
-        expect(paramsText).toContain("Workflow Execution Timeout (minutes)");
-        expect(paramsText).toContain("Max Steps per Message");
-
-        clickTab("Operators");
-        expect(document.querySelectorAll("nz-switch").length).toBe(2);
-        const operatorsText = document.body.textContent ?? "";
-        // Sorted alphabetically: CSVScan renders before PythonUDF.
-        expect(operatorsText.indexOf("CSVScan")).toBeGreaterThan(-1);
-        expect(operatorsText.indexOf("CSVScan")).toBeLessThan(operatorsText.indexOf("PythonUDF"));
-
-        // A query with no matches renders the empty-state hint instead of rows.
-        component.operatorTypeSearchQuery = "nomatch-xyz";
-        flushOverlay();
-        expect(document.querySelectorAll("nz-switch").length).toBe(0);
-        expect(document.body.textContent).toContain('No operators match "nomatch-xyz"');
+        // Each row whole: nz-input-number puts the range and step on its input.
+        const rows = Array.from(document.querySelectorAll<HTMLElement>(".settings-param-item")).map(item => {
+          const input = item.querySelector("input") as HTMLInputElement;
+          return [
+            item.querySelector(".settings-param-label")?.textContent?.trim(),
+            item.querySelector(".settings-param-hint")?.textContent?.trim(),
+            input.getAttribute("aria-valuemin"),
+            input.getAttribute("aria-valuemax"),
+            input.getAttribute("step"),
+          ];
+        });
+        expect(rows).toEqual([
+          [
+            "Max Operator Result Character Limit",
+            "Max characters for operator results (uses symmetric truncation)",
+            "1000",
+            "100000",
+            "1000",
+          ],
+          ["Max Cell Character Limit", "Max characters per cell - truncates large cell values", "100", "20000", "100"],
+          [
+            "Tool Execution Timeout (seconds)",
+            "Max time for individual tool execution (1-600 seconds)",
+            "1",
+            "600",
+            "10",
+          ],
+          ["Workflow Execution Timeout (minutes)", "Max time for workflow execution (1-60 minutes)", "1", "60", "1"],
+          ["Max Steps per Message", "Maximum reasoning/tool steps per message (1-50)", "1", "50", "1"],
+        ]);
       });
 
       it("edits and saves every parameter from the Parameters tab", async () => {
-        component.showSystemInfo();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
+        await openSystemInfo();
         clickTab("Parameters");
 
         const items = Array.from(document.querySelectorAll<HTMLElement>(".settings-param-item"));
@@ -969,53 +1116,11 @@ describe("AgentChatComponent", () => {
           expect(notification.success).toHaveBeenCalledWith(toast);
         });
 
-        expect(component.settingsMaxCharLimit).toBe(35000);
-        expect(component.settingsMaxCellCharLimit).toBe(5000);
-        expect(component.settingsToolTimeoutSeconds).toBe(300);
-        expect(component.settingsExecutionTimeoutMinutes).toBe(25);
-        expect(component.settingsMaxSteps).toBe(7);
-      });
-
-      it("toggles, bulk-selects and searches operator types from the Operators tab", async () => {
-        component.showSystemInfo();
-        fixture.detectChanges();
-        await flushAsyncRendering();
-        flushOverlay();
-        clickTab("Operators");
-
-        // Nothing is allowed yet, so every switch starts off and the first click turns
-        // its row on. Doing this before the bulk buttons keeps the assertion independent
-        // of when ngModel pushes the new checked state back into nz-switch.
-        const switches = Array.from(document.querySelectorAll<HTMLElement>("nz-switch"));
-        expect(switches.length).toBe(2);
-        switches[0].click(); // rows are sorted, so this is CSVScan
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan"]);
-        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { allowedOperatorTypes: ["CSVScan"] });
-        expect(notification.success).toHaveBeenCalledWith("1 operators enabled");
-
-        await flushAsyncRendering();
-        flushOverlay();
-
-        buttonWithText("Select All").click();
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual(["CSVScan", "PythonUDF"]);
-        expect(notification.success).toHaveBeenCalledWith("2 operators enabled");
-
-        buttonWithText("Deselect All").click();
-        flushOverlay();
-        expect(component.settingsAllowedOperatorTypes).toEqual([]);
-        expect(agentService.updateAgentSettings).toHaveBeenCalledWith(AGENT_ID, { allowedOperatorTypes: [] });
-        expect(notification.success).toHaveBeenCalledWith("All operators enabled");
-
-        const search = document.querySelector("input[placeholder='Search operators...']") as HTMLInputElement;
-        search.value = "python";
-        search.dispatchEvent(new Event("input"));
-        flushOverlay();
-
-        expect(component.operatorTypeSearchQuery).toBe("python");
-        expect(document.querySelectorAll("nz-switch").length).toBe(1);
-        expect(document.body.textContent).toContain("PythonUDF");
+        expect(numericSetting("maxOperatorResultCharLimit").value).toBe(35000);
+        expect(numericSetting("maxOperatorResultCellCharLimit").value).toBe(5000);
+        expect(numericSetting("toolTimeoutSeconds").value).toBe(300);
+        expect(numericSetting("executionTimeoutMinutes").value).toBe(25);
+        expect(numericSetting("maxSteps").value).toBe(7);
       });
 
       // nz-modal emits nzVisibleChange when it closes on its own (NzModalService.closeAll,

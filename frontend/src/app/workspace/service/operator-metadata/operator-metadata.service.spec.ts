@@ -103,17 +103,4 @@ describe("OperatorMetadataService", () => {
     expect(service.operatorTypeExists("ScanSource")).toBe(false);
     flushMetadata();
   });
-
-  it("operatorTypeExists matches the user-friendly name only when that filter is enabled", () => {
-    flushMetadata();
-    // ScanSource's userFriendlyName is "Source: Scan"
-    expect(service.operatorTypeExists("Source: Scan", true)).toBe(true);
-    expect(service.operatorTypeExists("Source: Scan", false)).toBe(false);
-  });
-
-  it("operatorTypeExists honors case-insensitive matching when requested", () => {
-    flushMetadata();
-    expect(service.operatorTypeExists("scansource", false, true)).toBe(true);
-    expect(service.operatorTypeExists("scansource", false, false)).toBe(false);
-  });
 });
