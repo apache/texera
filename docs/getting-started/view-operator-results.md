@@ -47,7 +47,9 @@ The card shows:
 
 A chart operator's card says `chart`. An operator that failed says `failed` and shows its error.
 
-If the card says `no result`, the run did not keep that operator's result. Texera keeps the result of the operators at the end of the workflow and of the operators whose eye icon is on. Turn on the eye icon and run again.
+If the card says `no result`, the run did not keep that operator's result. Texera keeps the result of the operators at the end of the workflow and of the operators whose eye icon is on. To turn the eye icon on, right-click the operator and choose **view result**, then run again.
+
+In the **Form View**, results show as cards on the page instead.
 
 ## Pin a result
 
@@ -55,7 +57,10 @@ Click **Pin** on the card. The result opens in a window beside the operator, wit
 
 In a pinned window you can:
 
-- Page through the whole result, as in the old result panel.
+- Page through the whole result with the page numbers below the table.
+- Read each column's statistics, such as **Min**, **Max** and **Non-Null Count**, under its name.
+- Find a column by name with **Search Columns**, and see the rest of a wide table with **Previous Columns** and **Next Columns**.
+- Click a row to see all of its values in **Row Details**.
 - Drag the window by its title bar, and resize it from its corner.
 - Move the operator. The window moves with it.
 - Close it with the **×** in its title bar.
@@ -76,6 +81,12 @@ Click **Layers** in the toolbar and uncheck **Result preview**. Resting the mous
 
 You can still pin a result: right-click the operator and choose **pin result**.
 
+## Come back to your results
+
+When you open a workflow again, you see the results of your latest run, even if its computing unit was terminated. A new run replaces them.
+
+Terminating a Kubernetes computing unit keeps the results. A computing unit that keeps running clears them about 30 seconds after the run has ended and everyone has closed the workflow.
+
 ## The console
 
 The panel at the bottom of the workspace now holds only the console. Results are on the canvas.
@@ -85,6 +96,8 @@ When no operator is selected, the console shows the messages of every operator. 
 ## Example
 
 This workflow has four operators. CSV File Scan reads the Iris dataset. Split sends about 80% of the rows to its first output and the rest to its second. Aggregate averages the petal length of the first output by species. Python UDF prints one line for each species.
+
+Before you run it, right-click CSV File Scan, Split and Aggregate, and choose **view result** on each, so that the run keeps their results.
 
 1. Run the workflow.
 2. Rest the mouse on CSV File Scan. The card shows the first 5 flowers out of 150.
