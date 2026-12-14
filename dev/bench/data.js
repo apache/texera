@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797165400635,
+  "lastUpdate": 1797253595009,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -26954,6 +26954,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 1002.7647072269816,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "350f1be6296d149a544f27111bb46b5650155e51",
+          "message": "feat(notebook-migration): share Jupyter request handling (#9978)\n\n### What changes were proposed in this PR?\n`NotebookMigrationResource` builds the same error response,\nnotebook-name check, Jupyter probe, contents-API connection and\nwrite-access check by hand in each endpoint. `JupyterProbe` and\n`JupyterProvisioner` repeat their connection and polling code, and the\nspecs repeat the stub Jupyter server, the request payloads and the\nprovisioner setup. `setNotebook` also answers a body without a\n`notebookName` with a 500, because reading the name throws a\n`NullPointerException`, while `deleteNotebook` answers the same body\nwith a 400.\n\n- `errorResponse` builds every `{\"error\": ...}` response, and\n`validateNotebookAndProbe` checks the notebook name and then that\nJupyter answers, for the iframe URL and both contents calls.\n- `withNotebookContents` runs one contents-API call for `setNotebook`\n(PUT) and `deleteNotebook` (DELETE): it parses the body, reads and\nchecks the name, opens the connection with the method, turns an\nexception into a 500 logged with the method's own message, and always\ndisconnects. It reads the name as `deleteNotebook` did, so a missing or\nnon-text `notebookName` now gets a 400 from `setNotebook` too. Each\nmethod keeps its own headers, timeouts, request body and status\nhandling.\n- `readWritableWorkflow` reads the body and its `wid` and refuses a user\nwithout write access, for storing, fetching and deleting a notebook.\n- `JupyterProbe` sends both probes through `checkStatus`, and\n`JupyterProvisioner` waits for readiness and for pod deletion with one\n`waitFor` loop.\n- The specs share one stub Jupyter server (`JupyterTestServer`), the\nrequest payloads, the bad-`wid` checks, the created pod and container,\nand a `Provisioning` fixture that keeps one permit pool across calls.\n\nApart from `setNotebook`'s answer to a missing or non-text\n`notebookName`, every endpoint returns the same status codes and bodies\nand logs the same messages as before. Every existing test keeps its\nname.\n\n### Any related issues, documentation, discussions?\nCloses #9977.\n\n### How was this PR tested?\n- `sbt \"NotebookMigrationService/test\"` on main and on this branch:\nmain's 123 tests pass on both, with the same names in the same order;\nthis branch adds `setNotebook should return 400 when 'notebookName' is\nmissing or not a string`, for 124 in all.\n- Mutation checks, each made in main's code and in this branch's shared\ncode, fail the same existing tests on both:\n- skipping the write-access check fails the three tests that expect a\n403;\n- accepting any notebook name fails the four tests that reject an\ninvalid or missing name with a 400 (the new test fails too);\n- checking the token without sending it fails the test that a pod\naccepting the token passes the check;\n- checking readiness and pod deletion once instead of polling fails the\ntest that waits out a discarded pod;\n- answering a malformed body or a bad `wid` with a 200 fails the five\ntests that expect a 400.\n- Reading the name with `json.get(\"notebookName\").asText()`, as\n`setNotebook` did, fails the new test and `deleteNotebook`'s\nmissing-name test with a 500.\n- `scalafmtCheck` and `scalafix --check` for the main and test sources.\n\n### Was this PR authored or co-authored using generative AI tooling?\nGenerated-by: Codex (GPT-6) and Claude Code (Claude Opus 5.5)",
+          "timestamp": "2026-12-14T04:57:01Z",
+          "url": "https://github.com/apache/texera/commit/350f1be6296d149a544f27111bb46b5650155e51"
+        },
+        "date": 1797253593799,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 712.441378359722,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1279.3197456127286,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1442.0264341926254,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 929.7829929264527,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1370.5811135264903,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1450.101946467114,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 926.1120367148152,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1361.3090973556666,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1432.5426249844513,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 802.8270491593132,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1078.3160562882138,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1142.3959023589828,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 825.6726393761218,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1106.6551446203896,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1130.8591587893256,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 797.0671334559614,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1058.429772666588,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1110.958636043937,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 509.6740857229698,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 618.1652634530617,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 638.6305203280085,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 506.64241877401463,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 618.1724402305322,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 610.3576803317695,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 469.5656634746015,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 566.8429319237089,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 574.3175110999382,
             "unit": "tuples/sec"
           }
         ]
