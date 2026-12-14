@@ -343,7 +343,7 @@ object ConfigGenerator {
           rowPaths(f, node.at(childPath), childPath)
             .foreach(rowPath => used ++= occupiedColumns(row, node, schemas, rowPath))
         case None if hasAutofill(f) =>
-          val port = autofillSpec(f).map(_.port).getOrElse(0)
+          val port = autofillSpec(f).get.port
           val columns =
             schemas.get(port).map(_.getAttributes.map(_.getName).toSet).getOrElse(Set.empty)
           val held = node.at(childPath)
@@ -1420,7 +1420,7 @@ object ConfigGenerator {
       scope: SchemaScope
   ): Decision = {
     val jp = Option(f.getAnnotation(classOf[JsonProperty]))
-    val jsonName = jsonNameOf(f)
+    val jsonName = jp.map(_.value).filter(_.nonEmpty).getOrElse(f.getName)
     val required = isRequired(f, scope, siblings)
     val autofill = hasAutofill(f)
     // An optional knob is judged by what it WRAPS: `Option[Double]` is a number the
@@ -1535,7 +1535,13 @@ object ConfigGenerator {
     */
   private def declaredEnumDefault(f: Field): JsonNode = {
     val declared = declaredEnumValues(f)
-    schemaKey(f, "default").filter(declared.contains).getOrElse(declared.head)
+    Option(f.getAnnotation(classOf[JsonSchemaInject]))
+      .map(_.json)
+      .filter(_.nonEmpty)
+      .flatMap(js => Try(objectMapper.readTree(js).path("default")).toOption)
+      .filterNot(_.isMissingNode)
+      .filter(declared.contains)
+      .getOrElse(declared.head)
   }
 
   /** What the base config should carry for a scalar field, before this generator
