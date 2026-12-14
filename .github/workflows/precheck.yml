@@ -18,9 +18,10 @@
 # Reusable pre-flight that both Required Checks (main build) and Backport
 # Checks (backport preflight/build) call, so the label -> stack mapping and
 # the labeler-wait live in exactly one place. On PR events it waits for the
-# Pull Request Labeler to finish, then maps the PR's labels to the build
-# stacks each requires and to the release/* backport targets. Push and
-# workflow_dispatch events run every stack. Merge groups resolve the PRs in
+# Pull Request Labeler to finish, and fails if it does not finish in time or
+# does not succeed: it never proceeds without the labels. It then maps the
+# PR's labels to the build stacks each requires and to the release/* backport
+# targets. Push and workflow_dispatch events run every stack. Merge groups resolve the PRs in
 # the group and either skip every stack (group tree identical to a PR head
 # that already passed Required Checks) or apply the same label -> stack
 # filter using the union of the group's PR labels; resolution failures fall
@@ -32,6 +33,8 @@ on:
     outputs:
       run_frontend:
         value: ${{ jobs.decide.outputs.run_frontend }}
+      run_frontend_react:
+        value: ${{ jobs.decide.outputs.run_frontend_react }}
       run_amber:
         value: ${{ jobs.decide.outputs.run_amber }}
       run_amber_integration:
@@ -66,6 +69,7 @@ jobs:
     runs-on: ubuntu-slim
     outputs:
       run_frontend: ${{ steps.decide.outputs.run_frontend }}
+      run_frontend_react: ${{ steps.decide.outputs.run_frontend_react }}
       run_amber: ${{ steps.decide.outputs.run_amber }}
       run_amber_integration: ${{ steps.decide.outputs.run_amber_integration }}
       run_platform: ${{ steps.decide.outputs.run_platform }}
@@ -82,8 +86,16 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
+            // Fail closed. The labels decide which stacks build, so going on
+            // without them skips every stack and lets Required Checks pass
+            // without building the change. The labeler now runs on
+            // workflow_run behind PR Event, and under a busy queue it can take
+            // far longer than this wait, so a timeout is an expected outcome:
+            // re-run this job once the `labeler` check on the PR head is green.
+            //
+            // 12 minutes, because ubuntu-slim caps a job at 15.
             const ref = context.payload.pull_request.head.sha;
-            const maxAttempts = 30;
+            const maxAttempts = 72;
             for (let i = 0; i < maxAttempts; i++) {
               const { data } = await github.rest.checks.listForRef({
                 owner: context.repo.owner,
@@ -93,13 +105,25 @@ jobs:
               });
               const check = data.check_runs[0];
               if (check && check.status === "completed") {
-                core.info(`labeler ${check.conclusion}`);
+                if (check.conclusion === "success") {
+                  core.info("labeler succeeded");
+                  return;
+                }
+                core.setFailed(
+                  `labeler concluded ${check.conclusion}, so this PR's labels are not known ` +
+                    "and the stacks to build cannot be chosen. Fix or re-run Pull Request " +
+                    "Labeler, then re-run this job.",
+                );
                 return;
               }
               core.info(`labeler not ready (attempt ${i + 1}/${maxAttempts})`);
               await new Promise((r) => setTimeout(r, 10000));
             }
-            core.warning("labeler did not complete within 5 minutes; proceeding with current labels.");
+            core.setFailed(
+              "labeler did not complete within 12 minutes. Building without its labels would " +
+                "skip every stack, so this check fails instead. Re-run this job once the " +
+                "`labeler` check on the PR head has completed.",
+            );
 
       - name: Decide which jobs to run
         id: decide
@@ -221,9 +245,10 @@ jobs:
             // pyright-language-service/package.json, kept honest by the
             // `pyright-language-service` component label below.
             //
-            // `infra` and `pyright-language-service` are 1:1 self-mapping
-            // labels (each fires only its own like-named stack); they are
-            // omitted from the illustrative table below to keep it narrow.
+            // `frontend-react`, `infra` and `pyright-language-service` are 1:1
+            // self-mapping labels (each fires only its own like-named stack);
+            // they are omitted from the illustrative table below to keep it
+            // narrow.
             //
             // `platform-integration` mirrors `amber-integration`: a dedicated
             // `platform-integration` label fires only the integration stack
@@ -271,6 +296,7 @@ jobs:
             // the protobuf the runtime imports (`workflow-to-python`).
             const LABEL_STACKS = {
               frontend: ["frontend"],
+              "frontend-react": ["frontend-react"],
               pyamber: ["amber-integration", "pyamber", "platform-integration", "workflow-to-python"],
               engine: ["amber", "amber-integration"],
               "amber-integration": ["amber-integration"],
@@ -282,10 +308,11 @@ jobs:
               common: ["amber", "amber-integration", "platform", "platform-integration", "workflow-to-python"],
               "ddl-change": ["amber", "amber-integration", "platform", "platform-integration"],
               infra: ["infra"],
-              ci: ["frontend", "amber", "amber-integration", "platform", "platform-integration", "workflow-to-python", "pyamber", "agent-service", "infra", "pyright-language-service"],
+              ci: ["frontend", "frontend-react", "amber", "amber-integration", "platform", "platform-integration", "workflow-to-python", "pyamber", "agent-service", "infra", "pyright-language-service"],
             };
 
             let runFrontend = true;
+            let runFrontendReact = true;
             let runAmber = true;
             let runAmberIntegration = true;
             let runPlatform = true;
@@ -304,6 +331,7 @@ jobs:
                 }
               }
               runFrontend = stacks.has("frontend");
+              runFrontendReact = stacks.has("frontend-react");
               runAmber = stacks.has("amber");
               runAmberIntegration = stacks.has("amber-integration");
               runPlatform = stacks.has("platform");
@@ -320,6 +348,7 @@ jobs:
 
             if (mergeGroupAlreadyValidated) {
               runFrontend = false;
+              runFrontendReact = false;
               runAmber = false;
               runAmberIntegration = false;
               runPlatform = false;
@@ -332,6 +361,7 @@ jobs:
             }
 
             core.setOutput("run_frontend", runFrontend ? "true" : "false");
+            core.setOutput("run_frontend_react", runFrontendReact ? "true" : "false");
             core.setOutput("run_amber", runAmber ? "true" : "false");
             core.setOutput("run_amber_integration", runAmberIntegration ? "true" : "false");
             core.setOutput("run_platform", runPlatform ? "true" : "false");

@@ -220,7 +220,9 @@ case class PhysicalOp(
     // name of the PVE to execute within
     pveName: String = "",
     // the datasets and models that the code reads (see RepositoryMounts)
-    repositoryMounts: Option[RepositoryMounts] = None
+    repositoryMounts: Option[RepositoryMounts] = None,
+    // Closes the innermost loop when constructing iteration barriers in the materialized plan.
+    isLoopEnd: Boolean = false
 ) extends LazyLogging {
 
   // all the "dependee" links are also blocking

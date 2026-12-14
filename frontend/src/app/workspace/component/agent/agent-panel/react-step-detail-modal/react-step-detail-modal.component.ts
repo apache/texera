@@ -21,8 +21,7 @@ import { Component, Input, Output, EventEmitter } from "@angular/core";
 import { ReActStep, ModelMessage, TextPart, ToolCallPart, ToolResultPart } from "../../../../service/agent/agent-types";
 import { NzModalComponent, NzModalContentDirective } from "ng-zorro-antd/modal";
 import { NgIf, NgFor, SlicePipe, DatePipe } from "@angular/common";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconImports } from "../../../../../common/component/ng-zorro-imports";
 import { NzDescriptionsComponent, NzDescriptionsItemComponent } from "ng-zorro-antd/descriptions";
 import { NzTagComponent } from "ng-zorro-antd/tag";
 import { NzCollapseComponent, NzCollapsePanelComponent } from "ng-zorro-antd/collapse";
@@ -44,8 +43,7 @@ function toolResultValue(part: ToolResultPart): unknown {
     NzModalComponent,
     NzModalContentDirective,
     NgIf,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconImports,
     NzDescriptionsComponent,
     NzDescriptionsItemComponent,
     NzTagComponent,

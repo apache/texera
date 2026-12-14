@@ -20,8 +20,7 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { ActivatedRoute } from "@angular/router";
-import { NZ_MODAL_DATA, NzModalModule, NzModalRef, NzModalService } from "ng-zorro-antd/modal";
-import type { ModalOptions } from "ng-zorro-antd/modal";
+import { type ModalOptions, NZ_MODAL_DATA, NzModalModule, NzModalRef, NzModalService } from "ng-zorro-antd/modal";
 import { config, of, throwError } from "rxjs";
 import type { FuseResult } from "fuse.js";
 

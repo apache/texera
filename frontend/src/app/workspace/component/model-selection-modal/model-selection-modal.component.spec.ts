@@ -20,8 +20,7 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { of } from "rxjs";
 import { NZ_MODAL_DATA, NzModalRef } from "ng-zorro-antd/modal";
-import type { Mock } from "vitest";
-import { vi as vitest } from "vitest";
+import { type Mock, vi as vitest } from "vitest";
 import { ModelSelectionModalComponent } from "./model-selection-modal.component";
 import { ModelService } from "../../../dashboard/service/user/model/model.service";
 import { DashboardModel } from "../../../dashboard/type/dashboard-model.interface";

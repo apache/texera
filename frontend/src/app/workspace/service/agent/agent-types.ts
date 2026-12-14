@@ -43,6 +43,16 @@ export enum AgentState {
 }
 
 /**
+ * The agent's WebSocket: opening (first time or after a drop), open, or given
+ * up on after the reconnect attempts ran out.
+ */
+export enum AgentConnectionState {
+  CONNECTING = "Connecting",
+  CONNECTED = "Connected",
+  LOST = "Lost",
+}
+
+/**
  * ReActStep - Represents a single reasoning and acting step in the agent's response.
  * Each step contains the agent's reasoning text, tool calls, results, and metadata.
  */

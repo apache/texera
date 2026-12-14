@@ -226,6 +226,21 @@ configService:
       cpu: 1000m
       memory: 256Mi
 
+resultService:
+  name: result-service
+  numOfPods: 1
+  imageName: texera-result-service
+  service:
+    type: ClusterIP
+    port: 9102
+  resources:
+    requests:
+      cpu: 10m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+
 accessControlService:
   name: access-control-service
   numOfPods: 1
@@ -379,6 +394,8 @@ texeraEnvVars:
     value: "true"
   - name: GUI_LOGIN_LOCAL_LOGIN
     value: "true"
+  # The button shows only once USER_SYS_GOOGLE_CLIENT_ID below is set; Google rejects a sign-in
+  # without it, so the login page leaves the button out until then.
   - name: GUI_LOGIN_GOOGLE_LOGIN
     value: "true"
   # Turn on together with the USER_SYS_ORCID_* credentials below. On with nothing configured, the

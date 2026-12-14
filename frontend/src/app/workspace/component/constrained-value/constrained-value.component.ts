@@ -20,7 +20,7 @@
 import { ChangeDetectionStrategy, Component } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { FormsModule } from "@angular/forms";
-import { FieldType, FieldTypeConfig, FormlyModule } from "@ngx-formly/core";
+import { FieldType, FieldTypeConfig } from "@ngx-formly/core";
 import { NzInputModule } from "ng-zorro-antd/input";
 import { NzSelectModule } from "ng-zorro-antd/select";
 import { matchingValueRule } from "../../../common/formly/formly-utils";
@@ -37,7 +37,7 @@ import { matchingValueRule } from "../../../common/formly/formly-utils";
 @Component({
   selector: "texera-constrained-value",
   standalone: true,
-  imports: [CommonModule, FormsModule, FormlyModule, NzInputModule, NzSelectModule],
+  imports: [CommonModule, FormsModule, NzInputModule, NzSelectModule],
   changeDetection: ChangeDetectionStrategy.Default,
   template: `
     <nz-select

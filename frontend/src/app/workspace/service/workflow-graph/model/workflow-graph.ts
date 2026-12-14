@@ -44,7 +44,6 @@ type restrictedMethods =
   | "addOperator"
   | "deleteOperator"
   | "addLink"
-  | "deleteLink"
   | "deleteLinkWithID"
   | "setOperatorProperty"
   | "addPort"
@@ -75,7 +74,6 @@ export const PYTHON_UDF_V2_OP_TYPE = "PythonUDFV2";
 export const PYTHON_UDF_SOURCE_V2_OP_TYPE = "PythonUDFSourceV2";
 export const DUAL_INPUT_PORTS_PYTHON_UDF_V2_OP_TYPE = "DualInputPortsPythonUDFV2";
 export const VIEW_RESULT_OP_TYPE = "SimpleSink";
-export const VIEW_RESULT_OP_NAME = "View Results";
 
 export function isSink(operator: OperatorPredicate): boolean {
   return operator.operatorType.toLowerCase().includes("sink");
@@ -501,17 +499,6 @@ export class WorkflowGraph {
   }
 
   /**
-   * Gets disabled operators by filtering from all <code>operatorIDs</code> in the <code>OperatorIDMap</code>.
-   */
-  public getDisabledOperators(): ReadonlySet<string> {
-    return new Set(
-      Array.from(this.sharedModel.operatorIDMap.keys() as IterableIterator<string>).filter(op =>
-        this.isOperatorDisabled(op)
-      )
-    );
-  }
-
-  /**
    * Changes <code>isViewingResult</code> status which is an atomic boolean value as opposed to y-type data.
    * @param operatorID
    */
@@ -793,26 +780,9 @@ export class WorkflowGraph {
    * @param linkID link ID
    */
   public deleteLinkWithID(linkID: string): void {
-    const link = this.getLinkWithID(linkID);
-    if (!link) {
-      throw new Error(`link with ID ${linkID} doesn't exist`);
-    }
+    // throws for a missing ID; operatorLinkMap.delete alone would ignore it
+    this.getLinkWithID(linkID);
     this.sharedModel.operatorLinkMap.delete(linkID);
-  }
-
-  /**
-   * Deletes a link by the source and target of the link.
-   * Throws an error if the link doesn't exist in the graph
-   * @param source source port
-   * @param target target port
-   */
-  public deleteLink(source: LogicalPort, target: LogicalPort): void {
-    const link = this.getLink(source, target);
-    if (!link) {
-      throw new Error(`link from ${source.operatorID}.${source.portID}
-        to ${target.operatorID}.${target.portID} doesn't exist`);
-    }
-    this.sharedModel.operatorLinkMap.delete(link.linkID);
   }
 
   /**
@@ -830,7 +800,7 @@ export class WorkflowGraph {
    */
   public hasLink(source: LogicalPort, target: LogicalPort): boolean {
     try {
-      const link = this.getLink(source, target);
+      this.getLink(source, target);
       return true;
     } catch (e) {
       return false;
@@ -1136,13 +1106,6 @@ export class WorkflowGraph {
   public assertLinkWithIDExists(linkID: string): void {
     if (!this.hasLinkWithID(linkID)) {
       throw new Error(`link with ID ${linkID} doesn't exist`);
-    }
-  }
-
-  public assertLinkExists(source: LogicalPort, target: LogicalPort): void {
-    if (!this.hasLink(source, target)) {
-      throw new Error(`link from ${source.operatorID}.${source.portID}
-        to ${target.operatorID}.${target.portID} already exists`);
     }
   }
 

@@ -32,7 +32,6 @@ import { JointUIService } from "../../../service/joint-ui/joint-ui.service";
 import { PanelService } from "../../../service/panel/panel.service";
 import { UndoRedoService } from "../../../service/undo-redo/undo-redo.service";
 import { WorkflowUtilService } from "../../../service/workflow-graph/util/workflow-util.service";
-import { DragDropModule } from "@angular/cdk/drag-drop";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 
 /**
@@ -140,7 +139,7 @@ describe("MiniMapComponent", () => {
         },
         ...commonTestProviders,
       ],
-      imports: [MiniMapComponent, HttpClientTestingModule, DragDropModule],
+      imports: [MiniMapComponent, HttpClientTestingModule],
     }).compileComponents();
   });
 

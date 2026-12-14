@@ -69,6 +69,7 @@ SUBSECTION_ORDER = [
     "Scala/Java jars:",
     "Python packages:",
     "Angular / npm packages:",
+    "React / npm packages:",
     "Agent service npm packages:",
 ]
 

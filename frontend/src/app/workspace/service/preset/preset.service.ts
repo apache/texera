@@ -130,16 +130,8 @@ export class PresetService {
    * @param type string, usually "operator"
    * @param target string, usualy operatorType
    * @param presets Preset[]
-   * @param displayMessage message to display when saving presets
-   * @param messageType see AlertMessageType, determines icon used in popup message
    */
-  public createPreset(
-    type: string,
-    target: string,
-    preset: Preset,
-    displayMessage?: string | null,
-    messageType: AlertMessageType = "success"
-  ) {
+  public createPreset(type: string, target: string, preset: Preset) {
     this.userConfigService
       .fetchKey(`${type}-${target}`)
       .pipe(first())
@@ -149,7 +141,7 @@ export class PresetService {
           throw new Error("attempting to create preset that already exists");
         }
         presets.push(preset);
-        this.savePresets(type, target, presets, displayMessage, messageType);
+        this.savePresets(type, target, presets);
       });
   }
 

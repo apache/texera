@@ -1539,7 +1539,7 @@ describe("WorkflowEditorComponent", () => {
           [0, { schema: { attributes: [{ attributeName: "colA", attributeType: "string" }] }, fields: ["x"] }],
         ];
         summaries.set("op-a", {
-          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples, totalTuplesCount: 2 },
+          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples },
         });
         (agentService as any).operatorExecutionSummariesSubject.next(summaries);
 
@@ -1559,10 +1559,10 @@ describe("WorkflowEditorComponent", () => {
           ],
         ];
         summaries.set("viz-op", {
-          resultSummary: { resultMode: { type: "SetSnapshotMode" }, sampleTuples: vizTuples, totalTuplesCount: 1 },
+          resultSummary: { resultMode: { type: "SetSnapshotMode" }, sampleTuples: vizTuples },
         });
         summaries.set("plain-op", {
-          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples: [], totalTuplesCount: 0 },
+          resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples: [] },
         });
         summaries.set("no-result-op", {});
         (agentService as any).operatorExecutionSummariesSubject.next(summaries);

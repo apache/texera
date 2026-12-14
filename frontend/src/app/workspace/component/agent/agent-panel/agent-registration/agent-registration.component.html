@@ -78,8 +78,9 @@
     <input
       nz-input
       [(ngModel)]="customAgentName"
-      placeholder="Enter a custom name for your agent"
+      [placeholder]="defaultAgentName"
       [disabled]="!selectedModelType" />
+    <p class="agent-name-hint">Leave empty to name it "{{ defaultAgentName }}".</p>
   </div>
 
   <div class="action-buttons">

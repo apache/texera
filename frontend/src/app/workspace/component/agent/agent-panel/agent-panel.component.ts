@@ -25,10 +25,7 @@ import { AgentService, AgentInfo } from "../../../service/agent/agent.service";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { workspaceCanvasUrl } from "../../../../app-routing.constant";
 import { NgIf, NgFor } from "@angular/common";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { compactButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 import { CdkDrag, CdkDragHandle } from "@angular/cdk/drag-drop";
@@ -46,10 +43,7 @@ import { AgentChatComponent } from "./agent-chat/agent-chat.component";
     // Registers #content as a CDK scroll container; see the comment in the template.
     CdkScrollable,
     NgIf,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
+    ...compactButtonImports,
     NzTooltipDirective,
     NzIconDirective,
     CdkDrag,

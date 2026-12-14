@@ -594,9 +594,13 @@ def _run_comparison(
     # at. Order went unchecked too, under `check_like`, and order is what a
     # positional UDF reads by, what a file export writes out, and what code
     # asking for the first column gets.
-    if list(actual.columns) != list(expected.columns):
-        only_actual = [c for c in actual.columns if c not in set(expected.columns)]
-        only_expected = [c for c in expected.columns if c not in set(actual.columns)]
+    actual_columns = list(actual.columns)
+    expected_columns = list(expected.columns)
+    if actual_columns != expected_columns:
+        actual_names = set(actual_columns)
+        expected_names = set(expected_columns)
+        only_actual = [c for c in actual_columns if c not in expected_names]
+        only_expected = [c for c in expected_columns if c not in actual_names]
         detail = []
         if only_actual:
             detail.append(f"  only in actual:   {only_actual}")
@@ -607,8 +611,8 @@ def _run_comparison(
         return "\n".join(
             [
                 "column mismatch",
-                f"  actual:   {list(actual.columns)}",
-                f"  expected: {list(expected.columns)}",
+                f"  actual:   {actual_columns}",
+                f"  expected: {expected_columns}",
             ]
             + detail
         )

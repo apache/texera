@@ -300,19 +300,6 @@ describe("WorkflowActionService", () => {
     expect(jointGraph.getCell(mockScanResultLink.linkID)).toBeFalsy();
   });
 
-  it("should delete a link by source and target from both jointjs and texera graph correctly", () => {
-    service.addOperator(mockScanPredicate, mockPoint);
-    service.addOperator(mockResultPredicate, mockPoint);
-    service.addLink(mockScanResultLink);
-
-    // test delete by link source and target
-    service.deleteLink(mockScanResultLink.source, mockScanResultLink.target);
-
-    expect(texeraGraph.hasLink(mockScanResultLink.source, mockScanResultLink.target)).toBeFalsy();
-    expect(texeraGraph.hasLinkWithID(mockScanResultLink.linkID)).toBeFalsy();
-    expect(jointGraph.getCell(mockScanResultLink.linkID)).toBeFalsy();
-  });
-
   it("should throw an error when trying to delete non-existing link", () => {
     service.addOperator(mockScanPredicate, mockPoint);
     service.addOperator(mockResultPredicate, mockPoint);
@@ -1433,11 +1420,11 @@ describe("WorkflowActionService", () => {
     texeraGraph.getDisabledOperatorsChangedStream().subscribe(e => (event = e));
 
     service.disableOperators([mockScanPredicate.operatorID]);
-    expect(texeraGraph.getDisabledOperators().has(mockScanPredicate.operatorID)).toBeTruthy();
+    expect(texeraGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBeTruthy();
     expect(event?.newDisabled).toContain(mockScanPredicate.operatorID);
 
     service.enableOperators([mockScanPredicate.operatorID]);
-    expect(texeraGraph.getDisabledOperators().has(mockScanPredicate.operatorID)).toBeFalsy();
+    expect(texeraGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBeFalsy();
     expect(event?.newEnabled).toContain(mockScanPredicate.operatorID);
   });
 
