@@ -73,7 +73,8 @@ describe("WorkflowFormComponent", () => {
       h.validationWorkflowService as any,
       h.config as any,
       h.warehouseService as any,
-      h.uiUdfParametersSyncService as any
+      h.uiUdfParametersSyncService as any,
+      h.resultRestoreService as any
     );
     return component;
   };
@@ -94,6 +95,12 @@ describe("WorkflowFormComponent", () => {
       expect(component.workflowName).toBe("scGPT");
       expect(component.loading).toBe(false);
       expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it("restores the latest finished run's results once it has opened the workflow", () => {
+      build(formViewWorkflow).ngOnInit();
+
+      expect(h.resultRestoreService.restoreLatestResults).toHaveBeenCalledTimes(1);
     });
 
     // A bad URL id should not try to load anything.
@@ -384,6 +391,13 @@ describe("WorkflowFormComponent", () => {
       expect(workflowActionService.reloadWorkflow).not.toHaveBeenCalled();
       expect(component.workflowName).toBe("scGPT");
       expect(component.loading).toBe(false);
+    });
+
+    // The results came over with the workflow, so there is nothing to restore.
+    it("keeps the results the open workflow has instead of restoring any", () => {
+      build(formViewWorkflow).ngOnInit();
+
+      expect(h.resultRestoreService.restoreLatestResults).not.toHaveBeenCalled();
     });
 
     it("shows it read-only all the same, since editing still belongs to the other view", () => {

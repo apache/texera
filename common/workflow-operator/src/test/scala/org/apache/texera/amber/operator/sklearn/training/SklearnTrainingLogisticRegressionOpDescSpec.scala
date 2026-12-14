@@ -19,16 +19,11 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingLogisticRegressionOpDescSpec
     extends AnyFlatSpec
     with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingLogisticRegressionOpDesc,
-    "SklearnTrainingLogisticRegression",
-    "Training: Logistic Regression",
-    "from sklearn.linear_model import LogisticRegression"
-  )
+  sklearnTrainer(SklearnModelCases.logisticRegression.trainer, "SklearnTrainingLogisticRegression")
 }

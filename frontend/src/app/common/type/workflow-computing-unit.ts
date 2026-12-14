@@ -33,7 +33,6 @@ export interface WorkflowComputingUnit {
   uid: number;
   name: string;
   creationTime: number;
-  terminateTime: number | undefined;
   type: WorkflowComputingUnitType;
   uri: string;
   resource: WorkflowComputingUnitResourceLimit;

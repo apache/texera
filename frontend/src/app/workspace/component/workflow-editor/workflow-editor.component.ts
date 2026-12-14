@@ -2029,7 +2029,6 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
       .pipe(untilDestroyed(this))
       .subscribe(linkIDs => {
         linkIDs.forEach(linkID => {
-          this.paper.findViewByModel(linkID);
           if (this.paper.getModelById(linkID)) {
             // ensure that the link still exist
             this.paper.getModelById(linkID).attr({

@@ -30,9 +30,7 @@ import { NzSelectComponent, NzOptionComponent, NzSelectItemInterface } from "ng-
 import { FormsModule } from "@angular/forms";
 import { NgFor } from "@angular/common";
 import { UserDatasetVersionFiletreeComponent } from "../../../dashboard/component/user/user-dataset/user-dataset-explorer/user-dataset-version-filetree/user-dataset-version-filetree.component";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { buttonImports } from "../../../common/component/ng-zorro-imports";
 import { datasetMatchesQuery } from "../dataset-selection-modal/dataset-search.util";
 
 /** Picks a model version; closes with its /model/ownerEmail/name/version path. */
@@ -48,9 +46,7 @@ import { datasetMatchesQuery } from "../dataset-selection-modal/dataset-search.u
     NgFor,
     NzOptionComponent,
     UserDatasetVersionFiletreeComponent,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
+    ...buttonImports,
   ],
 })
 export class ModelSelectionModalComponent implements OnInit {

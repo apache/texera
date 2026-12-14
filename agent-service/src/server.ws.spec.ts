@@ -28,6 +28,7 @@ import { buildApp, _resetAgentStoreForTests, _getAgentForTests } from "./server"
 import { mintTestToken } from "./api/test-token";
 import { env } from "./config/env";
 import { AgentState } from "./types/agent";
+import { MockLanguageModelV4 } from "ai/test";
 
 const API = env.API_PREFIX;
 
@@ -391,6 +392,57 @@ describe(`WS ${API}/agents/:id/react`, () => {
     release();
     await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
     expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
+  });
+
+  test("deleting an agent mid-run aborts the run and sends nothing more to its open sockets", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)! as any;
+
+    // A real run whose model call hangs until the run's signal aborts.
+    let modelCalled!: () => void;
+    const modelCalledP = new Promise<void>(r => (modelCalled = r));
+    let aborted!: () => void;
+    const abortedP = new Promise<void>(r => (aborted = r));
+    agent.model = new MockLanguageModelV4({
+      doGenerate: ({ abortSignal }) => {
+        modelCalled();
+        return new Promise((_, reject) =>
+          abortSignal?.addEventListener("abort", () => {
+            aborted();
+            reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+          })
+        );
+      },
+    });
+
+    const { ws, messages } = connect(id);
+    await waitOpen(ws);
+    await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "hello" }));
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "GENERATING");
+    await messages.waitFor(m => m.type === "WsServerStepEvent" && m.step.role === "user");
+    await modelCalledP;
+
+    const afterDelete: any[] = [];
+    ws.addEventListener("message", ev => afterDelete.push(ev.data));
+
+    const res = await app.handle(
+      new Request(`http://localhost${API}/agents/${id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(_getAgentForTests(id)).toBeUndefined();
+
+    await abortedP;
+    // Let the run unwind through the server's finally.
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(afterDelete).toEqual([]);
+    expect(agent.getAllSteps()).toEqual([]);
+    expect(agent.getState()).toBe(AgentState.AVAILABLE);
   });
 
   test("a message for an agent that no longer exists yields an error frame", async () => {

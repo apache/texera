@@ -24,81 +24,74 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class GlobalReplayManagerSpec extends AnyFlatSpec {
 
-  private class CallbackCounter {
+  private class RecoveryFixture {
     var startCount = 0
     var completeCount = 0
-    val onStart: () => Unit = () => startCount += 1
-    val onComplete: () => Unit = () => completeCount += 1
+    val manager = new GlobalReplayManager(() => startCount += 1, () => completeCount += 1)
   }
 
   private val workerA = ActorVirtualIdentity("a")
   private val workerB = ActorVirtualIdentity("b")
 
   "GlobalReplayManager" should "fire onRecoveryStart on the first transition into recovery" in {
-    val cb = new CallbackCounter
-    val mgr = new GlobalReplayManager(cb.onStart, cb.onComplete)
+    val recovery = new RecoveryFixture
 
-    mgr.markRecoveryStatus(workerA, isRecovering = true)
-    assert(cb.startCount == 1)
-    assert(cb.completeCount == 0)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = true)
+    assert(recovery.startCount == 1)
+    assert(recovery.completeCount == 0)
   }
 
   it should "not refire onRecoveryStart while still recovering" in {
-    val cb = new CallbackCounter
-    val mgr = new GlobalReplayManager(cb.onStart, cb.onComplete)
+    val recovery = new RecoveryFixture
 
-    mgr.markRecoveryStatus(workerA, isRecovering = true)
-    mgr.markRecoveryStatus(workerB, isRecovering = true)
-    assert(cb.startCount == 1, "onStart must fire only on the first transition into recovery")
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = true)
+    recovery.manager.markRecoveryStatus(workerB, isRecovering = true)
+    assert(recovery.startCount == 1, "onStart must fire only on the first transition into recovery")
   }
 
   it should "fire onRecoveryComplete only once all recovering workers have cleared" in {
-    val cb = new CallbackCounter
-    val mgr = new GlobalReplayManager(cb.onStart, cb.onComplete)
+    val recovery = new RecoveryFixture
 
-    mgr.markRecoveryStatus(workerA, isRecovering = true)
-    mgr.markRecoveryStatus(workerB, isRecovering = true)
-    mgr.markRecoveryStatus(workerA, isRecovering = false)
-    assert(cb.completeCount == 0, "still has recovering workers")
-    mgr.markRecoveryStatus(workerB, isRecovering = false)
-    assert(cb.completeCount == 1)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = true)
+    recovery.manager.markRecoveryStatus(workerB, isRecovering = true)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = false)
+    assert(recovery.completeCount == 0, "still has recovering workers")
+    recovery.manager.markRecoveryStatus(workerB, isRecovering = false)
+    assert(recovery.completeCount == 1)
   }
 
   it should "not fire onRecoveryComplete when no recovery was ever started" in {
-    val cb = new CallbackCounter
-    val mgr = new GlobalReplayManager(cb.onStart, cb.onComplete)
+    val recovery = new RecoveryFixture
 
-    mgr.markRecoveryStatus(workerA, isRecovering = false)
-    assert(cb.startCount == 0)
-    assert(cb.completeCount == 0)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = false)
+    assert(recovery.startCount == 0)
+    assert(recovery.completeCount == 0)
   }
 
   it should "be idempotent for repeated isRecovering=true on the same worker" in {
-    val cb = new CallbackCounter
-    val mgr = new GlobalReplayManager(cb.onStart, cb.onComplete)
+    val recovery = new RecoveryFixture
 
-    mgr.markRecoveryStatus(workerA, isRecovering = true)
-    mgr.markRecoveryStatus(workerA, isRecovering = true)
-    mgr.markRecoveryStatus(workerA, isRecovering = false)
-    assert(cb.startCount == 1)
-    assert(cb.completeCount == 1)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = true)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = true)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = false)
+    assert(recovery.startCount == 1)
+    assert(recovery.completeCount == 1)
   }
 
   it should "fire onRecoveryStart again when recovery restarts after completing" in {
-    val cb = new CallbackCounter
-    val mgr = new GlobalReplayManager(cb.onStart, cb.onComplete)
+    val recovery = new RecoveryFixture
 
     // First cycle: start and finish.
-    mgr.markRecoveryStatus(workerA, isRecovering = true)
-    mgr.markRecoveryStatus(workerA, isRecovering = false)
-    assert(cb.startCount == 1)
-    assert(cb.completeCount == 1)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = true)
+    recovery.manager.markRecoveryStatus(workerA, isRecovering = false)
+    assert(recovery.startCount == 1)
+    assert(recovery.completeCount == 1)
 
     // Second cycle: a new transition into recovery must fire onStart again,
     // and the subsequent clear must fire onComplete again.
-    mgr.markRecoveryStatus(workerB, isRecovering = true)
-    mgr.markRecoveryStatus(workerB, isRecovering = false)
-    assert(cb.startCount == 2)
-    assert(cb.completeCount == 2)
+    recovery.manager.markRecoveryStatus(workerB, isRecovering = true)
+    recovery.manager.markRecoveryStatus(workerB, isRecovering = false)
+    assert(recovery.startCount == 2)
+    assert(recovery.completeCount == 2)
   }
 }

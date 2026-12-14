@@ -713,7 +713,9 @@ export FILE_SERVICE_GET_DATASET_PRESIGNED_URL_ENDPOINT="${FILE_SERVICE_GET_DATAS
 export FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT="${FILE_SERVICE_UPLOAD_ONE_FILE_TO_DATASET_ENDPOINT:-http://localhost:9092/api/dataset/did/upload}"
 export LITELLM_BASE_URL="${LITELLM_BASE_URL:-http://localhost:4000}"
 export LITELLM_MASTER_KEY="${LITELLM_MASTER_KEY:-sk-texera-internal-do-not-share}"
-export LLM_ENDPOINT="${LLM_ENDPOINT:-http://localhost:8080}"
+# The agent's LLM gateway is access-control-service (:9096), which forwards to LiteLLM;
+# texera-web (:8080) has no LLM route.
+export LLM_ENDPOINT="${LLM_ENDPOINT:-http://localhost:9096}"
 export LLM_API_KEY="${LLM_API_KEY:-dummy}"
 
 # Email verification ships on, and refuses to issue a code when no SMTP sender is configured
@@ -722,6 +724,12 @@ export LLM_API_KEY="${LLM_API_KEY:-dummy}"
 # default for local dev only; `export USER_SYS_EMAIL_VERIFICATION=true` (with the
 # USER_SYS_GOOGLE_SMTP_* credentials filled in) to exercise the real flow.
 export USER_SYS_EMAIL_VERIFICATION="${USER_SYS_EMAIL_VERIFICATION:-false}"
+
+# The copilot flag ships off, and with it off access-control-service refuses every agent LLM
+# call ("Copilot feature is disabled") and config-service hides the agent panel. The agent is
+# part of the local stack, so it's on by default for local dev only, matching the k8s and
+# single-node configs; `export GUI_WORKFLOW_WORKSPACE_COPILOT_ENABLED=false` to turn it off.
+export GUI_WORKFLOW_WORKSPACE_COPILOT_ENABLED="${GUI_WORKFLOW_WORKSPACE_COPILOT_ENABLED:-true}"
 
 # --------- texera version (dynamic) ---------
 # The sbt-native-packager dist directory and jar names embed the project
@@ -786,6 +794,11 @@ _parse_sbt() {
             if [[ "$arg" =~ %\"?test(-\>[^\"]*)?\"? ]] || [[ "$arg" =~ %Test$ ]]; then
                 continue
             fi
+            # A task's `.dependsOn(X / Test / compile)` names a task, not a
+            # project. Kept, it became a project called `X/Test/compile`,
+            # whose `/` turned the visited-marker lookup below into a
+            # `${var/pattern/repl}` and ended every command under `set -u`.
+            [[ "$arg" == */* ]] && continue
             [[ "$arg" =~ ^[A-Z] ]] || continue
             existing=$(amap_get SBT_DEPS "$current")
             case " $existing " in

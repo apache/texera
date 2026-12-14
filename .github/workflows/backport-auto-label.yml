@@ -250,20 +250,16 @@ jobs:
                 const preexisting = files
                   .filter((f) => f.status !== "added")
                   .map((f) => (f.status === "renamed" ? f.previous_filename : f.filename));
-                if (preexisting.length === 0) {
-                  return { absent: false, checked: [] }; // pure-add fix applies cleanly
-                }
                 for (const path of preexisting) {
                   try {
                     await github.rest.repos.getContent({ owner, repo, path, ref: branch });
-                    return { absent: false, checked: preexisting }; // a modified file exists
                   } catch (e) {
                     if (e.status === 404) continue;
                     core.warning(`getContent ${path}@${branch} failed (${e.status ?? "?"}); assuming present.`);
-                    return { absent: false, checked: preexisting };
                   }
+                  return { absent: false, checked: preexisting };
                 }
-                return { absent: true, checked: preexisting }; // every modified file absent
+                return { absent: preexisting.length > 0, checked: preexisting };
               }
 
               // Labels explicitly removed while the PR was a backportable fix are
@@ -324,6 +320,7 @@ jobs:
               for (const entry of entries) {
                 const label = entry.branch;
                 const manager = entry.manager;
+                const record = (status, note) => rows.push({ branch: label, status, note });
                 // Say who has to sign off, so the label is not mistaken for the
                 // decision. A manager who wrote the fix needs no approval —
                 // GitHub does not let anyone approve their own PR.
@@ -346,25 +343,19 @@ jobs:
                 }
                 if (currentLabels.has(label)) {
                   core.info(`PR #${pr.number} already has ${label}.`);
-                  rows.push({
-                    branch: label,
-                    status: "labeled",
-                    note:
-                      "Already labeled — this fix is queued to backport here." + gate,
-                  });
+                  record("labeled",
+                      "Already labeled — this fix is queued to backport here." + gate
+                  );
                   continue;
                 }
                 if (removed.has(label)) {
                   core.info(`${label} was removed on PR #${pr.number} (opt-out); not re-adding.`);
-                  rows.push({
-                    branch: label,
-                    status: "declined",
-                    note:
+                  record("declined",
                       "Label was removed earlier (opt-out); not re-added. Re-add " +
                       "it by hand if this fix should be backported here after all — " +
                       "the branch's release manager then has to approve before this " +
-                      "PR can merge.",
-                  });
+                      "PR can merge."
+                  );
                   continue;
                 }
 
@@ -374,18 +365,15 @@ jobs:
                   const fileList = analysis.checked
                     .map((f) => `\`${f}\``)
                     .join(", ");
-                  rows.push({
-                    branch: label,
-                    status: "skipped",
-                    note:
+                  record("skipped",
                       "Not labeled automatically — none of the files this PR " +
                       `modifies exist on this branch (${fileList}). The fix may ` +
                       "target code that isn't on this release, or the files were " +
                       "moved/renamed after the branch was cut. **Please check and " +
                       `add \`${label}\` by hand if this fix should be backported here** ` +
                       "— its release manager then has to approve before this PR can " +
-                      "merge.",
-                  });
+                      "merge."
+                  );
                   continue;
                 }
 
@@ -401,7 +389,7 @@ jobs:
                 const note = (analysis.checked.length > 0
                   ? "Change detected on this branch — label added; this fix is queued to backport here."
                   : "Label added by default (this fix only adds files); the pre-merge backport check confirms it applies.") + gate;
-                rows.push({ branch: label, status: "labeled", note });
+                record("labeled", note);
 
                 if (manager && !managerIsAuthor(manager)) {
                   reviewRequests.push({ manager, branch: label });
@@ -474,7 +462,7 @@ jobs:
             // Editing a comment sends no new notification, so re-runs are quiet.
             const REPORT_MARKER = "<!-- backport-auto-label-report -->";
             async function upsertReport(bodyMarkdown) {
-              const body = `${REPORT_MARKER}\n${bodyMarkdown}`;
+              const body = `${REPORT_MARKER}\n### Backport auto-label report\n\n${bodyMarkdown}\n\n_[Auto-label run](${runUrl})._`;
               const comments = await github.paginate(
                 github.rest.issues.listComments,
                 { owner, repo, issue_number: pr.number, per_page: 100 }
@@ -508,23 +496,19 @@ jobs:
                 .map((b) => `\`${b}\``)
                 .join(", ");
               await upsertReport(
-                "### Backport auto-label report\n\n" +
                 "This PR is no longer a backportable `fix:` PR, so the release " +
                 `labels it had been auto-labeled with (${removedList}) were ` +
                 "removed. Change the title back to a `fix:` and they will be " +
-                "re-added.\n\n" +
-                `_[Auto-label run](${runUrl})._`
+                "re-added."
               );
               return;
             }
 
             if (result.mode === "no-backport") {
               await upsertReport(
-                "### Backport auto-label report\n\n" +
                 "This `fix:` PR carries **`no-backport-needed`**, so no release " +
                 "branch was auto-labeled. Remove that label if this fix should " +
-                "be backported after all.\n\n" +
-                `_[Auto-label run](${runUrl})._`
+                "be backported after all."
               );
               return;
             }
@@ -558,7 +542,6 @@ jobs:
               .map((r) => `| ${emoji[r.status] || ""} \`${r.branch}\` | ${r.note} |`)
               .join("\n");
             await upsertReport(
-              "### Backport auto-label report\n\n" +
               "This `fix:` PR was checked against each actively-supported " +
               "release branch. A `release/*` label nominates a backport target; " +
               "the branch's release manager approving this PR is what sends the " +
@@ -575,7 +558,5 @@ jobs:
               "and all of these labels are removed automatically; retitling back " +
               "to `fix:` re-adds them.\n\n" +
               "| Release branch | Analysis |\n| --- | --- |\n" +
-              rows +
-              "\n\n" +
-              `_[Auto-label run](${runUrl})._`
+              rows
             );
