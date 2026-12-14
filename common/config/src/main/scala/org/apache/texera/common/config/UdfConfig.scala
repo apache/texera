@@ -27,6 +27,7 @@ object UdfConfig {
 
   // Python specifics
   val pythonPath: String = conf.getString("python.path")
+  val pythonForkServerEnabled: Boolean = conf.getBoolean("python.fork-server-enabled")
   val pythonLogStreamHandlerLevel: String = conf.getString("python.log.streamHandler.level")
 
   // R specifics
