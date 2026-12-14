@@ -43,7 +43,7 @@ The card shows:
 |---|---|
 | Title | The operator's name. |
 | Summary | How many rows and columns the result has, for example `150 rows · 5 columns`. |
-| Table | The first 5 rows and the first 6 columns. A long cell is cut short; rest the mouse on it to read all of it. |
+| Table | The first 5 rows and the first 6 columns. A long cell is cut short. Pin the result and click the row to read all of it. |
 
 A chart operator's card says `chart`. An operator that failed says `failed` and shows its error.
 
@@ -83,9 +83,9 @@ You can still pin a result: right-click the operator and choose **pin result**.
 
 ## Come back to your results
 
-When you open a workflow again, you see the results of your latest run, even if its computing unit was terminated. A new run replaces them.
+Terminating a Kubernetes computing unit keeps the results of your latest run. When you open the workflow again, you see them.
 
-Terminating a Kubernetes computing unit keeps the results. A computing unit that keeps running clears them about 30 seconds after the run has ended and everyone has closed the workflow.
+A computing unit that keeps running clears them about 30 seconds after the run has ended and everyone has closed the workflow. A new run replaces them.
 
 ## The console
 
