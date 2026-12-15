@@ -128,6 +128,10 @@ object WorkflowService {
     workflowId.toString
   }
 
+  /** The workflow's service if one exists. Unlike `getOrCreate`, a lookup never creates one. */
+  def get(workflowId: WorkflowIdentity): Option[WorkflowService] =
+    Option(workflowServiceMapping.get(mkWorkflowStateId(workflowId)))
+
   def getOrCreate(
       workflowId: WorkflowIdentity,
       computingUnitId: Int,
