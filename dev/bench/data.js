@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797253598936,
+  "lastUpdate": 1797339976268,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -27111,6 +27111,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 574.3175110999382,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "yangzhang75",
+            "username": "yangzhang75",
+            "email": "yangz75@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "a0cea34dc5f04135c6dd778efeeb4671878cf6d2",
+          "message": "fix(amber): serve the account's saved Python environments from the web application, so a Kubernetes deployment can list and save them (#9775)\n\n### What changes were proposed in this PR?\n\nCloses #9767.\n\nOn a Kubernetes deployment the Environments page (Your Work →\nEnvironments) is always empty, saving an environment ends with \"Failed\nto save\", and a unit's Python Environment dialog lists no saved\nenvironments: every request to `/api/pve/db` is answered 403. The four\nDB-backed endpoints (list, save, update, delete) were served by\n`PveResource` on the computing-unit master, so the gateway routed the\nwhole `/api/pve` prefix to the unit backend, and the authorization check\non that route (`AccessControlResource`) takes a computing-unit id from\nthe query string or from the two unit-scoped path shapes -- `/pve/db`\ncarries neither, and the check refuses the request before it looks at\nthe token. The frontend never sent one for these calls, and could not: a\nsaved environment belongs to the account, not to a unit, and the\nEnvironments page has no unit to name. On a single-node deployment nginx\nhands `/api/pve/` straight to the unit master, so the same code works\nthere, which is why this never showed locally.\n\n- `UserPveResource` (new), at `/pve/db`: the four endpoints, moved\nverbatim from `PveResource` -- `listPves`, `savePve`, `updatePve`,\n`deletePveFromDb`, with their payload types. They touch the\n`virtual_environments` table through `PveManager` and nothing else; no\nunit is involved.\n- `TexeraWebApplication` registers it, so the chart's `/api/pve/db` rule\nreaches it with the web application's own JWT auth (`@Auth\nSessionUser`), as every other dashboard resource. `PveResource` keeps\nthe unit-scoped endpoints (`/system`, `/pves`, `/pves/{cuid}`, the\npackage delete), which name their unit and are served from it as before.\n- Routing: a `/api/pve/db` rule to `webserver-svc` ahead of the dynamic\nroutes in the Helm chart (the longest PathPrefix match wins across\nroutes, as `/api/pve` already wins over the `/api` catch-all today),\n`/api/pve/db → 8080` ahead of `/api/pve` in `proxy.config.json`, and a\n`location /api/pve/db` ahead of `/api/pve/` in the single-node nginx\nconfig (nginx picks the longest prefix).\n- The frontend and the access-control service are unchanged: the\nfrontend's four calls already go to `/api/pve/db`, and the unit-scoped\ncheck keeps refusing a unit path with no unit id.\n\n### Any related issues, documentation, discussions?\n\nCloses #9767, hit on the 1.3.0-incubating Helm upgrade discussed in the\ndev channel; the same code is on main. Attaching the selected unit's\n`cuid` on the frontend would have fixed only the unit dialog, since the\nEnvironments page has no unit, and would have kept an account-level\nresource routed through a unit.\n\n### How was this PR tested?\n\nUnit tests (ScalaTest, against the embedded database).\n`UserPveResourceSpec` (new; the DB-backed cases moved from\n`PveResourceSpec`, which keeps the unit-scoped ones): listing returns\nthe account's rows with their packages, an empty list for an account\nwith none, and an environment whose stored packages are not a\nname-to-version map as having none; saving returns 201 with the new id,\n400 for an invalid or missing name, 409 naming the environment for a\nduplicate, still accepts the same name for another account, and turns\nany other failure into a 500 carrying the reason; updating returns 200\nand renames, 400, 404 for a row the account does not own, 409 for a name\nthe account already uses, and the same 500; deleting returns 204 and\nremoves the row, 404 for a row the account does not own.\n`TexeraWebApplicationSpec` asserts the web application registers\n`UserPveResource`; `ComputingUnitMasterSpec` asserts the master does\nnot. `scalafmtCheck` passes; JaCoCo on these suites reports every line\nand branch of `UserPveResource` and the registration covered.\n\nChecked by hand on the 1.3.0 deployment before the change, to pin the\ncause: `GET /api/pve/db` → 403 (`URI: /api/auth/api/pve/db`), the same\nrequest with `?cuid=<own unit>` → 200, `POST /api/pve/db` `{}` → 403,\nwith `?cuid=` → 400 \"invalid name\" (reaches the resource). The gateway\nrule's precedence is the one already relied on: `/api/pve/system?cuid=…`\nreaches the unit backend today although the static `/api` prefix also\nmatches it.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nYes. Generated-by: Claude Code (Claude Fable 5.1, Anthropic).\nCo-authored with Claude, reviewed line by line by the author before\nsubmission.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nhttps://claude.ai/code/session_01FVvP3ttj22f9LB4p9u2anY\n\n---------\n\nCo-authored-by: Claude Fable 5.1 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T09:21:35Z",
+          "url": "https://github.com/apache/texera/commit/a0cea34dc5f04135c6dd778efeeb4671878cf6d2"
+        },
+        "date": 1797339975232,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 833.2056383202184,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1509.8758281659575,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1615.7012930710912,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1055.2736804354402,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1577.3016011798259,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1636.6794129464183,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1095.6859175426366,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1537.3464055615927,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1637.5672248656335,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 927.7133848051913,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1247.4436258621308,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1295.1181794840807,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 955.8159213099653,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1254.6205002249897,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1313.0611408659831,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 976.6404404851528,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1248.9991895954938,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1290.0957136517084,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 593.5526431525991,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 706.7151354394226,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 725.8132320193441,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 607.8139376409382,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 712.0360662145941,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 720.0032847160412,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 555.2605209625228,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 658.3090468023262,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 657.6088616088301,
             "unit": "tuples/sec"
           }
         ]
