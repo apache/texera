@@ -31,7 +31,7 @@ import org.apache.texera.common.config.{DefaultsConfig, StorageConfig}
 import org.apache.texera.dao.{MockTexeraDB, SqlServer}
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
 import org.apache.texera.service.ConfigServiceRunSpec.SpecPayload
-import org.apache.texera.service.resource.{ConfigResource, HealthCheckResource}
+import org.apache.texera.service.resource.{ConfigResource, HealthCheckResource, PagesResource}
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
@@ -80,6 +80,7 @@ class ConfigServiceRunSpec
     verify(servlets).setSessionHandler(isA(classOf[SessionHandler]))
     verify(jersey).register(classOf[HealthCheckResource])
     verify(jersey).register(isA(classOf[ConfigResource]))
+    verify(jersey).register(classOf[PagesResource])
   }
 
   it should "install the auth stack and the request logging filter" in {
@@ -161,7 +162,7 @@ class ConfigServiceRunSpec
   // Every endpoint this service registers declares @RolesAllowed/@PermitAll/@DenyAll.
   "ConfigService's registered resources" should "all declare access control" in {
     RoleAnnotationEnforcer.findUnannotatedEndpoints(
-      Seq(classOf[ConfigResource], classOf[HealthCheckResource])
+      Seq(classOf[ConfigResource], classOf[HealthCheckResource], classOf[PagesResource])
     ) shouldBe empty
   }
 
