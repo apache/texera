@@ -3556,6 +3556,22 @@ class TestMainLoop:
             for frame in second_phase
         ] == [({"i": 0, "lr": 8}, 1, "outer")]
 
+    def test_a_state_without_a_stamp_on_the_port_read_first_goes_no_further(
+        self, monkeypatch
+    ):
+        # Only a loop's states wait for the output ports, so that Loop End gets
+        # them. Outside a loop, a state on port 0 goes no further than the
+        # worker, also once port 1's channel starts.
+        first_phase, second_phase = self._run_dependee_worker(
+            monkeypatch,
+            RecordingOperator(),
+            [StateFrame(State({"cond": True}))],
+            [],
+            start_channel=True,
+        )
+
+        assert first_phase == [] and second_phase == []
+
     def test_what_process_state_adds_before_the_output_ports_is_held(self, monkeypatch):
         # What the worker sends while it has no output port goes on once it
         # has one, so the names process_state adds to a loop's state then are

@@ -1184,6 +1184,25 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     assert(tuplesTo(ifSent) == tuples.take(3).toList.map(falseReceiver -> _))
   }
 
+  "data processor" should "not send on a state without a Loop Start stamp that reached only the If's Condition port" in {
+    // Only a loop's states wait for the output ports, so that Loop End gets them. Outside a loop,
+    // the If's condition goes no further than the If: once it has its output ports and its data
+    // port's channel starts, it sends the tuples to the False port and no state, so an If after it
+    // that reads the same condition name keeps its own route.
+    val ifSent = ArrayBuffer[WorkflowFIFOMessage]()
+    val dp = ifWorker(ifSent)
+    dp.processDataPayload(conditionChannel, StateFrame(State(Map("even" -> false))))
+    addIfOutputPorts(dp)
+    dp.processECM(dataChannel, startChannelPayload, logManager)
+    dp.processDataPayload(dataChannel, DataFrame(tuples.take(3)))
+    drain(dp)
+    dp.outputManager.flush()
+
+    assert(consoleTitles(ifSent).isEmpty)
+    assert(statesTo(ifSent).isEmpty)
+    assert(tuplesTo(ifSent) == tuples.take(3).toList.map(falseReceiver -> _))
+  }
+
   "data processor" should "fail the first tuple of an operator whose setting refers to a loop variable no state message carried" in {
     val (dp, exec, sent) = initializedWith(limitReferringToN)
     openExecutor(dp)
