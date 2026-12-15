@@ -32,7 +32,7 @@ import org.apache.texera.amber.operator.visualization.pieChart.PieChartOpDesc
 import org.apache.texera.amber.translator.WorkflowToPythonTranslator
 import org.apache.texera.amber.translator.verify.tags.IntegrationTest
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlan, LogicalPlanPojo}
-import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -101,7 +101,7 @@ class TranslatedPlanRunSpec extends AnyFlatSpec with Matchers {
     }
     val schemas = new WorkflowCompiler(
       new WorkflowContext(workflowId = WorkflowIdentity(0)),
-      CompileFor.Editing(TestOperators.fixtureFileResolver)
+      CompilationMode.Editing(TestOperators.fixtureFileResolver)
     )
       .compile(
         LogicalPlanPojo(ops, links, opsToViewResult = List.empty, opsToReuseResult = List.empty)

@@ -40,7 +40,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.charset.StandardCharsets.UTF_8
 
-class PhysicalPlanCodecSpec extends AnyFlatSpec {
+class PhysicalPlanSerdeSpec extends AnyFlatSpec {
 
   private val workflowId = WorkflowIdentity(7)
   private val executionId = ExecutionIdentity(42)
@@ -162,13 +162,14 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     ),
     linked(Seq(scan, udf, localAgg, globalAgg), links)
   )
-  private val fullJson = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(fullPlan))
+  private val fullJson = PhysicalPlanSerde.toJson(PhysicalPlanSerde.toProto(fullPlan))
 
-  "PhysicalPlanCodec" should "read a plan that sets every field back as it was" in {
+  "PhysicalPlanSerde" should "deserialize a plan that sets every field to the same plan" in {
     assertRoundTrips(fullPlan)
   }
 
-  // A new field fails here until the plan above sets it, and then above until the codec writes it.
+  // A new field fails here until the plan above sets it, and then above until PhysicalPlanSerde
+  // serializes it.
   it should "know every field of an operator, the settings and the context" in {
     def fieldsAtDefault(default: Product, values: Iterable[Product]): Set[String] =
       default.productElementNames.zipWithIndex.collect {
@@ -180,7 +181,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       WorkflowContext.DEFAULT_EXECUTION_ID,
       OpExecInitInfo.Empty
     )
-    val hint = "A plan's text has no field for it, or the plan of this spec does not set it."
+    val hint = "The format has no field for it, or the plan of this spec does not set it."
     assert(
       fieldsAtDefault(bareOp, fullPlan.plan.operators) == Set("propagateSchema"),
       hint
@@ -201,7 +202,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     )
   }
 
-  it should "write the plan as version 1 of the format has it" in {
+  it should "serialize the plan as version 1 of the format has it" in {
     val stream = getClass.getResourceAsStream("/storedplan/physical-plan-v1.json")
     assert(stream != null, "the golden file is missing")
     val golden =
@@ -210,9 +211,9 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     assert(
       parse(fullJson) == parse(golden),
       "The format changed. Once a version of it is released, that needs a new FormatVersion. " +
-        s"The plan is now written as:\n${pretty(parse(fullJson))}"
+        s"The plan now serializes to:\n${pretty(parse(fullJson))}"
     )
-    assertSame(fullPlan, PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(golden)))
+    assertSame(fullPlan, PhysicalPlanSerde.fromProto(PhysicalPlanSerde.fromJson(golden)))
   }
 
   // ----- every value of every field -----
@@ -289,7 +290,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     assertRoundTrips(planOf(withPorts(operator("op"), outputs = Seq(OutputPort() -> Schema()))))
   }
 
-  it should "write each schema once, so that a chain of operators can work on a wide table" in {
+  it should "serialize each schema once, so that a chain of operators can work on a wide table" in {
     val wide =
       Schema((1 to 20000).toList.map(i => new Attribute(s"column $i", AttributeType.DOUBLE)))
     val scan = withPorts(operator("scan"), outputs = Seq(OutputPort(port0) -> wide))
@@ -305,7 +306,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       case (from, to) => PhysicalLink(from.id, port0, to.id, port0)
     }
     val json = assertRoundTrips(ExecutionPlan(context(), linked(chain, links)))
-    assert(PhysicalPlanCodec.fromJson(json).schemas.size == 1)
+    assert(PhysicalPlanSerde.fromJson(json).schemas.size == 1)
   }
 
   // ----- order -----
@@ -336,7 +337,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     )
   }
 
-  it should "write a plan as the same text, in whatever order its sets are" in {
+  it should "serialize a plan to the same JSON, in whatever order its sets are" in {
     // Each copy derives schemas with a function of its own, so that sets of them differ in order.
     val texts = (1 to 5).map { i =>
       val plan = fullPlan.plan.copy(operators =
@@ -345,8 +346,8 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
         )
       )
       val more = ('a' to 'f').map(name => operator(name.toString))
-      PhysicalPlanCodec.toJson(
-        PhysicalPlanCodec.encode(
+      PhysicalPlanSerde.toJson(
+        PhysicalPlanSerde.toProto(
           ExecutionPlan(fullPlan.context, plan.copy(operators = more.toSet ++ plan.operators))
         )
       )
@@ -358,138 +359,140 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     assertRoundTrips(planOf(operator("a-b", "c"), operator("a", "b-c")))
   }
 
-  it should "write a link once that a port lists twice" in {
+  it should "serialize a link once that a port lists twice" in {
     val link = links.head
     val twice = fullPlan.plan.setOperator(fullPlan.plan.getOperator(udf.id).addInputLink(link))
-    val read = PhysicalPlanCodec.decode(
-      PhysicalPlanCodec.encode(ExecutionPlan(fullPlan.context, twice))
+    val deserialized = PhysicalPlanSerde.fromProto(
+      PhysicalPlanSerde.toProto(ExecutionPlan(fullPlan.context, twice))
     )
-    assertSame(fullPlan, read)
+    assertSame(fullPlan, deserialized)
   }
 
-  // ----- a plan that was read back -----
+  // ----- a deserialized plan -----
 
-  it should "not derive schemas again in a plan that was read back" in {
-    val read = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(fullJson)).plan
-    read.operators.foreach { op =>
+  it should "not derive schemas again in a deserialized plan" in {
+    val deserialized = PhysicalPlanSerde.fromProto(PhysicalPlanSerde.fromJson(fullJson)).plan
+    deserialized.operators.foreach { op =>
       val derived = op.propagateSchema()
       assert(derived.outputPorts.values.forall(_._3.isLeft))
     }
   }
 
-  // ----- what is not written -----
+  // ----- what is not serialized -----
 
-  private def refusal(action: => Any): String =
+  private def rejection(action: => Any): String =
     intercept[IllegalArgumentException](action).getMessage
 
-  private def writeRefusal(operators: PhysicalOp*): String =
-    refusal(PhysicalPlanCodec.encode(planOf(operators: _*)))
+  private def serializeRejection(operators: PhysicalOp*): String =
+    rejection(PhysicalPlanSerde.toProto(planOf(operators: _*)))
 
-  it should "not write a plan that is not complete" in {
+  it should "not serialize a plan that is not complete" in {
     assert(
-      writeRefusal(operator("op").withInputPorts(List(InputPort(port1)))) ==
+      serializeRejection(operator("op").withInputPorts(List(InputPort(port1)))) ==
         "The input port 1 of operator op-main has no schema: schema is not available"
     )
     assert(
-      writeRefusal(operator("op").withOutputPorts(List(OutputPort(internalPort)))) ==
+      serializeRejection(operator("op").withOutputPorts(List(OutputPort(internalPort)))) ==
         "The output port 0 (internal) of operator op-main has no schema: schema is not available"
     )
     Seq(HashPartition(List("a", null)), new RangePartition(List(null), 0L, 1L)).foreach(partition =>
       assert(
-        writeRefusal(operator("op").withPartitionRequirement(List(Some(partition)))) ==
+        serializeRejection(operator("op").withPartitionRequirement(List(Some(partition)))) ==
           "Operator op-main lacks an attribute to partition on."
       )
     )
   }
 
-  it should "not write an operator of another execution" in {
+  it should "not serialize an operator of another execution" in {
     Seq(
       operator("op").copy(workflowId = WorkflowIdentity(8)),
       operator("op").copy(executionId = ExecutionIdentity(41))
-    ).foreach(op => assert(writeRefusal(op).contains("op-main belongs to another execution")))
+    ).foreach(op => assert(serializeRejection(op).contains("op-main belongs to another execution")))
   }
 
-  it should "write a plan of the largest size that it reads, and none that is larger" in {
+  it should "serialize a plan of the largest size that it deserializes, and none larger" in {
     def planWithCode(length: Int): StoredPhysicalPlan =
-      PhysicalPlanCodec.encode(
+      PhysicalPlanSerde.toProto(
         planOf(operator("op").copy(opExecInitInfo = OpExecWithCode("#" * length, "python")))
       )
-    val rest = PhysicalPlanCodec.toJson(planWithCode(1)).length - 1
-    val largest = PhysicalPlanCodec.toJson(planWithCode(PhysicalPlanCodec.MaxPlanBytes - rest))
-    assert(largest.length == PhysicalPlanCodec.MaxPlanBytes)
-    assert(PhysicalPlanCodec.fromJson(largest).operators.size == 1)
+    val rest = PhysicalPlanSerde.toJson(planWithCode(1)).length - 1
+    val largest = PhysicalPlanSerde.toJson(planWithCode(PhysicalPlanSerde.MaxPlanBytes - rest))
+    assert(largest.length == PhysicalPlanSerde.MaxPlanBytes)
+    assert(PhysicalPlanSerde.fromJson(largest).operators.size == 1)
     assert(
-      refusal(PhysicalPlanCodec.toJson(planWithCode(PhysicalPlanCodec.MaxPlanBytes - rest + 1))) ==
+      rejection(
+        PhysicalPlanSerde.toJson(planWithCode(PhysicalPlanSerde.MaxPlanBytes - rest + 1))
+      ) ==
         "The plan has 16777217 bytes, but a plan can have at most 16777216."
     )
   }
 
-  // ----- what is not read -----
+  // ----- what is not deserialized -----
 
-  /** Why a text is refused that has `replacement` in the place of `part`. */
-  private def refusalWith(part: String, replacement: String): String = {
+  /** Why the JSON is rejected when it has `replacement` in the place of `part`. */
+  private def rejectionWith(part: String, replacement: String): String = {
     assert(fullJson.contains(part), s"$part is not in $fullJson")
-    refusal(
-      PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(fullJson.replace(part, replacement)))
+    rejection(
+      PhysicalPlanSerde.fromProto(PhysicalPlanSerde.fromJson(fullJson.replace(part, replacement)))
     )
   }
 
-  it should "not read a plan in another version of the format, whatever it holds" in {
+  it should "reject a plan in another version of the format, whatever it holds" in {
     Seq("2", "0", "1000000000000").foreach(version =>
       assert(
-        refusalWith(""""formatVersion":1""", s""""formatVersion":$version,"newField":{}""") ==
-          s"The plan is in format version $version, but only version 1 is read."
+        rejectionWith(""""formatVersion":1""", s""""formatVersion":$version,"newField":{}""") ==
+          s"The plan is in format version $version, but only version 1 is supported."
       )
     )
     Seq("", """"formatVersion":"1",""", """"formatVersion":null,""").foreach(version =>
       assert(
-        refusalWith(""""formatVersion":1,""", version) ==
+        rejectionWith(""""formatVersion":1,""", version) ==
           "The plan does not say which format version it is in."
       )
     )
   }
 
-  it should "not read a plan that was cut short, or that has text after it" in {
+  it should "reject a plan that was cut short, or that has anything after it" in {
     val cut = (0 until fullJson.length by 101).map(fullJson.take)
     val continued = Seq("}", "{}", fullJson).map(fullJson + _)
     (cut ++ continued).foreach { text =>
-      val message = refusal(PhysicalPlanCodec.fromJson(text))
+      val message = rejection(PhysicalPlanSerde.fromJson(text))
       assert(message.startsWith("The plan is not JSON: "))
-      // The text can hold a password, so the message must not quote it.
+      // The JSON can hold a password, so the message must not quote it.
       assert(!message.contains("formatVersion"))
     }
   }
 
-  it should "not read a text that is not a plan" in {
+  it should "reject a string that is not a plan" in {
     Seq("plan", "{", "{]").foreach(text =>
-      assert(refusal(PhysicalPlanCodec.fromJson(text)).contains("The plan is not JSON"))
+      assert(rejection(PhysicalPlanSerde.fromJson(text)).contains("The plan is not JSON"))
     )
     Seq("null", "[]", "1", "\"plan\"").foreach(text =>
-      assert(refusal(PhysicalPlanCodec.fromJson(text)) == "The plan is not a JSON object.")
+      assert(rejection(PhysicalPlanSerde.fromJson(text)) == "The plan is not a JSON object.")
     )
   }
 
-  it should "not read an unknown field, a repeated one, or one of another type" in {
+  it should "reject an unknown field, a repeated one, or one of another type" in {
     assert(
-      refusalWith(""""warehouse"""", """"wareHouse"""").contains("Cannot find field: wareHouse")
+      rejectionWith(""""warehouse"""", """"wareHouse"""").contains("Cannot find field: wareHouse")
     )
     assert(
-      refusalWith(""""isOneToManyOp":true""", """"isOneToManyOp":"yes"""")
+      rejectionWith(""""isOneToManyOp":true""", """"isOneToManyOp":"yes"""")
         .contains("for field isOneToManyOp")
     )
     assert(
-      refusalWith(""""isLoopStart":true""", """"isLoopStart":true,"isLoopStart":true""")
+      rejectionWith(""""isLoopStart":true""", """"isLoopStart":true,"isLoopStart":true""")
         .contains("Duplicate field 'isLoopStart'")
     )
     assert(
-      refusalWith(""""keepKeyedInput":{}""", """"keepKeyedInput":{},"firstInput":{}""")
+      rejectionWith(""""keepKeyedInput":{}""", """"keepKeyedInput":{},"firstInput":{}""")
         .contains("Overlapping field 'firstInput' in oneof")
     )
   }
 
-  it should "not quote a value of the plan in the reason why it is not read" in {
+  it should "not quote a value of the plan in the reason why it is rejected" in {
     Seq(
-      // an object, a list and a text where the format has something else
+      // an object, a list and a string where the format has something else
       """"pveName":"my-env"""" -> """"pveName":{"a":"secret (1)"}""",
       """"isOneToManyOp":true""" -> """"isOneToManyOp":[{"a":"secret (1)"}]""",
       """"isOneToManyOp":true""" -> """"isOneToManyOp":"secret (1)"""",
@@ -500,7 +503,7 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
       case (part, replacement) =>
         assert(fullJson.contains(part), s"$part is not in $fullJson")
         val error = intercept[IllegalArgumentException](
-          PhysicalPlanCodec.fromJson(fullJson.replace(part, replacement))
+          PhysicalPlanSerde.fromJson(fullJson.replace(part, replacement))
         )
         assert(error.getMessage.startsWith("The plan is not in the format of version 1: "))
         assert(!error.getMessage.contains("secret"))
@@ -509,32 +512,32 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     }
   }
 
-  it should "not read a value that the format does not have" in {
-    assert(refusalWith(""""MATERIALIZED"""", """"TURBO"""").contains("Invalid enum value"))
-    assert(refusalWith(""""MATERIALIZED"""", "9").contains("no execution mode"))
-    assert(refusalWith("model-1:m0d3l", "../model-1:m0d3l").contains("Invalid mount locator"))
+  it should "reject a value that the format does not have" in {
+    assert(rejectionWith(""""MATERIALIZED"""", """"TURBO"""").contains("Invalid enum value"))
+    assert(rejectionWith(""""MATERIALIZED"""", "9").contains("no execution mode"))
+    assert(rejectionWith("model-1:m0d3l", "../model-1:m0d3l").contains("Invalid mount locator"))
     assert(
-      refusalWith(""""PREFER_COORDINATOR"""", "9").contains(
+      rejectionWith(""""PREFER_COORDINATOR"""", "9").contains(
         "scan-main has no known location preference"
       )
     )
     assert(
-      refusalWith(""""SINGLE_SNAPSHOT"""", "9").contains(
+      rejectionWith(""""SINGLE_SNAPSHOT"""", "9").contains(
         "Output port 0 of operator agg-globalAgg has no known mode"
       )
     )
     assert(
-      refusalWith(""""LARGE_BINARY"""", "99").contains(
+      rejectionWith(""""LARGE_BINARY"""", "99").contains(
         "no type of the attribute Ünïcode LARGE_BINARY"
       )
     )
   }
 
-  private val stored = PhysicalPlanCodec.encode(fullPlan)
+  private val stored = PhysicalPlanSerde.toProto(fullPlan)
 
-  it should "not read a plan that lacks something" in {
+  it should "reject a plan that lacks something" in {
     def lacking(change: StoredPhysicalPlan => StoredPhysicalPlan): String =
-      refusal(PhysicalPlanCodec.decode(change(stored)))
+      rejection(PhysicalPlanSerde.fromProto(change(stored)))
     // the operators are in the order of their ids: globalAgg, localAgg, scan, udf
     assert(lacking(_.clearWorkflowId) == "The plan has no id of its workflow.")
     assert(lacking(_.clearExecutionId) == "The plan has no id of its execution.")
@@ -584,22 +587,22 @@ class PhysicalPlanCodecSpec extends AnyFlatSpec {
     )
   }
 
-  it should "not read a plan with a number that nothing can be executed with" in {
+  it should "reject a plan with a number that nothing can be executed with" in {
     Seq(0, -1).foreach { number =>
       assert(
-        refusalWith(""""suggestedWorkerNum":3""", s""""suggestedWorkerNum":$number""") ==
+        rejectionWith(""""suggestedWorkerNum":3""", s""""suggestedWorkerNum":$number""") ==
           s"Operator udf-main has $number workers, but needs at least 1."
       )
       assert(
-        refusalWith(""""dataTransferBatchSize":100""", s""""dataTransferBatchSize":$number""") ==
+        rejectionWith(""""dataTransferBatchSize":100""", s""""dataTransferBatchSize":$number""") ==
           s"The plan has a batch size of $number, but needs at least 1."
       )
     }
   }
 
-  it should "not read a plan that contradicts itself" in {
+  it should "reject a plan that contradicts itself" in {
     def contradicting(change: StoredPhysicalPlan => StoredPhysicalPlan): String =
-      refusal(PhysicalPlanCodec.decode(change(stored)))
+      rejection(PhysicalPlanSerde.fromProto(change(stored)))
     assert(
       contradicting(_.addOperators(stored.operators.last)) ==
         "The plan has the operator udf-main twice."

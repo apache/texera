@@ -297,7 +297,8 @@ case class WorkflowCompilationResult(
 
 /**
   * The single workflow compiler shared in-process by both compilation call sites:
-  * workflow-compiling-service ([[CompileFor.Editing]]) and amber ([[CompileFor.Execution]]).
+  * workflow-compiling-service ([[CompilationMode.Editing]]) and amber
+  * ([[CompilationMode.Execution]]).
   *
   * This module depends only on WorkflowOperator, so neither service leaks its HTTP stack into
   * the other; the engine `Workflow` wrapper stays in amber.
@@ -305,7 +306,7 @@ case class WorkflowCompilationResult(
   * @param context the workflow and execution that the plan is made for. The ports whose results
   *                are kept are added to its settings.
   */
-class WorkflowCompiler(context: WorkflowContext, purpose: CompileFor) extends LazyLogging {
+class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends LazyLogging {
 
   /**
     * Expands the logical plan to a physical plan. The error of an operator is appended to
@@ -428,11 +429,11 @@ class WorkflowCompiler(context: WorkflowContext, purpose: CompileFor) extends La
     val logicalPlan: LogicalPlan = LogicalPlan(logicalPlanPojo)
 
     // 2. look up what the operators name
-    logicalPlan.resolveScanSourceOpFileName(purpose.files, errorList)
-    purpose match {
-      case execution: CompileFor.Execution =>
+    logicalPlan.resolveScanSourceOpFileName(mode.files, errorList)
+    mode match {
+      case execution: CompilationMode.Execution =>
         logicalPlan.lookUpUdfResources(execution.repositories, errorList)
-      case _: CompileFor.Editing =>
+      case _: CompilationMode.Editing =>
     }
 
     // 3. expand the logical plan to the physical plan, and get the output ports that need storage

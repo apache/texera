@@ -21,8 +21,8 @@ package org.apache.texera.amber.core.workflow
 
 /**
   * How an operator's output is partitioned, given how its inputs are. The scheduler applies the
-  * rule while it plans a region. It is data rather than a function, so that a plan can be written
-  * as text ([[PhysicalPlanCodec]]).
+  * rule while it plans a region. It is a value rather than a function, so that a plan can be
+  * serialized ([[PhysicalPlanSerde]]).
   */
 sealed trait PartitionRule {
 

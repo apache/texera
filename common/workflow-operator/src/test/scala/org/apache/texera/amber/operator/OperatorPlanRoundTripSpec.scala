@@ -100,7 +100,7 @@ class OperatorPlanRoundTripSpec extends AnyFlatSpec {
     PhysicalPlan(operators, links)
   }
 
-  "The physical plan of every operator type" should "read back from its text as it was" in {
+  "The physical plan of every operator type" should "round-trip through JSON unchanged" in {
     assert(operatorTypes.length > 100)
     operatorTypes.foreach { operatorType =>
       withClue(s"${operatorType.name}: ") {

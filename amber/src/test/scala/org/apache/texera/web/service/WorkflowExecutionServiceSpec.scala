@@ -370,7 +370,7 @@ class WorkflowExecutionServiceSpec
     service.client shouldBe null
   }
 
-  it should "execute the plan that it reads back from the text, on its own computing unit" in {
+  it should "execute the plan that it deserializes, on its own computing unit" in {
     class EngineNotStarted extends RuntimeException
     val text = new TextInputSourceOpDesc()
     text.textInput = "a\nb"
@@ -420,7 +420,7 @@ class WorkflowExecutionServiceSpec
     an[EngineNotStarted] should be thrownBy service.executeWorkflow()
 
     val workflow = service.workflow
-    // Only an operator that was read back refuses to derive its schemas again.
+    // Only a deserialized operator cannot derive its schemas again.
     workflow.physicalPlan.operators should have size 2
     workflow.physicalPlan.operators.foreach { op =>
       an[UnsupportedOperationException] should be thrownBy op.propagateSchema.func(Map.empty)
@@ -434,13 +434,13 @@ class WorkflowExecutionServiceSpec
       .map(_.opId.logicalOpId) shouldBe Set(limit.operatorIdentifier)
   }
 
-  "WorkflowExecutionService.readPlan" should "refuse a text that is not a plan" in {
+  "WorkflowExecutionService.deserializePlan" should "reject JSON that is not a plan" in {
     the[IllegalArgumentException] thrownBy
-      WorkflowExecutionService.readPlan("{}", None) should have message
+      WorkflowExecutionService.deserializePlan("{}", None) should have message
       "The plan does not say which format version it is in."
     the[IllegalArgumentException] thrownBy
-      WorkflowExecutionService.readPlan("""{"formatVersion": 2}""", None) should have message
-      "The plan is in format version 2, but only version 1 is read."
+      WorkflowExecutionService.deserializePlan("""{"formatVersion": 2}""", None) should have message
+      "The plan is in format version 2, but only version 1 is supported."
   }
 
   "WorkflowExecutionService" should "shut the client down and unsubscribe every runtime service on teardown" in {

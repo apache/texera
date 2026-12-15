@@ -21,41 +21,44 @@ package org.apache.texera.amber.core.workflow
 
 import org.scalatest.Assertions
 
-/** For the specs of whatever makes a plan: the plan must read back from its text as it was. */
+/**
+  * For the specs of whatever makes a plan: the plan must be the same after it is serialized and
+  * deserialized.
+  */
 object PhysicalPlanRoundTrip extends Assertions {
 
   /**
-    * Writes the plan, reads it back, and fails unless that gives the same plan again.
+    * Serializes the plan, deserializes it, and fails unless that gives the same plan again.
     *
-    * @return the plan's text
+    * @return the plan's JSON
     */
-  def assertRoundTrips(execution: ExecutionPlan): String = {
-    val json = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(execution))
-    val read = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(json))
-    assertSame(execution, read)
+  def assertRoundTrips(executionPlan: ExecutionPlan): String = {
+    val json = PhysicalPlanSerde.serialize(executionPlan)
+    val deserialized = PhysicalPlanSerde.deserialize(json)
+    assertSame(executionPlan, deserialized)
     assert(
-      PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(read)) == json,
-      "the plan that was read back is written as another text"
+      PhysicalPlanSerde.serialize(deserialized) == json,
+      "the deserialized plan serializes to other JSON"
     )
     json
   }
 
   /**
-    * Fails unless `read` is `original`, but for what no plan's text holds: the computing unit, and
-    * the functions that derived the schemas.
+    * Fails unless `deserialized` is `original`, but for what is not serialized: the computing unit,
+    * and the functions that derived the schemas.
     */
-  def assertSame(original: ExecutionPlan, read: ExecutionPlan): Unit = {
-    assert(read.context.workflowId == original.context.workflowId)
-    assert(read.context.executionId == original.context.executionId)
-    assert(read.context.workflowSettings == original.context.workflowSettings)
-    assert(read.context.warehouse == original.context.warehouse)
-    assert(read.plan.links == original.plan.links)
-    assert(read.plan.operators.map(_.id) == original.plan.operators.map(_.id))
+  def assertSame(original: ExecutionPlan, deserialized: ExecutionPlan): Unit = {
+    assert(deserialized.context.workflowId == original.context.workflowId)
+    assert(deserialized.context.executionId == original.context.executionId)
+    assert(deserialized.context.workflowSettings == original.context.workflowSettings)
+    assert(deserialized.context.warehouse == original.context.warehouse)
+    assert(deserialized.plan.links == original.plan.links)
+    assert(deserialized.plan.operators.map(_.id) == original.plan.operators.map(_.id))
     original.plan.operators.foreach { op =>
-      val readOp = read.plan.getOperator(op.id)
-      assert(readOp.copy(propagateSchema = op.propagateSchema) == op)
+      val deserializedOp = deserialized.plan.getOperator(op.id)
+      assert(deserializedOp.copy(propagateSchema = op.propagateSchema) == op)
       // Maps and attributes also equal those in another order, or with names in another case.
-      assert(portsOf(readOp) == portsOf(op))
+      assert(portsOf(deserializedOp) == portsOf(op))
     }
   }
 
