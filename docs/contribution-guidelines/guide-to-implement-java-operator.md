@@ -27,10 +27,9 @@ In this page, we'll explain the basic concepts in Texera and use examples to sho
 
 ### Code structure of every operator:
 
-Every operator ideally has three classes that are found in each operator package in `common/workflow-operator/src/main/scala/org/apache/texera/amber/operator`
-* LogicalOp
-* OperatorExecutor
-* OperatorExecutorConfig
+Every operator has two main classes in its package under `common/workflow-operator/src/main/scala/org/apache/texera/amber/operator`:
+* `LogicalOp` (descriptor, typically `*OpDesc`)
+* `OperatorExecutor` (executor, typically `*OpExec`)
 
 ### Basic concepts:
 
@@ -47,20 +46,20 @@ Each row is called a `Tuple`, and each column is called a `Field`.
 
 ```scala
 // get the value of a field by column name
-tuple1.getField("id") // result: 1
-tuple1.getField("tweet") // result: "today is a good day"
+tuple1.getField[Int]("id") // result: 1
+tuple1.getField[String]("tweet") // result: "today is a good day"
 
 // get the value by column index
-tuple1.get(0) // result: 1
+tuple1.getField[Int](0) // result: 1
 ```
 
 In this dataset, we have 2 columns, namely `id` of the integer type and `tweet` of the string type. This information is called a `Schema`.
 A `schema` contains a list of `attributes`, and each `attribute` has a `name` (name of the column) and a `type` (data type of the column).
 
 ```scala
-schema = tuple.getSchema()
-schema.getAttributes().get(0) // Attribute("id", AttributeType.Integer)
-schema.getAttributes().get(1) // Attribute("tweet", AttributeType.String)
+val schema = tuple.getSchema
+schema.getAttributes(0) // Attribute[name=id, type=INTEGER]
+schema.getAttributes(1) // Attribute[name=tweet, type=STRING]
 ```
 
 
@@ -108,27 +107,40 @@ This operator descriptor also needs to provide information about this operator, 
     )
 ```
 
-Finally, the operator descriptor needs to specify its corresponding operator executor. An `OperatorExecutor`, or `OpExec` for short, contains the implementation of the processing logic in the operator. For the regular expression operator, it corresponds to `RegexOpExec`. The OpDesc supplies an `OpExecInitInfo` with a function that creates the corresponding operator executor `() => new RegexOpExec(this)`. When creating a PhysicalOp (e.g., using `oneToOnePhysicalOp` in this case, which is one type of physical operator that should be used in most cases), the `OpExecInitInfo` is passed in for the PhysicalOp to use. 
+Finally, the operator descriptor implements `getPhysicalOp` to specify its corresponding operator executor. An `OperatorExecutor`, or `OpExec` for short, contains the implementation of the processing logic in the operator. For the regular expression operator, it corresponds to `RegexOpExec`. The descriptor supplies an `OpExecWithClassName` holding the executor's fully qualified class name and the JSON-serialized descriptor (`objectMapper.writeValueAsString(this)`). When creating a `PhysicalOp` (e.g., using `oneToOnePhysicalOp`, which is the builder used for most record-by-record operators), it also wires the declared ports with `.withInputPorts(...)` and `.withOutputPorts(...)`.
 
 ```scala
-  PhysicalOp.oneToOnePhysicalOp(
-      executionId,
-      operatorIdentifier,
-      OpExecInitInfo(_ => new RegexOpExec(this))
-    )
+  override def getPhysicalOp(
+      workflowId: WorkflowIdentity,
+      executionId: ExecutionIdentity
+  ): PhysicalOp = {
+    PhysicalOp
+      .oneToOnePhysicalOp(
+        workflowId,
+        executionId,
+        operatorIdentifier,
+        OpExecWithClassName(
+          "org.apache.texera.amber.operator.regex.RegexOpExec",
+          objectMapper.writeValueAsString(this)
+        )
+      )
+      .withInputPorts(operatorInfo.inputPorts)
+      .withOutputPorts(operatorInfo.outputPorts)
+  }
 ```
 
-The implementation of the regular expression operator executor is rather simple. Since this operator is doing a kind of `filter()` operation, it extends a pre-defined class `FilterOpExec`. It calls `setFilterFunc` to specify the filter function used by this operator: the `matchRegex` function. In `matchRegex`, we first get the string value of a column, and then test if the value matches the regex.
+The implementation of the regular expression operator executor is rather simple. Since this operator is doing a kind of `filter()` operation, it extends the pre-defined class `FilterOpExec`. Its constructor receives the serialized `descString: String` supplied by `OpExecWithClassName`, deserializes `RegexOpDesc` with `objectMapper.readValue`, and calls `setFilterFunc` to register the `matchRegex` filter function. In `matchRegex`, we safely read the column value (ignoring `null` cells) and test whether it matches the compiled regex pattern.
 
 ```scala
-class RegexOpExec(val opDesc: RegexOpDesc) extends FilterOpExec {
-  val pattern: Pattern = Pattern.compile(opDesc.regex)
+class RegexOpExec(descString: String) extends FilterOpExec {
+  private val desc: RegexOpDesc = objectMapper.readValue(descString, classOf[RegexOpDesc])
+  lazy val pattern: Pattern =
+    Pattern.compile(desc.regex, if (desc.caseInsensitive) Pattern.CASE_INSENSITIVE else 0)
   this.setFilterFunc(this.matchRegex)
 
-  def matchRegex(tuple: Tuple): Boolean = {
-    val tupleValue = tuple.getField(opDesc.attribute).toString
-    return pattern.matcher(tupleValue).find
-  }
+  private def matchRegex(tuple: Tuple): Boolean =
+    Option(tuple.getField[Any](desc.attribute))
+      .exists(value => pattern.matcher(value.toString).find)
 }
 ```
 
@@ -140,7 +152,7 @@ This operator needs to be registered to let the system know its existence. In th
     new Type(value = classOf[RegexOpDesc], name = "Regex"),
   )
 )
-abstract class LogicalOp extends PortDescriptor with Serializable {
+abstract class LogicalOp extends PortDescriptor with StateReferencing with Serializable {
 }
 ```
 
@@ -151,7 +163,7 @@ To add an image for this operator, go to `frontend/src/assets/operator_images`, 
 For example, for the regex operator, the code `new Type(value = classOf[RegexOpDesc], name = "Regex")` specified a name `Regex`, then the image file name should be `Regex.png`. 
 
 
-Summary: we have gone through the steps to implement a simple regular expression operator. This operator is a type of `filter()` operation. So it's built on top of a set of pre-defined classes, `FilterOpDesc`, `FilterOpExec`, and `FilterOpExecConfig`. 
+Summary: we have gone through the steps to implement a simple regular expression operator. This operator is a type of `filter()` operation, so it is built on top of the pre-defined classes `FilterOpDesc` and `FilterOpExec`.
 
 ### Example 2: Sentiment Analysis operator
 
@@ -165,7 +177,7 @@ id		tweet					sentiment
 ```
 
 
-The following code is the implementation of class [`SentimentAnalysisOpDesc`](https://github.com/apache/texera/blob/main/common/workflow-operator/src/main/scala/org/apache/texera/amber/operator/huggingFace/HuggingFaceSentimentAnalysisOpDesc.scala) in Java.
+The following code illustrates a Java implementation of a `SentimentAnalysisOpDesc` extending `MapOpDesc` (for the Python-based operator currently in the codebase, see [`HuggingFaceSentimentAnalysisOpDesc`](https://github.com/apache/texera/blob/main/common/workflow-operator/src/main/scala/org/apache/texera/amber/operator/huggingFace/HuggingFaceSentimentAnalysisOpDesc.scala)).
 
 ```java
 public class SentimentAnalysisOpDesc extends MapOpDesc {
@@ -181,8 +193,53 @@ public class SentimentAnalysisOpDesc extends MapOpDesc {
     public String resultAttribute;
 
     @Override
-    public OneToOneOpExecConfig operatorExecutor() {
-        return new OneToOneOpExecConfig(operatorIdentifier(), () -> new SentimentAnalysisOpExec(this));
+    public PhysicalOp getPhysicalOp(
+            WorkflowIdentity workflowId,
+            ExecutionIdentity executionId
+    ) {
+        String descString;
+        try {
+            descString = JSONUtils.objectMapper().writeValueAsString(this);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+        return PhysicalOp
+                .oneToOnePhysicalOp(
+                        workflowId,
+                        executionId,
+                        operatorIdentifier(),
+                        new OpExecWithClassName(
+                                "org.apache.texera.amber.operator.sentiment.SentimentAnalysisOpExec",
+                                descString
+                        )
+                )
+                .withInputPorts(operatorInfo().inputPorts())
+                .withOutputPorts(operatorInfo().outputPorts())
+                .withPropagateSchema(
+                        SchemaPropagationFunc.apply(
+                                (java.util.function.Function<
+                                        scala.collection.immutable.Map<PortIdentity, Schema>,
+                                        scala.collection.immutable.Map<PortIdentity, Schema>
+                                > & java.io.Serializable)
+                                        inputSchemas -> {
+                                            if (resultAttribute == null || resultAttribute.trim().isEmpty()) {
+                                                throw new IllegalArgumentException(
+                                                        "Result attribute cannot be empty"
+                                                );
+                                            }
+                                            PortIdentity inputPortId = operatorInfo().inputPorts().head().id();
+                                            PortIdentity outputPortId = operatorInfo().outputPorts().head().id();
+                                            Schema outputSchema = inputSchemas
+                                                    .apply(inputPortId)
+                                                    .add(resultAttribute, AttributeType.STRING);
+                                            return scala.collection.immutable.Map.from(
+                                                    scala.jdk.javaapi.CollectionConverters.asScala(
+                                                            java.util.Map.of(outputPortId, outputSchema)
+                                                    )
+                                            );
+                                        }
+                        )
+                );
     }
 
     @Override
@@ -195,23 +252,35 @@ public class SentimentAnalysisOpDesc extends MapOpDesc {
         );
     }
 
-    @Override
-    public Schema getOutputSchema(Schema[] schemas) {
-        if (resultAttribute == null || resultAttribute.trim().isEmpty()) {
-            return null;
-        }
-        return Schema.newBuilder().add(schemas[0]).add(resultAttribute, AttributeType.STRING).build();
-    }
 }
 ```
 
-You'll notice that this operator implements a new function, `getOutputSchema`. This is because this operator adds a new column called `sentiment`. The function `getOutputSchema` returns the output schema produced by this operator given an input schema. 
+You'll notice that `getPhysicalOp` configures schema propagation with `.withPropagateSchema(SchemaPropagationFunc.apply(...))`. This is because the operator adds a new `STRING` column named `resultAttribute` (default value is `"sentiment"`). The regular expression operator relies on the default pass-through schema propagation instead because a `filter()` operation does not add or remove any columns.
 
-In this implementation, `resultAttribute` is the new column name given by the user (default value is "sentiment"). If the value is empty, we return a null value to indicate that the output schema cannot be produced. The result schema includes all the attributes from the input schema, plus a new attribute of  type string.
+In Java, the lambda passed to `SchemaPropagationFunc.apply(...)` is cast to `java.util.function.Function<...> & java.io.Serializable` so it is both serializable and unambiguous against the `scala.Function1` overload. Returning a Scala immutable map via `scala.collection.immutable.Map.from(scala.jdk.javaapi.CollectionConverters.asScala(...))` avoids deprecated converter APIs under `-Xlint:deprecation -Werror`. If `resultAttribute` is null or blank, the lambda throws an exception so `PhysicalOp.propagateSchema` records the validation error on the output port rather than failing with a `NullPointerException` on a `null` map.
 
-The regular expression operator does not implement this function because a `filter()` operation does not add or remove any columns. 
+The corresponding `SentimentAnalysisOpExec` extends `MapOpExec`, accepts the serialized `descString` in its public constructor, and registers its mapping method with `setMapFunc`:
 
-The implementation of `SentimentAnalysisOpExec` extends `MapOpExec` and provides a map function. You can check the implementation in the codebase.
+```java
+public class SentimentAnalysisOpExec extends MapOpExec {
+    private final SentimentAnalysisOpDesc desc;
+
+    public SentimentAnalysisOpExec(String descString) throws JsonProcessingException {
+        this.desc = JSONUtils.objectMapper().readValue(descString, SentimentAnalysisOpDesc.class);
+        setMapFunc((scala.Function1<Tuple, TupleLike> & java.io.Serializable) this::analyzeSentiment);
+    }
+
+    private TupleLike analyzeSentiment(Tuple tuple) {
+        String text = tuple.getField(desc.attribute);
+        String sentiment = text == null ? "" : "positive"; // replace with sentiment analysis logic
+        Schema outputSchema = tuple.getSchema().add(desc.resultAttribute, AttributeType.STRING);
+        return Tuple.builder(outputSchema)
+                .add(tuple, true)
+                .add(desc.resultAttribute, AttributeType.STRING, sentiment)
+                .build();
+    }
+}
+```
 
 ### Generic operations
 
@@ -227,20 +296,22 @@ To implement an operator, you can first check if your operator can be implemente
 For more complicated operators, if they cannot be implemented using these operations, then you need to implement `OperatorExecutor` using the following low-level interface.
 
 ```scala
-trait IOperatorExecutor {
+trait OperatorExecutor {
 
-  def open(): Unit
+  def open(): Unit = {}
 
-  def close(): Unit
+  def close(): Unit = {}
 
-  def processTuple(tuple: Either[ITuple, InputExhausted], input: Int): Iterator[ITuple]
+  def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike]
+
+  def onFinish(port: Int): Iterator[TupleLike] = Iterator.empty
 
 }
-``` 
+```
 
-The `open()` and `close()` functions allow you to initialize and dispose any resources (such as opened files), respectively. They will be called once before and after the whole execution by the engine. The important function is `processTuple`, which implements the processing logic inside the operator. 
+The `open()` and `close()` functions allow you to initialize and dispose any resources (such as opened files), respectively, and default to no-ops. They are called before and after execution by the engine. The required method is `processTuple`, which implements the operator's per-tuple processing logic.
 
-The `processTuple` function takes two parameters: `tuple` and `input`. Since an operator can have multiple input ports, and each input port can have multiple input operators connected to (e.g., Union), `input: Int` indicates which input port the current tuple is coming from. The parameter `tuple` is either a `Tuple` type or an `InputExhausted` type, indicating all data from an input operator has been exhausted. It returns an `Iterator[Tuple]`, which means zero or more output tuples can be produced following this input. `processTuple` will be called whenever a new input tuple arrives, and called once if the input is exhausted. When an input port is connected to multiple input operators, this `InputExhausted` will be processed multiple times (once per input operator).
+The `processTuple` method takes two parameters: `tuple: Tuple` and `port: Int`. Since an operator can have multiple input ports (and each input port can have multiple upstream operators connected, e.g., Union), `port` indicates which input port the current tuple is coming from. It returns an `Iterator[TupleLike]`, allowing zero or more output tuples to be produced for each input tuple. When an input port finishes, the engine calls `onFinish(port)` so stateful operators (such as aggregations or joins) can flush any remaining output tuples.
 
 ## General content:
 ### User input information
@@ -250,7 +321,7 @@ Texera's backend is responsible for determining the UI information to the fronte
     ![image9](/images/github-assets/a013e8be-f9e1-45ec-a6e4-9a41d66b0287.png)
 
     Here is an example of a user input box, with the name “Client Id” and its description.
-     ```python
+     ```scala
     @JsonProperty(required=true)
     @JsonSchemaTitle("Client Id")
     @JsonPropertyDescription("Client id that uses to access Reddit API")
@@ -263,11 +334,12 @@ Texera's backend is responsible for determining the UI information to the fronte
     ![image15](/images/github-assets/82fb2706-9445-47f0-92f9-0d93eb6d9e34.png)
 
     Here is an example of a multiple selection in the aggregate operator. 
-    ```python
-    @JsonProperty(value = "attribute", required = true)
-    @JsonPropertyDescription("column to calculate average value")
-    @AutofillAttributeName
-    var attribute: String = _
+    ```scala
+    @JsonProperty("groupByKeys")
+    @JsonSchemaTitle("Group By Keys")
+    @JsonPropertyDescription("group by columns")
+    @AutofillAttributeNameList
+    var groupByKeys: List[String] = List()
     ```
     In the backend, we assign the attribute name list to fill the selections. Since it is multiselection, the type needs to be a list.
 * Checkbox
@@ -275,7 +347,7 @@ Texera's backend is responsible for determining the UI information to the fronte
     ![image4](/images/github-assets/bca18096-05e6-4696-992f-1a27349ca7f8.png)
 
     For the checkbox, we assign the data type to boolean. Here is an example in pythonUDF operator. By setting the data type to boolean, we successfully implement it as a checkbox.
-	```python
+	```scala
     @JsonProperty(required = true, defaultValue = "true")
     @JsonSchemaTitle("Retain input columns")
     @JsonPropertyDescription("Keep the original input columns?")
@@ -287,13 +359,13 @@ Texera's backend is responsible for determining the UI information to the fronte
     ![image10](/images/github-assets/dae7108d-6d2e-46f1-932e-939ab561f353.png)
 
     In pythonUDF operator, there is an example of a list, which is for the output schema. By clicking the blue button, we can add one more pair of attribute information. And the red button will delete such attribute information. In the backend, we have a list to hold the attribute values.
-    ```python
+    ```scala
     @JsonProperty
-  @JsonSchemaTitle("Extra output column(s)")
-  @JsonPropertyDescription(
-    "Name of the newly added output columns that the UDF will produce, if any"
-  )
-  var outputColumns: List[Attribute] = List()
+    @JsonSchemaTitle("Extra output column(s)")
+    @JsonPropertyDescription(
+      "Name of the newly added output columns that the UDF will produce, if any"
+    )
+    var outputColumns: List[Attribute] = List()
     ```
 
 ### Registration and icon
