@@ -60,7 +60,8 @@ class ArrowSourceOpExec(
   override def produceTuple(): Iterator[TupleLike] = {
     val rowIterator = new Iterator[TupleLike] {
       private var currentIndex = 0
-      private var currentBatchIndex = 0
+      // Every batch loads into the same root, so its schema is converted once.
+      private lazy val schema = ArrowUtils.toTexeraSchema(root.get.getSchema)
 
       override def hasNext: Boolean = {
         if (root.exists(_.getRowCount > currentIndex)) {
@@ -70,7 +71,6 @@ class ArrowSourceOpExec(
             val hasMoreBatches = arrowReader.loadNextBatch()
             if (hasMoreBatches) {
               currentIndex = 0
-              currentBatchIndex += 1
               true
             } else {
               false
@@ -81,15 +81,15 @@ class ArrowSourceOpExec(
 
       override def next(): TupleLike = {
         root.map { vectorSchemaRoot =>
-          val tuple = ArrowUtils.getTexeraTuple(currentIndex, vectorSchemaRoot)
+          val tuple = ArrowUtils.getTexeraTuple(currentIndex, vectorSchemaRoot, schema)
           currentIndex += 1
           tuple
         }.get
       }
     }
 
-    var tupleIterator = rowIterator.drop(desc.offset.getOrElse(0))
-    if (desc.limit.isDefined) tupleIterator = tupleIterator.take(desc.limit.get)
+    var tupleIterator = rowIterator.drop(desc.windowOffset)
+    if (desc.windowLimit.isDefined) tupleIterator = tupleIterator.take(desc.windowLimit.get)
     tupleIterator
   }
 

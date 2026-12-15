@@ -1,0 +1,156 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.texera.amber.operator.set.difference
+
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
+
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
+import org.apache.texera.amber.core.workflow.{
+  HashPartition,
+  PortIdentity,
+  SinglePartition,
+  UnknownPartition
+}
+import org.apache.texera.amber.operator.OperatorDescSpec
+import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
+import org.apache.texera.amber.testsupport.setop.SetRows
+
+class DifferenceOpDescSpec extends OperatorDescSpec {
+
+  private val schemaA: Schema =
+    Schema().add(new Attribute("col", AttributeType.STRING))
+  private val schemaB: Schema =
+    Schema().add(new Attribute("col", AttributeType.STRING))
+  private val schemaDifferent: Schema =
+    Schema().add(new Attribute("other", AttributeType.INTEGER))
+
+  // ---------------------------------------------------------------------------
+  // operatorInfo
+  // ---------------------------------------------------------------------------
+
+  "DifferenceOpDesc.operatorInfo" should "advertise the Set group + difference description" in {
+    val info = (new DifferenceOpDesc).operatorInfo
+    info.userFriendlyName shouldBe "Difference"
+    info.operatorGroupName shouldBe OperatorGroupConstants.SET_GROUP
+    info.operatorDescription.toLowerCase should include("difference")
+  }
+
+  it should
+    "expose two input ports (left at PortIdentity 0, right at PortIdentity 1) and one blocking output" in {
+    val info = (new DifferenceOpDesc).operatorInfo
+    info.inputPorts should have length 2
+    info.inputPorts.map(_.id) shouldBe List(PortIdentity(), PortIdentity(1))
+    info.inputPorts.map(_.displayName) shouldBe List("left", "right")
+    info.outputPorts should have length 1
+    info.outputPorts.head.blocking shouldBe true
+  }
+
+  // ---------------------------------------------------------------------------
+  // getPhysicalOp — wiring + partitioning + schema propagation
+  // ---------------------------------------------------------------------------
+
+  "DifferenceOpDesc.getPhysicalOp" should
+    "wire the DifferenceOpExec class name into the OpExecInitInfo" in {
+    val physical = (new DifferenceOpDesc).getPhysicalOp(workflowId, executionId)
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.set.difference.DifferenceOpExec")
+  }
+
+  it should "require HashPartition on BOTH input ports" in {
+    // Set-difference semantics require both inputs to be hash-aligned so
+    // matching keys can be compared on the same worker.
+    val physical = (new DifferenceOpDesc).getPhysicalOp(workflowId, executionId)
+    physical.partitionRequirement shouldBe List(
+      Option(HashPartition()),
+      Option(HashPartition())
+    )
+  }
+
+  it should "derive HashPartition for the output regardless of input partition kinds" in {
+    val physical = (new DifferenceOpDesc).getPhysicalOp(workflowId, executionId)
+    physical.derivePartition(List(SinglePartition(), UnknownPartition())) shouldBe HashPartition()
+    physical.derivePartition(
+      List(HashPartition(List("a")), HashPartition(List("b")))
+    ) shouldBe HashPartition()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Schema propagation
+  // ---------------------------------------------------------------------------
+
+  "DifferenceOpDesc schema propagation" should
+    "produce a single output schema equal to the (shared) input schema" in {
+    // When both inputs report the same schema, propagation succeeds and
+    // every output port receives that schema.
+    val op = new DifferenceOpDesc
+    val physical = op.getPhysicalOp(workflowId, executionId)
+    val propagateFn = physical.propagateSchema
+    val inputs = Map(PortIdentity() -> schemaA, PortIdentity(1) -> schemaB)
+    val outputs = propagateFn.func(inputs)
+    outputs.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    outputs.values.toSet shouldBe Set(schemaA)
+  }
+
+  it should
+    "throw IllegalArgumentException when the two inputs do not share one schema" in {
+    val physical = (new DifferenceOpDesc).getPhysicalOp(workflowId, executionId)
+    val propagateFn = physical.propagateSchema
+    val mismatched =
+      Map(PortIdentity() -> schemaA, PortIdentity(1) -> schemaDifferent)
+    intercept[IllegalArgumentException] {
+      propagateFn.func(mismatched)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Independent instances
+  // ---------------------------------------------------------------------------
+
+  "DifferenceOpDesc" should
+    "assign a fresh operatorIdentifier per instance (UUID-based id is not shared)" in {
+    // `LogicalOp` initializes `operatorId` from `UUID.randomUUID()` in
+    // its constructor body, so two `new DifferenceOpDesc` allocations
+    // must hold different identifiers. A regression to a static /
+    // shared id would surface here as the two ids being equal.
+    val a = new DifferenceOpDesc
+    val b = new DifferenceOpDesc
+    a.operatorIdentifier should not equal b.operatorIdentifier
+  }
+
+  // A missing value and a stored NaN are two different values to the engine, so
+  // a left holding both against a right holding only the missing one keeps the
+  // NaN row. The two are only distinct in a nullable dtype, which is what an
+  // Arrow file is read into.
+  "DifferenceOpDesc.generateStandaloneCode" should
+    "keep the NaN row that a null row does not cancel" taggedAs NeedsPythonPackages in {
+    SetRows.verifyNullVsNan(new DifferenceOpDesc, "difference-null-nan-", "1 ['nan']")
+  }
+
+  // The engine's HashSet compares rows with Scala's ==, under which NaN equals
+  // nothing, so both left NaN rows survive, and hashes them by each double's
+  // bits, so a left 0.0 survives a right -0.0. A finite value and a null on
+  // both sides are the controls.
+  it should "match rows by the engine's equality for NaN and signed zero" taggedAs NeedsPythonPackages in {
+    SetRows.verifyNanAndSignedZeroParity(
+      new DifferenceOpDesc,
+      new DifferenceOpExec,
+      "difference-nan-zero-"
+    )
+  }
+}

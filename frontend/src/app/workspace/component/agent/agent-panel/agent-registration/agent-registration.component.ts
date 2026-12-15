@@ -60,9 +60,8 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
 
   public modelTypes: ModelType[] = [];
   public selectedModelType: string | null = null;
-  public customAgentName: string = "Texera Agent";
+  public customAgentName: string = "";
   public isLoadingModels: boolean = false;
-  public hasLoadingError: boolean = false;
   public computingUnitConnected: boolean = false;
   public isCreating: boolean = false;
 
@@ -77,7 +76,6 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.isLoadingModels = true;
-    this.hasLoadingError = false;
 
     this.computingUnitStatusService
       .getStatus()
@@ -94,13 +92,11 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
           this.modelTypes = models;
           this.isLoadingModels = false;
           if (models.length === 0) {
-            this.hasLoadingError = true;
             this.notificationService.error("No models available. Please check the LiteLLM configuration.");
           }
         },
         error: (error: unknown) => {
           this.isLoadingModels = false;
-          this.hasLoadingError = true;
           const errorMessage = error instanceof Error ? error.message : String(error);
           this.notificationService.error(`Failed to fetch models: ${errorMessage}`);
         },
@@ -110,6 +106,10 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.destroy$.next();
     this.destroy$.complete();
+  }
+
+  public get defaultAgentName(): string {
+    return this.agentService.nextDefaultAgentName();
   }
 
   public selectModelType(modelTypeId: string): void {
@@ -125,12 +125,23 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
 
     const workflowMetadata = this.workflowActionService.getWorkflowMetadata();
     const workflowId = workflowMetadata?.wid;
+    const requestedName = this.customAgentName.trim();
+    // Read before the request: createAgent caches the new agent before next() runs.
+    const expectedName = requestedName || this.defaultAgentName;
 
     this.agentService
-      .createAgent(this.selectedModelType!, this.customAgentName || undefined, workflowId)
+      .createAgent(this.selectedModelType!, requestedName || undefined, workflowId)
       .pipe(takeUntil(this.destroy$))
       .subscribe({
         next: agentInfo => {
+          // A typed name differs only when taken; a shown default can be stale either way.
+          if (agentInfo.name !== expectedName) {
+            this.notificationService.info(
+              requestedName
+                ? `An agent named "${requestedName}" already exists, so this one is named "${agentInfo.name}".`
+                : `This agent is named "${agentInfo.name}" because your agents changed since the form suggested "${expectedName}".`
+            );
+          }
           this.agentCreated.emit(agentInfo.id);
           this.resetForm();
         },

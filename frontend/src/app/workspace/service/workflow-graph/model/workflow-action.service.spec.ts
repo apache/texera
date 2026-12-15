@@ -37,11 +37,26 @@ import {
 } from "./mock-workflow-data";
 import { inject, TestBed } from "@angular/core/testing";
 
-import { DEFAULT_WORKFLOW, DEFAULT_WORKFLOW_NAME, WorkflowActionService } from "./workflow-action.service";
+import * as Y from "yjs";
+import {
+  COMMENT_BOX_DETACH_DISTANCE,
+  COMMENT_BOX_SNAP_DISTANCE,
+  DEFAULT_WORKFLOW,
+  DEFAULT_WORKFLOW_NAME,
+  WorkflowActionService,
+} from "./workflow-action.service";
 import { LogicalPort, OperatorPredicate } from "../../../types/workflow-common.interface";
 import { WorkflowUtilService } from "../util/workflow-util.service";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
-import { ExecutionMode, Workflow, WorkflowSettings } from "../../../../common/type/workflow";
+import { GuiConfigService } from "../../../../common/service/gui-config.service";
+import {
+  ExecutionMode,
+  FormBindingConfig,
+  getDefaultFormBinding,
+  Workflow,
+  WorkflowSettings,
+} from "../../../../common/type/workflow";
+import { WorkflowMetadata } from "../../../../dashboard/type/workflow-metadata.interface";
 
 describe("WorkflowActionService", () => {
   let service: WorkflowActionService;
@@ -70,9 +85,104 @@ describe("WorkflowActionService", () => {
     jointGraph = (service as any).jointGraph;
   });
 
+  // Some tests stub the provider's connect/disconnect. Put the real ones back before TestBed
+  // teardown destroys the shared model (this hook runs before the file-level teardown), or the
+  // provider is never closed, keeps redialling, and keeps this test's service alive with it.
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * The shared document has finished its first sync with the room. A seed of the workflow's
+   * settings or form definition waits for this, so that a co-editor's newer value is already in
+   * the map and is not overwritten by the copy the database handed us (see seedContentMeta).
+   * No y-websocket server answers in a unit test, so the tests say when the sync lands. Set the
+   * way the provider sets it, so the document counts as synced afterwards (a seed of a later
+   * reload then goes in at once) and the event is emitted for the seeds waiting on it.
+   */
+  function syncSharedDoc(): void {
+    texeraGraph.sharedModel.wsProvider.synced = true;
+  }
+
   it("should be created", inject([WorkflowActionService], (injectedService: WorkflowActionService) => {
     expect(injectedService).toBeTruthy();
   }));
+
+  it("destroys the shared model when its injector is destroyed", () => {
+    const destroy = vi.spyOn(texeraGraph.sharedModel, "destroy");
+
+    TestBed.resetTestingModule();
+
+    // the shared model's provider runs timers that would otherwise keep this service alive
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  // The operator canvas and the Form View hand one open workflow between them; the arriving view
+  // asks this before loading, because seeding a second document for the same workflow would leave
+  // the co-editing room and rejoin it.
+  describe("hasWorkflowOpen", () => {
+    it("is true only for the workflow whose room the shared document is in", () => {
+      service.setNewSharedModel(42);
+
+      expect(service.hasWorkflowOpen(42)).toBe(true);
+      expect(service.hasWorkflowOpen(43)).toBe(false);
+    });
+
+    it("is false for every workflow while none is open", () => {
+      service.setNewSharedModel();
+
+      expect(service.hasWorkflowOpen(42)).toBe(false);
+      // And asking about "no workflow" is never a match, even against a document in no room.
+      expect(service.hasWorkflowOpen(undefined)).toBe(false);
+      expect(service.hasWorkflowOpen(0)).toBe(false);
+    });
+
+    // Both views key the hand-over on this. A workflow created in this session has an id in its
+    // metadata after the first autosave while its document is still in the private room it was
+    // seeded with; keyed on the metadata the departing view handed it over, keyed on the room the
+    // arriving view declined it. Keyed on the room on both sides, it is simply rebuilt once.
+    it("names the room the document is in, and nothing while it is in no workflow's room", () => {
+      service.setNewSharedModel(42);
+      expect(service.getOpenWorkflowId()).toBe(42);
+
+      service.setNewSharedModel();
+      expect(service.getOpenWorkflowId()).toBeUndefined();
+    });
+
+    // Not local to this method: destroying the document keeps the object and its wid, and what
+    // clears it is clearWorkflow going on to reloadWorkflow(undefined), which seeds a fresh model
+    // with none. Were that to stop happening, a canvas re-entered from the dashboard would attach
+    // to a destroyed document instead of loading the workflow.
+    it("is false for a workflow that has been left, not only for one never opened", () => {
+      service.setNewSharedModel(42);
+      expect(service.hasWorkflowOpen(42)).toBe(true);
+
+      service.clearWorkflow();
+
+      expect(service.hasWorkflowOpen(42)).toBe(false);
+    });
+  });
+
+  // The stream is a plain Subject and carries no current value, so a view that attaches to an
+  // already-open workflow -- and therefore never sets the metadata, because it is already right --
+  // has to say it again for the subscribers it has just mounted: the menu's name and id, the
+  // computing unit picker, the workspace's write access.
+  describe("republishWorkflowMetadata", () => {
+    it("re-announces the metadata it already holds, which setWorkflowMetadata will not", () => {
+      const metadata: WorkflowMetadata = { ...DEFAULT_WORKFLOW, wid: 42, name: "kept open" };
+      service.setWorkflowMetadata(metadata);
+      const seen: WorkflowMetadata[] = [];
+      service.workflowMetaDataChanged().subscribe(m => seen.push(m));
+
+      // The same value a view would read back and hand straight to the setter: it returns early.
+      service.setWorkflowMetadata(service.getWorkflowMetadata());
+      expect(seen).toEqual([]);
+
+      service.republishWorkflowMetadata();
+
+      expect(seen).toEqual([metadata]);
+    });
+  });
 
   it("should add an operator to both jointjs and texera graph correctly", () => {
     service.addOperator(mockScanPredicate, mockPoint);
@@ -190,19 +300,6 @@ describe("WorkflowActionService", () => {
     expect(jointGraph.getCell(mockScanResultLink.linkID)).toBeFalsy();
   });
 
-  it("should delete a link by source and target from both jointjs and texera graph correctly", () => {
-    service.addOperator(mockScanPredicate, mockPoint);
-    service.addOperator(mockResultPredicate, mockPoint);
-    service.addLink(mockScanResultLink);
-
-    // test delete by link source and target
-    service.deleteLink(mockScanResultLink.source, mockScanResultLink.target);
-
-    expect(texeraGraph.hasLink(mockScanResultLink.source, mockScanResultLink.target)).toBeFalsy();
-    expect(texeraGraph.hasLinkWithID(mockScanResultLink.linkID)).toBeFalsy();
-    expect(jointGraph.getCell(mockScanResultLink.linkID)).toBeFalsy();
-  });
-
   it("should throw an error when trying to delete non-existing link", () => {
     service.addOperator(mockScanPredicate, mockPoint);
     service.addOperator(mockResultPredicate, mockPoint);
@@ -278,6 +375,834 @@ describe("WorkflowActionService", () => {
     //
     // expect(sentimentOpPos).toEqual(mockPoint);
     // expect(resultOpPos).toEqual(mockPoint);
+  });
+
+  // A comment box either floats on the canvas or is anchored to an operator, like a comment anchored to
+  // text in a document: an anchored box keeps its offset from the operator whenever the operator moves,
+  // whether a user drags it or auto-layout re-spaces the graph.
+  describe("comment box anchoring", () => {
+    const anchoredID = "commentBox-anchored";
+    const floatingID = "commentBox-floating";
+
+    function boundingBox(elementID: string): { x: number; y: number; width: number; height: number } {
+      const cell = jointGraph.getCell(elementID) as joint.dia.Element;
+      return { ...cell.position(), ...cell.size() };
+    }
+
+    function overlaps(a: ReturnType<typeof boundingBox>, b: ReturnType<typeof boundingBox>): boolean {
+      return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    }
+
+    function addComment(commentBoxID: string, position: { x: number; y: number }): void {
+      service.addCommentBox({ ...mockCommentBox, commentBoxID, commentBoxPosition: position });
+    }
+
+    function offsetFrom(elementID: string, operatorID: string): { x: number; y: number } {
+      const element = service.getJointGraphWrapper().getElementPosition(elementID);
+      const operator = service.getJointGraphWrapper().getElementPosition(operatorID);
+      return { x: element.x - operator.x, y: element.y - operator.y };
+    }
+
+    it("anchors a comment box to an operator and detaches it again", () => {
+      service.addOperator(mockScanPredicate, mockPoint);
+      addComment(anchoredID, { x: 0, y: 0 });
+
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+      expect(texeraGraph.getCommentBoxesAnchoredTo(mockScanPredicate.operatorID)).toEqual([anchoredID]);
+
+      service.detachCommentBox(anchoredID);
+      expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toBeUndefined();
+      expect(texeraGraph.getCommentBoxesAnchoredTo(mockScanPredicate.operatorID)).toEqual([]);
+    });
+
+    it("re-anchoring moves the anchor rather than adding a second one", () => {
+      service.addOperator(mockScanPredicate, mockPoint);
+      service.addOperator(mockResultPredicate, mockPoint);
+      addComment(anchoredID, { x: 0, y: 0 });
+
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      service.anchorCommentBox(anchoredID, mockResultPredicate.operatorID);
+
+      expect(texeraGraph.getCommentBoxesAnchoredTo(mockScanPredicate.operatorID)).toEqual([]);
+      expect(texeraGraph.getCommentBoxesAnchoredTo(mockResultPredicate.operatorID)).toEqual([anchoredID]);
+    });
+
+    it("rejects an anchor to an operator or from a comment box that does not exist", () => {
+      service.addOperator(mockScanPredicate, mockPoint);
+      addComment(anchoredID, { x: 0, y: 0 });
+
+      expect(() => service.anchorCommentBox(anchoredID, "no-such-operator")).toThrowError(/no-such-operator/);
+      expect(() => service.anchorCommentBox("no-such-box", mockScanPredicate.operatorID)).toThrowError(/no-such-box/);
+      expect(() => service.detachCommentBox("no-such-box")).toThrowError(/no-such-box/);
+      expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toBeUndefined();
+    });
+
+    it("detaching a floating comment box is a no-op", () => {
+      addComment(floatingID, { x: 0, y: 0 });
+      expect(() => service.detachCommentBox(floatingID)).not.toThrow();
+      expect(texeraGraph.getCommentBox(floatingID).anchoredOperatorID).toBeUndefined();
+    });
+
+    it("keeps the comment box, floating, when its operator is deleted", () => {
+      service.addOperator(mockScanPredicate, mockPoint);
+      addComment(anchoredID, { x: 0, y: 0 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+      service.deleteOperator(mockScanPredicate.operatorID);
+
+      expect(texeraGraph.hasCommentBox(anchoredID)).toBe(true);
+      expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toBeUndefined();
+    });
+
+    it("moves an anchored comment box along with its dragged operator, and leaves a floating one", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      addComment(anchoredID, { x: 110, y: 40 });
+      addComment(floatingID, { x: 400, y: 400 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+      service.highlightOperators(false, mockScanPredicate.operatorID);
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 300, 250);
+
+      const moved = { x: 310, y: 190 };
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual(moved);
+      // Both the shared-editing position and the persisted position follow.
+      expect(texeraGraph.sharedModel.elementPositionMap.get(anchoredID)).toEqual(moved);
+      expect(texeraGraph.getCommentBox(anchoredID).commentBoxPosition).toEqual(moved);
+      expect(service.getJointGraphWrapper().getElementPosition(floatingID)).toEqual({ x: 400, y: 400 });
+    });
+
+    it("moves an anchored comment box once when it is dragged together with its operator", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      addComment(anchoredID, { x: 110, y: 40 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+      service.highlightOperators(false, mockScanPredicate.operatorID);
+      service.highlightCommentBoxes(true, anchoredID);
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 300, 250);
+
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 310, y: 190 });
+    });
+
+    it("keeps the anchor when the comment box itself is dragged, with the new offset", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      addComment(anchoredID, { x: 110, y: 40 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+      service.highlightCommentBoxes(false, anchoredID);
+      service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 100, 200);
+      expect(service.getJointGraphWrapper().getElementPosition(mockScanPredicate.operatorID)).toEqual({
+        x: 100,
+        y: 100,
+      });
+
+      service.highlightOperators(false, mockScanPredicate.operatorID);
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 150, 150);
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 150, y: 250 });
+    });
+
+    it("auto-layout moves anchored comment boxes with their operators, keeping their offsets", () => {
+      service.addOperator(mockScanPredicate, { x: 0, y: 0 });
+      service.addOperator(mockResultPredicate, { x: 0, y: 0 });
+      service.addLink(mockScanResultLink);
+      addComment("commentBox-scan", { x: 10, y: -50 });
+      addComment("commentBox-result", { x: 10, y: -50 });
+      service.anchorCommentBox("commentBox-scan", mockScanPredicate.operatorID);
+      service.anchorCommentBox("commentBox-result", mockResultPredicate.operatorID);
+
+      service.autoLayoutWorkflow();
+
+      const scan = service.getJointGraphWrapper().getElementPosition(mockScanPredicate.operatorID);
+      const result = service.getJointGraphWrapper().getElementPosition(mockResultPredicate.operatorID);
+      expect(scan.x).toBeLessThan(result.x);
+      expect(offsetFrom("commentBox-scan", mockScanPredicate.operatorID)).toEqual({ x: 10, y: -50 });
+      expect(offsetFrom("commentBox-result", mockResultPredicate.operatorID)).toEqual({ x: 10, y: -50 });
+      // Same offsets, so the comments are spaced exactly as evenly as the operators they annotate.
+      const scanComment = service.getJointGraphWrapper().getElementPosition("commentBox-scan");
+      const resultComment = service.getJointGraphWrapper().getElementPosition("commentBox-result");
+      expect(resultComment.x - scanComment.x).toEqual(result.x - scan.x);
+      expect(resultComment.y - scanComment.y).toEqual(result.y - scan.y);
+      // Synced and persisted, so a co-editor and a reload see the laid-out positions.
+      expect(texeraGraph.sharedModel.elementPositionMap.get("commentBox-scan")).toEqual(scanComment);
+      expect(texeraGraph.getCommentBox("commentBox-scan").commentBoxPosition).toEqual(scanComment);
+    });
+
+    it("auto-layout leaves room for anchored comment boxes so they overlap no other operator", () => {
+      service.addOperator(mockScanPredicate, { x: 0, y: 0 });
+      service.addOperator(mockSentimentPredicate, { x: 0, y: 0 });
+      service.addOperator(mockResultPredicate, { x: 0, y: 0 });
+      service.addLink(mockScanResultLink);
+      service.addLink(mockSentimentResultLink);
+      // Far enough above and below scan that, laid out as a bare operator, either box would land on
+      // sentiment, which shares scan's rank.
+      addComment("commentBox-above", { x: 0, y: -150 });
+      addComment("commentBox-below", { x: 0, y: 150 });
+      service.anchorCommentBox("commentBox-above", mockScanPredicate.operatorID);
+      service.anchorCommentBox("commentBox-below", mockScanPredicate.operatorID);
+
+      service.autoLayoutWorkflow();
+
+      expect(offsetFrom("commentBox-above", mockScanPredicate.operatorID)).toEqual({ x: 0, y: -150 });
+      expect(offsetFrom("commentBox-below", mockScanPredicate.operatorID)).toEqual({ x: 0, y: 150 });
+      for (const commentBoxID of ["commentBox-above", "commentBox-below"]) {
+        for (const operatorID of [mockSentimentPredicate.operatorID, mockResultPredicate.operatorID]) {
+          expect(overlaps(boundingBox(commentBoxID), boundingBox(operatorID))).toBe(false);
+        }
+      }
+    });
+
+    it("auto-layout keeps a far-off anchored comment box's offset without spreading the operators for it", () => {
+      service.addOperator(mockScanPredicate, { x: 0, y: 0 });
+      service.addOperator(mockResultPredicate, { x: 0, y: 0 });
+      service.addLink(mockScanResultLink);
+      // Anchored, but far beyond the detach distance (e.g. left there by a group drag).
+      addComment("commentBox-far", { x: 3000, y: 2000 });
+      service.anchorCommentBox("commentBox-far", mockScanPredicate.operatorID);
+
+      service.autoLayoutWorkflow();
+
+      const scan = service.getJointGraphWrapper().getElementPosition(mockScanPredicate.operatorID);
+      const result = service.getJointGraphWrapper().getElementPosition(mockResultPredicate.operatorID);
+      // Operator width (60) plus dagre's rank separation (80), as with no comment box at all.
+      expect(result.x - scan.x).toEqual(140);
+      expect(result.y).toEqual(scan.y);
+      expect(offsetFrom("commentBox-far", mockScanPredicate.operatorID)).toEqual({ x: 3000, y: 2000 });
+    });
+
+    it("auto-layout still lays out floating comment boxes and tolerates an anchor to a missing operator", () => {
+      const workflow: Workflow = {
+        ...DEFAULT_WORKFLOW,
+        content: {
+          operators: [mockScanPredicate],
+          operatorPositions: { [mockScanPredicate.operatorID]: mockPoint },
+          links: [],
+          commentBoxes: [
+            { ...mockCommentBox, commentBoxID: "commentBox-dangling", anchoredOperatorID: "no-such-operator" },
+          ],
+          settings: { dataTransferBatchSize: 100, executionMode: ExecutionMode.PIPELINED },
+        },
+      };
+      service.reloadWorkflow(workflow);
+
+      expect(() => service.autoLayoutWorkflow()).not.toThrow();
+      expect(overlaps(boundingBox("commentBox-dangling"), boundingBox(mockScanPredicate.operatorID))).toBe(false);
+    });
+
+    it("round-trips the anchor through the saved workflow content", () => {
+      service.addOperator(mockScanPredicate, mockPoint);
+      addComment(anchoredID, { x: 0, y: 0 });
+      addComment(floatingID, { x: 50, y: 50 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+      const content = service.getWorkflowContent();
+      expect(content.commentBoxes.find(c => c.commentBoxID === anchoredID)?.anchoredOperatorID).toEqual(
+        mockScanPredicate.operatorID
+      );
+      expect(content.commentBoxes.find(c => c.commentBoxID === floatingID)?.anchoredOperatorID).toBeUndefined();
+
+      service.reloadWorkflow({ ...DEFAULT_WORKFLOW, content });
+      expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+    });
+
+    it("outlines an anchored comment box, for this editor and on reload, and clears it on detach", () => {
+      service.addOperator(mockScanPredicate, mockPoint);
+      addComment(anchoredID, { x: 0, y: 0 });
+      const dash = () => jointGraph.getCell(anchoredID).attr("rect/stroke-dasharray");
+      expect(dash()).toEqual("none");
+
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      expect(dash()).toEqual("4 2");
+
+      service.reloadWorkflow({ ...DEFAULT_WORKFLOW, content: service.getWorkflowContent() });
+      expect(dash()).toEqual("4 2");
+
+      service.detachCommentBox(anchoredID);
+      expect(dash()).toEqual("none");
+    });
+
+    it("doesn't outline a comment box anchored to an operator that is gone", () => {
+      const workflow: Workflow = {
+        ...DEFAULT_WORKFLOW,
+        content: {
+          operators: [mockScanPredicate],
+          operatorPositions: { [mockScanPredicate.operatorID]: mockPoint },
+          links: [],
+          commentBoxes: [
+            { ...mockCommentBox, commentBoxID: "commentBox-dangling", anchoredOperatorID: "no-such-operator" },
+          ],
+          settings: service.getWorkflowSettings(),
+        },
+      };
+      service.reloadWorkflow(workflow);
+
+      expect(jointGraph.getCell("commentBox-dangling").attr("rect/stroke-dasharray")).toEqual("none");
+    });
+
+    it("returns an anchored comment box to its place when its operator's drag is undone", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      addComment(anchoredID, { x: 170, y: 100 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+      // The drag is the comment box's first move, the first time it enters the shared position map.
+      service.highlightOperators(false, mockScanPredicate.operatorID);
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 300, 250);
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+
+      undoRedo.undoAction();
+
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 170, y: 100 });
+      expect(texeraGraph.getCommentBox(anchoredID).commentBoxPosition).toEqual({ x: 170, y: 100 });
+    });
+
+    it("forgets a deleted comment box's synced position, so a reload and undo do not bring it back", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      addComment(anchoredID, { x: 170, y: 100 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      // An operator drag puts the comment box's position (190, 120) in the shared position map.
+      service.highlightOperators(false, mockScanPredicate.operatorID);
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 120, 120);
+      service.unhighlightOperators(mockScanPredicate.operatorID);
+      // A reload (the agent panel reloads after every agent step) moves both, keeping the box's ID.
+      const content = service.getWorkflowContent();
+      service.reloadWorkflow({
+        ...DEFAULT_WORKFLOW,
+        content: {
+          ...content,
+          operatorPositions: { [mockScanPredicate.operatorID]: { x: 500, y: 500 } },
+          commentBoxes: content.commentBoxes.map(box => ({ ...box, commentBoxPosition: { x: 570, y: 500 } })),
+        },
+      });
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+      service.highlightOperators(false, mockScanPredicate.operatorID);
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 600, 600);
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+
+      undoRedo.undoAction();
+
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 570, y: 500 });
+      expect(texeraGraph.getCommentBox(anchoredID).commentBoxPosition).toEqual({ x: 570, y: 500 });
+    });
+
+    it("drops a comment box from the shared position map when it is deleted, and restores it on undo", () => {
+      addComment(floatingID, { x: 170, y: 100 });
+      service.highlightCommentBoxes(false, floatingID);
+      service.getJointGraphWrapper().setAbsolutePosition(floatingID, 200, 200);
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+
+      service.deleteCommentBox(floatingID);
+      expect(texeraGraph.sharedModel.elementPositionMap.has(floatingID)).toBe(false);
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+
+      undoRedo.undoAction();
+      expect(service.getJointGraphWrapper().getElementPosition(floatingID)).toEqual({ x: 200, y: 200 });
+    });
+
+    it("drags operators without serializing every comment box on each move", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      service.addOperator(mockResultPredicate, { x: 300, y: 100 });
+      addComment(anchoredID, { x: 170, y: 100 });
+      addComment(floatingID, { x: 600, y: 600 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      service.highlightOperators(true, mockScanPredicate.operatorID, mockResultPredicate.operatorID);
+      const getAllCommentBoxes = vi.spyOn(texeraGraph, "getAllCommentBoxes");
+      const getCommentBox = vi.spyOn(texeraGraph, "getCommentBox");
+
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 120, 120);
+
+      // Anchors are read straight from the shared model, without building each box's JSON (comments
+      // included); a large workflow pays that per operator on every pointermove otherwise.
+      expect(getAllCommentBoxes).not.toHaveBeenCalled();
+      expect(getCommentBox).not.toHaveBeenCalled();
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 190, y: 120 });
+      expect(service.getJointGraphWrapper().getElementPosition(floatingID)).toEqual({ x: 600, y: 600 });
+    });
+
+    it("redraws no connector of a comment box that a drag moves along with its operator", () => {
+      // Each connector redraw re-renders the comment box, which measures the DOM (about 4 ms in a
+      // browser); a select-all drag over many anchored boxes must not pay that per box per move.
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      service.addOperator(mockResultPredicate, { x: 400, y: 100 });
+      addComment(anchoredID, { x: 470, y: 100 });
+      service.anchorCommentBox(anchoredID, mockResultPredicate.operatorID);
+      const connector = () => jointGraph.getCell(anchoredID).attr(".anchor-connector");
+      const before = connector();
+      let redraws = 0;
+      jointGraph.getCell(anchoredID).on("change:attrs", () => redraws++);
+      service.highlightOperators(true, mockScanPredicate.operatorID, mockResultPredicate.operatorID);
+
+      // The scan operator is dragged; the result operator and its comment box move along.
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 130, 140);
+
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 500, y: 140 });
+      expect(redraws).toEqual(0);
+      expect(connector()).toEqual(before);
+    });
+
+    it("still redraws the connector when the dragged operator's own comment box follows it", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      addComment(anchoredID, { x: 170, y: 100 });
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      const before = jointGraph.getCell(anchoredID).attr(".anchor-connector");
+      service.highlightOperators(false, mockScanPredicate.operatorID);
+
+      service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 130, 140);
+
+      // Same offset, so the same line, once both have moved.
+      expect(service.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 200, y: 140 });
+      expect(jointGraph.getCell(anchoredID).attr(".anchor-connector")).toEqual(before);
+    });
+
+    it("tells whether a comment box is within reach of an operator to stay anchored to it", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      // The operator's right edge is at x 160.
+      addComment(anchoredID, { x: 160 + COMMENT_BOX_DETACH_DISTANCE, y: 100 });
+      addComment(floatingID, { x: 160 + COMMENT_BOX_DETACH_DISTANCE + 1, y: 100 });
+
+      expect(service.isCommentBoxWithinAnchorReach(anchoredID, mockScanPredicate.operatorID)).toBe(true);
+      expect(service.isCommentBoxWithinAnchorReach(floatingID, mockScanPredicate.operatorID)).toBe(false);
+      // The menu can still name a comment box that has just been deleted.
+      expect(service.isCommentBoxWithinAnchorReach("no-such-box", mockScanPredicate.operatorID)).toBe(false);
+    });
+
+    it("reports anchoring, detaching and their undo as workflow changes, so they are autosaved", () => {
+      service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      addComment(anchoredID, { x: 170, y: 100 });
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+      let changes = 0;
+      const subscription = service.workflowChanged().subscribe(() => changes++);
+
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+      expect(changes).toEqual(1);
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+      service.detachCommentBox(anchoredID);
+      expect(changes).toEqual(2);
+      undoRedo.undoAction();
+      expect(changes).toEqual(3);
+      subscription.unsubscribe();
+    });
+
+    it("undoes an anchor", () => {
+      service.addOperator(mockScanPredicate, mockPoint);
+      addComment(anchoredID, { x: 0, y: 0 });
+      // Edits within the capture timeout merge into one undo step; keep the anchor a step of its own.
+      texeraGraph.sharedModel.undoManager.stopCapturing();
+      service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+      undoRedo.undoAction();
+
+      expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toBeUndefined();
+    });
+
+    describe("on drop", () => {
+      // Operators are 60x60 and comment boxes 32x32; the scan operator spans x 100..160, y 100..160.
+      beforeEach(() => service.addOperator(mockScanPredicate, { x: 100, y: 100 }));
+
+      it("anchors a floating comment box dropped next to an operator", () => {
+        addComment(floatingID, { x: 170, y: 100 });
+
+        expect(service.findCommentBoxAnchorTarget(floatingID)).toEqual(mockScanPredicate.operatorID);
+        service.anchorCommentBoxOnDrop(floatingID);
+
+        expect(texeraGraph.getCommentBox(floatingID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+      });
+
+      it("leaves a comment box dropped away from every operator floating", () => {
+        addComment(floatingID, { x: 400, y: 400 });
+
+        expect(service.findCommentBoxAnchorTarget(floatingID)).toBeUndefined();
+        service.anchorCommentBoxOnDrop(floatingID);
+
+        expect(texeraGraph.getCommentBox(floatingID).anchoredOperatorID).toBeUndefined();
+      });
+
+      it("anchors to the nearest operator when several are in reach", () => {
+        service.addOperator(mockResultPredicate, { x: 200, y: 100 });
+        // 1px from the scan operator's right edge, 7px from the result operator's left edge.
+        addComment(floatingID, { x: 161, y: 110 });
+
+        service.anchorCommentBoxOnDrop(floatingID);
+
+        expect(texeraGraph.getCommentBox(floatingID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+      });
+
+      it("re-anchors an anchored comment box dropped next to another operator", () => {
+        service.addOperator(mockResultPredicate, { x: 500, y: 100 });
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 570, 100);
+        service.anchorCommentBoxOnDrop(anchoredID);
+
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockResultPredicate.operatorID);
+      });
+
+      it("keeps the anchor of a comment box dropped a little beyond snapping reach", () => {
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        // 100px from the operator: too far to snap a floating box on, too near to pull an anchored one off.
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 260, 100);
+        service.anchorCommentBoxOnDrop(anchoredID);
+
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+      });
+
+      it("detaches an anchored comment box dropped far from its operator", () => {
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 600, 600);
+        service.anchorCommentBoxOnDrop(anchoredID);
+
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toBeUndefined();
+      });
+
+      it("keeps the anchor of a comment box that was already out of reach when the drag began", () => {
+        // 240px right of the operator, beyond the detach distance, e.g. left there by a group drag.
+        addComment(anchoredID, { x: 400, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 405, 100);
+        service.anchorCommentBoxOnDrop(anchoredID, false);
+
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+      });
+
+      it("snaps at exactly the snap distance, and not a pixel beyond", () => {
+        // The operator's right edge is at x 160.
+        addComment(floatingID, { x: 160 + COMMENT_BOX_SNAP_DISTANCE, y: 100 });
+        expect(service.findCommentBoxAnchorTarget(floatingID)).toEqual(mockScanPredicate.operatorID);
+
+        service.getJointGraphWrapper().setAbsolutePosition(floatingID, 160 + COMMENT_BOX_SNAP_DISTANCE + 1, 100);
+        expect(service.findCommentBoxAnchorTarget(floatingID)).toBeUndefined();
+      });
+
+      it("keeps the anchor at exactly the detach distance, and detaches a pixel beyond", () => {
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 160 + COMMENT_BOX_DETACH_DISTANCE, 100);
+        service.anchorCommentBoxOnDrop(anchoredID);
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 160 + COMMENT_BOX_DETACH_DISTANCE + 1, 100);
+        service.anchorCommentBoxOnDrop(anchoredID);
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toBeUndefined();
+      });
+
+      it("keeps its current operator when dropped as close to another one", () => {
+        // The result operator spans x 212..272: a box at x 170..202 is 10px from both operators.
+        service.addOperator(mockResultPredicate, { x: 212, y: 100 });
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockResultPredicate.operatorID);
+
+        service.anchorCommentBoxOnDrop(anchoredID);
+
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockResultPredicate.operatorID);
+      });
+
+      it("keeps its current operator while that one is still within snapping reach, even if another is nearer", () => {
+        // The scan operator spans x 100..160, the result operator x 230..290; the box spans x 181..213:
+        // 21px from the scan operator, 17px from the result operator.
+        service.addOperator(mockResultPredicate, { x: 230, y: 100 });
+        addComment(anchoredID, { x: 180, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        // A 1px nudge.
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 181, 100);
+        expect(service.findCommentBoxAnchorTarget(anchoredID)).toEqual(mockScanPredicate.operatorID);
+        service.anchorCommentBoxOnDrop(anchoredID);
+
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+      });
+
+      it("breaks a tie between equally near operators by the nearer center", () => {
+        // Both operators are 10px from the box's edges; the result operator sits higher, so its
+        // center is farther from the box's. Added before the scan operator, so order cannot decide.
+        service.deleteOperator(mockScanPredicate.operatorID);
+        service.addOperator(mockResultPredicate, { x: 212, y: 60 });
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        addComment(floatingID, { x: 170, y: 100 });
+
+        expect(service.findCommentBoxAnchorTarget(floatingID)).toEqual(mockScanPredicate.operatorID);
+      });
+    });
+
+    describe("adding a comment box to an operator", () => {
+      it("adds a comment box beside the operator, already anchored to it", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+
+        const commentBoxID = service.addCommentBoxToOperator(mockScanPredicate.operatorID);
+
+        expect(texeraGraph.getCommentBox(commentBoxID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+        expect(overlaps(boundingBox(commentBoxID), boundingBox(mockScanPredicate.operatorID))).toBe(false);
+        // Within snapping reach, so a nudge of the new box does not pull it off its operator.
+        expect(service.findCommentBoxAnchorTarget(commentBoxID)).toEqual(mockScanPredicate.operatorID);
+        expect(texeraGraph.getCommentBox(commentBoxID).commentBoxPosition).toEqual(
+          service.getJointGraphWrapper().getElementPosition(commentBoxID)
+        );
+      });
+
+      it("places the comment box clear of the operator's delete and chat buttons", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        const operator = jointGraph.getCell(mockScanPredicate.operatorID) as joint.dia.Element;
+        // The buttons are drawn relative to the operator; their sizes come from the operator's markup.
+        const button = (selector: string, size: number) => ({
+          x: 100 + operator.attr(`${selector}/x`),
+          y: 100 + operator.attr(`${selector}/y`),
+          width: size,
+          height: size,
+        });
+
+        const commentBoxID = service.addCommentBoxToOperator(mockScanPredicate.operatorID);
+
+        expect(overlaps(boundingBox(commentBoxID), button(".delete-button", 24))).toBe(false);
+        expect(overlaps(boundingBox(commentBoxID), button(".chat-button", 20))).toBe(false);
+      });
+
+      it("places each further comment box clear of the ones already there", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+
+        const commentBoxIDs = [1, 2, 3].map(() => service.addCommentBoxToOperator(mockScanPredicate.operatorID));
+
+        commentBoxIDs.forEach((a, i) =>
+          commentBoxIDs.slice(i + 1).forEach(b => expect(overlaps(boundingBox(a), boundingBox(b))).toBe(false))
+        );
+        commentBoxIDs.forEach(commentBoxID => {
+          expect(overlaps(boundingBox(commentBoxID), boundingBox(mockScanPredicate.operatorID))).toBe(false);
+          expect(texeraGraph.getCommentBox(commentBoxID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+        });
+      });
+
+      it("keeps every further comment box within reach of its operator", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+
+        const commentBoxIDs = [1, 2, 3, 4, 5, 6].map(() =>
+          service.addCommentBoxToOperator(mockScanPredicate.operatorID)
+        );
+
+        commentBoxIDs.forEach((a, i) =>
+          commentBoxIDs.slice(i + 1).forEach(b => expect(overlaps(boundingBox(a), boundingBox(b))).toBe(false))
+        );
+        commentBoxIDs.forEach(commentBoxID =>
+          expect(service.isCommentBoxWithinAnchorReach(commentBoxID, mockScanPredicate.operatorID)).toBe(true)
+        );
+      });
+
+      it("undoes the added comment box in one step", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        texeraGraph.sharedModel.undoManager.stopCapturing();
+
+        const commentBoxID = service.addCommentBoxToOperator(mockScanPredicate.operatorID);
+        undoRedo.undoAction();
+
+        expect(texeraGraph.hasCommentBox(commentBoxID)).toBe(false);
+        expect(texeraGraph.hasOperator(mockScanPredicate.operatorID)).toBe(true);
+      });
+
+      it("rejects an operator that does not exist", () => {
+        expect(() => service.addCommentBoxToOperator("no-such-operator")).toThrowError(/no-such-operator/);
+        expect(texeraGraph.getAllCommentBoxes()).toEqual([]);
+      });
+    });
+
+    /**
+     * A second editor in the same room: its own WorkflowActionService, graph, joint graph and
+     * change handler, with the two shared documents relaying every update to each other the way
+     * the collaboration server does. What one editor does reaches the other as a remote change.
+     */
+    describe("with a co-editor", () => {
+      let peer: WorkflowActionService;
+      let disconnect: () => void;
+
+      function connect(): () => void {
+        const local = texeraGraph.sharedModel.yDoc;
+        // Reached the same way as this editor's graph above: getTexeraGraph() hides the shared model.
+        const remote = ((peer as any).texeraGraph as WorkflowGraph).sharedModel.yDoc;
+        const relay = (to: Y.Doc) => (update: Uint8Array, origin: unknown) => {
+          if (origin !== "relay") Y.applyUpdate(to, update, "relay");
+        };
+        const toRemote = relay(remote);
+        const toLocal = relay(local);
+        local.on("update", toRemote);
+        remote.on("update", toLocal);
+        // Catch up on whatever either side did while apart, as a reconnecting client does.
+        Y.applyUpdate(remote, Y.encodeStateAsUpdate(local, Y.encodeStateVector(remote)), "relay");
+        Y.applyUpdate(local, Y.encodeStateAsUpdate(remote, Y.encodeStateVector(local)), "relay");
+        return () => {
+          local.off("update", toRemote);
+          remote.off("update", toLocal);
+        };
+      }
+
+      function onBothCanvases(elementID: string): [joint.dia.Element, joint.dia.Element] {
+        return [
+          jointGraph.getCell(elementID) as joint.dia.Element,
+          peer.getJointGraph().getCell(elementID) as joint.dia.Element,
+        ];
+      }
+
+      beforeEach(() => {
+        peer = new WorkflowActionService(
+          TestBed.inject(OperatorMetadataService),
+          TestBed.inject(JointUIService),
+          new UndoRedoService(),
+          TestBed.inject(WorkflowUtilService),
+          TestBed.inject(GuiConfigService)
+        );
+        disconnect = connect();
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        addComment(anchoredID, { x: 170, y: 100 });
+      });
+
+      afterEach(() => {
+        disconnect();
+        peer.ngOnDestroy();
+      });
+
+      it("shows the first move of a floating comment box on the other canvas", () => {
+        // The box's first move is the first time its position enters the shared position map.
+        service.highlightCommentBoxes(false, anchoredID);
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 400, 300);
+
+        expect(peer.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 400, y: 300 });
+      });
+
+      it("shows an anchor made by the other editor, with its outline and connector line", () => {
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        expect(peer.getTexeraGraph().getCommentBox(anchoredID).anchoredOperatorID).toEqual(
+          mockScanPredicate.operatorID
+        );
+        const [mine, theirs] = onBothCanvases(anchoredID);
+        expect(theirs.attr("rect/stroke-dasharray")).toEqual("4 2");
+        expect(theirs.attr(".anchor-connector")).toEqual(mine.attr(".anchor-connector"));
+        expect(theirs.attr(".anchor-connector/display")).toEqual("inline");
+      });
+
+      it("drops the outline when an older editor deletes the operator but leaves the anchor", () => {
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        // An editor from before anchoring deletes the operator without detaching its comment boxes.
+        ((peer as any).texeraGraph as WorkflowGraph).deleteOperator(mockScanPredicate.operatorID);
+
+        expect(texeraGraph.getCommentBox(anchoredID).anchoredOperatorID).toEqual(mockScanPredicate.operatorID);
+        const mine = jointGraph.getCell(anchoredID) as joint.dia.Element;
+        expect(mine.attr("rect/stroke-dasharray")).toEqual("none");
+        expect(mine.attr(".anchor-connector/display")).toEqual("none");
+      });
+
+      it("moves an anchored comment box on the other canvas when its operator is dragged", () => {
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        service.highlightOperators(false, mockScanPredicate.operatorID);
+        service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 300, 250);
+
+        expect(peer.getJointGraphWrapper().getElementPosition(mockScanPredicate.operatorID)).toEqual({
+          x: 300,
+          y: 250,
+        });
+        expect(peer.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 370, y: 250 });
+        const [mine, theirs] = onBothCanvases(anchoredID);
+        expect(theirs.attr(".anchor-connector")).toEqual(mine.attr(".anchor-connector"));
+      });
+
+      it("converges when one editor anchors a comment box while the other moves it", () => {
+        disconnect();
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+        peer.highlightCommentBoxes(false, anchoredID);
+        peer.getJointGraphWrapper().setAbsolutePosition(anchoredID, 100, 200);
+
+        disconnect = connect();
+
+        for (const editor of [service, peer]) {
+          expect(editor.getTexeraGraph().getCommentBox(anchoredID).anchoredOperatorID).toEqual(
+            mockScanPredicate.operatorID
+          );
+          expect(editor.getJointGraphWrapper().getElementPosition(anchoredID)).toEqual({ x: 100, y: 200 });
+          expect(editor.getTexeraGraph().getCommentBox(anchoredID).commentBoxPosition).toEqual({ x: 100, y: 200 });
+        }
+        const [mine, theirs] = onBothCanvases(anchoredID);
+        // Center (116, 216), below the operator's bottom edge at y 160.
+        expect(mine.attr(".anchor-connector")).toEqual(expect.objectContaining({ display: "inline", x2: 16, y2: -40 }));
+        expect(theirs.attr(".anchor-connector")).toEqual(mine.attr(".anchor-connector"));
+      });
+    });
+
+    describe("connector line", () => {
+      const connector = (commentBoxID: string) =>
+        (jointGraph.getCell(commentBoxID) as joint.dia.Element).attr(".anchor-connector");
+
+      it("runs from an anchored comment box's center to the nearest edge of its operator", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        addComment(anchoredID, { x: 170, y: 100 });
+        expect(connector(anchoredID).display).toEqual("none");
+
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        // In the comment box's own coordinates: its center (16, 16) to the operator's right edge at x 160.
+        expect(connector(anchoredID)).toEqual(expect.objectContaining({ display: "inline", x1: 16, y1: 16 }));
+        expect(connector(anchoredID)).toEqual(expect.objectContaining({ x2: -10, y2: 16 }));
+      });
+
+      it("follows the comment box when it moves", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        service.highlightCommentBoxes(false, anchoredID);
+        service.getJointGraphWrapper().setAbsolutePosition(anchoredID, 100, 200);
+
+        // Center (116, 216) now sits below the operator, whose bottom edge is at y 160.
+        expect(connector(anchoredID)).toEqual(expect.objectContaining({ x2: 16, y2: -40 }));
+      });
+
+      it("follows the operator when it moves on its own", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        // Unselected, so the comment box stays put while the operator moves, as when a co-editor drags it.
+        service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 100, 300);
+
+        // Center (186, 116) now sits above the operator, whose top edge is at y 300, right edge at x 160.
+        expect(connector(anchoredID)).toEqual(expect.objectContaining({ x2: -10, y2: 200 }));
+      });
+
+      it("is hidden again once the comment box is detached", () => {
+        service.addOperator(mockScanPredicate, { x: 100, y: 100 });
+        addComment(anchoredID, { x: 170, y: 100 });
+        service.anchorCommentBox(anchoredID, mockScanPredicate.operatorID);
+
+        service.detachCommentBox(anchoredID);
+
+        expect(connector(anchoredID).display).toEqual("none");
+      });
+
+      it("is drawn for anchored comment boxes of a reloaded workflow", () => {
+        const workflow: Workflow = {
+          ...DEFAULT_WORKFLOW,
+          content: {
+            settings: service.getWorkflowSettings(),
+            operators: [mockScanPredicate],
+            operatorPositions: { [mockScanPredicate.operatorID]: { x: 100, y: 100 } },
+            links: [],
+            commentBoxes: [
+              {
+                ...mockCommentBox,
+                commentBoxID: anchoredID,
+                commentBoxPosition: { x: 170, y: 100 },
+                anchoredOperatorID: mockScanPredicate.operatorID,
+              },
+            ],
+          },
+        };
+
+        service.reloadWorkflow(workflow);
+
+        expect(connector(anchoredID)).toEqual(expect.objectContaining({ display: "inline", x2: -10, y2: 16 }));
+      });
+    });
   });
 
   it("should reload a workflow, repopulating the graph and clearing the undo/redo stacks", () => {
@@ -495,11 +1420,11 @@ describe("WorkflowActionService", () => {
     texeraGraph.getDisabledOperatorsChangedStream().subscribe(e => (event = e));
 
     service.disableOperators([mockScanPredicate.operatorID]);
-    expect(texeraGraph.getDisabledOperators().has(mockScanPredicate.operatorID)).toBeTruthy();
+    expect(texeraGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBeTruthy();
     expect(event?.newDisabled).toContain(mockScanPredicate.operatorID);
 
     service.enableOperators([mockScanPredicate.operatorID]);
-    expect(texeraGraph.getDisabledOperators().has(mockScanPredicate.operatorID)).toBeFalsy();
+    expect(texeraGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBeFalsy();
     expect(event?.newEnabled).toContain(mockScanPredicate.operatorID);
   });
 
@@ -596,6 +1521,13 @@ describe("WorkflowActionService", () => {
 
     expect(service.getCenterPoint()).toEqual(before);
     expect(service.getCenterPoint()).toEqual({ x: 0, y: 0 });
+  });
+
+  it("should keep listening to joint commands after computing the top-left of an empty workflow", () => {
+    service.calculateTopLeftOperatorPosition();
+
+    // Left off, every later drag would be dropped by handleJointElementDrag and never synced.
+    expect(undoRedo.listenJointCommand).toBe(true);
   });
 
   it("should toggle the workflow-modification lock and emit each state on the stream", () => {
@@ -754,22 +1686,88 @@ describe("WorkflowActionService", () => {
     expect(texeraGraph.sharedModel.elementPositionMap.get("commentBox-layout")).toBeDefined();
   });
 
-  it("should emit open and close events on the result-panel stream", () => {
-    const events: boolean[] = [];
-    service.resultPanelOpen$.subscribe(v => events.push(v));
+  it("does not write a redundant shared-model update when the settings value is unchanged", () => {
+    syncSharedDoc(); // an edit after the sync goes straight into the document
+    service.setWorkflowSettings({ dataTransferBatchSize: 123, executionMode: ExecutionMode.PIPELINED });
+    const stored = texeraGraph.sharedModel.contentMetaMap.get("settings");
+    expect(stored).toEqual({ dataTransferBatchSize: 123, executionMode: ExecutionMode.PIPELINED });
 
-    service.openResultPanel();
-    service.closeResultPanel();
+    // An equal value (a different object) must be skipped, or every collaborator gets a redundant
+    // Yjs update; the stored object is therefore left in place.
+    service.setWorkflowSettings({ dataTransferBatchSize: 123, executionMode: ExecutionMode.PIPELINED });
 
-    expect(events).toEqual([true, false]);
+    expect(texeraGraph.sharedModel.contentMetaMap.get("settings")).toBe(stored);
   });
 
-  it("should not replace the workflow settings object when given the same reference", () => {
-    const current = service.getWorkflowSettings();
+  // A co-editor's settings change has to reach this client's settings panel, which refreshes from
+  // workflowSettingsChanged$. Not through workflowChanged: the panel persists a settings change
+  // itself, and the autosave behind workflowChanged would save it a second time, cutting a second
+  // version. Writing to the shared map stands in for the remote update, as it does for the form binding.
+  it("announces a settings change from the shared model on workflowSettingsChanged$, not on workflowChanged", () => {
+    const changed: unknown[] = [];
+    const settings: WorkflowSettings = { dataTransferBatchSize: 77, executionMode: ExecutionMode.MATERIALIZED };
+    const settingsSeen: unknown[] = [];
+    const subA = service.workflowChanged().subscribe(v => changed.push(v));
+    const subB = service.workflowSettingsChanged$.subscribe(v => settingsSeen.push(v));
 
-    service.setWorkflowSettings(current);
+    texeraGraph.sharedModel.contentMetaMap.set("settings", settings);
 
-    expect(service.getWorkflowSettings()).toBe(current);
+    expect(settingsSeen).toEqual([settings]);
+    expect(changed).toEqual([]);
+    expect(service.getWorkflowSettings()).toEqual(settings);
+    subA.unsubscribe();
+    subB.unsubscribe();
+  });
+
+  // A workflow opened without settings marks the key cleared rather than leaving it absent, so the
+  // room can tell "cleared" from "nobody has seeded this yet"; getWorkflowSettings then falls back
+  // to the defaults on the mark.
+  it("marks the settings cleared when a workflow with no settings is opened into a fresh room", () => {
+    service.hydrateSettings(undefined);
+    syncSharedDoc();
+
+    expect(texeraGraph.sharedModel.contentMetaMap.get("settings")).toBeNull();
+    expect(service.getWorkflowSettings()).toEqual(service["getDefaultSettings"]());
+    expect(service.getWorkflowContent().settings).toEqual(service["getDefaultSettings"]());
+  });
+
+  it("leaves a co-editor's settings alone when the workflow being opened has none", () => {
+    const coeditors = new Y.Doc();
+    const live: WorkflowSettings = { dataTransferBatchSize: 99, executionMode: ExecutionMode.MATERIALIZED };
+    coeditors.getMap("contentMeta").set("settings", live);
+    Y.applyUpdate(texeraGraph.sharedModel.yDoc, Y.encodeStateAsUpdate(coeditors));
+
+    service.hydrateSettings(undefined);
+    syncSharedDoc();
+
+    expect(service.getWorkflowSettings()).toEqual(live);
+  });
+
+  // Clearing the page reports no edit and writes nothing: the document is destroyed, and the
+  // settings go back to the defaults through the blank reload's seed, under the reloading flag,
+  // the same way the form definition does.
+  it("clears non-default settings without announcing an edit or writing into the destroyed document", () => {
+    service.setWorkflowSettings({ dataTransferBatchSize: 1, executionMode: ExecutionMode.MATERIALIZED });
+    const changed: unknown[] = [];
+    const sub = service.workflowChanged().subscribe(v => changed.push(v));
+
+    service.clearWorkflow();
+
+    expect(changed).toEqual([]);
+    expect(service.getWorkflowSettings()).toEqual(service["getDefaultSettings"]());
+    sub.unsubscribe();
+  });
+
+  // The copy a seed holds for the previous workflow is that workflow's: a blank one opened before
+  // the sync came must not read it, or carry it into its first save.
+  it("does not carry the previous workflow's waiting settings copy into a blank workflow", () => {
+    service.hydrateSettings({ dataTransferBatchSize: 5, executionMode: ExecutionMode.MATERIALIZED });
+    expect(service.getWorkflowSettings().dataTransferBatchSize).toBe(5);
+
+    service.clearWorkflow();
+
+    expect(service.getWorkflowSettings()).toEqual(service["getDefaultSettings"]());
+    expect(service.getWorkflowContent().settings).toEqual(service["getDefaultSettings"]());
   });
 
   it("should assemble workflow content and the full workflow from graph state", () => {
@@ -836,6 +1834,7 @@ describe("WorkflowActionService", () => {
       };
 
       service.reloadWorkflow(workflow, false, false);
+      syncSharedDoc();
 
       expect(service.getFormBinding()).toEqual(config);
     });
@@ -857,6 +1856,7 @@ describe("WorkflowActionService", () => {
         false,
         false
       );
+      syncSharedDoc();
 
       expect(service.getFormBinding()).toEqual({ fields: [] });
     });
@@ -901,12 +1901,330 @@ describe("WorkflowActionService", () => {
       sub.unsubscribe();
     });
 
-    // Opening a workflow is not an edit; announcing it would save on every open.
+    // The definition lives in the shared model (#8315), so a change to the shared map -- a local
+    // edit and a co-editor's remote update flow through the same observer -- is picked up and
+    // republished, and this client's next autosave carries the current value instead of a stale
+    // private copy. Writing to the map directly here stands in for either source.
+    it("should pick up a change to the shared model", () => {
+      const seen: unknown[] = [];
+      const sub = service.formBindingChanged$.subscribe(v => seen.push(v));
+
+      texeraGraph.sharedModel.contentMetaMap.set("formBinding", config);
+
+      expect(seen).toEqual([config]);
+      expect(service.getFormBinding()).toEqual(config);
+      sub.unsubscribe();
+    });
+
+    // The seed a workflow opens with must not overwrite what the room already holds: the document
+    // is connected a moment before, so a write that goes in before the first sync is concurrent
+    // with the co-editor's, and Yjs settles that by client id, not by which is newer. The value
+    // the room sends is the authoritative one.
+    it("leaves a co-editor's definition alone instead of seeding the database copy over it", () => {
+      const coeditors = new Y.Doc();
+      const live: FormBindingConfig = { fields: [], instruction: { title: "live", body: "from a co-editor" } };
+      coeditors.getMap("contentMeta").set("formBinding", live);
+      // The room's state reaches this client as a remote update, exactly as the first sync delivers it.
+      Y.applyUpdate(texeraGraph.sharedModel.yDoc, Y.encodeStateAsUpdate(coeditors));
+
+      service.hydrateFormBinding(config);
+      syncSharedDoc();
+
+      expect(service.getFormBinding()).toEqual(live);
+    });
+
+    // Opening a workflow that carries no definition must not take the room's away either: the
+    // clear is for the document this client is reusing, not for a co-editor's live value.
+    it("leaves a co-editor's definition alone when the workflow being opened has none", () => {
+      const coeditors = new Y.Doc();
+      const live: FormBindingConfig = { fields: [], instruction: { title: "live", body: "from a co-editor" } };
+      coeditors.getMap("contentMeta").set("formBinding", live);
+      Y.applyUpdate(texeraGraph.sharedModel.yDoc, Y.encodeStateAsUpdate(coeditors));
+
+      service.hydrateFormBinding(undefined);
+      syncSharedDoc();
+
+      expect(service.getFormBinding()).toEqual(live);
+    });
+
+    // The seed lands after the open has finished (it waits for the sync), so the reloading flag is
+    // no longer up: it has to keep itself quiet, or every open would announce an edit and save.
+    it("does not announce the seed that lands once the document syncs", () => {
+      service.reloadWorkflow(
+        {
+          ...DEFAULT_WORKFLOW,
+          content: {
+            operators: [],
+            operatorPositions: {},
+            links: [],
+            commentBoxes: [],
+            settings: undefined as any,
+            formBinding: config,
+          },
+        },
+        false,
+        false
+      );
+      const seen: unknown[] = [];
+      const sub = service.formBindingChanged$.subscribe(v => seen.push(v));
+
+      syncSharedDoc();
+
+      expect(seen).toEqual([]);
+      expect(service.getFormBinding()).toEqual(config);
+      sub.unsubscribe();
+    });
+
+    // Until the sync says whether the room holds one, the database copy still has to be the
+    // workflow's: the page renders it, and an autosave that fires meanwhile carries it rather
+    // than an empty definition that would wipe the author's setup.
+    it("reads the database copy while the seed waits for the first sync", () => {
+      service.hydrateFormBinding(config);
+
+      expect(texeraGraph.sharedModel.contentMetaMap.has("formBinding")).toBe(false);
+      expect(service.getFormBinding()).toEqual(config);
+      expect(service.getWorkflowContent().formBinding).toEqual(config);
+    });
+
+    // A room that is slow to answer must not be written into before it has: the copy would be the
+    // concurrent write the wait exists to avoid. Reads and saves carry the copy for as long as it
+    // takes, and the document gets it when the sync comes.
+    it("holds the database copy out of the document until the first sync, however long that takes", () => {
+      vi.useFakeTimers();
+      try {
+        service.hydrateFormBinding(config);
+        vi.advanceTimersByTime(60_000);
+
+        expect(texeraGraph.sharedModel.contentMetaMap.has("formBinding")).toBe(false);
+        expect(service.getFormBinding()).toEqual(config);
+        expect(service.getWorkflowContent().formBinding).toEqual(config);
+
+        syncSharedDoc();
+        expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // A workflow opened without a definition seeds a deletion once the sync lands. An author who
+    // writes one before then has the document carry theirs, and the seed must not take it away.
+    it("does not delete a definition written while the seed of a workflow opened without one was waiting", () => {
+      service.hydrateFormBinding(undefined);
+      service.setFormBinding(config);
+
+      syncSharedDoc();
+
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
+      expect(service.getFormBinding()).toEqual(config);
+    });
+
+    // A stored definition can be present but empty (an author added fields and removed them all).
+    // While the seed waits, the copy counts as present too: an autosave in that window keeps
+    // carrying it, where dropping it would cut a version without the key.
+    it("keeps a present but empty definition in the content while the seed waits", () => {
+      const presentButEmpty: FormBindingConfig = { fields: [] };
+      service.hydrateFormBinding(presentButEmpty);
+
+      expect(texeraGraph.sharedModel.contentMetaMap.has("formBinding")).toBe(false);
+      expect(service.getWorkflowContent().formBinding).toEqual(presentButEmpty);
+    });
+
+    // A document that is not connecting to a room has no sync to wait for, and one that has
+    // already synced (a version reloaded into the open document) has nothing more to learn from
+    // it: the seed goes in at once, so the value is in the document and not only held here.
+    it("seeds at once into a document that is not connecting to a room", () => {
+      texeraGraph.sharedModel.wsProvider.shouldConnect = false;
+
+      service.hydrateFormBinding(config);
+
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
+    });
+
+    it("seeds at once into a document that has already synced", () => {
+      texeraGraph.sharedModel.wsProvider.synced = true;
+
+      service.hydrateFormBinding(config);
+
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
+    });
+
+    // A second open before the first seed has landed (a version reloaded into the document while
+    // it was still syncing) supersedes it: only the later copy may go in, or the earlier one would
+    // take the key first and the later one, finding it present, would leave it there.
+    it("lets a later open supersede a seed still waiting for the sync", () => {
+      const earlier: FormBindingConfig = { fields: [], instruction: { title: "earlier", body: "superseded" } };
+      service.hydrateFormBinding(earlier);
+      service.hydrateFormBinding(config);
+
+      syncSharedDoc();
+
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
+    });
+
+    // The room's value wins over the copy a workflow is opened with, and over that only: a later
+    // reload into the same document (a version shown, an agent's rewrite) is the intent, and
+    // replaces the value, the room's included -- or clears it, for a version that carries none.
+    it("replaces a value the room owned when a later reload into the document brings another", () => {
+      const coeditors = new Y.Doc();
+      const live: FormBindingConfig = { fields: [], instruction: { title: "live", body: "from a co-editor" } };
+      coeditors.getMap("contentMeta").set("formBinding", live);
+      Y.applyUpdate(texeraGraph.sharedModel.yDoc, Y.encodeStateAsUpdate(coeditors));
+      service.hydrateFormBinding(config);
+      syncSharedDoc();
+      expect(service.getFormBinding()).toEqual(live); // the open: the room's value stands
+
+      const version: FormBindingConfig = { fields: [], instruction: { title: "v3", body: "as saved back then" } };
+      service.hydrateFormBinding(version);
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(version);
+
+      service.hydrateFormBinding(undefined);
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toBeNull();
+      expect(service.getFormBinding()).toEqual(getDefaultFormBinding());
+      expect("formBinding" in service.getWorkflowContent()).toBe(false);
+    });
+
+    // A collaborator who opened or reloaded the workflow without a definition marked the key
+    // cleared. A client joining with a database copy the clearing has not reached yet must not
+    // put the definition back: the room's word, cleared included, beats the copy.
+    it("does not bring back a definition the room has cleared from a database copy that still has it", () => {
+      const coeditors = new Y.Doc();
+      coeditors.getMap("contentMeta").set("formBinding", null);
+      Y.applyUpdate(texeraGraph.sharedModel.yDoc, Y.encodeStateAsUpdate(coeditors));
+
+      service.hydrateFormBinding(config);
+      syncSharedDoc();
+
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toBeNull();
+      expect(service.getFormBinding()).toEqual(getDefaultFormBinding());
+      expect("formBinding" in service.getWorkflowContent()).toBe(false);
+    });
+
+    // A seed that waits listens for the sync; a document that never syncs must not collect a
+    // listener per reload, so the listening ends with the seed: when it is superseded by a later
+    // one, cancelled by an edit, or lands.
+    it("keeps one sync listener per waiting key, and none once it has landed", () => {
+      const listeners = () => (texeraGraph.sharedModel.wsProvider as any)._observers.get("sync")?.size ?? 0;
+      const before = listeners();
+
+      service.hydrateFormBinding(config);
+      service.hydrateFormBinding({ fields: [], instruction: { title: "later", body: "supersedes" } });
+      expect(listeners()).toBe(before + 1);
+
+      service.setFormBinding(config); // an edit before the sync takes the seed's place: still one
+      expect(listeners()).toBe(before + 1);
+
+      syncSharedDoc(); // lands
+      expect(listeners()).toBe(before);
+    });
+
+    // Before the first sync every write into the document is concurrent with the room's state and
+    // settled by client id, so an edit typed right after opening could lose to a value the room
+    // holds. The edit is held instead -- shown and announced at once, carried by an autosave --
+    // and written after the sync, where it follows the room's state and replaces it.
+    it("holds an edit made before the first sync and writes it after, over what the room held", () => {
+      service.hydrateFormBinding(config); // the open's seed, waiting
+      const seen: FormBindingConfig[] = [];
+      const sub = service.formBindingChanged$.subscribe(v => seen.push(v));
+      const mine: FormBindingConfig = { fields: [], instruction: { title: "mine", body: "typed right after opening" } };
+
+      service.setFormBinding(mine);
+
+      expect(seen).toEqual([mine]);
+      expect(service.getFormBinding()).toEqual(mine);
+      expect(service.getWorkflowContent().formBinding).toEqual(mine);
+      expect(texeraGraph.sharedModel.contentMetaMap.has("formBinding")).toBe(false); // not a concurrent write
+
+      // The room's state arrives with the sync, holding a co-editor's definition.
+      const coeditors = new Y.Doc();
+      const live: FormBindingConfig = { fields: [], instruction: { title: "live", body: "from a co-editor" } };
+      coeditors.getMap("contentMeta").set("formBinding", live);
+      Y.applyUpdate(texeraGraph.sharedModel.yDoc, Y.encodeStateAsUpdate(coeditors));
+      expect(service.getFormBinding()).toEqual(mine); // the edit is what this page shows throughout
+      syncSharedDoc();
+
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(mine);
+      expect(seen).toEqual([mine]); // once: not again when the room's value arrived, nor on landing
+      sub.unsubscribe();
+    });
+
+    it("holds a settings edit made before the first sync the same way", () => {
+      const seen: WorkflowSettings[] = [];
+      const sub = service.workflowSettingsChanged$.subscribe(v => seen.push(v));
+      const mine: WorkflowSettings = { dataTransferBatchSize: 7, executionMode: ExecutionMode.MATERIALIZED };
+
+      service.setWorkflowSettings(mine);
+
+      expect(seen).toEqual([mine]);
+      expect(service.getWorkflowSettings()).toEqual(mine);
+      expect(texeraGraph.sharedModel.contentMetaMap.has("settings")).toBe(false);
+      syncSharedDoc();
+      expect(texeraGraph.sharedModel.contentMetaMap.get("settings")).toEqual(mine);
+      sub.unsubscribe();
+    });
+
+    // The graph observers stay quiet while a workflow is being opened, and this one does the same:
+    // a map write made under the reloading flag is part of the open, not an edit to announce.
+    it("does not announce a map change made while a workflow is reloading", () => {
+      const seen: unknown[] = [];
+      const sub = service.formBindingChanged$.subscribe(v => seen.push(v));
+      service.getJointGraphWrapper().setReloadingWorkflow(true);
+      try {
+        texeraGraph.sharedModel.contentMetaMap.set("formBinding", config);
+      } finally {
+        service.getJointGraphWrapper().setReloadingWorkflow(false);
+      }
+
+      expect(seen).toEqual([]);
+      sub.unsubscribe();
+    });
+
+    // Setting the same value again must not write, or every collaborator gets a redundant Yjs
+    // update and the observer re-fires for a change that is not one.
+    it("writes an edit straight into the document once it has synced, and announces it from there", () => {
+      syncSharedDoc();
+      const seen: unknown[] = [];
+      const sub = service.formBindingChanged$.subscribe(v => seen.push(v));
+
+      service.setFormBinding(config);
+
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
+      expect(seen).toEqual([config]);
+      sub.unsubscribe();
+    });
+
+    it("does not re-announce a form binding that is unchanged", () => {
+      syncSharedDoc();
+      service.setFormBinding(config);
+      const seen: unknown[] = [];
+      const sub = service.formBindingChanged$.subscribe(v => seen.push(v));
+
+      service.setFormBinding({ ...config });
+
+      expect(seen).toEqual([]);
+      sub.unsubscribe();
+    });
+
+    // Opening a workflow is not an edit; announcing it would save on every open. The seed
+    // runs under the reloading flag, so the shared-map observer skips it.
     it("should stay silent while a workflow is being opened", () => {
       const seen: unknown[] = [];
       const sub = service.formBindingChanged$.subscribe(v => seen.push(v));
 
-      service.hydrateFormBinding(config);
+      service.reloadWorkflow(
+        {
+          ...DEFAULT_WORKFLOW,
+          content: {
+            operators: [mockScanPredicate],
+            operatorPositions: { [mockScanPredicate.operatorID]: mockPoint },
+            links: [],
+            commentBoxes: [],
+            settings: { dataTransferBatchSize: 400, executionMode: ExecutionMode.PIPELINED },
+            formBinding: config,
+          },
+        },
+        false,
+        false
+      );
 
       expect(seen.length).toEqual(0);
       expect(service.getFormBinding()).toEqual(config);
@@ -934,6 +2252,7 @@ describe("WorkflowActionService", () => {
     };
 
     service.reloadWorkflow(workflow, false, false);
+    syncSharedDoc();
 
     expect(texeraGraph.hasCommentBox("commentBox-old")).toBeFalsy();
     expect(texeraGraph.hasOperator(mockScanPredicate.operatorID)).toBeTruthy();

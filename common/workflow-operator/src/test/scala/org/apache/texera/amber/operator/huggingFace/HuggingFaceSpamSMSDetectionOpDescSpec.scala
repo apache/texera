@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.operator.huggingFace
 
+import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaInject
 import org.apache.texera.amber.core.executor.OpExecWithCode
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -26,25 +27,14 @@ import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.EncodedGeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class HuggingFaceSpamSMSDetectionOpDescSpec extends AnyFlatSpec with Matchers {
+class HuggingFaceSpamSMSDetectionOpDescSpec
+    extends AnyFlatSpec
+    with EncodedGeneratedCodeAssertionChecks {
 
   private val workflowId = WorkflowIdentity(1L)
   private val executionId = ExecutionIdentity(1L)
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
-
-  // EncodableString fields are always base64-wrapped in .encode mode
-  // (self.decode_python_template('<base64>')), so assert on the base64 form only: the raw
-  // column name can appear in the generated Python for unrelated reasons (e.g. "text" in the
-  // "text-classification" task string, "score" in result["score"]), masking a missing splice.
-  private def carries(output: String, name: String): Boolean =
-    output.contains(b64(name))
 
   private def configured(): HuggingFaceSpamSMSDetectionOpDesc = {
     val d = new HuggingFaceSpamSMSDetectionOpDesc
@@ -74,7 +64,7 @@ class HuggingFaceSpamSMSDetectionOpDescSpec extends AnyFlatSpec with Matchers {
   "HuggingFaceSpamSMSDetectionOpDesc.getOutputSchemas" should
     "append a BOOLEAN spam column and a DOUBLE score column, keyed by the declared output port" in {
     val d = configured()
-    val in = Schema().add("msg", AttributeType.STRING)
+    val in = Schema().add("msg", AttributeType.STRING).add("text", AttributeType.STRING)
     val out = d.getOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> in))
     val schema = out(d.operatorInfo.outputPorts.head.id)
     schema.getAttribute("msg").getType shouldBe AttributeType.STRING
@@ -82,33 +72,60 @@ class HuggingFaceSpamSMSDetectionOpDescSpec extends AnyFlatSpec with Matchers {
     schema.getAttribute("score").getType shouldBe AttributeType.DOUBLE
   }
 
-  it should "return null while a result attribute is still unset" in {
-    // getOutputSchemas is called continuously as the user configures the operator,
-    // so an unset name means "no schema yet", not "build one with a null column".
-    // The sibling operators (sentiment analysis, iris) already answer this way.
-    val in = Schema().add("msg", AttributeType.STRING)
-    val ports = Map((new HuggingFaceSpamSMSDetectionOpDesc).operatorInfo.inputPorts.head.id -> in)
+  private val textInput = Schema().add("text", AttributeType.STRING)
 
-    val noSpamCol = configured()
-    noSpamCol.resultAttributeSpam = null
-    noSpamCol.getOutputSchemas(ports) shouldBe null
+  private def schemaError(d: HuggingFaceSpamSMSDetectionOpDesc, in: Schema = textInput): String =
+    intercept[RuntimeException] {
+      d.getOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> in))
+    }.getMessage
 
-    val noScoreCol = configured()
-    noScoreCol.resultAttributeProbability = null
-    noScoreCol.getOutputSchemas(ports) shouldBe null
+  it should "reject an unset or blank result attribute, naming the field" in {
+    Seq(null, "", "   ").foreach { empty =>
+      withClue(s"[$empty]: ") {
+        val noSpamCol = configured()
+        noSpamCol.resultAttributeSpam = empty
+        schemaError(noSpamCol) shouldBe "Spam result attribute cannot be empty"
+
+        val noScoreCol = configured()
+        noScoreCol.resultAttributeProbability = empty
+        schemaError(noScoreCol) shouldBe "Score result attribute cannot be empty"
+      }
+    }
   }
 
-  it should "return null when a result attribute is blank" in {
-    val in = Schema().add("msg", AttributeType.STRING)
-    val ports = Map((new HuggingFaceSpamSMSDetectionOpDesc).operatorInfo.inputPorts.head.id -> in)
+  it should "reject an unset input attribute" in {
+    val d = configured()
+    d.attribute = null
+    schemaError(d) shouldBe "Attribute cannot be empty"
+  }
 
-    val blankSpamCol = configured()
-    blankSpamCol.resultAttributeSpam = "   "
-    blankSpamCol.getOutputSchemas(ports) shouldBe null
+  it should "reject an input attribute that is not in the input table, listing the columns" in {
+    val d = configured()
+    d.attribute = "txt"
+    schemaError(
+      d,
+      Schema().add("text", AttributeType.STRING).add("id", AttributeType.INTEGER)
+    ) shouldBe
+      "Attribute 'txt' is not in the input table. Available columns: text, id"
+  }
 
-    val blankScoreCol = configured()
-    blankScoreCol.resultAttributeProbability = ""
-    blankScoreCol.getOutputSchemas(ports) shouldBe null
+  it should "match the input attribute's case exactly, as the generated Python does" in {
+    // Schema lookups ignore case, but tuple_[...] and out1df[...] do not.
+    val d = configured()
+    d.attribute = "Text"
+    schemaError(d) should startWith("Attribute 'Text' is not in the input table")
+  }
+
+  it should "leave a readable error on its output port when the compiler propagates the schema" in {
+    // The compiler runs getOutputSchemas inside a Try and stores a thrown error on the
+    // output port. A returned null escaped that Try as a NullPointerException instead.
+    val d = configured()
+    d.resultAttributeSpam = null
+    val physical = d
+      .getPhysicalOp(workflowId, executionId)
+      .propagateSchema(Some(d.operatorInfo.inputPorts.head.id -> textInput))
+    val port = physical.outputPorts(d.operatorInfo.outputPorts.head.id)._3
+    port.left.map(_.getMessage) shouldBe Left("Spam result attribute cannot be empty")
   }
 
   "HuggingFaceSpamSMSDetectionOpDesc.generatePythonCode" should
@@ -131,11 +148,29 @@ class HuggingFaceSpamSMSDetectionOpDescSpec extends AnyFlatSpec with Matchers {
 
     // An empty cell arrives as None, and the pipeline answers it with
     // `ValueError: You need to specify either text or text_target`, ending the run.
+    // pandas is asked rather than None compared, because the type rule naming the
+    // column string is a warning the editor prints, not a filter, and a numeric
+    // column reaches the executor with its own NaN.
     val guard = code.linesIterator
-      .find(_.contains("text is None"))
+      .find(_.contains("pd.isna(text)"))
       .getOrElse(fail("generated code no longer guards an empty text cell"))
     guard should include("strip()")
-    code.indexOf("text is None") should be < code.indexOf("self.pipeline(")
+    code should include("import pandas as pd")
+    code.indexOf("pd.isna(text)") should be < code.indexOf("self.pipeline(")
+  }
+
+  // The script reads a frame, where a column holding nothing else comes back as
+  // float64 and its cells as NaN, which `is None` does not catch.
+  it should "guard a missing text cell in the exported script, NaN included" in {
+    val d = configured()
+    val code = d.generateStandaloneCode()
+
+    val guard = code.linesIterator
+      .find(_.contains("pd.isna(_t)"))
+      .getOrElse(fail("exported script no longer guards a missing text cell"))
+    guard should include("strip()")
+    code should include("import pandas as pd")
+    code.indexOf("pd.isna(_t)") should be < code.indexOf("_pipeline(_t)")
   }
 
   "HuggingFaceSpamSMSDetectionOpDesc.getPhysicalOp" should
@@ -159,5 +194,15 @@ class HuggingFaceSpamSMSDetectionOpDescSpec extends AnyFlatSpec with Matchers {
     h.attribute shouldBe "text"
     h.resultAttributeSpam shouldBe "is_spam"
     h.resultAttributeProbability shouldBe "score"
+  }
+
+  "HuggingFaceSpamSMSDetectionOpDesc (class-level)" should
+    "carry @JsonSchemaInject restricting `attribute` to STRING columns" in {
+    val ann = classOf[HuggingFaceSpamSMSDetectionOpDesc].getAnnotation(classOf[JsonSchemaInject])
+    ann should not be null
+    val payload = ann.json
+    payload should include("attributeTypeRules")
+    payload should include("attribute")
+    payload should include("string")
   }
 }

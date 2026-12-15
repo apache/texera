@@ -20,29 +20,33 @@
 package org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.SVCTrainer;
 
 import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.ParamClass;
+import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.ParamSpec;
 
 public enum SklearnAdvancedSVCParameters implements ParamClass {
-    C("C", "float"),
-    kernel("kernel", "str"),
-    gamma("gamma", "float"),
-    degree("degree", "int"),
-    coef0("coef0", "float"),
-    tol("tol", "float"),
-    probability("probability", "(lambda value: value.lower() == \"true\")");
+    // Bounds are scikit-learn's own, whose ranges are open at zero for the two below and
+    // closed for degree.
+    C(ParamSpec.of("C", "float", "1.0").withMinimum(">0")),
+    kernel(ParamSpec.of("kernel", "str", "", "rbf", "linear", "poly", "sigmoid", "precomputed")),
+    gamma(ParamSpec.of(
+                    "gamma",
+                    "(lambda value: value.strip() if value.strip() in (\"scale\", \"auto\") else float(value))",
+                    "scale")
+            .withPattern(ParamSpec.GammaPattern())),
+    degree(ParamSpec.of("degree", "int", "3").withMinimum(">=0")),
+    // coef0 is the one parameter here with no bound at either end.
+    coef0(ParamSpec.of("coef0", "float", "0.0")),
+    tol(ParamSpec.of("tol", "float", "0.001").withMinimum(">0")),
+    probability(ParamSpec.of(
+            "probability", "(lambda value: value.lower() == \"true\")", "", "false", "true"));
 
-    private final String name;
-    private final String type;
+    private final ParamSpec paramSpec;
 
-    SklearnAdvancedSVCParameters(String name, String type) {
-        this.name = name;
-        this.type = type;
+    SklearnAdvancedSVCParameters(ParamSpec paramSpec) {
+        this.paramSpec = paramSpec;
     }
 
-    public String getType() {
-        return this.type;
-    }
-
-    public String getName() {
-        return this.name;
+    @Override
+    public ParamSpec paramSpec() {
+        return this.paramSpec;
     }
 }

@@ -24,9 +24,8 @@ import { DashboardWarehouse } from "../../../../../common/type/warehouse";
 import { formatRelativeTime } from "../../../../../common/util/format.util";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzCardComponent } from "ng-zorro-antd/card";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { iconImports } from "../../../../../common/component/ng-zorro-imports";
 import { NzRowDirective, NzColDirective } from "ng-zorro-antd/grid";
-import { NzIconDirective } from "ng-zorro-antd/icon";
 
 /**
  * One warehouse row of the dashboard tab (#6933), mirroring
@@ -37,14 +36,7 @@ import { NzIconDirective } from "ng-zorro-antd/icon";
   selector: "texera-user-warehouse-list-item",
   templateUrl: "./user-warehouse-list-item.component.html",
   styleUrls: ["./user-warehouse-list-item.component.scss"],
-  imports: [
-    NzCardComponent,
-    NzRowDirective,
-    NzColDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
-    NzButtonComponent,
-  ],
+  imports: [NzCardComponent, NzRowDirective, NzColDirective, ...iconImports, NzButtonComponent],
 })
 export class UserWarehouseListItemComponent implements OnChanges {
   @Input({ required: true }) warehouse!: DashboardWarehouse;

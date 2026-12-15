@@ -63,10 +63,6 @@ object TexeraWebApplication {
 
   def main(args: Array[String]): Unit = {
 
-    // TODO: figure out a safety way of calling discardUncommittedChangesOfAllDatasets
-    // Currently in kubernetes, multiple pods calling this function can result into thread competition
-    // discardUncommittedChangesOfAllDatasets()
-
     // start web server
     new TexeraWebApplication().run(
       "server",
@@ -101,6 +97,7 @@ class TexeraWebApplication
   }
 
   override def run(configuration: TexeraWebConfiguration, environment: Environment): Unit = {
+    org.apache.texera.observability.OtelInit.init("texera-web-application")
     ObjectMapperUtils.warmupObjectMapperForOperatorsSerde()
 
     // serve backend at /api
@@ -126,11 +123,9 @@ class TexeraWebApplication
     )
 
     // register SessionHandler
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[SystemMetadataResource])
-    // environment.jersey().register(classOf[MockKillWorkerResource])
 
     environment.jersey.register(classOf[HealthCheckResource])
 

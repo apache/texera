@@ -17,7 +17,7 @@
  under the License.
 -->
 
-<div class="hub-workflow-detail-container">
+<div>
   <button
     *ngIf="isHub"
     nz-button
@@ -32,7 +32,7 @@
 
   <div class="container">
     <div class="header-info">
-      <div class="detail-title">
+      <div>
         <h1>Workflow Detail Page</h1>
       </div>
       <div class="workflow-panel">
@@ -40,15 +40,14 @@
         <button
           nz-button
           nzType="text"
-          class="dropdown-item like-button"
+          class="like-button"
           title="View"
           (click)="changeViewDisplayStyle()">
           <i
             nz-icon
-            [nzType]="'eye'"
-            class="like-icon">
+            [nzType]="'eye'">
           </i>
-          <span>{{ formatCount(viewCount) }}</span>
+          <span>{{ formatViewCount(viewCount) }}</span>
         </button>
 
         <button
@@ -60,8 +59,7 @@
           <i
             nz-icon
             nzType="like"
-            [ngClass]="{liked: isLiked}"
-            class="like-icon">
+            [ngClass]="{liked: isLiked}">
           </i>
           <span>{{ formatCount(likeCount) }}</span>
         </button>
@@ -115,6 +113,5 @@
       <texera-workflow-editor></texera-workflow-editor>
       <texera-mini-map class="box"></texera-mini-map>
     </div>
-    <ng-template #codeEditor></ng-template>
   </div>
 </div>

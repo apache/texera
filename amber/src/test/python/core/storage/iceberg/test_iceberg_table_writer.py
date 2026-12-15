@@ -132,26 +132,6 @@ def test_open_clears_dirty_buffer():
     assert writer.buffer == []
 
 
-def test_remove_one_removes_buffered_item():
-    writer, _, _, _ = make_writer(buffer_size=10)
-
-    writer.put_one({"value": 1})
-    writer.put_one({"value": 2})
-    writer.remove_one({"value": 1})
-
-    assert writer.buffer == [{"value": 2}]
-
-
-def test_remove_one_raises_for_already_flushed_item():
-    writer, _, _, _ = make_writer(buffer_size=1)
-
-    # buffer_size=1 flushes immediately, so the item is no longer buffered.
-    writer.put_one({"value": 1})
-
-    with pytest.raises(ValueError):
-        writer.remove_one({"value": 1})
-
-
 def test_flush_buffer_with_empty_buffer_is_a_no_op():
     writer, _, table, captured = make_writer(buffer_size=10)
 
@@ -204,9 +184,8 @@ def test_retry_is_not_limited_to_commit_conflicts():
     writer, _, table, _ = make_writer(buffer_size=1)
     table.append.side_effect = ValueError("not a commit conflict")
 
-    with patch("tenacity.nap.time.sleep"):
-        with pytest.raises(ValueError):
-            writer.put_one({"value": 1})
+    with patch("tenacity.nap.time.sleep"), pytest.raises(ValueError):
+        writer.put_one({"value": 1})
 
     # The retry decorator sets no exception filter, so even a non-conflict
     # error is retried for all 10 attempts before being reraised.
@@ -218,9 +197,11 @@ def test_flush_reraises_after_ten_failed_attempts_and_keeps_buffer():
     writer, _, table, _ = make_writer(buffer_size=1)
     table.append.side_effect = CommitFailedException("concurrent commit")
 
-    with patch("tenacity.nap.time.sleep") as mock_sleep:
-        with pytest.raises(CommitFailedException):
-            writer.put_one({"value": 1})
+    with (
+        patch("tenacity.nap.time.sleep") as mock_sleep,
+        pytest.raises(CommitFailedException),
+    ):
+        writer.put_one({"value": 1})
 
     assert table.append.call_count == 10
     assert table.refresh.call_count == 10

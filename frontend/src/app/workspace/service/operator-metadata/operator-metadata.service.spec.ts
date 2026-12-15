@@ -28,7 +28,6 @@ import type { OperatorMetadata } from "../../types/operator-schema.interface";
 
 describe("OperatorMetadataService", () => {
   let service: OperatorMetadataService;
-  let httpClient: HttpClient;
   let httpTestingController: HttpTestingController;
 
   beforeEach(() => {
@@ -37,7 +36,7 @@ describe("OperatorMetadataService", () => {
       providers: [OperatorMetadataService, ...commonTestProviders],
     });
 
-    httpClient = TestBed.inject(HttpClient);
+    TestBed.inject(HttpClient);
     httpTestingController = TestBed.inject(HttpTestingController);
     service = TestBed.inject(OperatorMetadataService);
   });
@@ -103,18 +102,5 @@ describe("OperatorMetadataService", () => {
   it("operatorTypeExists is false before the metadata request resolves", () => {
     expect(service.operatorTypeExists("ScanSource")).toBe(false);
     flushMetadata();
-  });
-
-  it("operatorTypeExists matches the user-friendly name only when that filter is enabled", () => {
-    flushMetadata();
-    // ScanSource's userFriendlyName is "Source: Scan"
-    expect(service.operatorTypeExists("Source: Scan", true)).toBe(true);
-    expect(service.operatorTypeExists("Source: Scan", false)).toBe(false);
-  });
-
-  it("operatorTypeExists honors case-insensitive matching when requested", () => {
-    flushMetadata();
-    expect(service.operatorTypeExists("scansource", false, true)).toBe(true);
-    expect(service.operatorTypeExists("scansource", false, false)).toBe(false);
   });
 });

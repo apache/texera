@@ -31,6 +31,11 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.notebookMigrationService.name }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.notebookMigrationService.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       # Needed to create and delete each user's JupyterLab pod in the pool namespace.
       serviceAccountName: {{ .Values.notebookMigrationService.serviceAccountName }}
@@ -90,6 +95,7 @@ spec:
             - name: {{ .name }}
               value: "{{ .value }}"
             {{- end }}
+            {{- include "texera.observability.env" . | nindent 12 }}
           livenessProbe:
             httpGet:
               path: /api/healthcheck

@@ -18,7 +18,6 @@
  */
 
 import { Component, EventEmitter, Input, Output, TemplateRef, ViewChild } from "@angular/core";
-import { NgTemplateOutlet } from "@angular/common";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
@@ -65,7 +64,6 @@ class StubListItemComponent {
 /** Host used only to obtain a real TemplateRef for the card-view render test. */
 @Component({
   standalone: true,
-  imports: [NgTemplateOutlet],
   template: `<ng-template
     #tpl
     let-entry
@@ -83,7 +81,7 @@ describe("SearchResultsComponent", () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [SearchResultsComponent, NoopAnimationsModule],
-      providers: [{ provide: UserService, useClass: StubUserService }, ...commonTestProviders],
+      providers: [...commonTestProviders],
     }).compileComponents();
 
     // ListItemComponent is heavy (needs a full service graph); swap it for a
@@ -106,30 +104,11 @@ describe("SearchResultsComponent", () => {
     expect(component).toBeTruthy();
   });
 
-  describe("getUid", () => {
-    it("returns the current user's uid when a user is logged in", () => {
-      // StubUserService default user has uid = 1 (MOCK_USER_ID).
-      expect(component.getUid()).toBe(1);
-    });
-
-    it("returns a spied uid", () => {
-      const userService = TestBed.inject(UserService);
-      vi.spyOn(userService, "getCurrentUser").mockReturnValue({ uid: 42 } as any);
-      expect(component.getUid()).toBe(42);
-    });
-
-    it("returns undefined when no user is logged in", () => {
-      const userService = TestBed.inject(UserService);
-      vi.spyOn(userService, "getCurrentUser").mockReturnValue(undefined);
-      expect(component.getUid()).toBeUndefined();
-    });
-  });
-
   describe("reset", () => {
     it("clears entries and stores the provided loadMoreFunction", async () => {
       component.entries = [makeEntry("workflow", 1), makeEntry("dataset", 2)];
 
-      const loadMoreFunction: LoadMoreFunction = vi.fn(async () => ({ entries: [makeEntry("file", 3)], more: false }));
+      const loadMoreFunction: LoadMoreFunction = vi.fn(async () => ({ entries: [makeEntry("model", 3)], more: false }));
       component.reset(loadMoreFunction);
 
       expect(component.entries).toEqual([]);
@@ -138,7 +117,7 @@ describe("SearchResultsComponent", () => {
       // The stored function is the one loadMore invokes.
       await component.loadMore();
       expect(loadMoreFunction).toHaveBeenCalledTimes(1);
-      expect(component.entries).toEqual([makeEntry("file", 3)]);
+      expect(component.entries).toEqual([makeEntry("model", 3)]);
     });
   });
 

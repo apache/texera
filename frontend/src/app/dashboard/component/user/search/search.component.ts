@@ -28,10 +28,7 @@ import { ActivatedRoute } from "@angular/router";
 import { UserService } from "../../../../common/service/user/user.service";
 import { firstValueFrom } from "rxjs";
 import { map } from "rxjs/operators";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactButtonBaseImports, iconImports } from "../../../../common/component/ng-zorro-imports";
 import { SortButtonComponent } from "../sort-button/sort-button.component";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { MODEL_ICON } from "../../../../common/icon/model-icon";
@@ -43,10 +40,8 @@ import { EntityType } from "../../../../hub/service/hub.service";
   templateUrl: "./search.component.html",
   styleUrls: ["./search.component.scss"],
   imports: [
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...compactButtonBaseImports,
+    ...iconImports,
     SortButtonComponent,
     NzWaveDirective,
     NgClass,
@@ -62,7 +57,6 @@ export class SearchComponent implements AfterViewInit {
   private isLogin = this.userService.isLogin();
   private includePublic = true;
   currentUid = this.userService.getCurrentUser()?.uid;
-  searchKeywords: string[] = [];
 
   selectedType: "workflow" | "dataset" | "model" | null = null;
 
@@ -112,16 +106,11 @@ export class SearchComponent implements AfterViewInit {
         this.updateMasterFilterList();
       }
 
-      this.searchKeywords = this.filters.getSearchKeywords();
       this.cdr.detectChanges();
     });
   }
 
   async search(): Promise<void> {
-    // Keep the highlight keywords in sync with the current filters. This is read
-    // by the template's search-results binding; the template must not call the
-    // `filters` getter directly, since it throws until the ViewChild resolves.
-    this.searchKeywords = this.filters.getSearchKeywords();
     const sameList =
       this.filters.masterFilterList.length === this.masterFilterList.length &&
       this.filters.masterFilterList.every((v, i) => v === this.masterFilterList[i]);

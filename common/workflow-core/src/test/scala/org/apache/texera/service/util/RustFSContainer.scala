@@ -35,14 +35,11 @@ import java.time.Duration
   *   - readiness is `GET /health` on the S3 port, not `GET /minio/health/live`;
   *   - `RUSTFS_REGION` must match the region the AWS SDK signs with, because the region is part
   *     of the SigV4 credential scope.
-  *
-  * The console (9001) is left disabled: no test drives it, and starting it only widens the
-  * surface the readiness check has to wait for.
   */
 object RustFSContainer {
 
   /** Image pinned in lockstep with `bin/single-node/docker-compose.yml` and `bin/k8s/values.yaml`. */
-  val ImageName: String = "rustfs/rustfs:1.0.0-rc.6"
+  val ImageName: String = "rustfs/rustfs:1.0.0"
 
   /** S3 API port inside the container. */
   val Port: Int = 9000

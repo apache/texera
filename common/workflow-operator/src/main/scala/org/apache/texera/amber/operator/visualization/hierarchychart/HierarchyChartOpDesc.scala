@@ -21,28 +21,20 @@ package org.apache.texera.amber.operator.visualization.hierarchychart
 
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
-import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
-import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.PythonOperatorDescriptor
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
+import org.apache.texera.amber.operator.visualization.{
+  PlotlyStandaloneCode,
+  PythonVisualizationOpDesc
+}
+import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 
 import javax.validation.constraints.{NotEmpty, NotNull}
 
 // type constraint: value can only be numeric
-@JsonSchemaInject(json = """
-{
-  "attributeTypeRules": {
-    "value": {
-      "enum": ["integer", "long", "double"]
-    }
-  }
-}
-""")
-class HierarchyChartOpDesc extends PythonOperatorDescriptor {
+@JsonSchemaInject(json = PythonVisualizationOpDesc.NumericValueRuleJson)
+class HierarchyChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode {
   @JsonProperty(required = true)
   @JsonSchemaTitle("Chart Type")
   @JsonPropertyDescription("Treemap or Sunburst")
@@ -64,14 +56,6 @@ class HierarchyChartOpDesc extends PythonOperatorDescriptor {
   @NotNull(message = "Value Column cannot be empty")
   var value: EncodableString = ""
 
-  override def getOutputSchemas(
-      inputSchemas: Map[PortIdentity, Schema]
-  ): Map[PortIdentity, Schema] = {
-    val outputSchema = Schema()
-      .add("html-content", AttributeType.STRING)
-    Map(operatorInfo.outputPorts.head.id -> outputSchema)
-  }
-
   override def operatorInfo: OperatorInfo =
     OperatorInfo.forVisualization(
       "Hierarchy Chart",
@@ -79,62 +63,28 @@ class HierarchyChartOpDesc extends PythonOperatorDescriptor {
       OperatorGroupConstants.VISUALIZATION_BASIC_GROUP
     )
 
-  private def getHierarchyAttributesInPython: String =
-    hierarchy.map(c => pyb"${c.attributeName}").mkString(",")
+  def manipulateTable(): PythonTemplateBuilder =
+    HierarchyChartSupport.filterPositiveAndDropNa(value, hierarchy)
 
-  def manipulateTable(): PythonTemplateBuilder = {
-    assert(value.nonEmpty, "Value Column cannot be empty")
-    val attributes = getHierarchyAttributesInPython
-    pyb"""
-       |        table[$value] = table[table[$value] > 0][$value] # remove non-positive numbers from the data
-       |        table.dropna(subset = [$attributes], inplace = True) #remove missing values
-       |"""
-  }
+  def createPlotlyFigure(): PythonTemplateBuilder =
+    HierarchyChartSupport.createPlotlyFigure(
+      hierarchyChartType.getPlotlyExpressApiName,
+      value,
+      hierarchy
+    )
 
-  def createPlotlyFigure(): PythonTemplateBuilder = {
-    assert(hierarchy.nonEmpty, "Hierarchy Path cannot be empty")
-    val attributes = getHierarchyAttributesInPython
-    pyb"""
-       |        fig = px.${hierarchyChartType.getPlotlyExpressApiName}(table, path=[$attributes], values=$value,
-       |                                                               color=$value, hover_data=[$attributes],
-       |                                                               color_continuous_scale='RdBu')
-       |"""
-  }
+  override def generatePythonCode(): String =
+    HierarchyChartSupport.runtimePythonCode(
+      "Hierarchy chart is not available.",
+      manipulateTable(),
+      createPlotlyFigure()
+    )
 
-  override def generatePythonCode(): String = {
-    val finalCode =
-      pyb"""
-         |from pytexera import *
-         |
-         |import plotly.express as px
-         |import plotly.graph_objects as go
-         |import plotly.io
-         |import numpy as np
-         |
-         |class ProcessTableOperator(UDFTableOperator):
-         |
-         |    # Generate custom error message as html string
-         |    def render_error(self, error_msg) -> str:
-         |        return '''<h1>Hierarchy chart is not available.</h1>
-         |                  <p>Reason is: {} </p>
-         |               '''.format(error_msg)
-         |
-         |    @overrides
-         |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-         |        if table.empty:
-         |           yield {'html-content': self.render_error("input table is empty.")}
-         |           return
-         |        ${manipulateTable()}
-         |        if table.empty:
-         |           yield {'html-content': self.render_error("value column contains only non-positive numbers or nulls.")}
-         |           return
-         |        ${createPlotlyFigure()}
-         |        # convert fig to html content
-         |        fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
-         |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-         |        yield {'html-content': html}
-         |"""
-    finalCode.encode
-  }
-
+  override def generateStandaloneCode(): String =
+    HierarchyChartSupport.standalonePythonCode(
+      "Hierarchy chart",
+      hierarchyChartType.getPlotlyExpressApiName,
+      value,
+      hierarchy
+    )
 }

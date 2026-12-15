@@ -19,18 +19,12 @@
 
 package org.apache.texera.amber.operator.split
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SplitOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class SplitOpDescSpec extends OperatorDescSpec {
 
   private val schema: Schema =
     Schema().add(new Attribute("v", AttributeType.INTEGER))
@@ -72,11 +66,7 @@ class SplitOpDescSpec extends AnyFlatSpec with Matchers {
   "SplitOpDesc.getPhysicalOp" should
     "wire the SplitOpExec class name into the OpExecInitInfo" in {
     val physical = (new SplitOpDesc).getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.split.SplitOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.split.SplitOpExec")
   }
 
   it should "carry a serialized descriptor JSON in the OpExecInitInfo payload" in {
@@ -84,10 +74,7 @@ class SplitOpDescSpec extends AnyFlatSpec with Matchers {
     // executor via the serialized payload — pin that the JSON includes
     // the canonical wire keys.
     val physical = (new SplitOpDesc).getPhysicalOp(workflowId, executionId)
-    val payload = physical.opExecInitInfo match {
-      case OpExecWithClassName(_, p) => p
-      case other                     => fail(s"expected OpExecWithClassName, got $other")
-    }
+    val payload = expectJvmExecutor(physical, "org.apache.texera.amber.operator.split.SplitOpExec")
     payload should include("\"k\"")
     payload should include("\"random\"")
     payload should include("\"seed\"")
@@ -123,6 +110,44 @@ class SplitOpDescSpec extends AnyFlatSpec with Matchers {
       physical.propagateSchema.func(
         Map(PortIdentity() -> schema, PortIdentity(1) -> schema)
       )
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // generateStandaloneCode
+  // ---------------------------------------------------------------------------
+
+  // The generator is a transcription of java.util.Random, so the script draws the
+  // rows the executor drew rather than a differently-shaped sample from the same
+  // distribution. With auto-generate on, the seed comes from the clock, as it does
+  // on the executor.
+  "SplitOpDesc.generateStandaloneCode" should
+    "draw an unseeded mask and partition the input across both outputs" in {
+    (new SplitOpDesc).generateStandaloneCode() shouldBe
+      """import time as _texera_time
+        |_texera_split_rng = _TexeraJavaRandom(int(_texera_time.time() * 1000))
+        |_texera_split_mask = pd.Series(
+        |    [_texera_split_rng.next_int(100) < 80 for _ in range(len(in1df))],
+        |    index=in1df.index, dtype=bool
+        |)
+        |out1df = in1df[_texera_split_mask].reset_index(drop=True)
+        |out2df = in1df[~_texera_split_mask].reset_index(drop=True)""".stripMargin
+  }
+
+  it should "pass the configured seed to the generator when auto-generate is off" in {
+    val d = new SplitOpDesc
+    d.random = false
+    d.seed = 42
+    d.generateStandaloneCode() should include("_texera_split_rng = _TexeraJavaRandom(42)")
+  }
+
+  // k is a percentage on both sides, compared as the executor compares it:
+  // nextInt(100) < k, not a uniform draw against k/100.
+  it should "compare the draw against the percentage the executor uses" in {
+    Seq(0, 30, 80, 100).foreach { k =>
+      val d = new SplitOpDesc
+      d.k = k
+      d.generateStandaloneCode() should include(s"_texera_split_rng.next_int(100) < $k")
     }
   }
 

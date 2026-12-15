@@ -17,9 +17,11 @@
  * under the License.
  */
 
-import { Injectable } from "@angular/core";
+import { Injectable, OnDestroy } from "@angular/core";
 
 import * as joint from "jointjs";
+import * as Y from "yjs";
+import { isEqual } from "lodash-es";
 import { BehaviorSubject, merge, Observable, Subject } from "rxjs";
 import {
   ExecutionMode,
@@ -50,7 +52,14 @@ import { filter } from "rxjs/operators";
 import { isDefined } from "../../../../common/util/predicate";
 import { User } from "../../../../common/type/user";
 import { SharedModelChangeHandler } from "./shared-model-change-handler";
+import { ContentMetaKey, ContentMetaValue } from "./shared-model";
 import { GuiConfigService } from "../../../../common/service/gui-config.service";
+
+/** A content-meta seed waiting to land (see seedContentMeta): its identity, and how to stop
+ *  listening for the sync it waits on once it is superseded or cancelled. */
+interface ContentMetaSeed {
+  detach?: () => void;
+}
 
 export const DEFAULT_WORKFLOW_NAME = "Untitled Workflow";
 export const DEFAULT_WORKFLOW = {
@@ -63,10 +72,24 @@ export const DEFAULT_WORKFLOW = {
   readonly: false,
 };
 
+/** How close (px, edge to edge) a dropped comment box has to be to an operator to anchor to it. */
+export const COMMENT_BOX_SNAP_DISTANCE = 40;
+/** How far (px, edge to edge) an anchored comment box has to be dropped from its operator to detach. */
+export const COMMENT_BOX_DETACH_DISTANCE = 160;
+/** The gap between an operator and a comment box added to it. */
+const COMMENT_BOX_GAP = 12;
+
+/** The shortest distance between two boxes, 0 when they touch or overlap. */
+function distanceBetween(a: joint.g.Rect, b: joint.g.Rect): number {
+  const dx = Math.max(0, a.x - (b.x + b.width), b.x - (a.x + a.width));
+  const dy = Math.max(0, a.y - (b.y + b.height), b.y - (a.y + a.height));
+  return Math.hypot(dx, dy);
+}
+
 /**
  *
  * WorkflowActionService exposes functions (actions) to modify the workflow graph model of Texera,
- *  such as addOperator, deleteOperator, addLink, deleteLink, etc.
+ *  such as addOperator, deleteOperator, addLink, deleteLinkWithID, etc.
  *
  * WorkflowActionService bundles a series of steps into atomic actions, like adding an operator and its outgoing link.
  *  It also checks the validity of these actions, for example, throws an error if deleting a nonsexist operator.
@@ -84,7 +107,7 @@ export const DEFAULT_WORKFLOW = {
 @Injectable({
   providedIn: "root",
 })
-export class WorkflowActionService {
+export class WorkflowActionService implements OnDestroy {
   private readonly texeraGraph: WorkflowGraph;
   private readonly jointGraph: joint.dia.Graph;
   private readonly jointGraphWrapper: JointGraphWrapper;
@@ -99,22 +122,35 @@ export class WorkflowActionService {
 
   private workflowMetadata: WorkflowMetadata;
   private workflowMetadataChangeSubject: Subject<WorkflowMetadata> = new Subject<WorkflowMetadata>();
-  private resultPanelOpenSubject = new Subject<boolean>();
-  public readonly resultPanelOpen$: Observable<boolean> = this.resultPanelOpenSubject.asObservable();
 
-  private workflowSettings: WorkflowSettings;
   private workflowResetSubject = new Subject<void>();
 
-  // The Form View definition. Presentation, not structure, so it stays out of the shared
-  // graph (no collaborative merge) and is handled like workflowSettings -- hydrated by
-  // reloadWorkflow, emitted by getWorkflowContent.
-  private formBinding: FormBindingConfig = getDefaultFormBinding();
-  // Whether the opened workflow's content carried a formBinding. Kept so getWorkflowContent
-  // re-emits the key only when it was there (or an author has since populated it), leaving a
-  // plain workflow's content byte-identical -- the same rule agent-service follows.
-  private formBindingLoaded = false;
+  // The Form View definition. Presentation, not structure, but it still lives in the shared
+  // doc (shared-model contentMetaMap, key "formBinding") so a co-editor sees it live and no
+  // collaborator's whole-content autosave overwrites it with a stale copy. workflowSettings
+  // is kept there too (key "settings") for the same reason.
   private formBindingChangeSubject = new Subject<FormBindingConfig>();
   public readonly formBindingChanged$: Observable<FormBindingConfig> = this.formBindingChangeSubject.asObservable();
+  // A settings change, this client's or a co-editor's, for the settings panel to refresh from. Not
+  // part of workflowChanged, unlike the form definition (see observeContentMeta).
+  private workflowSettingsChangeSubject = new Subject<WorkflowSettings>();
+  public readonly workflowSettingsChanged$: Observable<WorkflowSettings> =
+    this.workflowSettingsChangeSubject.asObservable();
+  // The shared content-map observer, tracked so re-attaching on a new doc detaches the old one.
+  private contentMetaObserver?: (event: Y.YMapEvent<ContentMetaValue | null>) => void;
+  private observedContentMetaMap?: Y.Map<ContentMetaValue | null>;
+  // Per document, all reset when a new one is loaded (see observeContentMeta): database copies,
+  // and edits, waiting for the document's first sync (see seedContentMeta), read from meanwhile; the seed
+  // each key is waiting on, which a later reload replaces and a local edit of the key cancels;
+  // the keys a seed is writing right now, which is not an edit and so is not announced (an edit
+  // held for the sync is announced when it is made, see writeContentMeta); the keys
+  // whose entry came from the room, which the first seed of the key yields to; and the keys seeded
+  // on this document already, whose next seed is a reload that replaces the value.
+  private pendingContentMeta = new Map<ContentMetaKey, { value: ContentMetaValue; edit: boolean }>();
+  private contentMetaSeeds = new Map<ContentMetaKey, ContentMetaSeed>();
+  private seedingContentMetaKeys = new Set<ContentMetaKey>();
+  private roomOwnedContentMeta = new Set<ContentMetaKey>();
+  private seededContentMetaKeys = new Set<ContentMetaKey>();
 
   constructor(
     private operatorMetadataService: OperatorMetadataService,
@@ -136,10 +172,73 @@ export class WorkflowActionService {
     );
     this.sharedModelChangeHandler.setConfigService(this.config);
     this.workflowMetadata = DEFAULT_WORKFLOW;
-    this.workflowSettings = this.getDefaultSettings();
     this.undoRedoService.setUndoManager(this.texeraGraph.sharedModel.undoManager);
 
+    // Watch the shared content map, re-attaching whenever the shared model is recreated
+    // (opening another workflow), the same way SharedModelChangeHandler re-attaches its
+    // graph observers. A formBinding change from a local edit or a co-editor is republished
+    // on formBindingChanged$ so the Form View re-renders and the existing autosave picks it
+    // up. The reload seed is skipped -- like the graph seed -- so opening a workflow is not
+    // announced as an edit and does not save on every open.
+    this.observeContentMeta();
+    this.texeraGraph.newYDocLoadedSubject.subscribe(() => this.observeContentMeta());
+
     this.handleJointElementDrag();
+  }
+
+  // A root service is only destroyed with its injector: on app teardown, and after every TestBed test.
+  // Left open, the shared model's provider timers keep this service, and everything it reaches, alive.
+  ngOnDestroy(): void {
+    this.destroySharedModel();
+  }
+
+  private observeContentMeta(): void {
+    // Detach the observer from the previous shared model before attaching to the new one, so
+    // re-attaching on each opened workflow does not stack listeners on the same map.
+    this.observedContentMetaMap?.unobserve(this.contentMetaObserver!);
+    // A new document starts with no seed state: nothing in it came from the previous room, no key
+    // has been seeded on it yet, and whatever copy the previously open workflow left waiting is
+    // not this one's -- dropped here, so it cannot leak into the next save of a workflow opened
+    // (or a blank one started) on this document.
+    for (const key of [...this.contentMetaSeeds.keys()]) {
+      this.cancelContentMetaSeed(key); // drops the copy it holds, and stops its listening
+    }
+    this.roomOwnedContentMeta.clear();
+    this.seededContentMetaKeys.clear();
+    const contentMetaMap = this.texeraGraph.sharedModel.contentMetaMap;
+    this.contentMetaObserver = event => {
+      if (!event.transaction.local) {
+        // An entry that arrived from the room belongs to the room, a co-editor's value or its
+        // cleared mark alike: the seed a workflow is opened with yields to it (see seedContentMeta).
+        // The first sync delivers the room's state as a remote transaction, which is how an
+        // opening client learns what the room already holds.
+        for (const key of event.changes.keys.keys()) {
+          this.roomOwnedContentMeta.add(key as ContentMetaKey);
+        }
+      }
+      if (this.jointGraphWrapper.getReloadingWorkflow()) {
+        return;
+      }
+      if (event.changes.keys.has("formBinding") && this.announces("formBinding")) {
+        this.formBindingChangeSubject.next(this.getFormBinding());
+      }
+      // Settings are announced the same way, so a co-editor's change reaches the settings panel,
+      // which refreshes from this stream, instead of sitting stale until an unrelated edit. Not
+      // through workflowChanged, though: the panel persists a settings change itself, and the
+      // autosave behind workflowChanged would save it a second time, cutting a second version.
+      if (event.changes.keys.has("settings") && this.announces("settings")) {
+        this.workflowSettingsChangeSubject.next(this.getWorkflowSettings());
+      }
+    };
+    contentMetaMap.observe(this.contentMetaObserver);
+    this.observedContentMetaMap = contentMetaMap;
+  }
+
+  /** Whether a change to a key in the shared map is announced: not a seed's own write, which is an
+   *  open and not an edit; and not while an edit held for the first sync owns the key -- that edit
+   *  was announced when it was made, reads answer it, and its landing is a seed's write. */
+  private announces(key: ContentMetaKey): boolean {
+    return !this.seedingContentMetaKeys.has(key) && !this.pendingContentMeta.get(key)?.edit;
   }
 
   private getDefaultSettings(): WorkflowSettings {
@@ -248,6 +347,10 @@ export class WorkflowActionService {
         .filter(link => link.source.operatorID === operatorID || link.target.operatorID === operatorID)
         .forEach(link => this.deleteLinkWithID(link.linkID));
       this.texeraGraph.assertOperatorExists(operatorID);
+      // Comments outlive the operator they annotate; they go back to floating where they are.
+      this.texeraGraph
+        .getCommentBoxesAnchoredTo(operatorID)
+        .forEach(commentBoxID => this.texeraGraph.setCommentBoxAnchor(commentBoxID, undefined));
       this.texeraGraph.deleteOperator(operatorID);
       if (this.texeraGraph.sharedModel.elementPositionMap.has(operatorID))
         this.texeraGraph.sharedModel.elementPositionMap.delete(operatorID);
@@ -351,7 +454,177 @@ export class WorkflowActionService {
    */
   public deleteCommentBox(commentBoxID: string): void {
     this.texeraGraph.assertCommentBoxExists(commentBoxID);
-    this.texeraGraph.deleteCommentBox(commentBoxID);
+    this.texeraGraph.bundleActions(() => {
+      this.texeraGraph.deleteCommentBox(commentBoxID);
+      // As for operators: a stale entry would outlive the box, and a reload re-adds it under the same
+      // ID, so an undo could move it back to where it was before the reload.
+      this.texeraGraph.sharedModel.elementPositionMap.delete(commentBoxID);
+    });
+  }
+
+  /**
+   * Anchors a comment box to an operator, so that it keeps its current offset from the operator
+   * whenever the operator is dragged or auto-layout moves it. Replaces any previous anchor.
+   * @param commentBoxID
+   * @param operatorID
+   */
+  public anchorCommentBox(commentBoxID: string, operatorID: string): void {
+    this.texeraGraph.setCommentBoxAnchor(commentBoxID, operatorID);
+  }
+
+  /**
+   * Detaches a comment box from the operator it is anchored to, so it floats again. A no-op on a
+   * comment box that already floats.
+   * @param commentBoxID
+   */
+  public detachCommentBox(commentBoxID: string): void {
+    this.texeraGraph.setCommentBoxAnchor(commentBoxID, undefined);
+  }
+
+  /**
+   * The operator a comment box would anchor to if it were dropped where it is now: the nearest
+   * operator within <code>COMMENT_BOX_SNAP_DISTANCE</code> of it, or undefined if none is that close.
+   * The operator it is anchored to wins while it is within that distance, even if another is nearer,
+   * so a nudge does not flip its anchor; among equally near others, the one whose center is nearest.
+   * @param commentBoxID
+   */
+  public findCommentBoxAnchorTarget(commentBoxID: string): string | undefined {
+    const commentBoxBBox = this.getElementBBox(commentBoxID);
+    const anchoredOperatorID = this.texeraGraph.getCommentBoxAnchor(commentBoxID);
+    // Runs on every pointermove of a drag, so it reads only the operator IDs, not each operator's JSON.
+    const candidates = this.texeraGraph
+      .getAllOperatorIDs()
+      .map(operatorID => {
+        const operatorBBox = this.getElementBBox(operatorID);
+        return {
+          operatorID,
+          distance: distanceBetween(commentBoxBBox, operatorBBox),
+          isAnchor: operatorID === anchoredOperatorID,
+          centerDistance: commentBoxBBox.center().distance(operatorBBox.center()),
+        };
+      })
+      .filter(candidate => candidate.distance <= COMMENT_BOX_SNAP_DISTANCE);
+    candidates.sort(
+      (a, b) =>
+        Number(b.isAnchor) - Number(a.isAnchor) || a.distance - b.distance || a.centerDistance - b.centerDistance
+    );
+    return candidates[0]?.operatorID;
+  }
+
+  /**
+   * Settles a comment box's anchor after the user drops it: dropped next to an operator, it anchors to
+   * that operator; dropped beyond <code>COMMENT_BOX_DETACH_DISTANCE</code> of the operator it is anchored
+   * to, it detaches. In between it keeps whatever anchor it had, so a small nudge changes nothing.
+   * A box already beyond that distance when the drag began (left there by a group drag, the agent's
+   * layout or an older build) does not detach on the drop either; the menu detaches it.
+   * @param commentBoxID
+   * @param startedWithinReach whether the box was within <code>COMMENT_BOX_DETACH_DISTANCE</code> of
+   *  its operator when the drag began
+   */
+  public anchorCommentBoxOnDrop(commentBoxID: string, startedWithinReach: boolean = true): void {
+    const targetOperatorID = this.findCommentBoxAnchorTarget(commentBoxID);
+    const anchoredOperatorID = this.texeraGraph.getCommentBoxAnchor(commentBoxID);
+    if (targetOperatorID !== undefined) {
+      if (targetOperatorID !== anchoredOperatorID) {
+        this.anchorCommentBox(commentBoxID, targetOperatorID);
+      }
+    } else if (
+      anchoredOperatorID !== undefined &&
+      (!this.texeraGraph.hasOperator(anchoredOperatorID) ||
+        (startedWithinReach &&
+          distanceBetween(this.getElementBBox(commentBoxID), this.getElementBBox(anchoredOperatorID)) >
+            COMMENT_BOX_DETACH_DISTANCE))
+    ) {
+      this.detachCommentBox(commentBoxID);
+    }
+  }
+
+  /**
+   * Whether a comment box is within <code>COMMENT_BOX_DETACH_DISTANCE</code> (px, edge to edge) of an
+   * operator, the reach the "anchor to operator" menu item requires. False when either is not on the canvas.
+   * @param commentBoxID
+   * @param operatorID
+   */
+  public isCommentBoxWithinAnchorReach(commentBoxID: string, operatorID: string): boolean {
+    return (
+      this.jointGraph.getCell(commentBoxID) !== undefined &&
+      this.jointGraph.getCell(operatorID) !== undefined &&
+      distanceBetween(this.getElementBBox(commentBoxID), this.getElementBBox(operatorID)) <= COMMENT_BOX_DETACH_DISTANCE
+    );
+  }
+
+  /**
+   * Adds a new comment box beside an operator, already anchored to it, as a single undoable action.
+   * @param operatorID
+   * @returns the ID of the new comment box
+   */
+  public addCommentBoxToOperator(operatorID: string): string {
+    this.texeraGraph.assertOperatorExists(operatorID);
+    const operatorPosition = this.jointGraphWrapper.getElementPosition(operatorID);
+    // Off the operator's top-right corner, above its delete and chat buttons (which the right-click
+    // that opens the menu reveals) and clear of the links leaving its output ports on the right.
+    const slot = (column: number, row: number) =>
+      new joint.g.Rect(
+        operatorPosition.x +
+          JointUIService.DEFAULT_OPERATOR_WIDTH +
+          COMMENT_BOX_GAP +
+          column * (JointUIService.DEFAULT_COMMENT_WIDTH + COMMENT_BOX_GAP),
+        operatorPosition.y +
+          JointUIService.OPERATOR_BUTTON_Y -
+          COMMENT_BOX_GAP -
+          JointUIService.DEFAULT_COMMENT_HEIGHT -
+          row * (JointUIService.DEFAULT_COMMENT_HEIGHT + COMMENT_BOX_GAP),
+        JointUIService.DEFAULT_COMMENT_WIDTH,
+        JointUIService.DEFAULT_COMMENT_HEIGHT
+      );
+    const commentBoxBBoxes = this.texeraGraph
+      .getAllCommentBoxes()
+      .filter(existing => this.jointGraph.getCell(existing.commentBoxID) !== undefined)
+      .map(existing => this.getElementBBox(existing.commentBoxID));
+    const isFree = (rect: joint.g.Rect) => commentBoxBBoxes.every(bbox => bbox.intersect(rect) === null);
+    const operatorBBox = this.getElementBBox(operatorID);
+    const isWithinReach = (rect: joint.g.Rect) => distanceBetween(rect, operatorBBox) <= COMMENT_BOX_DETACH_DISTANCE;
+    // Stacked up past any comment box already there, so a second one does not hide the first, and on
+    // in a new column to the right once the next row would be out of reach, so the box stays anchored.
+    let position: joint.g.Rect | undefined;
+    for (let column = 0; position === undefined && isWithinReach(slot(column, 0)); column++) {
+      for (let row = 0; position === undefined && isWithinReach(slot(column, row)); row++) {
+        if (isFree(slot(column, row))) {
+          position = slot(column, row);
+        }
+      }
+    }
+    // Every slot within reach is taken: stack above the first column, as far as it takes.
+    if (position === undefined) {
+      position = slot(0, 0);
+      while (!isFree(position)) {
+        position.y -= JointUIService.DEFAULT_COMMENT_HEIGHT + COMMENT_BOX_GAP;
+      }
+    }
+    const commentBox: CommentBox = {
+      ...this.workflowUtilService.getNewCommentBox(),
+      commentBoxPosition: { x: position.x, y: position.y },
+    };
+    this.texeraGraph.bundleActions(() => {
+      this.addCommentBox(commentBox);
+      this.anchorCommentBox(commentBox.commentBoxID, operatorID);
+    });
+    return commentBox.commentBoxID;
+  }
+
+  private getElementBBox(elementID: string): joint.g.Rect {
+    return (this.jointGraph.getCell(elementID) as joint.dia.Element).getBBox();
+  }
+
+  /**
+   * Writes a comment box's current JointJS position to the shared model: <code>elementPositionMap</code>
+   * syncs it to co-editors, <code>commentBoxPosition</code> persists it.
+   * @param commentBoxID
+   */
+  private syncCommentBoxPosition(commentBoxID: string): void {
+    const position = this.jointGraphWrapper.getElementPosition(commentBoxID);
+    this.texeraGraph.sharedModel.elementPositionMap.set(commentBoxID, position);
+    this.texeraGraph.sharedModel.commentBoxMap.get(commentBoxID)?.set("commentBoxPosition", position);
   }
 
   /**
@@ -383,7 +656,24 @@ export class WorkflowActionService {
     // This also changes element positions, but we handle this separately.
     this.texeraGraph.bundleActions(() => {
       this.undoRedoService.setListenJointCommand(false);
-      this.jointGraphWrapper.autoLayoutJoint();
+      const anchoredCommentBoxIDs = new Map<string, string[]>();
+      for (const commentBox of this.texeraGraph.getAllCommentBoxes()) {
+        const operatorID = commentBox.anchoredOperatorID;
+        // An anchor to an operator that is gone (e.g. from an older save) is treated as floating.
+        if (operatorID !== undefined && this.texeraGraph.hasOperator(operatorID)) {
+          anchoredCommentBoxIDs.set(operatorID, [
+            ...(anchoredCommentBoxIDs.get(operatorID) ?? []),
+            commentBox.commentBoxID,
+          ]);
+        }
+      }
+      // Room is made only for boxes within reach: one far off would spread the operators across its gap.
+      const operatorOf = new Map(
+        Array.from(anchoredCommentBoxIDs).flatMap(([operatorID, ids]) => ids.map(id => [id, operatorID] as const))
+      );
+      this.jointGraphWrapper.autoLayoutJoint(anchoredCommentBoxIDs, commentBoxID =>
+        this.isCommentBoxWithinAnchorReach(commentBoxID, operatorOf.get(commentBoxID)!)
+      );
       for (const operator of this.texeraGraph.getAllOperators()) {
         const operatorID = operator.operatorID;
         const newPosition = this.jointGraphWrapper.getElementPosition(operatorID);
@@ -392,11 +682,7 @@ export class WorkflowActionService {
         }
       }
       for (const commentBox of this.texeraGraph.getAllCommentBoxes()) {
-        const commentBoxID = commentBox.commentBoxID;
-        const newPosition = this.jointGraphWrapper.getElementPosition(commentBoxID);
-        if (this.texeraGraph.sharedModel.elementPositionMap.get(commentBoxID) !== newPosition) {
-          this.texeraGraph.sharedModel.elementPositionMap.set(commentBoxID, newPosition);
-        }
+        this.syncCommentBoxPosition(commentBox.commentBoxID);
       }
       this.undoRedoService.setListenJointCommand(true);
     });
@@ -407,9 +693,10 @@ export class WorkflowActionService {
    */
   public calculateTopLeftOperatorPosition(): void {
     this.texeraGraph.bundleActions(() => {
-      this.undoRedoService.setListenJointCommand(false);
       const allOperators = this.getTexeraGraph().getAllOperators();
+      // Checked before listening is turned off, so returning early cannot leave it off.
       if (allOperators.length === 0) return;
+      this.undoRedoService.setListenJointCommand(false);
 
       let minX = Infinity;
       let minY = Infinity;
@@ -452,16 +739,6 @@ export class WorkflowActionService {
     this.texeraGraph.assertLinkWithIDExists(linkID);
     this.unhighlightLinks(linkID);
     this.texeraGraph.deleteLinkWithID(linkID);
-  }
-
-  /**
-   * Deletes a link based on the source and target port.
-   * @param source
-   * @param target
-   */
-  public deleteLink(source: LogicalPort, target: LogicalPort): void {
-    const link = this.getTexeraGraph().getLink(source, target);
-    this.deleteLinkWithID(link.linkID);
   }
 
   /**
@@ -598,14 +875,6 @@ export class WorkflowActionService {
     this.getTexeraGraph().changeOperatorVersion(operatorId, newVersion);
   }
 
-  public openResultPanel(): void {
-    this.resultPanelOpenSubject.next(true);
-  }
-
-  public closeResultPanel(): void {
-    this.resultPanelOpenSubject.next(false);
-  }
-
   //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   //                             Below are workflow-level and metadata-related methods.                               //
   //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -627,6 +896,57 @@ export class WorkflowActionService {
    */
   public destroySharedModel(): void {
     this.texeraGraph.destroyYModel();
+  }
+
+  /**
+   * Whether this page already holds `workflowId` open: the shared document is in that workflow's
+   * co-editing room, so the graph, the undo history and the room membership are the live ones.
+   *
+   * The operator canvas and the Form View are two views of one open workflow and hand the session
+   * over between them rather than each building its own. The arriving view asks this before
+   * loading: seeding a second document for the same workflow would leave the room and rejoin it,
+   * which is what used to leave a ghost of yourself in the co-editor list.
+   *
+   * A workflow that was open and has since been left does not answer true here, and the reason is
+   * worth stating because it is not local: `destroyYModel` destroys the document but keeps the
+   * object, `wid` and all. What clears it is `clearWorkflow` going on to `reloadWorkflow(undefined)`,
+   * which seeds a fresh model with no `wid`. Were that to stop happening, a canvas re-entered from
+   * the dashboard would attach to a destroyed document instead of loading. Pinned by a test.
+   */
+  public hasWorkflowOpen(workflowId: number | undefined): boolean {
+    return !!workflowId && this.texeraGraph.sharedModel.wid === workflowId;
+  }
+
+  /**
+   * The workflow whose co-editing room the shared document is in, or undefined when it is in none:
+   * a brand-new canvas, or a workflow created in this session, whose first autosave gave the
+   * metadata an id while the document stayed in the private room it was seeded with.
+   *
+   * This, and not the metadata's id, is what both views key the hand-over on. The departing view
+   * asks whether it is leaving this workflow; the arriving view asks whether this workflow is
+   * already open. Keyed on different ids, the two answered differently for a workflow created in
+   * this session -- the canvas kept the session, the Form View declined it and reloaded -- so both
+   * ask about the room, and such a workflow is simply rebuilt on its first switch, as it is today.
+   */
+  public getOpenWorkflowId(): number | undefined {
+    return this.texeraGraph.sharedModel.wid || undefined;
+  }
+
+  /**
+   * Announce the metadata already in hand, unchanged, for a view that arrived on a workflow that
+   * was already open.
+   *
+   * `workflowMetaDataChanged()` is a plain Subject, so it carries no current value: a subscriber
+   * that arrives after the metadata was set hears nothing until the next change. Everything a
+   * view puts on screen about the workflow -- its name and id in the menu, the computing unit it
+   * last ran on, whether this user may write to it -- is learnt only from that stream, and a view
+   * handed an open workflow never sets the metadata, because it is already right. Without this
+   * they would each sit at their initial value until the next edit happened to save.
+   *
+   * `setWorkflowMetadata` cannot do the job: it returns early for the value it already holds.
+   */
+  public republishWorkflowMetadata(): void {
+    this.workflowMetadataChangeSubject.next(this.workflowMetadata);
   }
 
   /**
@@ -659,15 +979,15 @@ export class WorkflowActionService {
       this.jointGraphWrapper.jointGraph.clear();
 
       if (workflow === undefined) {
-        // A blank workflow carries no Form View definition; drop any left over from the
-        // previously open one so it cannot leak into this workflow's next save.
-        this.hydrateFormBinding(undefined);
+        // A blank workflow starts on a fresh document, which carries no settings and no Form View
+        // definition; a copy the previously open workflow left waiting goes with the old document
+        // (see observeContentMeta), so neither can leak into this workflow's next save.
         this.setNewSharedModel();
         return;
       }
 
       const workflowContent: WorkflowContent = workflow.content;
-      this.workflowSettings = workflowContent.settings || this.getDefaultSettings();
+      this.hydrateSettings(workflowContent.settings);
       this.hydrateFormBinding(workflowContent.formBinding);
 
       let operatorsAndPositions: { op: OperatorPredicate; pos: Point }[] = [];
@@ -709,7 +1029,6 @@ export class WorkflowActionService {
       this.getTexeraGraph().getLinkDeleteStream(),
       this.getTexeraGraph().getPortAddedOrDeletedStream(),
       this.getTexeraGraph().getOperatorPropertyChangeStream(),
-      this.getTexeraGraph().getBreakpointChangeStream(),
       this.getJointGraphWrapper().getElementPositionChangeEvent(),
       this.getTexeraGraph().getDisabledOperatorsChangedStream(),
       this.getTexeraGraph().getCommentBoxAddStream(),
@@ -717,6 +1036,7 @@ export class WorkflowActionService {
       this.getTexeraGraph().getCommentBoxAddCommentStream(),
       this.getTexeraGraph().getCommentBoxDeleteCommentStream(),
       this.getTexeraGraph().getCommentBoxEditCommentStream(),
+      this.getTexeraGraph().getCommentBoxAnchorChangedStream(),
       this.getTexeraGraph().getViewResultOperatorsChangedStream(),
       this.getTexeraGraph().getReuseCacheOperatorsChangedStream(),
       this.getTexeraGraph().getOperatorDisplayNameChangedStream(),
@@ -747,25 +1067,162 @@ export class WorkflowActionService {
   }
 
   public setWorkflowSettings(workflowSettings: WorkflowSettings | undefined): void {
-    if (this.workflowSettings === workflowSettings) {
+    const newSettings = workflowSettings === undefined ? this.getDefaultSettings() : workflowSettings;
+    // Skip a redundant write: setting the same value would still cut a Yjs update and observer
+    // churn for every collaborator.
+    if (isEqual(this.getWorkflowSettings(), newSettings)) {
       return;
     }
-
-    const newSettings = workflowSettings === undefined ? this.getDefaultSettings() : workflowSettings;
-    this.workflowSettings = newSettings;
+    this.writeContentMeta("settings", newSettings, () => this.workflowSettingsChangeSubject.next(newSettings));
   }
 
   public getWorkflowSettings(): WorkflowSettings {
-    return this.workflowSettings;
+    return (this.readContentMeta("settings") as WorkflowSettings) ?? this.getDefaultSettings();
   }
 
   /**
-   * Load a definition without announcing an edit. Used while opening a workflow, so
-   * that merely reading one does not look like a change and trigger a save.
+   * Seed workflowSettings into the shared model while opening a workflow (see seedContentMeta).
+   * Called under the reloading flag, so the seed is not announced as an edit.
+   */
+  public hydrateSettings(workflowSettings: WorkflowSettings | undefined): void {
+    this.seedContentMeta("settings", workflowSettings);
+  }
+
+  /**
+   * Load a definition into the shared model while opening a workflow (see seedContentMeta).
+   * Called under the reloading flag, so the shared-map observer skips this seed and opening a
+   * workflow is not announced as an edit.
    */
   public hydrateFormBinding(formBinding: FormBindingConfig | undefined): void {
-    this.formBindingLoaded = formBinding !== undefined;
-    this.formBinding = formBinding ?? getDefaultFormBinding();
+    this.seedContentMeta("formBinding", formBinding);
+  }
+
+  /**
+   * Put the database's copy of a content-meta value into the shared model as a workflow opens,
+   * without taking a co-editor's newer one away.
+   *
+   * The document is created and connected just before this runs, so the provider has usually not
+   * synced yet. Writing straight away is a concurrent whole-value write, and Yjs resolves those
+   * by client id rather than by recency: the copy the database handed us could win over an edit a
+   * co-editor has not saved yet -- the lost update this all exists to prevent. So wait for the
+   * first sync, then write only when the key is still absent; a value that came from the room is
+   * authoritative, whether it is a co-editor's edit or our own from another tab.
+   *
+   * Meanwhile the value is not lost: reads fall back to the copy held here, so the page shows it
+   * and an autosave that fires before the sync carries it rather than an empty one. The wait is
+   * not bounded: a copy published before the sync would be the concurrent write above, on a room
+   * that is slow to answer as much as on one that never does. For as long as the room stays out
+   * of reach the copy is read from here and every save carries it, and it goes into the document
+   * when the sync eventually comes -- or never, which loses nothing, since nobody else was in that
+   * document either.
+   *
+   * A local edit of the key while the seed waits replaces it (see writeContentMeta): the edit is
+   * what goes in then, and the copy -- or the clearing, for a workflow opened without a value --
+   * must neither write over it nor undo it.
+   *
+   * The room's precedence is for the first seed of a key on a document, the one a workflow is
+   * opened with: it yields to what the room put there by then, a co-editor's value or the mark
+   * that the key was cleared (`null`, written by whoever opened or reloaded a workflow that
+   * carries none). The mark is what lets a joining client see the clearing at all -- a deletion
+   * would leave nothing in the room's state to learn from, and a client whose database copy has
+   * not caught up with the clearing would put the value back. Anything else the document holds,
+   * a value this client wrote before the reload included, the seed replaces. A later reload into
+   * the same document -- a version shown, or returned from; an agent's rewrite -- is the intent,
+   * and its seed replaces whatever the document holds, a co-editor's value included; `undefined`
+   * then marks the key cleared, so a version that carries no settings or no form definition does
+   * not keep the open workflow's.
+   *
+   * An edit made before the first sync (`edit`) is held the same way: written straight into the
+   * document it would be one more concurrent whole-value write, settled by client id, that could
+   * lose to a value the room holds or take it over unseen. Held, it is read from and announced at
+   * once (see writeContentMeta), and goes in after the sync as a write that follows the room's
+   * state and replaces it -- which is what an edit means -- so it yields to nothing.
+   */
+  private seedContentMeta(key: ContentMetaKey, value: ContentMetaValue | undefined, edit = false): void {
+    // This seed replaces any the key was still waiting on (and stops its listening); it has an
+    // identity of its own, since a cleared key (undefined) has no value to be told apart by.
+    this.cancelContentMetaSeed(key);
+    const seed: ContentMetaSeed = {};
+    this.contentMetaSeeds.set(key, seed);
+    if (value !== undefined) {
+      this.pendingContentMeta.set(key, { value, edit });
+    }
+    const shared = this.texeraGraph.sharedModel;
+    // Runs at once or when the sync comes, and then for this seed only: a later seed of the key, a
+    // local edit of it and the loading of another document all detach the listening before they
+    // would make this seed stale (see cancelContentMetaSeed, observeContentMeta).
+    const land = () => {
+      this.cancelContentMetaSeed(key);
+      const first = !this.seededContentMetaKeys.has(key);
+      this.seededContentMetaKeys.add(key);
+      // Over the first seed the room's word wins, a value or the cleared mark, whether a
+      // co-editor's or this client's from another tab; a later reload, or an edit, replaces it.
+      if (first && !edit && this.roomOwnedContentMeta.has(key)) {
+        return;
+      }
+      const stored = value ?? null;
+      // Opening a workflow is not an edit, so the seed is not announced (see observeContentMeta).
+      this.seedingContentMetaKeys.add(key);
+      try {
+        if (!isEqual(shared.contentMetaMap.get(key), stored)) {
+          shared.contentMetaMap.set(key, stored);
+        }
+      } finally {
+        this.seedingContentMetaKeys.delete(key);
+      }
+    };
+    if (!shared.wsProvider.shouldConnect || shared.wsProvider.synced) {
+      land();
+      return;
+    }
+    // Listening is undone by land itself (through cancelContentMetaSeed) and by whatever supersedes
+    // or cancels the seed, so a document that never syncs does not collect a listener per reload.
+    const onSync = () => land();
+    seed.detach = () => shared.wsProvider.off("sync", onSync);
+    shared.wsProvider.on("sync", onSync);
+  }
+
+  /** Forget the seed a key is waiting on, stop its listening, and drop the copy it holds; the
+   *  document's value stands. */
+  private cancelContentMetaSeed(key: ContentMetaKey): void {
+    this.contentMetaSeeds.get(key)?.detach?.();
+    this.contentMetaSeeds.delete(key);
+    this.pendingContentMeta.delete(key);
+  }
+
+  /** An edit still waiting for the first sync, which is going to replace whatever the document
+   *  holds; else the shared document's value for a key -- none, if the document marks it cleared
+   *  -- or, for a key the document says nothing about yet, the database copy still waiting to go in. */
+  private readContentMeta(key: ContentMetaKey): ContentMetaValue | undefined {
+    const pending = this.pendingContentMeta.get(key);
+    if (pending?.edit) {
+      return pending.value;
+    }
+    const held = this.texeraGraph.sharedModel.contentMetaMap.get(key);
+    if (held !== undefined) {
+      return held ?? undefined;
+    }
+    return pending?.value;
+  }
+
+  /**
+   * An edit of a content-meta value: into the document, where the map's observer announces it --
+   * unless the document has not had its first sync yet, when the edit is held and announced here
+   * instead, and goes in after the sync (see seedContentMeta).
+   */
+  private writeContentMeta(key: ContentMetaKey, value: ContentMetaValue, announce: () => void): void {
+    const shared = this.texeraGraph.sharedModel;
+    if (shared.wsProvider.shouldConnect && !shared.wsProvider.synced) {
+      this.seedContentMeta(key, value, true);
+      announce();
+      return;
+    }
+    shared.contentMetaMap.set(key, value);
+  }
+
+  /** Whether the workflow has a value for a key: in the document, or still waiting to go in. */
+  private hasContentMeta(key: ContentMetaKey): boolean {
+    return this.readContentMeta(key) !== undefined;
   }
 
   /** A form binding worth persisting: an author populated it (fields, a chosen result list -- an
@@ -776,16 +1233,20 @@ export class WorkflowActionService {
   }
 
   /**
-   * Replace the definition as an edit: announced on `formBindingChanged$`, which
-   * feeds workflowChanged() and so reaches the existing autosave.
+   * Replace the definition as an edit. The shared map's observer republishes it on
+   * `formBindingChanged$`, which feeds workflowChanged() and so reaches the existing autosave.
    */
   public setFormBinding(formBinding: FormBindingConfig): void {
-    this.formBinding = formBinding;
-    this.formBindingChangeSubject.next(this.formBinding);
+    // Skip a redundant write (as setWorkflowSettings does): an unchanged value would still cut a
+    // Yjs update and re-fire the observer for every collaborator.
+    if (isEqual(this.getFormBinding(), formBinding)) {
+      return;
+    }
+    this.writeContentMeta("formBinding", formBinding, () => this.formBindingChangeSubject.next(formBinding));
   }
 
   public getFormBinding(): FormBindingConfig {
-    return this.formBinding;
+    return (this.readContentMeta("formBinding") as FormBindingConfig) ?? getDefaultFormBinding();
   }
 
   public getWorkflowMetadata(): WorkflowMetadata {
@@ -799,7 +1260,9 @@ export class WorkflowActionService {
     const links = texeraGraph.getAllLinks();
     const operatorPositions: { [key: string]: Point } = {};
     const commentBoxes = texeraGraph.getAllCommentBoxes();
-    const settings = this.workflowSettings;
+    const settings = this.getWorkflowSettings();
+    // Read the binding once so the has-check and the value are the same snapshot.
+    const formBinding = this.getFormBinding();
 
     texeraGraph
       .getAllOperators()
@@ -815,12 +1278,13 @@ export class WorkflowActionService {
       links,
       commentBoxes,
       settings,
-      // Carry formBinding only when the workflow has one (loaded with it, or an author
-      // populated it), so a plain workflow's content is unchanged and its save cuts no
-      // needless version.
-      ...(this.formBindingLoaded || this.isFormBindingNonEmpty(this.formBinding)
-        ? { formBinding: this.formBinding }
-        : {}),
+      // Carry formBinding only when the workflow has one (opened with it, or an author
+      // populated it since), so a plain workflow's content is unchanged and its save cuts no
+      // needless version. hasContentMeta stands in for the old "loaded" flag: hydrate sets the
+      // key (or holds the copy until the sync) for a workflow opened with a binding and deletes
+      // it for one without. Presence and value come from the same place, so a binding that is
+      // present but empty is carried while the seed waits, not dropped.
+      ...(this.hasContentMeta("formBinding") || this.isFormBindingNonEmpty(formBinding) ? { formBinding } : {}),
     };
   }
 
@@ -865,18 +1329,20 @@ export class WorkflowActionService {
 
   public setWorkflowDataTransferBatchSize(size: number): void {
     if (size > 0 && size != null) {
-      this.setWorkflowSettings({ ...this.workflowSettings, dataTransferBatchSize: size });
+      this.setWorkflowSettings({ ...this.getWorkflowSettings(), dataTransferBatchSize: size });
     }
   }
 
   public updateExecutionMode(mode: ExecutionMode): void {
-    this.setWorkflowSettings({ ...this.workflowSettings, executionMode: mode });
+    this.setWorkflowSettings({ ...this.getWorkflowSettings(), executionMode: mode });
   }
 
   public clearWorkflow(): void {
     this.destroySharedModel();
     this.setWorkflowMetadata(undefined);
-    this.setWorkflowSettings(undefined);
+    // The settings go back to the defaults with the fresh document the blank reload creates, like
+    // the form definition: written here they would go into the document just destroyed and be
+    // announced as an edit.
     this.reloadWorkflow(undefined);
     this.setHighlightingEnabled(false);
   }
@@ -940,8 +1406,34 @@ export class WorkflowActionService {
             const offsetY = movedElement.newPosition.y - movedElement.oldPosition.y;
             this.jointGraphWrapper.setListenPositionChange(false);
             this.undoRedoService.setListenJointCommand(false);
+            this.jointGraph.startBatch(JointGraphWrapper.MOVE_ALONG_BATCH);
+            try {
+              // Move other highlighted operators.
+              selectedElements
+                .filter(elementID => elementID !== movedElement.elementID)
+                .forEach(elementID => {
+                  this.jointGraphWrapper.setElementPosition(elementID, offsetX, offsetY);
+                  this.texeraGraph.sharedModel.elementPositionMap.set(
+                    elementID,
+                    this.jointGraphWrapper.getElementPosition(elementID)
+                  );
+                });
+              // Comment boxes anchored to a moved operator follow it, unless selected (then moved above).
+              // The anchors are read once per move, not once per selected operator.
+              const anchoredCommentBoxIDs = this.texeraGraph.getAnchoredCommentBoxIDsByOperator();
+              selectedElements
+                .filter(elementID => this.texeraGraph.hasOperator(elementID))
+                .flatMap(operatorID => anchoredCommentBoxIDs.get(operatorID) ?? [])
+                .filter(commentBoxID => !selectedElements.includes(commentBoxID))
+                .forEach(commentBoxID => {
+                  this.jointGraphWrapper.setElementPosition(commentBoxID, offsetX, offsetY);
+                  this.syncCommentBoxPosition(commentBoxID);
+                });
+            } finally {
+              this.jointGraph.stopBatch(JointGraphWrapper.MOVE_ALONG_BATCH);
+            }
             // Persistence and shared-editing syncing for comment boxes have different interfaces.
-            // Setting positions inside commentBoxes here only for persistence.
+            // Setting positions inside commentBoxes here only for persistence, once every box has moved.
             // Syncing uses elementPositionMap.
             selectedElements
               .filter(elementID => elementID.includes("commentBox"))
@@ -949,16 +1441,6 @@ export class WorkflowActionService {
                 this.texeraGraph.sharedModel.commentBoxMap
                   .get(elementID)
                   ?.set("commentBoxPosition", this.jointGraphWrapper.getElementPosition(elementID));
-              });
-            // Move other highlighted operators.
-            selectedElements
-              .filter(elementID => elementID !== movedElement.elementID)
-              .forEach(elementID => {
-                this.jointGraphWrapper.setElementPosition(elementID, offsetX, offsetY);
-                this.texeraGraph.sharedModel.elementPositionMap.set(
-                  elementID,
-                  this.jointGraphWrapper.getElementPosition(elementID)
-                );
               });
             this.jointGraphWrapper.setListenPositionChange(true);
             this.undoRedoService.setListenJointCommand(true);

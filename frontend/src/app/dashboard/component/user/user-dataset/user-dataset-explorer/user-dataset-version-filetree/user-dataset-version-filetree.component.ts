@@ -18,17 +18,25 @@
  */
 
 import { UntilDestroy } from "@ngneat/until-destroy";
-import { AfterViewInit, Component, EventEmitter, Input, Output, ViewChild } from "@angular/core";
+import {
+  AfterViewInit,
+  Component,
+  ElementRef,
+  EventEmitter,
+  inject,
+  Input,
+  NgZone,
+  OnDestroy,
+  Output,
+  ViewChild,
+} from "@angular/core";
 import {
   DatasetFileNode,
   getRelativePathFromDatasetFileNode,
 } from "../../../../../../common/type/datasetVersionFileTree";
-import { ITreeOptions, TREE_ACTIONS, TreeModule } from "@ali-hm/angular-tree-component";
+import { ITreeOptions, KEYS, TREE_ACTIONS, TreeModule } from "@ali-hm/angular-tree-component";
 import { NgIf } from "@angular/common";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
+import { iconImports, compactButtonBaseImports } from "../../../../../../common/component/ng-zorro-imports";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".gif", ".webp"] as const;
@@ -55,17 +63,12 @@ function countNodes(nodes: DatasetFileNode[]): number {
   selector: "texera-user-dataset-version-filetree",
   templateUrl: "./user-dataset-version-filetree.component.html",
   styleUrls: ["./user-dataset-version-filetree.component.scss"],
-  imports: [
-    TreeModule,
-    NgIf,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzTooltipDirective,
-  ],
+  imports: [TreeModule, NgIf, ...iconImports, ...compactButtonBaseImports, NzTooltipDirective],
 })
-export class UserDatasetVersionFiletreeComponent implements AfterViewInit {
+export class UserDatasetVersionFiletreeComponent implements AfterViewInit, OnDestroy {
+  private ngZone = inject(NgZone);
+  private resizeObserver?: ResizeObserver;
+
   @Input()
   public isTreeNodeDeletable: boolean = false;
 
@@ -78,12 +81,8 @@ export class UserDatasetVersionFiletreeComponent implements AfterViewInit {
     const newHeight = this.computeContainerHeightPx();
     if (newHeight !== this.fileTreeContainerHeightPx) {
       this.fileTreeContainerHeightPx = newHeight;
-      // The tree measures its viewport once after init and again only on
-      // scroll, so a height change must trigger a re-measure (delayed past
-      // the throttle) — otherwise a tree that starts empty stays blank. For
-      // the same reason, a host that creates this component hidden must call
-      // tree.sizeChanged() on reveal.
-      setTimeout(() => this.tree?.sizeChanged(), TREE_VIEWPORT_REMEASURE_DELAY_MS);
+      // The tree re-measures its viewport only on scroll.
+      this.remeasureViewport();
     }
   }
   public get fileTreeNodes(): DatasetFileNode[] {
@@ -94,7 +93,37 @@ export class UserDatasetVersionFiletreeComponent implements AfterViewInit {
   @Input()
   public isExpandAllAfterViewInit = false;
 
+  // Whether a file in this tree is an answer the host can take. A host that browses the files of a
+  // version without holding one (the dataset picker in version mode, the model picker) leaves
+  // nothing for a click to mean, and a highlighted row there would promise a pick that is never
+  // made. Defaults to true, which is what every host that never binds it gets.
+  @Input()
+  public isFileSelectable = true;
+
+  // One handler for a click and for Enter/Space on the focused node: the library maps the keys to
+  // TOGGLE_ACTIVE by default, which would strip the highlight off the picked file, or mark a file
+  // the host never heard of.
+  private readonly activateOrExpand = (tree: any, node: any, $event: any): void => {
+    // A key can arrive with no node: any mouse action, a hover included, focuses the tree, and
+    // only a file click also focuses a node, so Enter after hovering a row or opening a folder
+    // dispatches with null. The library's own key actions guard the same way.
+    if (!node) {
+      return;
+    }
+    if (node.hasChildren) {
+      TREE_ACTIONS.TOGGLE_EXPANDED(tree, node, $event);
+    } else if (this.isFileSelectable) {
+      // Overriding the library's click replaced its default (TOGGLE_ACTIVE) with the emit alone,
+      // so the tree never had an active node and the clicked row looked like every other.
+      // ACTIVATE rather than TOGGLE_ACTIVE: a second click on the picked file leaves it
+      // highlighted, since the selection it emits stands either way.
+      TREE_ACTIONS.ACTIVATE(tree, node, $event);
+      this.selectedTreeNode.emit(node.data);
+    }
+  };
+
   @ViewChild("tree") tree: any;
+  @ViewChild("container") container?: ElementRef<HTMLElement>;
 
   @Output()
   setCoverImage = new EventEmitter<string>();
@@ -115,15 +144,8 @@ export class UserDatasetVersionFiletreeComponent implements AfterViewInit {
     useVirtualScroll: true,
     nodeHeight: this.TREE_NODE_HEIGHT_PX,
     actionMapping: {
-      mouse: {
-        click: (tree: any, node: any, $event: any) => {
-          if (node.hasChildren) {
-            TREE_ACTIONS.TOGGLE_EXPANDED(tree, node, $event);
-          } else {
-            this.selectedTreeNode.emit(node.data);
-          }
-        },
-      },
+      mouse: { click: this.activateOrExpand },
+      keys: { [KEYS.ENTER]: this.activateOrExpand, [KEYS.SPACE]: this.activateOrExpand },
     },
   };
 
@@ -143,6 +165,19 @@ export class UserDatasetVersionFiletreeComponent implements AfterViewInit {
     if (this.isExpandAllAfterViewInit) {
       this.tree.treeModel.expandAll();
     }
+    // Re-measure once a tree created hidden, e.g. in an inactive tab, is shown.
+    if (this.container) {
+      this.resizeObserver = new ResizeObserver(() => this.ngZone.run(() => this.remeasureViewport()));
+      this.resizeObserver.observe(this.container.nativeElement);
+    }
+  }
+
+  ngOnDestroy(): void {
+    this.resizeObserver?.disconnect();
+  }
+
+  private remeasureViewport(): void {
+    setTimeout(() => this.tree?.sizeChanged(), TREE_VIEWPORT_REMEASURE_DELAY_MS);
   }
 
   isImageFile(fileName: string): boolean {

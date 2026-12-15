@@ -30,7 +30,6 @@ export enum EntityType {
   Workflow = "workflow",
   Dataset = "dataset",
   Model = "model",
-  File = "file",
   ComputingUnit = "computing-unit",
 }
 
@@ -38,7 +37,6 @@ export enum ActionType {
   View = "view",
   Like = "like",
   Clone = "clone",
-  Unlike = "unlike",
 }
 
 export type LikedStatus = {

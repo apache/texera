@@ -17,11 +17,12 @@
 # under the License.
 
 """Diff actually-bundled deps against LICENSE-binary for one ecosystem
-(jar | npm | agent-npm | python). Exits non-zero on drift.
+(jar | npm | react-npm | agent-npm | python). Exits non-zero on drift.
 
 Usage:
   check_binary_deps.py jar       <dist-lib-dir-1> [<dist-lib-dir-2> ...]
   check_binary_deps.py npm       <path-to-frontend-3rdpartylicenses.json>
+  check_binary_deps.py react-npm <path-to-frontend-react-3rdpartylicenses.json>
   check_binary_deps.py agent-npm <path-to-agent-service-3rdpartylicenses.json>
   check_binary_deps.py python    <path-to-pip-licenses.csv>
 
@@ -52,16 +53,27 @@ PER_MODULE_LICENSE_BINARIES: list[str] = [
     "workflow-compiling-service/LICENSE-binary",
     "computing-unit-managing-service/LICENSE-binary",
     "notebook-migration-service/LICENSE-binary",
+    "result-service/LICENSE-binary",
     "amber/LICENSE-binary-java",
     "amber/LICENSE-binary-python",
     "frontend/LICENSE-binary",
+    "frontend-react/LICENSE-binary",
     "agent-service/LICENSE-binary",
 ]
+
+# Maps each npm bundle kind to its label; matching ECO_HEADERS must appear in
+# concat_license_binary.SUBSECTION_ORDER.
+NPM_BUNDLES = {
+    "npm":       "npm packages",
+    "react-npm": "frontend-react npm packages",
+    "agent-npm": "agent-service npm packages",
+}
 
 # Primary requirement files used to mark deps as "direct" (vs. transitive).
 PRIMARY_REQUIREMENTS = {
     "python":    ["amber/requirements.txt", "amber/operator-requirements.txt"],
     "npm":       ["frontend/package.json"],
+    "react-npm": ["frontend-react/package.json"],
     "agent-npm": ["agent-service/package.json"],
     # All SBT files in the repo are scanned for libraryDependencies entries.
 }
@@ -101,13 +113,15 @@ ECO_HEADERS = {
     "jar":       "Scala/Java jars:",
     "python":    "Python packages:",
     "npm":       "Angular / npm packages",
+    "react-npm": "React / npm packages",
     "agent-npm": "Agent service npm packages",
 }
 
 # Used to point the user at a concrete file in the failure report when --license-binary is
-# not passed (npm / agent-npm / python CI invocations don't pass it).
+# not passed (the npm bundles' and python's CI invocations don't pass it).
 DEFAULT_TARGET_FILE = {
     "npm":       "frontend/LICENSE-binary",
+    "react-npm": "frontend-react/LICENSE-binary",
     "agent-npm": "agent-service/LICENSE-binary",
     "python":    "amber/LICENSE-binary-python",
     "jar":       "amber/LICENSE-binary-java",
@@ -143,7 +157,7 @@ def load_direct_python() -> set[str]:
             continue
         for raw in p.read_text().splitlines():
             line = raw.strip()
-            if not line or line.startswith("#") or line.startswith("-"):
+            if not line or line.startswith(("#", "-")):
                 # `-`-prefixed lines are pip flags (--extra-index-url, -r, ...).
                 continue
             # Strip env markers, extras, and version specifiers; we only
@@ -190,8 +204,7 @@ def load_direct_jar_artifacts() -> set[str]:
             except OSError:
                 continue
             for m in SBT_DEP.finditer(text):
-                _group, _sep, artifact, _version = m.groups()
-                direct.add(artifact)
+                direct.add(m.group(3))  # artifact ID in the sbt dependency declaration
     return direct
 
 
@@ -219,7 +232,7 @@ def parse_prose(path: Path, ecosystem: str) -> set[str]:
         if matched_header:
             continue
 
-        if stripped.startswith("=====") or stripped.startswith("-----"):
+        if stripped.startswith(("=====", "-----")):
             current_eco = None
             continue
 
@@ -230,7 +243,7 @@ def parse_prose(path: Path, ecosystem: str) -> set[str]:
             m = JAR_BULLET.match(raw)
             if m:
                 claims.add(m.group(1))
-        elif ecosystem in ("npm", "agent-npm"):
+        elif ecosystem in NPM_BUNDLES:
             m = NPM_BULLET.match(raw)
             if m:
                 claims.add(f"{m.group(1)}@{m.group(2)}")
@@ -263,9 +276,11 @@ def collect_jars(lib_dirs) -> set[str]:
 def collect_npm(path: Path) -> tuple[set[str], dict[str, str]]:
     """3rdpartylicenses.json emitted by license-webpack-plugin (configured in
     frontend/custom-webpack.config.js): a JSON array of {name, version, license}
-    entries scoped to the actual webpack bundle. Returns (items, licenses)
-    where items is the set of '<name>@<version>' keys and licenses maps each
-    key to its declared license string (when present)."""
+    entries scoped to the actual webpack bundle. Vite's build.license (configured
+    in frontend-react/vite.config.ts) writes the same shape using 'identifier'
+    instead of 'license'. Returns (items, licenses) where items is the set of
+    '<name>@<version>' keys and licenses maps each key to its declared license
+    string (when present)."""
     data = json.loads(path.read_text())
     items: set[str] = set()
     licenses: dict[str, str] = {}
@@ -276,7 +291,7 @@ def collect_npm(path: Path) -> tuple[set[str], dict[str, str]]:
             continue
         key = f"{name}@{version}"
         items.add(key)
-        lic = e.get('license')
+        lic = e.get('license') or e.get('identifier')
         if isinstance(lic, str) and lic.strip():
             licenses[key] = lic.strip()
     return items, licenses
@@ -423,16 +438,16 @@ def report(
             print(_added_line(a))
         print()
         print("ACTION REQUIRED")
-        print(f"  1. Verify each dep's license is ASF Category A or B.")
+        print("  1. Verify each dep's license is ASF Category A or B.")
         if target_file:
             print(f"  2. Add a bullet for each dep above to {target_file}")
-            print(f"     under the matching license section (see existing")
+            print("     under the matching license section (see existing")
             print(f"     '{kind}-compatible token' bullets for format).")
         else:
-            print(f"  2. Add a bullet in the matching per-module LICENSE-binary")
-            print(f"     under the matching license section (see existing")
+            print("  2. Add a bullet in the matching per-module LICENSE-binary")
+            print("     under the matching license section (see existing")
             print(f"     '{kind}-compatible token' bullets for format).")
-        print(f"  3. If an upstream NOTICE must be bubbled up, add to NOTICE-binary.")
+        print("  3. If an upstream NOTICE must be bubbled up, add to NOTICE-binary.")
         print()
         rc = 1
 
@@ -445,8 +460,8 @@ def report(
         if target_file:
             print(f"  1. Remove the matching bullet / token from {target_file}.")
         else:
-            print(f"  1. Remove the matching bullet / token from the per-module LICENSE-binary.")
-        print(f"  2. Remove any matching attribution from NOTICE-binary.")
+            print("  1. Remove the matching bullet / token from the per-module LICENSE-binary.")
+        print("  2. Remove any matching attribution from NOTICE-binary.")
         print()
         rc = 1
 
@@ -465,10 +480,10 @@ def report(
         print("ACTION REQUIRED")
         if target_file:
             print(f"  Update {target_file} to match the bundled versions. Direct")
-            print(f"  deps always block CI — a version bump may carry license changes.")
+            print("  deps always block CI — a version bump may carry license changes.")
         else:
-            print(f"  Update LICENSE-binary to match the bundled versions. Direct deps")
-            print(f"  always block CI — a version bump may carry license changes.")
+            print("  Update LICENSE-binary to match the bundled versions. Direct deps")
+            print("  always block CI — a version bump may carry license changes.")
         print()
         rc = 1
 
@@ -477,8 +492,8 @@ def report(
             print(f"DRIFT (transitive, informational) {label}:")
             for entry in sorted(drift_transitive):
                 print(_fmt_drift(entry))
-            print(f"  (--ignore-transitive-version is set; nightly exact-match")
-            print(f"   check on main is responsible for refreshing these.)")
+            print("  (--ignore-transitive-version is set; nightly exact-match")
+            print("   check on main is responsible for refreshing these.)")
             print()
         else:
             print(f"DRIFT (transitive) {label} — claimed versions differ from bundled:")
@@ -489,9 +504,9 @@ def report(
             if target_file:
                 print(f"  Update {target_file} to match the bundled versions, or rerun")
             else:
-                print(f"  Update LICENSE-binary to match the bundled versions, or rerun")
-            print(f"  with --ignore-transitive-version to treat transitive drift as")
-            print(f"  informational.")
+                print("  Update LICENSE-binary to match the bundled versions, or rerun")
+            print("  with --ignore-transitive-version to treat transitive drift as")
+            print("  informational.")
             print()
             rc = 1
 
@@ -563,7 +578,7 @@ def diff_jars(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=["jar", "npm", "agent-npm", "python"])
+    ap.add_argument("kind", choices=["jar", *NPM_BUNDLES, "python"])
     ap.add_argument("inputs", nargs="+")
     ap.add_argument(
         "--license-binary",
@@ -608,26 +623,16 @@ def main() -> int:
             print(f"OK: {len(reality)} JVM jars match LICENSE-binary.")
         return rc
 
-    if args.kind == "npm":
-        claimed = parse_prose(lb, "npm")
+    if args.kind in NPM_BUNDLES:
+        label = NPM_BUNDLES[args.kind]
+        claimed = parse_prose(lb, args.kind)
         reality, lic_map = collect_npm(Path(args.inputs[0]))
-        direct = load_direct_npm("frontend/package.json")
+        direct = load_direct_npm(PRIMARY_REQUIREMENTS[args.kind][0])
         added, stale, dd, dt = diff_simple(_index_npm(claimed), _index_npm(reality), direct, joiner="@")
-        rc = report(added, stale, dd, dt, "npm packages", "npm",
+        rc = report(added, stale, dd, dt, label, args.kind,
                     args.ignore_transitive_version, licenses=lic_map, target_file=target_file)
         if rc == 0:
-            print(f"OK: {len(reality)} npm packages match LICENSE-binary.")
-        return rc
-
-    if args.kind == "agent-npm":
-        claimed = parse_prose(lb, "agent-npm")
-        reality, lic_map = collect_npm(Path(args.inputs[0]))
-        direct = load_direct_npm("agent-service/package.json")
-        added, stale, dd, dt = diff_simple(_index_npm(claimed), _index_npm(reality), direct, joiner="@")
-        rc = report(added, stale, dd, dt, "agent-service npm packages", "agent-npm",
-                    args.ignore_transitive_version, licenses=lic_map, target_file=target_file)
-        if rc == 0:
-            print(f"OK: {len(reality)} agent-service npm packages match LICENSE-binary.")
+            print(f"OK: {len(reality)} {label} match LICENSE-binary.")
         return rc
 
     if args.kind == "python":

@@ -73,7 +73,7 @@ import java.time.Instant
   * Its `TexeraWebsocketEventTypeMap` keys include `HeartBeatResponse`,
   * `WorkflowStateEvent`, `OperatorStatisticsUpdateEvent`, `WebResultUpdateEvent`,
   * `WorkflowErrorEvent`, `ConsoleUpdateEvent`, `PaginatedResultEvent`,
-  * `CacheStatusUpdateEvent`, `PythonExpressionEvaluateResponse`,
+  * `PythonExpressionEvaluateResponse`,
   * `WorkerAssignmentUpdateEvent`, `ModifyLogicResponse`, `ModifyLogicCompletedEvent`,
   * `ExecutionDurationUpdateEvent`, `ClusterStatusUpdateEvent`, `RegionUpdateEvent` and
   * `RegionStateEvent`. Renaming a Scala event class compiles fine on both sides and
@@ -123,7 +123,10 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     numWorkers = 17L,
     aggregatedDataProcessingTime = 18L,
     aggregatedControlProcessingTime = 19L,
-    aggregatedIdleTime = 20L
+    aggregatedIdleTime = 20L,
+    // Non-default on purpose: the symmetric round trip below only pins this
+    // field on the wire if a drop would change the value read back.
+    reusedFromCache = true
   )
 
   private val resultRow = objectMapper.createObjectNode().put("city", "Irvine")
@@ -135,17 +138,19 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     "WorkflowStateEvent" -> WorkflowStateEvent("Running"),
     "OperatorStatisticsUpdateEvent" -> OperatorStatisticsUpdateEvent(Map("op-stats" -> metrics)),
     "WebResultUpdateEvent" -> WebResultUpdateEvent(
+      26L,
       Map("op-page" -> WebPaginationUpdate(PaginationMode(), 7L, List(1, 3))),
       Map("op-page" -> Map("city" -> Map[String, Any]("distinct" -> 2)))
     ),
     "ConsoleUpdateEvent" -> ConsoleUpdateEvent("op-console", Seq(consoleMessage)),
-    "CacheStatusUpdateEvent" -> CacheStatusUpdateEvent(Map("op-cache" -> "cache valid")),
     "PaginatedResultEvent" -> PaginatedResultEvent(
       "req-1",
       "op-2",
       3,
       List(resultRow),
-      List(new Attribute("city", AttributeType.STRING))
+      List(new Attribute("city", AttributeType.STRING)),
+      1,
+      40
     ),
     "PythonExpressionEvaluateResponse" -> PythonExpressionEvaluateResponse(
       "len(tuple_)",
@@ -185,7 +190,6 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     "OperatorStatisticsUpdateEvent",
     "WebResultUpdateEvent",
     "ConsoleUpdateEvent",
-    "CacheStatusUpdateEvent",
     "PaginatedResultEvent",
     "PythonExpressionEvaluateResponse",
     "WorkerAssignmentUpdateEvent",
@@ -244,7 +248,6 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
       "HeartBeatResponse",
       "WorkflowStateEvent",
       "OperatorStatisticsUpdateEvent",
-      "CacheStatusUpdateEvent",
       "PaginatedResultEvent",
       "PythonExpressionEvaluateResponse",
       "WorkerAssignmentUpdateEvent",
@@ -266,7 +269,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     // subsumes NON_NULL but is NOT NON_EMPTY.
     // The Angular WorkflowResultUpdateEvent reads `updates` and `tableStats`
     // unconditionally, so tightening the inclusion rule would break the result panel.
-    val json = objectMapper.readTree(write(WebResultUpdateEvent(Map.empty, Map.empty)))
+    val json = objectMapper.readTree(write(WebResultUpdateEvent(27L, Map.empty, Map.empty)))
     json.get("type").asText() shouldBe "WebResultUpdateEvent"
     json.has("updates") shouldBe true
     json.get("updates").isObject shouldBe true
@@ -275,12 +278,21 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     json.get("tableStats").size() shouldBe 0
   }
 
+  it should "carry the id of the execution its updates belong to" in {
+    // The browser reads that execution's pages from result-service by this id, under the name the
+    // Angular WorkflowResultUpdateEvent declares.
+    val json = objectMapper.readTree(write(WebResultUpdateEvent(28L, Map.empty, Map.empty)))
+    json.get("executionId").isIntegralNumber shouldBe true
+    json.get("executionId").asLong() shouldBe 28L
+  }
+
   it should "tag each nested WebResultUpdate mode with its @JsonTypeName" in {
     // WebOutputMode has its own @JsonTypeInfo(Id.NAME) with @JsonTypeName on each
     // subtype, so the nested "type" is the annotated name, not the class name.
     val paginated = objectMapper.readTree(
       write(
         WebResultUpdateEvent(
+          29L,
           Map("op-page" -> WebPaginationUpdate(PaginationMode(), 7L, List(1, 3))),
           Map.empty
         )
@@ -294,6 +306,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     val delta = objectMapper.readTree(
       write(
         WebResultUpdateEvent(
+          30L,
           Map("op-delta" -> WebDataUpdate(SetDeltaMode(), List.empty)),
           Map.empty
         )

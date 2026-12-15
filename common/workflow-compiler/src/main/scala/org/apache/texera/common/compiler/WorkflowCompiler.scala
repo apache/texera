@@ -19,24 +19,37 @@
 
 package org.apache.texera.common.compiler
 
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.google.protobuf.timestamp.Timestamp
 import com.typesafe.scalalogging.{LazyLogging, Logger}
 import org.apache.texera.common.compiler.WorkflowCompiler.{
   collectOutputSchemaFromPhysicalPlan,
-  convertErrorListToWorkflowFatalErrorMap
+  convertErrorListToWorkflowFatalErrorMap,
+  inputsFromDifferentLoops,
+  normalizeStateReferences,
+  unbindableStateReferences
 }
 import org.apache.texera.common.compiler.model.{LogicalPlan, LogicalPlanPojo}
+import org.apache.texera.amber.core.executor.OpExecWithCode
+import org.apache.texera.amber.core.state.StateReferencing.{
+  literalReferences,
+  noLoopVariableReferences
+}
+import org.apache.texera.amber.core.storage.ScanFileResolver
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
   GlobalPortIdentity,
   PhysicalLink,
+  PhysicalOp,
   PhysicalPlan,
   PortIdentity,
   WorkflowContext
 }
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.operator.{LogicalOp, LoopVariableBinding, PythonOperatorDescriptor}
+import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.StackTraceUtils.getStackTraceWithAllCauses
 
 import java.time.Instant
@@ -71,6 +84,160 @@ object WorkflowCompiler {
     }
     opIdToError.toMap
   }
+
+  /**
+    * Makes `logicalOp`'s `stateReferences` sidecar final, before its physical plan serializes it
+    * into the executor's descString. Inside a loop block it adds every whole-string `$name` value
+    * of the operator's JSON (`StateReferencing.literalReferences`), and an entry in a property that
+    * cannot hold a loop variable is an error (`referencesInNoLoopVariableProperties`). Outside
+    * every block a string such as "$AAPL" stays a literal, and a typed placeholder (the user wrote
+    * "$n" for an Int), which nothing would bind, is an error; it stays in the sidecar, so a
+    * recompile reports it too.
+    */
+  def normalizeStateReferences(logicalOp: LogicalOp, plan: LogicalPlan): Option[Throwable] =
+    if (plan.operatorsInsideLoopBlocks.contains(logicalOp.operatorIdentifier)) {
+      logicalOp.stateReferences =
+        literalReferences(objectMapper.valueToTree[ObjectNode](logicalOp)) ++
+          logicalOp.stateReferences
+      referencesInNoLoopVariableProperties(logicalOp)
+        .orElse(inputsAheadOfLoopState(logicalOp, plan))
+    } else {
+      Option.when(logicalOp.stateReferences.nonEmpty) {
+        new IllegalArgumentException(
+          s"${logicalOp.operatorInfo.userFriendlyName} refers to loop variables " +
+            s"(${formatReferences(logicalOp.stateReferences)}), but is not inside a loop block"
+        )
+      }
+    }
+
+  /**
+    * The loop state writes a loop variable into the operator's setting only once the workflow runs,
+    * but a property marked `NoLoopVariable` -- the name or type of an output column, or what an
+    * input is partitioned on -- has been built into the plan by then: from the placeholder. A
+    * Projection alias "$a" would output a column named "$a", null in every row; a SortPartitions
+    * domain would stay 0 to 0. A reference there is an error instead.
+    */
+  private def referencesInNoLoopVariableProperties(logicalOp: LogicalOp): Option[Throwable] = {
+    val references = noLoopVariableReferences(logicalOp)
+    Option.when(references.nonEmpty) {
+      val those = if (references.size == 1) "that property" else "those properties"
+      new IllegalArgumentException(
+        s"${logicalOp.operatorInfo.userFriendlyName} cannot refer to loop variables " +
+          s"(${formatReferences(references)}): its output schema or partitioning is built from " +
+          s"$those when the workflow is compiled, before the loop runs"
+      )
+    }
+  }
+
+  /**
+    * An operator holds one loop's state per nesting level. Where a side path that left a loop
+    * without passing its LoopEnd meets a path through that LoopEnd bringing another loop's state at
+    * the same level (`loopSidePathMeetings`), the two states conflict, so the run would stop there.
+    */
+  private def inputsFromDifferentLoops(logicalOp: LogicalOp, plan: LogicalPlan): Option[Throwable] =
+    Option.when(plan.loopSidePathMeetings.contains(logicalOp.operatorIdentifier)) {
+      new IllegalArgumentException(
+        s"${logicalOp.operatorInfo.userFriendlyName} is reached both through a loop's Loop End " +
+          "and by a side path that leaves that loop without passing it, so it would get the " +
+          "states of two different loops at one nesting level"
+      )
+    }
+
+  /**
+    * The first tuple fails on a loop variable its state has not written yet, and the states of
+    * the blocks around the operator come ahead of the tuples only on links from inside all of
+    * them, or from the LoopStart of the innermost. An input with any other link is an error,
+    * unless the operator reads it only after an input whose links all carry the state (a join's
+    * probe input).
+    */
+  private def inputsAheadOfLoopState(logicalOp: LogicalOp, plan: LogicalPlan): Option[Throwable] = {
+    val around = plan.enclosingLoopStarts
+    val mine = around(logicalOp.operatorIdentifier)
+    val linksByPort = plan.getUpstreamLinks(logicalOp.operatorIdentifier).groupBy(_.toPortId)
+    // A LoopStart's link carries its own block's state too.
+    def carriesOnlyState(port: PortIdentity): Boolean =
+      linksByPort
+        .get(port)
+        .exists(_.forall { link =>
+          mine.subsetOf(around.getOrElse(link.fromOpId, Set.empty) + link.fromOpId)
+        })
+    val exposed = logicalOp.operatorInfo.inputPorts.filter { input =>
+      linksByPort.contains(input.id) && !carriesOnlyState(input.id) &&
+      !input.dependencies.exists(carriesOnlyState)
+    }
+    Option.when(logicalOp.stateReferences.nonEmpty && exposed.nonEmpty) {
+      val inputs = exposed.map { input =>
+        if (input.displayName.nonEmpty) s"input '${input.displayName}'"
+        else s"input port ${input.id.id}"
+      }
+      new IllegalArgumentException(
+        s"${logicalOp.operatorInfo.userFriendlyName} refers to loop variables " +
+          s"(${formatReferences(logicalOp.stateReferences)}), but its ${inputs.mkString(" and ")} " +
+          s"${if (exposed.size == 1) "is" else "are"} fed from outside the loop block, so " +
+          "tuples from there can arrive before the loop state"
+      )
+    }
+  }
+
+  /**
+    * A reference is bound in the executor that `ExecFactory` builds from the descriptor's JSON: the
+    * state message writes the loop variable into the descriptor that executor parsed. An operator
+    * whose executor runs code instead -- a UDF, or a descriptor that generates Python from its
+    * properties, such as the sklearn operators -- never takes that path: its code is built before
+    * the loop runs. A UDF's code and properties are the user's, and nothing binds them.
+    *
+    * For a generated operator, `binding`, its `loopVariableBinding`, holds the code its physical
+    * operator runs and decides why each numeric, boolean or text reference is not bound: from that
+    * code, from copies of the descriptor, and from the input schemas once every input has one
+    * (`LoopVariableBinding.reasons`). This check only reports those reasons. When the generation
+    * failed there is no code to read, and the code-generation check reports why it failed instead.
+    *
+    * @param physicalOps the operator's own physical operators, their schemas propagated.
+    * @param binding the operator's `loopVariableBinding`, if it generates its code.
+    */
+  def unbindableStateReferences(
+      logicalOp: LogicalOp,
+      physicalOps: Iterable[PhysicalOp],
+      binding: Option[LoopVariableBinding]
+  ): Option[Throwable] = {
+    val languages = physicalOps.toSeq.map(_.opExecInitInfo).collect {
+      case OpExecWithCode(_, language) => language
+    }
+    if (logicalOp.stateReferences.isEmpty || languages.isEmpty) {
+      None
+    } else {
+      val unbound: Seq[(Iterable[String], String)] = binding match {
+        case Some(generated) if languages.forall(_ == "python") =>
+          // As the schema propagation calls it: only once every input has a schema.
+          generated.reasons(inputSchemasOf(physicalOps))
+        case _ =>
+          Seq(logicalOp.stateReferences.keys -> fixedInUdf)
+      }
+      val operator = logicalOp.operatorInfo.userFriendlyName
+      val reasons = unbound.collect {
+        case (pointers, why) if pointers.nonEmpty =>
+          s"$operator cannot refer to loop variables in " +
+            s"${pointers.toSeq.sorted.mkString(", ")} yet: $why"
+      }
+      Option.when(reasons.nonEmpty)(new UnsupportedOperationException(reasons.mkString("; ")))
+    }
+  }
+
+  // Why a reference of an operator whose executor runs code is not bound, as the error says it.
+  private val fixedInUdf = "its code and properties are fixed before the loop runs"
+
+  /** The input schemas of `physicalOps`, when every input port of theirs has one. */
+  private def inputSchemasOf(
+      physicalOps: Iterable[PhysicalOp]
+  ): Option[Map[PortIdentity, Schema]] = {
+    val ports = physicalOps.toSeq.flatMap(_.inputPorts.toSeq)
+    val schemas = ports.collect { case (port, (_, _, Right(schema))) => port -> schema }
+    Option.when(schemas.size == ports.size)(schemas.toMap)
+  }
+
+  /** A descriptor's references as the compile errors name them: `/pointer -> $name, ...`. */
+  private def formatReferences(references: Map[String, String]): String =
+    references.toSeq.sorted.map { case (pointer, name) => s"$pointer -> $$$name" }.mkString(", ")
 
   private def collectOutputSchemaFromPhysicalPlan(
       physicalPlan: PhysicalPlan,
@@ -126,9 +293,12 @@ case class WorkflowCompilationResult(
   * the other; the engine `Workflow` wrapper stays in amber as a thin adapter over
   * [[WorkflowCompilationResult]]. `outputPortsNeedingStorage` is always computed — the
   * editing-path caller simply ignores it — keeping both paths on one code path.
+  *
+  * @param fileResolver resolves scan source file names to URIs.
   */
 class WorkflowCompiler(
-    context: WorkflowContext
+    context: WorkflowContext,
+    fileResolver: ScanFileResolver
 ) extends LazyLogging {
 
   /**
@@ -151,7 +321,27 @@ class WorkflowCompiler(
         val logicalOp = logicalPlan.getOperator(logicalOpId)
         val upstreamLinks = logicalPlan.getUpstreamLinks(logicalOp.operatorIdentifier)
 
-        val subPlan = logicalOp.getPhysicalPlan(context.workflowId, context.executionId)
+        def report(error: Throwable): Unit =
+          errorList match {
+            case Some(list) => list.append((logicalOpId, error))
+            case None       => throw error
+          }
+        inputsFromDifferentLoops(logicalOp, logicalPlan).foreach(report)
+        // Before the physical plan: the descriptor serializes its sidecar into its descString.
+        normalizeStateReferences(logicalOp, logicalPlan).foreach(report)
+        // A generated operator's code is generated once, from probe values where a numeric or
+        // boolean property refers to a loop variable: its physical operator runs that code, and
+        // the check of its references below reads the same binding.
+        val (subPlan, binding) = logicalOp match {
+          case generator: PythonOperatorDescriptor =>
+            val binding = generator.loopVariableBinding
+            (
+              generator.getPhysicalPlan(context.workflowId, context.executionId, binding),
+              Some(binding)
+            )
+          case _ =>
+            (logicalOp.getPhysicalPlan(context.workflowId, context.executionId), None)
+        }
         subPlan
           .topologicalIterator()
           .map(subPlan.getOperator)
@@ -176,25 +366,26 @@ class WorkflowCompiler(
               // Add all the links to the physical plan
               physicalPlan = (externalLinks ++ internalLinks)
                 .foldLeft(physicalPlan) { (plan, link) => plan.addLink(link) }
-
-              // **Check for Python-based operator errors during code generation**
-              if (physicalOp.isPythonBased) {
-                val code = physicalOp.getCode
-                val exceptionPattern = """#EXCEPTION DURING CODE GENERATION:\s*(.*)""".r
-
-                exceptionPattern.findFirstMatchIn(code).foreach { matchResult =>
-                  val errorMessage = matchResult.group(1).trim
-                  val error =
-                    new RuntimeException(s"Operator is not configured properly: $errorMessage")
-
-                  errorList match {
-                    case Some(list) => list.append((logicalOpId, error)) // Store error and continue
-                    case None       => throw error // Throw immediately if no error list is provided
-                  }
-                }
-              }
             }
           })
+        // The operator's own physical operators, their schemas propagated: the check of its
+        // references reads their input schemas.
+        val physicalOps = subPlan.topologicalIterator().map(physicalPlan.getOperator).toList
+        // Before the code-generation check below: the first error per operator is reported, and
+        // code generated from a placeholder may fail on it with a less specific message.
+        unbindableStateReferences(logicalOp, physicalOps, binding).foreach(report)
+
+        // **Check for Python-based operator errors during code generation**
+        physicalOps.filter(_.isPythonBased).foreach { physicalOp =>
+          val code = physicalOp.getCode
+          // A failed generation leaves the marker at the very start of the code; everything after
+          // it, across all lines, is the failure message.
+          val marker = PythonOperatorDescriptor.CodeGenerationFailureMarker
+          if (code.startsWith(marker)) {
+            val errorMessage = code.drop(marker.length).trim
+            report(new RuntimeException(s"Operator is not configured properly: $errorMessage"))
+          }
+        }
 
         // convert logical operators needing storage to output ports needing storage
         subPlan
@@ -250,7 +441,7 @@ class WorkflowCompiler(
     val logicalPlan: LogicalPlan = LogicalPlan(logicalPlanPojo)
 
     // 2. resolve the file name in each scan source operator
-    logicalPlan.resolveScanSourceOpFileName(errorList)
+    logicalPlan.resolveScanSourceOpFileName(fileResolver, errorList)
 
     // 3. expand the logical plan to the physical plan, and get the output ports that need storage
     val (physicalPlan, outputPortsNeedingStorage) =

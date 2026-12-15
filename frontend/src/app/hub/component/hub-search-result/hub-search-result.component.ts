@@ -17,12 +17,10 @@
  * under the License.
  */
 
-import { AfterViewInit, Component, Input, OnInit, ViewChild } from "@angular/core";
+import { AfterViewInit, Component, OnInit, ViewChild } from "@angular/core";
 import { ActivatedRoute } from "@angular/router";
-import { NgIf } from "@angular/common";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzTooltipModule } from "ng-zorro-antd/tooltip";
 import {
   SearchResultsComponent,
   SearchResultsViewMode,
@@ -47,10 +45,8 @@ const HUB_VIEW_MODE_STORAGE_KEY = "texera.hub.dataset.viewMode";
   templateUrl: "./hub-search-result.component.html",
   styleUrls: ["./hub-search-result.component.scss"],
   imports: [
-    NgIf,
     NzButtonComponent,
     NzIconDirective,
-    NzTooltipModule,
     SortButtonComponent,
     FiltersComponent,
     SearchResultsComponent,
@@ -68,13 +64,12 @@ export class HubSearchResultComponent implements OnInit, AfterViewInit {
 
   /**
    * Datasets and models are the versioned resources: neither carries a modified or execution time,
-   * and both are worth browsing as cards because both have a cover image.
+   * so they sort differently from workflows (see the sort button and ngOnInit).
    */
   public get isVersionedResource(): boolean {
     return this.entityType === EntityType.Dataset || this.entityType === EntityType.Model;
   }
 
-  public searchKeywords: string[] = [];
   currentUid = this.userService.getCurrentUser()?.uid;
   public viewMode: SearchResultsViewMode = localStorage.getItem(HUB_VIEW_MODE_STORAGE_KEY) === "card" ? "card" : "list";
 
@@ -103,7 +98,6 @@ export class HubSearchResultComponent implements OnInit, AfterViewInit {
   }
   private masterFilterList: ReadonlyArray<string> | null = null;
 
-  @Input() public accessLevel?: string = undefined;
   public sortMethod = SortMethod.EditTimeDesc;
   lastSortMethod: SortMethod | null = null;
 
@@ -155,7 +149,6 @@ export class HubSearchResultComponent implements OnInit, AfterViewInit {
     }
     this.lastSortMethod = this.sortMethod;
     this.masterFilterList = this.filters.masterFilterList;
-    this.searchKeywords = this.filters.getSearchKeywords();
     let filterParams = this.filters.getSearchFilterParameters();
 
     this.searchResultsComponent.reset((start, count) => {

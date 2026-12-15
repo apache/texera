@@ -67,8 +67,6 @@ private[storage] class IcebergTableWriter[T](
   private val buffer = new ArrayBuffer[T]()
   // Incremental filename index, incremented each time a new buffer is flushed
   private var filenameIdx = 0
-  // Incremental record ID, incremented for each record
-  private var recordId = 0
 
   override val bufferSize: Int = StorageConfig.icebergTableCommitBatchSize
 
@@ -89,14 +87,6 @@ private[storage] class IcebergTableWriter[T](
     if (buffer.size >= bufferSize) {
       flushBuffer()
     }
-  }
-
-  /**
-    * Remove a single item from the buffer.
-    * @param item the item to remove from the buffer.
-    */
-  override def removeOne(item: T): Unit = {
-    buffer -= item
   }
 
   /**
@@ -146,9 +136,5 @@ private[storage] class IcebergTableWriter[T](
   /**
     * Close the writer, ensuring any remaining buffered items are flushed.
     */
-  override def close(): Unit = {
-    if (buffer.nonEmpty) {
-      flushBuffer()
-    }
-  }
+  override def close(): Unit = flushBuffer()
 }

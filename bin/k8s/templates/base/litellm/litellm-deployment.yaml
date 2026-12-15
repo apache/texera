@@ -32,7 +32,15 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.litellm.name }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.litellm.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
+      {{- if .Values.global.texeraMicroServiceRuntimeClass }}
+      runtimeClassName: {{ .Values.global.texeraMicroServiceRuntimeClass | quote }}
+      {{- end }}
       containers:
         - name: {{ .Values.litellm.name }}
           image: {{ .Values.litellm.image }}

@@ -30,14 +30,21 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-computing-unit-master-prepuller
+      {{- if .Values.workflowComputingUnitPool.prepullerPodAnnotations }}
+      annotations:
+        {{- toYaml .Values.workflowComputingUnitPool.prepullerPodAnnotations | nindent 8 }}
+      {{- end }}
     spec:
+      {{- if .Values.global.texeraMicroServiceRuntimeClass }}
+      runtimeClassName: {{ .Values.global.texeraMicroServiceRuntimeClass | quote }}
+      {{- end }}      
       restartPolicy: Always
       tolerations:
         - operator: "Exists"
       initContainers:
         - name: prepuller
           image: {{ .Values.texera.imageRegistry }}/{{ .Values.workflowComputingUnitPool.imageName }}:{{ .Values.texera.imageTag }}
-          imagePullPolicy: Always
+          imagePullPolicy: {{ .Values.texeraImages.pullPolicy }}
           command: ["sh", "-c", "true"]
       containers:
         - name: pause

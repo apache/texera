@@ -19,9 +19,11 @@
 
 package org.apache.texera.amber.engine.architecture.worker.managers
 
-import org.apache.texera.amber.core.executor.OperatorExecutor
-import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
-import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
+import org.apache.texera.amber.core.virtualidentity.{
+  ActorVirtualIdentity,
+  ChannelIdentity,
+  EmbeddedControlMessageIdentity
+}
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -31,17 +33,11 @@ class WorkerManagersSpec extends AnyFlatSpec {
   // StatisticsManager
   // ---------------------------------------------------------------------------
 
-  // Minimal OperatorExecutor instance — StatisticsManager.getStatistics ignores
-  // its argument today, so any concrete impl works.
-  private val nullExec: OperatorExecutor = new OperatorExecutor {
-    override def processTuple(t: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
-  }
-
   "StatisticsManager" should "default all counters to zero" in {
     val sm = new StatisticsManager()
     assert(sm.getInputTupleCount == 0L)
     assert(sm.getOutputTupleCount == 0L)
-    val s = sm.getStatistics(nullExec)
+    val s = sm.getStatistics()
     assert(s.inputTupleMetrics.isEmpty)
     assert(s.outputTupleMetrics.isEmpty)
     assert(s.dataProcessingTime == 0L)
@@ -57,7 +53,7 @@ class WorkerManagersSpec extends AnyFlatSpec {
     sm.increaseInputStatistics(PortIdentity(1), 25)
     assert(sm.getInputTupleCount == 3L)
     val byPort = sm
-      .getStatistics(nullExec)
+      .getStatistics()
       .inputTupleMetrics
       .map(m => m.portId -> (m.tupleMetrics.count, m.tupleMetrics.size))
       .toMap
@@ -79,7 +75,7 @@ class WorkerManagersSpec extends AnyFlatSpec {
     sm.increaseOutputStatistics(PortIdentity(1), 25)
     assert(sm.getOutputTupleCount == 3L)
     val byPort = sm
-      .getStatistics(nullExec)
+      .getStatistics()
       .outputTupleMetrics
       .map(m => m.portId -> (m.tupleMetrics.count, m.tupleMetrics.size))
       .toMap
@@ -98,7 +94,7 @@ class WorkerManagersSpec extends AnyFlatSpec {
     val sm = new StatisticsManager()
     sm.increaseDataProcessingTime(100)
     sm.increaseDataProcessingTime(50)
-    assert(sm.getStatistics(nullExec).dataProcessingTime == 150L)
+    assert(sm.getStatistics().dataProcessingTime == 150L)
     assertThrows[IllegalArgumentException] {
       sm.increaseDataProcessingTime(-1)
     }
@@ -108,7 +104,7 @@ class WorkerManagersSpec extends AnyFlatSpec {
     val sm = new StatisticsManager()
     sm.increaseControlProcessingTime(20)
     sm.increaseControlProcessingTime(40)
-    assert(sm.getStatistics(nullExec).controlProcessingTime == 60L)
+    assert(sm.getStatistics().controlProcessingTime == 60L)
     assertThrows[IllegalArgumentException] {
       sm.increaseControlProcessingTime(-1)
     }
@@ -120,7 +116,7 @@ class WorkerManagersSpec extends AnyFlatSpec {
     sm.increaseDataProcessingTime(200L)
     sm.increaseControlProcessingTime(100L)
     sm.updateTotalExecutionTime(2000L)
-    val s = sm.getStatistics(nullExec)
+    val s = sm.getStatistics()
     assert(s.dataProcessingTime == 200L)
     assert(s.controlProcessingTime == 100L)
     assert(s.idleTime == 2000L - 1000L - 200L - 100L)
@@ -171,7 +167,7 @@ class WorkerManagersSpec extends AnyFlatSpec {
   import org.apache.texera.amber.engine.architecture.logreplay.OrderEnforcer
   import org.apache.texera.amber.engine.architecture.messaginglayer.{AmberFIFOChannel, InputGateway}
   import org.apache.texera.amber.engine.architecture.worker.{
-    BackpressurePause,
+    ECMPause,
     OperatorLogicPause,
     PauseManager,
     UserPause
@@ -241,9 +237,9 @@ class WorkerManagersSpec extends AnyFlatSpec {
     val (gw, a, _, _) = newGateway()
     val pm = new PauseManager(workerId, gw)
     pm.pause(UserPause)
-    pm.pause(BackpressurePause)
+    pm.pause(OperatorLogicPause)
     pm.resume(UserPause)
-    // backpressure still pausing → channels stay disabled
+    // operator-logic pause still active → channels stay disabled
     assert(pm.isPaused)
     assert(!a.isEnabled)
   }
@@ -262,10 +258,10 @@ class WorkerManagersSpec extends AnyFlatSpec {
     val (gw, a, b, _) = newGateway()
     val pm = new PauseManager(workerId, gw)
     pm.pauseInputChannel(OperatorLogicPause, List(dataA))
-    pm.pauseInputChannel(BackpressurePause, List(dataB))
+    pm.pauseInputChannel(ECMPause(EmbeddedControlMessageIdentity("ecm-b")), List(dataB))
     pm.resume(OperatorLogicPause)
     // dataA's only specific pause was OperatorLogicPause → re-enabled.
-    // dataB still has BackpressurePause → still disabled.
+    // dataB still has its ECMPause → still disabled.
     assert(a.isEnabled)
     assert(!b.isEnabled)
   }

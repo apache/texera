@@ -23,7 +23,7 @@ import { LogicalPort, Point } from "../../../types/workflow-common.interface";
 import * as joint from "jointjs";
 import * as dagre from "dagre";
 import * as graphlib from "graphlib";
-import { ObservableContextManager } from "src/app/common/util/context";
+import { ContextManager } from "src/app/common/util/context";
 import { Coeditor, User } from "../../../../common/type/user";
 import { operatorCoeditorChangedPropertyClass, operatorCoeditorEditingClass } from "../../joint-ui/joint-ui.service";
 import { HeatmapView } from "../../heatmap/heatmap-scoring";
@@ -31,42 +31,28 @@ import { dia } from "jointjs/types/joint";
 import * as _ from "lodash";
 import Selectors = dia.Cell.Selectors;
 
-type linkIDType = { linkID: string };
-
-type JointModelEventInfo = {
-  add: boolean;
-  merge: boolean;
-  remove: boolean;
-  changes: {
-    added: joint.dia.Cell[];
-    merged: joint.dia.Cell[];
-    removed: joint.dia.Cell[];
-  };
-};
-
-// argument type of callback event on a JointJS Model,
-// which is a 3-element tuple:
-// 1. the JointJS model (Cell) of the event
-// 2 and 3. additional information of the event
-type JointModelEvent = [joint.dia.Cell, { graph: joint.dia.Graph; models: joint.dia.Cell[] }, JointModelEventInfo];
+// JointJS add/remove put the cell in the first event slot.
+type JointModelEvent = [joint.dia.Cell, ...unknown[]];
 
 type JointLinkChangeEvent = [joint.dia.Link, { x: number; y: number }, { ui: boolean; updateConnectionOnly: boolean }];
 
 type JointPositionChangeEvent = [joint.dia.Element, { x: number; y: number }];
+
+const RESULT_PREVIEW_SETTING_KEY = "result-preview-on-hover";
 
 type PositionInfo = {
   currPos: Point;
   lastPos: Point | undefined;
 };
 
-export type JointHighlights = Readonly<{
+type JointHighlights = Readonly<{
   operators: readonly string[];
   links: readonly string[];
   commentBoxes: readonly string[];
   ports: readonly LogicalPort[];
 }>;
 
-export type JointGraphContextType = Readonly<{
+type JointGraphContextType = Readonly<{
   async: boolean;
 }>;
 const DefaultContext: JointGraphContextType = {
@@ -95,6 +81,11 @@ export class JointGraphWrapper {
   // zoom diff represents the ratio that is zoom in/out everytime, for clicking +/- buttons or using mousewheel
   public static readonly ZOOM_CLICK_DIFF: number = 0.05;
   public static readonly INIT_ZOOM_VALUE: number = 1;
+  /**
+   * The JointJS batch a drag runs while it moves the rest of the selection, and the comment boxes anchored
+   * to moved operators, along with the dragged element. Connectors are redrawn once, when it stops.
+   */
+  public static readonly MOVE_ALONG_BATCH = "texera:move-along";
 
   public static readonly ZOOM_MINIMUM: number = 0.7;
   public static readonly ZOOM_MAXIMUM: number = 1.3;
@@ -114,6 +105,10 @@ export class JointGraphWrapper {
   // main canvas and the mini-map.
   private heatmapViewStream = new BehaviorSubject<HeatmapView | null>(null);
 
+  // Whether hovering an operator previews its result (Layers > Result preview). On unless the
+  // user turned it off, which this browser remembers.
+  private resultPreviewEnabled = localStorage.getItem(RESULT_PREVIEW_SETTING_KEY) !== "false";
+
   private elementPositions: Map<string, PositionInfo> = new Map<string, PositionInfo>();
   private listenPositionChange: boolean = true;
 
@@ -128,10 +123,6 @@ export class JointGraphWrapper {
   private jointOperatorHighlightStream = new Subject<readonly string[]>();
   // event stream of un-highlighting an operator
   private jointOperatorUnhighlightStream = new Subject<readonly string[]>();
-  // event stream of highlighting a group
-  private jointGroupHighlightStream = new Subject<readonly string[]>();
-  // event stream of un-highlighting a group
-  private jointGroupUnhighlightStream = new Subject<readonly string[]>();
   // event stream of highlighing a link
   private jointLinkHighlightStream = new Subject<readonly string[]>();
   // event stream of unhighlighing a link
@@ -152,18 +143,9 @@ export class JointGraphWrapper {
   // event stream of restoring zoom / offset default of the jointJS paper
   private restorePaperOffsetSubject: Subject<void> = new Subject<void>();
 
-  // event stream of showing the breakpoint button of a link
-  private jointLinkBreakpointShowStream = new Subject<linkIDType>();
-  // event stream of hiding the breakpoint button of a link
-  private jointLinkBreakpointHideStream = new Subject<linkIDType>();
   // the currently highlighted links' ids
   private currentHighlightedLinks: string[] = [];
-  // the linkIDs of those links with a breakpoint
-
   private currentHighlightedPorts: LogicalPort[] = [];
-  // the IDs of ports currently being edited
-  private linksWithBreakpoints: string[] = [];
-
   // current zoom ratio
   private zoomRatio: number = JointGraphWrapper.INIT_ZOOM_VALUE;
 
@@ -212,6 +194,16 @@ export class JointGraphWrapper {
     return paper;
   }
 
+  /**
+   * Forget `paper` as the context's attached paper, if it still is. Called by the editor that
+   * built it, on destroy, before removing it. A no-op when a newer paper has already been attached,
+   * which is the usual order when the two views of a workflow hand over: the arriving editor
+   * attaches its paper before the departing one is destroyed.
+   */
+  public detachMainJointPaper(paper: joint.dia.Paper | undefined): void {
+    this.jointGraphContext.detachPaper(paper);
+  }
+
   public getMainJointPaper(): joint.dia.Paper {
     return this.mainPaper;
   }
@@ -248,6 +240,15 @@ export class JointGraphWrapper {
 
   public getHeatmapViewStream(): Observable<HeatmapView | null> {
     return this.heatmapViewStream.asObservable();
+  }
+
+  public setResultPreviewEnabled(enabled: boolean): void {
+    this.resultPreviewEnabled = enabled;
+    localStorage.setItem(RESULT_PREVIEW_SETTING_KEY, String(enabled));
+  }
+
+  public isResultPreviewEnabled(): boolean {
+    return this.resultPreviewEnabled;
   }
 
   /**
@@ -480,13 +481,6 @@ export class JointGraphWrapper {
   }
 
   /**
-   * get the ids of all the links that have a breakpoint
-   */
-  public getLinkIDsWithBreakpoint(): readonly string[] {
-    return this.linksWithBreakpoints;
-  }
-
-  /**
    * get the event stream of a link being highlighted.
    */
   public getLinkHighlightStream(): Observable<readonly string[]> {
@@ -498,35 +492,6 @@ export class JointGraphWrapper {
    */
   public getLinkUnhighlightStream(): Observable<readonly string[]> {
     return this.jointLinkUnhighlightStream.pipe(this.jointGraphContext.bufferWhileAsync);
-  }
-
-  /**
-   * get the event stream of showing the breakpoint button of a link
-   */
-  public getLinkBreakpointShowStream(): Observable<linkIDType> {
-    return this.jointLinkBreakpointShowStream.asObservable();
-  }
-
-  /**
-   * get the event stream of hiding the breakpoint button of a link
-   */
-  public getLinkBreakpointHideStream(): Observable<linkIDType> {
-    return this.jointLinkBreakpointHideStream.asObservable();
-  }
-
-  /**
-   * Gets the event stream of an operator being dragged.
-   */
-  public getJointGroupHighlightStream(): Observable<readonly string[]> {
-    return this.jointGroupHighlightStream.pipe(this.jointGraphContext.bufferWhileAsync);
-  }
-
-  /**
-   * Gets the event stream of a group being unhighlighted.
-   * The group could be unhighlighted because it's deleted.
-   */
-  public getJointGroupUnhighlightStream(): Observable<readonly string[]> {
-    return this.jointGroupUnhighlightStream.asObservable().pipe(this.jointGraphContext.bufferWhileAsync);
   }
 
   public getJointCommentBoxHighlightStream(): Observable<readonly string[]> {
@@ -625,9 +590,51 @@ export class JointGraphWrapper {
     return this.zoomRatio;
   }
 
-  public autoLayoutJoint(): void {
+  /**
+   * Lays out the graph left to right with dagre.
+   *
+   * Comment boxes anchored to an operator are not laid out on their own: the operator is laid out as
+   * the bounding box of itself and its anchored comment boxes, so that nothing is placed on top of
+   * them, and the comment boxes are then put back at their offsets from the operator. agent-service's
+   * autoLayoutWorkflow (agent-service/src/agent/util/auto-layout.ts) mirrors this; change both together.
+   *
+   * @param anchoredCommentBoxIDs the IDs of the comment boxes anchored to each operator, by operator ID
+   * @param isSpacedFor whether the layout makes room for an anchored comment box. One it does not (say,
+   *  one far from its operator) still keeps its offset, but does not widen its operator's node.
+   */
+  public autoLayoutJoint(
+    anchoredCommentBoxIDs: ReadonlyMap<string, readonly string[]> = new Map(),
+    isSpacedFor: (commentBoxID: string) => boolean = () => true
+  ): void {
+    const getElement = (id: string) => this.jointGraph.getCell(id) as joint.dia.Element;
+    const anchored = new Set(Array.from(anchoredCommentBoxIDs.values()).flat());
+    // For each operator with anchored comment boxes: the bounding box of the group, the operator's
+    // offset within it, and each comment box's offset from the operator, so the group is laid out as one node.
+    const groups = new Map<string, { size: joint.dia.Size; operatorOffset: Point; commentOffsets: Point[] }>();
+    anchoredCommentBoxIDs.forEach((commentBoxIDs, operatorID) => {
+      const operator = getElement(operatorID);
+      const bbox = commentBoxIDs
+        .filter(commentBoxID => isSpacedFor(commentBoxID))
+        .map(commentBoxID => getElement(commentBoxID).getBBox())
+        .reduce((union, box) => union.union(box), operator.getBBox());
+      const operatorPosition = operator.position();
+      groups.set(operatorID, {
+        size: { width: bbox.width, height: bbox.height },
+        operatorOffset: { x: operatorPosition.x - bbox.x, y: operatorPosition.y - bbox.y },
+        commentOffsets: commentBoxIDs.map(commentBoxID => {
+          const position = getElement(commentBoxID).position();
+          return { x: position.x - operatorPosition.x, y: position.y - operatorPosition.y };
+        }),
+      });
+    });
+
     joint.layout.DirectedGraph.layout(
-      [...this.jointGraph.getElements().filter(el => el.attributes.type !== "region"), ...this.jointGraph.getLinks()],
+      [
+        ...this.jointGraph
+          .getElements()
+          .filter(el => el.attributes.type !== "region" && !anchored.has(el.id.toString())),
+        ...this.jointGraph.getLinks(),
+      ],
       {
         dagre: dagre,
         graphlib: graphlib,
@@ -637,8 +644,28 @@ export class JointGraphWrapper {
         ranker: "tight-tree",
         rankDir: "LR",
         resizeClusters: true,
+        exportElement: element => groups.get(element.id.toString())?.size ?? element.size(),
+        setPosition: (element, glNode) => {
+          const offset = groups.get(element.id.toString())?.operatorOffset ?? { x: 0, y: 0 };
+          element.set("position", {
+            x: glNode.x - glNode.width / 2 + offset.x,
+            y: glNode.y - glNode.height / 2 + offset.y,
+          });
+        },
       }
     );
+
+    groups.forEach(({ commentOffsets }, operatorID) => {
+      const operatorPosition = getElement(operatorID).position();
+      anchoredCommentBoxIDs
+        .get(operatorID)
+        ?.forEach((commentBoxID, i) =>
+          getElement(commentBoxID).position(
+            operatorPosition.x + commentOffsets[i].x,
+            operatorPosition.y + commentOffsets[i].y
+          )
+        );
+    });
   }
 
   /**
@@ -856,11 +883,11 @@ export class JointGraphWrapper {
   }
 
   public static jointGraphContextFactory() {
-    class JointGraphContext extends ObservableContextManager<JointGraphContextType>(DefaultContext) {
+    class JointGraphContext extends ContextManager<JointGraphContextType>(DefaultContext) {
       private static jointPaper: joint.dia.Paper | undefined;
 
       public static async() {
-        return this._async(this.getContext());
+        return this.getContext().async;
       }
 
       // Custom RXJS operator to buffer output while the jointgraph
@@ -900,6 +927,13 @@ export class JointGraphWrapper {
         this.jointPaper.options.async = this.async();
       }
 
+      /** Forget `jointPaper` if it is the attached one; `exit()` must never update a removed paper. */
+      public static detachPaper(jointPaper: joint.dia.Paper | undefined) {
+        if (jointPaper !== undefined && this.jointPaper === jointPaper) {
+          this.jointPaper = undefined;
+        }
+      }
+
       protected static enter(context: JointGraphContextType): void {
         super.enter(context);
         if (this.jointPaper !== undefined) {
@@ -909,17 +943,13 @@ export class JointGraphWrapper {
 
       protected static exit(): void {
         if (this.jointPaper !== undefined) {
-          const CURRENT_ASYNC_MODE = this._async(this.getContext());
-          const NEW_ASYNC_MODE = this._async(this.prevContext());
+          const CURRENT_ASYNC_MODE = this.getContext().async;
+          const NEW_ASYNC_MODE = this.prevContext().async;
 
           this.jointPaper.options.async = NEW_ASYNC_MODE;
           if (CURRENT_ASYNC_MODE && !NEW_ASYNC_MODE) this.jointPaper.updateViews();
         }
         super.exit();
-      }
-
-      private static _async(context: JointGraphContextType) {
-        return context.async;
       }
     }
 
@@ -1017,7 +1047,7 @@ export class JointGraphWrapper {
     }, 300);
   }
 
-  public removeCurrentEditing(coeditor: User, previousEditing: string, intervalId: ReturnType<typeof setInterval>) {
+  public removeCurrentEditing(previousEditing: string, intervalId: ReturnType<typeof setInterval>) {
     clearInterval(intervalId);
     this.getMainJointPaper()
       ?.getModelById(previousEditing)
@@ -1044,7 +1074,7 @@ export class JointGraphWrapper {
       });
   }
 
-  public removePropertyChanged(coeditor: User, currentChanged: string) {
+  public removePropertyChanged(currentChanged: string) {
     this.getMainJointPaper()
       ?.getModelById(currentChanged)
       .attr({

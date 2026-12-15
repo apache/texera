@@ -46,10 +46,7 @@
         nzTitle="Hub"
         nzIcon="usergroup-add"
         nzOpen="true">
-        <texera-hub
-          [isLogin]="isLogin"
-          [sidebarTabs]="sidebarTabs">
-        </texera-hub>
+        <texera-hub [sidebarTabs]="sidebarTabs"> </texera-hub>
       </li>
 
       <li
@@ -185,6 +182,17 @@
               nz-icon
               nzType="setting"></span>
             <span>Executions</span>
+          </li>
+          <li
+            nz-menu-item
+            nz-tooltip="View all computing units"
+            nzMatchRouter="true"
+            nzTooltipPlacement="right"
+            [routerLink]="ADMIN_COMPUTING_UNIT">
+            <span
+              nz-icon
+              nzType="deployment-unit"></span>
+            <span>Computing Units</span>
           </li>
           <li
             nz-menu-item

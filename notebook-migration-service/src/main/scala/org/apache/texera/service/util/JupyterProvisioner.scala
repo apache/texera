@@ -21,6 +21,7 @@ import com.typesafe.scalalogging.LazyLogging
 import io.fabric8.kubernetes.client.KubernetesClientException
 import org.apache.texera.common.config.{KubernetesConfig, StorageConfig}
 import org.apache.texera.dao.SqlServer
+import org.apache.texera.dao.SqlStates
 import org.apache.texera.dao.jooq.generated.tables.daos.UserJupyterDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.UserJupyter
 import org.jooq.exception.DataAccessException
@@ -67,7 +68,7 @@ class JupyterProvisioner(
     if (!jupyterEnabled) return Some(fallback)
 
     val token = JupyterTokenDeriver.derive(uid, tokenSecret)
-    JupyterEndpointResolver.resolve(uid, jupyterEnabled = true, tokenSecret = tokenSecret) match {
+    JupyterEndpointResolver.resolveRegistered(uid, token) match {
       case Some(endpoints) if accepts(endpoints.internalUrl, token) => Some(endpoints)
       case Some(endpoints)                                          =>
         // Either the pod is gone, or it predates a token-secret rotation and no longer
@@ -110,7 +111,9 @@ class JupyterProvisioner(
     val endpoints = JupyterEndpoints(internalUrl, publicUrlFor(uid, internalUrl), token)
     try {
       createIfAbsent(uid, token)
-      if (!waitUntilAccepting(internalUrl, token)) {
+      // Wait for the pod to accept its own token rather than merely to answer, so a pod that
+      // starts with the wrong token never gets registered.
+      if (!waitFor(accepts(internalUrl, token))) {
         logger.error(s"Jupyter for user $uid did not become ready; removing the pod")
         kubernetes.deletePod(uid)
         None
@@ -143,18 +146,6 @@ class JupyterProvisioner(
     if (publicUrlTemplate.isEmpty) internalUrl
     else publicUrlTemplate.replace("{uid}", uid.toString)
 
-  // Waits for the pod to accept its own token rather than merely to answer, so a pod that
-  // starts with the wrong token never gets registered.
-  private def waitUntilAccepting(internalUrl: String, token: String): Boolean = {
-    val deadline = System.currentTimeMillis() + readinessTimeoutMillis
-    var ready = accepts(internalUrl, token)
-    while (!ready && System.currentTimeMillis() < deadline) {
-      Thread.sleep(readinessPollMillis)
-      ready = accepts(internalUrl, token)
-    }
-    ready
-  }
-
   private def register(endpoints: JupyterEndpoints, uid: Int): Unit = {
     val row = new UserJupyter
     row.setUid(uid)
@@ -165,7 +156,7 @@ class JupyterProvisioner(
       // Two concurrent first requests can both provision. uid is the primary key, so the
       // loser trips 23505; the winner's row holds the same uid-derived addresses, so leaving
       // it in place is correct.
-      case e: DataAccessException if e.sqlState == "23505" =>
+      case e: DataAccessException if e.sqlState == SqlStates.UNIQUE_VIOLATION =>
         logger.info(s"Jupyter for user $uid was registered concurrently; keeping that row")
     }
   }
@@ -176,21 +167,23 @@ class JupyterProvisioner(
     // wait below decides whether the name is free.
     try kubernetes.deletePod(uid)
     catch { case NonFatal(e) => logger.warn(s"Could not delete stale Jupyter pod for $uid", e) }
-    val gone = waitUntilGone(uid)
+    // Deletion is asynchronous even at grace period 0, and podExists counts a Terminating pod as
+    // present, so returning early would make the rebuild skip its create.
+    val gone = waitFor(!kubernetes.podExists(uid))
     dao().deleteById(uid)
     gone
   }
 
-  // Deletion is asynchronous even at grace period 0, and podExists counts a Terminating pod as
-  // present, so returning early would make the rebuild skip its create.
-  private def waitUntilGone(uid: Int): Boolean = {
+  // Checks `condition` now, then every readinessPollMillis until it holds or
+  // readinessTimeoutMillis has passed. Returns whether it held.
+  private def waitFor(condition: => Boolean): Boolean = {
     val deadline = System.currentTimeMillis() + readinessTimeoutMillis
-    var exists = kubernetes.podExists(uid)
-    while (exists && System.currentTimeMillis() < deadline) {
+    var satisfied = condition
+    while (!satisfied && System.currentTimeMillis() < deadline) {
       Thread.sleep(readinessPollMillis)
-      exists = kubernetes.podExists(uid)
+      satisfied = condition
     }
-    !exists
+    satisfied
   }
 
   private def dao() = new UserJupyterDao(SqlServer.getInstance().createDSLContext().configuration())

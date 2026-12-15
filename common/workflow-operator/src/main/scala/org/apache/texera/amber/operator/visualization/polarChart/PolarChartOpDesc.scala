@@ -19,21 +19,25 @@
 
 package org.apache.texera.amber.operator.visualization.polarChart
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
-import org.apache.texera.amber.core.workflow.{InputPort, OutputPort, PortIdentity}
-import org.apache.texera.amber.operator.PythonOperatorDescriptor
+import org.apache.texera.amber.core.workflow.{InputPort, OutputPort}
+import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
+import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
+  PythonTemplateBuilderStringContext,
+  pyStringLiteral
+}
 
 import javax.validation.constraints.NotNull
 
 // type constraint: r / theta are the polar coordinates, and the operator already
-// refuses a non-numeric column at run time with np.issubdtype -- this states the same
+// refuses a non-numeric column at run time -- this states the same
 // requirement where the form can act on it.
 @JsonSchemaInject(json = """
 {
@@ -43,7 +47,7 @@ import javax.validation.constraints.NotNull
   }
 }
 """)
-class PolarChartOpDesc extends PythonOperatorDescriptor {
+class PolarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode {
 
   @JsonProperty(value = "r", required = true)
   @JsonSchemaTitle("r")
@@ -59,15 +63,6 @@ class PolarChartOpDesc extends PythonOperatorDescriptor {
   @NotNull(message = "theta cannot be empty")
   var theta: EncodableString = ""
 
-  override def getOutputSchemas(
-      inputSchemas: Map[PortIdentity, Schema]
-  ): Map[PortIdentity, Schema] = {
-    val outputSchema = Schema()
-      .add("html-content", AttributeType.STRING)
-
-    Map(operatorInfo.outputPorts.head.id -> outputSchema)
-  }
-
   override def operatorInfo: OperatorInfo =
     OperatorInfo(
       "Polar Chart",
@@ -82,7 +77,10 @@ class PolarChartOpDesc extends PythonOperatorDescriptor {
       pyb"""from pytexera import *
        |import plotly.graph_objects as go
        |import plotly.io as pio
-       |import numpy as np
+       |from pandas.api.types import is_bool_dtype, is_numeric_dtype
+       |
+       |def _is_number(column):
+       |    return is_numeric_dtype(column) and not is_bool_dtype(column)
        |
        |class ProcessTableOperator(UDFTableOperator):
        |
@@ -97,7 +95,7 @@ class PolarChartOpDesc extends PythonOperatorDescriptor {
        |            yield {'html-content': '<h3>Selected columns not found in input table</h3>'}
        |            return
        |
-       |        if not np.issubdtype(table[$r].dtype, np.number) or not np.issubdtype(table[$theta].dtype, np.number):
+       |        if not _is_number(table[$r]) or not _is_number(table[$theta]):
        |            yield {'html-content': '<h3>Selected columns must be numeric</h3>'}
        |            return
        |
@@ -125,4 +123,35 @@ class PolarChartOpDesc extends PythonOperatorDescriptor {
        |"""
     finalCode.encode
   }
+
+  override def generateStandaloneCode(): String = {
+    val rLit = pyStringLiteral(r)
+    val thetaLit = pyStringLiteral(theta)
+    // np.issubdtype cannot read a nullable pandas dtype such as Int64 and raises;
+    // the bool exclusion keeps what np.number refused.
+    s"""from pandas.api.types import is_bool_dtype, is_numeric_dtype
+       |
+       |def _is_number(column):
+       |    return is_numeric_dtype(column) and not is_bool_dtype(column)
+       |
+       |if in1df is None or in1df.empty:
+       |    with open(outputHtml, "w", encoding="utf-8") as output:
+       |        output.write('<h3>No data available for Polar Chart</h3>')
+       |elif $rLit not in in1df.columns or $thetaLit not in in1df.columns:
+       |    with open(outputHtml, "w", encoding="utf-8") as output:
+       |        output.write('<h3>Selected columns not found in input table</h3>')
+       |elif not _is_number(in1df[$rLit]) or not _is_number(in1df[$thetaLit]):
+       |    with open(outputHtml, "w", encoding="utf-8") as output:
+       |        output.write('<h3>Selected columns must be numeric</h3>')
+       |else:
+       |    fig = go.Figure(data=go.Scatterpolargl(
+       |        r=in1df[$rLit].values,
+       |        theta=in1df[$thetaLit].values,
+       |        mode='markers',
+       |        marker=dict(size=10, opacity=0.7, line=dict(color='white'))
+       |    ))
+       |    fig.update_layout(title='Polar Chart', showlegend=False)
+       |${standaloneFigure("Polar chart", indent = 4)}""".stripMargin
+  }
+
 }

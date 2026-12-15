@@ -20,33 +20,38 @@
 package org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.SVRTrainer;
 
 import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.ParamClass;
+import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.ParamSpec;
 
 public enum SklearnAdvancedSVRParameters implements ParamClass {
-    C("C", "float"),
-    kernel("kernel", "str"),
-    gamma("gamma", "float"),
-    degree("degree", "int"),
-    coef0("coef0", "float"),
-    tol("tol", "float"),
-    shrinking("shrinking", "(lambda value: value.lower() == \"true\")"),
-    verbose("verbose", "(lambda value: value.lower() == \"true\")"),
-    epsilon("epsilon", "float"),
-    cache_size("cache_size", "int"),
-    max_iter("max_iter", "int");
+    // Bounds are scikit-learn's own; see SVC for the shared ones.
+    C(ParamSpec.of("C", "float", "1.0").withMinimum(">0")),
+    kernel(ParamSpec.of("kernel", "str", "", "rbf", "linear", "poly", "sigmoid", "precomputed")),
+    gamma(ParamSpec.of(
+                    "gamma",
+                    "(lambda value: value.strip() if value.strip() in (\"scale\", \"auto\") else float(value))",
+                    "scale")
+            .withPattern(ParamSpec.GammaPattern())),
+    degree(ParamSpec.of("degree", "int", "3").withMinimum(">=0")),
+    coef0(ParamSpec.of("coef0", "float", "0.0")),
+    tol(ParamSpec.of("tol", "float", "0.001").withMinimum(">0")),
+    shrinking(ParamSpec.of(
+            "shrinking", "(lambda value: value.lower() == \"true\")", "", "true", "false")),
+    verbose(ParamSpec.of(
+            "verbose", "(lambda value: value.lower() == \"true\")", "", "false", "true")),
+    epsilon(ParamSpec.of("epsilon", "float", "0.1").withMinimum(">=0")),
+    cache_size(ParamSpec.of("cache_size", "int", "200").withMinimum(">0")),
+    // -1 is SVR's own value for no iteration limit, which is also why the bound is -1 and not
+    // zero: the sentinel has to remain reachable.
+    max_iter(ParamSpec.of("max_iter", "int", "-1").withMinimum(">=-1"));
 
-    private final String name;
-    private final String type;
+    private final ParamSpec paramSpec;
 
-    SklearnAdvancedSVRParameters(String name, String type) {
-        this.name = name;
-        this.type = type;
+    SklearnAdvancedSVRParameters(ParamSpec paramSpec) {
+        this.paramSpec = paramSpec;
     }
 
-    public String getType() {
-        return this.type;
-    }
-
-    public String getName() {
-        return this.name;
+    @Override
+    public ParamSpec paramSpec() {
+        return this.paramSpec;
     }
 }

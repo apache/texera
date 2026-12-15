@@ -19,18 +19,11 @@
 
 package org.apache.texera.amber.operator.randomksampling
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class RandomKSamplingOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class RandomKSamplingOpDescSpec extends OperatorDescSpec {
 
   // The percentage field uses a spaced @JsonProperty wire-key.
   private val WireKey = "random k sample percentage"
@@ -54,9 +47,31 @@ class RandomKSamplingOpDescSpec extends AnyFlatSpec with Matchers {
     val tree = objectMapper.readTree(json)
     tree.has(WireKey) shouldBe true
     tree.get(WireKey).asInt shouldBe 25
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[RandomKSamplingOpDesc]
-    restored.asInstanceOf[RandomKSamplingOpDesc].percentage shouldBe 25
+    restore[RandomKSamplingOpDesc](json).percentage shouldBe 25
+  }
+
+  "RandomKSamplingOpDesc.generateStandaloneCode" should
+    "draw a per-row Bernoulli mask from a seeded RNG" in {
+    val d = new RandomKSamplingOpDesc
+    d.percentage = 25
+    d.generateStandaloneCode() shouldBe
+      """_texera_rks_rng = _TexeraJavaRandom(1)
+        |_texera_rks_mask = pd.Series(
+        |    [0.25 >= _texera_rks_rng.next_double() for _ in range(len(in1df))],
+        |    index=in1df.index, dtype=bool
+        |)
+        |out1df = in1df[_texera_rks_mask].reset_index(drop=True)""".stripMargin
+  }
+
+  // percentage is a whole number on the descriptor but a probability in the
+  // generated code; an integer division here would keep no rows at all.
+  it should "convert the percentage to a probability" in {
+    Seq(0 -> "0.0", 30 -> "0.3", 100 -> "1.0").foreach {
+      case (pct, prob) =>
+        val d = new RandomKSamplingOpDesc
+        d.percentage = pct
+        d.generateStandaloneCode() should include(s"[$prob >= _texera_rks_rng.next_double()")
+    }
   }
 
   "RandomKSamplingOpDesc.getPhysicalOp" should
@@ -64,13 +79,10 @@ class RandomKSamplingOpDescSpec extends AnyFlatSpec with Matchers {
     val d = new RandomKSamplingOpDesc
     d.percentage = 50
     val physical = d.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.randomksampling.RandomKSamplingOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe d.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.randomksampling.RandomKSamplingOpExec"
+    ) should not be empty
+    assertDeclaredPorts(d, physical)
   }
 }

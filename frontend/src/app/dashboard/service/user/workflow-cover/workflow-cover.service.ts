@@ -19,11 +19,9 @@
 
 import { HttpClient } from "@angular/common/http";
 import { Injectable } from "@angular/core";
-import { Observable, firstValueFrom, of } from "rxjs";
-import { catchError, map } from "rxjs/operators";
+import { Observable, firstValueFrom } from "rxjs";
 import { AppSettings } from "../../../../common/app-setting";
-
-export const WORKFLOW_COVER_URL = "workflow";
+import { WORKFLOW_BASE_URL } from "../../../../common/service/workflow-persist/workflow-persist.service";
 
 /** Longest edge (px) a custom cover image is downscaled to before being stored. */
 const MAX_IMAGE_EDGE = 640;
@@ -37,26 +35,18 @@ const IMAGE_QUALITY = 0.8;
 export class WorkflowCoverService {
   constructor(private http: HttpClient) {}
 
-  /** The workflow's custom cover image data URL, or undefined if it has none. */
-  getCover(wid: number): Observable<string | undefined> {
-    return this.http.get<{ image: string }>(`${AppSettings.getApiEndpoint()}/${WORKFLOW_COVER_URL}/${wid}/cover`).pipe(
-      map(response => response.image),
-      catchError(() => of(undefined))
-    );
-  }
-
   /** Downscales/re-encodes the chosen image, stores it as the workflow's cover, and resolves with the data URL. */
   async setCoverFromFile(wid: number, file: File): Promise<string> {
     const dataUrl = await this.fileToResizedDataUrl(file);
     await firstValueFrom(
-      this.http.put(`${AppSettings.getApiEndpoint()}/${WORKFLOW_COVER_URL}/${wid}/cover`, { image: dataUrl })
+      this.http.put(`${AppSettings.getApiEndpoint()}/${WORKFLOW_BASE_URL}/${wid}/cover`, { image: dataUrl })
     );
     return dataUrl;
   }
 
   /** Removes the workflow's custom cover image. */
   clearCover(wid: number): Observable<void> {
-    return this.http.delete<void>(`${AppSettings.getApiEndpoint()}/${WORKFLOW_COVER_URL}/${wid}/cover`);
+    return this.http.delete<void>(`${AppSettings.getApiEndpoint()}/${WORKFLOW_BASE_URL}/${wid}/cover`);
   }
 
   private fileToResizedDataUrl(file: File): Promise<string> {

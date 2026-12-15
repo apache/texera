@@ -26,7 +26,7 @@ import org.apache.texera.web.resource.dashboard.FulltextSearchQueryUtils.{
 }
 import org.apache.texera.dao.jooq.generated.tables.User.USER
 import org.jooq.impl.DSL
-import org.jooq.{Condition, Field, GroupField, Record, TableLike}
+import org.jooq.{Condition, Field, Record, TableLike}
 
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 
@@ -84,25 +84,24 @@ abstract class VersionedResourceSearchQueryBuilder[Rec <: Record, P](
 
   /**
     * `uid` is null for anonymous callers. Visibility: public only when `uid` is null;
-    * explicitly-granted only when `includePublic` is false; both when it is true.
+    * owned or explicitly granted only when `includePublic` is false; both when it is true.
     */
   override protected def constructFromClause(
       uid: Integer,
       params: DashboardResource.SearchQueryParams,
       includePublic: Boolean = false
   ): TableLike[_] = {
-    val baseJoin = tables.joinWithAccessAndOwner(
-      Some(if (uid == null) DSL.falseCondition() else tables.access.uidColumn.eq(uid))
-    )
+    val baseJoin = tables.joinWithViewerAccessAndOwner(uid)
 
     val condition: Condition =
       if (uid == null) {
         tables.isPublicColumn.eq(true)
       } else {
+        val ownedOrGranted = tables.access.uidColumn.isNotNull.or(tables.ownerUidColumn.eq(uid))
         if (includePublic) {
-          tables.isPublicColumn.eq(true).or(tables.access.uidColumn.isNotNull)
+          tables.isPublicColumn.eq(true).or(ownedOrGranted)
         } else {
-          tables.access.uidColumn.isNotNull
+          ownedOrGranted
         }
       }
     baseJoin.where(condition)
@@ -110,7 +109,8 @@ abstract class VersionedResourceSearchQueryBuilder[Rec <: Record, P](
 
   override protected def constructWhereClause(
       uid: Integer,
-      params: DashboardResource.SearchQueryParams
+      params: DashboardResource.SearchQueryParams,
+      includePublic: Boolean
   ): Condition = {
     val splitKeywords = params.keywords.asScala
       .flatMap(_.split("[+\\-()<>~*@\"]"))
@@ -129,14 +129,10 @@ abstract class VersionedResourceSearchQueryBuilder[Rec <: Record, P](
       )
   }
 
-  override protected def getGroupByFields: Seq[GroupField] = {
-    Seq.empty
-  }
-
   override protected def toEntryImpl(
       uid: Integer,
       record: Record
   ): DashboardResource.DashboardClickableFileEntry =
     // null = mismatch; searchAllResources drops it and flips hasMismatch.
-    tables.hydrate(record, uid).map(_._2).orNull
+    tables.hydrate(record, uid).orNull
 }

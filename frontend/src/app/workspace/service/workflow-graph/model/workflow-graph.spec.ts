@@ -27,9 +27,15 @@ import {
   mockSentimentPredicate,
   mockSentimentResultLink,
 } from "./mock-workflow-data";
-import { WorkflowGraph } from "./workflow-graph";
+import { WorkflowGraph, isSink } from "./workflow-graph";
 import { Observable } from "rxjs";
-import { Comment, OperatorLink, PortDescription, PortProperty } from "../../../types/workflow-common.interface";
+import {
+  Comment,
+  OperatorLink,
+  OperatorPredicate,
+  PortDescription,
+  PortProperty,
+} from "../../../types/workflow-common.interface";
 
 describe("WorkflowGraph", () => {
   let workflowGraph: WorkflowGraph;
@@ -162,27 +168,9 @@ describe("WorkflowGraph", () => {
     expect(workflowGraph.getAllLinks().length).toEqual(0);
   });
 
-  it("should delete a link by source and target properly", () => {
-    workflowGraph.addOperator(mockScanPredicate);
-    workflowGraph.addOperator(mockResultPredicate);
-    workflowGraph.addLink(mockScanResultLink);
-    workflowGraph.deleteLink(mockScanResultLink.source, mockScanResultLink.target);
-
-    expect(workflowGraph.getAllLinks().length).toEqual(0);
-  });
-
   it("should throw an error when trying to delete a link (by ID) that doesn't exist", () => {
     expect(() => {
       workflowGraph.deleteLinkWithID(mockScanResultLink.linkID);
-    }).toThrowError(new RegExp("does not exist"));
-  });
-
-  it("should throw an error when trying to delete a link (by source and target) that doesn't exist", () => {
-    expect(() => {
-      workflowGraph.deleteLink(
-        { operatorID: "source", portID: "source port" },
-        { operatorID: "target", portID: "taret port" }
-      );
     }).toThrowError(new RegExp("does not exist"));
   });
 
@@ -241,11 +229,14 @@ describe("WorkflowGraph", () => {
 
     expect(workflowGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBe(true);
     expect(workflowGraph.isOperatorDisabled(mockResultPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(1);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([mockResultPredicate.operatorID]);
 
     workflowGraph.enableOperator(mockScanPredicate.operatorID);
     expect(workflowGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(0);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([
+      mockScanPredicate.operatorID,
+      mockResultPredicate.operatorID,
+    ]);
   });
 
   it("should calculate if link is disabled based on the disabled operator", () => {
@@ -269,7 +260,10 @@ describe("WorkflowGraph", () => {
 
     workflowGraph.unsetViewOperatorResult(mockScanPredicate.operatorID);
     expect(workflowGraph.isViewingResult(mockScanPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(0);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([
+      mockScanPredicate.operatorID,
+      mockResultPredicate.operatorID,
+    ]);
   });
 
   it("should ignore set the view result of the sink operator", () => {
@@ -646,10 +640,10 @@ describe("WorkflowGraph", () => {
       expect(() => workflowGraph.assertLinkNotDuplicated(mockScanResultLink)).not.toThrow();
     });
 
-    it("should throw from assertLinkWithIDExists and assertLinkExists for missing links", () => {
+    it("should reject missing links through ID assertions and endpoint lookup", () => {
       expect(() => workflowGraph.assertLinkWithIDExists("nonexist")).toThrowError(new RegExp("doesn't exist"));
       expect(() =>
-        workflowGraph.assertLinkExists({ operatorID: "1", portID: "output-0" }, { operatorID: "3", portID: "input-0" })
+        workflowGraph.getLink({ operatorID: "1", portID: "output-0" }, { operatorID: "3", portID: "input-0" })
       ).toThrow();
     });
 
@@ -790,11 +784,6 @@ describe("WorkflowGraph", () => {
           { operator: mockScanPredicate },
         ],
         [
-          workflowGraph.getBreakpointChangeStream(),
-          workflowGraph.breakpointChangeStream,
-          { oldBreakpoint: undefined, linkID: "link-1" },
-        ],
-        [
           workflowGraph.getPortAddedOrDeletedStream(),
           workflowGraph.portAddedOrDeletedSubject,
           { newOperator: mockScanPredicate },
@@ -827,6 +816,44 @@ describe("WorkflowGraph", () => {
       workflowGraph.triggerCenterEvent();
       expect(fired).toBe(true);
       sub.unsubscribe();
+    });
+  });
+
+  describe("isSink", () => {
+    const buildPredicate = (operatorType: string): OperatorPredicate => ({
+      operatorID: "testOperator",
+      operatorType,
+      operatorVersion: "v1",
+      operatorProperties: {},
+      inputPorts: [{ portID: "input-0" }],
+      outputPorts: [],
+      showAdvanced: true,
+      isDisabled: false,
+    });
+
+    it("should match an operator type that contains sink in any casing", () => {
+      expect(isSink(buildPredicate("sink"))).toBe(true);
+      expect(isSink(buildPredicate("SINK"))).toBe(true);
+      expect(isSink(buildPredicate("SimpleSink"))).toBe(true);
+      expect(isSink(buildPredicate("dvdpowSinkExec"))).toBe(true);
+    });
+
+    it("should not match an operator type without sink", () => {
+      expect(isSink(buildPredicate("NlpSentiment"))).toBe(false);
+      expect(isSink(buildPredicate("scanSource"))).toBe(false);
+    });
+
+    it("should match a sink type even when the runtime locale folds uppercase I to dotless ı", () => {
+      const turkishFolding = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
+        this: string
+      ) {
+        return this.replace(/I/g, "ı").toLowerCase();
+      });
+      try {
+        expect(isSink(buildPredicate("SINK"))).toBe(true);
+      } finally {
+        turkishFolding.mockRestore();
+      }
     });
   });
 });

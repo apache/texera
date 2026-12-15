@@ -19,9 +19,6 @@
 
 package org.apache.texera.amber.engine.architecture.logreplay
 
-import org.apache.pekko.actor.ActorSystem
-import org.apache.pekko.serialization.{Serialization, SerializationExtension}
-import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
   ChannelIdentity,
@@ -36,53 +33,23 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
   EmptyReturn,
   ReturnInvocation
 }
-import org.apache.texera.amber.engine.common.AmberRuntime
+import org.apache.texera.amber.engine.common.{AmberRuntime, AmberSerdeTestSupport}
 import org.apache.texera.amber.engine.common.ambermessage.{
   WorkflowFIFOMessage,
   WorkflowFIFOMessagePayload
 }
-import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.collection.mutable
 
-class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
+class LogreplayPrimitivesSpec extends AnyFlatSpec with AmberSerdeTestSupport {
 
   private val workerId = ActorVirtualIdentity("worker-1")
-  private val cidA =
-    ChannelIdentity(ActorVirtualIdentity("up1"), workerId, isControl = false)
-  private val cidB =
-    ChannelIdentity(ActorVirtualIdentity("up2"), workerId, isControl = false)
-  private val cidC =
-    ChannelIdentity(ActorVirtualIdentity("up3"), workerId, isControl = false)
-
-  // Suite-local ActorSystem + Serialization injected into AmberRuntime so the
-  // ReplayLogRecord round-trip below uses the same Pekko serialization stack
-  // that SequentialRecordStorage uses in production. Torn down in afterAll
-  // so no Pekko threads outlive the suite. (Same pattern as
-  // CheckpointSubsystemSpec.)
-  private val testSystem: ActorSystem =
-    ActorSystem("LogreplayPrimitivesSpec-test", AmberRuntime.pekkoConfig)
-  private val testSerde: Serialization = SerializationExtension(testSystem)
-
-  private def setAmberRuntimeField(name: String, value: AnyRef): Unit = {
-    val field = AmberRuntime.getClass.getDeclaredField(name)
-    field.setAccessible(true)
-    field.set(AmberRuntime, value)
-  }
-
-  override protected def beforeAll(): Unit = {
-    super.beforeAll()
-    setAmberRuntimeField("_actorSystem", testSystem)
-    setAmberRuntimeField("_serde", testSerde)
-  }
-
-  override protected def afterAll(): Unit = {
-    setAmberRuntimeField("_serde", null)
-    setAmberRuntimeField("_actorSystem", null)
-    TestKit.shutdownActorSystem(testSystem)
-    super.afterAll()
-  }
+  private def upstream(id: String): ChannelIdentity =
+    ChannelIdentity(ActorVirtualIdentity(id), workerId, isControl = false)
+  private val cidA = upstream("up1")
+  private val cidB = upstream("up2")
+  private val cidC = upstream("up3")
 
   private case class FixedSizePayload() extends WorkflowFIFOMessagePayload
   private def msg(seq: Long): WorkflowFIFOMessage =
@@ -200,19 +167,12 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
   // ---------------------------------------------------------------------------
 
   /** Stub that exposes a controllable `getStep`. */
-  private class StubLogManager(
-      handler: Either[
-        org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.MainThreadDelegateMessage,
-        WorkflowFIFOMessage
-      ] => Unit
-  ) extends EmptyReplayLogManagerImpl(handler) {
-    private var step = 0L
-    def setStep(s: Long): Unit = { step = s }
+  private class StubLogManager(var step: Long = 0L) extends EmptyReplayLogManagerImpl(_ => ()) {
     override def getStep: Long = step
   }
 
   "ReplayOrderEnforcer" should "be completed immediately when the step queue is empty" in {
-    val mgr = new StubLogManager(_ => ())
+    val mgr = new StubLogManager()
     val empty = mutable.Queue[ProcessingStep]()
     var fired = false
     val enf = new ReplayOrderEnforcer(mgr, empty, startStep = 0L, () => fired = true)
@@ -230,8 +190,7 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
     // (`head.step == step` is 1 != 2), so currentChannelId stays at cidA (set
     // from the only forwardNext that ran on step 0) and canProceed(cidC) returns
     // false. Either side mismatching this assertion catches the boundary bug.
-    val mgr = new StubLogManager(_ => ())
-    mgr.setStep(2L)
+    val mgr = new StubLogManager(2L)
     val q = mutable.Queue[ProcessingStep](
       ProcessingStep(cidA, 0L),
       ProcessingStep(cidB, 1L), // boundary entry — distinct channel
@@ -248,8 +207,7 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
   }
 
   it should "advance to the next channel and fire onComplete on the non-empty-to-empty transition" in {
-    val mgr = new StubLogManager(_ => ())
-    mgr.setStep(0L)
+    val mgr = new StubLogManager(0L)
     val q = mutable.Queue[ProcessingStep](
       ProcessingStep(cidA, 0L),
       ProcessingStep(cidB, 1L)
@@ -264,7 +222,7 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
     assert(!enf.isCompleted)
     assert(fired == 0, "onComplete must NOT fire while the queue still has entries")
 
-    mgr.setStep(1L)
+    mgr.step = 1L
     // The pre-advancement query: cidA is the previous channel, but the while
     // loop in canProceed will consume step 1 (cidB) before evaluating the
     // membership check, so cidA is rejected at step 1.
@@ -281,7 +239,7 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
   }
 
   it should "fire onComplete exactly once even if canProceed is called repeatedly past the end" in {
-    val mgr = new StubLogManager(_ => ())
+    val mgr = new StubLogManager()
     var fired = 0
     val enf = new ReplayOrderEnforcer(
       mgr,
@@ -303,8 +261,7 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
     // leave a stale duplicate at the head, so a subsequent canProceed at
     // the next step would still see the old channel — not the real next one.
     // Pin the multi-consume behavior with two adjacent same-step entries.
-    val mgr = new StubLogManager(_ => ())
-    mgr.setStep(0L)
+    val mgr = new StubLogManager(0L)
     val q = mutable.Queue[ProcessingStep](
       ProcessingStep(cidA, 0L),
       ProcessingStep(cidB, 0L), // duplicate step — must be consumed too
@@ -322,7 +279,7 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
     assert(!enf.isCompleted, "step 1 (cidC) is still queued")
 
     // Advancing to step 1 consumes cidC, leaving the queue empty.
-    mgr.setStep(1L)
+    mgr.step = 1L
     assert(enf.canProceed(cidC))
     assert(enf.isCompleted)
   }
@@ -341,6 +298,19 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
     AmberRuntime.serde.deserialize(bytes, classOf[ReplayLogRecord]).get
   }
 
+  private def roundTripMessage(
+      seq: Long,
+      payload: WorkflowFIFOMessagePayload
+  ): WorkflowFIFOMessagePayload = {
+    val msg = WorkflowFIFOMessage(cidA, seq, payload)
+    val original = MessageContent(msg)
+    val restored = roundTrip(original)
+    assert(restored == original)
+    val restoredMsg = restored.asInstanceOf[MessageContent].message
+    assert(restoredMsg == msg)
+    restoredMsg.payload
+  }
+
   // Production never writes a DataFrame to the replay log: both the
   // coordinator and DP-thread paths filter for `DirectControlMessagePayload`
   // before logging (see `Coordinator.scala` and `DPThread.scala` use of
@@ -357,26 +327,14 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with BeforeAndAfterAll {
       context = AsyncRPCContext(workerId, workerId),
       commandId = 42L
     )
-    val msg = WorkflowFIFOMessage(cidA, 1L, payload)
-    val original: ReplayLogRecord = MessageContent(msg)
-    val restored = roundTrip(original)
-    assert(restored == original)
-    val restoredMsg = restored.asInstanceOf[MessageContent].message
-    assert(restoredMsg == msg)
-    val restoredPayload = restoredMsg.payload.asInstanceOf[ControlInvocation]
+    val restoredPayload = roundTripMessage(1L, payload).asInstanceOf[ControlInvocation]
     assert(restoredPayload.methodName == "doNothing")
     assert(restoredPayload.commandId == 42L)
   }
 
   it should "round-trip a ReturnInvocation payload through AmberRuntime.serde" in {
     val payload = ReturnInvocation(commandId = 42L, returnValue = EmptyReturn())
-    val msg = WorkflowFIFOMessage(cidA, 2L, payload)
-    val original: ReplayLogRecord = MessageContent(msg)
-    val restored = roundTrip(original)
-    assert(restored == original)
-    val restoredMsg = restored.asInstanceOf[MessageContent].message
-    assert(restoredMsg == msg)
-    val restoredPayload = restoredMsg.payload.asInstanceOf[ReturnInvocation]
+    val restoredPayload = roundTripMessage(2L, payload).asInstanceOf[ReturnInvocation]
     assert(restoredPayload.commandId == 42L)
     assert(restoredPayload.returnValue == EmptyReturn())
   }

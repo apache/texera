@@ -31,7 +31,15 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.fileService.name }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.fileService.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
+      {{- if .Values.global.texeraMicroServiceRuntimeClass }}
+      runtimeClassName: {{ .Values.global.texeraMicroServiceRuntimeClass | quote }}
+      {{- end }}      
       containers:
         - name: {{ .Values.fileService.name }}
           image: {{ .Values.texera.imageRegistry }}/{{ .Values.fileService.imageName }}:{{ .Values.texera.imageTag }}
@@ -80,3 +88,4 @@ spec:
             - name: {{ .name }}
               value: "{{ .value }}"
             {{- end }}
+            {{- include "texera.observability.env" . | nindent 12 }}

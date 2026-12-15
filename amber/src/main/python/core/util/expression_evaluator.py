@@ -16,9 +16,8 @@
 # under the License.
 
 import inspect
-import re
 from collections.abc import Iterator, Mapping
-from typing import Any, Dict, List, Optional, Pattern, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from proto.org.apache.texera.amber.engine.architecture.rpc import (
     EvaluatedValue,
@@ -75,7 +74,7 @@ class ExpressionEvaluator:
         value_str = repr(value)
         type_str = type(value).__name__
 
-        to_be_expanded = list()
+        to_be_expanded = []
 
         if ExpressionEvaluator._has_attributes(value):
             to_be_expanded += ExpressionEvaluator._extract_attributes(value)
@@ -153,17 +152,6 @@ class ExpressionEvaluator:
         return hasattr(obj, "__len__") and len(obj) == 0
 
     @staticmethod
-    def _contextualize_expression(
-        expression: str, context_replacements: Dict[Pattern[str], str]
-    ) -> str:
-        contextualized_expression = expression
-        for pattern, contextualized_pattern in context_replacements.items():
-            contextualized_expression = re.sub(
-                pattern, contextualized_pattern, contextualized_expression
-            )
-        return contextualized_expression
-
-    @staticmethod
     def _extract_container_items(value: Any) -> List[TypedValue]:
         return ExpressionEvaluator._to_typed_values(
             (
@@ -197,7 +185,7 @@ class ExpressionEvaluator:
     ):
         return [
             TypedValue(
-                expression=f"__getitem__({repr(k)})" if to_getitem else k,
+                expression=f"__getitem__({k!r})" if to_getitem else k,
                 value_ref=repr(k) if ref_as_repr else k,
                 value_str=repr(v),
                 value_type=type(v).__name__,

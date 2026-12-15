@@ -28,9 +28,7 @@
         [entityType]="entityType"
         ownerScope="public"
         #filters></texera-filters>
-      <div
-        *ngIf="isVersionedResource"
-        class="view-toggle">
+      <div class="view-toggle">
         <button
           nz-button
           title="List view"
@@ -66,11 +64,9 @@
 
   <div class="search-result">
     <texera-search-results
-      [showResourceTypes]="true"
-      [searchKeywords]="searchKeywords"
       [currentUid]="this.currentUid"
-      [viewMode]="isVersionedResource ? viewMode : 'list'"
-      [cardTemplate]="isVersionedResource ? cardTpl : undefined">
+      [viewMode]="viewMode"
+      [cardTemplate]="cardTpl">
     </texera-search-results>
   </div>
 </div>

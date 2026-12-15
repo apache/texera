@@ -20,19 +20,17 @@
 package org.apache.texera.amber.operator.hashJoin
 
 import org.apache.texera.amber.core.tuple._
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.operator.hashJoin.HashJoinOpDesc.HASH_JOIN_INTERNAL_KEY_NAME
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
 class HashJoinProbeOpExecSpec extends AnyFlatSpec {
+  import HashJoinTestFixtures._
+
   private val buildPort: Int = 0
   private val probePort: Int = 1
-
-  private def schema(name: String): Schema = {
-    Schema()
-      .add(new Attribute(name, AttributeType.STRING))
-      .add(new Attribute(name + "_1", AttributeType.STRING))
-  }
 
   private def internalHashTableSchema: Schema = {
     Schema()
@@ -40,21 +38,8 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
       .add(schema("build"))
   }
 
-  private def buildTuple(payload: String, key: String): Tuple = {
-    Tuple.builder(schema("build")).addSequentially(Array[Any](payload, key)).build()
-  }
-
-  private def probeTuple(payload: String, key: String): Tuple = {
-    Tuple.builder(schema("probe")).addSequentially(Array[Any](payload, key)).build()
-  }
-
-  private def descFor(joinType: JoinType): HashJoinOpDesc[String] = {
-    val desc = new HashJoinOpDesc[String]()
-    desc.buildAttributeName = "build_1"
-    desc.probeAttributeName = "probe_1"
-    desc.joinType = joinType
-    desc
-  }
+  private def buildTuple(payload: String, key: String): Tuple = row("build", payload, key)
+  private def probeTuple(payload: String, key: String): Tuple = row("probe", payload, key)
 
   /**
     * Runs the build side through HashJoinBuildOpExec and feeds its output into
@@ -65,7 +50,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
       joinType: JoinType,
       buildTuples: Seq[Tuple]
   ): HashJoinProbeOpExec[String] = {
-    val descString = objectMapper.writeValueAsString(descFor(joinType))
+    val descString = objectMapper.writeValueAsString(descriptor(joinType, "build_1", "probe_1"))
 
     val buildExec = new HashJoinBuildOpExec[String](descString)
     buildExec.open()
@@ -87,11 +72,19 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
       )
     buildExec.close()
 
+    // The runtime records the port's declared schema before finishing it.
+    probeExec.inputSchemas(buildPort) = internalHashTableSchema
     assert(probeExec.onFinish(buildPort).isEmpty)
     probeExec
   }
 
   private def defaultBuildSide: Seq[Tuple] = (0 to 7).map(i => buildTuple(s"b$i", i.toString))
+
+  private def duplicateKeyBuildSide: Seq[Tuple] =
+    Seq(buildTuple("first", "dup"), buildTuple("second", "dup"), buildTuple("other", "solo"))
+
+  private def probeRows(exec: HashJoinProbeOpExec[String], keys: Range): Seq[Map[String, Any]] =
+    keys.flatMap(i => fieldMappingsOf(exec.processTuple(probeTuple(s"p$i", i.toString), probePort)))
 
   private def fieldMappingsOf(outputs: Iterator[TupleLike]): List[Map[String, Any]] = {
     outputs.map(_.asInstanceOf[MapTupleLike].fieldMappings).toList
@@ -100,10 +93,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   "HashJoinProbeOpExec" should "emit only joined tuples for INNER join" in {
     val probeExec = probeExecWithBuildSide(JoinType.INNER, defaultBuildSide)
 
-    val outputs = (5 to 9)
-      .flatMap(i =>
-        fieldMappingsOf(probeExec.processTuple(probeTuple(s"p$i", i.toString), probePort))
-      )
+    val outputs = probeRows(probeExec, 5 to 9)
 
     assert(outputs.size == 3)
     assert(outputs.map(_("build_1")).toSet == Set("5", "6", "7"))
@@ -141,10 +131,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
     val probeExec = probeExecWithBuildSide(JoinType.RIGHT_OUTER, defaultBuildSide)
 
     // Unmatched probe tuples pass through unchanged under RIGHT_OUTER.
-    val unmatched = (8 to 9)
-      .flatMap(i =>
-        fieldMappingsOf(probeExec.processTuple(probeTuple(s"p$i", i.toString), probePort))
-      )
+    val unmatched = probeRows(probeExec, 8 to 9)
     assert(unmatched.size == 2)
     assert(unmatched.map(_("probe_1")).toSet == Set("8", "9"))
     unmatched.foreach(m => assert(m.keySet == Set("probe", "probe_1")))
@@ -162,10 +149,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   it should "emit both unmatched probe and unmatched build tuples for FULL_OUTER join" in {
     val probeExec = probeExecWithBuildSide(JoinType.FULL_OUTER, defaultBuildSide)
 
-    val probeOutputs = (5 to 9)
-      .flatMap(i =>
-        fieldMappingsOf(probeExec.processTuple(probeTuple(s"p$i", i.toString), probePort))
-      )
+    val probeOutputs = probeRows(probeExec, 5 to 9)
     // 3 joined tuples (keys 5-7) plus 2 unmatched probe tuples (keys 8-9).
     assert(probeOutputs.size == 5)
     assert(probeOutputs.count(_.keySet == Set("build", "build_1", "probe")) == 3)
@@ -194,12 +178,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   }
 
   it should "emit one joined tuple per build tuple sharing the probed key" in {
-    val buildSide = Seq(
-      buildTuple("first", "dup"),
-      buildTuple("second", "dup"),
-      buildTuple("other", "solo")
-    )
-    val probeExec = probeExecWithBuildSide(JoinType.INNER, buildSide)
+    val probeExec = probeExecWithBuildSide(JoinType.INNER, duplicateKeyBuildSide)
 
     val outputs = fieldMappingsOf(probeExec.processTuple(probeTuple("p", "dup"), probePort))
     assert(outputs.size == 2)
@@ -226,12 +205,7 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
   }
 
   it should "emit every build tuple, including all rows of a shared key, when no probe tuple arrives" in {
-    val buildSide = Seq(
-      buildTuple("first", "dup"),
-      buildTuple("second", "dup"),
-      buildTuple("other", "solo")
-    )
-    val probeExec = probeExecWithBuildSide(JoinType.LEFT_OUTER, buildSide)
+    val probeExec = probeExecWithBuildSide(JoinType.LEFT_OUTER, duplicateKeyBuildSide)
 
     val unmatched = fieldMappingsOf(probeExec.onFinish(probePort))
     assert(unmatched.size == 3)
@@ -273,5 +247,132 @@ class HashJoinProbeOpExecSpec extends AnyFlatSpec {
 
     probeExec.close()
     assert(probeExec.buildTableHashMap.isEmpty)
+  }
+
+  /** The rows a join over `left` and `right` emits, matched to the schema the
+    * operator declares by name, as the engine matches them.
+    */
+  private def joinedRows(
+      joinType: JoinType,
+      left: Schema,
+      leftRows: Seq[Array[Any]],
+      right: Schema,
+      rightRows: Seq[Array[Any]],
+      buildKey: String = "k",
+      probeKey: String = "k"
+  ): (List[String], List[List[Any]]) = {
+    val desc = descriptor(joinType, buildKey, probeKey)
+    val plan = desc.getPhysicalPlan(WorkflowIdentity(1L), ExecutionIdentity(1L))
+    val build = plan.operators.find(_.id.layerName == "build").get
+    val probe = plan.operators.find(_.id.layerName == "probe").get
+    val buildOut =
+      build.propagateSchema.func(Map(PortIdentity() -> left))(PortIdentity(0, internal = true))
+    val declared = probe.propagateSchema
+      .func(Map(PortIdentity(0, internal = true) -> buildOut, PortIdentity(1) -> right))(
+        PortIdentity()
+      )
+
+    val descString = objectMapper.writeValueAsString(desc)
+    val buildExec = new HashJoinBuildOpExec[String](descString)
+    buildExec.open()
+    leftRows.foreach(r => buildExec.processTuple(Tuple.builder(left).addSequentially(r).build(), 0))
+    val probeExec = new HashJoinProbeOpExec[String](descString)
+    probeExec.open()
+    buildExec
+      .onFinish(0)
+      .foreach(t =>
+        probeExec.processTuple(t.asInstanceOf[SchemaEnforceable].enforceSchema(buildOut), 0)
+      )
+    // The runtime records the port's declared schema before finishing it.
+    probeExec.inputSchemas(0) = buildOut
+    probeExec.onFinish(0)
+    val emitted = rightRows.flatMap(r =>
+      probeExec.processTuple(Tuple.builder(right).addSequentially(r).build(), 1)
+    ) ++ probeExec.onFinish(1)
+    (
+      declared.getAttributeNames,
+      emitted.map(_.asInstanceOf[SchemaEnforceable].enforceSchema(declared).getFields.toList).toList
+    )
+  }
+
+  // A right column meeting a left name takes "#@1", and the right side can
+  // already hold that name, as the output of an earlier join does. The schema
+  // declared two columns under it while the executor named the row "#@1#@1",
+  // so matching the row to the schema lost the right x and doubled the other.
+  it should "name a right column colliding twice alike in the schema and the row" in {
+    val (names, rows) = joinedRows(
+      JoinType.INNER,
+      Schema().add("k", AttributeType.STRING).add("x", AttributeType.STRING),
+      Seq(Array[Any]("1", "left")),
+      Schema()
+        .add("k", AttributeType.STRING)
+        .add("x", AttributeType.STRING)
+        .add("x#@1", AttributeType.STRING),
+      Seq(Array[Any]("1", "right x", "right x#@1"))
+    )
+    assert(names == List("k", "x", "x#@1#@1", "x#@1"))
+    assert(rows == List(List("1", "left", "right x", "right x#@1")))
+  }
+
+  // An unmatched right row kept its columns' own names, so one the left side
+  // also names landed in the left column, and failed there on a type the left
+  // one did not declare. Its key still fills the left key column.
+  it should "name an unmatched right row's columns as a joined row names them" in {
+    val (names, rows) = joinedRows(
+      JoinType.FULL_OUTER,
+      Schema().add("k", AttributeType.STRING).add("x", AttributeType.INTEGER),
+      Seq(Array[Any]("1", 10)),
+      Schema().add("k", AttributeType.STRING).add("x", AttributeType.DOUBLE),
+      Seq(Array[Any]("2", 2.5))
+    )
+    assert(names == List("k", "x", "x#@1"))
+    assert(rows.toSet == Set(List("2", null, 2.5), List("1", 10, null)))
+  }
+
+  // The key an unmatched right row carries fills the left key column only when
+  // the two keys share a name. Under any other name it belonged to no declared
+  // column, and where a left payload happened to carry that name the key landed
+  // in the payload.
+  it should "not let an unmatched right key fill a left payload that shares its name" in {
+    val (names, rows) = joinedRows(
+      JoinType.FULL_OUTER,
+      Schema().add("id", AttributeType.STRING).add("key", AttributeType.STRING),
+      Seq(Array[Any]("1", "payload")),
+      Schema().add("key", AttributeType.STRING).add("value", AttributeType.INTEGER),
+      Seq(Array[Any]("2", 9)),
+      buildKey = "id",
+      probeKey = "key"
+    )
+    assert(names == List("id", "key", "value"))
+    assert(rows.toSet == Set(List(null, null, 9), List("1", "payload", null)))
+  }
+
+  // A worker can receive no build rows at all, when the left input is empty or
+  // no left key hashes to it. The left names then come from the build port's
+  // declared schema alone, and the two cases above must still hold.
+  it should "name an unmatched right row's columns when the build side sent no rows" in {
+    val (names, rows) = joinedRows(
+      JoinType.FULL_OUTER,
+      Schema().add("k", AttributeType.STRING).add("x", AttributeType.INTEGER),
+      Seq.empty,
+      Schema().add("k", AttributeType.STRING).add("x", AttributeType.DOUBLE),
+      Seq(Array[Any]("2", 2.5))
+    )
+    assert(names == List("k", "x", "x#@1"))
+    assert(rows == List(List("2", null, 2.5)))
+  }
+
+  it should "not let an unmatched right key fill a left payload when the build side sent no rows" in {
+    val (names, rows) = joinedRows(
+      JoinType.FULL_OUTER,
+      Schema().add("id", AttributeType.STRING).add("key", AttributeType.STRING),
+      Seq.empty,
+      Schema().add("key", AttributeType.STRING).add("value", AttributeType.INTEGER),
+      Seq(Array[Any]("2", 9)),
+      buildKey = "id",
+      probeKey = "key"
+    )
+    assert(names == List("id", "key", "value"))
+    assert(rows == List(List(null, null, 9)))
   }
 }

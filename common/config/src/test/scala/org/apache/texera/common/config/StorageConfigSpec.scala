@@ -19,6 +19,7 @@
 
 package org.apache.texera.common.config
 
+import com.typesafe.config.ConfigFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -50,12 +51,18 @@ class StorageConfigSpec extends AnyFlatSpec with Matchers {
     StorageConfig.ENV_CLEANUP_INTERVAL_MINUTES shouldBe "STORAGE_CLEANUP_INTERVAL_MINUTES"
   }
 
-  "StorageConfig warehouse settings" should "default the feature to disabled so merging changes nothing" in {
-    // storage.warehouse.enabled is the kill switch for the whole per-user warehouse
-    // feature (#6870); this guards the safe default from silently flipping to true.
-    // Only assert when the env override is unset (e.g. in CI), since it would win otherwise.
+  "StorageConfig warehouse settings" should "be on by default, and only with the REST catalog" in {
+    // Only assert when the env override is unset, since it would win otherwise.
     if (sys.env.get(StorageConfig.ENV_WAREHOUSE_ENABLED).isEmpty) {
-      StorageConfig.warehouseEnabled shouldBe false
+      // The resource is read directly as well because CI's amber job pins the
+      // catalog to postgres, which makes warehouseEnabled false there either
+      // way and would let a revert of the default pass unnoticed.
+      ConfigFactory
+        .parseResources("storage.conf")
+        .resolve()
+        .getBoolean("storage.warehouse.enabled") shouldBe true
+
+      StorageConfig.warehouseEnabled shouldBe (StorageConfig.icebergCatalogType == "rest")
     }
   }
 
@@ -80,5 +87,30 @@ class StorageConfigSpec extends AnyFlatSpec with Matchers {
     if (sys.env.get("JUPYTER_TOKEN_SECRET").isEmpty) {
       StorageConfig.jupyterTokenSecret shouldBe ""
     }
+  }
+
+  "StorageConfig catalog cache settings" should "default to the bounds the cache was sized with" in {
+    // Every JVM runs with these unless its deployment overrides them, so a slip here would
+    // resize every service's cache. Only assert when neither env override is set, since
+    // either would win otherwise.
+    if (
+      sys.env.get("STORAGE_ICEBERG_CATALOG_CACHE_MAX_SIZE").isEmpty &&
+      sys.env.get("STORAGE_ICEBERG_CATALOG_CACHE_IDLE_EXPIRY_MINUTES").isEmpty
+    ) {
+      StorageConfig.icebergCatalogCacheMaxSize shouldBe 64
+      StorageConfig.icebergCatalogCacheIdleExpiryMinutes shouldBe 60
+    }
+  }
+
+  it should "refuse a bound below 1, naming the variable" in {
+    for (value <- Seq(0, -1)) {
+      val error = intercept[IllegalArgumentException] {
+        StorageConfig.requireAtLeastOne(value, "STORAGE_ICEBERG_CATALOG_CACHE_MAX_SIZE")
+      }
+      error.getMessage should include(
+        s"STORAGE_ICEBERG_CATALOG_CACHE_MAX_SIZE must be at least 1, got $value"
+      )
+    }
+    StorageConfig.requireAtLeastOne(1, "STORAGE_ICEBERG_CATALOG_CACHE_MAX_SIZE") shouldBe 1
   }
 }

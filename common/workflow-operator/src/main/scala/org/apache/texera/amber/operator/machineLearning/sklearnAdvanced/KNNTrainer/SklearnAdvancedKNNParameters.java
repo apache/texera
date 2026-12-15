@@ -20,33 +20,32 @@
 package org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.KNNTrainer;
 
 import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.ParamClass;
+import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.base.ParamSpec;
 
 public enum SklearnAdvancedKNNParameters implements ParamClass {
-    n_neighbors("n_neighbors", "int"),
-    p("p", "int"),
-    weights("weights", "str"),
-    algorithm("algorithm", "str"),
-    leaf_size("leaf_size", "int"),
-    // A metric is named, not measured: "minkowski" and the rest of the accepted
-    // set are words, so int() rejects every value scikit-learn would take.
-    metric("metric", "str"),
+    // Bounds are scikit-learn's own: a neighbour count and a leaf size start at one, and the
+    // Minkowski power is open at zero.
+    n_neighbors(ParamSpec.of("n_neighbors", "int", "5").withMinimum(">=1")),
+    p(ParamSpec.of("p", "int", "2").withMinimum(">0")),
+    weights(ParamSpec.of("weights", "str", "", "uniform", "distance")),
+    algorithm(ParamSpec.of("algorithm", "str", "", "auto", "ball_tree", "kd_tree", "brute")),
+    leaf_size(ParamSpec.of("leaf_size", "int", "30").withMinimum(">=1")),
+    // A metric is named, not measured: "minkowski" and the rest are words, so the
+    // int() this used to declare rejected every value scikit-learn would take.
+    metric(ParamSpec.of("metric", "str", "minkowski", "minkowski", "euclidean", "manhattan",
+            "chebyshev", "cityblock", "l1", "l2")),
     // The only one that is not a scalar. scikit-learn wants a mapping of extra
     // keyword arguments for the metric, so the user's text is read as JSON.
-    metric_params("metric_params", "json.loads");
+    metric_params(ParamSpec.of("metric_params", "json.loads", "{}"));
 
-    private final String name;
-    private final String type;
+    private final ParamSpec paramSpec;
 
-    SklearnAdvancedKNNParameters(String name, String type) {
-        this.name = name;
-        this.type = type;
+    SklearnAdvancedKNNParameters(ParamSpec paramSpec) {
+        this.paramSpec = paramSpec;
     }
 
-    public String getType() {
-        return this.type;
-    }
-
-    public String getName() {
-        return this.name;
+    @Override
+    public ParamSpec paramSpec() {
+        return this.paramSpec;
     }
 }

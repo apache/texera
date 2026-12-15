@@ -46,7 +46,6 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowVersionResource
 }
 import org.eclipse.jetty.server.Server
-import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder, FilterMapping}
 import org.eclipse.jetty.util.component.{ContainerLifeCycle, LifeCycle}
 import org.eclipse.jetty.websocket.jsr356.server.{ServerContainer => JsrServerContainer}
@@ -254,8 +253,6 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       databaseReachable,
       "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
     )
-    // Not the test-cases database: pointing the running server at it would have every dashboard
-    // read and write a schema that the CI e2e specs truncate underneath it.
     ranEnvironment
     pooledJdbcUrl shouldBe Some(StorageConfig.jdbcUrl)
   }
@@ -315,12 +312,11 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "enable HTTP sessions on both Jersey and the servlet context" in {
+  it should "enable HTTP sessions on the servlet context" in {
     assume(
       databaseReachable,
       "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
     )
-    resourceClasses should contain(classOf[SessionHandler])
     val context = ranEnvironment.getApplicationContext
     context.getSessionHandler should not be null
     context.isSessionsEnabled shouldBe true

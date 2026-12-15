@@ -21,6 +21,7 @@ package org.apache.texera.amber.util
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.{JsonNodeFactory, MissingNode}
+import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithCode}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -44,9 +45,16 @@ class JSONUtilsSpec extends AnyFlatSpec with Matchers {
     )
   }
 
-  it should "render JSON null as the literal string \"null\" for top-level fields" in {
-    val node = parse("""{"a":null}""")
-    JSONUtils.JSONToMap(node) shouldBe Map("a" -> "null")
+  it should "keep the key of a top-level JSON null with a null value, not the text \"null\"" in {
+    val node = parse("""{"a":null,"b":"x"}""")
+    JSONUtils.JSONToMap(node) shouldBe Map("a" -> null, "b" -> "x")
+  }
+
+  it should "keep every key when every field is null" in {
+    // The keys name the columns schema inference finds, so a field that is null
+    // on every sampled row still becomes a column.
+    val node = parse("""{"a":null,"b":null}""")
+    JSONUtils.JSONToMap(node) shouldBe Map("a" -> null, "b" -> null)
   }
 
   it should "skip nested objects when flatten=false" in {
@@ -146,9 +154,18 @@ class JSONUtilsSpec extends AnyFlatSpec with Matchers {
     )
   }
 
-  it should "render JSON null as the literal string \"null\" for nested fields when flatten=true" in {
-    val node = parse("""{"outer":{"a":null}}""")
-    JSONUtils.JSONToMap(node, flatten = true) shouldBe Map("outer.a" -> "null")
+  it should "keep the key of a nested JSON null with a null value when flatten=true" in {
+    val node = parse("""{"outer":{"a":null},"b":"x"}""")
+    JSONUtils.JSONToMap(node, flatten = true) shouldBe Map("outer.a" -> null, "b" -> "x")
+  }
+
+  it should "keep the indexed key of a JSON null inside a flattened array" in {
+    val node = parse("""{"arr":[1,null,"x"]}""")
+    JSONUtils.JSONToMap(node, flatten = true) shouldBe Map(
+      "arr1" -> "1",
+      "arr2" -> null,
+      "arr3" -> "x"
+    )
   }
 
   it should "contribute no entries for empty nested objects and arrays when flatten=true" in {
@@ -218,5 +235,23 @@ class JSONUtilsSpec extends AnyFlatSpec with Matchers {
     val n = root.get("n")
     n.isArray shouldBe true
     n.size() shouldBe 0
+  }
+
+  it should "round-trip a generated sealed-oneof member without helper properties" in {
+    val original = OpExecWithCode("print('hello')", "python")
+    val json = JSONUtils.objectMapper.writeValueAsString(original)
+    val root = parse(json)
+
+    root.get("code").asText() shouldBe "print('hello')"
+    root.get("language").asText() shouldBe "python"
+    root.has("empty") shouldBe false
+    root.has("defined") shouldBe false
+    JSONUtils.objectMapper.readValue(json, classOf[OpExecWithCode]) shouldBe original
+  }
+
+  it should "exclude helper properties from an empty generated sealed-oneof value" in {
+    val root = parse(JSONUtils.objectMapper.writeValueAsString(OpExecInitInfo.Empty))
+
+    root.isEmpty shouldBe true
   }
 }

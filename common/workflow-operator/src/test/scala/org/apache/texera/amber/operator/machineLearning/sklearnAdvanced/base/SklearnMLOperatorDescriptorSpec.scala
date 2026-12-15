@@ -62,11 +62,75 @@ class SklearnMLOperatorDescriptorSpec extends AnyFlatSpec with Matchers {
     )
   }
 
+  it should "reject the ground truth column named as a feature" in {
+    val op = newOp()
+    op.groundTruthAttribute = "species"
+    op.selectedFeatures = List("petal_length", "species")
+    val thrown = intercept[RuntimeException](op.getOutputSchemas(Map.empty))
+    thrown.getMessage should include("species")
+    thrown.getMessage should include("Ground Truth Attribute Column")
+    thrown.getMessage should include("Selected Features")
+  }
+
+  it should "let the features through while none of them is the ground truth" in {
+    val op = newOp()
+    op.groundTruthAttribute = "species"
+    op.selectedFeatures = List("petal_length", "petal_width")
+    op.getOutputSchemas(Map.empty).keySet shouldBe Set(op.operatorInfo.outputPorts.head.id)
+  }
+
   "SklearnMLOperatorDescriptor" should
     "default paraList to empty, groundTruthAttribute to empty, and selectedFeatures to null" in {
     val op = newOp()
     op.paraList shouldBe empty
     op.groundTruthAttribute shouldBe ""
     op.selectedFeatures shouldBe null
+  }
+}
+
+private[sklearnAdvanced] trait SklearnTrainerOpDescSpecBehaviors {
+  self: org.scalatest.flatspec.AnyFlatSpec =>
+
+  protected def trainerDescriptorBehaviors[P <: ParamClass, D <: SklearnMLOperatorDescriptor[P]](
+      descriptorName: String,
+      newOp: () => D,
+      expectedImport: String,
+      expectedOperatorInfo: String,
+      importCaseSuffix: String = "",
+      operatorInfoQuoteSingle: Boolean = true,
+      expectedImportToken: String
+  ): Unit = {
+    val importSuffix = if (importCaseSuffix.nonEmpty) s" ($importCaseSuffix)" else ""
+    val infoQuote =
+      if (operatorInfoQuoteSingle) s"'$expectedOperatorInfo'" else expectedOperatorInfo
+
+    s"$descriptorName.getImportStatements" should s"return the canonical $expectedImportToken import$importSuffix" in {
+      assert(newOp().getImportStatements == expectedImport)
+    }
+
+    s"$descriptorName.getOperatorInfo" should s"return $infoQuote" in {
+      assert(newOp().getOperatorInfo == expectedOperatorInfo)
+    }
+
+    it should "be stable across two instances (no instance-state interaction)" in {
+      val a = newOp()
+      val b = newOp()
+      assert(a.getImportStatements == b.getImportStatements)
+      assert(a.getOperatorInfo == b.getOperatorInfo)
+    }
+
+    descriptorName should "extend SklearnMLOperatorDescriptor (compile-time enforced)" in {
+      val d: SklearnMLOperatorDescriptor[P] = newOp()
+      assert(d.getImportStatements.contains(expectedImportToken))
+    }
+
+    it should "be matchable via the SklearnMLOperatorDescriptor type-pattern" in {
+      val any: AnyRef = newOp()
+      val matched = any match {
+        case _: SklearnMLOperatorDescriptor[_] => true
+        case _                                 => false
+      }
+      assert(matched)
+    }
   }
 }

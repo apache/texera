@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { Injectable } from "@angular/core";
+import { Injectable, OnDestroy } from "@angular/core";
 import { BehaviorSubject, catchError, map, of } from "rxjs";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { OperatorLink } from "../../types/workflow-common.interface";
@@ -35,7 +35,7 @@ import { GuiConfigService } from "../../../common/service/gui-config.service";
 @Injectable({
   providedIn: "root",
 })
-export class JupyterPanelService {
+export class JupyterPanelService implements OnDestroy {
   private jupyterNotebookPanelVisible = new BehaviorSubject<boolean>(false);
   public jupyterNotebookPanelVisible$ = this.jupyterNotebookPanelVisible.asObservable();
 
@@ -62,6 +62,10 @@ export class JupyterPanelService {
     private config: GuiConfigService
   ) {
     window.addEventListener("message", this.handleNotebookMessage);
+  }
+
+  ngOnDestroy(): void {
+    window.removeEventListener("message", this.handleNotebookMessage);
   }
 
   private get enabled(): boolean {
@@ -244,7 +248,7 @@ export class JupyterPanelService {
       error: (err: unknown) => {
         // Keep the panel open on failure so the user sees the notebook wasn't removed.
         console.error("Failed to delete Jupyter notebook:", err);
-        this.notificationService.error("Failed to delete the Jupyter notebook.");
+        this.notificationService.error("Failed to delete the uploaded source code.");
       },
     });
   }
@@ -290,7 +294,7 @@ export class JupyterPanelService {
     const mappingKey = notebookMappingKey(wid);
     // Check if there is corresponding mapping data
     if (wid === undefined || !this.notebookMigrationService.hasMapping(mappingKey)) {
-      this.notificationService.warning("No Jupyter notebook associated with this workflow.");
+      this.notificationService.warning("No source code associated with this workflow.");
       return;
     }
 

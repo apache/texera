@@ -19,15 +19,19 @@
 
 package org.apache.texera.amber.operator.visualization.ternaryContour
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
+  PythonTemplateBuilderStringContext,
+  pyStringLiteral
+}
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
-import org.apache.texera.amber.core.workflow.{InputPort, OutputPort, PortIdentity}
-import org.apache.texera.amber.operator.PythonOperatorDescriptor
-import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
+import org.apache.texera.amber.core.workflow.{InputPort, OutputPort}
+import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
+import org.apache.texera.amber.operator.metadata.annotations.{AutofillAttributeName, SampleColumn}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 
@@ -52,13 +56,14 @@ import javax.validation.constraints.NotNull
   }
 }
 """)
-class TernaryContourOpDesc extends PythonOperatorDescriptor {
+class TernaryContourOpDesc extends PythonVisualizationOpDesc {
 
   // Add annotations for the first variable
   @JsonProperty(value = "firstVariable", required = true)
   @JsonSchemaTitle("Variable 1")
   @JsonPropertyDescription("First variable data field")
   @AutofillAttributeName
+  @SampleColumn("a\"b\\c_simplex_a")
   @NotNull(message = "Variable 1 cannot be empty")
   var firstVariable: EncodableString = ""
 
@@ -67,6 +72,7 @@ class TernaryContourOpDesc extends PythonOperatorDescriptor {
   @JsonSchemaTitle("Variable 2")
   @JsonPropertyDescription("Second variable data field")
   @AutofillAttributeName
+  @SampleColumn("a\"b\\c_simplex_b")
   @NotNull(message = "Variable 2 cannot be empty")
   var secondVariable: EncodableString = ""
 
@@ -75,6 +81,7 @@ class TernaryContourOpDesc extends PythonOperatorDescriptor {
   @JsonSchemaTitle("Variable 3")
   @JsonPropertyDescription("Third variable data field")
   @AutofillAttributeName
+  @SampleColumn("a\"b\\c_simplex_c")
   @NotNull(message = "Variable 3 cannot be empty")
   var thirdVariable: EncodableString = ""
 
@@ -96,14 +103,6 @@ class TernaryContourOpDesc extends PythonOperatorDescriptor {
       inputPorts = List(InputPort()),
       outputPorts = List(OutputPort(mode = OutputMode.SINGLE_SNAPSHOT))
     )
-
-  override def getOutputSchemas(
-      inputSchemas: Map[PortIdentity, Schema]
-  ): Map[PortIdentity, Schema] = {
-    val outputSchema = Schema()
-      .add("html-content", AttributeType.STRING)
-    Map(operatorInfo.outputPorts.head.id -> outputSchema)
-  }
 
   /** Returns a Python string that drops any tuples with missing values */
   def manipulateTable(): PythonTemplateBuilder = {
@@ -149,26 +148,62 @@ class TernaryContourOpDesc extends PythonOperatorDescriptor {
          |class ProcessTableOperator(UDFTableOperator):
          |
          |    # Generate custom error message as html string
-         |    def render_error(self, error_msg):
-         |        return '''<h1>TernaryContour is not available.</h1>
-         |                  <p>Reasons are: {} </p>
-         |               '''.format(error_msg)
+         |${runtimeError("TernaryContour is not available.", plural = true)}
          |
          |    @overrides
          |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-         |        if table.empty:
-         |            yield {'html-content': self.render_error("Input table is empty.")}
-         |            return
+         |${emptyTableGuard("Input table is empty.", bodyIndent = 4)}
          |        ${manipulateTable()}
-         |        if table.empty:
-         |            yield {'html-content': self.render_error("No valid rows left (every row has at least 1 missing value).")}
-         |            return
+         |${emptyTableGuard(
+        "No valid rows left (every row has at least 1 missing value).",
+        bodyIndent = 4
+      )}
          |        ${createPlotlyFigure()}
          |        # Convert fig to html content
-         |        html = plotly.io.to_html(fig, include_plotlyjs = 'cdn', auto_play = False)
-         |        yield {'html-content':html}
+         |${plotlyHtmlYield(
+        extraArgs = "auto_play = False",
+        spacesAroundEq = true,
+        compactDict = true
+      )}
          |"""
     finalCode.encode
+  }
+
+  override def generateStandaloneCode(): String = {
+    val firstLit = pyStringLiteral(firstVariable)
+    val secondLit = pyStringLiteral(secondVariable)
+    val thirdLit = pyStringLiteral(thirdVariable)
+    val fourthLit = pyStringLiteral(fourthVariable)
+    s"""import plotly.figure_factory as ff
+       |import numpy as np
+       |
+       |${standaloneError("TernaryContour is not available.", plural = true)}
+       |
+       |if in1df.empty:
+       |${standaloneErrorPage("Input table is empty.")}
+       |else:
+       |    table = in1df.copy()
+       |    table.dropna(subset=[$firstLit, $secondLit, $thirdLit, $fourthLit], inplace=True)
+       |    table = table[(table[[$firstLit, $secondLit, $thirdLit]] >= 0).all(axis=1)]
+       |    s = table[$firstLit] + table[$secondLit] + table[$thirdLit]
+       |    table = table[s > 0]
+       |    if table.empty:
+       |${standaloneErrorPage(
+      "No valid rows left (every row has at least 1 missing value).",
+      indent = 8
+    )}
+       |    else:
+       |        A = table[$firstLit].to_numpy()
+       |        B = table[$secondLit].to_numpy()
+       |        C = table[$thirdLit].to_numpy()
+       |        Z = table[$fourthLit].to_numpy()
+       |        fig = ff.create_ternary_contour(
+       |            np.array([A, B, C]),
+       |            Z,
+       |            pole_labels=[$firstLit, $secondLit, $thirdLit],
+       |            interp_mode='cartesian'
+       |        )
+       |${standaloneFigure("Ternary contour")}""".stripMargin
   }
 
 }

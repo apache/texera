@@ -20,11 +20,11 @@
 import { DashboardEntry } from "./dashboard-entry";
 import { EntityType } from "../../hub/service/hub.service";
 import { DashboardWorkflow } from "./dashboard-workflow.interface";
-import { DashboardFile } from "./dashboard-file.interface";
 import { DashboardDataset } from "./dashboard-dataset.interface";
 import { DashboardModel } from "./dashboard-model.interface";
 import { DashboardWorkflowComputingUnit } from "../../common/type/workflow-computing-unit";
 import { ExecutionMode } from "../../common/type/workflow";
+import { makeDashboardComputingUnit } from "../../common/testing/computing-unit-test-fixtures";
 
 // Each factory returns a fresh fixture that satisfies exactly one type predicate,
 // so DashboardEntry's ordered if/else dispatch routes it to the intended branch.
@@ -54,22 +54,6 @@ function makeWorkflow(coverImage: string | null = "http://example.com/cover.png"
     accessLevel: "WRITE",
     ownerId: 10,
     coverImage,
-  };
-}
-
-function makeFile(): DashboardFile {
-  return {
-    ownerEmail: "file-owner@example.com",
-    accessLevel: "WRITE",
-    file: {
-      ownerUid: 30,
-      fid: 303,
-      size: 1234,
-      name: "data.csv",
-      path: "/files/data.csv",
-      description: "A sample file",
-      uploadTime: 1700000003000,
-    },
   };
 }
 
@@ -116,34 +100,27 @@ function makeModel(): DashboardModel {
 }
 
 function makeComputingUnit(): DashboardWorkflowComputingUnit {
-  return {
+  return makeDashboardComputingUnit({
     computingUnit: {
       cuid: 505,
       uid: 50,
       name: "My Computing Unit",
       creationTime: 1700000005000,
-      terminateTime: undefined,
       type: "kubernetes",
       uri: "urn:texera:cu:505",
       resource: {
         cpuLimit: "2",
         memoryLimit: "4Gi",
-        gpuLimit: "0",
         jvmMemorySize: "2G",
         shmSize: "64Mi",
         nodeAddresses: ["10.0.0.1"],
       },
     },
-    status: "Running",
-    metrics: {
-      cpuUsage: "0.5",
-      memoryUsage: "1Gi",
-    },
-    isOwner: true,
+    metrics: { cpuUsage: "0.5", memoryUsage: "1Gi" },
     accessPrivilege: "WRITE",
-    ownerAvatar: "avatar",
     ownerName: "Bob",
-  };
+    ownerAvatar: "avatar",
+  });
 }
 
 describe("DashboardEntry", () => {
@@ -171,21 +148,6 @@ describe("DashboardEntry", () => {
     it("leaves coverImageUrl undefined when a workflow has no cover image", () => {
       const entry = new DashboardEntry(makeWorkflow(null));
       expect(entry.coverImageUrl).toBeUndefined();
-    });
-
-    it("maps a DashboardFile to the File entity and copies file fields", () => {
-      const entry = new DashboardEntry(makeFile());
-
-      expect(entry.type).toBe(EntityType.File);
-      expect(entry.id).toBe(303);
-      expect(entry.name).toBe("data.csv");
-      expect(entry.description).toBe("A sample file");
-      expect(entry.creationTime).toBe(1700000003000);
-      expect(entry.lastModifiedTime).toBe(1700000003000);
-      expect(entry.accessLevel).toBe("WRITE");
-      expect(entry.ownerEmail).toBe("file-owner@example.com");
-      expect(entry.ownerId).toBe(30);
-      expect(entry.size).toBe(1234);
     });
 
     it("maps a DashboardDataset to the Dataset entity and copies dataset fields", () => {
@@ -307,13 +269,7 @@ describe("DashboardEntry", () => {
     it("workflow getter returns the value for a workflow entry and throws for others", () => {
       const workflowValue = makeWorkflow();
       expect(new DashboardEntry(workflowValue).workflow).toBe(workflowValue);
-      expect(() => new DashboardEntry(makeFile()).workflow).toThrowError("Value is not of type DashboardWorkflow.");
-    });
-
-    it("file getter returns the value for a file entry and throws for others", () => {
-      const fileValue = makeFile();
-      expect(new DashboardEntry(fileValue).file).toBe(fileValue);
-      expect(() => new DashboardEntry(makeWorkflow()).file).toThrowError("Value is not of type DashboardFile.");
+      expect(() => new DashboardEntry(makeDataset()).workflow).toThrowError("Value is not of type DashboardWorkflow.");
     });
 
     it("dataset getter returns the value for a dataset entry and throws for others", () => {

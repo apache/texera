@@ -18,7 +18,7 @@
 name: texera-lakefs
 services:
   rustfs:
-    image: rustfs/rustfs:1.0.0-rc.6
+    image: rustfs/rustfs:1.0.0
     container_name: texera-lakefs-rustfs
     restart: unless-stopped
     ports:
@@ -54,7 +54,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
 
   lakefs:
-    image: treeverse/lakefs:1.51
+    image: treeverse/lakefs:1.80
     container_name: texera-lakefs-lakefs
     restart: unless-stopped
     depends_on:

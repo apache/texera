@@ -19,18 +19,13 @@
 
 package org.apache.texera.amber.operator.substringSearch
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
+import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.operator.FilterSearchSpecSupport
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 
-class SubstringSearchOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class SubstringSearchOpDescSpec extends FilterSearchSpecSupport {
 
   private def newDesc(attr: String, sub: String, caseSensitive: Boolean): SubstringSearchOpDesc = {
     val d = new SubstringSearchOpDesc
@@ -57,27 +52,52 @@ class SubstringSearchOpDescSpec extends AnyFlatSpec with Matchers {
 
   "SubstringSearchOpDesc.getPhysicalOp" should
     "wire the SubstringSearchOpExec class name and carry forward the operatorInfo port identities" in {
-    val op = newDesc("col", "ub", caseSensitive = false)
-    val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.substringSearch.SubstringSearchOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    // Pin the actual port identities (not just counts).
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    assertPhysicalOpWired(
+      newDesc("col", "ub", caseSensitive = false),
+      "org.apache.texera.amber.operator.substringSearch.SubstringSearchOpExec"
+    )
   }
 
   "SubstringSearchOpDesc JSON round-trip" should
     "preserve attribute, substring, and isCaseSensitive via the polymorphic base" in {
-    val json = objectMapper.writeValueAsString(newDesc("body", "lo", caseSensitive = true))
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[SubstringSearchOpDesc]
-    val ss = restored.asInstanceOf[SubstringSearchOpDesc]
+    val ss = roundTrip(newDesc("body", "lo", caseSensitive = true))
     ss.attribute shouldBe "body"
     ss.substring shouldBe "lo"
     ss.isCaseSensitive shouldBe true
+  }
+
+  // Without Case Sensitive the engine lowers both sides with toLowerCase, where
+  // pandas' case=False compared upper(), which folds "ß" to "SS" and "ς" to
+  // "Σ". Each search runs through SubstringSearchOpExec and through the
+  // export, and the rows each keeps are named by their input position.
+  "SubstringSearchOpDesc.generateStandaloneCode" should
+    "keep the rows the engine keeps on non-ASCII text" taggedAs NeedsPythonPackages in {
+    val cases = Seq(
+      ("ss", false, Seq("ß", "SS", "Strasse")),
+      ("ς", false, Seq("σ", "Σ", "ς")),
+      ("σ", false, Seq("Σ", "ΟΔΟΣ", "σ")),
+      ("i̇", false, Seq("İ", "i", "I")),
+      ("ﬀ", false, Seq("FF", "ﬀ", "ff")),
+      ("é", false, Seq("É", "é", "e")),
+      ("K", false, Seq("K", "k")),
+      ("é", true, Seq("É", "é"))
+    )
+    assertStandaloneParity("substring-engine-parity-", "caseSensitive", cases)(
+      newDesc("v", _, _)
+    )(
+      new SubstringSearchOpExec(_)
+    )
+  }
+
+  // The engine reads `Body` from a column `body`, since Schema ignores case. pandas
+  // would raise a KeyError on `Body`, so the script reads the column as the table
+  // spells it.
+  "SubstringSearchOpDesc.generateStandaloneCode" should
+    "read a column named in a different case from the table" in {
+    val inputSchemas =
+      Map(PortIdentity() -> Schema().add(new Attribute("body", AttributeType.STRING)))
+    val code = newDesc("Body", "lo", caseSensitive = false).generateStandaloneCode(inputSchemas)
+    code should include("""in1df["body"]""")
+    code should not include "Body"
   }
 }

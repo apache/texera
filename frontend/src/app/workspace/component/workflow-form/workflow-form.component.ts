@@ -17,9 +17,10 @@
  * under the License.
  */
 
+import { CdkScrollable } from "@angular/cdk/scrolling";
 import { ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, OnInit } from "@angular/core";
 import { CommonModule, DatePipe } from "@angular/common";
-import { AbstractControl, FormArray, FormGroup, FormsModule, ReactiveFormsModule } from "@angular/forms";
+import { AbstractControl, FormArray, FormControl, FormGroup, FormsModule, ReactiveFormsModule } from "@angular/forms";
 import { FormlyFieldConfig, FormlyModule } from "@ngx-formly/core";
 import { FormlyJsonschema } from "@ngx-formly/core/json-schema";
 import { ActivatedRoute, Router } from "@angular/router";
@@ -31,21 +32,25 @@ import { NzTooltipModule } from "ng-zorro-antd/tooltip";
 import { UserIconComponent } from "../../../dashboard/component/user/user-icon/user-icon.component";
 import { cloneDeep } from "lodash-es";
 import { MarkdownService } from "ngx-markdown";
-import { asapScheduler, EMPTY, forkJoin, merge, Observable, Subject, timer } from "rxjs";
-import { catchError, concatMap, debounceTime, finalize, observeOn, switchMap, takeUntil, tap } from "rxjs/operators";
+import { asapScheduler, EMPTY, forkJoin, merge, Observable, Subject } from "rxjs";
+import { catchError, concatMap, debounceTime, finalize, observeOn, takeUntil, tap } from "rxjs/operators";
 
 import { CdkDragDrop, DragDropModule } from "@angular/cdk/drag-drop";
-import { USER_WORKFLOW, USER_WORKSPACE } from "../../../app-routing.constant";
+import { isLeavingWorkspace, USER_WORKFLOW, workspaceCanvasUrl } from "../../../app-routing.constant";
 import { EditableLabelWrapperComponent } from "../../../common/formly/editable-label-wrapper/editable-label-wrapper.component";
+import { SUB_FIELD_VIEW_PROP, SubFieldView } from "../../../common/formly/sub-field-view";
 import { FormFieldBinding, Workflow, WorkflowContent } from "../../../common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
+import { unavailableComputingUnitReason } from "../../../common/util/computing-unit.util";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { UserService } from "../../../common/service/user/user.service";
 import { DynamicSchemaService } from "../../service/dynamic-schema/dynamic-schema.service";
-import { customFormlyFieldType, CANVAS_ONLY_FORMLY_TYPES } from "../../util/custom-formly-type";
+import { customFormlyFieldType, CANVAS_ONLY_FORMLY_TYPES, FIELD_OPERATOR_ID_PROP } from "../../util/custom-formly-type";
+import { UiUdfParametersSyncService } from "../../service/code-editor/ui-udf-parameters-sync.service";
+import type { UiUdfParameter } from "../../service/code-editor/ui-udf-parameters-parser.service";
 import { WorkflowCompilingService } from "../../service/compile-workflow/workflow-compiling.service";
 import { ExecuteWorkflowService, FORM_DEBOUNCE_TIME_MS } from "../../service/execute-workflow/execute-workflow.service";
 import { OperatorMetadataService } from "../../service/operator-metadata/operator-metadata.service";
@@ -56,9 +61,10 @@ import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { WorkflowConsoleService } from "../../service/workflow-console/workflow-console.service";
 import { WorkflowResultService } from "../../service/workflow-result/workflow-result.service";
+import { ResultRestoreService } from "../../service/workflow-result/result-restore.service";
 import { PanelResizeService } from "../../service/workflow-result/panel-resize/panel-resize.service";
 import { WorkflowWebsocketService } from "../../service/workflow-websocket/workflow-websocket.service";
-import { ExecutionState } from "../../types/execute-workflow.interface";
+import { ExecutionState, ExecutionStateInfo } from "../../types/execute-workflow.interface";
 import { OperatorPredicate, Point } from "../../types/workflow-common.interface";
 import { ComputingUnitSelectionComponent } from "../power-button/computing-unit-selection.component";
 import { PropertyEditorComponent } from "../property-editor/property-editor.component";
@@ -67,6 +73,7 @@ import { VisualizationFrameContentComponent } from "../visualization-panel-conte
 import { WorkflowEditorComponent } from "../workflow-editor/workflow-editor.component";
 import { MiniMapComponent } from "../workflow-editor/mini-map/mini-map.component";
 import { CoeditorUserIconComponent } from "../menu/coeditor-user-icon/coeditor-user-icon.component";
+import { ReadOnlyCardDirective } from "./read-only-card.directive";
 import { CoeditorPresenceService } from "../../service/workflow-graph/model/coeditor-presence.service";
 import { SAVE_DEBOUNCE_TIME_IN_MS } from "../workspace.component";
 
@@ -96,7 +103,30 @@ interface RenderedField {
   fields: FormlyFieldConfig[];
   form: FormGroup;
   model: Record<string, unknown>;
+  /** The operator schema the card was built from, serialized: a compilation that leaves it as it
+   *  is has nothing to rebuild for this card. Empty for a broken card. */
+  schemaKey: string;
+  /** The operator's other properties the card was seeded with, serialized: the context a custom
+   *  widget reads to decide what to show (the HuggingFace picker reads `task`). Only a rebuild
+   *  re-seeds it, so a change there has to count as a change the card shows. The card's own
+   *  property is left out -- that one is compared on its own, and the card's pending edit must not
+   *  read as a change. Empty for a broken card. */
+  contextKey: string;
+  /** An edit the card holds that its debounced write-back has not written to the operator yet. */
+  pendingWrite: boolean;
+  /** Write the card's value to the operator now, if it differs (what the debounced write-back does);
+   *  absent on a read-only card. */
+  flushWrite?: () => void;
+  /** Take a write another card of the same operator just made, so this card does not read as stale
+   *  against it: its model and controls carry the written values, and its baseline and context key
+   *  advance with them. Absent on a read-only card. */
+  absorbWrite?: (patch: Record<string, unknown>) => void;
 }
+
+/** Whether two property values are the same, taking an empty string and an absent value as one (formly's
+ *  blank default for a property the operator never had). */
+const sameValue = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(a === "" ? null : a ?? null) === JSON.stringify(b === "" ? null : b ?? null);
 
 /** One row of the "which results to show" picker: a candidate step and whether it is currently shown. */
 interface ResultChoice {
@@ -147,7 +177,15 @@ interface ResultChoice {
     WorkflowEditorComponent,
     MiniMapComponent,
     CoeditorUserIconComponent,
+    ReadOnlyCardDirective,
   ],
+  // The page itself is the scroller (:host is `overflow-y: auto`), so the host is the element that
+  // has to tell the CDK it scrolls: a dropdown opened in an input is a CDK overlay whose reposition
+  // strategy hears about an inner element's scrolling only from a registered CdkScrollable.
+  // Measured unregistered: scrolling the page moved a select 92px and left its open list where it
+  // was. The directive has no bindings, the registration is the whole point. (As on the operator
+  // panel, a dropdown nz-select builds follows this only with one @angular/cdk in the bundle.)
+  hostDirectives: [CdkScrollable],
 })
 export class WorkflowFormComponent implements OnInit, OnDestroy {
   public wid?: number;
@@ -163,13 +201,13 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   /** While authoring, the instruction is edited as raw markdown ("write") or shown rendered
    *  ("preview"); a reader always sees it rendered. */
   public instructionMode: "write" | "preview" = "write";
-  /** The "which results to show" picker: every candidate step with its shown flag. Everyone sees it:
-   *  in edit mode a toggle sets the default for all readers (saved in the config); otherwise it is
-   *  the viewer's own choice for this page (viewerResultIds), never written anywhere. */
+  /** The results listed under the preview: every candidate step with its shown flag. The name
+   *  reaches the result, the eye beside it decides whether it shows -- the author's default for
+   *  everyone while editing (saved in the config), the viewer's own page otherwise. */
   public resultChoices: ResultChoice[] = [];
-  /** A viewer's own pick of results for this page, once they have toggled anything; undefined means
-   *  "the author's default". Kept for the page's lifetime only, and cleared on entering edit mode so
-   *  the author edits the real default rather than their own view of it. */
+  /** A viewer's own pick of results for this page, once they have hidden or brought one back;
+   *  undefined means "the author's default". Kept for the page's lifetime only, and cleared on
+   *  entering edit mode so the author edits the real default rather than their own view of it. */
   private viewerResultIds?: Set<string>;
 
   /** The exposed inputs, resolved against the live graph, and the formly field built for each. */
@@ -218,10 +256,8 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   /** Chart height per result (0 compact / 1 default / 2 tall). Per operator so one does not resize
    *  the others, and in memory only -- a viewing preference, not part of the workflow. */
   private zoomByResult = new Map<string, number>();
-  /** Bumped when a result changes, used as the chart's *ngFor identity so the frame is rebuilt, not
-   *  reused: the chart reads its content once at creation, so a stale frame showed "undefined". */
-  private resultVersion = new Map<string, number>();
-
+  /** The result whose card is full screen, if any. */
+  private fullScreenResult?: string;
   /** The collapsible workflow preview: closed until the reader opens it. */
   public workflowOpen = false;
   /** The embedded canvas is built the first time the strip opens, never while collapsed. */
@@ -241,12 +277,14 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   private afterDrain: Array<() => void> = [];
   /** An edit has happened since the last snapshot was enqueued. The autosave behind workflowChanged
    *  is debounced, so at the moment the queue drains such an edit may not be queued yet -- and the
-   *  hand-over waiting on the drain would lose it to the full-page load. Set the moment an edit is
+   *  hand-over waiting on the drain would leave it to an autosave firing under the other view. Set the moment an edit is
    *  reported (before the debounce), cleared when a snapshot is enqueued (it carries everything up
    *  to then), and checked by the drain, which flushes one more save instead of handing over. */
   private dirtySinceLastEnqueue = false;
   /** A rebuild of the inputs that arrived while the reader was typing, held until the typing ends. */
   private rebuildDeferred = false;
+  /** A re-check of that hold is already queued: a burst of keys queues one, not one per key. */
+  private flushQueued = false;
   /** Set while this page makes a presentation write, so the write's own announcement does not rebuild
    *  the form under the control that took it (see reflectLocally). */
   private reflectingLocally = false;
@@ -301,7 +339,9 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // disabled here exactly when it is disabled there.
     private validationWorkflowService: ValidationWorkflowService,
     private config: GuiConfigService,
-    private warehouseService: WarehouseService
+    private warehouseService: WarehouseService,
+    private uiUdfParametersSyncService: UiUdfParametersSyncService,
+    private resultRestoreService: ResultRestoreService
   ) {}
 
   ngOnInit(): void {
@@ -345,15 +385,19 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       .pipe(untilDestroyed(this))
       .subscribe(() => this.syncSelectionFromHighlight());
 
-    // A result changing bumps that operator's version (so its chart frame is rebuilt, not reused),
-    // re-limits what the form shows to the currently-viewed set, and re-fits the visualisations.
+    // And once now: the selection is the canvas's too, handed over rather than rebuilt when the
+    // views switch, so a step chosen there is already selected here and no event will say so.
+    this.syncSelectionFromHighlight();
+
+    // A result update re-limits what the form shows and re-fits the visualisations. The chart
+    // frame is left alone: it redraws in place on its own operator's updates. A per-operator
+    // version used to be bumped here to key the frame, rebuilding it on every update: a visualiser
+    // that outputs a row per input row (HTML Visualizer, URL Visualizer) sends several updates with
+    // a picture over a slow source, and each rebuild was the flicker of #8759.
     this.workflowResultService
       .getResultUpdateStream()
       .pipe(untilDestroyed(this))
-      .subscribe(update => {
-        for (const operatorID of Object.keys(update ?? {})) {
-          this.resultVersion.set(operatorID, (this.resultVersion.get(operatorID) ?? 0) + 1);
-        }
+      .subscribe(() => {
         this.refreshShownResults();
         // markForCheck, not detectChanges: this fires often during a run, and a synchronous pass
         // can be thrown out of by an unrelated component's NG0100, killing the subscription.
@@ -401,15 +445,15 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // The run clock, reusing the operator canvas's source outright rather than timing anything
     // here: the engine is the only thing that knows when the run really began, so a stopwatch
     // started at the click would drift and would be wrong after a reload.
-    this.workflowWebsocketService
-      .subscribeToEvent("ExecutionDurationUpdateEvent")
-      .pipe(
-        tap(event => (this.executionDuration = event.duration)),
-        switchMap(event => (event.isRunning ? timer(1000, 1000) : EMPTY)),
-        untilDestroyed(this)
-      )
-      .subscribe(() => {
-        this.executionDuration += 1000;
+    // From the service, not from the engine's event directly: that event arrives twice in a whole
+    // run, so a timer hung off it never started for a view that mounted in between -- which is what
+    // a routed switch between this page and the canvas makes. The service anchors the clock and
+    // ticks it, and replays the current value to whoever subscribes.
+    this.executeWorkflowService
+      .getExecutionDurationStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(duration => {
+        this.executionDuration = duration;
         this.cdr.markForCheck();
       });
 
@@ -463,17 +507,7 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
         if (!wasRunning && this.isRunning) {
           this.runError = "";
         }
-        // Surface a failed run. Without this the spinner just stops and the form gives zero
-        // feedback -- the opposite of what a reader needs.
-        if (current.state === ExecutionState.Failed) {
-          // A required input left empty is by far the commonest reason a run fails here, and the
-          // engine reports it as an opaque "... is not contained in the schema". Answer with the
-          // same word the field itself already shows ("required"), so the two messages are
-          // consistent -- and it covers every operator, not just this one.
-          this.runError = this.hasEmptyRequiredInputs()
-            ? "Run failed: please fill in the required fields."
-            : this.friendlyRunError(current.errorMessages?.[0]?.message?.trim() ?? "");
-        }
+        this.showFailureIfAny(current);
         // Fit the charts to their cards once a run has results. Deliberately not on run START: the
         // run repaints operators and a re-fit then zoomed the whole preview down. Deliberately does
         // not open the workflow either -- someone using the form came for the inputs and results.
@@ -488,15 +522,28 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       });
 
     // Attribute boxes become dropdowns only after compilation writes the column enums into each
-    // operator's dynamic schema -- which lands after these cards were built. Rebuild on the
-    // compilation-state stream, a ReplaySubject(1) so a late subscriber (this page reloads fresh
-    // on every Canvas<->Form switch) gets the current state at once. Held, not dropped, while
+    // operator's dynamic schema -- which lands after these cards were built. Follow the
+    // compilation-state stream, a ReplaySubject(1) so a late subscriber (this page is created anew
+    // on every Canvas<->Form switch, mid-session) gets the current state at once, and rebuild when
+    // it changed something the cards show (see onCompilationChanged). Held, not dropped, while
     // someone is typing (see rebuildFormOrDefer), so it neither throws away a half-entered value
     // under the cursor nor goes missing.
     this.workflowCompilingService
       .getCompilationStateInfoChangedStream()
       .pipe(debounceTime(FORM_DEBOUNCE_TIME_MS), untilDestroyed(this))
-      .subscribe(() => this.rebuildFormOrDefer(false));
+      .subscribe(() => this.onCompilationChanged());
+
+    // A Python UDF's code declares its UI parameters (`self.UiParameter(...)`); the parser announces
+    // them when the code changes, and the operator property panel's frame writes them onto the
+    // operator -- for the operator it shows, and only while it acts as the editor. A parameter added
+    // from a Form View card (the ui-udf-parameters widget's Add parameter) changes the code with the
+    // panel closed or on another step, so the form writes them then; see writeUiParameters.
+    this.uiUdfParametersSyncService.uiParametersChanged$
+      .pipe(untilDestroyed(this))
+      .subscribe(({ operatorId, parameters }) => {
+        this.writeUiParameters(operatorId, parameters);
+        this.followUiParameters(operatorId);
+      });
 
     // Exposing or un-exposing a property in the panel changes the definition; the inputs above have
     // to follow at once, which is the whole point of editing them side by side. Today this fires for
@@ -552,13 +599,44 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    */
   @HostListener("focusout")
   public onFocusOut(): void {
-    if (this.rebuildDeferred) {
-      this.later(() => {
-        if (this.rebuildDeferred) {
-          this.rebuildFormOrDefer(true);
-        }
-      }, 0);
+    this.flushHeldRebuild();
+  }
+
+  /**
+   * A click or a key also ends a hold, because a focus change is not the only thing that does:
+   * closing an nz-select leaves the focus in its search box (ng-zorro re-focuses it), so no focusout
+   * fires, and a rebuild held while the list was open would have waited for an unrelated event
+   * (Copilot on #8839). The same later() re-check as below decides it after the current tick, by
+   * when the dropdown has lost its open class.
+   *
+   * The click is listened for on the document, not on this host. A dropdown's options are drawn in
+   * the CDK's overlay container, a sibling of the whole app rather than a descendant of this page,
+   * so the click that picks one -- or that picks the option already chosen, which changes no value
+   * and moves no focus -- never bubbles through here (Copilot). A click anywhere else ends the hold
+   * for the same reason a focusout does: the reader is no longer typing into the card. The handler
+   * returns at once unless a rebuild is actually held. Keys stay on the host: what is typed goes
+   * into controls this page owns (nz-select keeps its search box in the trigger, not the overlay),
+   * and a document-wide key listener would run on every keystroke in the workspace.
+   */
+  @HostListener("document:click")
+  @HostListener("keyup")
+  public onInteraction(): void {
+    this.flushHeldRebuild();
+  }
+
+  private flushHeldRebuild(): void {
+    // Typing into a card with a rebuild held is a keyup per character, each asking for this same
+    // re-check: one callback per burst, where every keystroke used to queue its own (Copilot).
+    if (!this.rebuildDeferred || this.flushQueued) {
+      return;
     }
+    this.flushQueued = true;
+    this.later(() => {
+      this.flushQueued = false;
+      if (this.rebuildDeferred) {
+        this.rebuildFormOrDefer(true);
+      }
+    }, 0);
   }
 
   private load(wid: number): void {
@@ -566,7 +644,24 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // without loading anything, so a request that then fails cannot strand the visitor on
     // an error instead of the page they would have gotten.
     if (!this.config.env.formViewEnabled) {
-      void this.router.navigate([USER_WORKSPACE, String(wid)], { replaceUrl: true });
+      void this.router.navigateByUrl(workspaceCanvasUrl(wid), { replaceUrl: true });
+      return;
+    }
+    // Arriving from the operator canvas of this same workflow, which kept its session for us.
+    // The graph is already here and already in its co-editing room, so there is nothing to fetch
+    // and nothing to rebuild: take the name and access from what is open and settle in.
+    if (this.workflowActionService.hasWorkflowOpen(wid)) {
+      const metadata = this.workflowActionService.getWorkflowMetadata();
+      this.workflowName = metadata.name;
+      this.storedPositions = { ...(this.workflowActionService.getWorkflow().content?.operatorPositions ?? {}) };
+      this.canEdit = !metadata.readonly;
+      this.settleIntoForm();
+      // This page and everything on it is new, and the metadata it needs was set by the view that
+      // was here before: the stream that carries it does not replay, so say it again now that this
+      // page's own subscribers are listening -- after settling in, which is what mounts them.
+      // The fields read above are this component's own; the computing unit picker below the form
+      // has no such shortcut and would not restore the unit this workflow last ran on.
+      this.workflowActionService.republishWorkflowMetadata();
       return;
     }
     this.workflowActionService.resetAsNewWorkflow();
@@ -587,18 +682,10 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
           this.canEdit = !workflow.readonly;
           this.workflowActionService.setNewSharedModel(wid, this.userService.getCurrentUser());
           this.workflowActionService.reloadWorkflow(workflow);
-          // The workflow is shown, not edited, from here: dragging operators around or
-          // deleting them belongs to the operator canvas. Lock now, and keep it locked against
-          // anything else that unlocks the graph (clampEditability).
-          this.applyEditability();
-          this.clampEditability();
-          this.refreshSavedState();
-          this.later(() => this.adjustWorkflowNameWidth(), 0);
-          this.readConfig();
-          this.registerMetadataRefresh();
-          this.registerAutoPersist();
-          this.loading = false;
-          this.cdr.detectChanges();
+          this.settleIntoForm();
+          // As the operator canvas does on opening a workflow: show the results of the user's
+          // latest finished run until the computing unit pushes results of its own.
+          this.resultRestoreService.restoreLatestResults();
         },
         // The load can fail for many reasons (no access, a network or server error, the
         // metadata call): a neutral message covers them without claiming it was permissions.
@@ -607,6 +694,51 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
           void this.router.navigate([USER_WORKFLOW]);
         },
       });
+  }
+
+  /**
+   * Surface a failed run. Without this the spinner just stops and the form gives zero feedback --
+   * the opposite of what a reader needs. Reads the fields, so it runs after they are built.
+   */
+  private showFailureIfAny(state: ExecutionStateInfo): void {
+    if (state.state !== ExecutionState.Failed) {
+      return;
+    }
+    // A required input left empty is by far the commonest reason a run fails here, and the engine
+    // reports it as an opaque "... is not contained in the schema". Answer with the same word the
+    // field itself already shows ("required"), so the two messages are consistent -- and it covers
+    // every operator, not just this one.
+    this.runError = this.hasEmptyRequiredInputs()
+      ? "Run failed: please fill in the required fields."
+      : this.friendlyRunError(state.errorMessages?.[0]?.message?.trim() ?? "");
+  }
+
+  /** What the page does once the workflow is in front of it, whichever way it got there. */
+  private settleIntoForm(): void {
+    // The run this page arrived on top of. The state stream is a plain Subject and carries no
+    // current value, so a page handed a session mid-run hears nothing about it until the run
+    // changes state: it showed Run for a workflow that was running, and the lock rule below --
+    // which reads `isRunning` -- would have let edit mode unlock a graph mid-run. On the loading
+    // path there is nothing in flight and this reads the same Uninitialized it started at.
+    const retained = this.executeWorkflowService.getExecutionState();
+    this.executionState = retained.state;
+    // The workflow is shown, not edited, from here: dragging operators around or deleting them
+    // belongs to the operator canvas. Lock now, and keep it locked against anything else that
+    // unlocks the graph (clampEditability). The clamp is dropped when this page is destroyed;
+    // the lock itself is the canvas's to lift when it takes the session back.
+    this.applyEditability();
+    this.clampEditability();
+    this.refreshSavedState();
+    this.later(() => this.adjustWorkflowNameWidth(), 0);
+    this.readConfig();
+    // After the fields exist: a failure banner asks them whether a required one was left empty.
+    // A page handed a session after a failed run would otherwise show no failure at all, while
+    // the canvas it came from still showed one.
+    this.showFailureIfAny(retained);
+    this.registerMetadataRefresh();
+    this.registerAutoPersist();
+    this.loading = false;
+    this.cdr.detectChanges();
   }
 
   /**
@@ -682,6 +814,13 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     if (!active || !this.host.nativeElement.contains(active)) {
       return false;
     }
+    // A dropdown (nz-select) keeps the focus on its search box after a pick. That is typing only
+    // while the list is open and a filter can be typed; a closed dropdown that merely holds the
+    // focus held every rebuild, so a change made elsewhere (the canvas, a co-editor) never showed.
+    const dropdown = active.closest(".ant-select");
+    if (dropdown) {
+      return dropdown.classList.contains("ant-select-open");
+    }
     if (active.tagName === "INPUT") {
       return !NON_TEXT_INPUT_TYPES.has((active as HTMLInputElement).type);
     }
@@ -751,10 +890,10 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * operator (no enabled downstream) as well as every view-result operator, so a terminal's result is
    * always available. The author's default is the saved list (shownResultIds: exactly those steps, an
    * empty list meaning none) or, until the author has chosen, every terminal step. A viewer who has
-   * toggled the picker on this page sees their own set instead (viewerResultIds), which is never
-   * written anywhere. Either way this is a pure display filter that reads the graph and never writes
-   * it, so a normal canvas user's result-viewing is unaffected. A step that is neither viewed nor
-   * terminal (or was deleted) drops out rather than rendering a stale card.
+   * hidden one on this page sees their own set instead (viewerResultIds), which is never written
+   * anywhere. Either way this is a pure display filter that reads the graph and never writes it, so a
+   * normal canvas user's result-viewing is unaffected. A step that is neither viewed nor terminal (or
+   * was deleted) drops out rather than rendering a stale card.
    */
   private refreshShownResults(): void {
     const graph = this.workflowActionService.getTexeraGraph();
@@ -796,10 +935,159 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * exposed property. Each input gets its own form keyed by binding id.
    */
   private buildForm(): void {
+    // A rebuild ends every card's write-back subscription, so an edit whose debounced write has not
+    // fired yet is written now, and the rebuilt card is seeded with it rather than without it.
+    this.rendered.forEach(card => card.pendingWrite && card.flushWrite?.());
     this.formsRebuilt.next();
     this.rendered = this.visibleFields
       .map(field => this.renderField(field))
       .filter((r): r is RenderedField => r !== undefined);
+  }
+
+  /**
+   * A compilation result rebuilds the cards only when it changed something they show: a card's
+   * operator schema (the column enums compilation writes into it, which turn an attribute box into a
+   * dropdown), the set of inputs (an operator deleted on the canvas makes its card broken), or an
+   * operator value a card does not hold (a co-editor's edit; the card's own edit, written back or
+   * still on its way, is not that). Most compilations change none of these -- the one a card's own
+   * write triggers, for one -- and used to rebuild every card regardless: the controls were redrawn
+   * under the reader's eyes, the focus went with them, and a click made in the last moments before
+   * the rebuild was lost, since the rebuild cancelled that card's pending write. The canvas's
+   * property panel redraws only for a schema change; the form does the same. The result picker and
+   * the shown results still follow the graph either way.
+   */
+  private onCompilationChanged(): void {
+    if (this.cardsNeedRebuild()) {
+      this.rebuildFormOrDefer(false);
+      return;
+    }
+    this.refreshShownResults();
+    this.rebuildResultChoices();
+    this.cdr.markForCheck();
+  }
+
+  private cardsNeedRebuild(): boolean {
+    const fields = this.visibleOf(this.formBindingService.resolveFields());
+    const sameInputs =
+      fields.length === this.rendered.length &&
+      fields.every((field, i) => {
+        const shown = this.rendered[i].resolved;
+        return field.binding.id === shown.binding.id && (field.brokenReason ?? "") === (shown.brokenReason ?? "");
+      });
+    if (!sameInputs) {
+      return true;
+    }
+    return this.rendered.some(card => {
+      const { binding, brokenReason } = card.resolved;
+      if (brokenReason) {
+        return false;
+      }
+      if (this.schemaKeyFor(binding.operatorID) !== card.schemaKey) {
+        return true;
+      }
+      // The widget context the card was seeded with: checked before the pending-write skip below,
+      // which is only about the card's own property, and safe to rebuild through because buildForm
+      // flushes a pending write first.
+      if (this.contextKeyFor(binding.operatorID) !== card.contextKey) {
+        return true;
+      }
+      // The card's own edit is on its way to the operator; the two agree once it is written.
+      if (card.pendingWrite) {
+        return false;
+      }
+      // Keyed by the property, not the binding id: a card's model is the operator's properties and
+      // the field keeps the property's own key, so that a widget reaching a sibling finds the same
+      // keys it does on the panel (see renderField).
+      return !sameValue(
+        card.model[binding.propertyKey],
+        this.formBindingService.readValue(binding.operatorID, binding.propertyKey)
+      );
+    });
+  }
+
+  private schemaKeyFor(operatorID: string): string {
+    return JSON.stringify(this.operatorSchemaFor(operatorID) ?? null);
+  }
+
+  /**
+   * The operator's properties other than the one a card is bound to, as the context key they make
+   * (see contextKeyOf). This is the context the card is seeded with (see renderField): a widget
+   * reads a sibling to decide what to show, and nothing but a rebuild re-seeds it, so the card goes
+   * stale when the canvas or a co-editor changes one.
+   */
+  private contextKeyFor(operatorID: string): string {
+    const graph = this.workflowActionService.getTexeraGraph();
+    // getOperator throws for an operator that is gone, so it is only safe behind hasOperator.
+    const properties = graph.hasOperator(operatorID) ? graph.getOperator(operatorID)?.operatorProperties ?? {} : {};
+    return this.contextKeyOf(operatorID, properties);
+  }
+
+  /**
+   * The context key `properties` make for a card of this operator: the properties other than those
+   * an input is bound to, serialized with the keys sorted at every level, so a rewrite that only
+   * reorders them is not a change. Every level, because the shared model updates a nested object
+   * key by key and keeps its stored order, so a sibling written in another order reads back
+   * reordered.
+   */
+  private contextKeyOf(operatorID: string, properties: Record<string, unknown>): string {
+    // Every property an input is bound to is left out, this card's own and any other card's on the
+    // same operator: each is compared against the card that shows it, one by one. Counting them as
+    // context too would make one card's edit a change to every other card of that operator, and a
+    // form with two inputs from one step would rebuild wholesale on every keystroke's compilation --
+    // the churn this PR exists to stop (Copilot).
+    const bound = new Set(
+      this.parameters.filter(field => field.binding.operatorID === operatorID).map(field => field.binding.propertyKey)
+    );
+    const byKey = ([a]: [string, unknown], [b]: [string, unknown]) => a.localeCompare(b);
+    return JSON.stringify(
+      Object.entries(properties)
+        .filter(([key]) => !bound.has(key))
+        .sort(byKey),
+      (_key, value: unknown) =>
+        value !== null && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(byKey))
+          : value
+    );
+  }
+
+  /**
+   * Write the UI parameters a Python UDF's code declares onto the operator, as the operator
+   * property panel's frame does for the operator it shows while it acts as the editor. The frame
+   * does that only then, so the form writes when the frame does not: a writer only (a reader's card
+   * changes no code, and may not write), not while the step panel shows that very step live (the
+   * frame writes then, and the same write twice is churn), and only for an operator still on the
+   * graph. The same value the frame writes: the operator's properties with the declared list.
+   */
+  private writeUiParameters(operatorId: string, parameters: UiUdfParameter[]): void {
+    const graph = this.workflowActionService.getTexeraGraph();
+    const frameWrites = this.selectedOperatorId === operatorId && this.panelLive;
+    if (!this.canEdit || frameWrites || !graph.hasOperator(operatorId)) {
+      return;
+    }
+    this.workflowActionService.setOperatorProperty(operatorId, {
+      ...cloneDeep(graph.getOperator(operatorId).operatorProperties),
+      uiParameters: cloneDeep(parameters),
+    });
+  }
+
+  /**
+   * Once the declared parameters are written -- by writeUiParameters, or by the step panel's frame
+   * for the step it shows live, whose subscription runs after this page's -- the operator has the new
+   * rows while this page's card for them still shows the old ones: a card is rebuilt from the
+   * compilation result, half a second and a round trip later. A value typed into the card in that
+   * window would have gone back with the old rows (the card writes its whole list), dropping the row
+   * just declared. So the cards are rebuilt right after the current tick, once every writer has
+   * written, when a card shows that operator's parameters; held while the reader is typing, as every
+   * rebuild is. The compilation result rebuilds them once more, to the same rows.
+   */
+  private followUiParameters(operatorId: string): void {
+    const shown = this.rendered.some(
+      card => card.resolved.binding.operatorID === operatorId && card.resolved.binding.propertyKey === "uiParameters"
+    );
+    if (!shown) {
+      return;
+    }
+    this.later(() => this.rebuildFormOrDefer(true), 0);
   }
 
   private renderField(resolved: ResolvedField): RenderedField | undefined {
@@ -808,12 +1096,21 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // sees it (visibleFields drops it for readers), rendered as an empty card so the author can
     // remove it; a reader never reaches here for one.
     if (resolved.brokenReason) {
-      return { resolved, fields: [], form: new FormGroup({}), model: {} };
+      return {
+        resolved,
+        fields: [],
+        form: new FormGroup({}),
+        model: {},
+        schemaKey: "",
+        contextKey: "",
+        pendingWrite: false,
+      };
     }
     const schema = this.operatorSchemaFor(binding.operatorID);
     if (!schema) {
       return undefined;
     }
+    const schemaKey = JSON.stringify(schema);
     const operator = this.workflowActionService.getTexeraGraph().getOperator(binding.operatorID);
     const operatorType = operator?.operatorType;
     const full = this.formlyJsonschema.toFieldConfig(cloneDeep(schema) as never, {
@@ -827,9 +1124,9 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
           description: (source as { description?: string })?.description,
           currentType: mapped.type,
         });
-        // Canvas-only widgets (code editor, drag-reorder) do not work here; an older workflow may
-        // already carry one, so leave it to formly's default editable control rather than a widget
-        // that cannot function on a form.
+        // A canvas-only widget (the code editor) does not work here; an older workflow may already
+        // carry one, so leave it to formly's default editable control rather than a widget that
+        // cannot function on a form.
         if (customType && !CANVAS_ONLY_FORMLY_TYPES.has(customType)) {
           mapped.type = customType;
         }
@@ -845,46 +1142,132 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // The schema's own title ("Attributes", "Limit", "File") -- the reader's title when unnamed.
     // Falls back to this, not the lower-camel key ("fileName"), which would read inconsistently.
     const schemaLabel = (source.props?.label as string) || binding.propertyKey;
-    field.key = binding.id;
+    // The field keeps the property's own key, as on the operator property panel: a widget that
+    // reaches a sibling or itself by key (the HuggingFace picker resets `modelId` and its
+    // task-scoped siblings on a task change) must find the same controls and model keys here.
     field.props = {
       ...(field.props ?? {}),
       label: binding.displayName || schemaLabel,
+      // The operator the input belongs to rides on the field: nothing is highlighted on the form, so
+      // a shared widget that needs its operator (the ui-udf-parameters renderer, adding a declared
+      // parameter to the operator's code) reads it here, and the same mark tells it which host it is
+      // on where the two must differ (its columns follow the author's overrides here, and keep their
+      // fixed headers on the panel).
+      [FIELD_OPERATOR_ID_PROP]: binding.operatorID,
     };
 
     const form = new FormGroup({});
-    // Seed the model with the operator's other properties as read-only context, not just this
-    // input's own value: some custom widgets read a sibling to decide what to show -- the
-    // HuggingFace model picker reads `task` to load the right models and label the field. Only
-    // this binding's value is ever written back (see below); the context is never persisted, and
-    // it is cloned so a widget that mutates it cannot reach through to the real operator.
+    // The card's model is the operator's properties, as the panel's is: the exposed value, and
+    // every other property as context a widget may read or change -- the HuggingFace model picker
+    // reads `task` to load the right models and, when the task is changed, resets the task-scoped
+    // siblings as it does on the panel. The copy is cloned so nothing reaches through to the real
+    // operator; what changes is written back below, as one edit, the way the panel writes.
     const model: Record<string, unknown> = {
       ...cloneDeep(operator?.operatorProperties ?? {}),
-      [binding.id]: cloneDeep(resolved.value),
+      [binding.propertyKey]: cloneDeep(resolved.value),
+    };
+    // The other properties ride along as plain controls (formly builds only the exposed field), so
+    // a widget finds its siblings on the card's form exactly as on the panel's -- the HuggingFace
+    // picker writes `task` through its control, which is also what announces the change -- and a
+    // control-level write lands in the model, which is what is written back.
+    // What the card was built from, kept apart from the live model: the patch is what this card
+    // changed since then, not every difference from the operator as it is now. Diffing against the
+    // operator would have sent a sibling this card never touched but someone else had changed in
+    // the meantime -- the canvas, a co-editor, or another card on the same operator -- putting the
+    // stale value back over the newer one (Copilot on #8839). Advanced by every write below.
+    let baseline: Record<string, unknown> = cloneDeep(model);
+    const schemaKeys = Object.keys((schema as { properties?: Record<string, unknown> }).properties ?? {});
+    const siblingKeys = [...new Set([...schemaKeys, ...Object.keys(model)])].filter(key => key !== binding.propertyKey);
+    for (const key of siblingKeys) {
+      const control = new FormControl(model[key] ?? null);
+      control.valueChanges.pipe(takeUntil(this.formsRebuilt), untilDestroyed(this)).subscribe(value => {
+        model[key] = value;
+      });
+      form.addControl(key, control);
+    }
+
+    const card: RenderedField = {
+      resolved,
+      fields: [field],
+      form,
+      model,
+      schemaKey,
+      contextKey: this.contextKeyFor(binding.operatorID),
+      pendingWrite: false,
     };
     if (this.canEdit) {
+      // The card has caught up with a write -- its own, or another card's on the same operator:
+      // the baseline, the snapshot the template reads and the context key advance together.
+      // Anything else on the operator stays someone else's, and only a rebuild re-seeds the card
+      // with it. The context key has to advance too: left at what the card was built from, a
+      // sibling the card itself wrote (the HuggingFace picker's `task`) read as a change to its
+      // context, and the compilation the write triggers rebuilt the card, recreating the picker
+      // and losing the state it keeps per task, so switching back blanked the model as a first
+      // visit does, where the panel's picker, which survives, restored it (kunwp1).
+      const caughtUp = (patch: Record<string, unknown>) => {
+        baseline = { ...baseline, ...cloneDeep(patch) };
+        const refreshed = this.parameters.find(p => p.binding.id === binding.id);
+        if (refreshed) {
+          card.resolved = refreshed;
+        }
+        card.contextKey = this.contextKeyOf(binding.operatorID, baseline);
+      };
+      card.flushWrite = () => {
+        card.pendingWrite = false;
+        // What this card changed since it was built is written back: the bound property, and the
+        // siblings a widget changed with it. Formly emits the schema's empty default for the bound
+        // control while building it, before any edit; writing that back silently wiped the
+        // operator's real value (both views edit one workflow). So the bound property is taken
+        // only from a dirtied form, or when it differs without being emptier (some controls set
+        // values without marking dirty).
+        const isEmpty = (v: unknown) => v === undefined || v === null || v === "";
+        // An empty string and an absent property mean the same to an operator, and formly fills a
+        // blank for a string the operator never had: neither is a change of the other (sameValue).
+        const differs = (key: string) => !sameValue(model[key], baseline[key]);
+        const bound = binding.propertyKey;
+        const blankBeforeEdit = !form.dirty && isEmpty(model[bound]) && !isEmpty(baseline[bound]);
+        const patch = Object.fromEntries(
+          Object.keys(model)
+            .filter(key => differs(key) && !(key === bound && blankBeforeEdit))
+            .map(key => [key, model[key]])
+        );
+        if (Object.keys(patch).length === 0) {
+          return;
+        }
+        // Write straight onto the operator (the same edit the canvas makes) and refresh this
+        // card's snapshot, which the template reads.
+        this.formBindingService.writeProperties(binding.operatorID, patch);
+        this.parameters = this.formBindingService.resolveFields();
+        caughtUp(patch);
+        // The operator's other cards take the same write: a picker's task change resets a sibling
+        // another card may be bound to, and a card left holding the old value would read as stale
+        // to the compilation this write triggers, which rebuilds every card, the picker's included
+        // (kunwp1).
+        for (const other of this.rendered) {
+          if (other !== card && other.resolved.binding.operatorID === binding.operatorID) {
+            other.absorbWrite?.(patch);
+          }
+        }
+      };
+      // A write another card of this operator made: the model and the controls take the written
+      // values without announcing an edit (the card has nothing of its own to send for them), and
+      // the card catches up as it does with its own write.
+      card.absorbWrite = patch => {
+        for (const [key, value] of Object.entries(patch)) {
+          model[key] = cloneDeep(value);
+          form.get(key)?.setValue(model[key], { emitEvent: false });
+        }
+        caughtUp(patch);
+      };
+      // The card holds an unwritten edit from the first change until the debounced write below has
+      // run (or a rebuild has flushed it, see buildForm).
+      form.valueChanges.pipe(takeUntil(this.formsRebuilt), untilDestroyed(this)).subscribe(() => {
+        card.pendingWrite = true;
+      });
       form.valueChanges
         .pipe(debounceTime(FORM_DEBOUNCE_TIME_MS), takeUntil(this.formsRebuilt), untilDestroyed(this))
         .subscribe(() => {
-          // Formly emits the schema's empty default while building the control, before any edit;
-          // writing that back silently wiped the operator's real value (both views edit one
-          // workflow). So only accept a dirtied form, or a value that differs from the operator's
-          // without being emptier (some controls set values without marking dirty).
-          const next = model[binding.id];
-          const current = this.formBindingService.readValue(binding.operatorID, binding.propertyKey);
-          const isEmpty = (v: unknown) => v === undefined || v === null || v === "";
-          const unchanged = JSON.stringify(next ?? null) === JSON.stringify(current ?? null);
-          if (unchanged || (!form.dirty && isEmpty(next) && !isEmpty(current))) {
-            return;
-          }
-          // Write straight onto the operator (the same edit the canvas makes) and refresh this
-          // card's snapshot, which the template reads.
-          this.formBindingService.writeValue(binding, next);
-          this.parameters = this.formBindingService.resolveFields();
-          const refreshed = this.parameters.find(p => p.binding.id === binding.id);
-          const card = this.rendered.find(r => r.resolved.binding.id === binding.id);
-          if (refreshed && card) {
-            card.resolved = refreshed;
-          }
+          card.flushWrite?.();
           this.cdr.detectChanges();
         });
     } else {
@@ -897,7 +1280,7 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     }
 
     this.applyFieldOverrides(field, binding, schemaLabel);
-    return { resolved, fields: [field], form, model };
+    return card;
   }
 
   /**
@@ -954,6 +1337,9 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       }
     }
     const controlsAt = new Set<string>();
+    /** Published on the input's own field once the walk has seen every path; see sub-field-view. */
+    const subFieldView: Record<string, SubFieldView> = {};
+    this.subFieldViewByBinding.set(binding.id, subFieldView);
     const walk = (node: FormlyFieldConfig, path: string, root: boolean): void => {
       // Drop the schema's own description on every field, nested ones included: on this page the
       // one piece of guidance is the help text the form's author writes, rendered once by the card.
@@ -1000,8 +1386,20 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
         // placeholder and tooltip, and what clearing the box yields, since an empty name deletes the
         // override (setFieldOverride).
         const schemaOwnLabel = (node.props?.label as string) || path;
+        // What a widget that draws its own chrome has to show for this sub-field, resolved here
+        // where the author's decision is, rather than left for the widget to read back out of the
+        // fields below (see sub-field-view). The first node met for a path answers for it, as it
+        // does for the controls: the rows of a repeated section share one override.
+        subFieldView[path] ??= {
+          // The author's name only. A widget drawing its own chrome has a name of its own for the
+          // part and uses it when the author kept the schema's -- the table's "Type" heading, which
+          // the operator property panel shows too, rather than the schema's "Attribute Type".
+          label: override.displayName ?? "",
+          // An author keeps a hidden sub-field on screen, to bring it back; a reader does not see it.
+          shown: this.authoring || override.hidden !== true,
+        };
         if (override.displayName) {
-          node.props = { ...(node.props ?? {}), label: override.displayName };
+          node.props = { ...node.props, label: override.displayName };
         }
         if (this.authoring) {
           // An author edits the sub-field's label where it appears and keeps hidden fields on
@@ -1086,7 +1484,17 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       }
     };
     walk(field, "", true);
+    // On the input's own field, where a widget drawing its own chrome reads it. Written after the
+    // walk so it carries every path, including the ones a repeated section's builder adds.
+    // The walk set props on the root before anything else, so there is always an object here.
+    field.props = { ...field.props, [SUB_FIELD_VIEW_PROP]: subFieldView };
   }
+
+  /**
+   * The sub-field view published on each input's field, kept here so a rename being typed can be
+   * written into the very object the field carries (see onSubFieldNamed and sub-field-view).
+   */
+  private readonly subFieldViewByBinding = new Map<string, Record<string, SubFieldView>>();
 
   /** Followers are kept per input and path; "/" cannot occur in a binding id (a uuid). */
   private static followerKey(bindingId: string, path: string): string {
@@ -1117,9 +1525,13 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * (below), to repair or remove them.
    */
   public get visibleFields(): ResolvedField[] {
-    // A reader never sees a broken input (its operator is gone, so filling it could not affect the
-    // run); an author sees it, to repair or remove it.
-    return this.authoring ? this.parameters : this.parameters.filter(field => !field.brokenReason);
+    return this.visibleOf(this.parameters);
+  }
+
+  /** A reader never sees a broken input (its operator is gone, so filling it could not affect the run);
+   *  an author sees it, to repair or remove it. */
+  private visibleOf(fields: ResolvedField[]): ResolvedField[] {
+    return this.authoring ? fields : fields.filter(field => !field.brokenReason);
   }
 
   public trackByRendered(_: number, rendered: RenderedField): string {
@@ -1150,6 +1562,63 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     return this.shownResultIds.filter(id => this.workflowResultService.hasNonEmptyResult(id));
   }
 
+  /**
+   * Whether this step's card leads the Results: it is the selected step, and it has a card to lead
+   * with. What the ring marks, on the card and on the step's chip, and what puts the card first
+   * (see resultOrder). Read from the selection rather than kept beside it: a copy drifted from it
+   * (hiding the selected step's result cleared the lead but not the selection, and its name then
+   * read as "already leading" and let the step go instead of bringing the card back).
+   */
+  public leadsResults(operatorID: string): boolean {
+    return this.selectedOperatorId === operatorID && this.resultIdsToShow.includes(operatorID);
+  }
+
+  /**
+   * Where a card sits among the Results: the selected step's first, the rest in the saved order.
+   *
+   * The cards are laid out in a column and ordered by this, rather than by their order in the list
+   * the template repeats. Moving them in the list moves their DOM, and a chart's srcdoc iframe
+   * reloads when it is moved -- the picture comes back, but the zoom, the pan and the legend the
+   * reader had set do not, so selecting a step reset a chart they were reading (Copilot on #9334).
+   * The cards keep their order in the document, which is also the order they are read in; the one
+   * being looked at is named there by its chip's aria-current rather than by its position.
+   */
+  public resultOrder(operatorID: string): number {
+    return this.leadsResults(operatorID) ? -1 : 0;
+  }
+
+  /**
+   * A result's name, in either mode: a click selects that step, the same selection clicking the step
+   * on the preview makes -- through the action service, so co-editors see the ring as they do for a
+   * canvas click -- and its card comes to the front, ringed. Two steps with the same name are told
+   * apart by which one lights up. Clicking the name of the step already selected lets it go, putting
+   * the cards back. Nothing is written either way.
+   *
+   * A hidden result has no card to bring to the top, so its name does nothing at all: the template
+   * marks it unavailable, and this ignores it in case it is reached another way.
+   *
+   * The preview is left as the reader had it: opening it from here moved the results a third of the
+   * page down, out from under the name just clicked (#9033).
+   */
+  public onChoiceClick(choice: ResultChoice): void {
+    if (!choice.shown) {
+      return;
+    }
+    if (this.selectedOperatorId === choice.operatorID) {
+      this.closeOperatorPanel();
+      return;
+    }
+    // A step that is already highlighted as part of a multi-select has to be let go first. The
+    // wrapper drops an id it is already holding before it gets as far as clearing the others, so
+    // shift-selecting two steps on the preview and then clicking one of their names left both of
+    // them selected and no card leading -- the click did nothing (Copilot on #9334).
+    const highlighted = this.workflowActionService.getJointGraphWrapper().getCurrentHighlightedOperatorIDs();
+    if (highlighted.includes(choice.operatorID)) {
+      this.workflowActionService.unhighlightOperators(...highlighted);
+    }
+    this.workflowActionService.highlightOperators(false, choice.operatorID);
+  }
+
   public isTabularResult(operatorID: string): boolean {
     return this.workflowResultService.hasPaginatedResult(operatorID);
   }
@@ -1173,21 +1642,6 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     return operator ? this.formBindingService.operatorLabel(operator) : operatorID;
   }
 
-  public trackByKey(_: number, key: string): string {
-    return key;
-  }
-
-  /**
-   * A per-result identity that changes on each result-update for that operator, used as the chart's
-   * *ngFor key so the frame is rebuilt (not reused) when the result changes: the chart reads its
-   * content once at creation, so a reused frame kept showing the old (or "undefined") picture. A
-   * visualisation's result arrives as a single snapshot, so in practice this bumps about once per
-   * result rather than per tuple.
-   */
-  public resultKey(operatorID: string): string {
-    return operatorID + "#" + (this.resultVersion.get(operatorID) ?? 0);
-  }
-
   public resultZoom(operatorID: string): number {
     return this.zoomByResult.get(operatorID) ?? 1;
   }
@@ -1198,6 +1652,39 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // Let the new card height land, then have the chart redraw into it -- growing the frame alone
     // leaves the picture at its old size until something asks it to re-measure.
     this.cdr.detectChanges();
+    this.later(() => this.fitVisualisations(), 60);
+  }
+
+  public isFullScreen(operatorID: string): boolean {
+    return this.fullScreenResult === operatorID;
+  }
+
+  /** False on iPhone Safari (no Fullscreen API outside video) or in a frame without
+   *  allow="fullscreen"; the button is then left out rather than offered dead. */
+  public get canFullScreen(): boolean {
+    return !!document.fullscreenEnabled;
+  }
+
+  /** The card goes full screen, not its iframe, so it keeps its head (zoom, and the way back). */
+  public toggleFullScreen(card: HTMLElement): void {
+    // Either request can be refused; the state follows the fullscreenchange event regardless.
+    if (document.fullscreenElement === card) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      card.requestFullscreen().catch(() => {});
+    }
+  }
+
+  /** Esc and the browser's own controls leave full screen too, so the state follows the document's
+   *  event. markForCheck, not detectChanges, so an unrelated NG0100 cannot skip the re-fit below. */
+  @HostListener("document:fullscreenchange")
+  public onFullScreenChange(): void {
+    const element = document.fullscreenElement;
+    this.fullScreenResult =
+      element instanceof HTMLElement && this.host.nativeElement.contains(element)
+        ? element.dataset.resultId
+        : undefined;
+    this.cdr.markForCheck();
     this.later(() => this.fitVisualisations(), 60);
   }
 
@@ -1307,8 +1794,8 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     if (this.authoring) {
       // An author picks fields off the workflow, so show it.
       this.showWorkflow();
-      // In edit mode the picker sets the default for everyone, so the author's own view of the
-      // results (if they toggled any as a viewer) gives way to that default.
+      // In edit mode the eye sets the default for everyone, so the author's own view of the
+      // results (if they hid any as a viewer) gives way to that default.
       this.viewerResultIds = undefined;
     } else {
       this.workflowOpen = false;
@@ -1409,12 +1896,16 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * A pill in the picker. In edit mode this sets the default everyone sees: the step joins or leaves
-   * the saved list (which the first choice starts from the final steps, the default until then), and
-   * the config is re-read. Anyone else, a writer merely viewing included, only changes their own view
-   * of this page: nothing is written, so a reader without write access can choose too.
+   * The eye beside a result's name: whether that result shows after a run. Editing, it sets the
+   * default everyone gets -- the step joins or leaves the saved list (the first choice starts the
+   * list from the final steps, the default until then) and the config is re-read. Otherwise it
+   * changes only this viewer's page: nothing is written, so a reader without write access can hide
+   * a result they do not care about and bring it back.
    */
   public onToggleResult(choice: ResultChoice): void {
+    // Nothing to do about the order here: the card at the front is the selected step's, so hiding
+    // that result takes its card away and showing it again brings it back to the front, with the
+    // step still selected throughout.
     if (this.authoring && this.canEdit) {
       // Re-read once, here: the write's own announcement would rebuild the form a second time.
       this.reflectLocally(() =>
@@ -1458,6 +1949,13 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // box on the first row, so the rows agree without a rebuild.
     for (const node of this.followersByPath.get(WorkflowFormComponent.followerKey(bindingId, path)) ?? []) {
       node.props = { ...(node.props ?? {}), authorName: value };
+    }
+    // And the published view, for a widget drawing its own headers: the same object the field
+    // carries, so the header follows the typing without a rebuild. An emptied box deletes the
+    // override, and the widget falls back to its own name (subFieldLabel).
+    const view = this.subFieldViewByBinding.get(bindingId)?.[path];
+    if (view !== undefined) {
+      this.subFieldViewByBinding.get(bindingId)![path] = { ...view, label: value };
     }
   }
 
@@ -1521,10 +2019,14 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * A unit is picked but its socket is still coming up -- the same window the operator canvas shows
    * "Connecting" and disables its run button. Read from the exact condition the canvas uses
    * (menu.component's getRunButtonBehavior), so the two stay in step.
+   *
+   * Terminal units are excluded: they are not coming back, so runButtonState names them instead.
    */
   public get isConnecting(): boolean {
     return (
-      this.computingUnitStatus !== ComputingUnitState.NoComputingUnit && !this.workflowWebsocketService.isConnected
+      this.computingUnitStatus !== ComputingUnitState.NoComputingUnit &&
+      unavailableComputingUnitReason(this.computingUnitStatus) === undefined &&
+      !this.workflowWebsocketService.isConnected
     );
   }
 
@@ -1555,6 +2057,11 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * to Run and Stop, with no pause/resume: while a run is in flight the button stops (kills) it,
    * otherwise it runs. (The canvas offers Pause/Resume/Submitting and a clickable Connect; a form
    * reader does not, and picks the unit in the embedded selector instead.)
+   *
+   * A unit that cannot accept work also disables it, named as on the canvas via
+   * unavailableComputingUnitReason but with shorter labels. One difference: mid-run the canvas shows
+   * "Shutting Down", but here Stop wins while the socket can still deliver it, because Stop is this
+   * button's only run control.
    */
   public get runButtonState(): { label: string; icon: string; disabled: boolean } {
     // Connecting is checked before Stop on purpose: if the socket drops mid-run, a "Stop" would
@@ -1563,7 +2070,9 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     if (this.isConnecting) {
       return { label: "Connecting", icon: "loading", disabled: true };
     }
-    if (this.isRunning) {
+    // Stop is shown only while the socket can deliver the kill. A run on a unit that died or
+    // vanished mid-run falls through, so a later branch names the problem.
+    if (this.isRunning && this.workflowWebsocketService.isConnected) {
       return { label: "Stop", icon: "stop", disabled: false };
     }
     if (!this.isWorkflowValid) {
@@ -1571,6 +2080,14 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     }
     if (this.isWorkflowEmpty) {
       return { label: "Empty", icon: "info-circle", disabled: true };
+    }
+    // Before the access and warehouse checks: neither can fix a dead unit.
+    const unavailableReason = unavailableComputingUnitReason(this.computingUnitStatus);
+    if (unavailableReason === "terminating") {
+      return { label: "Shutting Down", icon: "loading", disabled: true };
+    }
+    if (unavailableReason === "unavailable") {
+      return { label: "Unavailable", icon: "warning", disabled: true };
     }
     if (this.hasNoComputingUnit) {
       return { label: "Computing Unit", icon: "plus-circle", disabled: true };
@@ -1673,6 +2190,9 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     const graph = this.workflowActionService.getTexeraGraph();
     this.selectedOperatorId =
       highlighted.length === 1 && graph.hasOperator(highlighted[0]) ? highlighted[0] : undefined;
+    // The selected step's result leads the Results section while it is selected (resultIdsToShow),
+    // so the reader can see what a step produced without scrolling past the others; deselecting
+    // (empty canvas, a multi-select, the panel's close button) puts the cards back in their order.
     this.cdr.detectChanges();
   }
 
@@ -1787,31 +2307,32 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       });
   }
 
-  /**
-   * Switch to the operator canvas with a full page load, not a route. The two views share
-   * root-level singletons (the graph, the Yjs shared model, the CU connection); handing
-   * over in-process left the old state attached -- undraggable operators, a ghost coeditor
-   * of yourself, broken runs. A fresh document is the reliable handover.
-   */
+  /** Switch to the operator canvas. */
   public openRegularCanvas(): void {
-    // Save first and hand over only once the save has completed: the full-page load unloads this
-    // document, and a request still in flight at that moment is aborted, so navigating right after
-    // firing the save could lose the very edit the switch is meant to carry across. A save that
-    // fails keeps the author here with the error shown, rather than leaving with changes that were
-    // never stored. A reader, who has nothing to save, goes straight over.
+    // Save first and hand over only once the save has completed, so an edit made here cannot be
+    // left behind by the view that replaces this one. A save that fails keeps the author here
+    // with the error shown, rather than leaving with changes that were never stored. A reader,
+    // who has nothing to save, goes straight over.
     this.save(() => this.openCanvasPage());
   }
 
   /**
-   * The full-page handover to the operator canvas, apart from the save so the order is testable.
-   * Excluded from coverage as a whole: jsdom cannot navigate, so the specs stub this method and
-   * assert when it is called rather than what it does.
+   * The hand-over to the operator canvas, apart from the save so the order is testable.
+   *
+   * A route, not a page load: the two views are views of one open workflow, and reloading threw
+   * away everything that made the workflow live -- the shared document, the computing unit
+   * connection, the execution state -- only to rebuild it on the other side. This page keeps the
+   * session on its way out (see ngOnDestroy) and the canvas attaches to it.
    */
-  /* v8 ignore start */
   private openCanvasPage(): void {
-    window.location.href = `${USER_WORKSPACE}/${this.wid}`;
+    // Reachable without an id: save() runs its callback even for a workflow it declined to save,
+    // and this page keeps none when the route carried no usable one (ngOnInit redirects instead).
+    // There is no canvas to go to then, and "/user/workflow/undefined" is not a place.
+    if (this.wid === undefined) {
+      return;
+    }
+    void this.router.navigateByUrl(workspaceCanvasUrl(this.wid));
   }
-  /* v8 ignore stop */
 
   /**
    * Save the same way the operator canvas does. Both views edit one workflow, so the
@@ -1843,7 +2364,8 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
               this.queuedSaves--;
               if (this.queuedSaves === 0) {
                 // Hand-over is waiting, but an edit arrived after the last snapshot and its debounced
-                // autosave has not fired yet: the full-page load would kill that edit. Flush it into
+                // autosave has not fired yet: store it here rather than leave it to fire under the
+                // other view. Flush it into
                 // the queue first; this drain check runs again once the flush has gone out. (When the
                 // flush cannot be enqueued -- save()'s own guards -- fall through as save() itself
                 // would: there is nothing left this page can store.)
@@ -1929,13 +2451,10 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
           if (this.destroyed) {
             return;
           }
-          // The response reflects the snapshot that was sent. A rename made since must not be undone
-          // by it (its own save is already queued behind this one); what this feedback is for is the
-          // server-owned part, the timestamp above all, and the normalised name when nothing changed.
-          const current = this.workflowActionService.getWorkflowMetadata();
-          this.workflowActionService.setWorkflowMetadata(
-            current.name !== preserved.name ? { ...updatedWorkflow, name: current.name } : updatedWorkflow
-          );
+          // Fed back as it arrives: WorkflowPersistService already relays every response with the
+          // page's current name and description, so an edit made while this save was out is not
+          // undone here. What is left to apply is the server-owned part, the timestamp above all.
+          this.workflowActionService.setWorkflowMetadata(updatedWorkflow);
         },
         // A save that fails silently is the worst thing this page can do: the author walks
         // away believing the form they just built is stored.
@@ -1980,7 +2499,8 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   /**
    * The browser is leaving this document: save, and change nothing else.
    *
-   * The canvas switch is a full-page navigation, and the browser may keep this document in its
+   * Leaving the document -- a refresh, a closed tab, a URL typed over this one; the canvas switch
+   * used to be one, and routes now -- fires this, and the browser may keep this document in its
    * back/forward cache rather than discarding it. Coming back restores the JavaScript state as it
    * was left, and nothing re-runs, so anything torn down here would stay torn down on a page that
    * looks live. A document that really is discarded takes its websockets and its graph with it, so
@@ -2004,10 +2524,17 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     // drain (not tied to this component) sends what is left in order and ends by itself.
     this.save();
     this.persistQueue.complete();
-    this.workflowActionService.clearWorkflow();
-    this.computingUnitStatusService.disconnect();
-    this.executeWorkflowService.resetExecutionAndWorkers();
-    this.workflowConsoleService.clearConsoleMessages();
-    this.workflowResultService.clearResults();
+    // Kept when this workflow's own operator canvas is taking over: that is a hand-over, not a
+    // departure, and rebuilding all of it on the other side is the cost this avoids.
+    if (isLeavingWorkspace(this.router, this.workflowActionService.getOpenWorkflowId())) {
+      this.workflowActionService.clearWorkflow();
+      this.computingUnitStatusService.disconnect();
+      this.executeWorkflowService.resetExecutionAndWorkers();
+      this.workflowConsoleService.clearConsoleMessages();
+      this.workflowResultService.clearResults();
+      // As the canvas does: the heat-map view goes with the metrics behind it, and only on a
+      // real departure -- on a hand-over the arriving view has already restored the overlay.
+      this.workflowActionService.getJointGraphWrapper().setHeatmapView(null);
+    }
   }
 }

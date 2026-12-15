@@ -33,9 +33,9 @@ import { WarehouseActionsService } from "../../../common/service/warehouse/wareh
 import { DashboardWarehouse } from "../../../common/type/warehouse";
 import { NzModalService, NzModalComponent, NzModalContentDirective } from "ng-zorro-antd/modal";
 import { WorkflowExecutionsService } from "../../../dashboard/service/user/workflow-executions/workflow-executions.service";
+import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
 import { WorkflowExecutionsEntry } from "../../../dashboard/type/workflow-executions-entry";
 import { ExecutionState } from "../../types/execute-workflow.interface";
-import { ShareAccessComponent } from "../../../dashboard/component/user/share-access/share-access.component";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { ComputingUnitActionsService } from "../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import {
@@ -49,7 +49,7 @@ import {
   memoryPercentage,
   validateName,
   getComputingUnitBadgeColor,
-  getComputingUnitStatusTooltip,
+  getComputingUnitRowTooltip,
   getComputingUnitCpuStatus,
   getComputingUnitMemoryStatus,
   getComputingUnitCpuLimitUnit,
@@ -137,6 +137,8 @@ type PveDraft = {
   ],
 })
 export class ComputingUnitSelectionComponent implements OnInit {
+  readonly getRowTooltip = getComputingUnitRowTooltip;
+
   // variables for creating a virtual environment
   pves: PveDraft[] = [];
   systemPackages: { name: string; version: string }[] = [];
@@ -210,7 +212,8 @@ export class ComputingUnitSelectionComponent implements OnInit {
     private workflowPveService: WorkflowPveService,
     private ngZone: NgZone,
     private warehouseService: WarehouseService,
-    private warehouseActionsService: WarehouseActionsService
+    private warehouseActionsService: WarehouseActionsService,
+    private executeWorkflowService: ExecuteWorkflowService
   ) {}
 
   ngOnInit(): void {
@@ -310,7 +313,12 @@ export class ComputingUnitSelectionComponent implements OnInit {
           );
           this.workflowActionService.disableWorkflowModification();
         } else {
-          this.workflowActionService.enableWorkflowModification();
+          // "No execution someone else started" is not "nothing is running here". This asks only
+          // about Running and Initializing, and the answer arrives asynchronously, after whatever
+          // the page set on arrival, so unlocking outright undid the lock a run in flight had just
+          // been given -- a handed-over Paused or Recovering run, say, which this query does not
+          // look for. Defer to the state-to-lock rule the execute service owns.
+          this.executeWorkflowService.reapplyExecutionLock();
         }
       });
   }
@@ -354,7 +362,8 @@ export class ComputingUnitSelectionComponent implements OnInit {
    * holds that unit. Deciding on an empty list would either chase a unit that has since been
    * terminated (the status service waits for it to appear, forever, and the fallbacks below never
    * run) or throw the choice away before the list has loaded. A remembered unit that is gone is
-   * forgotten, and the fallbacks take over: the last execution's unit, else any running unit.
+   * forgotten, and the fallbacks take over: the last execution's unit, else any running unit the
+   * user can run on.
    */
   private selectInitialUnit(wid: number): void {
     const remembered = this.recallComputingUnit(wid);
@@ -362,35 +371,24 @@ export class ComputingUnitSelectionComponent implements OnInit {
       this.selectFromLastExecution(wid);
       return;
     }
-    this.computingUnitStatusService
-      .getAllComputingUnits()
-      .pipe(
-        filter(units => units.length > 0),
-        take(1),
-        untilDestroyed(this)
-      )
-      .subscribe(units => {
-        // The workflow can change while the list is still loading; that later change made its own
-        // decision, so this one is stale.
-        if (wid !== this.workflowId) {
-          return;
-        }
-        if (units.some(unit => unit.computingUnit.cuid === remembered)) {
-          this.selectComputingUnit(wid, remembered);
-          // The remembered shortcut skips the execution lookup the warehouse
-          // preselect rides on, so run the lookup for the warehouse alone.
-          this.selectFromLastExecution(wid, false);
-        } else {
-          this.forgetComputingUnit(wid);
-          this.selectFromLastExecution(wid);
-        }
-      });
+    this.onceUnitsLoaded(wid, units => {
+      if (units.some(unit => unit.computingUnit.cuid === remembered)) {
+        this.selectComputingUnit(wid, remembered);
+        // The remembered shortcut skips the execution lookup the warehouse
+        // preselect rides on, so run the lookup for the warehouse alone.
+        this.selectFromLastExecution(wid, false);
+      } else {
+        this.forgetComputingUnit(wid);
+        this.selectFromLastExecution(wid);
+      }
+    });
   }
 
   /**
-   * The unit the workflow last ran on, else any unit that is running — and the warehouse it last
-   * wrote to, for the preselect (#7817). `selectUnit` is false when the unit was already settled by
-   * a remembered choice and only the warehouse still needs the lookup.
+   * The unit the workflow last ran on if it is still listed, else any running unit the user can run
+   * on — and the warehouse it last wrote to, for the preselect (#7817). `selectUnit` is false when
+   * the unit was already settled by a remembered choice and only the warehouse still needs the
+   * lookup.
    */
   private selectFromLastExecution(wid: number, selectUnit: boolean = true): void {
     // The workflow can change while the lookup is out; that later change decided for itself, so an
@@ -403,16 +401,15 @@ export class ComputingUnitSelectionComponent implements OnInit {
         next: (latestWorkflowExecution: WorkflowExecutionsEntry) => {
           if (stillShown()) {
             if (selectUnit) {
-              this.selectComputingUnit(wid, latestWorkflowExecution.cuId);
+              this.selectFromLoadedUnits(wid, latestWorkflowExecution.cuId);
             }
             this.lastExecutionWhid = latestWorkflowExecution.whId ?? undefined;
             this.applyWarehousePreselect();
           }
         },
         error: () => {
-          const runningUnit = this.allComputingUnits.find(unit => unit.status === "Running");
-          if (selectUnit && stillShown() && runningUnit) {
-            this.selectComputingUnit(wid, runningUnit.computingUnit.cuid);
+          if (selectUnit && stillShown()) {
+            this.selectFromLoadedUnits(wid);
           }
           // No execution history: still preselect a warehouse (the first one).
           if (stillShown()) {
@@ -420,6 +417,41 @@ export class ComputingUnitSelectionComponent implements OnInit {
           }
         },
       });
+  }
+
+  /**
+   * Runs `decide` on the first non-empty unit list, unless the workflow has changed meanwhile:
+   * that later change made its own decision, so this one is stale.
+   */
+  private onceUnitsLoaded(wid: number, decide: (units: DashboardWorkflowComputingUnit[]) => void): void {
+    this.computingUnitStatusService
+      .getAllComputingUnits()
+      .pipe(
+        filter(units => units.length > 0),
+        take(1),
+        untilDestroyed(this)
+      )
+      .subscribe(units => {
+        if (wid === this.workflowId) {
+          decide(units);
+        }
+      });
+  }
+
+  /**
+   * Selects `preferred` once the unit list has loaded and still holds it, else the first running
+   * unit the user can run on, else nothing. A unit shared with READ access would be selected only
+   * to have Run disabled, so the fallback skips it.
+   */
+  private selectFromLoadedUnits(wid: number, preferred?: number): void {
+    this.onceUnitsLoaded(wid, units => {
+      const unit =
+        units.find(u => u.computingUnit.cuid === preferred) ??
+        units.find(u => u.status === "Running" && u.accessPrivilege === "WRITE");
+      if (unit) {
+        this.selectComputingUnit(wid, unit.computingUnit.cuid);
+      }
+    });
   }
 
   /**
@@ -447,6 +479,20 @@ export class ComputingUnitSelectionComponent implements OnInit {
     }
     this.selectComputingUnit(this.workflowId, cuid);
     this.rememberComputingUnit(this.workflowId, cuid);
+  }
+
+  /**
+   * Click handler for a dropdown row. nzDisabled only greys the row out; it does not stop this
+   * (click) on the same <li>, so without this check a disabled unit could still be selected.
+   *
+   * Not inside onPickComputingUnit on purpose: creating a unit also calls that, and a new unit is
+   * Pending, so a guard there would stop new units from being selected.
+   */
+  public onClickComputingUnitRow(unit: DashboardWorkflowComputingUnit): void {
+    if (this.cannotSelectUnit(unit)) {
+      return;
+    }
+    this.onPickComputingUnit(unit);
   }
 
   /**
@@ -871,13 +917,6 @@ export class ComputingUnitSelectionComponent implements OnInit {
     return getComputingUnitMemoryStatus(this.getMemoryPercentage());
   }
 
-  /**
-   * Returns a descriptive tooltip for a specific unit's status
-   */
-  getUnitStatusTooltip(unit: DashboardWorkflowComputingUnit): string {
-    return getComputingUnitStatusTooltip(unit);
-  }
-
   public async onClickOpenShareAccess(cuid: number): Promise<void> {
     this.computingUnitActionsService.openShareAccessModal(cuid, true);
   }
@@ -1220,7 +1259,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
       .pipe(untilDestroyed(this))
       .subscribe({
         next: pkgs => {
-          env.userPackages = env.userPackages = this.parsePackageRows(pkgs);
+          env.userPackages = this.parsePackageRows(pkgs);
           this.cdr.detectChanges();
         },
         error: (e: unknown) => console.error("Failed to refresh user packages", e),
@@ -1273,8 +1312,6 @@ export class ComputingUnitSelectionComponent implements OnInit {
 
     const userPackageNames = new Set(env.userPackages.map(pkg => pkg.name.trim().toLowerCase()));
 
-    const skippedMessages: string[] = [];
-
     const packageArray =
       env.newPackages
         ?.filter(pkg => pkg.name?.trim())
@@ -1294,13 +1331,6 @@ export class ComputingUnitSelectionComponent implements OnInit {
           return true;
         })
         .map(pkg => `${pkg.name.trim()}${pkg.versionOp}${(pkg.version ?? "").trim()}`) ?? [];
-
-    if (skippedMessages.length > 0) {
-      this.pves[index].pipOutput = `${this.pves[index].pipOutput ?? ""}` + skippedMessages.join("\n") + "\n";
-
-      this.updatePrettyPipOutput(index);
-      this.scrollToBottomOfPipModal(index);
-    }
 
     if (packageArray.length === 0) {
       this.pves[index].newPackages = [];

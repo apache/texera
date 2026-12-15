@@ -252,7 +252,7 @@ describe("OperatorMenuService", () => {
       const notificationService = TestBed.inject(NotificationService);
       const executeWorkflowService = TestBed.inject(ExecuteWorkflowService);
       const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
-      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => undefined);
+      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => true);
 
       service.executeUpToOperator();
 
@@ -264,7 +264,7 @@ describe("OperatorMenuService", () => {
       const notificationService = TestBed.inject(NotificationService);
       const executeWorkflowService = TestBed.inject(ExecuteWorkflowService);
       const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
-      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => undefined);
+      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => true);
       workflowActionService.addOperatorsAndLinks(
         [
           { op: mockScanPredicate, pos: mockPoint },
@@ -285,7 +285,7 @@ describe("OperatorMenuService", () => {
 
     it("executes the workflow up to the single highlighted operator", () => {
       const executeWorkflowService = TestBed.inject(ExecuteWorkflowService);
-      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => undefined);
+      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => true);
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
 
@@ -412,6 +412,55 @@ describe("OperatorMenuService", () => {
       expect(texeraGraph.getAllCommentBoxes().length).toBe(1);
       // the pasted comment box is a distinct copy, not the original.
       expect(texeraGraph.getAllCommentBoxes()[0].commentBoxID).not.toBe(mockCommentBox.commentBoxID);
+    });
+
+    it("anchors a pasted comment box to the pasted copy of its operator, at the same offset", async () => {
+      const clipboard = {
+        operators: [mockScanPredicate],
+        operatorPositions: { [mockScanPredicate.operatorID]: { x: 100, y: 100 } },
+        links: [],
+        commentBoxes: [
+          {
+            ...mockCommentBox,
+            commentBoxPosition: { x: 170, y: 90 },
+            anchoredOperatorID: mockScanPredicate.operatorID,
+          },
+        ],
+      };
+      readText.mockResolvedValue(JSON.stringify(clipboard));
+      const texeraGraph = workflowActionService.getTexeraGraph();
+      const wrapper = workflowActionService.getJointGraphWrapper();
+
+      service.performPasteOperation();
+      await flushAsync();
+
+      const [pastedOperator] = texeraGraph.getAllOperators();
+      const [pastedCommentBox] = texeraGraph.getAllCommentBoxes();
+      expect(pastedCommentBox.anchoredOperatorID).toEqual(pastedOperator.operatorID);
+      const operatorPosition = wrapper.getElementPosition(pastedOperator.operatorID);
+      expect(wrapper.getElementPosition(pastedCommentBox.commentBoxID)).toEqual({
+        x: operatorPosition.x + 70,
+        y: operatorPosition.y - 10,
+      });
+    });
+
+    it("pastes a comment box as floating when its operator was not copied with it", async () => {
+      // The operator is on the canvas, but only the comment box was copied.
+      workflowActionService.addOperator(mockScanPredicate, { x: 100, y: 100 });
+      const clipboard = {
+        operators: [],
+        operatorPositions: {},
+        links: [],
+        commentBoxes: [{ ...mockCommentBox, anchoredOperatorID: mockScanPredicate.operatorID }],
+      };
+      readText.mockResolvedValue(JSON.stringify(clipboard));
+      const texeraGraph = workflowActionService.getTexeraGraph();
+
+      service.performPasteOperation();
+      await flushAsync();
+
+      const [pastedCommentBox] = texeraGraph.getAllCommentBoxes();
+      expect(pastedCommentBox.anchoredOperatorID).toBeUndefined();
     });
 
     it("notifies the user when the clipboard holds no pasteable elements", async () => {

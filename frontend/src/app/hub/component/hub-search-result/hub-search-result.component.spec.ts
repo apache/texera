@@ -21,7 +21,6 @@ import { Component, EventEmitter, forwardRef, Input, Output, TemplateRef } from 
 import { ComponentFixture, fakeAsync, TestBed, tick } from "@angular/core/testing";
 import { ActivatedRoute, provideRouter } from "@angular/router";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { By } from "@angular/platform-browser";
 import { NzIconModule } from "ng-zorro-antd/icon";
 import { NzModalService } from "ng-zorro-antd/modal";
@@ -80,7 +79,6 @@ class StubFiltersComponent {
   @Input() ownerScope?: string;
   masterFilterList: ReadonlyArray<string> = [];
   masterFilterListChange = new Subject<ReadonlyArray<string>>();
-  getSearchKeywords = vi.fn(() => [] as string[]);
   getSearchFilterParameters = vi.fn(() => ({}));
 }
 
@@ -90,8 +88,6 @@ class StubFiltersComponent {
   template: "",
 })
 class StubSearchResultsComponent {
-  @Input() showResourceTypes?: boolean;
-  @Input() searchKeywords?: string[];
   @Input() currentUid?: number;
   @Input() viewMode?: string;
   @Input() cardTemplate?: TemplateRef<unknown>;
@@ -109,7 +105,6 @@ class StubCardItemComponent {
 
 interface FiltersMock {
   masterFilterList: ReadonlyArray<string>;
-  getSearchKeywords: ReturnType<typeof vi.fn>;
   getSearchFilterParameters: ReturnType<typeof vi.fn>;
   masterFilterListChange: Subject<ReadonlyArray<string>>;
 }
@@ -152,19 +147,16 @@ describe("HubSearchResultComponent", () => {
     });
   }
 
-  function build(entityType?: EntityType, detectChanges: boolean = true): void {
+  function build(entityType?: EntityType): void {
     configure(entityType);
     fixture = TestBed.createComponent(HubSearchResultComponent);
     component = fixture.componentInstance;
-    if (detectChanges) {
-      fixture.detectChanges();
-    }
+    fixture.detectChanges();
   }
 
   function makeFiltersMock(list: ReadonlyArray<string> = ["a"]): FiltersMock {
     return {
       masterFilterList: list,
-      getSearchKeywords: vi.fn(() => ["k"]),
       getSearchFilterParameters: vi.fn(() => ({})),
       masterFilterListChange: new Subject<ReadonlyArray<string>>(),
     };
@@ -282,10 +274,10 @@ describe("HubSearchResultComponent", () => {
       expect(host.querySelector("texera-filters")).not.toBeNull();
     });
 
-    it("hides the dataset view-toggle when searchType is 'workflow'", () => {
+    it("renders the view-toggle when searchType is 'workflow'", () => {
       build(EntityType.Workflow);
       const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector(".view-toggle")).toBeNull();
+      expect(host.querySelector(".view-toggle")).not.toBeNull();
     });
   });
 
@@ -308,7 +300,7 @@ describe("HubSearchResultComponent", () => {
 
       await component.search();
 
-      expect(filters.getSearchKeywords).not.toHaveBeenCalled();
+      expect(filters.getSearchFilterParameters).not.toHaveBeenCalled();
       expect(searchServiceMock.executeSearch).not.toHaveBeenCalled();
     });
 
@@ -323,7 +315,6 @@ describe("HubSearchResultComponent", () => {
       expect(results.reset).toHaveBeenCalledTimes(1);
       expect(typeof results.reset.mock.calls[0][0]).toBe("function");
       expect(results.loadMore).toHaveBeenCalledTimes(1);
-      expect(component.searchKeywords).toEqual(["k"]);
     });
 
     it("skips a repeated search with the same filter list and sortMethod, but honors forced=true", async () => {
@@ -472,6 +463,21 @@ describe("HubSearchResultComponent rendered template", () => {
     } as unknown as DashboardEntry;
   }
 
+  function makeWorkflowEntry(id: number, name: string): DashboardEntry {
+    return {
+      id,
+      name,
+      description: "",
+      type: "workflow",
+      workflow: { isOwner: false, workflow: { wid: id, name } },
+      accessibleUserIds: [],
+      likeCount: 0,
+      viewCount: 0,
+      isLiked: false,
+      size: 0,
+    } as unknown as DashboardEntry;
+  }
+
   function render(entityType: EntityType, storedViewMode?: string): void {
     TestBed.resetTestingModule();
     localStorage.clear();
@@ -485,7 +491,6 @@ describe("HubSearchResultComponent rendered template", () => {
         HubSearchResultComponent,
         NzIconModule.forChild([BarsOutline, AppstoreOutline]),
         HttpClientTestingModule,
-        NoopAnimationsModule,
       ],
       providers: [
         provideRouter([]),
@@ -498,7 +503,7 @@ describe("HubSearchResultComponent rendered template", () => {
           provide: DatasetService,
           useValue: { getDatasetCoverUrl: vi.fn(() => of({ url: undefined })), retrieveOwners: vi.fn(() => of([])) },
         },
-        { provide: WorkflowCoverService, useValue: { getCover: vi.fn(() => of(undefined)) } },
+        { provide: WorkflowCoverService, useValue: {} },
         NzModalService,
         provideNzI18n(en_US),
         ...commonTestProviders,
@@ -554,11 +559,11 @@ describe("HubSearchResultComponent rendered template", () => {
     expect(toggleButtons().map(button => button.title)).toEqual(["List view", "Card view"]);
   });
 
-  it("omits the view toggle entirely when the search type is workflow", () => {
+  it("renders the view toggle for workflows, the same as for datasets", () => {
     render(EntityType.Workflow);
 
-    expect(host().querySelector(".view-toggle")).toBeNull();
-    expect(toggleButtons()).toEqual([]);
+    expect(host().querySelector(".view-toggle")).not.toBeNull();
+    expect(toggleButtons().map(button => button.title)).toEqual(["List view", "Card view"]);
     // The rest of the filter bar is unaffected.
     expect(host().querySelector("texera-sort-button button#sortDropdown")).not.toBeNull();
   });
@@ -626,30 +631,25 @@ describe("HubSearchResultComponent rendered template", () => {
     expect(cardItems().map(item => item.currentUid)).toEqual([MOCK_USER_ID, MOCK_USER_ID]);
   });
 
-  it("keeps the workflow search type on the list view even when card mode is stored", () => {
+  it("renders every workflow entry through the card template in card mode", async () => {
     render(EntityType.Workflow, "card");
     expect(fixture.componentInstance.viewMode).toBe("card");
 
-    expect(host().querySelector("cdk-virtual-scroll-viewport")).not.toBeNull();
-    expect(host().querySelector(".card-scroll-container")).toBeNull();
-    // The card template itself is withheld too, which the DOM cannot show while
-    // the results list is already pinned to the list view.
-    expect(results().cardTemplate).toBeUndefined();
+    await loadEntries([makeWorkflowEntry(7, "alpha"), makeWorkflowEntry(8, "beta")]);
+
+    expect(host().querySelector("cdk-virtual-scroll-viewport")).toBeNull();
+    expect(host().querySelector(".card-scroll-container")).not.toBeNull();
+    expect(cardNames()).toEqual(["alpha", "beta"]);
+    // The hub is not a private search, so the card shows the like button and none of the owner actions.
+    expect(host().querySelectorAll(".card-grid .like-btn").length).toBe(2);
+    expect(host().querySelector(".card-grid .private-actions")).toBeNull();
   });
 
-  it("hands the resource types, the filter keywords and the signed-in uid to the results list", () => {
+  it("hands the signed-in uid to the results list", () => {
     render(EntityType.Workflow);
-    const filters = fixture.debugElement.query(By.directive(FiltersComponent)).componentInstance as FiltersComponent;
 
-    // Committing a filter list is what the real filter bar does on every change, and it
-    // is what makes the component republish its keywords.
-    filters.masterFilterList = ["alpha"];
-    fixture.detectChanges();
-
-    // Asserted on the child inputs rather than the DOM because all three only reach the
+    // Asserted on the child input rather than the DOM because currentUid only reaches the
     // markup through texera-list-item, which is not rendered while the result list is empty.
-    expect(results().showResourceTypes).toBe(true);
-    expect(results().searchKeywords).toEqual(["alpha"]);
     expect(results().currentUid).toBe(MOCK_USER_ID);
   });
 });
