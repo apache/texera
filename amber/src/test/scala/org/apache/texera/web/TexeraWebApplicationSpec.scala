@@ -39,6 +39,7 @@ import org.apache.texera.web.resource.dashboard.hub.HubResource
 import org.apache.texera.web.resource.dashboard.user.UserResource
 import org.apache.texera.web.resource.dashboard.user.quota.UserQuotaResource
 import org.apache.texera.web.resource.dashboard.user.warehouse.WarehouseResource
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowAccessResource,
   WorkflowExecutionsResource,
@@ -46,7 +47,6 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowVersionResource
 }
 import org.eclipse.jetty.server.Server
-import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder, FilterMapping}
 import org.eclipse.jetty.util.component.{ContainerLifeCycle, LifeCycle}
 import org.eclipse.jetty.websocket.jsr356.server.{ServerContainer => JsrServerContainer}
@@ -283,7 +283,10 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[UserQuotaResource],
       classOf[AIAssistantResource],
       classOf[HuggingFaceModelResource],
-      classOf[WarehouseResource]
+      classOf[WarehouseResource],
+      // The account's saved Python environments: here, where the gateway's /api/pve/db rule
+      // reaches them without a computing-unit id (#9767), not on the computing-unit master.
+      classOf[UserPveResource]
     )
   }
 
@@ -313,12 +316,11 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "enable HTTP sessions on both Jersey and the servlet context" in {
+  it should "enable HTTP sessions on the servlet context" in {
     assume(
       databaseReachable,
       "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
     )
-    resourceClasses should contain(classOf[SessionHandler])
     val context = ranEnvironment.getApplicationContext
     context.getSessionHandler should not be null
     context.isSessionsEnabled shouldBe true

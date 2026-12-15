@@ -19,33 +19,17 @@
 
 package org.apache.texera.amber.engine.architecture.coordinator.execution
 
-import org.apache.texera.amber.core.virtualidentity.{
-  ActorVirtualIdentity,
-  ChannelIdentity,
-  OperatorIdentity,
-  PhysicalOpIdentity
-}
-import org.apache.texera.amber.core.workflow.{PhysicalLink, PortIdentity}
+import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.scheduling.{Region, RegionIdentity}
+import org.apache.texera.amber.engine.common.BarePhysicalPlanFixture
 import org.scalatest.flatspec.AnyFlatSpec
 
-class RegionExecutionSpec extends AnyFlatSpec {
+class RegionExecutionSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
 
   // ---------------------------------------------------------------------------
   // Fixtures
   // ---------------------------------------------------------------------------
-
-  private def physicalOpId(layered: String, layer: String = "main"): PhysicalOpIdentity =
-    PhysicalOpIdentity(OperatorIdentity(layered), layer)
-
-  private def physicalLink(
-      from: PhysicalOpIdentity,
-      to: PhysicalOpIdentity,
-      fromPort: Int = 0,
-      toPort: Int = 0
-  ): PhysicalLink =
-    PhysicalLink(from, PortIdentity(fromPort), to, PortIdentity(toPort))
 
   private def channelId(from: String, to: String): ChannelIdentity =
     ChannelIdentity(ActorVirtualIdentity(from), ActorVirtualIdentity(to), isControl = false)
@@ -133,28 +117,28 @@ class RegionExecutionSpec extends AnyFlatSpec {
   "RegionExecution.initLinkExecution" should
     "register a fresh LinkExecution for the requested link and return it" in {
     val region = RegionExecution(emptyRegion())
-    val link = physicalLink(physicalOpId("op-a"), physicalOpId("op-b"))
-    val linkExec = region.initLinkExecution(link)
+    val edge = link("op-a", "op-b")
+    val linkExec = region.initLinkExecution(edge)
     assert(linkExec != null)
     val all = region.getAllLinkExecutions.toMap
-    assert(all.contains(link))
-    assert(all(link) eq linkExec)
+    assert(all.contains(edge))
+    assert(all(edge) eq linkExec)
   }
 
   it should "throw AssertionError if called twice for the same link" in {
     val region = RegionExecution(emptyRegion())
-    val link = physicalLink(physicalOpId("op-a"), physicalOpId("op-b"))
-    region.initLinkExecution(link)
+    val edge = link("op-a", "op-b")
+    region.initLinkExecution(edge)
     assertThrows[AssertionError] {
-      region.initLinkExecution(link)
+      region.initLinkExecution(edge)
     }
   }
 
   it should "track multiple distinct links independently" in {
     val region = RegionExecution(emptyRegion())
-    val l1 = physicalLink(physicalOpId("op-a"), physicalOpId("op-b"))
-    val l2 = physicalLink(physicalOpId("op-a"), physicalOpId("op-c"))
-    val l3 = physicalLink(physicalOpId("op-b"), physicalOpId("op-c"))
+    val l1 = link("op-a", "op-b")
+    val l2 = link("op-a", "op-c")
+    val l3 = link("op-b", "op-c")
     region.initLinkExecution(l1)
     region.initLinkExecution(l2)
     region.initLinkExecution(l3)
@@ -164,8 +148,8 @@ class RegionExecutionSpec extends AnyFlatSpec {
   it should
     "produce LinkExecutions that can be mutated independently (channel init on one does not show in the other)" in {
     val region = RegionExecution(emptyRegion())
-    val l1 = physicalLink(physicalOpId("op-a"), physicalOpId("op-b"))
-    val l2 = physicalLink(physicalOpId("op-a"), physicalOpId("op-c"))
+    val l1 = link("op-a", "op-b")
+    val l2 = link("op-a", "op-c")
     val link1 = region.initLinkExecution(l1)
     val link2 = region.initLinkExecution(l2)
     link1.initChannelExecution(channelId("a", "b"))

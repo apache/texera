@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { ChangeDetectorRef, Component, Input, OnChanges, OnDestroy, OnInit, SimpleChanges } from "@angular/core";
+import { ChangeDetectorRef, Component, Input, OnChanges, OnInit, SimpleChanges } from "@angular/core";
 import { ExposePropertyWrapperComponent } from "../../../../common/formly/expose-property-wrapper/expose-property-wrapper.component";
 import { FormBindingService } from "../../../service/form-binding/form-binding.service";
 import { ExecuteWorkflowService } from "../../../service/execute-workflow/execute-workflow.service";
@@ -180,7 +180,7 @@ export function conditionalRequiredRules(schema: unknown): Map<string, Condition
     NzWaveDirective,
   ],
 })
-export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, OnDestroy {
+export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
   @Input() currentOperatorId?: string;
   /** True while an author is choosing which properties appear on the Form View; adds a tick
    *  box beside each. Off, the property editor is unchanged. */
@@ -244,8 +244,6 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
   public operatorVersion: string = "";
   quillBinding?: QuillBinding;
   quill!: Quill;
-  // used to tear down subscriptions that takeUntil(teardownObservable)
-  private teardownObservable: Subject<void> = new Subject();
   // The loop variables the form was last built with, undefined for an operator outside every block;
   // see registerLoopScopeChangeHandler.
   private loopVariableScope: string[] | undefined;
@@ -626,11 +624,6 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
       .split("-")
       .map(part => part.charAt(0).toUpperCase() + part.slice(1))
       .join(" ");
-  }
-
-  async ngOnDestroy() {
-    // await this.checkAndSavePreset();
-    this.teardownObservable.complete();
   }
 
   /**

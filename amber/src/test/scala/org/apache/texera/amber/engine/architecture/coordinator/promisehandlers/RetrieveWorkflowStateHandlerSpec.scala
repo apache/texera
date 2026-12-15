@@ -20,12 +20,7 @@
 package org.apache.texera.amber.engine.architecture.coordinator.promisehandlers
 
 import com.twitter.util.{Await, Duration}
-import org.apache.texera.amber.core.workflow.{
-  GlobalPortIdentity,
-  PhysicalPlan,
-  PortIdentity,
-  WorkflowContext
-}
+import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmbeddedControlMessageType.NO_ALIGNMENT
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   AsyncRPCContext,
@@ -41,7 +36,6 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
   StringResponse
 }
 import org.apache.texera.amber.engine.architecture.rpc.workerservice.WorkerServiceGrpc.METHOD_RETRIEVE_STATE
-import org.apache.texera.amber.engine.architecture.scheduling.{Region, RegionIdentity}
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
@@ -86,7 +80,7 @@ class RetrieveWorkflowStateHandlerSpec extends AnyFlatSpec with CoordinatorMessa
   behavior of "RetrieveWorkflowStateHandler"
 
   it should "dispatch a single propagate-ECM control message with no targets for an empty plan" in {
-    val (init, sent) = createCoordinatorFixture(Some(PhysicalPlan(Set.empty, Set.empty)))
+    val (init, sent) = coordinatorWithOperators()
 
     init.retrieveWorkflowState(EmptyRequest(), rpcContext)
 
@@ -120,7 +114,7 @@ class RetrieveWorkflowStateHandlerSpec extends AnyFlatSpec with CoordinatorMessa
   }
 
   it should "map StringResponse replies to their strings and fallback other returns to empty strings" in {
-    val (init, sent) = createCoordinatorFixture(Some(PhysicalPlan(Set.empty, Set.empty)))
+    val (init, sent) = coordinatorWithOperators()
 
     val response = init.retrieveWorkflowState(EmptyRequest(), rpcContext)
     assert(sent.size == 1)
@@ -144,28 +138,9 @@ class RetrieveWorkflowStateHandlerSpec extends AnyFlatSpec with CoordinatorMessa
   it should "include only running region operators in sourceOpToStartProp" in {
     val runningOp = mkPhysicalOp("running")
     val completedOp = mkPhysicalOp("completed")
-    val runningRegion = Region(
-      RegionIdentity(1),
-      physicalOps = Set(runningOp),
-      physicalLinks = Set.empty,
-      ports = Set(GlobalPortIdentity(runningOp.id, PortIdentity(), input = false))
-    )
-    val completedRegion = Region(
-      RegionIdentity(2),
-      physicalOps = Set(completedOp),
-      physicalLinks = Set.empty,
-      ports = Set(GlobalPortIdentity(completedOp.id, PortIdentity(), input = false))
-    )
-    val (init, sent) =
-      createCoordinatorFixture(Some(PhysicalPlan(Set(runningOp, completedOp), Set.empty)))
-    val runningExec = init.cp.workflowExecution.initRegionExecution(runningRegion)
-    runningExec.initOperatorExecution(runningOp.id).initWorkerExecution(mkWorkerId(runningOp, 0))
-    val completedExec = init.cp.workflowExecution.initRegionExecution(completedRegion)
-    completedExec
-      .initOperatorExecution(completedOp.id)
-      .initWorkerExecution(mkWorkerId(completedOp, 0))
-      .getOutputPortExecution(PortIdentity())
-      .setCompleted()
+    val (init, sent) = coordinatorWithOperators(runningOp, completedOp)
+    seedOutputRegion(init, 1, Seq(runningOp -> Seq(mkWorkerId(runningOp, 0))))
+    seedOutputRegion(init, 2, Seq(completedOp -> Seq(mkWorkerId(completedOp, 0))), completed = true)
 
     init.retrieveWorkflowState(EmptyRequest(), rpcContext)
 
