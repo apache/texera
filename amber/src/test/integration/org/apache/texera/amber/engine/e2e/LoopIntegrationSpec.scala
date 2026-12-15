@@ -39,6 +39,7 @@ import org.apache.texera.amber.operator.filter.{
   FilterPredicate,
   SpecializedFilterOpDesc
 }
+import org.apache.texera.amber.operator.distinct.DistinctOpDesc
 import org.apache.texera.amber.operator.hashJoin.{HashJoinOpDesc, JoinType}
 import org.apache.texera.amber.operator.ifStatement.IfOpDesc
 import org.apache.texera.amber.operator.limit.LimitOpDesc
@@ -91,26 +92,27 @@ import scala.jdk.CollectionConverters._
   * output document via its output port's `reuseStorage` flag), so it is
   * the reliable signal.
   *
-  * Tagged @IntegrationTest because it spawns Python workers; routed to the
-  * `amber-integration` CI job.
+  * Every case runs in both execution modes: `LoopIntegrationSpec` pipelines
+  * them, the default, and `MaterializedLoopIntegrationSpec` materializes them,
+  * the mode a workflow can still choose. Both are tagged @IntegrationTest
+  * because they spawn Python workers; routed to the `amber-integration` CI job.
   *
-  * `specId` 6 keeps the seeded user/workflow/version/execution rows (and the
-  * context's workflow/execution ids) apart from the other integration suites
-  * running against the shared test database (#5888); 1-5 are taken by the
-  * other e2e/integration specs (5 by MultiRegionWorkflowIntegrationSpec).
+  * Each suite's `specId` (6 and 9) keeps the seeded user/workflow/version/
+  * execution rows (and the context's workflow/execution ids) apart from the
+  * other integration suites running against the shared test database (#5888);
+  * 1-5 and 7 are taken by the other e2e/integration specs.
   */
-@IntegrationTest
-class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec", specId = 6) {
+abstract class LoopIntegrationCases(suiteName: String, id: Int, mode: ExecutionMode)
+    extends RetryingDatabaseE2ESpec(suiteName, id) {
 
-  // Loops require MATERIALIZED execution mode (the cross-region state channel
-  // is the loop back-edge). Built on the suite's specId so the context's
+  // The suite's execution mode. Built on the suite's specId so the context's
   // workflow/execution ids match the rows seeded by setUpWorkflowExecutionData.
-  private def materializedContext(): WorkflowContext =
+  private def context(): WorkflowContext =
     workflowContext(
       specId,
       WorkflowSettings(
         dataTransferBatchSize = 400,
-        executionMode = ExecutionMode.MATERIALIZED
+        executionMode = mode
       )
     )
 
@@ -129,7 +131,7 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
   ): Map[OperatorIdentity, Long] =
     runWorkflowAndReadResults(
       system,
-      buildWorkflow(operators, links, materializedContext()),
+      buildWorkflow(operators, links, context()),
       operators.map(_.operatorIdentifier),
       _.getCount,
       Duration.fromSeconds(90)
@@ -424,7 +426,7 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
   ): List[String] =
     runWorkflowAndReadResults(
       system,
-      buildWorkflow(operators, links, materializedContext()),
+      buildWorkflow(operators, links, context()),
       List(end.operatorIdentifier),
       _.get().toList,
       Duration.fromSeconds(90)
@@ -440,7 +442,7 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
   ): List[(String, Int)] =
     runWorkflowAndReadResults(
       system,
-      buildWorkflow(operators, links, materializedContext()),
+      buildWorkflow(operators, links, context()),
       List(end.operatorIdentifier),
       _.get().toList,
       Duration.fromSeconds(90)
@@ -519,14 +521,15 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
     // TextInput -> LoopStart -> Limit (a Scala built-in) -> LoopEnd.
     //
     // The loop envelope (loop_counter / loop_start_id) must survive the hop
-    // through a JVM operator: the Scala worker replays the materialized state,
-    // forwards it through the default processState, and re-materializes it for
-    // the LoopEnd. Before the envelope was carried through on the Scala side
-    // (StateFrame fields + reader/emit/save plumbing), this hop zeroed the
-    // counter and blanked the id, so the LoopEnd captured loop_start_id = ""
-    // and the back-jump failed with "no loop bookkeeping URI configured for
-    // LoopStart ''" -- the loop never iterated. Limit(10) passes every row
-    // through, so the loop semantics are identical to the single-loop test.
+    // through a JVM operator: the Scala worker receives the state, forwards it
+    // through the default processState, and sends it on to the LoopEnd, through
+    // storage in a materialized run. Before the envelope was carried through on
+    // the Scala side (StateFrame fields + reader/emit/save plumbing), this hop
+    // zeroed the counter and blanked the id, so the LoopEnd captured
+    // loop_start_id = "" and the back-jump failed with "no loop bookkeeping URI
+    // configured for LoopStart ''" -- the loop never iterated. Limit(10) passes
+    // every row through, so the loop semantics are identical to the single-loop
+    // test.
     val src = textInput("1\n2\n3")
     val start = loopStart("i = 0", "table.iloc[i]")
     val mid = limit(10)
@@ -549,7 +552,7 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
     // The trainer's Python is generated before the loop runs. pyb renders the C value "$i" as an
     // expression the operator evaluates when it trains, and because the trainer sits inside the
     // block, the compiler had that expression read `i` from the iteration's state message
-    // (self.loop_variable_text('i')), which the region's input reader replays before the tuples.
+    // (self.loop_variable_text('i')), which reaches the trainer before the tuples in either mode.
     // LoopStart hands the whole table to both inputs (training, then parameter) every iteration,
     // so each iteration fits once and the LoopEnd accumulates one row per iteration, its
     // Parameters naming the C that fit used. The literal "$i" would fail float("$i") and fail
@@ -573,7 +576,7 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
           ),
           link(trainer, end)
         ),
-        materializedContext()
+        context()
       ),
       List(end.operatorIdentifier),
       _.get().toList,
@@ -595,7 +598,7 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
   ): List[String] =
     runWorkflowAndReadResults(
       system,
-      buildWorkflow(operators, links, materializedContext()),
+      buildWorkflow(operators, links, context()),
       List(end.operatorIdentifier),
       _.get().toList,
       Duration.fromSeconds(90)
@@ -699,7 +702,7 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
     val links = operators.zip(operators.tail).map { case (from, to) => link(from, to) }
     val rows = runWorkflowAndReadResults(
       system,
-      buildWorkflow(operators, links, materializedContext()),
+      buildWorkflow(operators, links, context()),
       List(innerEnd.operatorIdentifier, outerEnd.operatorIdentifier),
       _.get().map(_.getField[String]("line")).toList,
       Duration.fromSeconds(90)
@@ -1143,4 +1146,99 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
     }
   }
 
+  it should "run a side branch behind a blocking operator in every iteration, before Loop End's consumer" in {
+    // As the case above, with a Distinct on the side branch: pipelined, the loop and its body share
+    // one region, and the Distinct's blocking output puts the writer in a region of its own, which
+    // the schedule must still run in every iteration and before the reader.
+    val written = Files.createTempFile("loop-blocking-side-branch", ".txt")
+    try {
+      val path = written.toAbsolutePath.toString.replace('\\', '/')
+      val src = textInput("1\n2")
+      val start = loopStart("i = 0", "table.iloc[i]")
+      val body = limit(10)
+      val end = loopEnd("i += 1", "i < len(table)")
+      val distinct = new DistinctOpDesc()
+      val writer = appendingPythonUDF(path)
+      val reader = readingAtOpenPythonUDF(path)
+      val read = runAndGetLines(
+        List(src, start, body, end, distinct, writer, reader),
+        List(
+          link(src, start),
+          link(start, body),
+          link(body, end),
+          link(body, distinct),
+          link(distinct, writer),
+          link(end, reader)
+        ),
+        reader
+      )
+      val writes = Files.readAllLines(written).asScala.toList
+      assert(writes == List("1", "2"), s"the side branch must write once per iteration: $writes")
+      assert(read == List("1", "2"), s"Loop End's consumer must open after the last write: $read")
+    } finally {
+      Files.deleteIfExists(written)
+    }
+  }
+
+  it should "run an operator that feeds the loop body from outside the loop once" in {
+    // TextInput("1","2") -> LoopStart(i = 0 / table.iloc[i]) -> Union -> LoopEnd(i += 1 /
+    //   i < len(table)), and TextInput("1","2") -> writer -> the Union. The writer is outside the
+    //   loop, so it runs once, as in a materialized run: pipelined, nothing but the loop cuts its
+    //   link to the Union, which would otherwise put it in the loop's region. In each iteration
+    //   the Union passes on Loop Start's row and the writer's two rows.
+    val written = Files.createTempFile("loop-outside-feeder", ".txt")
+    try {
+      val path = written.toAbsolutePath.toString.replace('\\', '/')
+      val src = textInput("1\n2")
+      val table = textInput("1\n2")
+      val writer = appendingPythonUDF(path)
+      val start = loopStart("i = 0", "table.iloc[i]")
+      val union = new UnionOpDesc()
+      val end = loopEnd("i += 1", "i < len(table)")
+      val lines = runAndGetLines(
+        List(src, table, writer, start, union, end),
+        List(
+          link(src, start),
+          link(table, writer),
+          link(writer, union),
+          link(start, union),
+          link(union, end)
+        ),
+        end
+      )
+      val writes = Files.readAllLines(written).asScala.toList
+      assert(writes == List("1", "2"), s"the writer outside the loop must run once: $writes")
+      assert(
+        lines == List("1", "1", "1", "2", "2", "2"),
+        s"each iteration must pass on its own row and the writer's two: $lines"
+      )
+    } finally {
+      Files.deleteIfExists(written)
+    }
+  }
+
+  it should "carry a loop variable that holds infinity between Python operators" in {
+    // Loop Start sets best = float('inf'), which Python's json writes as a bare Infinity. Between
+    // two Python operators the state passes through their JVM workers, which must keep it.
+    val src = textInput("1\n2")
+    val start = loopStart("i = 0\nbest = float('inf')", "table.iloc[i]")
+    val udf = pythonUDFReadingLoopVariableInProcessTuple()
+    val end = loopEnd("i += 1\nbest = min(best, i)", "i < len(table)")
+    val rows = runAndGetLinesWithLoopVariable(
+      List(src, start, udf, end),
+      List(link(src, start), link(start, udf), link(udf, end)),
+      end
+    )
+    assert(rows == List(("1", 0), ("2", 1)), s"both iterations must finish: $rows")
+  }
 }
+
+/** Every loop case pipelined, the default execution mode. */
+@IntegrationTest
+class LoopIntegrationSpec
+    extends LoopIntegrationCases("LoopIntegrationSpec", 6, ExecutionMode.PIPELINED)
+
+/** Every loop case materialized, the mode a workflow can still choose. */
+@IntegrationTest
+class MaterializedLoopIntegrationSpec
+    extends LoopIntegrationCases("MaterializedLoopIntegrationSpec", 9, ExecutionMode.MATERIALIZED)

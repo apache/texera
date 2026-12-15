@@ -26,6 +26,15 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
 
+  /** One operator per region: a physical plan whose links mirror the region plan's links. */
+  private def physicalPlanOf(plan: RegionPlan): PhysicalPlan = {
+    val opOf = plan.regions.map(r => r.id -> r.getOperators.head.id.logicalOpId.id).toMap
+    PhysicalPlan(
+      plan.regions.flatMap(_.getOperators),
+      plan.regionLinks.map(l => link(opOf(l.fromRegionId), opOf(l.toRegionId)))
+    )
+  }
+
   "Schedule.getRegions" should "return all regions across all levels" in {
     val r0 = region(0, "a")
     val r1a = region(1, "b")
@@ -135,7 +144,8 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
         outerEnd -> report
       ).map { case (from, to) => RegionLink(from.id, to.id) }.toSet
     )
-    val members = plan.loopIterations.map(loop => loop.start -> loop.members).toMap
+    val members =
+      plan.loopIterations(physicalPlanOf(plan).loops).map(loop => loop.start -> loop.members).toMap
     val outId = outer.getOperators.head.id.logicalOpId
     val inId = inner.getOperators.head.id.logicalOpId
     assert(members(inId) == Set(inner.id, innerEnd.id, side.id))
@@ -213,10 +223,7 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
         source -> independent
       ).map { case (from, to) => RegionLink(from.id, to.id) }.toSet
     )
-    val generator = new ScheduleGenerator(
-      new WorkflowContext(),
-      PhysicalPlan(Set.empty, Set.empty)
-    ) {
+    val generator = new ScheduleGenerator(new WorkflowContext(), physicalPlanOf(plan)) {
       override def generate(): (Schedule, PhysicalPlan) = (Schedule(Map.empty), physicalPlan)
     }
     val schedule = generator.generateScheduleFromRegionPlan(plan, maxConcurrentRegions = 3)

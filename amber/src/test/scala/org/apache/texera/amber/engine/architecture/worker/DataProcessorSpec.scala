@@ -861,8 +861,8 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
 
   "data processor" should "take two copies of a loop's state that carry NaN as one" in {
     // Two boxed NaNs differ under `==`, also inside a list, but a loop variable that holds NaN keeps
-    // its value (`State.sameValue`): the second copy is dropped with no error. No loop's state
-    // brings a JVM worker a Double NaN yet; this pins the rule.
+    // its value (`State.sameValue`): the second copy is dropped with no error. A loop's state
+    // brings a JVM worker the NaN Python writes as a Double NaN.
     val (dp, sent) = mockWorker()
     ((state: State, port: Int) => executor.processState(state, port))
       .expects(*, 0)

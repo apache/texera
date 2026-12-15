@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
+import org.apache.texera.amber.core.workflow.{PhysicalOp, PhysicalPlan}
 import org.apache.texera.amber.engine.common.BarePhysicalPlanFixture
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -237,20 +238,38 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     assert(order.last == ids(8))
   }
 
+  private def loopStartOp(name: String): PhysicalOp = op(name).copy(isLoopStart = true)
+
+  private def loopEndOp(name: String): PhysicalOp = op(name).copy(isLoopEnd = true)
+
   private def loopStart(regionId: Long, name: String): Region =
-    region(regionId, name).copy(physicalOps = Set(op(name).copy(isLoopStart = true)))
+    region(regionId, name).copy(physicalOps = Set(loopStartOp(name)))
 
   private def loopEnd(regionId: Long, name: String): Region =
-    region(regionId, name).copy(physicalOps = Set(op(name).copy(isLoopEnd = true)))
+    region(regionId, name).copy(physicalOps = Set(loopEndOp(name)))
 
-  private def planOf(links: (Region, Region)*): RegionPlan =
-    RegionPlan(
-      links.flatMap { case (from, to) => Seq(from, to) }.toSet,
-      links.map { case (from, to) => RegionLink(from.id, to.id) }.toSet
+  /** One operator per region: the region plan and a physical plan whose links mirror its links. */
+  private def plansOf(links: (Region, Region)*): (RegionPlan, PhysicalPlan) = {
+    val regions = links.flatMap { case (from, to) => Seq(from, to) }.toSet
+    val physicalLinks = links.map {
+      case (from, to) =>
+        link(from.getOperators.head.id.logicalOpId.id, to.getOperators.head.id.logicalOpId.id)
+    }
+    (
+      RegionPlan(regions, links.map { case (from, to) => RegionLink(from.id, to.id) }.toSet),
+      PhysicalPlan(regions.flatMap(_.getOperators), physicalLinks.toSet)
     )
+  }
 
   private def iteration(start: Region, ends: Set[Region], members: Set[Region]): LoopIteration =
-    LoopIteration(start.getOperators.head.id.logicalOpId, ends.map(_.id), members.map(_.id))
+    iterationOf(start.getOperators.find(_.isLoopStart).get, ends, members)
+
+  private def iterationOf(
+      start: PhysicalOp,
+      ends: Set[Region],
+      members: Set[Region]
+  ): LoopIteration =
+    LoopIteration(start.id.logicalOpId, ends.map(_.id), members.map(_.id))
 
   "RegionPlan.loopIterations" should "keep a join fed by a side branch and Loop End outside the loop" in {
     val start = loopStart(0, "start")
@@ -259,10 +278,13 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     val side = region(3, "side")
     val join = region(4, "join")
     val sink = region(5, "sink")
-    val plan =
-      planOf(start -> body, body -> end, body -> side, end -> join, side -> join, join -> sink)
+    val (plan, physical) =
+      plansOf(start -> body, body -> end, body -> side, end -> join, side -> join, join -> sink)
 
-    assert(plan.loopIterations == List(iteration(start, Set(end), Set(start, body, end, side))))
+    assert(
+      plan.loopIterations(physical.loops) ==
+        List(iteration(start, Set(end), Set(start, body, end, side)))
+    )
   }
 
   it should "nest a loop whose Loop End feeds the outer Loop End" in {
@@ -272,7 +294,7 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     val innerEnd = loopEnd(3, "innerEnd")
     val outerEnd = loopEnd(4, "outerEnd")
     val report = region(5, "report")
-    val plan = planOf(
+    val (plan, physical) = plansOf(
       outer -> inner,
       inner -> body,
       body -> innerEnd,
@@ -281,7 +303,7 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     )
 
     assert(
-      plan.loopIterations.toSet == Set(
+      plan.loopIterations(physical.loops).toSet == Set(
         iteration(inner, Set(innerEnd), Set(inner, body, innerEnd)),
         iteration(outer, Set(outerEnd), Set(outer, inner, body, innerEnd, outerEnd))
       )
@@ -296,7 +318,7 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     val outerEnd = loopEnd(3, "outerEnd")
     val side = region(4, "side")
     val report = region(5, "report")
-    val plan = planOf(
+    val (plan, physical) = plansOf(
       outer -> outerEnd,
       outer -> inner,
       inner -> innerEnd,
@@ -306,9 +328,72 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     )
 
     assert(
-      plan.loopIterations.toSet == Set(
+      plan.loopIterations(physical.loops).toSet == Set(
         iteration(inner, Set(innerEnd), Set(inner, innerEnd, side)),
         iteration(outer, Set(outerEnd), Set(outer, inner, innerEnd, side, outerEnd))
+      )
+    )
+  }
+
+  it should "make one pipelined region both the start and the end of the loop it holds" in {
+    // source -> [Loop Start -> body -> Loop End] -> report: the loop and its body in one region.
+    val (start, body, end) = (loopStartOp("start"), op("body"), loopEndOp("end"))
+    val source = region(0, "source")
+    val loop = Region(
+      RegionIdentity(1),
+      Set(start, body, end),
+      Set(link("start", "body"), link("body", "end"))
+    )
+    val report = region(2, "report")
+    val plan = RegionPlan(
+      Set(source, loop, report),
+      Set(RegionLink(source.id, loop.id), RegionLink(loop.id, report.id))
+    )
+    val physical = PhysicalPlan(
+      Set(source.getOperators.head, start, body, end, report.getOperators.head),
+      Set(
+        link("source", "start"),
+        link("start", "body"),
+        link("body", "end"),
+        link("end", "report")
+      )
+    )
+
+    assert(plan.loopIterations(physical.loops) == List(iterationOf(start, Set(loop), Set(loop))))
+  }
+
+  it should "lift nested loops whose inner loop is one region" in {
+    // [outer Loop Start -> a] -> [inner Loop Start -> b -> inner Loop End] -> [c -> outer Loop End]
+    val (outerStart, a) = (loopStartOp("outerStart"), op("a"))
+    val (innerStart, b, innerEnd) = (loopStartOp("innerStart"), op("b"), loopEndOp("innerEnd"))
+    val (c, outerEnd) = (op("c"), loopEndOp("outerEnd"))
+    val first = Region(RegionIdentity(0), Set(outerStart, a), Set(link("outerStart", "a")))
+    val inner = Region(
+      RegionIdentity(1),
+      Set(innerStart, b, innerEnd),
+      Set(link("innerStart", "b"), link("b", "innerEnd"))
+    )
+    val last = Region(RegionIdentity(2), Set(c, outerEnd), Set(link("c", "outerEnd")))
+    val plan = RegionPlan(
+      Set(first, inner, last),
+      Set(RegionLink(first.id, inner.id), RegionLink(inner.id, last.id))
+    )
+    val physical = PhysicalPlan(
+      Set(outerStart, a, innerStart, b, innerEnd, c, outerEnd),
+      Set(
+        link("outerStart", "a"),
+        link("a", "innerStart"),
+        link("innerStart", "b"),
+        link("b", "innerEnd"),
+        link("innerEnd", "c"),
+        link("c", "outerEnd")
+      )
+    )
+
+    assert(
+      plan.loopIterations(physical.loops).toSet == Set(
+        iterationOf(innerStart, Set(inner), Set(inner)),
+        iterationOf(outerStart, Set(last), Set(first, inner, last))
       )
     )
   }
@@ -320,10 +405,40 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
     val sideA = region(3, "sideA")
     val sideB = region(4, "sideB")
     val report = region(5, "report")
-    val plan =
-      planOf(start -> body, body -> end, body -> sideA, sideA -> sideB, end -> report)
+    val (plan, physical) =
+      plansOf(start -> body, body -> end, body -> sideA, sideA -> sideB, end -> report)
 
-    val barriers = plan.withLoopBarriers(plan.loopIterations).regionLinks -- plan.regionLinks
+    val barriers =
+      plan.withLoopBarriers(plan.loopIterations(physical.loops)).regionLinks -- plan.regionLinks
     assert(barriers == Set(RegionLink(sideB.id, report.id)))
+  }
+
+  it should "hold the consumers of a pipelined loop region behind its side branch, not the side branch" in {
+    // [Loop Start -> body -> Loop End] -> report, and body -> side in a region of its own: the loop
+    // region feeds both, and only the report is past the loop.
+    val (start, body, end) = (loopStartOp("start"), op("body"), loopEndOp("end"))
+    val loop = Region(
+      RegionIdentity(0),
+      Set(start, body, end),
+      Set(link("start", "body"), link("body", "end"))
+    )
+    val side = region(1, "side")
+    val report = region(2, "report")
+    val plan = RegionPlan(
+      Set(loop, side, report),
+      Set(RegionLink(loop.id, side.id), RegionLink(loop.id, report.id))
+    )
+    val physical = PhysicalPlan(
+      Set(start, body, end, side.getOperators.head, report.getOperators.head),
+      Set(link("start", "body"), link("body", "end"), link("body", "side"), link("end", "report"))
+    )
+
+    val loops = plan.loopIterations(physical.loops)
+    assert(loops == List(iterationOf(start, Set(loop), Set(loop, side))))
+    assert(
+      plan.withLoopBarriers(loops).regionLinks -- plan.regionLinks == Set(
+        RegionLink(side.id, report.id)
+      )
+    )
   }
 }

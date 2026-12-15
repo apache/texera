@@ -20,7 +20,12 @@
 package org.apache.texera.amber.engine.architecture.coordinator.promisehandlers
 
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
-import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{
+  PhysicalLink,
+  PhysicalPlan,
+  PortIdentity,
+  WorkflowContext
+}
 import org.apache.texera.amber.engine.architecture.coordinator.{
   CoordinatorAsyncRPCHandlerInitializer,
   CoordinatorConfig,
@@ -120,8 +125,16 @@ class JumpToOperatorRegionHandlerSpec extends AnyFlatSpec with BarePhysicalPlanF
       end -> report,
       source -> independent
     ).map { case (from, to) => RegionLink(from.id, to.id) }.toSet
+    // One operator per region: the physical links mirror the region links.
+    val opOf = regions.map(r => r.id -> r.getOperators.head.id).toMap
+    val physicalPlan = PhysicalPlan(
+      regions.flatMap(_.getOperators),
+      links.map(l =>
+        PhysicalLink(opOf(l.fromRegionId), PortIdentity(0), opOf(l.toRegionId), PortIdentity(0))
+      )
+    )
     val generator =
-      new ScheduleGenerator(new WorkflowContext(), PhysicalPlan(Set.empty, Set.empty)) {
+      new ScheduleGenerator(new WorkflowContext(), physicalPlan) {
         override def generate(): (Schedule, PhysicalPlan) =
           (generateScheduleFromRegionPlan(RegionPlan(regions, links)), physicalPlan)
       }
