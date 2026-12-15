@@ -70,6 +70,7 @@ import { PropertyEditorComponent } from "../property-editor/property-editor.comp
 import { ResultTableFrameComponent } from "../result-panel/result-table-frame/result-table-frame.component";
 import { VisualizationFrameContentComponent } from "../visualization-panel-content/visualization-frame-content.component";
 import { PanelResizeService } from "../../service/workflow-result/panel-resize/panel-resize.service";
+import { ResultRestoreService } from "../../service/workflow-result/result-restore.service";
 import { WorkflowComputingUnitManagingService } from "../../../common/service/computing-unit/workflow-computing-unit/workflow-computing-unit-managing.service";
 import { WorkflowExecutionsService } from "../../../dashboard/service/user/workflow-executions/workflow-executions.service";
 import { ComputingUnitActionsService } from "../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
@@ -210,7 +211,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             }),
             resolveFields: () => [],
             readValue: () => undefined,
-            writeValue: vi.fn(),
+            // What a card's write-back calls; a rendered test that edits a card lands here.
+            writeProperties: vi.fn(),
             // Author-mode writes the rendered controls reach.
             updateConfig: vi.fn(),
             toggleShownResult: vi.fn(),
@@ -247,6 +249,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             getResultService: () => undefined,
           },
         },
+        // Opening a workflow restores its latest results, which these tests do not read.
+        { provide: ResultRestoreService, useValue: { restoreLatestResults: vi.fn() } },
         { provide: PanelResizeService, useValue: { changePanelSize: vi.fn() } },
         { provide: NotificationService, useValue: { error: vi.fn() } },
         { provide: UserService, useValue: { getCurrentUser: () => undefined, isLogin: () => false } },
@@ -348,6 +352,44 @@ describe("WorkflowFormComponent (rendered template)", () => {
     input.dispatchEvent(new Event("change"));
 
     expect(spy).toHaveBeenCalled();
+  });
+
+  // Closing an nz-select leaves the focus in its search box, so no focusout fires inside the page:
+  // a rebuild held while the list was open is flushed by the click itself (Copilot on #8839). The
+  // host binding is what makes that true, so it is exercised through a real event on the host.
+  it("flushes a held rebuild when a click reaches the page, not only on focusout", async () => {
+    fixture.detectChanges();
+    finishLoad();
+    const spy = vi.spyOn(fixture.componentInstance, "onInteraction");
+
+    fixture.nativeElement.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    fixture.nativeElement.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  // The options of a dropdown are drawn in the CDK's overlay container, outside this page, so the
+  // click that picks one never bubbles through the host. Picking the option already chosen changes
+  // no value and moves no focus either, so nothing else would end the hold (Copilot on #8839).
+  it("flushes a held rebuild when the click lands in a dropdown's overlay, outside the page", async () => {
+    fixture.detectChanges();
+    finishLoad();
+    const spy = vi.spyOn(fixture.componentInstance, "onInteraction");
+
+    const overlay = document.createElement("div");
+    overlay.className = "cdk-overlay-container";
+    const option = document.createElement("div");
+    option.className = "ant-select-item-option";
+    overlay.appendChild(option);
+    document.body.appendChild(overlay);
+    try {
+      expect(fixture.nativeElement.contains(option)).toBe(false);
+      option.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    } finally {
+      overlay.remove();
+    }
+
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it("switches to the operator canvas when the Canvas control is clicked", () => {

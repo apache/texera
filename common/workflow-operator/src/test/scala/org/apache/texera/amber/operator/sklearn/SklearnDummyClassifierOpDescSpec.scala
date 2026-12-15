@@ -22,10 +22,5 @@ package org.apache.texera.amber.operator.sklearn
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnDummyClassifierOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnClassifier(
-    new SklearnDummyClassifierOpDesc,
-    "SklearnDummyClassifier",
-    "Dummy Classifier",
-    "from sklearn.dummy import DummyClassifier"
-  )
+  sklearnClassifier(SklearnModelCases.dummyClassifier.classifier, "SklearnDummyClassifier")
 }

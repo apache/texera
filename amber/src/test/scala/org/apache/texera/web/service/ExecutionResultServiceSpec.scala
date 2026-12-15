@@ -782,6 +782,36 @@ class ExecutionResultServiceSpec
     }
   }
 
+  it should "name the execution it is attached to in every update" in {
+    val first = newExecution()
+    val second = newExecution()
+    def planFor(executionId: ExecutionIdentity): PhysicalPlan =
+      planOf(
+        physicalOp(executionId, "erss-execution-id", PortIdentity() -> OutputMode.SET_SNAPSHOT)
+      )
+
+    withAttached(planFor(first), first) { fixture =>
+      val events = new ResultEvents(fixture.workflowStateStore)
+      fixture.setResultCounts("erss-execution-id" -> 1)
+      val beforeReattach = events.updates
+
+      // A new run on the same computing unit attaches its own execution. The browser reads the
+      // pages of the execution an update names, so every update from then on must name the new one.
+      fixture.service.attachToExecution(
+        second,
+        new ExecutionStateStore,
+        planFor(second),
+        fixture.client
+      )
+      fixture.setResultCounts("erss-execution-id" -> 2)
+      val afterReattach = events.updates.drop(beforeReattach.size)
+
+      beforeReattach.map(_.executionId) shouldBe List(first.id)
+      afterReattach.map(_.executionId).toSet shouldBe Set(second.id)
+      afterReattach.last.updates.keySet shouldBe Set("erss-execution-id")
+    }
+  }
+
   // -- attachToExecution: the engine callbacks -------------------------------
 
   "the OperatorPortResultUriAvailable callback" should

@@ -152,47 +152,40 @@ jobs:
                 ? ""
                 : String(s).replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|").slice(0, 64);
 
+            const parseCsv = (text) => {
+              const [names, ...rows] = text.trim().split(/\r?\n/).map((line) => line.split(","));
+              return rows.length ? { header: names.map((name) => name.trim()), rows } : null;
+            };
+
             // Render selected columns as a markdown table. Drops noise columns
             // (config_idx, total_tuples, total_bytes, lat_p95_us) and converts
             // microseconds to milliseconds for latency readability. Returns
             // null on any parsing failure → fallback renders raw CSV instead.
-            const csvToTable = (text) => {
+            const csvToTable = (parsed) => {
+              if (!parsed) return null;
               try {
-                const rows = text
-                  .trim()
-                  .split(/\r?\n/)
-                  .map((line) => line.split(","));
-                if (rows.length < 2) return null;
-                const header = rows[0].map((h) => h.trim());
-                const idx = (col) => header.indexOf(col);
+                const { header, rows } = parsed;
+                const millis = (v) => (parseFloat(v) / 1000).toFixed(2);
                 const cols = [
-                  { col: "batch_size", label: "batch", fmt: (v) => v },
-                  { col: "schema_width", label: "schema_w", fmt: (v) => v },
-                  { col: "string_len", label: "str_len", fmt: (v) => v },
-                  { col: "num_batches", label: "n_batches", fmt: (v) => v },
-                  { col: "tuples_per_sec", label: "tuples/s", fmt: (v) => v },
-                  { col: "mb_per_sec", label: "MB/s", fmt: (v) => v },
-                  {
-                    col: "lat_p50_us",
-                    label: "p50 ms",
-                    fmt: (v) => (parseFloat(v) / 1000).toFixed(2),
-                  },
-                  {
-                    col: "lat_p99_us",
-                    label: "p99 ms",
-                    fmt: (v) => (parseFloat(v) / 1000).toFixed(2),
-                  },
-                  { col: "total_ms", label: "total ms", fmt: (v) => v },
-                ].filter((c) => idx(c.col) >= 0);
+                  { index: header.indexOf("batch_size"), label: "batch" },
+                  { index: header.indexOf("schema_width"), label: "schema_w" },
+                  { index: header.indexOf("string_len"), label: "str_len" },
+                  { index: header.indexOf("num_batches"), label: "n_batches" },
+                  { index: header.indexOf("tuples_per_sec"), label: "tuples/s" },
+                  { index: header.indexOf("mb_per_sec"), label: "MB/s" },
+                  { index: header.indexOf("lat_p50_us"), label: "p50 ms", fmt: millis },
+                  { index: header.indexOf("lat_p99_us"), label: "p99 ms", fmt: millis },
+                  { index: header.indexOf("total_ms"), label: "total ms" },
+                ].filter((c) => c.index >= 0);
                 if (cols.length === 0) return null;
                 const lines = [];
                 lines.push("| " + cols.map((c) => escapeCell(c.label)).join(" | ") + " |");
                 lines.push("|" + cols.map(() => "---:").join("|") + "|");
-                for (const row of rows.slice(1)) {
+                for (const row of rows) {
                   const cells = cols.map((c) => {
-                    const raw = row[idx(c.col)];
+                    const raw = row[c.index];
                     try {
-                      return escapeCell(c.fmt(raw));
+                      return escapeCell(c.fmt ? c.fmt(raw) : raw);
                     } catch (e) {
                       return escapeCell(raw);
                     }
@@ -206,21 +199,20 @@ jobs:
               }
             };
 
-            const parseCsvRows = (text) => {
-              const rows = text
-                .trim()
-                .split(/\r?\n/)
-                .map((line) => line.split(","));
-              if (rows.length < 2) return [];
-              const header = rows[0].map((h) => h.trim());
-              const idx = (col) => header.indexOf(col);
-              return rows.slice(1).map((row) => ({ row, idx }));
-            };
-
-            const prRowsFromCsv = (text) =>
-              parseCsvRows(text)
-                .map(({ row, idx }) => {
-                  const config = `bs=${row[idx("batch_size")]} sw=${row[idx("schema_width")]} sl=${row[idx("string_len")]}`;
+            const metricRows = (parsed) => {
+              if (!parsed) return [];
+              const { header, rows } = parsed;
+              const batchSize = header.indexOf("batch_size");
+              const schemaWidth = header.indexOf("schema_width");
+              const stringLength = header.indexOf("string_len");
+              const tuplesPerSec = header.indexOf("tuples_per_sec");
+              const mbPerSec = header.indexOf("mb_per_sec");
+              const p50 = header.indexOf("lat_p50_us");
+              const p95 = header.indexOf("lat_p95_us");
+              const p99 = header.indexOf("lat_p99_us");
+              return rows
+                .map((row) => {
+                  const config = `bs=${row[batchSize]} sw=${row[schemaWidth]} sl=${row[stringLength]}`;
                   const metric = (suite, prefix, unit, value) => ({
                     suite,
                     name: `${prefix} / ${config}`,
@@ -233,12 +225,12 @@ jobs:
                       "Arrow Flight E2E Throughput",
                       "throughput",
                       "tuples/sec",
-                      row[idx("tuples_per_sec")]
+                      row[tuplesPerSec]
                     ),
-                    mbps: metric("Arrow Flight E2E MB/s", "MB/s", "MB/s", row[idx("mb_per_sec")]),
-                    p50: metric("Arrow Flight E2E Latency", "latency p50", "us", row[idx("lat_p50_us")]),
-                    p95: metric("Arrow Flight E2E Latency", "latency p95", "us", row[idx("lat_p95_us")]),
-                    p99: metric("Arrow Flight E2E Latency", "latency p99", "us", row[idx("lat_p99_us")]),
+                    mbps: metric("Arrow Flight E2E MB/s", "MB/s", "MB/s", row[mbPerSec]),
+                    p50: metric("Arrow Flight E2E Latency", "latency p50", "us", row[p50]),
+                    p95: metric("Arrow Flight E2E Latency", "latency p95", "us", row[p95]),
+                    p99: metric("Arrow Flight E2E Latency", "latency p99", "us", row[p99]),
                   };
                 })
                 .filter((item) =>
@@ -246,8 +238,10 @@ jobs:
                     Number.isFinite(metric.value)
                   )
                 );
+            };
 
-            const prRows = csv ? prRowsFromCsv(csv) : [];
+            const parsedPr = csv ? parseCsv(csv) : null;
+            const prRows = metricRows(parsedPr);
 
             // Same-runner main baseline, added by the Benchmarks workflow's
             // "Benchmark main baseline in the same runner" step. When present
@@ -270,11 +264,11 @@ jobs:
 
             // Build a baseline `latest` map from the same-runner main CSV, keyed
             // identically to the comparison keys (`${suite}\0${name}`) so it
-            // drops straight into comparisonToTable. Mirrors prRowsFromCsv,
+            // drops straight into comparisonToTable. Uses the PR metric parser,
             // including the derived MB/s metric.
             const buildLatestFromCsv = (text) => {
               const map = new Map();
-              for (const row of prRowsFromCsv(text)) {
+              for (const row of metricRows(parseCsv(text))) {
                 for (const m of [row.throughput, row.mbps, row.p50, row.p95, row.p99]) {
                   map.set(`${m.suite}\0${m.name}`, { value: m.value, unit: m.unit });
                 }
@@ -334,7 +328,7 @@ jobs:
                 let baselineCommit = "";
                 let baselineDate = 0;
                 const suites = Object.entries(parsed.entries || {});
-                for (const [_suite, entries] of suites) {
+                for (const [, entries] of suites) {
                   if (!Array.isArray(entries) || entries.length === 0) continue;
                   for (const entry of entries) {
                     if (Number(entry.date || 0) > baselineDate) {
@@ -345,10 +339,10 @@ jobs:
                 }
                 const cutoffDate = baselineDate - 7 * 24 * 60 * 60 * 1000;
                 const averageSums = new Map();
-                const addBench = (target, suite, bench) => {
+                const addBench = (suite, bench) => {
                   const value = Number(bench.value);
                   if (!bench.name || !Number.isFinite(value)) return;
-                  target.set(`${suite}\0${bench.name}`, {
+                  latestBenches.set(`${suite}\0${bench.name}`, {
                     value,
                     unit: String(bench.unit || ""),
                   });
@@ -375,11 +369,11 @@ jobs:
                   for (const bench of latest?.benches || []) {
                     const value = Number(bench.value);
                     if (!bench.name || !Number.isFinite(value)) continue;
-                    addBench(latestBenches, suite, bench);
+                    addBench(suite, bench);
                     if (suite === "Arrow Flight E2E Throughput") {
                       const mbps = derivedMbpsBench(bench);
                       if (mbps) {
-                        addBench(latestBenches, "Arrow Flight E2E MB/s", mbps);
+                        addBench("Arrow Flight E2E MB/s", mbps);
                       }
                     }
                   }
@@ -552,13 +546,12 @@ jobs:
                   // it; the same-runner CSV is a single point in time.
                   average7d: ghPagesBaseline?.average7d || new Map(),
                   commit: mainCommit || ghPagesBaseline?.commit || "",
-                  date: ghPagesBaseline?.date || 0,
                 };
                 sameRunBaseline = true;
               }
             }
             const comparison = comparisonToTable(prRows, baseline);
-            const tableMd = !comparison && csv ? csvToTable(csv) : null;
+            const tableMd = !comparison && csv ? csvToTable(parsedPr) : null;
             const bodyParts = [
               marker,
               `## ${comparison?.verdict || "📊 Arrow Flight E2E bench"}`,

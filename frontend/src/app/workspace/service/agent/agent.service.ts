@@ -37,7 +37,7 @@ import {
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
 import { AppSettings } from "../../../common/app-setting";
-import { AgentState, ReActStep } from "./agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "./agent-types";
 import { Workflow } from "../../../common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
@@ -63,8 +63,6 @@ export interface AgentSettingsApi {
   disabledTools?: string[];
   /** Maximum number of steps per message */
   maxSteps?: number;
-  /** List of allowed operator types (empty = all operators allowed) */
-  allowedOperatorTypes?: string[];
 }
 
 /**
@@ -131,7 +129,6 @@ export interface OperatorResultSummary {
   readonly resultMode: WebOutputMode;
   // Sampled output tuples paired with their original row indices.
   readonly sampleTuples: ReadonlyArray<IndexedTuple>;
-  readonly totalTuplesCount: number;
 }
 
 // One operator's entry in agent-service's `/operator-results` payload: the
@@ -167,14 +164,10 @@ interface ApiReActStepsResponse {
 
 interface LiteLLMModel {
   id: string;
-  object: string;
-  created: number;
-  owned_by: string;
 }
 
 interface LiteLLMModelsResponse {
   data: LiteLLMModel[];
-  object: string;
 }
 
 /**
@@ -197,6 +190,10 @@ interface AgentStateTracking {
   wsWorkflowActive: boolean;
   /** WebSocket connection for real-time updates */
   websocket?: WebSocket;
+  connectionSubject: BehaviorSubject<AgentConnectionState>;
+  /** Reconnects tried since the WebSocket last opened */
+  reconnectAttempts: number;
+  reconnectTimer?: ReturnType<typeof setTimeout>;
   /** Whether this agent is currently active (tab selected) */
   isActive: boolean;
 }
@@ -213,6 +210,8 @@ interface AgentStateTracking {
 export class AgentService {
   /** Base URL for agent service API */
   private readonly AGENT_API_BASE = "/api";
+  /** Delays before each reconnect after the WebSocket drops; the service gives up once they run out. */
+  public static readonly RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
   /** Local cache of agent info */
   private agents = new Map<string, AgentInfo>();
@@ -244,13 +243,11 @@ export class AgentService {
    * Build HTTP headers for agent-service requests.
    * Includes X-Agent-Workflow-Id for consistent hash routing in k8s.
    */
-  private agentHeaders(agentId?: string): { headers: HttpHeaders } {
+  private agentHeaders(agentId?: string, workflowId?: number): { headers: HttpHeaders } {
     let headers = new HttpHeaders();
-    if (agentId) {
-      const wid = this.agentStateTracking.get(agentId)?.workflowId;
-      if (wid !== undefined) {
-        headers = headers.set("X-Agent-Workflow-Id", String(wid));
-      }
+    const wid = (agentId ? this.agentStateTracking.get(agentId)?.workflowId : undefined) ?? workflowId;
+    if (wid !== undefined) {
+      headers = headers.set("X-Agent-Workflow-Id", String(wid));
     }
     return { headers };
   }
@@ -398,6 +395,8 @@ export class AgentService {
         workflowId,
         stopPolling$: new Subject<void>(),
         wsWorkflowActive: false,
+        connectionSubject: new BehaviorSubject<AgentConnectionState>(AgentConnectionState.CONNECTING),
+        reconnectAttempts: 0,
         isActive: false,
       };
       this.agentStateTracking.set(agentId, tracking);
@@ -437,6 +436,12 @@ export class AgentService {
    * Start WebSocket connection for real-time ReActSteps updates
    */
   private startStatePolling(agentId: string, tracking: AgentStateTracking): void {
+    this.openWebSocket(agentId, tracking);
+    this.startWorkflowPolling(tracking);
+  }
+
+  private openWebSocket(agentId: string, tracking: AgentStateTracking): void {
+    this.clearReconnectTimer(tracking);
     // Build WebSocket URL. The agent service opens the socket only for the agent's owner, and a
     // browser cannot set headers on a WebSocket, so the user's token rides in the query, as it
     // does on the workflow websocket.
@@ -448,8 +453,19 @@ export class AgentService {
 
     const ws = new WebSocket(wsUrl);
     tracking.websocket = ws;
+    tracking.connectionSubject.next(AgentConnectionState.CONNECTING);
+
+    ws.onopen = () => {
+      if (tracking.websocket === ws) {
+        tracking.reconnectAttempts = 0;
+        tracking.connectionSubject.next(AgentConnectionState.CONNECTED);
+      }
+    };
 
     ws.onmessage = event => {
+      if (tracking.websocket !== ws) {
+        return;
+      }
       try {
         const message = JSON.parse(event.data);
         this.ngZone.run(() => {
@@ -471,12 +487,67 @@ export class AgentService {
         tracking.websocket = undefined;
         if (event.code !== 1000) {
           tracking.stateSubject.next(AgentState.UNAVAILABLE);
+          // The snapshot sent on reconnect has no workflow, so follow the database until live steps resume.
+          tracking.wsWorkflowActive = false;
+          // 1008 (Policy Violation) means the token was rejected after upgrade; retrying
+          // every second with the same token only loops, so require a manual reconnect.
+          if (event.code === 1008) {
+            console.error(`Agent ${agentId} WebSocket closed (code ${event.code}); not reconnecting`);
+            tracking.connectionSubject.next(AgentConnectionState.LOST);
+          } else {
+            this.scheduleReconnect(agentId, tracking, event.code);
+          }
         }
       }
     };
+  }
 
-    // Start workflow polling if workflowId is set
-    this.startWorkflowPolling(tracking);
+  /**
+   * Reopen a dropped WebSocket after the next delay in RECONNECT_DELAYS_MS,
+   * or mark the connection lost once they run out.
+   */
+  private scheduleReconnect(agentId: string, tracking: AgentStateTracking, closeCode: number): void {
+    const delays = AgentService.RECONNECT_DELAYS_MS;
+    if (tracking.reconnectAttempts >= delays.length) {
+      console.error(`Agent ${agentId} WebSocket closed (code ${closeCode}); gave up after ${delays.length} reconnects`);
+      tracking.connectionSubject.next(AgentConnectionState.LOST);
+      return;
+    }
+    const delay = delays[tracking.reconnectAttempts++];
+    console.warn(
+      `Agent ${agentId} WebSocket closed (code ${closeCode}); ` +
+        `reconnect ${tracking.reconnectAttempts} of ${delays.length} in ${delay} ms`
+    );
+    tracking.connectionSubject.next(AgentConnectionState.CONNECTING);
+    // Deactivating or opening a socket another way clears this timer first.
+    tracking.reconnectTimer = setTimeout(() => this.openWebSocket(agentId, tracking), delay);
+  }
+
+  private clearReconnectTimer(tracking: AgentStateTracking): void {
+    clearTimeout(tracking.reconnectTimer);
+    tracking.reconnectTimer = undefined;
+  }
+
+  /**
+   * Reconnect an active agent's WebSocket now, starting the attempt count over.
+   * Does nothing if the agent is not active or its socket is already open or opening.
+   */
+  public reconnectAgent(agentId: string): void {
+    const tracking = this.agentStateTracking.get(agentId);
+    const ws = tracking?.websocket;
+    if (!tracking?.isActive || ws?.readyState === WebSocket.CONNECTING || ws?.readyState === WebSocket.OPEN) {
+      return;
+    }
+    if (ws) {
+      // Replacing a closing socket makes its onclose a no-op, so do the workflow reset it would have done.
+      tracking.wsWorkflowActive = false;
+    }
+    tracking.reconnectAttempts = 0;
+    this.openWebSocket(agentId, tracking);
+  }
+
+  public getConnectionStateObservable(agentId: string): Observable<AgentConnectionState> {
+    return this.getOrCreateStateTracking(agentId).connectionSubject.asObservable();
   }
 
   /**
@@ -581,6 +652,7 @@ export class AgentService {
   private stopStatePolling(agentId: string): void {
     const tracking = this.agentStateTracking.get(agentId);
     if (tracking) {
+      this.clearReconnectTimer(tracking);
       // Close WebSocket if open
       if (tracking.websocket) {
         tracking.websocket.close();
@@ -636,6 +708,8 @@ export class AgentService {
     }
 
     tracking.isActive = false;
+    this.clearReconnectTimer(tracking);
+    tracking.reconnectAttempts = 0;
 
     // Close WebSocket connection
     if (tracking.websocket) {
@@ -694,27 +768,41 @@ export class AgentService {
         body.computingUnitId = selectedUnit.computingUnit.cuid;
       }
 
-      return this.http.post<ApiAgentInfo>(`${this.AGENT_API_BASE}/agents`, body).pipe(
-        map(response => {
-          const agentInfo = this.mapApiAgentInfo(response);
+      return this.http
+        .post<ApiAgentInfo>(`${this.AGENT_API_BASE}/agents`, body, this.agentHeaders(undefined, workflowId))
+        .pipe(
+          map(response => {
+            const agentInfo = this.mapApiAgentInfo(response);
 
-          this.agents.set(response.id, agentInfo);
-          // Pass workflowId to enable workflow polling from backend database
-          const tracking = this.getOrCreateStateTracking(response.id, workflowId);
-          // Set the initial state from the API response (agent is AVAILABLE after creation)
-          tracking.stateSubject.next(agentInfo.state || AgentState.AVAILABLE);
-          this.agentChangeSubject.next();
+            this.agents.set(response.id, agentInfo);
+            // Pass workflowId to enable workflow polling from backend database
+            const tracking = this.getOrCreateStateTracking(response.id, workflowId);
+            // Set the initial state from the API response (agent is AVAILABLE after creation)
+            tracking.stateSubject.next(agentInfo.state || AgentState.AVAILABLE);
+            this.agentChangeSubject.next();
 
-          return agentInfo;
-        }),
-        catchError((error: unknown) => {
-          const err = error as { error?: { error?: string }; message?: string };
-          const errorMsg = err.error?.error || err.message || "Failed to create agent";
-          this.notificationService.error(errorMsg);
-          return throwError(() => new Error(errorMsg));
-        })
-      );
+            return agentInfo;
+          }),
+          catchError((error: unknown) => {
+            const err = error as { error?: { error?: string }; message?: string };
+            const errorMsg = err.error?.error || err.message || "Failed to create agent";
+            this.notificationService.error(errorMsg);
+            return throwError(() => new Error(errorMsg));
+          })
+        );
     });
+  }
+
+  /**
+   * The name the agent service gives an agent created without one: the first
+   * "Agent N" none of the user's agents uses. The agent service decides the real
+   * name in resolveAgentName (agent-service/src/server.ts); change both together.
+   */
+  public nextDefaultAgentName(): string {
+    const taken = new Set(Array.from(this.agents.values(), agent => agent.name));
+    let n = 1;
+    while (taken.has(`Agent ${n}`)) n++;
+    return `Agent ${n}`;
   }
 
   /**
@@ -818,7 +906,16 @@ export class AgentService {
 
     const tracking = this.agentStateTracking.get(agentId);
     if (!tracking || !tracking.websocket || tracking.websocket.readyState !== WebSocket.OPEN) {
-      this.notificationService.error("WebSocket connection not available");
+      console.warn(
+        `Message to agent ${agentId} not sent: WebSocket is ` +
+          (tracking?.websocket ? `in readyState ${tracking.websocket.readyState}` : "not open")
+      );
+      if (!tracking?.isActive) {
+        this.notificationService.error(`"${agent.name}" is not connected. Open its tab in the agent panel to connect.`);
+        return;
+      }
+      this.reconnectAgent(agentId);
+      this.notificationService.warning(`Reconnecting to "${agent.name}". Send the message again once it is connected.`);
       return;
     }
 
@@ -900,13 +997,6 @@ export class AgentService {
         },
       });
     }
-  }
-
-  /**
-   * Get the current state of an agent.
-   */
-  public getAgentState(agentId: string): Observable<AgentState> {
-    return defer(() => of(this.getAgentStateSnapshot(agentId)));
   }
 
   /**
@@ -1033,7 +1123,6 @@ export class AgentService {
             executionTimeoutMinutes: 10,
             disabledTools: [],
             maxSteps: 10,
-            allowedOperatorTypes: [],
           })
         )
       );
@@ -1066,17 +1155,6 @@ export class AgentService {
           return throwError(() => new Error(errorMsg));
         })
       );
-  }
-
-  /**
-   * Get all available operator types for an agent.
-   */
-  public getAvailableOperatorTypes(agentId: string): Observable<Array<{ type: string; description: string }>> {
-    return this.http
-      .get<
-        Array<{ type: string; description: string }>
-      >(`${this.AGENT_API_BASE}/agents/${agentId}/operator-types`, this.agentHeaders(agentId))
-      .pipe(catchError(() => of([])));
   }
 
   // ============================================================================

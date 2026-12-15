@@ -30,9 +30,9 @@ import {
   SimpleChanges,
 } from "@angular/core";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
-import { Subject } from "rxjs";
+import { Observable, Subject } from "rxjs";
 import { distinctUntilChanged, filter, pairwise, startWith, takeUntil } from "rxjs/operators";
-import { AgentState, ReActStep } from "../../../../service/agent/agent-types";
+import { AgentConnectionState, AgentState, ReActStep } from "../../../../service/agent/agent-types";
 import { AgentInfo, AgentService } from "../../../../service/agent/agent.service";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
@@ -45,20 +45,13 @@ import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NgIf, NgFor } from "@angular/common";
 import { MarkdownComponent } from "ngx-markdown";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
-import {
-  NzInputDirective,
-  NzAutosizeDirective,
-  NzInputGroupComponent,
-  NzInputGroupWhitSuffixOrPrefixDirective,
-} from "ng-zorro-antd/input";
+import { NzInputDirective, NzAutosizeDirective } from "ng-zorro-antd/input";
 import { FormsModule } from "@angular/forms";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { ReActStepDetailModalComponent } from "../react-step-detail-modal/react-step-detail-modal.component";
 import { NzModalComponent, NzModalContentDirective } from "ng-zorro-antd/modal";
 import { NzTabsComponent, NzTabComponent } from "ng-zorro-antd/tabs";
 import { NzInputNumberComponent } from "ng-zorro-antd/input-number";
-import { NzTagComponent } from "ng-zorro-antd/tag";
-import { NzSwitchComponent } from "ng-zorro-antd/switch";
 
 /** True for a link the browser would load as a page: one that resolves to an http or https address. */
 function isWebLink(href: string): boolean {
@@ -69,6 +62,61 @@ function isWebLink(href: string): boolean {
     return false;
   }
 }
+
+const AGENT_SETTING_DEFS = [
+  {
+    key: "maxOperatorResultCharLimit",
+    label: "Max Operator Result Character Limit",
+    hint: "Max characters for operator results (uses symmetric truncation)",
+    min: 1000,
+    max: 100000,
+    step: 1000,
+    defaultValue: 20000,
+    savedMessage: "Max character limit saved",
+  },
+  {
+    key: "maxOperatorResultCellCharLimit",
+    label: "Max Cell Character Limit",
+    hint: "Max characters per cell - truncates large cell values",
+    min: 100,
+    max: 20000,
+    step: 100,
+    defaultValue: 4000,
+    savedMessage: "Max cell character limit saved",
+  },
+  {
+    key: "toolTimeoutSeconds",
+    label: "Tool Execution Timeout (seconds)",
+    hint: "Max time for individual tool execution (1-600 seconds)",
+    min: 1,
+    max: 600,
+    step: 10,
+    defaultValue: 120,
+    savedMessage: "Tool timeout saved",
+  },
+  {
+    key: "executionTimeoutMinutes",
+    label: "Workflow Execution Timeout (minutes)",
+    hint: "Max time for workflow execution (1-60 minutes)",
+    min: 1,
+    max: 60,
+    step: 1,
+    defaultValue: 10,
+    savedMessage: "Execution timeout saved",
+  },
+  {
+    key: "maxSteps",
+    label: "Max Steps per Message",
+    hint: "Maximum reasoning/tool steps per message (1-50)",
+    min: 1,
+    max: 50,
+    step: 1,
+    defaultValue: 10,
+    savedMessage: "Max steps saved",
+  },
+] as const;
+
+type NumericAgentSetting = (typeof AGENT_SETTING_DEFS)[number] & { value: number };
 
 @UntilDestroy()
 @Component({
@@ -95,10 +143,6 @@ function isWebLink(href: string): boolean {
     NzTabsComponent,
     NzTabComponent,
     NzInputNumberComponent,
-    NzTagComponent,
-    NzInputGroupComponent,
-    NzInputGroupWhitSuffixOrPrefixDirective,
-    NzSwitchComponent,
   ],
 })
 export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, OnChanges {
@@ -119,19 +163,16 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
   public systemPrompt: string = "";
   public availableTools: Array<{ name: string; description: string; inputSchema: any }> = [];
   public agentState: AgentState = AgentState.UNAVAILABLE;
+  public connectionState: AgentConnectionState = AgentConnectionState.CONNECTING;
 
   // Current HEAD step ID in the version tree
   public currentHeadId: string | null = null;
 
   // System info modal state
-  public settingsMaxCharLimit = 20000; // Default max characters for operator results
-  public settingsMaxCellCharLimit = 4000; // Default max characters per cell
-  public settingsToolTimeoutSeconds = 120; // 2 minutes default
-  public settingsExecutionTimeoutMinutes = 10; // 10 minutes default
-  public settingsMaxSteps = 10; // Default max steps per message
-  public settingsAllowedOperatorTypes: string[] = []; // Allowed operator types for general mode
-  public allAvailableOperatorTypes: Array<{ type: string; description: string }> = []; // All operator types from backend
-  public operatorTypeSearchQuery = ""; // Search filter for operator types
+  public readonly numericSettings: NumericAgentSetting[] = AGENT_SETTING_DEFS.map(setting => ({
+    ...setting,
+    value: setting.defaultValue,
+  }));
 
   // Track if we disabled auto-persist so we can re-enable it on destroy
   private disabledAutoPersist = false;
@@ -159,63 +200,38 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       this.agentService.ensureWorkflowPolling(this.agentInfo.id, workflowId);
     }
 
-    // Get the current state from manager service
-    this.agentService
-      .getAgentState(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(state => {
-        this.agentState = state;
-        // Immediately trigger change detection to show the current state
-        this.cdr.detectChanges();
-      });
+    // The BehaviorSubject emits the current state first, then its changes.
+    this.follow(this.agentService.getAgentStateObservable(this.agentInfo.id), state => (this.agentState = state));
+    this.follow(
+      this.agentService.getConnectionStateObservable(this.agentInfo.id),
+      connectionState => (this.connectionState = connectionState)
+    );
 
-    // Then subscribe to agent state changes (BehaviorSubject will immediately emit current value)
-    this.agentService
-      .getAgentStateObservable(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(state => {
-        this.agentState = state;
-        // Force immediate change detection
-        this.cdr.detectChanges();
-      });
+    this.follow(this.agentService.getReActStepsObservable(this.agentInfo.id), steps => {
+      const previousLength = this.visibleSteps.length;
+      this.agentResponses = steps;
+      this.updateVisibleSteps();
+      this.shouldScrollToBottom = true;
 
-    // Subscribe to ReActSteps
-    this.agentService
-      .getReActStepsObservable(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(steps => {
-        const previousLength = this.visibleSteps.length;
-        this.agentResponses = steps;
-        this.updateVisibleSteps();
-        this.shouldScrollToBottom = true;
+      // Automatically highlight the latest visible step
+      if (this.visibleSteps.length > 0) {
+        const latestIndex = this.visibleSteps.length - 1;
+        const previousLatestIndex = previousLength - 1;
 
-        // Automatically highlight the latest visible step
-        if (this.visibleSteps.length > 0) {
-          const latestIndex = this.visibleSteps.length - 1;
-          const previousLatestIndex = previousLength - 1;
-
-          if (
-            this.hoveredMessageIndex === null ||
-            this.hoveredMessageIndex === previousLatestIndex ||
-            this.hoveredMessageIndex >= this.visibleSteps.length
-          ) {
-            this.setHoveredMessage(latestIndex);
-          }
+        if (
+          this.hoveredMessageIndex === null ||
+          this.hoveredMessageIndex === previousLatestIndex ||
+          this.hoveredMessageIndex >= this.visibleSteps.length
+        ) {
+          this.setHoveredMessage(latestIndex);
         }
+      }
+    });
 
-        // Trigger change detection
-        this.cdr.detectChanges();
-      });
-
-    // Subscribe to HEAD changes
-    this.agentService
-      .getHeadIdObservable(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(headId => {
-        this.currentHeadId = headId;
-        this.updateVisibleSteps();
-        this.cdr.detectChanges();
-      });
+    this.follow(this.agentService.getHeadIdObservable(this.agentInfo.id), headId => {
+      this.currentHeadId = headId;
+      this.updateVisibleSteps();
+    });
 
     // Subscribe to agent state changes to manage auto-persist
     // Disable auto-persist when agent is GENERATING, re-enable when AVAILABLE
@@ -229,11 +245,9 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
           this.disabledAutoPersist = true;
         }
 
-        // When agent finishes (becomes AVAILABLE from GENERATING/STOPPING), re-enable auto-persist
-        if (
-          currentState === AgentState.AVAILABLE &&
-          (previousState === AgentState.GENERATING || previousState === AgentState.STOPPING)
-        ) {
+        // Re-enable on any AVAILABLE after a disable: a run that ends while the socket is down
+        // reaches AVAILABLE from UNAVAILABLE, not from GENERATING or STOPPING.
+        if (currentState === AgentState.AVAILABLE && this.disabledAutoPersist) {
           this.workflowPersistService.setWorkflowPersistFlag(true);
           this.disabledAutoPersist = false;
         }
@@ -256,6 +270,14 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
         this.stopWorkflowSubscription();
       }
     }
+  }
+
+  /** Applies each value an agent stream emits, then redraws, until this component is destroyed. */
+  private follow<T>(stream: Observable<T>, apply: (value: T) => void): void {
+    stream.pipe(untilDestroyed(this)).subscribe(value => {
+      apply(value);
+      this.cdr.detectChanges();
+    });
   }
 
   /**
@@ -371,20 +393,9 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
       .getAgentSettings(this.agentInfo.id)
       .pipe(untilDestroyed(this))
       .subscribe(settings => {
-        this.settingsMaxCharLimit = settings.maxOperatorResultCharLimit ?? 20000;
-        this.settingsMaxCellCharLimit = settings.maxOperatorResultCellCharLimit ?? 4000;
-        this.settingsToolTimeoutSeconds = settings.toolTimeoutSeconds ?? 120;
-        this.settingsExecutionTimeoutMinutes = settings.executionTimeoutMinutes ?? 10;
-        this.settingsMaxSteps = settings.maxSteps ?? 10;
-        this.settingsAllowedOperatorTypes = settings.allowedOperatorTypes ?? [];
-      });
-
-    // Fetch all available operator types
-    this.agentService
-      .getAvailableOperatorTypes(this.agentInfo.id)
-      .pipe(untilDestroyed(this))
-      .subscribe(types => {
-        this.allAvailableOperatorTypes = types.sort((a, b) => a.type.localeCompare(b.type));
+        for (const setting of this.numericSettings) {
+          setting.value = settings[setting.key] ?? setting.defaultValue;
+        }
       });
   }
 
@@ -554,6 +565,14 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
     return this.agentState !== AgentState.UNAVAILABLE;
   }
 
+  public isConnectionLost(): boolean {
+    return this.connectionState === AgentConnectionState.LOST;
+  }
+
+  public reconnect(): void {
+    this.agentService.reconnectAgent(this.agentInfo.id);
+  }
+
   public isStopping(): boolean {
     return this.agentState === AgentState.STOPPING;
   }
@@ -576,146 +595,13 @@ export class AgentChatComponent implements OnInit, AfterViewChecked, OnDestroy, 
     this.visibleSteps = this.agentResponses.filter(s => ancestorIds.has(s.id));
   }
 
-  /**
-   * Save the max character limit.
-   */
-  public saveMaxCharLimit(): void {
+  public saveNumericSetting(setting: NumericAgentSetting): void {
     this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        maxOperatorResultCharLimit: this.settingsMaxCharLimit,
-      })
+      .updateAgentSettings(this.agentInfo.id, { [setting.key]: setting.value })
       .pipe(untilDestroyed(this))
       .subscribe({
-        next: () => this.notificationService.success("Max character limit saved"),
+        next: () => this.notificationService.success(setting.savedMessage),
         error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the max cell character limit.
-   */
-  public saveMaxCellCharLimit(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        maxOperatorResultCellCharLimit: this.settingsMaxCellCharLimit,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Max cell character limit saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the tool execution timeout.
-   */
-  public saveToolTimeout(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        toolTimeoutSeconds: this.settingsToolTimeoutSeconds,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Tool timeout saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the workflow execution timeout.
-   */
-  public saveExecutionTimeout(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        executionTimeoutMinutes: this.settingsExecutionTimeoutMinutes,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Execution timeout saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Save the max steps per message setting.
-   */
-  public saveMaxSteps(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        maxSteps: this.settingsMaxSteps,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => this.notificationService.success("Max steps saved"),
-        error: () => {}, // Error already handled by service
-      });
-  }
-
-  /**
-   * Toggle an operator type in the allowed list and save.
-   */
-  public toggleOperatorType(operatorType: string, enabled: boolean): void {
-    if (enabled) {
-      if (!this.settingsAllowedOperatorTypes.includes(operatorType)) {
-        this.settingsAllowedOperatorTypes = [...this.settingsAllowedOperatorTypes, operatorType];
-      }
-    } else {
-      this.settingsAllowedOperatorTypes = this.settingsAllowedOperatorTypes.filter(t => t !== operatorType);
-    }
-    this.saveAllowedOperatorTypes();
-  }
-
-  /**
-   * Check if an operator type is enabled (in allowed list).
-   */
-  public isOperatorTypeEnabled(operatorType: string): boolean {
-    return this.settingsAllowedOperatorTypes.includes(operatorType);
-  }
-
-  /**
-   * Enable all operator types.
-   */
-  public enableAllOperatorTypes(): void {
-    this.settingsAllowedOperatorTypes = this.allAvailableOperatorTypes.map(op => op.type);
-    this.saveAllowedOperatorTypes();
-  }
-
-  /**
-   * Deselect all operator types.
-   */
-  public deselectAllOperatorTypes(): void {
-    this.settingsAllowedOperatorTypes = [];
-    this.saveAllowedOperatorTypes();
-  }
-
-  /**
-   * Get filtered operator types based on search query.
-   */
-  public getFilteredOperatorTypes(): Array<{ type: string; description: string }> {
-    if (!this.operatorTypeSearchQuery) {
-      return this.allAvailableOperatorTypes;
-    }
-    const query = this.operatorTypeSearchQuery.toLowerCase();
-    return this.allAvailableOperatorTypes.filter(
-      op => op.type.toLowerCase().includes(query) || op.description.toLowerCase().includes(query)
-    );
-  }
-
-  /**
-   * Save allowed operator types to backend.
-   */
-  private saveAllowedOperatorTypes(): void {
-    this.agentService
-      .updateAgentSettings(this.agentInfo.id, {
-        allowedOperatorTypes: this.settingsAllowedOperatorTypes,
-      })
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: () => {
-          const count = this.settingsAllowedOperatorTypes.length;
-          this.notificationService.success(count === 0 ? "All operators enabled" : `${count} operators enabled`);
-        },
-        error: () => {},
       });
   }
 }

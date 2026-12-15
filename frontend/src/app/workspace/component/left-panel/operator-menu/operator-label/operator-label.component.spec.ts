@@ -28,7 +28,6 @@ import { mockScanSourceSchema } from "../../../../service/operator-metadata/mock
 import { By } from "@angular/platform-browser";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { UndoRedoService } from "../../../../service/undo-redo/undo-redo.service";
-import { RouterTestingModule } from "@angular/router/testing";
 import { commonTestProviders } from "../../../../../common/testing/test-utils";
 import { CdkDrag, CdkDragDrop, CdkDragStart } from "@angular/cdk/drag-drop";
 
@@ -39,7 +38,7 @@ describe("OperatorLabelComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [OperatorLabelComponent, RouterTestingModule.withRoutes([])],
+      imports: [OperatorLabelComponent],
       providers: [
         DragDropService,
         JointUIService,

@@ -17,54 +17,30 @@
 
 package org.apache.texera.service.util
 
-import com.sun.net.httpserver.{HttpExchange, HttpServer}
+import com.sun.net.httpserver.HttpExchange
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.net.InetSocketAddress
-
 class JupyterProbeSpec extends AnyFlatSpec with Matchers {
+  import JupyterTestServer._
 
   // Binds an ephemeral port, so this never collides with the fixed-port stub in
   // NotebookMigrationResourceSpec.
-  private def withServer(status: Int)(test: String => Unit): Unit = {
-    val server = HttpServer.create(new InetSocketAddress("localhost", 0), 0)
-    server.createContext(
-      "/api",
-      (exchange: HttpExchange) => {
-        exchange.getRequestBody.readAllBytes()
-        val body = """{"version":"2.7.0"}""".getBytes("UTF-8")
-        exchange.sendResponseHeaders(status, body.length)
-        val os = exchange.getResponseBody
-        os.write(body)
-        os.close()
-      }
-    )
-    server.start()
-    try test(s"http://localhost:${server.getAddress.getPort}")
-    finally server.stop(0)
-  }
+  private def withServer(status: Int)(test: String => Unit): Unit =
+    withJupyterServer(0)(serveApi(_, status))(test)
 
   // Serves /api/contents only to the expected token, mimicking Jupyter's own behaviour.
-  private def withTokenServer(expected: String)(test: String => Unit): Unit = {
-    val server = HttpServer.create(new InetSocketAddress("localhost", 0), 0)
-    server.createContext(
-      "/api/contents",
-      (exchange: HttpExchange) => {
-        exchange.getRequestBody.readAllBytes()
-        val auth = Option(exchange.getRequestHeaders.getFirst("Authorization")).getOrElse("")
-        val status = if (auth == s"token $expected") 200 else 403
-        val body = "{}".getBytes("UTF-8")
-        exchange.sendResponseHeaders(status, body.length)
-        val os = exchange.getResponseBody
-        os.write(body)
-        os.close()
-      }
-    )
-    server.start()
-    try test(s"http://localhost:${server.getAddress.getPort}")
-    finally server.stop(0)
-  }
+  private def withTokenServer(expected: String)(test: String => Unit): Unit =
+    withJupyterServer(0) { server =>
+      server.createContext(
+        "/api/contents",
+        (exchange: HttpExchange) => {
+          exchange.getRequestBody.readAllBytes()
+          val auth = Option(exchange.getRequestHeaders.getFirst("Authorization")).getOrElse("")
+          respond(exchange, if (auth == s"token $expected") 200 else 403, "{}")
+        }
+      )
+    }(test)
 
   "isAuthorized" should "accept a pod that takes the given token" in {
     withTokenServer("good")(JupyterProbe.isAuthorized(_, "good") shouldBe true)

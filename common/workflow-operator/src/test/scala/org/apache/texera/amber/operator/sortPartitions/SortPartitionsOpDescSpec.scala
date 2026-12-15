@@ -23,22 +23,15 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
   configuredPython,
-  runSource
+  runPassing
 }
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.RangePartition
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SortPartitionsOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class SortPartitionsOpDescSpec extends OperatorDescSpec {
 
   private def newDesc(attr: String, min: Long, max: Long): SortPartitionsOpDesc = {
     val d = new SortPartitionsOpDesc
@@ -62,24 +55,18 @@ class SortPartitionsOpDescSpec extends AnyFlatSpec with Matchers {
     "wire SortPartitionsOpExec and require a RangePartition over the sort attribute/domain" in {
     val op = newDesc("score", 0L, 100L)
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.sortPartitions.SortPartitionsOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.sortPartitions.SortPartitionsOpExec"
+    ) should not be empty
+    assertDeclaredPorts(op, physical)
     physical.partitionRequirement shouldBe List(
       Option(RangePartition(List("score"), 0L, 100L))
     )
   }
 
   "SortPartitionsOpDesc" should "round-trip its attribute/domain fields through the polymorphic base" in {
-    val json = objectMapper.writeValueAsString(newDesc("age", 1L, 99L))
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[SortPartitionsOpDesc]
-    val sp = restored.asInstanceOf[SortPartitionsOpDesc]
+    val sp = roundTrip(newDesc("age", 1L, 99L))
     sp.sortAttributeName shouldBe "age"
     sp.domainMin shouldBe 1L
     sp.domainMax shouldBe 99L
@@ -105,10 +92,7 @@ class SortPartitionsOpDescSpec extends AnyFlatSpec with Matchers {
          |print([("NULL" if x is pd.NA else repr(float(x))) for x in out1df["v"]])
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "sort-partitions-nan-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "sort-partitions-nan-", driver) { out =>
       out.trim shouldBe "['NULL', '1.0', '3.0', 'inf', 'nan']"
     }
   }
@@ -161,10 +145,7 @@ class SortPartitionsOpDescSpec extends AnyFlatSpec with Matchers {
          |order(pd.Series(np.array([${micros.mkString(", ")}], dtype="datetime64[us]")))
          |""".stripMargin
 
-    val (exitCode, out) = runSource(python, "sort-partitions-zero-ms-", driver)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "sort-partitions-zero-ms-", driver) { out =>
       out.trim.linesIterator.toList shouldBe engine
     }
   }

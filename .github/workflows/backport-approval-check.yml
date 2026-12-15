@@ -167,67 +167,48 @@ jobs:
             // Managers gate their own branch and nothing else, so approvals
             // compose: an approval from the v1.2 manager alone clears v1.2 and
             // leaves v1.3 blocked.
-            function decide(targets, author, states) {
-              const authorLogin = (author || "").toLowerCase();
-              const cleared = [];
-              const blocked = [];
-              for (const target of targets) {
-                // A label naming a branch the config does not list has nobody
-                // who could approve it — different from an entry that omits
-                // `manager`, and reachable, since retiring a branch drops its
-                // entry while the label lives on.
-                if (!managers.has(target)) {
-                  blocked.push({ target, manager: "", state: "UNCONFIGURED" });
-                  continue;
-                }
-                const manager = managers.get(target);
-                if (!manager) {
-                  cleared.push({ target, note: "no release manager configured for this branch" });
-                  continue;
-                }
-                // GitHub does not let anyone approve their own PR, so a manager
-                // who wrote the fix counts as having signed off. Logins are
-                // case-insensitive while `manager` is typed by hand, so fold both.
-                if (manager.toLowerCase() === authorLogin) {
-                  cleared.push({ target, note: `@${manager} is the author of this PR` });
-                  continue;
-                }
-                const state = states ? states.get(manager.toLowerCase()) : "UNKNOWN";
-                if (state === "APPROVED") {
-                  cleared.push({ target, note: `approved by @${manager}` });
-                } else {
-                  blocked.push({ target, manager, state: state || "NONE" });
-                }
+            function decision(target, author, reviews, vetoed) {
+              const manager = managers.get(target);
+              const block = (state) => ({ ok: false, note: reason(state, manager) });
+              if (vetoed) return block("VETOED");
+              // A retired target has no entry. A configured branch can omit its manager.
+              if (!managers.has(target)) return block("UNCONFIGURED");
+              if (!manager) return { ok: true, note: "no release manager configured for this branch" };
+              // GitHub disallows self-review. Compare the hand-typed login case-insensitively.
+              const login = manager.toLowerCase();
+              if (login === (author || "").toLowerCase()) {
+                return { ok: true, note: `@${manager} is the author of this PR` };
               }
-              return { cleared, blocked };
+              const state = reviews ? reviews.get(login) : "UNKNOWN";
+              return state === "APPROVED" ? { ok: true, note: `approved by @${manager}` } : block(state);
             }
 
             // Say only what the state proves. A dismissal lands on DISMISSED
             // whatever the review was, so calling it an approval would put a
             // guess in the manager's mouth.
-            function reason(e) {
-              if (e.state === "VETOED") {
+            function reason(state, manager) {
+              if (state === "VETOED") {
                 return "`no-backport-needed` says this fix reaches no release " +
                   "branch, so this label contradicts it and would be left on a " +
                   "merged PR promising a backport nobody performs — remove the " +
                   "label, or remove `no-backport-needed`";
               }
-              if (e.state === "UNCONFIGURED") {
+              if (state === "UNCONFIGURED") {
                 return "this branch is not listed in .github/release-branches.yml, " +
                   "so no release manager governs it — drop the label, or add the " +
                   "branch back to that file";
               }
-              if (e.state === "DISMISSED") {
-                return `@${e.manager}'s review was dismissed, so no approval stands`;
+              if (state === "DISMISSED") {
+                return `@${manager}'s review was dismissed, so no approval stands`;
               }
-              if (e.state === "CHANGES_REQUESTED") {
-                return `@${e.manager} requested changes and has not approved since`;
+              if (state === "CHANGES_REQUESTED") {
+                return `@${manager} requested changes and has not approved since`;
               }
-              if (e.state === "UNKNOWN") {
-                return `this PR's reviews could not be read, so @${e.manager}'s ` +
+              if (state === "UNKNOWN") {
+                return `this PR's reviews could not be read, so @${manager}'s ` +
                   `approval could not be confirmed`;
               }
-              return `needs an approving review from @${e.manager}`;
+              return `needs an approving review from @${manager}`;
             }
 
             let numbers;
@@ -265,16 +246,8 @@ jobs:
               // leaves a label promising a backport the push will skip, so the
               // contradiction is reported rather than settled silently.
               const vetoed = labels.includes("no-backport-needed");
-              const targets = intoMain && !vetoed ? releaseLabels : [];
-              const contradictions =
-                intoMain && vetoed
-                  ? releaseLabels.map((target) => ({
-                      target, manager: "", state: "VETOED",
-                    }))
-                  : [];
-
               if (numbers.length > 1) lines.push(`### PR #${number}`, "");
-              if (targets.length === 0 && contradictions.length === 0) {
+              if (!intoMain || releaseLabels.length === 0) {
                 lines.push(
                   intoMain
                     ? "No `release/*` labels — nothing to approve."
@@ -285,14 +258,14 @@ jobs:
                 continue;
               }
 
-              const { cleared, blocked } =
-                targets.length > 0
-                  ? decide(targets, pr.user?.login, await reviewStates(number))
-                  : { cleared: [], blocked: [] };
-              blocked.push(...contradictions);
-              for (const e of cleared) lines.push(`- **OK** \`${e.target}\` — ${e.note}`);
-              for (const e of blocked) lines.push(`- **BLOCKED** \`${e.target}\` — ${reason(e)}`);
-              lines.push("");
+              const reviews = vetoed ? null : await reviewStates(number);
+              const cleared = [], blocked = [];
+              for (const target of releaseLabels) {
+                const { ok, note } = decision(target, pr.user?.login, reviews, vetoed);
+                const row = `- **${ok ? "OK" : "BLOCKED"}** \`${target}\` — ${note}`;
+                (ok ? cleared : blocked).push(row);
+              }
+              lines.push(...cleared, ...blocked, "");
               if (blocked.length > 0) failed = true;
             }
 

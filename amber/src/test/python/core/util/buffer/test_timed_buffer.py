@@ -57,6 +57,13 @@ def _advance(clock, seconds):
     clock.current = clock.current + datetime.timedelta(seconds=seconds)
 
 
+def _put_messages(buffer, count):
+    messages = [_make_message(f"m{i}") for i in range(count)]
+    for message in messages:
+        buffer.put(message)
+    return messages
+
+
 class TestPut:
     def test_put_does_not_emit_on_its_own(self, clock):
         buffer = TimedBuffer(max_message_num=10)
@@ -68,18 +75,14 @@ class TestPut:
 
     def test_put_preserves_order(self, clock):
         buffer = TimedBuffer(max_message_num=10)
-        messages = [_make_message(f"m{i}") for i in range(3)]
-        for message in messages:
-            buffer.put(message)
+        messages = _put_messages(buffer, 3)
         assert list(buffer.get(flush=True)) == messages
 
 
 class TestFlushOnDemand:
     def test_flush_true_emits_all_and_clears(self, clock):
         buffer = TimedBuffer(max_message_num=10)
-        messages = [_make_message(f"m{i}") for i in range(3)]
-        for message in messages:
-            buffer.put(message)
+        messages = _put_messages(buffer, 3)
 
         emitted = list(buffer.get(flush=True))
         assert emitted == messages
@@ -105,25 +108,20 @@ class TestFlushOnDemand:
 class TestFlushOnSize:
     def test_reaching_max_message_num_triggers_flush(self, clock):
         buffer = TimedBuffer(max_message_num=3)
-        messages = [_make_message(f"m{i}") for i in range(3)]
-        for message in messages:
-            buffer.put(message)
+        messages = _put_messages(buffer, 3)
         # len(buffer) >= max_message_num -> emit everything.
         assert list(buffer.get()) == messages
         assert len(buffer._buffer) == 0
 
     def test_below_max_message_num_does_not_flush(self, clock):
         buffer = TimedBuffer(max_message_num=3)
-        for message in [_make_message(f"m{i}") for i in range(2)]:
-            buffer.put(message)
+        _put_messages(buffer, 2)
         assert list(buffer.get()) == []
         assert len(buffer._buffer) == 2
 
     def test_exceeding_max_message_num_triggers_flush(self, clock):
         buffer = TimedBuffer(max_message_num=2)
-        messages = [_make_message(f"m{i}") for i in range(5)]
-        for message in messages:
-            buffer.put(message)
+        messages = _put_messages(buffer, 5)
         assert list(buffer.get()) == messages
         assert len(buffer._buffer) == 0
 

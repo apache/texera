@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import os
 import textwrap
+from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -277,6 +279,132 @@ def test_watch_types_constant(tui):
     # Every watch-type service must show up in the catalog
     for t in tui.WATCH_TYPES:
         assert any(s.type == t for s in tui.SERVICES), f"no service of type {t}"
+
+
+# ─────────────────── frontend-react (#9879) ───────────────────
+
+def test_frontend_react_catalog_entry(tui):
+    s = tui.SERVICES_BY_NAME["frontend-react"]
+    assert (s.type, s.port, s.node_dir) == ("yarn", 5173, "frontend-react")
+    assert s.url_path == "/experimental/"
+    assert s.proxy_upstream == "frontend"
+    assert s.proxy_upstream in tui.SERVICES_BY_NAME
+    names = [x.name for x in tui.SERVICES]
+    assert names.index("frontend-react") == names.index("frontend") + 1
+
+
+def test_node_services_have_node_dir(tui):
+    for s in tui.SERVICES:
+        if s.type in tui.WATCH_TYPES:
+            assert s.node_dir, f"{s.name} has no node_dir for its lock check"
+        else:
+            assert s.node_dir is None, f"{s.name} is not a Node service"
+
+
+def _yarn_tree(root: Path, name: str, lock_mtime: float, state_mtime: Optional[float]) -> None:
+    d = root / name
+    (d / "node_modules").mkdir(parents=True)
+    (d / "package.json").write_text("{}")
+    (d / "yarn.lock").write_text("lock")
+    os.utime(d / "yarn.lock", (lock_mtime, lock_mtime))
+    if state_mtime is not None:
+        state = d / "node_modules" / ".yarn-state.yml"
+        state.write_text("state")
+        os.utime(state, (state_mtime, state_mtime))
+
+
+def test_is_dirty_yarn_reads_each_service_dir(tmp_path, monkeypatch, tui):
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    _yarn_tree(tmp_path, "frontend", lock_mtime=2000, state_mtime=1000)
+    _yarn_tree(tmp_path, "frontend-react", lock_mtime=1000, state_mtime=2000)
+    assert tui.is_dirty(tui.SERVICES_BY_NAME["frontend"]) is True
+    # A dirty frontend must not make frontend-react dirty.
+    assert tui.is_dirty(tui.SERVICES_BY_NAME["frontend-react"]) is False
+
+
+def test_is_dirty_yarn_lock_newer_than_install(tmp_path, monkeypatch, tui):
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    _yarn_tree(tmp_path, "frontend-react", lock_mtime=2000, state_mtime=1000)
+    assert tui.is_dirty(tui.SERVICES_BY_NAME["frontend-react"]) is True
+
+
+def test_is_dirty_yarn_never_installed(tmp_path, monkeypatch, tui):
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    _yarn_tree(tmp_path, "frontend-react", lock_mtime=1000, state_mtime=None)
+    assert tui.is_dirty(tui.SERVICES_BY_NAME["frontend-react"]) is True
+
+
+def test_is_dirty_absent_from_checkout_is_clean(tmp_path, monkeypatch, tui):
+    """A deploy worktree from before frontend-react existed has no
+    frontend-react/ at all. main.sh treats it as nothing to install, so the
+    dashboard must not flag it dirty either."""
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    assert tui.is_dirty(tui.SERVICES_BY_NAME["frontend-react"]) is False
+    assert tui.is_dirty(tui.SERVICES_BY_NAME["agent-service"]) is False
+
+
+def test_is_dirty_bun_reads_node_dir(tmp_path, monkeypatch, tui):
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    d = tmp_path / "agent-service"
+    (d / "node_modules").mkdir(parents=True)
+    (d / "package.json").write_text("{}")
+    (d / "bun.lock").write_text("lock")
+    os.utime(d / "bun.lock", (1000, 1000))
+    os.utime(d / "node_modules", (2000, 2000))
+    svc = tui.SERVICES_BY_NAME["agent-service"]
+    assert tui.is_dirty(svc) is False
+    os.utime(d / "bun.lock", (3000, 3000))
+    assert tui.is_dirty(svc) is True
+
+
+def test_artifact_mtime_reads_each_service_lock(tmp_path, monkeypatch, tui):
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    svc = tui.SERVICES_BY_NAME["frontend-react"]
+    assert tui.artifact_mtime_str(svc) is None
+    _yarn_tree(tmp_path, "frontend-react", lock_mtime=1_700_000_000, state_mtime=None)
+    expected = datetime.fromtimestamp(1_700_000_000).strftime("%m-%d %H:%M")
+    assert tui.artifact_mtime_str(svc) == expected
+    assert tui.artifact_mtime_str(tui.SERVICES_BY_NAME["frontend"]) is None
+
+
+def test_artifact_mtime_bun_lock_and_non_node(tmp_path, monkeypatch, tui):
+    monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
+    (tmp_path / "agent-service").mkdir()
+    lock = tmp_path / "agent-service" / "bun.lock"
+    lock.write_text("lock")
+    os.utime(lock, (1_700_000_000, 1_700_000_000))
+    expected = datetime.fromtimestamp(1_700_000_000).strftime("%m-%d %H:%M")
+    assert tui.artifact_mtime_str(tui.SERVICES_BY_NAME["agent-service"]) == expected
+    assert tui.artifact_mtime_str(tui.SERVICES_BY_NAME["postgres"]) is None
+
+
+def test_is_dirty_unknown_type_is_clean(tui):
+    assert tui.is_dirty(tui.Service("other", "other", 1)) is False
+
+
+def test_service_url(tui):
+    assert tui.service_url(tui.SERVICES_BY_NAME["frontend-react"]) == "http://localhost:5173/experimental/"
+    assert tui.service_url(tui.SERVICES_BY_NAME["frontend"]) == "http://localhost:4200/"
+    assert tui.service_url(tui.SERVICES_BY_NAME["texera-web"]) is None
+
+
+@pytest.mark.parametrize("pids, texera_url, expected", [
+    ({}, None, ""),
+    ({"texera-web": "1"}, None, ""),
+    ({"frontend": "1"}, None, "  →  http://localhost:4200/"),
+    ({"frontend": "1", "frontend-react": "2"}, None,
+     "  →  http://localhost:4200/  ·  http://localhost:5173/experimental/"),
+    ({"frontend": None, "frontend-react": "2"}, None,
+     "  →  http://localhost:5173/experimental/ (needs frontend)"),
+    ({"frontend-react": "2"}, "https://staging.example",
+     "  →  http://localhost:5173/experimental/"),
+])
+def test_status_bar_urls(pids, texera_url, expected, monkeypatch, tui):
+    if texera_url is None:
+        monkeypatch.delenv("TEXERA_URL", raising=False)
+    else:
+        monkeypatch.setenv("TEXERA_URL", texera_url)
+    assert tui.status_bar_urls(pids) == expected
 
 
 # ─────────────────── CommandHistory navigation ───────────────────

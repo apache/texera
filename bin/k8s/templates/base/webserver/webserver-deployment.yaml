@@ -31,6 +31,11 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.webserver.name }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.webserver.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       {{- if .Values.global.texeraMicroServiceRuntimeClass }}
       runtimeClassName: {{ .Values.global.texeraMicroServiceRuntimeClass | quote }}

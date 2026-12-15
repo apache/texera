@@ -343,3 +343,22 @@ spec:
   volumeName: {{ $volumeName }}
   {{- end }}
 {{- end }}
+
+{{/*
+Annotations for a pod, or with "namespace" true a namespace, that this chart creates. Starts
+from the Linkerd annotations in global.linkerd (plus global.linkerd.namespaceAnnotations for
+a namespace, and the optional "linkerd" dict for this resource), then adds the caller's own
+annotations, which win on a clash. Renders nothing when the result is empty.
+Usage: include "texera.annotations" (dict "root" $ "annotations" .Values.webserver.podAnnotations)
+*/}}
+{{- define "texera.annotations" -}}
+{{- $result := deepCopy .root.Values.global.linkerd.podAnnotations -}}
+{{- if .namespace -}}
+{{- $result = mergeOverwrite $result (deepCopy .root.Values.global.linkerd.namespaceAnnotations) -}}
+{{- end -}}
+{{- $result = mergeOverwrite $result (deepCopy (default (dict) .linkerd)) -}}
+{{- $result = mergeOverwrite $result (deepCopy (default (dict) .annotations)) -}}
+{{- if $result -}}
+{{- toYaml $result -}}
+{{- end -}}
+{{- end -}}

@@ -21,7 +21,6 @@ package org.apache.texera.amber.engine.architecture.coordinator.promisehandlers
 
 import com.twitter.util.Await
 import org.apache.texera.amber.core.virtualidentity.EmbeddedControlMessageIdentity
-import org.apache.texera.amber.core.workflow.PhysicalPlan
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorAsyncRPCHandlerInitializer
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmbeddedControlMessageType.NO_ALIGNMENT
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
@@ -84,9 +83,7 @@ class TakeGlobalCheckpointHandlerSpec extends AnyFlatSpec with CoordinatorMessag
 
   private def newFixture()
       : (CoordinatorAsyncRPCHandlerInitializer, ArrayBuffer[WorkflowFIFOMessage]) = {
-    val (init, sent) = createCoordinatorFixture(
-      Some(PhysicalPlan(Set(startedOp, notStartedOp), Set.empty))
-    )
+    val (init, sent) = coordinatorWithOperators(startedOp, notStartedOp)
     init.cp.workflowExecution
       .initRegionExecution(Region(RegionIdentity(1), Set(startedOp), Set.empty))
       .initOperatorExecution(startedOp.id)

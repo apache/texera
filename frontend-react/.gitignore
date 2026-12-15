@@ -1,0 +1,13 @@
+# dependencies
+/node_modules
+/.yarn
+
+# build output
+/dist
+
+# the router plugin's temporary files
+/.tanstack
+
+# test output
+/coverage
+/junit.xml

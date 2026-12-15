@@ -20,7 +20,6 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { AdminSettingsComponent, UploadSettingsForm } from "./admin-settings.component";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { NzCardModule } from "ng-zorro-antd/card";
 import { NzMessageService } from "ng-zorro-antd/message";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { By } from "@angular/platform-browser";
@@ -40,7 +39,7 @@ describe("AdminSettingsComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [AdminSettingsComponent, HttpClientTestingModule, NzCardModule],
+      imports: [AdminSettingsComponent, HttpClientTestingModule],
     }).compileComponents();
   });
 
@@ -686,7 +685,7 @@ describe("AdminSettingsComponent wiring", () => {
   beforeEach(async () => {
     TestBed.resetTestingModule();
     await TestBed.configureTestingModule({
-      imports: [AdminSettingsComponent, HttpClientTestingModule, NzCardModule],
+      imports: [AdminSettingsComponent, HttpClientTestingModule],
     }).compileComponents();
 
     http = TestBed.inject(HttpTestingController);
@@ -936,7 +935,7 @@ describe("AdminSettingsComponent upload guidance tooltip", () => {
   beforeEach(async () => {
     TestBed.resetTestingModule();
     await TestBed.configureTestingModule({
-      imports: [AdminSettingsComponent, HttpClientTestingModule, NzCardModule, NoopAnimationsModule],
+      imports: [AdminSettingsComponent, HttpClientTestingModule, NoopAnimationsModule],
     }).compileComponents();
 
     http = TestBed.inject(HttpTestingController);
