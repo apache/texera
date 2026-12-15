@@ -59,7 +59,7 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     case `modelPath`   => ("model-1", "m0d3l")
     case path          => throw new FileNotFoundException(path)
   }
-  private def directoryOf(locator: String): Path = {
+  private def mountPointOf(locator: String): Path = {
     val (repository, commit) = RepositoryMounts.parseLocator(locator)
     Paths.get("/mnt/unit", repository, commit)
   }
@@ -182,7 +182,7 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
         withClue(s"$language, ${make().getClass.getSimpleName}: ") {
           val udf = make()
           udf.uiParameters = parameters(datasetPath, modelPath)
-          udf.lookUpResources(resolver)
+          udf.resolveRepositoryVersions(resolver)
           val op = physicalOpOf(udf)
 
           op.repositoryMounts shouldBe
@@ -191,7 +191,7 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
             OpExecWithCode(inject(code, parameters("dataset-1:d4t4", "model-1:m0d3l")), language)
 
           // The unit that executes the plan hands its workers the directories that it mounts.
-          UdfRepositoryDirectories.putInto(op, directoryOf) shouldBe op.copy(opExecInitInfo =
+          UdfMountPoints.replaceLocators(op, mountPointOf) shouldBe op.copy(opExecInitInfo =
             OpExecWithCode(
               inject(code, parameters("/mnt/unit/dataset-1/d4t4", "/mnt/unit/model-1/m0d3l")),
               language
@@ -220,7 +220,7 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     val asked = ListBuffer.empty[String]
     val udf = python(new PythonUDFOpDescV2)
     udf.uiParameters = parameters(s" $datasetPath ", modelPath)
-    udf.lookUpResources { path =>
+    udf.resolveRepositoryVersions { path =>
       asked += path
       resolver.resolve(path)
     }
@@ -228,15 +228,15 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
 
     val own = python(new PythonUDFOpDescV2)
     own.uiParameters = List(parameter("label", "", "dataset-1:d4t4"))
-    own.lookUpResources(_ => fail("there is nothing to look up"))
+    own.resolveRepositoryVersions(_ => fail("there is nothing to resolve"))
     val op = physicalOpOf(own)
     op.repositoryMounts shouldBe None
     val unchanged =
-      UdfRepositoryDirectories.putInto(op, _ => fail("there is no directory to ask for"))
+      UdfMountPoints.replaceLocators(op, _ => fail("there is no mount point to ask for"))
     unchanged should be theSameInstanceAs op
 
     own.uiParameters = null
-    own.lookUpResources(_ => fail("there is nothing to look up"))
+    own.resolveRepositoryVersions(_ => fail("there is nothing to resolve"))
     physicalOpOf(own).opExecInitInfo shouldBe OpExecWithCode(pythonCode, "python")
   }
 
@@ -244,9 +244,9 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     val udf = python(new PythonUDFOpDescV2)
     udf.setOperatorId("udf")
     udf.uiParameters = List(parameter("DATA", "dataset", datasetPath))
-    udf.lookUpResources(resolver)
+    udf.resolveRepositoryVersions(resolver)
     val op = physicalOpOf(udf).copy(opExecInitInfo = OpExecWithCode("code", "scala"))
-    the[IllegalArgumentException] thrownBy UdfRepositoryDirectories.putInto(op, directoryOf) should
+    the[IllegalArgumentException] thrownBy UdfMountPoints.replaceLocators(op, mountPointOf) should
       have message "Operator udf-main reads a dataset or model, but its code is in scala, which " +
       "has no parameters."
   }
@@ -254,13 +254,15 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
   it should "report a version that does not resolve, or that was not selected" in {
     val udf = python(new PythonUDFOpDescV2)
     udf.uiParameters = List(parameter("DATA", "dataset", "/dataset/owner@test.com/sales/v9"))
-    the[FileNotFoundException] thrownBy udf.lookUpResources(resolver) should have message
+    the[FileNotFoundException] thrownBy udf.resolveRepositoryVersions(resolver) should have message
       new FileNotFoundException("/dataset/owner@test.com/sales/v9").getMessage
 
     Seq(null, "", "  ").foreach { unselected =>
       udf.uiParameters = List(parameter("DATA", "dataset", unselected))
       val message = "No dataset selected for the parameter 'DATA'."
-      the[RuntimeException] thrownBy udf.lookUpResources(resolver) should have message message
+      the[RuntimeException] thrownBy udf.resolveRepositoryVersions(
+        resolver
+      ) should have message message
       the[RuntimeException] thrownBy physicalOpOf(udf) should have message message
     }
   }
@@ -269,16 +271,16 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     val udf = python(new PythonUDFOpDescV2)
     udf.uiParameters = parameters(datasetPath, modelPath)
     val before = objectMapper.writeValueAsString(udf)
-    udf.lookUpResources(resolver)
+    udf.resolveRepositoryVersions(resolver)
     objectMapper.writeValueAsString(udf) shouldBe before
   }
 
   "A Java UDF" should "start with the directories in its fields" in {
     val udf = java(workers = 1)
     udf.uiParameters = parameters(datasetPath, modelPath)
-    udf.lookUpResources(resolver)
+    udf.resolveRepositoryVersions(resolver)
     val OpExecWithCode(code, _) =
-      UdfRepositoryDirectories.putInto(physicalOpOf(udf), directoryOf).opExecInitInfo: @unchecked
+      UdfMountPoints.replaceLocators(physicalOpOf(udf), mountPointOf).opExecInitInfo: @unchecked
     val compiled = JavaRuntimeCompilation.compileCode(code)
     val instance = compiled.getDeclaredConstructor().newInstance()
     def valueOf(field: String): Any = compiled.getField(field).get(instance)

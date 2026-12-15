@@ -302,7 +302,7 @@ class WorkflowWebsocketResourceSpec
         client = null,
         stateStore,
         workflow = null,
-        repositories = null
+        repositoryVersionResolver = null
       ) {
     var captured: Option[ModifyLogicRequest] = None
 

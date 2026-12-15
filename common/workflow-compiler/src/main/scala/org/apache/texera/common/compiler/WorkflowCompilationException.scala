@@ -27,7 +27,7 @@ import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
   *
   * @param operatorErrors the first error of each of them
   */
-class WorkflowCompilationFailed(val operatorErrors: Map[OperatorIdentity, WorkflowFatalError])
+class WorkflowCompilationException(val operatorErrors: Map[OperatorIdentity, WorkflowFatalError])
     extends RuntimeException(
       operatorErrors
         .map { case (operator, error) => s"${operator.id}: ${error.message}" }

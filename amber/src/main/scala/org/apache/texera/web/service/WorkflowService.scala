@@ -30,7 +30,7 @@ import org.apache.texera.amber.core.storage.{
   ExecutionResultUris,
   WarehouseReadGuard
 }
-import org.apache.texera.common.compiler.WorkflowCompilationFailed
+import org.apache.texera.common.compiler.WorkflowCompilationException
 import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
 import org.apache.texera.dao.SqlServer
@@ -321,7 +321,7 @@ class WorkflowService(
             stats.withEndTimeStamp(System.currentTimeMillis())
           )
           val fatalErrors = t match {
-            case failed: WorkflowCompilationFailed => failed.operatorErrors.values
+            case failed: WorkflowCompilationException => failed.operatorErrors.values
             case _ =>
               List(
                 WorkflowFatalError(

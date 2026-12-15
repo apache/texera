@@ -1044,10 +1044,14 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   private val datasetPath = "/dataset/owner@test.com/sales/v1"
 
   private def compilerForExecution(
-      repositories: RepositoryVersionResolver = _ => fail("no operator names a dataset or model"),
+      repositoryVersionResolver: RepositoryVersionResolver = _ =>
+        fail("no operator names a dataset or model"),
       context: WorkflowContext = newContext()
   ): WorkflowCompiler =
-    newCompiler(CompilationMode.Execution(TestOperators.fixtureFileResolver, repositories), context)
+    newCompiler(
+      CompilationMode.Execution(TestOperators.fixtureFileResolver, repositoryVersionResolver),
+      context
+    )
 
   private def udfReading(versionPath: String): PythonUDFOpDescV2 = {
     val dataset = new UiUDFParameter
@@ -1158,7 +1162,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     }
     assert(result.operatorIdToError.size == failing.size + 3)
 
-    val failure = intercept[WorkflowCompilationFailed](result.executionPlanOrThrow)
+    val failure = intercept[WorkflowCompilationException](result.executionPlanOrThrow)
     assert(failure.operatorErrors == result.operatorIdToError)
     assert(
       failure.getMessage.linesIterator.toList.head == "The workflow does not compile." &&

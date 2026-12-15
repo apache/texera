@@ -23,29 +23,29 @@ import org.apache.texera.amber.core.storage.{RepositoryVersionResolver, ScanFile
 
 /**
   * Whether a workflow is compiled while it is edited or for an execution. The mode decides what
-  * the compiler looks up, and holds the resolvers for it.
+  * the compiler resolves, and holds the resolvers for it.
   */
 sealed trait CompilationMode {
 
   /** Resolves the file names of scan sources. */
-  def files: ScanFileResolver
+  def fileResolver: ScanFileResolver
 }
 
 object CompilationMode {
 
   /**
     * The workflow is being edited: the compiler returns the schemas and the errors of its
-    * operators. This runs on every edit, so only the file names of scan sources are looked up,
+    * operators. This runs on every edit, so only the file names of scan sources are resolved,
     * and the plan is not meant to be executed.
     */
-  final case class Editing(files: ScanFileResolver) extends CompilationMode
+  final case class Editing(fileResolver: ScanFileResolver) extends CompilationMode
 
   /**
-    * The workflow is about to be executed: the compiler also looks up what the operators name, so
-    * that the plan holds everything that the engine needs.
-    *
-    * @param repositories looks up the dataset and model versions that UDFs name
+    * The workflow is about to be executed: the compiler also resolves the dataset and model
+    * versions that UDFs name, so that the plan holds everything that the engine needs.
     */
-  final case class Execution(files: ScanFileResolver, repositories: RepositoryVersionResolver)
-      extends CompilationMode
+  final case class Execution(
+      fileResolver: ScanFileResolver,
+      repositoryVersionResolver: RepositoryVersionResolver
+  ) extends CompilationMode
 }

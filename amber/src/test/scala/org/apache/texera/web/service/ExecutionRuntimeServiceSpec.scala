@@ -68,7 +68,7 @@ class ExecutionRuntimeServiceSpec
         client = null,
         stateStore = null,
         workflow = null,
-        repositories = null
+        repositoryVersionResolver = null
       ) {
     var resumeCallCount = 0
 

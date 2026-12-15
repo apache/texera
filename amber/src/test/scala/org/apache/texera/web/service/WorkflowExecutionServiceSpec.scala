@@ -555,7 +555,12 @@ class WorkflowExecutionServiceSpec
     // `workflow` is only dereferenced by the reconfiguration diff handler when a
     // reconfiguration actually completes, which is not what this test drives.
     val reconfigurationService =
-      new ExecutionReconfigurationService(client, store, workflow = null, repositories = null)
+      new ExecutionReconfigurationService(
+        client,
+        store,
+        workflow = null,
+        repositoryVersionResolver = null
+      )
     val statsService = new ExecutionStatsService(
       client,
       store,

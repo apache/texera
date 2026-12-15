@@ -20,11 +20,13 @@
 package org.apache.texera.amber.core.workflow
 
 import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName, OpExecWithCode}
-import org.apache.texera.amber.core.storedplan.StoredWorkflowSettings.{ExecutionMode => StoredMode}
-import org.apache.texera.amber.core.storedplan.{
-  StoredAttribute,
-  StoredPartitionInfo,
-  StoredPhysicalPlan
+import org.apache.texera.amber.core.physicalplan.SerializedWorkflowSettings.{
+  ExecutionMode => SerializedMode
+}
+import org.apache.texera.amber.core.physicalplan.{
+  SerializedAttribute,
+  SerializedPartitionInfo,
+  SerializedPhysicalPlan
 }
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{
@@ -203,7 +205,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
   }
 
   it should "serialize the plan as version 1 of the format has it" in {
-    val stream = getClass.getResourceAsStream("/storedplan/physical-plan-v1.json")
+    val stream = getClass.getResourceAsStream("/physicalplan/physical-plan-v1.json")
     assert(stream != null, "the golden file is missing")
     val golden =
       try new String(stream.readAllBytes(), UTF_8)
@@ -284,7 +286,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
 
   it should "have an attribute type for each of the engine's, and keep a schema without attributes" in {
     assert(
-      StoredAttribute.AttributeType.values.map(_.name).toSet ==
+      SerializedAttribute.AttributeType.values.map(_.name).toSet ==
         AttributeType.values.map(_.name).toSet + "ATTRIBUTE_TYPE_UNSPECIFIED"
     )
     assertRoundTrips(planOf(withPorts(operator("op"), outputs = Seq(OutputPort() -> Schema()))))
@@ -411,7 +413,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
   }
 
   it should "serialize a plan of the largest size that it deserializes, and none larger" in {
-    def planWithCode(length: Int): StoredPhysicalPlan =
+    def planWithCode(length: Int): SerializedPhysicalPlan =
       PhysicalPlanSerde.toProto(
         planOf(operator("op").copy(opExecInitInfo = OpExecWithCode("#" * length, "python")))
       )
@@ -533,17 +535,17 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     )
   }
 
-  private val stored = PhysicalPlanSerde.toProto(fullPlan)
+  private val serialized = PhysicalPlanSerde.toProto(fullPlan)
 
   it should "reject a plan that lacks something" in {
-    def lacking(change: StoredPhysicalPlan => StoredPhysicalPlan): String =
-      rejection(PhysicalPlanSerde.fromProto(change(stored)))
+    def lacking(change: SerializedPhysicalPlan => SerializedPhysicalPlan): String =
+      rejection(PhysicalPlanSerde.fromProto(change(serialized)))
     // the operators are in the order of their ids: globalAgg, localAgg, scan, udf
     assert(lacking(_.clearWorkflowId) == "The plan has no id of its workflow.")
     assert(lacking(_.clearExecutionId) == "The plan has no id of its execution.")
     assert(lacking(_.clearSettings) == "The plan has no settings.")
     assert(
-      lacking(_.update(_.settings.executionMode := StoredMode.EXECUTION_MODE_UNSPECIFIED))
+      lacking(_.update(_.settings.executionMode := SerializedMode.EXECUTION_MODE_UNSPECIFIED))
         .startsWith("The plan has no execution mode")
     )
     assert(
@@ -564,14 +566,18 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     )
     assert(
       lacking(
-        _.update(_.operators(3).outputPartitionRule.fixed := StoredPartitionInfo.defaultInstance)
+        _.update(
+          _.operators(3).outputPartitionRule.fixed := SerializedPartitionInfo.defaultInstance
+        )
       ) ==
         "The plan has no output partition of operator udf-main."
     )
     assert(
       lacking(
         _.update(
-          _.operators(3).partitionRequirement(0).partition := StoredPartitionInfo.defaultInstance
+          _.operators(3)
+            .partitionRequirement(0)
+            .partition := SerializedPartitionInfo.defaultInstance
         )
       ) == "The plan has no partition requirement of operator udf-main."
     )
@@ -583,7 +589,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       lacking(_.update(_.operators(3).outputPorts(0).optionalPort := None)) ==
         "The plan has no id of an output port of operator udf-main."
     )
-    Seq(None, Some(-1), Some(stored.schemas.size)).foreach(position =>
+    Seq(None, Some(-1), Some(serialized.schemas.size)).foreach(position =>
       assert(
         lacking(_.update(_.operators(3).outputPorts(0).optionalSchema := position)) ==
           "The plan has no schema of the output port 0 of operator udf-main."
@@ -610,10 +616,10 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
   }
 
   it should "reject a plan that contradicts itself" in {
-    def contradicting(change: StoredPhysicalPlan => StoredPhysicalPlan): String =
-      rejection(PhysicalPlanSerde.fromProto(change(stored)))
+    def contradicting(change: SerializedPhysicalPlan => SerializedPhysicalPlan): String =
+      rejection(PhysicalPlanSerde.fromProto(change(serialized)))
     assert(
-      contradicting(_.addOperators(stored.operators.last)) ==
+      contradicting(_.addOperators(serialized.operators.last)) ==
         "The plan has the operator udf-main twice."
     )
     assert(
@@ -635,7 +641,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
         "The plan names the output port 1 of operator udf-main, but has no such port."
     )
     assert(
-      contradicting(_.withOperators(stored.operators.init)) ==
+      contradicting(_.withOperators(serialized.operators.init)) ==
         "The plan names the input port 0 of operator udf-main, but has no such port."
     )
     Seq(

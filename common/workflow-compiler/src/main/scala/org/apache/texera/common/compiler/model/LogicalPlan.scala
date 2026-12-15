@@ -226,17 +226,18 @@ case class LogicalPlan(
   }
 
   /**
-    * Looks up the datasets and models that the UDFs name.
+    * Resolves the dataset and model versions that the UDFs name.
     *
-    * @param errorList errors encountered during the lookup are appended to it
+    * @param repositoryVersionResolver resolves a version to its repository and commit
+    * @param errorList errors encountered during resolution are appended to it
     */
-  def lookUpUdfResources(
-      repositories: RepositoryVersionResolver,
+  def resolveUdfRepositoryVersions(
+      repositoryVersionResolver: RepositoryVersionResolver,
       errorList: ArrayBuffer[(OperatorIdentity, Throwable)]
   ): Unit =
     operators.foreach {
       case operator @ (udf: UdfUiParameterSupport) =>
-        Try(udf.lookUpResources(repositories)).failed
+        Try(udf.resolveRepositoryVersions(repositoryVersionResolver)).failed
           .foreach(err => errorList.append((operator.operatorIdentifier, err)))
       case _ => // only UDFs name datasets and models
     }
