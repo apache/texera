@@ -19,14 +19,27 @@
 {{- if not (has .Values.lakekeeperInit.warehouse.flavor (list "s3-compat" "aws")) }}
 {{- fail (printf "lakekeeperInit.warehouse.flavor must be \"s3-compat\" or \"aws\", got %q" .Values.lakekeeperInit.warehouse.flavor) }}
 {{- end }}
+{{- /*
+The Job name ends in a hash of its Pod template. A Job's Pod template cannot be
+changed after creation, so a plain `helm upgrade` that changes it (a new image,
+say) would be rejected. With the hash in the name, a changed template gives a new
+name: Helm deletes the old Job and creates a new one, which runs again.
+Rerunning is safe: existing buckets, projects and warehouses count as success.
+*/}}
+{{- $podTemplate := include "texera.lakekeeperInit.podTemplate" . }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-lakekeeper-init
+  name: {{ .Release.Name }}-lakekeeper-init-{{ $podTemplate | sha256sum | trunc 8 }}
   namespace: {{ .Release.Namespace }}
 spec:
   backoffLimit: 3
   template:
+{{- $podTemplate }}
+{{- end }}
+
+
+{{- define "texera.lakekeeperInit.podTemplate" }}
     metadata:
       name: {{ .Release.Name }}-lakekeeper-init
       {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.lakekeeperInit.podAnnotations) }}

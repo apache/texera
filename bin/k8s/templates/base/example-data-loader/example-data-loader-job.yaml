@@ -16,14 +16,26 @@
 # under the License.
 
 {{- if .Values.exampleDataLoader.enabled }}
+{{- /*
+The Job name ends in a hash of its Pod template. A Job's Pod template cannot be
+changed after creation, so a plain `helm upgrade` that changes it (a new image,
+say) would be rejected. With the hash in the name, a changed template gives a new
+name: Helm deletes the old Job and creates a new one, which runs again.
+Rerunning is safe: the loader skips datasets and workflows that already exist.
+*/}}
+{{- $podTemplate := include "texera.exampleDataLoader.podTemplate" . }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-example-data-loader
+  name: {{ .Release.Name }}-example-data-loader-{{ $podTemplate | sha256sum | trunc 8 }}
   namespace: {{ .Release.Namespace }}
 spec:
   backoffLimit: 3
   template:
+{{- $podTemplate }}
+{{- end }}
+
+{{- define "texera.exampleDataLoader.podTemplate" }}
     metadata:
       name: {{ .Release.Name }}-example-data-loader
       {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.exampleDataLoader.podAnnotations) }}
