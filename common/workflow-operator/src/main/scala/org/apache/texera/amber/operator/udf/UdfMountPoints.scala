@@ -29,18 +29,19 @@ import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{EncodableStringR
 import _root_.java.nio.file.Path
 
 /**
-  * Gives the code of a UDF the directories that its datasets and models are mounted at.
+  * Gives the code of a UDF the mount points of its datasets and models.
   *
   * A plan is not made for one computing unit, and each unit mounts repositories at a place of its
   * own. So the code in a plan names a dataset or model by the locator of its repository
-  * ([[UdfUiParameterSupport]]), and the unit that executes the plan puts the directory there.
+  * ([[UdfUiParameterSupport]]), and the unit that executes the plan replaces the locator by its
+  * mount point.
   *
   * The code holds a locator as the expression that the injector of its language wrote for it,
   * and every such expression is replaced. So a parameter of the same operator that is no dataset
-  * or model, and whose name or value is exactly that locator, gets the directory too. A locator
-  * ends with the hash of a commit, so a parameter does not hold one by chance.
+  * or model, and whose name or value is exactly that locator, gets the mount point too. A
+  * locator ends with the hash of a commit, so a parameter does not hold one by chance.
   */
-object UdfRepositoryDirectories {
+object UdfMountPoints {
 
   // How the code of each language holds the value of a parameter, as its injector writes it.
   private val expressionOf: Map[String, String => String] = Map(
@@ -51,16 +52,16 @@ object UdfRepositoryDirectories {
   )
 
   /**
-    * `op` with the directories in its code. An operator that reads no dataset or model is returned
-    * as it is.
+    * `op` with each locator in its code replaced by its mount point. An operator that reads no
+    * dataset or model is returned as it is.
     *
-    * @param directoryOf where the repository of a locator is mounted
+    * @param mountPointOf where the repository of a locator is mounted
     * @throws IllegalArgumentException if the operator reads a dataset or model, and its code is
     *                                  in a language whose parameters this object does not know
     */
-  def putInto(
+  def replaceLocators(
       op: PhysicalOp,
-      directoryOf: String => Path = RepositoryMountManager.mountPointOf
+      mountPointOf: String => Path = RepositoryMountManager.mountPointOf
   ): PhysicalOp =
     (op.opExecInitInfo, op.repositoryMounts) match {
       case (OpExecWithCode(code, language), Some(mounts)) =>
@@ -71,10 +72,10 @@ object UdfRepositoryDirectories {
               s"its code is in $language, which has no parameters."
           )
         )
-        val codeWithDirectories = mounts.locators.foldLeft(code) { (code, locator) =>
-          code.replace(expression(locator), expression(directoryOf(locator).toString))
+        val codeWithMountPoints = mounts.locators.foldLeft(code) { (code, locator) =>
+          code.replace(expression(locator), expression(mountPointOf(locator).toString))
         }
-        op.copy(opExecInitInfo = OpExecWithCode(codeWithDirectories, language))
+        op.copy(opExecInitInfo = OpExecWithCode(codeWithMountPoints, language))
       case _ => op
     }
 }

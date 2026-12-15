@@ -22,12 +22,12 @@ package org.apache.texera.amber.core.workflow
 import com.fasterxml.jackson.core.{JsonProcessingException, StreamReadFeature}
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.google.protobuf.empty.Empty
-import org.apache.texera.amber.core.storedplan.StoredPartitionInfo.Kind
-import org.apache.texera.amber.core.storedplan.StoredPartitionRule.Rule
-import org.apache.texera.amber.core.storedplan.StoredPhysicalOp.{
-  LocationPreference => StoredLocation
+import org.apache.texera.amber.core.physicalplan.SerializedPartitionInfo.Kind
+import org.apache.texera.amber.core.physicalplan.SerializedPartitionRule.Rule
+import org.apache.texera.amber.core.physicalplan.SerializedPhysicalOp.{
+  LocationPreference => SerializedLocation
 }
-import org.apache.texera.amber.core.storedplan._
+import org.apache.texera.amber.core.physicalplan._
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.PhysicalOpIdentity
 import org.jgrapht.graph.{DefaultEdge, DirectedAcyclicGraph}
@@ -43,7 +43,7 @@ import scala.jdk.CollectionConverters.IteratorHasAsScala
 /**
   * Serializes the plan of an execution to JSON, and deserializes the JSON to the same plan.
   *
-  * The JSON has the format of the messages in storedplan.proto, and a plan always serializes to
+  * The JSON has the format of the messages in physicalplan.proto, and a plan always serializes to
   * the same JSON. The JSON can hold a password, for example of a SQL source, so it must not be
   * logged.
   *
@@ -100,9 +100,9 @@ object PhysicalPlanSerde {
     */
   def deserialize(json: String): ExecutionPlan = fromProto(fromJson(json))
 
-  /** `stored` as JSON. */
-  def toJson(stored: StoredPhysicalPlan): String = {
-    val json = JsonFormat.toJsonString(stored)
+  /** `serialized` as JSON. */
+  def toJson(serialized: SerializedPhysicalPlan): String = {
+    val json = JsonFormat.toJsonString(serialized)
     val bytes = json.getBytes(UTF_8).length
     if (bytes > MaxPlanBytes) {
       reject(s"The plan has $bytes bytes, but a plan can have at most $MaxPlanBytes.")
@@ -111,7 +111,7 @@ object PhysicalPlanSerde {
   }
 
   /** The message that `json` holds. Nothing is checked here but the format and its version. */
-  def fromJson(json: String): StoredPhysicalPlan = {
+  def fromJson(json: String): SerializedPhysicalPlan = {
     val value =
       try jsonReader.readValue[JValue](json)
       catch {
@@ -130,7 +130,7 @@ object PhysicalPlanSerde {
         )
       case _ => reject("The plan does not say which format version it is in.")
     }
-    try JsonFormat.fromJson[StoredPhysicalPlan](value)
+    try JsonFormat.fromJson[SerializedPhysicalPlan](value)
     catch {
       // Without the exception as the cause, because its message can quote a value of the plan.
       case e: JsonFormatException =>
@@ -147,13 +147,13 @@ object PhysicalPlanSerde {
     * @throws IllegalArgumentException if the plan is not complete: a port has no schema, or an
     *                                  operator lacks an attribute to partition on
     */
-  def toProto(executionPlan: ExecutionPlan): StoredPhysicalPlan = {
+  def toProto(executionPlan: ExecutionPlan): SerializedPhysicalPlan = {
     val ExecutionPlan(context, plan) = executionPlan
-    val schemas = mutable.LinkedHashMap.empty[StoredSchema, Int]
+    val schemas = mutable.LinkedHashMap.empty[SerializedSchema, Int]
     val operators = plan.operators.toSeq
       .sortBy(_.id.toProtoString)
       .map(operatorToProto(context, schema => schemas.getOrElseUpdate(schema, schemas.size)))
-    StoredPhysicalPlan(
+    SerializedPhysicalPlan(
       formatVersion = FormatVersion,
       workflowId = Some(context.workflowId),
       executionId = Some(context.executionId),
@@ -165,36 +165,36 @@ object PhysicalPlanSerde {
     )
   }
 
-  private def settingsToProto(settings: WorkflowSettings): StoredWorkflowSettings =
-    StoredWorkflowSettings(
+  private def settingsToProto(settings: WorkflowSettings): SerializedWorkflowSettings =
+    SerializedWorkflowSettings(
       dataTransferBatchSize = settings.dataTransferBatchSize,
-      executionMode = StoredWorkflowSettings.ExecutionMode
+      executionMode = SerializedWorkflowSettings.ExecutionMode
         .fromName(settings.executionMode.name)
         .getOrElse(reject(s"The format has no execution mode ${settings.executionMode}.")),
       outputPortsNeedingStorage = settings.outputPortsNeedingStorage.toSeq.sortBy(_.toProtoString)
     )
 
   /** @param positionOf where a schema is in the plan's list of schemas */
-  private def operatorToProto(context: WorkflowContext, positionOf: StoredSchema => Int)(
+  private def operatorToProto(context: WorkflowContext, positionOf: SerializedSchema => Int)(
       op: PhysicalOp
-  ): StoredPhysicalOp = {
+  ): SerializedPhysicalOp = {
     val name = show(op.id)
     if (op.workflowId != context.workflowId || op.executionId != context.executionId) {
       reject(s"Operator $name belongs to another execution than the plan.")
     }
-    StoredPhysicalOp(
+    SerializedPhysicalOp(
       id = Some(op.id),
       opExecInitInfo = op.opExecInitInfo,
       parallelizable = op.parallelizable,
       locationPreference = op.locationPreference match {
-        case None                       => StoredLocation.NO_PREFERENCE
-        case Some(PreferCoordinator)    => StoredLocation.PREFER_COORDINATOR
-        case Some(RoundRobinPreference) => StoredLocation.ROUND_ROBIN
+        case None                       => SerializedLocation.NO_PREFERENCE
+        case Some(PreferCoordinator)    => SerializedLocation.PREFER_COORDINATOR
+        case Some(RoundRobinPreference) => SerializedLocation.ROUND_ROBIN
       },
       partitionRequirement = op.partitionRequirement.map(required =>
-        StoredPartitionRequirement(required.map(partitionToProto(name)))
+        SerializedPartitionRequirement(required.map(partitionToProto(name)))
       ),
-      outputPartitionRule = Some(StoredPartitionRule(op.outputPartitionRule match {
+      outputPartitionRule = Some(SerializedPartitionRule(op.outputPartitionRule match {
         case PartitionRule.FirstInput       => Rule.FirstInput(Empty())
         case PartitionRule.KeepKeyedInput   => Rule.KeepKeyedInput(Empty())
         case PartitionRule.Fixed(partition) => Rule.Fixed(partitionToProto(name)(partition))
@@ -202,12 +202,12 @@ object PhysicalPlanSerde {
       inputPorts = op.inputPorts.values.toSeq.map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id, input = true))
-          StoredInputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
+          SerializedInputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
       },
       outputPorts = op.outputPorts.values.toSeq.map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id))
-          StoredOutputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
+          SerializedOutputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
       },
       isOneToManyOp = op.isOneToManyOp,
       requiresMaterializedExecution = op.requiresMaterializedExecution,
@@ -219,15 +219,17 @@ object PhysicalPlanSerde {
     )
   }
 
-  private def partitionToProto(operator: String)(partition: PartitionInfo): StoredPartitionInfo = {
+  private def partitionToProto(
+      operator: String
+  )(partition: PartitionInfo): SerializedPartitionInfo = {
     // A key that the user did not select is null.
     def selected(names: List[String]): List[String] =
       if (names.contains(null)) reject(s"Operator $operator lacks an attribute to partition on.")
       else names
-    StoredPartitionInfo(partition match {
-      case HashPartition(names) => Kind.Hash(StoredHashPartition(selected(names)))
+    SerializedPartitionInfo(partition match {
+      case HashPartition(names) => Kind.Hash(SerializedHashPartition(selected(names)))
       case RangePartition(names, min, max) =>
-        Kind.Range(StoredRangePartition(selected(names), min, max))
+        Kind.Range(SerializedRangePartition(selected(names), min, max))
       case SinglePartition()    => Kind.Single(Empty())
       case OneToOnePartition()  => Kind.OneToOne(Empty())
       case BroadcastPartition() => Kind.Broadcast(Empty())
@@ -235,15 +237,15 @@ object PhysicalPlanSerde {
     })
   }
 
-  private def schemaToProto(port: String, schema: Either[Throwable, Schema]): StoredSchema =
-    StoredSchema(
+  private def schemaToProto(port: String, schema: Either[Throwable, Schema]): SerializedSchema =
+    SerializedSchema(
       schema
         .fold(error => reject(s"The $port has no schema: ${error.getMessage}", error), identity)
         .attributes
         .map { attribute =>
-          StoredAttribute(
+          SerializedAttribute(
             attribute.getName,
-            StoredAttribute.AttributeType
+            SerializedAttribute.AttributeType
               .fromName(attribute.getType.name)
               .getOrElse(reject(s"The format has no attribute type ${attribute.getType.name}."))
           )
@@ -269,23 +271,23 @@ object PhysicalPlanSerde {
   // ----- from protobuf -----
 
   /**
-    * The plan that `stored` holds.
+    * The plan that `serialized` holds.
     *
     * @throws IllegalArgumentException if the plan is incomplete or contradicts itself
     */
-  def fromProto(stored: StoredPhysicalPlan): ExecutionPlan = {
+  def fromProto(serialized: SerializedPhysicalPlan): ExecutionPlan = {
     val context = new WorkflowContext(
-      workflowId = needed(stored.workflowId, "id of its workflow"),
-      executionId = needed(stored.executionId, "id of its execution"),
-      workflowSettings = settingsFromProto(needed(stored.settings, "settings")),
-      warehouse = stored.warehouse
+      workflowId = needed(serialized.workflowId, "id of its workflow"),
+      executionId = needed(serialized.executionId, "id of its execution"),
+      workflowSettings = settingsFromProto(needed(serialized.settings, "settings")),
+      warehouse = serialized.warehouse
     )
-    if (stored.operators.isEmpty) reject("The plan has no operators.")
-    val schemas = stored.schemas.map(schemaFromProto)
-    val operators = stored.operators.map(operatorFromProto(context, stored.links, schemas))
+    if (serialized.operators.isEmpty) reject("The plan has no operators.")
+    val schemas = serialized.schemas.map(schemaFromProto)
+    val operators = serialized.operators.map(operatorFromProto(context, serialized.links, schemas))
     requireOnce(operators.map(_.id))(id => s"operator ${show(id)}")
-    requireOnce(stored.links)(link => s"link ${show(link)}")
-    val plan = PhysicalPlan(operators.toSet, stored.links.toSet)
+    requireOnce(serialized.links)(link => s"link ${show(link)}")
+    val plan = PhysicalPlan(operators.toSet, serialized.links.toSet)
     requireConsistentPorts(plan, context.workflowSettings)
     try plan.dag
     catch {
@@ -294,16 +296,18 @@ object PhysicalPlanSerde {
     ExecutionPlan(context, plan)
   }
 
-  private def settingsFromProto(stored: StoredWorkflowSettings): WorkflowSettings = {
-    if (stored.dataTransferBatchSize < 1) {
-      reject(s"The plan has a batch size of ${stored.dataTransferBatchSize}, but needs at least 1.")
+  private def settingsFromProto(serialized: SerializedWorkflowSettings): WorkflowSettings = {
+    if (serialized.dataTransferBatchSize < 1) {
+      reject(
+        s"The plan has a batch size of ${serialized.dataTransferBatchSize}, but needs at least 1."
+      )
     }
     WorkflowSettings(
-      dataTransferBatchSize = stored.dataTransferBatchSize,
+      dataTransferBatchSize = serialized.dataTransferBatchSize,
       executionMode = ExecutionMode.values
-        .find(_.name == stored.executionMode.name)
-        .getOrElse(reject(s"The plan has no execution mode, but ${stored.executionMode}.")),
-      outputPortsNeedingStorage = stored.outputPortsNeedingStorage.toSet
+        .find(_.name == serialized.executionMode.name)
+        .getOrElse(reject(s"The plan has no execution mode, but ${serialized.executionMode}.")),
+      outputPortsNeedingStorage = serialized.outputPortsNeedingStorage.toSet
     )
   }
 
@@ -311,21 +315,21 @@ object PhysicalPlanSerde {
       context: WorkflowContext,
       links: Seq[PhysicalLink],
       schemas: Seq[Schema]
-  )(stored: StoredPhysicalOp): PhysicalOp = {
-    val id = needed(stored.id, "id of an operator")
+  )(serialized: SerializedPhysicalOp): PhysicalOp = {
+    val id = needed(serialized.id, "id of an operator")
     val name = show(id)
-    if (stored.opExecInitInfo.isEmpty) reject(s"The plan has no executor of operator $name.")
-    stored.suggestedWorkerNum
+    if (serialized.opExecInitInfo.isEmpty) reject(s"The plan has no executor of operator $name.")
+    serialized.suggestedWorkerNum
       .filter(_ < 1)
       .foreach(count => reject(s"Operator $name has $count workers, but needs at least 1."))
     def schemaOf(port: GlobalPortIdentity, position: Option[Int]): Either[Throwable, Schema] =
       Right(needed(position.flatMap(schemas.lift), s"schema of the ${show(port)}"))
-    val inputPorts = stored.inputPorts.map { input =>
+    val inputPorts = serialized.inputPorts.map { input =>
       val port = needed(input.port, s"id of an input port of operator $name")
       val schema = schemaOf(GlobalPortIdentity(id, port.id, input = true), input.schema)
       port.id -> (port, links.filter(l => l.toOpId == id && l.toPortId == port.id).toList, schema)
     }
-    val outputPorts = stored.outputPorts.map { output =>
+    val outputPorts = serialized.outputPorts.map { output =>
       val port = needed(output.port, s"id of an output port of operator $name")
       val schema = schemaOf(GlobalPortIdentity(id, port.id), output.schema)
       if (port.mode.isUnrecognized) {
@@ -342,20 +346,20 @@ object PhysicalPlanSerde {
       id = id,
       workflowId = context.workflowId,
       executionId = context.executionId,
-      opExecInitInfo = stored.opExecInitInfo,
-      parallelizable = stored.parallelizable,
-      locationPreference = stored.locationPreference match {
-        case StoredLocation.NO_PREFERENCE      => None
-        case StoredLocation.PREFER_COORDINATOR => Some(PreferCoordinator)
-        case StoredLocation.ROUND_ROBIN        => Some(RoundRobinPreference)
+      opExecInitInfo = serialized.opExecInitInfo,
+      parallelizable = serialized.parallelizable,
+      locationPreference = serialized.locationPreference match {
+        case SerializedLocation.NO_PREFERENCE      => None
+        case SerializedLocation.PREFER_COORDINATOR => Some(PreferCoordinator)
+        case SerializedLocation.ROUND_ROBIN        => Some(RoundRobinPreference)
         case other =>
           reject(s"Operator $name has no known location preference, but $other.")
       },
-      partitionRequirement = stored.partitionRequirement
+      partitionRequirement = serialized.partitionRequirement
         .map(_.partition.map(partitionFromProto(s"partition requirement of operator $name")))
         .toList,
       outputPartitionRule = needed(
-        stored.outputPartitionRule,
+        serialized.outputPartitionRule,
         s"output partition rule of operator $name"
       ).rule match {
         case Rule.FirstInput(_)     => PartitionRule.FirstInput
@@ -367,20 +371,20 @@ object PhysicalPlanSerde {
       inputPorts = inputPorts.toMap,
       outputPorts = outputPorts.toMap,
       propagateSchema = noSchemaPropagation,
-      isOneToManyOp = stored.isOneToManyOp,
-      requiresMaterializedExecution = stored.requiresMaterializedExecution,
-      isLoopStart = stored.isLoopStart,
-      isLoopEnd = stored.isLoopEnd,
-      suggestedWorkerNum = stored.suggestedWorkerNum,
-      repositoryMounts = Option.when(stored.repositoryMounts.nonEmpty)(
-        RepositoryMounts(stored.repositoryMounts.toSet)
+      isOneToManyOp = serialized.isOneToManyOp,
+      requiresMaterializedExecution = serialized.requiresMaterializedExecution,
+      isLoopStart = serialized.isLoopStart,
+      isLoopEnd = serialized.isLoopEnd,
+      suggestedWorkerNum = serialized.suggestedWorkerNum,
+      repositoryMounts = Option.when(serialized.repositoryMounts.nonEmpty)(
+        RepositoryMounts(serialized.repositoryMounts.toSet)
       ),
-      pveName = stored.pveName
+      pveName = serialized.pveName
     )
   }
 
-  private def partitionFromProto(what: String)(stored: StoredPartitionInfo): PartitionInfo =
-    stored.kind match {
+  private def partitionFromProto(what: String)(serialized: SerializedPartitionInfo): PartitionInfo =
+    serialized.kind match {
       case Kind.Hash(hash) => HashPartition(hash.attributeNames.toList)
       // not RangePartition.apply, which makes a range on no attribute an UnknownPartition
       case Kind.Range(range) =>
@@ -392,8 +396,8 @@ object PhysicalPlanSerde {
       case Kind.Empty        => reject(s"The plan has no $what.")
     }
 
-  private def schemaFromProto(stored: StoredSchema): Schema =
-    Schema(stored.attributes.toList.map { attribute =>
+  private def schemaFromProto(serialized: SerializedSchema): Schema =
+    Schema(serialized.attributes.toList.map { attribute =>
       val attributeType = AttributeType.values
         .find(_.name == attribute.attributeType.name)
         .getOrElse(

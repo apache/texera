@@ -59,8 +59,8 @@ public enum AttributeType implements Serializable {
      * <code>src/main/python/core/util/arrow_utils.py</code>
      * Provide python-side conversion between ArrowType and AttributeType.
      * <p>
-     * 8. StoredAttribute.AttributeType
-     * <code>src/main/protobuf/org/apache/texera/amber/core/storedplan.proto</code>
+     * 8. SerializedAttribute.AttributeType
+     * <code>src/main/protobuf/org/apache/texera/amber/core/physicalplan.proto</code>
      * Name the new type in the format of physical plans.
      */
 

@@ -41,25 +41,25 @@ option (scalapb.options) = {
   no_default_values_in_constructor: true
 };
 
-message StoredPhysicalPlan {
+message SerializedPhysicalPlan {
   // The version of the format that the plan is serialized in. Any other version is rejected.
   int32 formatVersion = 1;
   WorkflowIdentity workflowId = 2;
   ExecutionIdentity executionId = 3;
-  StoredWorkflowSettings settings = 4;
+  SerializedWorkflowSettings settings = 4;
   // The warehouse that the execution writes to. Absent: the shared default one.
   optional string warehouse = 5;
   // Every schema that a port has, once. A port names its schema by the position in this list, since
   // many ports have the same one, and a table can have thousands of columns.
-  repeated StoredSchema schemas = 12;
+  repeated SerializedSchema schemas = 12;
   // Every operator once, in the order of their ids. They all belong to the plan's workflow and
   // execution.
-  repeated StoredPhysicalOp operators = 6;
+  repeated SerializedPhysicalOp operators = 6;
   // Every link once. A port lists the links that join it in this order.
   repeated PhysicalLink links = 7;
 }
 
-message StoredWorkflowSettings {
+message SerializedWorkflowSettings {
   enum ExecutionMode {
     EXECUTION_MODE_UNSPECIFIED = 0;
     PIPELINED = 1;
@@ -71,7 +71,7 @@ message StoredWorkflowSettings {
   repeated GlobalPortIdentity outputPortsNeedingStorage = 3;
 }
 
-message StoredPhysicalOp {
+message SerializedPhysicalOp {
   enum LocationPreference {
     NO_PREFERENCE = 0;
     PREFER_COORDINATOR = 1;
@@ -83,10 +83,10 @@ message StoredPhysicalOp {
   LocationPreference locationPreference = 4;
   // Entry i is what the operator requires of the input on port i. Of a source operator, the first
   // entry is how its output is partitioned.
-  repeated StoredPartitionRequirement partitionRequirement = 5;
-  StoredPartitionRule outputPartitionRule = 6;
-  repeated StoredInputPort inputPorts = 7;
-  repeated StoredOutputPort outputPorts = 8;
+  repeated SerializedPartitionRequirement partitionRequirement = 5;
+  SerializedPartitionRule outputPartitionRule = 6;
+  repeated SerializedInputPort inputPorts = 7;
+  repeated SerializedOutputPort outputPorts = 8;
   bool isOneToManyOp = 9;
   bool requiresMaterializedExecution = 10;
   bool isLoopStart = 11;
@@ -95,22 +95,22 @@ message StoredPhysicalOp {
   optional int32 suggestedWorkerNum = 12;
   // The datasets and models that the operator's code reads: the repository of each, at one commit,
   // as "<repositoryName>:<commitHash>". The code names them the same way, and the computing unit
-  // puts its own directories there (UdfRepositoryDirectories).
+  // replaces each by its mount point (UdfMountPoints).
   repeated string repositoryMounts = 13;
   // The name of the Python virtual environment on the computing unit that the operator's workers
   // run in. Empty: the engine's own environment.
   string pveName = 16;
 }
 
-message StoredPartitionRequirement {
+message SerializedPartitionRequirement {
   // Absent: the operator requires nothing.
-  StoredPartitionInfo partition = 1;
+  SerializedPartitionInfo partition = 1;
 }
 
-message StoredPartitionInfo {
+message SerializedPartitionInfo {
   oneof kind {
-    StoredHashPartition hash = 1;
-    StoredRangePartition range = 2;
+    SerializedHashPartition hash = 1;
+    SerializedRangePartition range = 2;
     google.protobuf.Empty single = 3;
     google.protobuf.Empty oneToOne = 4;
     google.protobuf.Empty broadcast = 5;
@@ -118,43 +118,43 @@ message StoredPartitionInfo {
   }
 }
 
-message StoredHashPartition {
+message SerializedHashPartition {
   // Empty: on every attribute.
   repeated string attributeNames = 1;
 }
 
-message StoredRangePartition {
+message SerializedRangePartition {
   repeated string attributeNames = 1;
   int64 rangeMin = 2;
   int64 rangeMax = 3;
 }
 
 // How the output is partitioned, given how the inputs are: see PartitionRule.
-message StoredPartitionRule {
+message SerializedPartitionRule {
   oneof rule {
     google.protobuf.Empty firstInput = 1;
     google.protobuf.Empty keepKeyedInput = 2;
-    StoredPartitionInfo fixed = 3;
+    SerializedPartitionInfo fixed = 3;
   }
 }
 
-message StoredInputPort {
+message SerializedInputPort {
   InputPort port = 1;
-  // The position of its schema in StoredPhysicalPlan.schemas.
+  // The position of its schema in SerializedPhysicalPlan.schemas.
   optional int32 schema = 2;
 }
 
-message StoredOutputPort {
+message SerializedOutputPort {
   OutputPort port = 1;
-  // The position of its schema in StoredPhysicalPlan.schemas.
+  // The position of its schema in SerializedPhysicalPlan.schemas.
   optional int32 schema = 2;
 }
 
-message StoredSchema {
-  repeated StoredAttribute attributes = 1;
+message SerializedSchema {
+  repeated SerializedAttribute attributes = 1;
 }
 
-message StoredAttribute {
+message SerializedAttribute {
   // The names of org.apache.texera.amber.core.tuple.AttributeType.
   enum AttributeType {
     ATTRIBUTE_TYPE_UNSPECIFIED = 0;

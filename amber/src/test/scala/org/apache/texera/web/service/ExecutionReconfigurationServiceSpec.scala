@@ -229,7 +229,7 @@ class ExecutionReconfigurationServiceSpec
       PhysicalPlan(physicalOps, Set.empty)
     )
 
-  private val noRepositories: RepositoryVersionResolver =
+  private val noRepositoryVersions: RepositoryVersionResolver =
     versionPath => throw new FileNotFoundException(versionPath)
 
   /** Service variant that records dispatched requests and skips the AmberClient
@@ -241,7 +241,7 @@ class ExecutionReconfigurationServiceSpec
         client = null,
         stateStore,
         workflow = null,
-        noRepositories
+        noRepositoryVersions
       ) {
     val captured: mutable.ArrayBuffer[WorkflowReconfigureRequest] = mutable.ArrayBuffer.empty
     val mounted: mutable.ArrayBuffer[Set[String]] = mutable.ArrayBuffer.empty
@@ -258,10 +258,15 @@ class ExecutionReconfigurationServiceSpec
   private class WorkflowOnlyService(
       stateStore: ExecutionStateStore,
       workflow: Workflow,
-      repositories: RepositoryVersionResolver = noRepositories
-  ) extends ExecutionReconfigurationService(client = null, stateStore, workflow, repositories) {
+      repositoryVersionResolver: RepositoryVersionResolver = noRepositoryVersions
+  ) extends ExecutionReconfigurationService(
+        client = null,
+        stateStore,
+        workflow,
+        repositoryVersionResolver
+      ) {
     override protected def registerWorkerCompletionCallback(): Unit = ()
-    override protected def directoryOf(locator: String): Path =
+    override protected def mountPointOf(locator: String): Path =
       Paths.get("/mnt/unit").resolve(locator.replace(':', '/'))
   }
 
@@ -284,7 +289,7 @@ class ExecutionReconfigurationServiceSpec
       sharedClient,
       stateStore,
       mkWorkflow(logicalOps, physicalOps),
-      noRepositories
+      noRepositoryVersions
     )
     try body(new LiveFixture(sharedClient, stateStore, service))
     finally service.unsubscribeAll()

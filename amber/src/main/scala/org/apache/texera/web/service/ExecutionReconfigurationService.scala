@@ -30,7 +30,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.operator.LogicalOp
-import org.apache.texera.amber.operator.udf.{UdfRepositoryDirectories, UdfUiParameterSupport}
+import org.apache.texera.amber.operator.udf.{UdfMountPoints, UdfUiParameterSupport}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.web.SubscriptionManager
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
@@ -50,7 +50,7 @@ class ExecutionReconfigurationService(
     stateStore: ExecutionStateStore,
     workflow: Workflow,
     // looks up the datasets and models that a changed UDF names
-    repositories: RepositoryVersionResolver
+    repositoryVersionResolver: RepositoryVersionResolver
 ) extends SubscriptionManager {
 
   // monitors notification from the engine that a reconfiguration on a worker is completed
@@ -80,10 +80,11 @@ class ExecutionReconfigurationService(
       // runtimeReconfiguration override, is reported as a rejected edit the same way.
       val reconfiguredPhysicalOp =
         Try {
-          // The changed operator joins a plan that names everything, so what it names is looked up.
+          // The changed operator joins a plan that names everything, so what it names is resolved.
           newOp match {
-            case udf: UdfUiParameterSupport => udf.lookUpResources(repositories)
-            case _                          =>
+            case udf: UdfUiParameterSupport =>
+              udf.resolveRepositoryVersions(repositoryVersionResolver)
+            case _ =>
           }
           currentOp
             .runtimeReconfiguration(
@@ -94,7 +95,7 @@ class ExecutionReconfigurationService(
             )
             .map {
               case (op, stateTransferFunc) =>
-                (UdfRepositoryDirectories.putInto(op, directoryOf), stateTransferFunc)
+                (UdfMountPoints.replaceLocators(op, mountPointOf), stateTransferFunc)
             }
         }.flatten
       reconfiguredPhysicalOp match {
@@ -156,7 +157,7 @@ class ExecutionReconfigurationService(
   }
 
   // Seams for unit testing without a computing unit to mount into.
-  protected def directoryOf(locator: String): Path = RepositoryMountManager.mountPointOf(locator)
+  protected def mountPointOf(locator: String): Path = RepositoryMountManager.mountPointOf(locator)
   protected def ensureMounted(locators: Set[String]): Unit =
     RepositoryMountManager.ensureAllMounted(locators)
 

@@ -40,11 +40,11 @@ trait UdfUiParameterSupport {
   protected def injectParameterValues(code: String, parameters: List[UiUDFParameter]): String
 
   /**
-    * Looks up the dataset and model versions that the parameters name, so that the physical
+    * Resolves the dataset and model versions that the parameters name, so that the physical
     * operator names the repositories behind them. This is done for the plan of an execution, and
     * not while a workflow is edited, because that compiles on every edit.
     */
-  final def lookUpResources(resolver: RepositoryVersionResolver): Unit =
+  final def resolveRepositoryVersions(resolver: RepositoryVersionResolver): Unit =
     locators = parameters
       .filter(isResource)
       .map(selectedVersionPath)
@@ -55,14 +55,14 @@ trait UdfUiParameterSupport {
       }
       .toMap
 
-  /** The repositories behind the versions that were looked up. */
+  /** The repositories behind the versions that were resolved. */
   protected final def repositoryMounts: Option[RepositoryMounts] =
     Option.when(locators.nonEmpty)(RepositoryMounts(locators.values.toSet))
 
   /**
-    * The code with the values of the parameters. A version that was looked up is named by the
-    * locator of its repository, which the computing unit replaces by the directory that it mounts
-    * the repository at ([[UdfRepositoryDirectories]]).
+    * The code with the values of the parameters. A version that was resolved is named by the
+    * locator of its repository, which the computing unit replaces by its mount point
+    * ([[UdfMountPoints]]).
     */
   protected final def injectUiParameters(code: String): String =
     injectParameterValues(

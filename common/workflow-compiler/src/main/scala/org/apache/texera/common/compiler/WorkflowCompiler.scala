@@ -290,9 +290,9 @@ case class WorkflowCompilationResult(
 ) {
   def physicalPlan: Option[PhysicalPlan] = executionPlan.map(_.plan)
 
-  /** @throws WorkflowCompilationFailed if an operator has an error */
+  /** @throws WorkflowCompilationException if an operator has an error */
   def executionPlanOrThrow: ExecutionPlan =
-    executionPlan.getOrElse(throw new WorkflowCompilationFailed(operatorIdToError))
+    executionPlan.getOrElse(throw new WorkflowCompilationException(operatorIdToError))
 }
 
 /**
@@ -429,10 +429,10 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
     val logicalPlan: LogicalPlan = LogicalPlan(logicalPlanPojo)
 
     // 2. look up what the operators name
-    logicalPlan.resolveScanSourceOpFileName(mode.files, errorList)
+    logicalPlan.resolveScanSourceOpFileName(mode.fileResolver, errorList)
     mode match {
       case execution: CompilationMode.Execution =>
-        logicalPlan.lookUpUdfResources(execution.repositories, errorList)
+        logicalPlan.resolveUdfRepositoryVersions(execution.repositoryVersionResolver, errorList)
       case _: CompilationMode.Editing =>
     }
 
