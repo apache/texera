@@ -676,13 +676,15 @@ class WorkflowServiceSpec
     val service = new TestWorkflowService(testWid.toLong, otherCuid)
     val scan = new CSVScanSourceOpDesc()
     scan.setOperatorId("scan-op")
+    val otherScan = new CSVScanSourceOpDesc()
+    otherScan.setOperatorId("other-scan-op")
     val request = WorkflowExecuteRequest(
       executionName = "cleanup-spec-run",
       engineVersion = "test",
-      // A CSV scan with no file selected: compilation rejects it, so this reaches the clean-up
-      // and the execution insert for real, then stops inside executeWorkflow without needing a
-      // coordinator to come up.
-      logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
+      // Two CSV scans with no file selected: compilation rejects them, so this reaches the
+      // clean-up and the execution insert for real, then stops inside executeWorkflow without
+      // needing a coordinator to come up.
+      logicalPlan = LogicalPlanPojo(List(scan, otherScan), List.empty, List.empty, List.empty),
       replayFromExecution = None,
       workflowSettings = WorkflowSettings(),
       emailNotificationEnabled = false,
@@ -697,14 +699,16 @@ class WorkflowServiceSpec
     service.initExecutionService(request, Some(executingUser), new URI("vfs:///session"))
 
     val execution = service.executionService.getValue
-    // Stopped exactly where the header says it stops: one fatal error, the compiler's. A second
-    // one would mean the run fell through into `createAmberRuntime` on a null workflow.
+    // Stopped exactly where the header says it stops: the compiler's errors, and no other. One
+    // more would mean the run fell through into `createAmberRuntime` on a null workflow.
     val fatalErrors = execution.executionStateStore.metadataStore.getState.fatalErrors
-    fatalErrors should have size 1
-    fatalErrors.head.message should include("No file selected")
-    // It is the operator's own error, so that the user sees it there.
-    fatalErrors.head.`type` shouldBe COMPILATION_ERROR
-    fatalErrors.head.operatorId shouldBe "scan-op"
+    // Each operator has its own error, so that the user sees it there.
+    fatalErrors.map(_.operatorId) should contain theSameElementsAs
+      List("scan-op", "other-scan-op")
+    fatalErrors.foreach { error =>
+      error.`type` shouldBe COMPILATION_ERROR
+      error.message should include("No file selected")
+    }
 
     // The clean-up deadline is armed, with this execution's own store. Nothing else in the method
     // touches `lifeCycleManager`, so without this the one statement that wires deferred clean-up

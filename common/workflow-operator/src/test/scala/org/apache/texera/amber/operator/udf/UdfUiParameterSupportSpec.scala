@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.operator.udf
 
+import com.fasterxml.jackson.annotation.JsonSubTypes
 import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.texera.amber.core.executor.{JavaRuntimeCompilation, OpExecWithCode}
 import org.apache.texera.amber.core.storage.RepositoryVersionResolver
@@ -165,6 +166,16 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
   private def physicalOpOf(udf: Udf): PhysicalOp =
     udf.getPhysicalOp(WorkflowIdentity(1), ExecutionIdentity(1))
 
+  "This spec" should "cover every operator that takes parameters" in {
+    val operatorsWithParameters = classOf[LogicalOp]
+      .getAnnotation(classOf[JsonSubTypes])
+      .value
+      .map(_.value)
+      .filter(classOf[UdfUiParameterSupport].isAssignableFrom)
+    val covered = udfs.map { case (make, _, _, _) => make().getClass }
+    covered.toSet shouldBe operatorsWithParameters.toSet
+  }
+
   "A UDF" should "name the repository of each dataset and model in the plan of an execution" in {
     udfs.foreach {
       case (make, code, language, inject) =>
@@ -220,12 +231,24 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     own.lookUpResources(_ => fail("there is nothing to look up"))
     val op = physicalOpOf(own)
     op.repositoryMounts shouldBe None
-    UdfRepositoryDirectories.putInto(op, _ => fail("there is no directory to ask for")) should be
-    theSameInstanceAs(op)
+    val unchanged =
+      UdfRepositoryDirectories.putInto(op, _ => fail("there is no directory to ask for"))
+    unchanged should be theSameInstanceAs op
 
     own.uiParameters = null
     own.lookUpResources(_ => fail("there is nothing to look up"))
     physicalOpOf(own).opExecInitInfo shouldBe OpExecWithCode(pythonCode, "python")
+  }
+
+  it should "reject a dataset for code in a language that has no parameters" in {
+    val udf = python(new PythonUDFOpDescV2)
+    udf.setOperatorId("udf")
+    udf.uiParameters = List(parameter("DATA", "dataset", datasetPath))
+    udf.lookUpResources(resolver)
+    val op = physicalOpOf(udf).copy(opExecInitInfo = OpExecWithCode("code", "scala"))
+    the[IllegalArgumentException] thrownBy UdfRepositoryDirectories.putInto(op, directoryOf) should
+      have message "Operator udf-main reads a dataset or model, but its code is in scala, which " +
+      "has no parameters."
   }
 
   it should "report a version that does not resolve, or that was not selected" in {

@@ -385,6 +385,23 @@ class WorkflowExecutionServiceSpec
     service.client shouldBe null
   }
 
+  it should "report a plan that it cannot deserialize and leave the workflow unset" in {
+    val errors = ListBuffer.empty[Throwable]
+    // A workflow without operators compiles, and the serializer rejects its plan.
+    val service = buildService(
+      new ExecutionStateStore(),
+      errors += _,
+      LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty)
+    )
+
+    val setupFailure = service.executeWorkflow()
+
+    setupFailure.map(_.getMessage) shouldBe Some("The plan has no operators.")
+    errors.map(_.getMessage) shouldBe List("The plan has no operators.")
+    service.workflow shouldBe null
+    service.client shouldBe null
+  }
+
   it should "execute the plan that it deserializes, on its own computing unit" in {
     class EngineNotStarted extends RuntimeException
     val text = new TextInputSourceOpDesc()

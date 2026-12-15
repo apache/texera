@@ -254,4 +254,11 @@ class PhysicalOpSpec extends AnyFlatSpec {
       assert(!json.has("outputPartitionRule"), s"$rule is in $json")
     }
   }
+
+  it should "leave the repositories to mount out" in {
+    val op = newOp("a").withRepositoryMounts(Some(RepositoryMounts(Set("dataset-1:d4t4"))))
+    val json = objectMapper.readTree(objectMapper.writeValueAsString(op))
+    assert(json.has("parallelizable"))
+    assert(!json.has("repositoryMounts"), s"the mounts are in $json")
+  }
 }

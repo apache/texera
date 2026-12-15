@@ -24,12 +24,15 @@ import io.dropwizard.testing.junit5.ResourceExtension
 import jakarta.ws.rs.client.Entity
 import jakarta.ws.rs.core.{MediaType, Response}
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.file.FileScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
+import org.apache.texera.amber.operator.udf.UiUDFParameter
+import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.assertj.core.api.Assertions.assertThat
@@ -201,6 +204,42 @@ class WorkflowCompilationResourceSpec
     val rootNode = objectMapper.readTree(responseBody)
     assertThat(rootNode.get("type").asText()).isEqualTo("failure")
     assertThat(rootNode.has("operatorErrors")).isTrue
+  }
+
+  it should "not look up the dataset version that a UDF names, which is done for an execution" in {
+    val dataset = new UiUDFParameter
+    dataset.attribute = new Attribute("DATA", AttributeType.STRING)
+    dataset.inputType = "dataset"
+    dataset.value = "/dataset/nobody@test.com/no_such_dataset/v1"
+    val text = textOp("north\nsouth")
+    val udf = new PythonUDFOpDescV2()
+    udf.code = """from pytexera import *
+        |
+        |class ProcessTupleOperator(UDFOperatorV2):
+        |    def process_tuple(self, tuple_, port):
+        |        yield tuple_
+        |""".stripMargin
+    udf.uiParameters = List(dataset)
+
+    val response = postCompile(
+      LogicalPlanPojo(
+        operators = List(text, udf),
+        links = List(
+          LogicalLink(
+            text.operatorIdentifier,
+            PortIdentity(0),
+            udf.operatorIdentifier,
+            PortIdentity(0)
+          )
+        ),
+        opsToViewResult = List.empty,
+        opsToReuseResult = List.empty
+      )
+    )
+
+    assertThat(response.getStatus).isEqualTo(200)
+    val rootNode = objectMapper.readTree(response.readEntity(classOf[String]))
+    assertThat(rootNode.get("type").asText()).isEqualTo("success")
   }
 
   it should "answer 401 to a request that carries no logged-in user" in {
