@@ -50,13 +50,12 @@ class ModelDownloadResourceSpec extends ModelResourceTestSupport("model_download
 
   /** Creates a model holding one committed file, returning it with its commit hash. */
   private def modelWithCommittedFile(
-      path: String = "model.pt",
       bytes: Array[Byte] = Array.fill[Byte](1024)(0x7),
       isPublic: Boolean = false,
       isDownloadable: Boolean = true
   ): (ModelResource.DashboardModel, String) = {
     val model = newModel(isPublic, isDownloadable)
-    upload(model.model.getMid, path, bytes)
+    upload(model.model.getMid, "model.pt", bytes)
     val version = modelResource.createModelVersion("v", model.model.getMid, sessionUser)
     (model, version.modelVersion.getVersionHash)
   }

@@ -32,7 +32,6 @@ import { OperatorMetadataService } from "../../service/operator-metadata/operato
 import { StubOperatorMetadataService } from "../../service/operator-metadata/stub-operator-metadata.service";
 import { By } from "@angular/platform-browser";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { NzModalModule } from "ng-zorro-antd/modal";
 import {
   mockPoint,
   mockResultPredicate,
@@ -57,7 +56,7 @@ describe("ResultPanelComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [ResultPanelComponent, HttpClientTestingModule, NzModalModule],
+      imports: [ResultPanelComponent, HttpClientTestingModule],
       providers: [
         WorkflowActionService,
         ExecuteWorkflowService,

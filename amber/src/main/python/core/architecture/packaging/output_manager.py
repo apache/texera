@@ -221,8 +221,9 @@ class OutputManager:
         """Drop and recreate this operator's result and state tables, then
         reopen the storage writers against the empty tables.
 
-        Called only for the inner Loop End of a nested loop, once per outer
-        iteration (see the ``MainLoop._process_state_frame`` call site).
+        Called only for the inner Loop End of a nested loop, on the first state
+        of the enclosing loop a worker takes, so once per outer iteration (see
+        the ``MainLoop._process_state_frame`` call site).
         Truncating live storage is safe because loop workflows run in
         MATERIALIZED mode, so no reader observes the intermediate truncation.
 

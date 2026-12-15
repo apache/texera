@@ -160,7 +160,7 @@ jobs:
               const workflowFiles = ["backport-checks.yml", "required-checks.yml"];
               const allJobs = [];
               for (const wf of workflowFiles) {
-                let runs = [];
+                let runs;
                 try {
                   runs = await listAll(github.rest.actions.listWorkflowRuns, {
                     workflow_id: wf, head_sha: pullRequest.head.sha,
@@ -215,34 +215,35 @@ jobs:
                 const applyCheck = checkRuns.find(
                   (c) => c.name === `backport-preflight (${target})`
                 );
-                // Rollout fallback: PRs whose last run predates the split still
-                // expose the old red/green apply-check job in Required Checks.
-                const applyJob = allJobs.find(
-                  (job) => job.name === `backport-apply-check (${target})`
-                );
-                const buildJobs = allJobs.filter((job) =>
-                  job.name.startsWith(`backport (${target}) / `)
-                );
 
                 // Resolve the apply signal into clean | conflict | unknown.
                 let apply = "unknown";
-                if (applyCheck && applyCheck.status === "completed") {
+                if (applyCheck && isDone(applyCheck)) {
                   if (applyCheck.conclusion === "success") apply = "clean";
                   else if (applyCheck.conclusion === "neutral") apply = "conflict";
-                } else if (applyJob && isDone(applyJob)) {
-                  apply = isGreen(applyJob) ? "clean" : "conflict";
+                } else {
+                  // Rollout fallback: PRs whose last run predates the split still
+                  // expose the old red/green apply-check job in Required Checks.
+                  const applyJob = allJobs.find(
+                    (job) => job.name === `backport-apply-check (${target})`
+                  );
+                  if (applyJob && isDone(applyJob)) {
+                    apply = isGreen(applyJob) ? "clean" : "conflict";
+                  }
                 }
 
+                const doneBuilds = allJobs.filter(
+                  (job) => job.name.startsWith(`backport (${target}) / `) && isDone(job)
+                );
                 // A conflict or a completed failing build needs manual work.
-                if (apply === "conflict" || buildJobs.some((job) => isDone(job) && !isGreen(job))) {
+                if (apply === "conflict" || doneBuilds.some((job) => !isGreen(job))) {
                   pr.push(target);
                   continue;
                 }
-                const anyBuildDone = buildJobs.some(isDone);
                 // Normal path: apply finished clean. The `unknown` + build-legs
                 // clause keeps older runs (before the apply signal existed)
                 // working off the build legs alone during rollout.
-                if (apply === "clean" || (apply === "unknown" && anyBuildDone)) {
+                if (apply === "clean" || (apply === "unknown" && doneBuilds.length > 0)) {
                   push.push(target);
                 } else {
                   core.warning(`PR: no completed backport signal for ${target}; skipping.`);
@@ -921,7 +922,6 @@ jobs:
               const newScope = scope ? `${scope}, ${version}` : version;
               return `${type}(${newScope})${bang || ""}: ${rest}`;
             }
-            const title = backportTitle(SUBJECT, VERSION);
 
             // Idempotency: on a re-run the branch is force-pushed, so an open
             // PR from the same head already reflects the new commit — don't
@@ -961,8 +961,9 @@ jobs:
                 return;
               }
             } else {
-              const conflictList = CONFLICT_FILES.trim()
-                ? CONFLICT_FILES.trim().split(/\s+/).map((f) => `- \`${f}\``).join("\n")
+              const files = CONFLICT_FILES.trim();
+              const conflictList = files
+                ? files.split(/\s+/).map((f) => `- \`${f}\``).join("\n")
                 : "";
               const statusLine = clean
                 ? `**Clean cherry-pick — nothing here was edited by hand.** It applied to ` +
@@ -1002,33 +1003,26 @@ jobs:
                 );
                 const original = linked.repository.pullRequest;
                 const bodyText = original.body || "";
-                const issues = (original.closingIssuesReferences?.nodes || []).map(
-                  (n) => n.number
-                );
-                const discussions = [
-                  ...bodyText.matchAll(
-                    /https:\/\/(?:github\.com\/[^\s)]+\/discussions\/\d+|lists\.apache\.org\/[^\s)]+)/g
-                  ),
-                ].map((m) => m[0]);
-                // Security dependency PRs (e.g. Renovate) usually link no issue;
-                // fall back to the CVE / GHSA advisories named in the body so
-                // the backport still points at what it fixes.
-                const cves = [
-                  ...new Set([...bodyText.matchAll(/\bCVE-\d{4}-\d{4,7}\b/g)].map((m) => m[0])),
-                ];
-                const ghsas = [
-                  ...new Set(
-                    [...bodyText.matchAll(/\bGHSA(?:-[a-z0-9]{4}){3}\b/gi)].map((m) => m[0])
-                  ),
-                ];
-                const advisories = cves.length ? cves : ghsas;
-                const parts = [`Backport of #${prNumber}.`];
+                const issues = original.closingIssuesReferences?.nodes || [];
+                const parts = [relatedSection];
                 if (issues.length) {
-                  parts.push(`Originally linked ${issues.map((n) => `#${n}`).join(", ")}.`);
-                } else if (advisories.length) {
-                  parts.push(`Fixes ${advisories.join(", ")} (see #${prNumber} for details).`);
+                  parts.push(`Originally linked ${issues.map((n) => `#${n.number}`).join(", ")}.`);
+                } else {
+                  // Security dependency PRs (e.g. Renovate) usually link no issue;
+                  // fall back to the CVE / GHSA advisories named in the body so
+                  // the backport still points at what it fixes. CVE IDs win when
+                  // the body names both.
+                  const ids = bodyText.match(/\bCVE-\d{4}-\d{4,7}\b/g)
+                    || bodyText.match(/\bGHSA(?:-[a-z0-9]{4}){3}\b/gi);
+                  if (ids) {
+                    parts.push(`Fixes ${[...new Set(ids)].join(", ")} (see #${prNumber} for details).`);
+                  }
                 }
-                parts.push(...discussions);
+                for (const [url] of bodyText.matchAll(
+                  /https:\/\/(?:github\.com\/[^\s)]+\/discussions\/\d+|lists\.apache\.org\/[^\s)]+)/g
+                )) {
+                  parts.push(url);
+                }
                 relatedSection = parts.join(" ");
               } catch (e) {
                 core.warning(`Could not read linked issues from #${prNumber}: ${e.message}`);
@@ -1065,7 +1059,7 @@ jobs:
                 // A clean backport opens ready for review: nobody has code to
                 // write on it, and a draft would only suggest otherwise. It
                 // still needs its checks started -- the comment below says how.
-                title, body, draft: !clean,
+                title: backportTitle(SUBJECT, VERSION), body, draft: !clean,
               })).data;
               core.info(`Opened ${clean ? "ready" : "draft"} backport PR #${pr.number}.`);
 

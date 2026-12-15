@@ -19,7 +19,6 @@
 
 import { TestBed } from "@angular/core/testing";
 import { WorkflowResultDownloadability, WorkflowResultExportService } from "./workflow-result-export.service";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { ExecuteWorkflowService } from "../execute-workflow/execute-workflow.service";
@@ -111,7 +110,6 @@ describe("WorkflowResultExportService", () => {
     datasetSpy.retrieveAccessibleDatasets.mockReturnValue(of([]));
 
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
       providers: [
         WorkflowResultExportService,
         { provide: WorkflowActionService, useValue: waSpy },

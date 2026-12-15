@@ -20,7 +20,6 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { By } from "@angular/platform-browser";
-import { NzModalModule } from "ng-zorro-antd/modal";
 
 import { NEVER, of, Subject } from "rxjs";
 import {
@@ -96,7 +95,7 @@ describe("OperatorResultPreviewComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [OperatorResultPreviewComponent, HttpClientTestingModule, NzModalModule],
+      imports: [OperatorResultPreviewComponent, HttpClientTestingModule],
       providers: [
         WorkflowActionService,
         ExecuteWorkflowService,

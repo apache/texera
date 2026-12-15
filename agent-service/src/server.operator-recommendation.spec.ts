@@ -171,6 +171,13 @@ describe("POST /operator-recommendations", () => {
     }
   });
 
+  test.each(["INACTIVE", "RESTRICTED"])("rejects a %s user role as 403", async role => {
+    const token = signTestToken({ sub: "tester", userId: 1, role, exp: Math.floor(Date.now() / 1000) + 3600 });
+    const res = await postRecommend({ operatorType: "Filter" }, token);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toBe("Forbidden");
+  });
+
   test("rejects invalid bodies as 400", async () => {
     const invalid: unknown[] = [
       { limit: 3 },

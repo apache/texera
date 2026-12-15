@@ -18,7 +18,6 @@
  */
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
 import { WorkflowRuntimeStatisticsComponent } from "./workflow-runtime-statistics.component";
 import { WorkflowRuntimeStatistics } from "../../../../../type/workflow-runtime-statistics";
@@ -108,7 +107,7 @@ describe("WorkflowRuntimeStatisticsComponent", () => {
 
   async function createFixture(modalData: { workflowRuntimeStatistics?: WorkflowRuntimeStatistics[] }): Promise<void> {
     await TestBed.configureTestingModule({
-      imports: [WorkflowRuntimeStatisticsComponent, NoopAnimationsModule],
+      imports: [WorkflowRuntimeStatisticsComponent],
       providers: [{ provide: NZ_MODAL_DATA, useValue: modalData }, ...commonTestProviders],
     }).compileComponents();
     fixture = TestBed.createComponent(WorkflowRuntimeStatisticsComponent);
