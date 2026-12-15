@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797339976268,
+  "lastUpdate": 1797339979683,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -99862,6 +99862,433 @@ window.BENCHMARK_DATA = {
           {
             "name": "latency p99 / bs=1000 sw=50 sl=512",
             "value": 1890264.23,
+            "unit": "us"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "yangzhang75",
+            "username": "yangzhang75",
+            "email": "yangz75@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "a0cea34dc5f04135c6dd778efeeb4671878cf6d2",
+          "message": "fix(amber): serve the account's saved Python environments from the web application, so a Kubernetes deployment can list and save them (#9775)\n\n### What changes were proposed in this PR?\n\nCloses #9767.\n\nOn a Kubernetes deployment the Environments page (Your Work →\nEnvironments) is always empty, saving an environment ends with \"Failed\nto save\", and a unit's Python Environment dialog lists no saved\nenvironments: every request to `/api/pve/db` is answered 403. The four\nDB-backed endpoints (list, save, update, delete) were served by\n`PveResource` on the computing-unit master, so the gateway routed the\nwhole `/api/pve` prefix to the unit backend, and the authorization check\non that route (`AccessControlResource`) takes a computing-unit id from\nthe query string or from the two unit-scoped path shapes -- `/pve/db`\ncarries neither, and the check refuses the request before it looks at\nthe token. The frontend never sent one for these calls, and could not: a\nsaved environment belongs to the account, not to a unit, and the\nEnvironments page has no unit to name. On a single-node deployment nginx\nhands `/api/pve/` straight to the unit master, so the same code works\nthere, which is why this never showed locally.\n\n- `UserPveResource` (new), at `/pve/db`: the four endpoints, moved\nverbatim from `PveResource` -- `listPves`, `savePve`, `updatePve`,\n`deletePveFromDb`, with their payload types. They touch the\n`virtual_environments` table through `PveManager` and nothing else; no\nunit is involved.\n- `TexeraWebApplication` registers it, so the chart's `/api/pve/db` rule\nreaches it with the web application's own JWT auth (`@Auth\nSessionUser`), as every other dashboard resource. `PveResource` keeps\nthe unit-scoped endpoints (`/system`, `/pves`, `/pves/{cuid}`, the\npackage delete), which name their unit and are served from it as before.\n- Routing: a `/api/pve/db` rule to `webserver-svc` ahead of the dynamic\nroutes in the Helm chart (the longest PathPrefix match wins across\nroutes, as `/api/pve` already wins over the `/api` catch-all today),\n`/api/pve/db → 8080` ahead of `/api/pve` in `proxy.config.json`, and a\n`location /api/pve/db` ahead of `/api/pve/` in the single-node nginx\nconfig (nginx picks the longest prefix).\n- The frontend and the access-control service are unchanged: the\nfrontend's four calls already go to `/api/pve/db`, and the unit-scoped\ncheck keeps refusing a unit path with no unit id.\n\n### Any related issues, documentation, discussions?\n\nCloses #9767, hit on the 1.3.0-incubating Helm upgrade discussed in the\ndev channel; the same code is on main. Attaching the selected unit's\n`cuid` on the frontend would have fixed only the unit dialog, since the\nEnvironments page has no unit, and would have kept an account-level\nresource routed through a unit.\n\n### How was this PR tested?\n\nUnit tests (ScalaTest, against the embedded database).\n`UserPveResourceSpec` (new; the DB-backed cases moved from\n`PveResourceSpec`, which keeps the unit-scoped ones): listing returns\nthe account's rows with their packages, an empty list for an account\nwith none, and an environment whose stored packages are not a\nname-to-version map as having none; saving returns 201 with the new id,\n400 for an invalid or missing name, 409 naming the environment for a\nduplicate, still accepts the same name for another account, and turns\nany other failure into a 500 carrying the reason; updating returns 200\nand renames, 400, 404 for a row the account does not own, 409 for a name\nthe account already uses, and the same 500; deleting returns 204 and\nremoves the row, 404 for a row the account does not own.\n`TexeraWebApplicationSpec` asserts the web application registers\n`UserPveResource`; `ComputingUnitMasterSpec` asserts the master does\nnot. `scalafmtCheck` passes; JaCoCo on these suites reports every line\nand branch of `UserPveResource` and the registration covered.\n\nChecked by hand on the 1.3.0 deployment before the change, to pin the\ncause: `GET /api/pve/db` → 403 (`URI: /api/auth/api/pve/db`), the same\nrequest with `?cuid=<own unit>` → 200, `POST /api/pve/db` `{}` → 403,\nwith `?cuid=` → 400 \"invalid name\" (reaches the resource). The gateway\nrule's precedence is the one already relied on: `/api/pve/system?cuid=…`\nreaches the unit backend today although the static `/api` prefix also\nmatches it.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nYes. Generated-by: Claude Code (Claude Fable 5.1, Anthropic).\nCo-authored with Claude, reviewed line by line by the author before\nsubmission.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nhttps://claude.ai/code/session_01FVvP3ttj22f9LB4p9u2anY\n\n---------\n\nCo-authored-by: Claude Fable 5.1 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T09:21:35Z",
+          "url": "https://github.com/apache/texera/commit/a0cea34dc5f04135c6dd778efeeb4671878cf6d2"
+        },
+        "date": 1797339979084,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=8",
+            "value": 11879.837,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=8",
+            "value": 13667.652,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=8",
+            "value": 15980.007,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=8",
+            "value": 65905.897,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=8",
+            "value": 72459.549,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=8",
+            "value": 82356.595,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=8",
+            "value": 616847.24,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=8",
+            "value": 651196.199,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=8",
+            "value": 731709.733,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=64",
+            "value": 9210.303,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=64",
+            "value": 12194.974,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=64",
+            "value": 13854.85,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=64",
+            "value": 63220.045,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=64",
+            "value": 69082.17,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=64",
+            "value": 70973.834,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=64",
+            "value": 610545.889,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=64",
+            "value": 645187.57,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=64",
+            "value": 675229.35,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=1 sl=512",
+            "value": 8663.725,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=1 sl=512",
+            "value": 12199.624,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=1 sl=512",
+            "value": 15354.612,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=1 sl=512",
+            "value": 64077.531,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=1 sl=512",
+            "value": 73790.734,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=1 sl=512",
+            "value": 105044.193,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=1 sl=512",
+            "value": 609750.362,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=1 sl=512",
+            "value": 642092.582,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=1 sl=512",
+            "value": 672852.721,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=8",
+            "value": 10372.787,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=8",
+            "value": 14877.266,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=8",
+            "value": 17501.947,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=8",
+            "value": 79411.072,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=8",
+            "value": 88721.98,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=8",
+            "value": 101678.224,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=8",
+            "value": 769845.116,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=8",
+            "value": 806384.28,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=8",
+            "value": 865824.768,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=64",
+            "value": 10256.522,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=64",
+            "value": 12992.119,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=64",
+            "value": 15535.152,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=64",
+            "value": 79236.593,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=64",
+            "value": 89548.759,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=64",
+            "value": 109385.534,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=64",
+            "value": 759278.721,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=64",
+            "value": 809146.756,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=64",
+            "value": 857675.668,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=10 sl=512",
+            "value": 10069.43,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=10 sl=512",
+            "value": 11894.322,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=10 sl=512",
+            "value": 14428.447,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=10 sl=512",
+            "value": 78967.743,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=10 sl=512",
+            "value": 87947.098,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=10 sl=512",
+            "value": 103560.174,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=10 sl=512",
+            "value": 771368.336,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=10 sl=512",
+            "value": 826472.743,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=10 sl=512",
+            "value": 894076.395,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=8",
+            "value": 16639.437,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=8",
+            "value": 19533.356,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=8",
+            "value": 26434.56,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=8",
+            "value": 142342.686,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=8",
+            "value": 148377.663,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=8",
+            "value": 160684.761,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=8",
+            "value": 1374429.602,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=8",
+            "value": 1444183.635,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=8",
+            "value": 1494927.962,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=64",
+            "value": 16198.713,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=64",
+            "value": 18086.182,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=64",
+            "value": 21825.285,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=64",
+            "value": 140559.236,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=64",
+            "value": 153306.285,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=64",
+            "value": 161904.897,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=64",
+            "value": 1384394.174,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=64",
+            "value": 1469850.264,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=64",
+            "value": 1529566.556,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=10 sw=50 sl=512",
+            "value": 17513.617,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=10 sw=50 sl=512",
+            "value": 22489.728,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=10 sw=50 sl=512",
+            "value": 27788.777,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=100 sw=50 sl=512",
+            "value": 150493.493,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=100 sw=50 sl=512",
+            "value": 165830.359,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=100 sw=50 sl=512",
+            "value": 196814.004,
+            "unit": "us"
+          },
+          {
+            "name": "latency p50 / bs=1000 sw=50 sl=512",
+            "value": 1517467.819,
+            "unit": "us"
+          },
+          {
+            "name": "latency p95 / bs=1000 sw=50 sl=512",
+            "value": 1588902.248,
+            "unit": "us"
+          },
+          {
+            "name": "latency p99 / bs=1000 sw=50 sl=512",
+            "value": 1641376.143,
             "unit": "us"
           }
         ]
