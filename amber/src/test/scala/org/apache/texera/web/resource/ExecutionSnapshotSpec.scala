@@ -779,4 +779,26 @@ class ExecutionSnapshotSpec
     result.state shouldBe "Failed"
     heldBy(finishedWid) should not be held
   }
+
+  "A SyncExecutionRequest" should "not ask to replace a running execution unless it says so" in {
+    val mapper = JSONUtils.registerWorkflowModules(Jackson.newObjectMapper())
+    def request(extra: String): SyncExecutionRequest =
+      mapper.readValue(
+        s"""{
+           |  "executionName": "agent-execution",
+           |  "logicalPlan": { "operators": [], "links": [], "opsToViewResult": [], "opsToReuseResult": [] },
+           |  "targetOperatorIds": [],
+           |  "timeoutSeconds": 5,
+           |  "maxOperatorResultCharLimit": 100,
+           |  "maxOperatorResultCellCharLimit": 10
+           |  $extra
+           |}""".stripMargin,
+        classOf[SyncExecutionRequest]
+      )
+
+    // What every caller sent before the field existed.
+    request("").replaceRunningExecution shouldBe false
+    request(""", "replaceRunningExecution": false""").replaceRunningExecution shouldBe false
+    request(""", "replaceRunningExecution": true""").replaceRunningExecution shouldBe true
+  }
 }
