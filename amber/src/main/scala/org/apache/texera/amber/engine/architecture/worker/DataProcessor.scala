@@ -191,8 +191,7 @@ class DataProcessor(
     * worker holds at that depth another value, and otherwise adds the names it does not hold.
     * Returns whether to process it: not when it is a copy, every name it carries having arrived on
     * this port at this depth before. The first state on a port is processed, even when the worker
-    * holds all of its values: an operator that reads one input port before another, before it has
-    * output ports, sends what it processes on the first port to no one.
+    * holds all of its values, so that `processState` sees a loop's state on each port it reaches.
     */
   private[this] def takeLoopState(state: State, port: Int, loopCounter: Long): Boolean = {
     holdOnce(loopValues.getOrElseUpdate(loopCounter, mutable.Map()), state.values) {
@@ -218,10 +217,8 @@ class DataProcessor(
     * holds at that depth another value: a loop's variables do not change inside its body. Every
     * name the worker holds goes on with the value it holds, so an equal value of another type (2.0
     * for 2) changes nothing. The names the output adds are held from now on, so a later state that
-    * gives one of them another value fails on arrival; but what the worker sends before it has
-    * output ports reaches no one (an operator that reads one input port before another), so the
-    * names added then are not held, and `processState` may give them another value on the next
-    * port.
+    * gives one of them another value fails on arrival. That holds before the worker has output
+    * ports too, as what it sends then goes on once it has them (`OutputManager.emitState`).
     */
   private[this] def loopStateToSend(
       state: State,
@@ -231,7 +228,7 @@ class DataProcessor(
     val values = loopValues.getOrElseUpdate(loopCounter, mutable.Map())
     val sent =
       state.values ++ outputState.filterNot(_ eq state).fold(Map.empty[String, Any])(_.values)
-    holdOnce(values, sent, hold = !outputManager.isMissingOutputPort) { (name, earlier, later) =>
+    holdOnce(values, sent) { (name, earlier, later) =>
       new IllegalStateException(
         s"processState changed loop variable $name from $earlier to $later: a loop's variables " +
           "must not change inside its body; send the new value under a new name"
@@ -243,16 +240,15 @@ class DataProcessor(
   /**
     * Checks `entries` against the loop variables `values` holds at one depth, write-once: throws
     * `error(name, held, new)` for the first name `values` holds with another value, before anything
-    * is added, and otherwise, when `hold`, adds the names `values` lacks.
+    * is added, and otherwise adds the names `values` lacks.
     */
   private[this] def holdOnce(
       values: mutable.Map[String, Any],
-      entries: Map[String, Any],
-      hold: Boolean = true
+      entries: Map[String, Any]
   )(error: (String, Any, Any) => Throwable): Unit = {
     for ((name, value) <- entries; earlier <- values.get(name) if !State.sameValue(earlier, value))
       throw error(name, earlier, value)
-    if (hold) entries.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
+    entries.foreach { case (name, value) => values.getOrElseUpdate(name, value) }
   }
 
   /** transfer one tuple from iterator to downstream.

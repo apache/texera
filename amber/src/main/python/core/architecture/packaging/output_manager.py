@@ -101,6 +101,10 @@ class OutputManager:
         # tables on each loop iteration.
         self._storage_uri_base: typing.Optional[str] = None
 
+        # The states emitted while this worker had no output port, each with
+        # its loop envelope; see `emit_state`.
+        self._held_states: typing.List[typing.Tuple[State, int, str]] = []
+
     def is_missing_output_ports(self):
         """
         This method is only used for ensuring correct region execution.
@@ -330,6 +334,11 @@ class OutputManager:
         loop_counter: int = 0,
         loop_start_id: str = "",
     ) -> Iterable[typing.Tuple[ActorVirtualIdentity, DataPayload]]:
+        if self.is_missing_output_ports():
+            # A worker without an output port yet holds the state until
+            # `take_held_states`, so it is not lost.
+            self._held_states.append((state, loop_counter, loop_start_id))
+            return ()
         return chain(
             *(
                 (
@@ -350,6 +359,16 @@ class OutputManager:
                 for partitioner in self._partitioners.values()
             )
         )
+
+    def take_held_states(self) -> typing.List[typing.Tuple[State, int, str]]:
+        """
+        Once this worker has an output port, hand back each state that
+        `emit_state` held, with its loop envelope, in order, once.
+        """
+        if self.is_missing_output_ports():
+            return []
+        held, self._held_states = self._held_states, []
+        return held
 
     def tuple_to_frame(self, tuples: typing.List[Tuple]) -> DataFrame:
         return DataFrame(

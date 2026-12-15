@@ -127,6 +127,9 @@ class OutputManager(
   private val stateWriterThreads: mutable.HashMap[PortIdentity, OutputPortStorageWriterThread] =
     mutable.HashMap()
 
+  /** The states emitted while this worker had no output port, each with its loop envelope. */
+  private val heldStates = mutable.ArrayBuffer[(State, Long, String)]()
+
   /**
     * Add down stream operator and its corresponding Partitioner.
     *
@@ -198,11 +201,29 @@ class OutputManager(
     * alongside the State (see `StateFrame`); a JVM hop inside a loop body
     * passes the incoming envelope through unchanged, while a Scala-originated
     * state (start/end-channel handlers) uses the "no loop" defaults.
+    *
+    * A worker without an output port yet (see `isMissingOutputPort`) holds the
+    * state until `emitHeldStates`, so it is not lost.
     */
   def emitState(state: State, loopCounter: Long = 0L, loopStartId: String = ""): Unit = {
-    networkOutputBuffers.foreach(kv => kv._2.sendState(state, loopCounter, loopStartId))
-    saveStateToStorageIfNeeded(state, loopCounter, loopStartId)
+    if (isMissingOutputPort) {
+      heldStates += ((state, loopCounter, loopStartId))
+    } else {
+      networkOutputBuffers.foreach(kv => kv._2.sendState(state, loopCounter, loopStartId))
+      saveStateToStorageIfNeeded(state, loopCounter, loopStartId)
+    }
   }
+
+  /** Once this worker has an output port, emits each state it held, in order, once. */
+  def emitHeldStates(): Unit =
+    if (!isMissingOutputPort) {
+      val held = heldStates.toList
+      heldStates.clear()
+      held.foreach {
+        case (state, loopCounter, loopStartId) =>
+          emitState(state, loopCounter, loopStartId)
+      }
+    }
 
   def addPort(portId: PortIdentity, schema: Schema, storageURIBaseOption: Option[URI]): Unit = {
     // each port can only be added and initialized once.
