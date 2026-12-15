@@ -44,7 +44,6 @@ export class MockGuiConfigService {
     timetravelEnabled: false,
     formViewEnabled: false,
     productionSharedEditingServer: false,
-    pythonLanguageServerPort: "3000",
     defaultDataTransferBatchSize: 100,
     defaultExecutionMode: ExecutionMode.PIPELINED,
     workflowEmailNotificationEnabled: false,

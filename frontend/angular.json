@@ -23,6 +23,11 @@
                 "output": "/assets/"
               },
               {
+                "glob": "{pyodide.mjs,pyodide.asm.mjs,pyodide.asm.wasm,python_stdlib.zip,pyodide-lock.json}",
+                "input": "./node_modules/pyodide/",
+                "output": "/assets/pyodide/"
+              },
+              {
                 "glob": "**/*",
                 "input": "./.well-known",
                 "output": "/.well-known/"

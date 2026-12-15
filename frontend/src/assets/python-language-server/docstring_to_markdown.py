@@ -15,28 +15,18 @@
 # specific language governing permissions and limitations
 # under the License.
 
-#!/bin/bash
-# Function to forcibly restart pylsp
-restart_pylsp() {
-  echo "Restarting pylsp..."
-  # Kill the previous session of pylsp if it's still running
-  [ ! -z "$PYLSP_PID" ] && kill -SIGTERM "$PYLSP_PID"
-  # Start pylsp in a new session and redirect all output to stdout
-  setsid pylsp --ws --port 3000 --verbose 2>&1 &
-  PYLSP_PID=$!
-}
+"""Stands in for the `docstring-to-markdown` package, which pylsp imports.
 
-# Setup traps for interruption and termination signals
-trap 'kill -SIGTERM "$PYLSP_PID"; exit 0' SIGINT SIGTERM
+That package is LGPL-licensed, so it is not shipped. pylsp only calls
+`convert()` and catches `UnknownFormatError`, falling back to showing the
+docstring as escaped plain text, so reporting every docstring as unknown gives
+readable hovers without it.
+"""
 
-# Start pylsp initially
-restart_pylsp
 
-# Main loop to restart pylsp every 5 minutes
-while true; do
-  # Wait for 10 minutes
-  sleep 300
-  # Restart pylsp
-  restart_pylsp
-done
+class UnknownFormatError(Exception):
+    pass
 
+
+def convert(docstring):
+    raise UnknownFormatError()

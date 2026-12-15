@@ -4,6 +4,8 @@
 
 # compiled output
 /dist
+# wheels fetched by fetch-pyodide-wheels.mjs
+/src/assets/pyodide/
 /dist-server
 /tmp
 /out-tsc

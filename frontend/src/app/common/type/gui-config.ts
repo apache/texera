@@ -35,7 +35,6 @@ export interface GuiConfig {
   timetravelEnabled: boolean;
   formViewEnabled: boolean;
   productionSharedEditingServer: boolean;
-  pythonLanguageServerPort: string;
   defaultDataTransferBatchSize: number;
   defaultExecutionMode: ExecutionMode;
   workflowEmailNotificationEnabled: boolean;

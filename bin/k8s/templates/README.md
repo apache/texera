@@ -51,7 +51,6 @@ base/
   workflow-computing-unit-pool/      # CU pool namespace, quota, prepull, service
   example-data-loader/
   external-names/           # ExternalName service aliases
-  pylsp/                    # python language server
   shared-editing-server/    # y-websocket collaborative editing
 ```
 
