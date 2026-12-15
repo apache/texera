@@ -99,7 +99,7 @@ class WorkflowExecutionManager(
           case other =>
             throw new IllegalStateException(
               s"Loop Start input port $gpid has no InputPortConfig (got $other) -- " +
-                s"loop operators require a fully-materialized schedule"
+                s"the link into a Loop Start must be materialized"
             )
         }
         require(

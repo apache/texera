@@ -16,6 +16,7 @@
 # under the License.
 
 from dataclasses import dataclass
+from typing import Optional
 from pyarrow.lib import Table
 
 from core.models.state import State
@@ -42,3 +43,6 @@ class StateFrame(DataPayload):
     # output, consumed by the matching LoopEnd. Empty for non-loop /
     # not-yet-stamped state.
     loop_start_id: str = ""
+    # The state's JSON, serialized on the worker's main loop thread when the
+    # frame was made; the network sender sends it as is. None: serialize then.
+    content: Optional[str] = None
