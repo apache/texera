@@ -107,12 +107,19 @@ RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
 # Python workers and creates PVEs when python.path in udf.conf (UDF_PYTHON_PATH)
 # is unset. It is created in this layer so the pip upgrade removes the pip it
 # is seeded with, whose .pyc files are not byte-compiled reproducibly.
+#
+# setuptools is uninstalled at the end: every release since 71.0 vendors
+# autocommand, which is LGPL-3.0 (ASF Category X, #9974). torch lists it as
+# a dependency but only uses it to build C++ extensions. Without it,
+# torch.compile's default (inductor) backend fails; backend="aot_eager" works.
 ENV PATH=/opt/venv/bin:$PATH
 RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
     /usr/bin/python3 -m venv /opt/venv \
- && bash /snapshot/install.sh pip --upgrade setuptools wheel \
+ && bash /snapshot/install.sh pip --upgrade wheel \
  && bash /snapshot/install.sh pip-requirements /tmp/requirements.txt \
- && bash /snapshot/install.sh pip-requirements /tmp/operator-requirements.txt
+ && bash /snapshot/install.sh pip-requirements /tmp/operator-requirements.txt \
+ && python3 -m pip uninstall -y setuptools \
+ && ! python3 -c 'import setuptools'
 
 # Copy the built texera binary from the build phase
 COPY --from=build /texera/amber/target/amber-* /texera/amber/

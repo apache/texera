@@ -1247,6 +1247,11 @@ jobs:
           fi
           if [ -f amber/requirements.txt ]; then $install -r amber/requirements.txt; fi
           if [ -f amber/operator-requirements.txt ]; then $install -r amber/operator-requirements.txt; fi
+          # The computing-unit images uninstall setuptools after these installs,
+          # because it vendors LGPL-3.0 code (autocommand, #9974). Do the same
+          # here so the tests and the license manifest below see the packages
+          # the images ship.
+          python -m pip uninstall -y setuptools
       - name: Generate pip-licenses manifest
         if: matrix.python-version == '3.12'
         run: pip-licenses --format=csv --ignore-packages pip-licenses prettytable wcwidth > /tmp/pip-licenses.csv
