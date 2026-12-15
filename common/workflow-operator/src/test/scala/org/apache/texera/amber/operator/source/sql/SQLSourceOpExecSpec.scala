@@ -537,7 +537,12 @@ class SQLSourceOpExecSpec extends AnyFlatSpec with Matchers with MockFactory {
     )
   ) {
     it should s"stream a JDBC $caseName value into a DOUBLE field" in {
-      val (conn, statement, resultSet) = queryMocks(BASE + ";")()
+      val resultSet = mock[ResultSet]
+      val statement = mock[PreparedStatement]
+      val conn = mock[Connection]
+
+      (conn.prepareStatement(_: String)).expects(BASE + ";").returning(statement)
+      (statement.executeQuery: () => ResultSet).expects().returning(resultSet)
       inSequence {
         (resultSet.next _).expects().returning(true)
         (resultSet.getObject(_: String)).expects("amount").returning(jdbcValue)
