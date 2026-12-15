@@ -68,11 +68,7 @@ export function createGetExecutionTool(context: ExecutionReadContext) {
 export function describeExecution(snapshot: ExecutionSnapshot | null, userId?: number): string {
   if (!snapshot) return "The workflow has not been executed on this computing unit.";
 
-  const lines = [
-    `Execution ${snapshot.executionId} ("${snapshot.executionName}")`,
-    `Started by: ${describeStarter(snapshot, userId)}`,
-    `State: ${snapshot.state}`,
-  ];
+  const lines = describeExecutionHeader(snapshot, userId);
 
   if (!snapshot.inMemory) {
     lines.push(
@@ -107,6 +103,15 @@ export function describeExecution(snapshot: ExecutionSnapshot | null, userId?: n
   }
 
   return lines.join("\n");
+}
+
+/** Which execution it is, who started it and its state: one line each. */
+export function describeExecutionHeader(snapshot: ExecutionSnapshot, userId?: number): string[] {
+  return [
+    `Execution ${snapshot.executionId} ("${snapshot.executionName}")`,
+    `Started by: ${describeStarter(snapshot, userId)}`,
+    `State: ${snapshot.state}`,
+  ];
 }
 
 function describeStarter(snapshot: ExecutionSnapshot, userId?: number): string {

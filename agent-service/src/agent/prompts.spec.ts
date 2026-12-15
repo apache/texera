@@ -63,4 +63,12 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("`get_execution` returns its current or last execution there, whoever started it");
     expect(prompt).toContain("It executes nothing and returns no records.");
   });
+
+  test("has the model ask before it ends an execution it did not start", () => {
+    expect(prompt).toContain("Executing ends an execution of the workflow that is still going.");
+    expect(prompt).toContain("Ask the user before you end it");
+    expect(prompt).toContain(
+      "call `executeOperator` with `replaceRunningExecution` set to true. Never set it on your own."
+    );
+  });
 });

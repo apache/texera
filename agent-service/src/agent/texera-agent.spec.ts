@@ -2004,6 +2004,118 @@ describe("delegate mode", () => {
     expect(agent.getAllSteps()).toEqual([]);
   });
 
+  describe("an execution someone else started is still going", () => {
+    const running = {
+      executionId: 12,
+      executionName: "Untitled Execution",
+      state: "Running",
+      inMemory: true,
+      startedBy: { uid: 5, name: "grace" },
+      startTime: 1700000000000,
+      lastUpdateTime: null,
+      operators: {},
+      errors: [],
+    };
+
+    /** Refuses every execute request that does not ask to replace the running execution. */
+    function refuseUnlessReplacing(): any[] {
+      const executeBodies: any[] = [];
+      dispatch(okExec);
+      const routed = fetchSpy.getMockImplementation()!;
+      fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
+        if (!String(u).endsWith("/run")) return routed(u, init);
+        urls.push(String(u));
+        const body = JSON.parse(init!.body as string);
+        executeBodies.push(body);
+        return body.replaceRunningExecution
+          ? ({ ok: true, status: 200, json: async () => okExec } as any)
+          : ({ ok: false, status: 409, statusText: "Conflict", text: async () => JSON.stringify(running) } as any);
+      }) as any);
+      return executeBodies;
+    }
+
+    const toolOutputs = (agent: TexeraAgent) =>
+      agent.getAllSteps().flatMap(step => (step.toolResults ?? []).map(r => String(r.output)));
+
+    test("executeOperator is refused, tells whose execution it is, and records no result", async () => {
+      const executeBodies = refuseUnlessReplacing();
+      const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
+        isValid: true,
+      } as any);
+      try {
+        const agent = makeAgentWith(scriptedModel([{ call: "executeOperator", input: { operatorId: "op-1" } }, "ok"]));
+        agent.setDelegateConfig({
+          userToken: "tok",
+          workflowId: 7,
+          userInfo: { uid: 5, name: "grace", email: "g@example.com", role: "REGULAR" },
+        });
+        await agent.sendMessage("run it");
+
+        expect(executeBodies).toHaveLength(1);
+        expect("replaceRunningExecution" in executeBodies[0]).toBe(false);
+        const [output] = toolOutputs(agent);
+        expect(output).toContain("[ERROR] Not executed: an execution of this workflow is still going");
+        expect(output).toContain("Started by: grace (the user you work for)");
+        expect(agent.getWorkflowResultState().get("op-1")).toBeUndefined();
+      } finally {
+        vSpy.mockRestore();
+      }
+    });
+
+    test("the model's second call, with the user's agreement, replaces it", async () => {
+      const executeBodies = refuseUnlessReplacing();
+      const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
+        isValid: true,
+      } as any);
+      try {
+        const agent = makeAgentWith(
+          scriptedModel([
+            { call: "executeOperator", input: { operatorId: "op-1" } },
+            { call: "executeOperator", input: { operatorId: "op-1", replaceRunningExecution: true } },
+            "ok",
+          ])
+        );
+        agent.setDelegateConfig({ userToken: "tok", workflowId: 7 });
+        await agent.sendMessage("run it");
+
+        expect(executeBodies.map(b => b.replaceRunningExecution)).toEqual([undefined, true]);
+        const outputs = toolOutputs(agent);
+        expect(outputs[0]).toContain("Not executed");
+        expect(outputs[1]).toContain("Executed operator op-1");
+        expect(agent.getWorkflowResultState().get("op-1")?.operatorInfo.state).toBe(OperatorState.COMPLETED);
+      } finally {
+        vSpy.mockRestore();
+      }
+    });
+
+    test("a change stands when the execution that follows it is refused, and never replaces on its own", async () => {
+      const executeBodies = refuseUnlessReplacing();
+      const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
+        isValid: true,
+      } as any);
+      try {
+        const agent = makeAgentWith(
+          scriptedModel([
+            { call: "modifyOperator", input: { operatorId: "op-1", properties: { fileName: "b.csv" }, summary: "s" } },
+            "ok",
+          ])
+        );
+        agent.setDelegateConfig({ userToken: "tok", workflowId: 7 });
+        await agent.sendMessage("change it");
+
+        expect(executeBodies).toHaveLength(1);
+        expect("replaceRunningExecution" in executeBodies[0]).toBe(false);
+        const [output] = toolOutputs(agent);
+        expect(output).toContain("Not executed: an execution of this workflow is still going");
+        expect(output.startsWith("[ERROR]")).toBe(false);
+        expect(agent.getWorkflowState().getOperator("op-1")?.operatorProperties.fileName).toBe("b.csv");
+        expect(agent.getWorkflowResultState().get("op-1")).toBeUndefined();
+      } finally {
+        vSpy.mockRestore();
+      }
+    });
+  });
+
   test("executeOperator tool keys its result at the current head (the user step)", async () => {
     // The contrast with the modifyOperator test above is the point: an explicit executeOperator call
     // changes nothing, so its result already holds at the head the step started from.

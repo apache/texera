@@ -80,6 +80,11 @@ export async function fetchExecutionSnapshot(
     throw new Error(`Reading the execution failed: ${response.status} ${response.statusText}`);
   }
 
-  const snapshot = executionSnapshotSchema.parse(await response.json());
+  return parseExecutionSnapshot(await response.json());
+}
+
+/** Validates an execution as the computing unit serializes it. Throws when it is not one. */
+export function parseExecutionSnapshot(body: unknown): ExecutionSnapshot {
+  const snapshot = executionSnapshotSchema.parse(body);
   return { ...snapshot, lastUpdateTime: snapshot.lastUpdateTime ?? undefined };
 }

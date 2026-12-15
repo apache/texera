@@ -241,6 +241,7 @@ export class TexeraAgent {
     return {
       userToken: this.delegateConfig.userToken,
       workflowId: this.delegateConfig.workflowId,
+      userId: this.delegateConfig.userInfo?.uid,
       computingUnitId: this.delegateConfig.computingUnitId,
       warehouseId: this.delegateConfig.warehouseId,
       maxOperatorResultCharLimit: this.settings.maxOperatorResultCharLimit,
