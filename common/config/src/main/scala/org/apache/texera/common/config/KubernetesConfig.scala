@@ -100,6 +100,11 @@ object KubernetesConfig {
   // must be the <root>/<cuid> subtree the mounter mounts into.
   val mounterHostRoot: String = conf.getString("kubernetes.mounter-host-root")
 
+  // Whether computing units load their classes from the AppCDS archive the helm chart's Job
+  // writes to this host directory. When false the CU pod is built as before, without hostPath.
+  val appCdsEnabled: Boolean = conf.getBoolean("kubernetes.app-cds-enabled")
+  val appCdsHostPath: String = conf.getString("kubernetes.app-cds-host-path")
+
   // See kubernetes.conf on why the uid has to be given alongside runAsNonRoot.
   val computingUnitRunAsNonRoot: Boolean =
     conf.getBoolean("kubernetes.computing-unit-run-as-non-root")

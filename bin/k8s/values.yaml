@@ -486,6 +486,15 @@ workflowComputingUnitPool:
   service:
     port: 8085
     targetPort: 8085
+  # AppCDS class archive, so a computing unit's first run skips loading its classes from
+  # jars. When enabled, a Job runs one small workflow with the computing-unit image and
+  # writes the archive to hostPath on the node it ran on, and computing units mount that
+  # directory. A node without the archive, or with one from another image, starts units
+  # as before. Off by default, because the `baseline` and `restricted` Pod Security
+  # Standards forbid hostPath.
+  appCds:
+    enabled: false
+    hostPath: /var/lib/texera-app-cds
 
 # Per-node privileged DaemonSet that performs the GeeseFS FUSE mount for computing-unit
 # pods, so the CU pods stay unprivileged. hostMountRoot MUST match the computing-unit

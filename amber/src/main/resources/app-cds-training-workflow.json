@@ -1,0 +1,63 @@
+{
+  "operators": [
+    {
+      "operatorID": "CSVFileScan-1",
+      "operatorType": "CSVFileScan",
+      "fileName": "training.csv",
+      "fileEncoding": "UTF_8",
+      "customDelimiter": ",",
+      "hasHeader": true
+    },
+    {
+      "operatorID": "Filter-1",
+      "operatorType": "Filter",
+      "predicates": [{ "attribute": "value", "condition": ">", "value": "1" }]
+    },
+    {
+      "operatorID": "Sort-1",
+      "operatorType": "Sort",
+      "attributes": [{ "attribute": "value", "sortPreference": "DESC" }]
+    },
+    {
+      "operatorID": "Limit-1",
+      "operatorType": "Limit",
+      "limit": 10
+    },
+    {
+      "operatorID": "BarChart-1",
+      "operatorType": "BarChart",
+      "value": "value",
+      "fields": "category",
+      "horizontalOrientation": false,
+      "categoryColumn": "No Selection"
+    }
+  ],
+  "links": [
+    {
+      "fromOpId": "CSVFileScan-1",
+      "fromPortId": { "id": 0, "internal": false },
+      "toOpId": "Filter-1",
+      "toPortId": { "id": 0, "internal": false }
+    },
+    {
+      "fromOpId": "Filter-1",
+      "fromPortId": { "id": 0, "internal": false },
+      "toOpId": "Sort-1",
+      "toPortId": { "id": 0, "internal": false }
+    },
+    {
+      "fromOpId": "Sort-1",
+      "fromPortId": { "id": 0, "internal": false },
+      "toOpId": "Limit-1",
+      "toPortId": { "id": 0, "internal": false }
+    },
+    {
+      "fromOpId": "Limit-1",
+      "fromPortId": { "id": 0, "internal": false },
+      "toOpId": "BarChart-1",
+      "toPortId": { "id": 0, "internal": false }
+    }
+  ],
+  "opsToViewResult": ["BarChart-1"],
+  "opsToReuseResult": []
+}
