@@ -47,15 +47,15 @@ class StateSpec extends AnyFlatSpec {
     assert(decoded.values("bool_false") == false)
   }
 
-  it should "drop null entries during JSON serialization" in {
-    // The shared `objectMapper` is configured with `Include.NON_NULL`, so
-    // null values are stripped before they hit the wire. Document the
-    // behavior here so callers know they cannot transport an explicit null
-    // through a State -- Python's serializer keeps nulls but Scala does not.
-    val original = State(Map("present" -> "value", "absent" -> null))
+  it should "keep null entries during JSON serialization, as the Python serializer does" in {
+    // The shared `objectMapper` is configured with `Include.NON_NULL`, which drops a null map
+    // value. A State keeps it, nested ones too: a loop variable set to Python's None
+    // (`prev = None`) must still be there after a JVM operator in the loop body sends the state on.
+    val original = State(
+      Map("present" -> "value", "absent" -> null, "nested" -> Map("inner" -> null))
+    )
     val decoded = State.fromJson(original.toJson)
-    assert(decoded.values.keySet == Set("present"))
-    assert(decoded.values("present") == "value")
+    assert(decoded == original)
   }
 
   it should "json-round-trip byte arrays via the bytes type marker" in {

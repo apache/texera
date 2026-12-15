@@ -19,14 +19,11 @@
 
 package org.apache.texera.auth
 
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables.USER_LAST_ACTIVE_TIME
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
-import org.scalatest.BeforeAndAfterAll
 import org.scalatest.concurrent.Eventually
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 import org.scalatest.time.{Millis, Seconds, Span}
 
 import java.time.{Duration, Instant, OffsetDateTime, ZoneOffset}
@@ -38,12 +35,7 @@ import java.util.concurrent.{
 }
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 
-class UserActivityTrackerSpec
-    extends AnyFlatSpec
-    with Matchers
-    with Eventually
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+class UserActivityTrackerSpec extends DatabaseFlatSpec() with Eventually {
 
   // Synchronous executor: runnable runs on the calling thread, so the
   // test can observe upsert invocations deterministically.
@@ -114,8 +106,7 @@ class UserActivityTrackerSpec
   implicit override val patienceConfig: PatienceConfig =
     PatienceConfig(timeout = Span(20, Seconds), interval = Span(50, Millis))
 
-  override def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
+  override protected def onBeforeAll(): Unit = {
     val userDao = new UserDao(getDSLContext.configuration())
     // user_last_active_time.uid is a FK onto "user"(uid), so every fixture uid needs a
     // parent row.
@@ -140,8 +131,6 @@ class UserActivityTrackerSpec
       )
       .execute()
   }
-
-  override def afterAll(): Unit = closeConnectionPool()
 
   private def readLastActive(uid: Integer): Option[Instant] =
     Option(
