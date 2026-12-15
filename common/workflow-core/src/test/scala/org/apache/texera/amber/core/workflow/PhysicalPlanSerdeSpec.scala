@@ -557,6 +557,11 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       lacking(_.update(_.operators(3).optionalOutputPartitionRule := None)) ==
         "The plan has no output partition rule of operator udf-main."
     )
+    // the rule is there, but it is none of the three
+    assert(
+      rejectionWith(""""keepKeyedInput":{}""", "") ==
+        "The plan has no output partition rule of operator agg-localAgg."
+    )
     assert(
       lacking(
         _.update(_.operators(3).outputPartitionRule.fixed := StoredPartitionInfo.defaultInstance)
