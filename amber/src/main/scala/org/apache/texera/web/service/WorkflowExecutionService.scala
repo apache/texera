@@ -63,6 +63,8 @@ object WorkflowExecutionService {
     *
     * @param mountPointOf where this unit mounts the repository of a locator
     * @throws IllegalArgumentException if `json` is not a plan that this version can execute
+    * @throws IllegalStateException if a UDF reads a dataset or model, and this unit has no
+    *                               directory to mount them in
     */
   def deserializePlan(
       json: String,
