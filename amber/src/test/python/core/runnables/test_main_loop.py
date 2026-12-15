@@ -2843,6 +2843,9 @@ class TestMainLoop:
 
         def run_operator():
             state = manager.get_input_state()
+            if state is None:
+                # A channel starts: the operator sends no state of its own.
+                return
             try:
                 executor.register_state(state, manager.current_input_loop_counter)
                 manager.current_output_state = executor.process_state(
@@ -3385,17 +3388,24 @@ class TestMainLoop:
         assert saved == State({"i": 1, "x": 1, "seen": 2})
 
     def _run_dependee_worker(
-        self, monkeypatch, executor, port_zero, port_one, errors=None
+        self,
+        monkeypatch,
+        executor,
+        port_zero,
+        port_one,
+        errors=None,
+        start_channel=False,
     ):
         """Run ``executor`` as the engine runs an operator whose input port 1
         depends on its port 0, on one worker with its real OutputManager: the
         frames ``port_zero`` arrive on port 0 while the worker has no output
         port; then the worker gets its output port and the partitioning to one
-        downstream worker, and the frames ``port_one`` arrive on port 1. The
-        worker registers each state and runs process_state on it, as the
-        DataProcessor does. Return the state frames it sends in each phase.
-        The messages of the errors the worker reports go to ``errors``;
-        without that list, it must report none."""
+        downstream worker, and the frames ``port_one`` arrive on port 1, after
+        port 1's channel starts when ``start_channel``. The worker registers
+        each state and runs process_state on it, as the DataProcessor does.
+        Return the state frames it sends in each phase. The messages of the
+        errors the worker reports go to ``errors``; without that list, it must
+        report none."""
         output_queue = InternalQueue()
         runtime = MainLoop("Worker:WF7-join-main-0", InternalQueue(), output_queue)
 
@@ -3447,6 +3457,9 @@ class TestMainLoop:
                     ),
                 ),
             )
+            if start_channel:
+                runtime.context.current_input_channel_id = channels[1]
+                runtime._process_start_channel()
             deliver(channels[1], port_one)
             second_phase = sent()
             self._reported(runtime, errors)
@@ -3499,32 +3512,57 @@ class TestMainLoop:
             repr(State({"i": 0, "score": float("nan")}))
         ]
 
-    def test_a_name_added_only_on_the_port_read_first_is_read_but_not_sent_on(
+    def test_a_name_added_only_on_the_port_read_first_is_sent_on_when_port_one_starts(
         self, monkeypatch
     ):
         # An operator on the branch into port 0 added half to the loop's
         # state; port 1 gets Loop Start's state only. The worker reads half,
-        # which it registered on port 0, but what it sends on is the state
-        # that arrived on port 1, without half.
+        # which it registered on port 0. What it sent from port 0 goes on when
+        # port 1's channel starts, half included, ahead of what it sends from
+        # port 1.
         executor = RecordingOperator()
         loop_start = StateFrame(State({"i": 0, "lr": 8}), 0, "loop")
         added = StateFrame(State({"i": 0, "lr": 8, "half": 4}), 0, "loop")
 
-        _, second_phase = self._run_dependee_worker(
-            monkeypatch, executor, [loop_start, added], [loop_start]
+        first_phase, second_phase = self._run_dependee_worker(
+            monkeypatch, executor, [loop_start, added], [loop_start], start_channel=True
         )
 
         assert executor.loop_variables["half"] == 4
-        assert [frame.frame for frame in second_phase] == [{"i": 0, "lr": 8}]
+        assert first_phase == []
+        assert [frame.frame for frame in second_phase] == [
+            {"i": 0, "lr": 8},
+            {"i": 0, "lr": 8, "half": 4},
+            {"i": 0, "lr": 8},
+        ]
 
-    def test_what_process_state_adds_before_the_output_ports_is_not_held(
+    def test_a_loops_state_that_reaches_only_the_port_read_first_goes_on_when_port_one_starts(
         self, monkeypatch
     ):
-        # What the worker sends while it has no output port reaches no one,
-        # so the names process_state adds to a loop's state then are not
-        # held: on the next port, process_state may give them another value,
-        # which goes on. Here process_state reports how often it ran, as one
-        # that reports what the worker has seen so far would.
+        # Loop Start's state reaches only port 0, and port 1 gets rows from
+        # outside the loop, as a join's probe side may. The worker sends the
+        # state on, with its loop envelope, when port 1's channel starts.
+        # Without it, Loop End would get no state of the loop, and the loop
+        # would stop after its first iteration.
+        loop_start = StateFrame(State({"i": 0, "lr": 8}), 1, "outer")
+
+        first_phase, second_phase = self._run_dependee_worker(
+            monkeypatch, RecordingOperator(), [loop_start], [], start_channel=True
+        )
+
+        assert first_phase == []
+        assert [
+            (frame.frame, frame.loop_counter, frame.loop_start_id)
+            for frame in second_phase
+        ] == [({"i": 0, "lr": 8}, 1, "outer")]
+
+    def test_what_process_state_adds_before_the_output_ports_is_held(self, monkeypatch):
+        # What the worker sends while it has no output port goes on once it
+        # has one, so the names process_state adds to a loop's state then are
+        # held: on the next port, process_state giving one of them another
+        # value fails, naming it, and sends nothing. Here process_state
+        # reports how often it ran, as one that reports what the worker has
+        # seen so far would.
         class Counting(UDFOperatorV2):
             def __init__(self):
                 super().__init__()
@@ -3538,13 +3576,14 @@ class TestMainLoop:
                 yield tuple_
 
         loop_start = StateFrame(State({"i": 0, "lr": 8}), 0, "loop")
+        errors = []
 
         first_phase, second_phase = self._run_dependee_worker(
-            monkeypatch, Counting(), [loop_start], [loop_start]
+            monkeypatch, Counting(), [loop_start], [loop_start], errors
         )
 
-        assert first_phase == []
-        assert [frame.frame for frame in second_phase] == [{"i": 0, "lr": 8, "runs": 2}]
+        assert errors == [self._change("runs", 1, 2)]
+        assert first_phase == [] and second_phase == []
 
     def test_two_values_of_a_name_on_a_two_input_workers_two_ports_fail(
         self, monkeypatch
