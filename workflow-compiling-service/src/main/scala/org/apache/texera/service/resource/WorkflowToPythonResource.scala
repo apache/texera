@@ -30,7 +30,7 @@ import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.{OperatorIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.apache.texera.common.compiler.model.{LogicalPlan, LogicalPlanPojo}
-import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 import org.apache.texera.amber.operator.StandaloneHelpers
 import org.apache.texera.amber.translator.WorkflowToPythonTranslator
 import org.apache.texera.auth.SessionUser
@@ -114,7 +114,7 @@ class WorkflowToPythonResource extends LazyLogging {
     try {
       new WorkflowCompiler(
         new WorkflowContext(workflowId = WorkflowIdentity(0)),
-        CompileFor.Editing(FileResolver.forUser(uid))
+        CompilationMode.Editing(FileResolver.forUser(uid))
       ).compile(logicalPlanPojo).operatorIdToOutputSchemas
     } catch {
       case e: Exception =>

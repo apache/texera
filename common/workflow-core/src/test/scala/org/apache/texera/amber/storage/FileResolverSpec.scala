@@ -621,14 +621,14 @@ class FileResolverSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexer
 
   it should "treat a version that the user may not read like one that does not exist" in {
     val resolver = FileResolver.repositoryVersionResolverForUser(otherUser.getUid)
-    def refusal(versionPath: String): String =
+    def failureMessage(versionPath: String): String =
       intercept[FileNotFoundException](resolver.resolve(versionPath)).getMessage
         .replace(versionPath, "")
-    val missing = refusal("/dataset/test_user@test.com/no_such_dataset/v1")
-    assert(refusal("/dataset/test_user@test.com/private_dataset/v1") == missing)
+    val missing = failureMessage("/dataset/test_user@test.com/no_such_dataset/v1")
+    assert(failureMessage("/dataset/test_user@test.com/private_dataset/v1") == missing)
     assert(
-      refusal("/model/test_user@test.com/private_model/v1") ==
-        refusal("/model/test_user@test.com/no_such_model/v1")
+      failureMessage("/model/test_user@test.com/private_model/v1") ==
+        failureMessage("/model/test_user@test.com/no_such_model/v1")
     )
   }
 

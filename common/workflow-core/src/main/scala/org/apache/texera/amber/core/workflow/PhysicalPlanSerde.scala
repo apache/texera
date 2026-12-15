@@ -41,38 +41,41 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.IteratorHasAsScala
 
 /**
-  * Writes the plan of an execution as text, and reads it back as the same plan.
+  * Serializes the plan of an execution to JSON, and deserializes the JSON to the same plan.
   *
-  * The text is JSON in the format of storedplan.proto, and a plan is always written as the same
-  * text. It can hold a password, for example of a SQL source, so it must not be logged.
+  * The JSON has the format of the messages in storedplan.proto, and a plan always serializes to
+  * the same JSON. The JSON can hold a password, for example of a SQL source, so it must not be
+  * logged.
   *
-  * Reading is strict, because the plan can come from another version of Texera. A plan in another
-  * version of the format, one with a field that the format does not have, and one that lacks
-  * something or contradicts itself are refused with an IllegalArgumentException that says why.
+  * Deserialization is strict, because the JSON can come from another version of Texera. A plan in
+  * another version of the format, one with a field that the format does not have, and one that
+  * lacks something or contradicts itself are rejected with an IllegalArgumentException that says
+  * why.
   *
-  * A plan that was read back can be executed, but not compiled further: each port has its schema,
-  * but the functions that derived the schemas are not in the text.
+  * A deserialized plan can be executed, but not compiled further: each port has its schema, but
+  * the functions that derived the schemas are not serialized.
   */
-object PhysicalPlanCodec {
+object PhysicalPlanSerde {
 
-  /** The version of the format that is written, and the only one that is read. */
+  /** The version of the format that is serialized, and the only one that is deserialized. */
   val FormatVersion: Int = 1
 
   /**
-    * The most bytes that a plan can have. It travels as one string in a JSON request, and a JSON
-    * reader takes strings of up to 20 million characters. This is room for schemas with about
-    * 250,000 attributes together.
+    * The most bytes that the JSON of a plan can have. It is meant to be sent as one string in a
+    * JSON request, and a JSON reader takes strings of up to 20 million characters. This is room for
+    * schemas with about 250,000 attributes together.
     */
   val MaxPlanBytes: Int = 16 * 1024 * 1024
 
   // The default of PhysicalOp would copy the input schemas to the output ports.
   private val noSchemaPropagation: SchemaPropagationFunc = SchemaPropagationFunc(_ =>
     throw new UnsupportedOperationException(
-      "The schemas of a plan that was read back cannot be derived again."
+      "The schemas of a deserialized plan cannot be derived again."
     )
   )
 
-  // As json4s reads JSON, but refusing a field that an object has twice, and text after the plan.
+  // Parses JSON as json4s does, but rejects a field that an object has twice, and anything after
+  // the plan.
   private val jsonReader = JsonMethods.mapper
     .readerFor(classOf[JValue])
     .`with`(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
@@ -81,58 +84,80 @@ object PhysicalPlanCodec {
   // How the messages of the JSON parser quote a value: as (JString(secret)), or after a colon.
   private val quotedValue = raw"(?s)\(?J[A-Z]\w+\(.*\)|(?<=(int\d\d|numeric) value: ).*".r
 
+  /**
+    * The JSON of `executionPlan`.
+    *
+    * @throws IllegalArgumentException if the plan is not complete (see [[toProto]]), or its JSON
+    *                                  has more than [[MaxPlanBytes]] bytes
+    */
+  def serialize(executionPlan: ExecutionPlan): String = toJson(toProto(executionPlan))
+
+  /**
+    * The plan that `json` holds.
+    *
+    * @throws IllegalArgumentException if `json` is not a plan in version [[FormatVersion]] of the
+    *                                  format, or the plan is incomplete or contradicts itself
+    */
+  def deserialize(json: String): ExecutionPlan = fromProto(fromJson(json))
+
+  /** `stored` as JSON. */
   def toJson(stored: StoredPhysicalPlan): String = {
     val json = JsonFormat.toJsonString(stored)
     val bytes = json.getBytes(UTF_8).length
     if (bytes > MaxPlanBytes) {
-      refuse(s"The plan has $bytes bytes, but a plan can have at most $MaxPlanBytes.")
+      reject(s"The plan has $bytes bytes, but a plan can have at most $MaxPlanBytes.")
     }
     json
   }
 
+  /** The message that `json` holds. Nothing is checked here but the format and its version. */
   def fromJson(json: String): StoredPhysicalPlan = {
     val value =
       try jsonReader.readValue[JValue](json)
       catch {
-        case e: JsonProcessingException => refuse(s"The plan is not JSON: ${e.getMessage}", e)
+        case e: JsonProcessingException => reject(s"The plan is not JSON: ${e.getMessage}", e)
       }
     val fields = value match {
       case JObject(fields) => fields.toMap
-      case _               => refuse("The plan is not a JSON object.")
+      case _               => reject("The plan is not a JSON object.")
     }
-    // First, so that a plan in another version is refused for its version, not for a field of it.
+    // First, so that a plan in another version is rejected for its version, not for a field of it.
     fields.get("formatVersion") match {
       case Some(JInt(version)) if version == FormatVersion =>
       case Some(JInt(version)) =>
-        refuse(s"The plan is in format version $version, but only version $FormatVersion is read.")
-      case _ => refuse("The plan does not say which format version it is in.")
+        reject(
+          s"The plan is in format version $version, but only version $FormatVersion is supported."
+        )
+      case _ => reject("The plan does not say which format version it is in.")
     }
     try JsonFormat.fromJson[StoredPhysicalPlan](value)
     catch {
       // Without the exception as the cause, because its message can quote a value of the plan.
       case e: JsonFormatException =>
         val reason = quotedValue.replaceAllIn(e.getMessage, "...")
-        refuse(s"The plan is not in the format of version $FormatVersion: $reason")
+        reject(s"The plan is not in the format of version $FormatVersion: $reason")
     }
   }
 
-  // ----- writing -----
+  // ----- to protobuf -----
 
   /**
+    * The message of `executionPlan`.
+    *
     * @throws IllegalArgumentException if the plan is not complete: a port has no schema, or an
     *                                  operator lacks an attribute to partition on
     */
-  def encode(execution: ExecutionPlan): StoredPhysicalPlan = {
-    val ExecutionPlan(context, plan) = execution
+  def toProto(executionPlan: ExecutionPlan): StoredPhysicalPlan = {
+    val ExecutionPlan(context, plan) = executionPlan
     val schemas = mutable.LinkedHashMap.empty[StoredSchema, Int]
     val operators = plan.operators.toSeq
       .sortBy(_.id.toProtoString)
-      .map(encodeOperator(context, schema => schemas.getOrElseUpdate(schema, schemas.size)))
+      .map(operatorToProto(context, schema => schemas.getOrElseUpdate(schema, schemas.size)))
     StoredPhysicalPlan(
       formatVersion = FormatVersion,
       workflowId = Some(context.workflowId),
       executionId = Some(context.executionId),
-      settings = Some(encodeSettings(context.workflowSettings)),
+      settings = Some(settingsToProto(context.workflowSettings)),
       warehouse = context.warehouse,
       schemas = schemas.keys.toSeq,
       operators = operators,
@@ -140,22 +165,22 @@ object PhysicalPlanCodec {
     )
   }
 
-  private def encodeSettings(settings: WorkflowSettings): StoredWorkflowSettings =
+  private def settingsToProto(settings: WorkflowSettings): StoredWorkflowSettings =
     StoredWorkflowSettings(
       dataTransferBatchSize = settings.dataTransferBatchSize,
       executionMode = StoredWorkflowSettings.ExecutionMode
         .fromName(settings.executionMode.name)
-        .getOrElse(refuse(s"The format has no execution mode ${settings.executionMode}.")),
+        .getOrElse(reject(s"The format has no execution mode ${settings.executionMode}.")),
       outputPortsNeedingStorage = settings.outputPortsNeedingStorage.toSeq.sortBy(_.toProtoString)
     )
 
   /** @param positionOf where a schema is in the plan's list of schemas */
-  private def encodeOperator(context: WorkflowContext, positionOf: StoredSchema => Int)(
+  private def operatorToProto(context: WorkflowContext, positionOf: StoredSchema => Int)(
       op: PhysicalOp
   ): StoredPhysicalOp = {
     val name = show(op.id)
     if (op.workflowId != context.workflowId || op.executionId != context.executionId) {
-      refuse(s"Operator $name belongs to another execution than the plan.")
+      reject(s"Operator $name belongs to another execution than the plan.")
     }
     StoredPhysicalOp(
       id = Some(op.id),
@@ -167,22 +192,22 @@ object PhysicalPlanCodec {
         case Some(RoundRobinPreference) => StoredLocation.ROUND_ROBIN
       },
       partitionRequirement = op.partitionRequirement.map(required =>
-        StoredPartitionRequirement(required.map(encodePartition(name)))
+        StoredPartitionRequirement(required.map(partitionToProto(name)))
       ),
       outputPartitionRule = Some(StoredPartitionRule(op.outputPartitionRule match {
         case PartitionRule.FirstInput       => Rule.FirstInput(Empty())
         case PartitionRule.KeepKeyedInput   => Rule.KeepKeyedInput(Empty())
-        case PartitionRule.Fixed(partition) => Rule.Fixed(encodePartition(name)(partition))
+        case PartitionRule.Fixed(partition) => Rule.Fixed(partitionToProto(name)(partition))
       })),
       inputPorts = op.inputPorts.values.toSeq.map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id, input = true))
-          StoredInputPort(Some(port), Some(positionOf(encodeSchema(name, schema))))
+          StoredInputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
       },
       outputPorts = op.outputPorts.values.toSeq.map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id))
-          StoredOutputPort(Some(port), Some(positionOf(encodeSchema(name, schema))))
+          StoredOutputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
       },
       isOneToManyOp = op.isOneToManyOp,
       requiresMaterializedExecution = op.requiresMaterializedExecution,
@@ -194,10 +219,10 @@ object PhysicalPlanCodec {
     )
   }
 
-  private def encodePartition(operator: String)(partition: PartitionInfo): StoredPartitionInfo = {
+  private def partitionToProto(operator: String)(partition: PartitionInfo): StoredPartitionInfo = {
     // A key that the user did not select is null.
     def selected(names: List[String]): List[String] =
-      if (names.contains(null)) refuse(s"Operator $operator lacks an attribute to partition on.")
+      if (names.contains(null)) reject(s"Operator $operator lacks an attribute to partition on.")
       else names
     StoredPartitionInfo(partition match {
       case HashPartition(names) => Kind.Hash(StoredHashPartition(selected(names)))
@@ -210,24 +235,24 @@ object PhysicalPlanCodec {
     })
   }
 
-  private def encodeSchema(port: String, schema: Either[Throwable, Schema]): StoredSchema =
+  private def schemaToProto(port: String, schema: Either[Throwable, Schema]): StoredSchema =
     StoredSchema(
       schema
-        .fold(error => refuse(s"The $port has no schema: ${error.getMessage}", error), identity)
+        .fold(error => reject(s"The $port has no schema: ${error.getMessage}", error), identity)
         .attributes
         .map { attribute =>
           StoredAttribute(
             attribute.getName,
             StoredAttribute.AttributeType
               .fromName(attribute.getType.name)
-              .getOrElse(refuse(s"The format has no attribute type ${attribute.getType.name}."))
+              .getOrElse(reject(s"The format has no attribute type ${attribute.getType.name}."))
           )
         }
     )
 
   /**
     * The links in an order that has those of each port as the port lists them, so that each port
-    * lists them the same way when the plan is read back.
+    * lists them the same way when the plan is deserialized.
     */
   private def linksInPortOrder(plan: PhysicalPlan): Seq[PhysicalLink] = {
     val order = new DirectedAcyclicGraph[PhysicalLink, DefaultEdge](classOf[DefaultEdge])
@@ -241,56 +266,58 @@ object PhysicalPlanCodec {
     new TopologicalOrderIterator(order, byName).asScala.toSeq
   }
 
-  // ----- reading -----
+  // ----- from protobuf -----
 
   /**
+    * The plan that `stored` holds.
+    *
     * @throws IllegalArgumentException if the plan is incomplete or contradicts itself
     */
-  def decode(stored: StoredPhysicalPlan): ExecutionPlan = {
+  def fromProto(stored: StoredPhysicalPlan): ExecutionPlan = {
     val context = new WorkflowContext(
       workflowId = needed(stored.workflowId, "id of its workflow"),
       executionId = needed(stored.executionId, "id of its execution"),
-      workflowSettings = decodeSettings(needed(stored.settings, "settings")),
+      workflowSettings = settingsFromProto(needed(stored.settings, "settings")),
       warehouse = stored.warehouse
     )
-    if (stored.operators.isEmpty) refuse("The plan has no operators.")
-    val schemas = stored.schemas.map(decodeSchema)
-    val operators = stored.operators.map(decodeOperator(context, stored.links, schemas))
+    if (stored.operators.isEmpty) reject("The plan has no operators.")
+    val schemas = stored.schemas.map(schemaFromProto)
+    val operators = stored.operators.map(operatorFromProto(context, stored.links, schemas))
     requireOnce(operators.map(_.id))(id => s"operator ${show(id)}")
     requireOnce(stored.links)(link => s"link ${show(link)}")
     val plan = PhysicalPlan(operators.toSet, stored.links.toSet)
     requireConsistentPorts(plan, context.workflowSettings)
     try plan.dag
     catch {
-      case e: IllegalArgumentException => refuse("The links of the plan form a cycle.", e)
+      case e: IllegalArgumentException => reject("The links of the plan form a cycle.", e)
     }
     ExecutionPlan(context, plan)
   }
 
-  private def decodeSettings(stored: StoredWorkflowSettings): WorkflowSettings = {
+  private def settingsFromProto(stored: StoredWorkflowSettings): WorkflowSettings = {
     if (stored.dataTransferBatchSize < 1) {
-      refuse(s"The plan has a batch size of ${stored.dataTransferBatchSize}, but needs at least 1.")
+      reject(s"The plan has a batch size of ${stored.dataTransferBatchSize}, but needs at least 1.")
     }
     WorkflowSettings(
       dataTransferBatchSize = stored.dataTransferBatchSize,
       executionMode = ExecutionMode.values
         .find(_.name == stored.executionMode.name)
-        .getOrElse(refuse(s"The plan has no execution mode, but ${stored.executionMode}.")),
+        .getOrElse(reject(s"The plan has no execution mode, but ${stored.executionMode}.")),
       outputPortsNeedingStorage = stored.outputPortsNeedingStorage.toSet
     )
   }
 
-  private def decodeOperator(
+  private def operatorFromProto(
       context: WorkflowContext,
       links: Seq[PhysicalLink],
       schemas: Seq[Schema]
   )(stored: StoredPhysicalOp): PhysicalOp = {
     val id = needed(stored.id, "id of an operator")
     val name = show(id)
-    if (stored.opExecInitInfo.isEmpty) refuse(s"The plan has no executor of operator $name.")
+    if (stored.opExecInitInfo.isEmpty) reject(s"The plan has no executor of operator $name.")
     stored.suggestedWorkerNum
       .filter(_ < 1)
-      .foreach(count => refuse(s"Operator $name has $count workers, but needs at least 1."))
+      .foreach(count => reject(s"Operator $name has $count workers, but needs at least 1."))
     def schemaOf(port: GlobalPortIdentity, position: Option[Int]): Either[Throwable, Schema] =
       Right(needed(position.flatMap(schemas.lift), s"schema of the ${show(port)}"))
     val inputPorts = stored.inputPorts.map { input =>
@@ -302,7 +329,7 @@ object PhysicalPlanCodec {
       val port = needed(output.port, s"id of an output port of operator $name")
       val schema = schemaOf(GlobalPortIdentity(id, port.id), output.schema)
       if (port.mode.isUnrecognized) {
-        refuse(
+        reject(
           s"Output port ${show(port.id)} of operator $name has no known mode, but ${port.mode}."
         )
       }
@@ -322,10 +349,10 @@ object PhysicalPlanCodec {
         case StoredLocation.PREFER_COORDINATOR => Some(PreferCoordinator)
         case StoredLocation.ROUND_ROBIN        => Some(RoundRobinPreference)
         case other =>
-          refuse(s"Operator $name has no known location preference, but $other.")
+          reject(s"Operator $name has no known location preference, but $other.")
       },
       partitionRequirement = stored.partitionRequirement
-        .map(_.partition.map(decodePartition(s"partition requirement of operator $name")))
+        .map(_.partition.map(partitionFromProto(s"partition requirement of operator $name")))
         .toList,
       outputPartitionRule = needed(
         stored.outputPartitionRule,
@@ -334,8 +361,8 @@ object PhysicalPlanCodec {
         case Rule.FirstInput(_)     => PartitionRule.FirstInput
         case Rule.KeepKeyedInput(_) => PartitionRule.KeepKeyedInput
         case Rule.Fixed(partition) =>
-          PartitionRule.Fixed(decodePartition(s"output partition of operator $name")(partition))
-        case Rule.Empty => refuse(s"The plan has no output partition rule of operator $name.")
+          PartitionRule.Fixed(partitionFromProto(s"output partition of operator $name")(partition))
+        case Rule.Empty => reject(s"The plan has no output partition rule of operator $name.")
       },
       inputPorts = inputPorts.toMap,
       outputPorts = outputPorts.toMap,
@@ -352,7 +379,7 @@ object PhysicalPlanCodec {
     )
   }
 
-  private def decodePartition(what: String)(stored: StoredPartitionInfo): PartitionInfo =
+  private def partitionFromProto(what: String)(stored: StoredPartitionInfo): PartitionInfo =
     stored.kind match {
       case Kind.Hash(hash) => HashPartition(hash.attributeNames.toList)
       // not RangePartition.apply, which makes a range on no attribute an UnknownPartition
@@ -362,15 +389,15 @@ object PhysicalPlanCodec {
       case Kind.OneToOne(_)  => OneToOnePartition()
       case Kind.Broadcast(_) => BroadcastPartition()
       case Kind.Unknown(_)   => UnknownPartition()
-      case Kind.Empty        => refuse(s"The plan has no $what.")
+      case Kind.Empty        => reject(s"The plan has no $what.")
     }
 
-  private def decodeSchema(stored: StoredSchema): Schema =
+  private def schemaFromProto(stored: StoredSchema): Schema =
     Schema(stored.attributes.toList.map { attribute =>
       val attributeType = AttributeType.values
         .find(_.name == attribute.attributeType.name)
         .getOrElse(
-          refuse(
+          reject(
             s"The plan has no type of the attribute ${attribute.attributeName}, but " +
               s"${attribute.attributeType}."
           )
@@ -396,7 +423,7 @@ object PhysicalPlanCodec {
         .map(GlobalPortIdentity(op.id, _, input = true))
     )
     def requireNone(ports: Set[GlobalPortIdentity])(message: String => String): Unit =
-      ports.map(show).minOption.foreach(port => refuse(message(port)))
+      ports.map(show).minOption.foreach(port => reject(message(port)))
 
     requireNone(linkedInputs ++ awaited ++ linkedOutputs -- inputs -- outputs)(port =>
       s"The plan names the $port, but has no such port."
@@ -408,7 +435,7 @@ object PhysicalPlanCodec {
     plan.links.foreach { link =>
       val (_, _, sent) = plan.getOperator(link.fromOpId).outputPorts(link.fromPortId)
       val (_, _, received) = plan.getOperator(link.toOpId).inputPorts(link.toPortId)
-      if (sent != received) refuse(s"The ports of the link ${show(link)} have different schemas.")
+      if (sent != received) reject(s"The ports of the link ${show(link)} have different schemas.")
     }
   }
 
@@ -416,10 +443,10 @@ object PhysicalPlanCodec {
     items
       .diff(items.distinct)
       .headOption
-      .foreach(item => refuse(s"The plan has the ${show(item)} twice."))
+      .foreach(item => reject(s"The plan has the ${show(item)} twice."))
 
   private def needed[A](part: Option[A], what: String): A =
-    part.getOrElse(refuse(s"The plan has no $what."))
+    part.getOrElse(reject(s"The plan has no $what."))
 
   // ----- messages -----
 
@@ -434,6 +461,6 @@ object PhysicalPlanCodec {
   private def show(link: PhysicalLink): String =
     s"${show(link.fromOpId)}[${show(link.fromPortId)}] -> ${show(link.toOpId)}[${show(link.toPortId)}]"
 
-  private def refuse(message: String, cause: Throwable = null): Nothing =
+  private def reject(message: String, cause: Throwable = null): Nothing =
     throw new IllegalArgumentException(message, cause)
 }

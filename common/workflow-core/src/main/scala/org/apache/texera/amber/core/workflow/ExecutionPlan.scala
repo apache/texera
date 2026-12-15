@@ -21,6 +21,6 @@ package org.apache.texera.amber.core.workflow
 
 /**
   * An execution as the engine gets it: the physical plan, and the workflow, the settings and the
-  * warehouse that it is executed with. [[PhysicalPlanCodec]] writes it as text and reads it back.
+  * warehouse that it is executed with. [[PhysicalPlanSerde]] serializes and deserializes it.
   */
 final case class ExecutionPlan(context: WorkflowContext, plan: PhysicalPlan)

@@ -30,21 +30,21 @@ class RepositoryMountsSpec extends AnyFlatSpec {
     assert(RepositoryMounts.parseLocator("a.b_c-D:0.1") == (("a.b_c-D", "0.1")))
   }
 
-  it should "refuse a locator that does not name a repository and a commit" in {
+  it should "reject a locator that does not name a repository and a commit" in {
     Seq(null, "", ":", "dataset-1", "dataset-1:", ":abc", "a:b:c", "a b:c", "a:b\n")
-      .foreach(assertRefused)
+      .foreach(assertRejected)
   }
 
-  it should "refuse a locator that could leave the directory that it is mounted in" in {
+  it should "reject a locator that could leave the directory that it is mounted in" in {
     Seq("..:abc", "dataset-1:..", "../x:abc", "dataset-1:../../etc", "/etc:abc", "a/b:c", "-x:y")
-      .foreach(assertRefused)
+      .foreach(assertRejected)
   }
 
-  it should "refuse to name no repository" in {
+  it should "reject to name no repository" in {
     assertThrows[IllegalArgumentException](RepositoryMounts(Set.empty))
   }
 
-  private def assertRefused(locator: String): Unit =
+  private def assertRejected(locator: String): Unit =
     withClue(s"$locator: ") {
       assertThrows[IllegalArgumentException](RepositoryMounts.parseLocator(locator))
       assertThrows[IllegalArgumentException](RepositoryMounts(Set("dataset-1:abc", locator)))

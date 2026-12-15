@@ -99,13 +99,13 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   private def newContext(): WorkflowContext =
     new WorkflowContext(workflowId = WorkflowIdentity(0))
 
-  // Every plan that is compiled here must also read back from its text as it was, but for one
-  // without operators, which cannot be executed.
+  // Every plan that is compiled here must also be the same after it is serialized and
+  // deserialized, but for one without operators, which cannot be executed.
   private def newCompiler(
-      purpose: CompileFor,
+      mode: CompilationMode,
       context: WorkflowContext = newContext()
   ): WorkflowCompiler =
-    new WorkflowCompiler(context, purpose) {
+    new WorkflowCompiler(context, mode) {
       override def compile(logicalPlanPojo: LogicalPlanPojo): WorkflowCompilationResult = {
         val result = super.compile(logicalPlanPojo)
         result.executionPlan
@@ -119,7 +119,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   private def newCompiler(): WorkflowCompiler = newCompiler(TestOperators.fixtureFileResolver)
 
   private def newCompiler(fileResolver: ScanFileResolver): WorkflowCompiler =
-    newCompiler(CompileFor.Editing(fileResolver))
+    newCompiler(CompilationMode.Editing(fileResolver))
 
   private def csvOp(fileName: String): CSVScanSourceOpDesc = {
     val op = new CSVScanSourceOpDesc()
@@ -1047,7 +1047,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       repositories: RepositoryVersionResolver = _ => fail("no operator names a dataset or model"),
       context: WorkflowContext = newContext()
   ): WorkflowCompiler =
-    newCompiler(CompileFor.Execution(TestOperators.fixtureFileResolver, repositories), context)
+    newCompiler(CompilationMode.Execution(TestOperators.fixtureFileResolver, repositories), context)
 
   private def udfReading(versionPath: String): PythonUDFOpDescV2 = {
     val dataset = new UiUDFParameter

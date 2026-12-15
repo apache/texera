@@ -25,7 +25,7 @@ import io.dropwizard.auth.Auth
 import jakarta.annotation.security.RolesAllowed
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.{Consumes, POST, Path, Produces}
-import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.tuple.Attribute
@@ -74,7 +74,7 @@ class WorkflowCompilationResource extends LazyLogging {
 
     // Compile the pojo using WorkflowCompiler
     val compilationResult =
-      new WorkflowCompiler(context, CompileFor.Editing(FileResolver.forUser(user.getUid)))
+      new WorkflowCompiler(context, CompilationMode.Editing(FileResolver.forUser(user.getUid)))
         .compile(logicalPlanPojo)
 
     val operatorOutputSchemas = compilationResult.operatorIdToOutputSchemas.map {

@@ -22,7 +22,7 @@ package org.apache.texera.web.service
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanCodec, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanSerde, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
@@ -40,7 +40,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutions
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, WebsocketInput}
-import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 
 import java.net.URI
 import scala.collection.mutable
@@ -56,17 +56,17 @@ object WorkflowExecutionService {
   }
 
   /**
-    * The execution that the text of a plan describes, as this computing unit executes it. The plan
-    * is not made for a particular unit, so the unit adds its own id, which its Python environments
-    * are found by, and the directories that it mounts datasets and models at.
+    * Deserializes a plan for this computing unit to execute. A serialized plan is not made for a
+    * particular unit, so the unit adds its own id, which its Python environments are found by, and
+    * puts into the code of UDFs the directories that it mounts datasets and models at.
     *
-    * @throws IllegalArgumentException if the text is not a plan that this version can execute
+    * @throws IllegalArgumentException if `json` is not a plan that this version can execute
     */
-  def readPlan(text: String, computingUnitId: Option[Int]): ExecutionPlan = {
-    val execution = PhysicalPlanCodec.decode(PhysicalPlanCodec.fromJson(text))
-    execution.context.cuid = computingUnitId
-    val operators = execution.plan.operators.map(UdfRepositoryDirectories.putInto(_))
-    execution.copy(plan = execution.plan.copy(operators = operators))
+  def deserializePlan(json: String, computingUnitId: Option[Int]): ExecutionPlan = {
+    val executionPlan = PhysicalPlanSerde.deserialize(json)
+    executionPlan.context.cuid = computingUnitId
+    val operators = executionPlan.plan.operators.map(UdfRepositoryDirectories.putInto(_))
+    executionPlan.copy(plan = executionPlan.plan.copy(operators = operators))
   }
 }
 
@@ -135,13 +135,13 @@ class WorkflowExecutionService(
     try {
       val compiled = new WorkflowCompiler(
         workflowContext,
-        CompileFor.Execution(FileResolver.forUser(uid), repositories)
+        CompilationMode.Execution(FileResolver.forUser(uid), repositories)
       ).compile(request.logicalPlan)
-      val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
-      // What is executed is the plan that the text holds, and not the one that was compiled. So
-      // the services can make the plan and send it here (#5012).
-      val execution = WorkflowExecutionService.readPlan(plan, workflowContext.cuid)
-      workflow = Workflow(execution.context, compiled.logicalPlan, execution.plan)
+      val planJson = PhysicalPlanSerde.serialize(compiled.executionPlanOrThrow)
+      // The engine executes the deserialized plan, and not the one that was compiled, so that a
+      // service can later compile the plan and send it here (#5012).
+      val executionPlan = WorkflowExecutionService.deserializePlan(planJson, workflowContext.cuid)
+      workflow = Workflow(executionPlan.context, compiled.logicalPlan, executionPlan.plan)
     } catch {
       case err: Throwable =>
         // stop here: `workflow` is still null, so falling through would NPE

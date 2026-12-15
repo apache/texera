@@ -32,7 +32,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{
-  PhysicalPlanCodec,
+  PhysicalPlanSerde,
   PortIdentity,
   WorkflowContext,
   WorkflowSettings
@@ -74,7 +74,7 @@ import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.amber.core.storage.ExecutionResultUris.getResultUriByLogicalPortId
 import org.apache.texera.web.service.{ExecutionResultService, WorkflowExecutionService}
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.common.compiler.{CompileFor, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 
 object TestUtils {
 
@@ -100,16 +100,16 @@ object TestUtils {
       context: WorkflowContext
   ): Workflow = {
     // the scan sources in these tests read fixture files on the local disk
-    val purpose = CompileFor.Execution(
+    val mode = CompilationMode.Execution(
       TestOperators.fixtureFileResolver,
       versionPath => throw new FileNotFoundException(versionPath)
     )
-    val compiled = new WorkflowCompiler(context, purpose)
+    val compiled = new WorkflowCompiler(context, mode)
       .compile(LogicalPlanPojo(operators, links, List(), List()))
-    // As on a computing unit, what the tests execute was written as text and read back.
-    val plan = PhysicalPlanCodec.toJson(PhysicalPlanCodec.encode(compiled.executionPlanOrThrow))
-    val execution = WorkflowExecutionService.readPlan(plan, context.cuid)
-    Workflow(execution.context, compiled.logicalPlan, execution.plan)
+    // As on a computing unit, the tests execute a plan that was serialized and deserialized.
+    val planJson = PhysicalPlanSerde.serialize(compiled.executionPlanOrThrow)
+    val executionPlan = WorkflowExecutionService.deserializePlan(planJson, context.cuid)
+    Workflow(executionPlan.context, compiled.logicalPlan, executionPlan.plan)
   }
 
   /**
