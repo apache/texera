@@ -20,7 +20,7 @@
 package org.apache.texera.web.service
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.FileResolver
+import org.apache.texera.amber.core.storage.{FileResolver, RepositoryMountManager}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanSerde, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
@@ -43,6 +43,7 @@ import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, Websocke
 import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 
 import java.net.URI
+import java.nio.file.Path
 import scala.collection.mutable
 
 object WorkflowExecutionService {
@@ -60,12 +61,18 @@ object WorkflowExecutionService {
     * particular unit, so the unit adds its own id, which its Python environments are found by, and
     * puts into the code of UDFs the directories that it mounts datasets and models at.
     *
+    * @param mountPointOf where this unit mounts the repository of a locator
     * @throws IllegalArgumentException if `json` is not a plan that this version can execute
     */
-  def deserializePlan(json: String, computingUnitId: Option[Int]): ExecutionPlan = {
+  def deserializePlan(
+      json: String,
+      computingUnitId: Option[Int],
+      mountPointOf: String => Path = RepositoryMountManager.mountPointOf
+  ): ExecutionPlan = {
     val executionPlan = PhysicalPlanSerde.deserialize(json)
     executionPlan.context.cuid = computingUnitId
-    val operators = executionPlan.plan.operators.map(UdfRepositoryDirectories.putInto(_))
+    val operators =
+      executionPlan.plan.operators.map(UdfRepositoryDirectories.putInto(_, mountPointOf))
     executionPlan.copy(plan = executionPlan.plan.copy(operators = operators))
   }
 }

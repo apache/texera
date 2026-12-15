@@ -574,6 +574,10 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       lacking(_.update(_.operators(3).inputPorts(0).optionalPort := None)) ==
         "The plan has no id of an input port of operator udf-main."
     )
+    assert(
+      lacking(_.update(_.operators(3).outputPorts(0).optionalPort := None)) ==
+        "The plan has no id of an output port of operator udf-main."
+    )
     Seq(None, Some(-1), Some(stored.schemas.size)).foreach(position =>
       assert(
         lacking(_.update(_.operators(3).outputPorts(0).optionalSchema := position)) ==
@@ -615,6 +619,11 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       contradicting(
         _.update(_.operators(3).inputPorts.modify(ports => ports :+ ports.head))
       ) == "The plan has the input port 0 of operator udf-main twice."
+    )
+    assert(
+      contradicting(
+        _.update(_.operators(3).outputPorts.modify(ports => ports :+ ports.head))
+      ) == "The plan has the output port 0 of operator udf-main twice."
     )
     assert(
       contradicting(_.addLinks(PhysicalLink(udf.id, port1, localAgg.id, port0))) ==
