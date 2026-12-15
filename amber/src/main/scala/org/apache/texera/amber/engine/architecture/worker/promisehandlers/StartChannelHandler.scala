@@ -40,8 +40,8 @@ trait StartChannelHandler {
     val portId = dp.inputGateway.getChannel(dp.inputManager.currentChannelId).getPortId
     dp.sendECMToDataChannels(METHOD_START_CHANNEL, NO_ALIGNMENT)
     try {
-      // What the worker emitted before it had an output port, on an input port that another
-      // depends on, goes on ahead of what it sends from this channel.
+      // A loop's states the worker emitted before it had an output port, on an input port that
+      // another depends on, go on ahead of what it sends from this channel.
       dp.outputManager.emitHeldStates()
       val outputState = dp.executor.produceStateOnStart(portId.id)
       if (outputState.isDefined) {

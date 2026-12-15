@@ -127,7 +127,7 @@ class OutputManager(
   private val stateWriterThreads: mutable.HashMap[PortIdentity, OutputPortStorageWriterThread] =
     mutable.HashMap()
 
-  /** The states emitted while this worker had no output port, each with its loop envelope. */
+  /** A loop's states emitted while this worker had no output port, each with its loop envelope. */
   private val heldStates = mutable.ArrayBuffer[(State, Long, String)]()
 
   /**
@@ -202,12 +202,13 @@ class OutputManager(
     * passes the incoming envelope through unchanged, while a Scala-originated
     * state (start/end-channel handlers) uses the "no loop" defaults.
     *
-    * A worker without an output port yet (see `isMissingOutputPort`) holds the
-    * state until `emitHeldStates`, so it is not lost.
+    * A worker without an output port yet (see `isMissingOutputPort`) holds a
+    * loop's state (one stamped with its Loop Start) until `emitHeldStates`, so
+    * that the loop's variables reach Loop End; any other state goes no further.
     */
   def emitState(state: State, loopCounter: Long = 0L, loopStartId: String = ""): Unit = {
     if (isMissingOutputPort) {
-      heldStates += ((state, loopCounter, loopStartId))
+      if (loopStartId.nonEmpty) heldStates += ((state, loopCounter, loopStartId))
     } else {
       networkOutputBuffers.foreach(kv => kv._2.sendState(state, loopCounter, loopStartId))
       saveStateToStorageIfNeeded(state, loopCounter, loopStartId)

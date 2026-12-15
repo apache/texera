@@ -739,9 +739,9 @@ class MainLoop(StoppableQueueBlockingRunnable):
         self._send_ecm_to_data_channels(
             "StartChannel", EmbeddedControlMessageType.NO_ALIGNMENT
         )
-        # What the worker sent before it had an output port, on an input port
-        # that another depends on, goes on ahead of what it sends from this
-        # channel.
+        # A loop's states the worker sent before it had an output port, on an
+        # input port that another depends on, go on ahead of what it sends
+        # from this channel.
         for held in self.context.output_manager.take_held_states():
             self._emit_and_save_state(*held)
         self.process_input_state()

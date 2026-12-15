@@ -101,8 +101,8 @@ class OutputManager:
         # tables on each loop iteration.
         self._storage_uri_base: typing.Optional[str] = None
 
-        # The states emitted while this worker had no output port, each with
-        # its loop envelope; see `emit_state`.
+        # A loop's states emitted while this worker had no output port, each
+        # with its loop envelope; see `emit_state`.
         self._held_states: typing.List[typing.Tuple[State, int, str]] = []
 
     def is_missing_output_ports(self):
@@ -335,9 +335,12 @@ class OutputManager:
         loop_start_id: str = "",
     ) -> Iterable[typing.Tuple[ActorVirtualIdentity, DataPayload]]:
         if self.is_missing_output_ports():
-            # A worker without an output port yet holds the state until
-            # `take_held_states`, so it is not lost.
-            self._held_states.append((state, loop_counter, loop_start_id))
+            # A worker without an output port yet holds a loop's state (one
+            # stamped with its Loop Start) until `take_held_states`, so that
+            # the loop's variables reach Loop End; any other state goes no
+            # further.
+            if loop_start_id:
+                self._held_states.append((state, loop_counter, loop_start_id))
             return ()
         return chain(
             *(

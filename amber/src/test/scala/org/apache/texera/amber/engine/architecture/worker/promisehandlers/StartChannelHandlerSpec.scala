@@ -71,8 +71,8 @@ import scala.util.control.ControlThrowable
   *      (`inputManager.currentChannelId`), because `produceStateOnStart` is a per-port callback;
   *   2. forwards the marker downstream over the data channels, unaligned, so the whole downstream
   *      region sees the channel start;
-  *   3. sends on the states the worker emitted before it had an output port, then asks the
-  *      operator for a boundary state and emits it if there is one.
+  *   3. sends on the loop's states the worker emitted before it had an output port, then asks
+  *      the operator for a boundary state and emits it if there is one.
   *
   * Step 2 precedes step 3 deliberately: a failing operator must not stop the marker from
   * propagating, or the downstream workers would never learn the channel started. Everything the
