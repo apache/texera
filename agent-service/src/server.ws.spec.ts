@@ -25,7 +25,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { buildApp, _resetAgentStoreForTests, _getAgentForTests } from "./server";
-import { mintTestToken } from "./api/test-token";
+import { mintTestToken, signTestToken } from "./api/test-token";
 import { env } from "./config/env";
 import { AgentState } from "./types/agent";
 import { MockLanguageModelV4 } from "ai/test";
@@ -40,6 +40,20 @@ const TOKEN = mintTestToken();
 const OTHER_USER_TOKEN = mintTestToken(2);
 // TOKEN's claims under a signature the dashboard service did not make.
 const FORGED_TOKEN = mintTestToken(1, "not-the-secret");
+const INACTIVE_TOKEN = signTestToken({
+  sub: "tester",
+  userId: 1,
+  email: "tester@example.com",
+  role: "INACTIVE",
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
+const RESTRICTED_TOKEN = signTestToken({
+  sub: "tester",
+  userId: 1,
+  email: "tester@example.com",
+  role: "RESTRICTED",
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
 
 async function createAgent(): Promise<string> {
   const res = await app.handle(
@@ -105,7 +119,7 @@ function collect(ws: WebSocket): Collector {
 
 // A browser cannot set headers on a WebSocket, so the token rides in the query.
 function connect(agentId: string, token: string | null = TOKEN): { ws: WebSocket; messages: Collector } {
-  const query = token ? `?access-token=${token}` : "";
+  const query = token ? `?access-token=${encodeURIComponent(token)}` : "";
   const ws = new WebSocket(`ws://localhost:${port}${API}/agents/${agentId}/react${query}`);
   openSockets.push(ws);
   return { ws, messages: collect(ws) };
@@ -144,6 +158,24 @@ afterEach(() => {
 });
 
 describe(`WS ${API}/agents/:id/react`, () => {
+  test.each([
+    ["no token", null],
+    ["a token that is not a JWT", "bad-token"],
+    ["the owner's claims under a forged signature", FORGED_TOKEN],
+    ["an INACTIVE user token", INACTIVE_TOKEN],
+    ["a RESTRICTED user token", RESTRICTED_TOKEN],
+  ])("rejects connection with %s (1008 Unauthorized)", async (_label, token) => {
+    const id = await createAgent();
+    const { ws, messages } = connect(id, token);
+    const closed = new Promise<CloseEvent>(resolve => ws.addEventListener("close", resolve, { once: true }));
+
+    const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
+    expect(err.error).toBe("Unauthorized");
+    const closeEvent = await closed;
+    expect(closeEvent.code).toBe(1008);
+    expect(_getAgentForTests(id)!.getClients().size).toBe(0);
+  });
+
   test("sends a results-free snapshot frame on connect", async () => {
     const id = await createAgent();
     const { ws, messages } = connect(id);
@@ -163,16 +195,12 @@ describe(`WS ${API}/agents/:id/react`, () => {
     expect(err.error).toBe("Agent not found");
   });
 
-  // An agent answers only to its owner: the answer for anyone else is the one for
-  // an agent that does not exist, and the socket never joins the agent's clients.
-  test.each([
-    ["another user's token", OTHER_USER_TOKEN],
-    ["the owner's claims under a forged signature", FORGED_TOKEN],
-    ["no token", null],
-    ["a token that is not a JWT", "not-a-jwt"],
-  ])("refuses a socket carrying %s", async (_label, token) => {
+  // An agent answers only to its owner: the answer for another authenticated user
+  // is the same as for an agent that does not exist, and the socket never joins
+  // the agent's clients.
+  test("refuses a socket carrying another user's token", async () => {
     const id = await createAgent();
-    const { ws, messages } = connect(id, token);
+    const { ws, messages } = connect(id, OTHER_USER_TOKEN);
     const closed = new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }));
 
     const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");

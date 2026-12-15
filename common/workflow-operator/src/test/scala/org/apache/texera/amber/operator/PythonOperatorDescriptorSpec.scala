@@ -53,18 +53,25 @@ class PythonOperatorDescriptorSpec extends AnyFlatSpec with Matchers {
   private val workflowId = WorkflowIdentity(1L)
   private val executionId = ExecutionIdentity(1L)
 
-  private class OneToOnePyOp extends PythonOperatorDescriptor {
-    override def generatePythonCode(): String = "print('hi')"
+  /**
+    * A test-only Python operator called `name` and described as "d", with one input port, one
+    * output port and no output schemas.
+    */
+  private abstract class TestPyOp(name: String) extends PythonOperatorDescriptor {
     override def getOutputSchemas(in: Map[PortIdentity, Schema]): Map[PortIdentity, Schema] =
       Map.empty
     override def operatorInfo: OperatorInfo =
       OperatorInfo(
-        "t",
+        name,
         "d",
         OperatorGroupConstants.PYTHON_GROUP,
         List(InputPort()),
         List(OutputPort())
       )
+  }
+
+  private class OneToOnePyOp extends TestPyOp("t") {
+    override def generatePythonCode(): String = "print('hi')"
   }
 
   private class SourcePyOp extends PythonOperatorDescriptor {
@@ -77,46 +84,16 @@ class PythonOperatorDescriptorSpec extends AnyFlatSpec with Matchers {
       OperatorInfo("s", "d", OperatorGroupConstants.PYTHON_GROUP, List(), List(OutputPort()))
   }
 
-  private class ThrowingPyOp extends PythonOperatorDescriptor {
+  private class ThrowingPyOp extends TestPyOp("x") {
     override def generatePythonCode(): String = throw new RuntimeException("boom")
-    override def getOutputSchemas(in: Map[PortIdentity, Schema]): Map[PortIdentity, Schema] =
-      Map.empty
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "x",
-        "d",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
-  private class NullMessagePyOp extends PythonOperatorDescriptor {
+  private class NullMessagePyOp extends TestPyOp("n") {
     override def generatePythonCode(): String = throw new RuntimeException()
-    override def getOutputSchemas(in: Map[PortIdentity, Schema]): Map[PortIdentity, Schema] =
-      Map.empty
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "n",
-        "d",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
-  private class EmptyMessagePyOp extends PythonOperatorDescriptor {
+  private class EmptyMessagePyOp extends TestPyOp("e") {
     override def generatePythonCode(): String = throw new RuntimeException("")
-    override def getOutputSchemas(in: Map[PortIdentity, Schema]): Map[PortIdentity, Schema] =
-      Map.empty
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "e",
-        "d",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   private def code(op: PythonOperatorDescriptor): String =
@@ -295,20 +272,10 @@ class PythonOperatorDescriptorSpec extends AnyFlatSpec with Matchers {
   }
 
   // Its generation fails with a message that holds the very expression its `label` renders as.
-  private class FailingWithLabelPyOp extends PythonOperatorDescriptor {
+  private class FailingWithLabelPyOp extends TestPyOp("f") {
     @JsonProperty var label: String = "$i"
     override def generatePythonCode(): String =
       throw new RuntimeException(s"cannot use ${decoderExpression(label)}")
-    override def getOutputSchemas(in: Map[PortIdentity, Schema]): Map[PortIdentity, Schema] =
-      Map.empty
-    override def operatorInfo: OperatorInfo =
-      OperatorInfo(
-        "f",
-        "d",
-        OperatorGroupConstants.PYTHON_GROUP,
-        List(InputPort()),
-        List(OutputPort())
-      )
   }
 
   it should "leave the code of a failed generation as the error it embeds" in {

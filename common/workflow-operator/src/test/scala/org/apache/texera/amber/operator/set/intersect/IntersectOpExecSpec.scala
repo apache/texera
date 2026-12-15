@@ -20,27 +20,12 @@
 package org.apache.texera.amber.operator.set.intersect
 
 import org.apache.texera.amber.core.executor.OperatorExecutor
-import org.apache.texera.amber.core.virtualidentity.{OperatorIdentity, PhysicalOpIdentity}
-import org.apache.texera.amber.core.workflow.{PhysicalLink, PortIdentity}
 import org.apache.texera.amber.operator.set.BinarySetOpExecBehaviors
 import org.scalatest.flatspec.AnyFlatSpec
 
 class IntersectOpExecSpec extends AnyFlatSpec with BinarySetOpExecBehaviors {
 
   override protected def newExecutor(): OperatorExecutor = new IntersectOpExec()
-
-  def physicalOpId(): PhysicalOpIdentity = {
-    counter += 1
-    PhysicalOpIdentity(OperatorIdentity("" + counter), "" + counter)
-  }
-
-  def physicalLink(): PhysicalLink =
-    PhysicalLink(
-      physicalOpId(),
-      fromPortId = PortIdentity(),
-      physicalOpId(),
-      toPortId = PortIdentity()
-    )
 
   it should behave like binarySetOpExecBehaviors(
     includeCommon = true,

@@ -36,19 +36,17 @@ trait JumpToOperatorRegionHandler {
       ctx: AsyncRPCContext
   ): Future[EmptyReturn] = {
     val manager = cp.workflowExecutionManager
-    manager.schedule.levelSets
-      .collectFirst {
-        case (level, regions)
-            if regions.exists(_.getOperators.exists(_.id.logicalOpId == msg.targetOperatorId)) =>
-          level
-      }
-      .foreach { targetLevel =>
-        manager.markLoopContinuation(
-          msg.targetOperatorId,
-          VirtualIdentityUtils.getPhysicalOpId(ctx.sender).logicalOpId
-        )
-        manager.schedule = manager.schedule.copy(initialLevelIndex = targetLevel)
-      }
+    if (
+      manager.schedule.getRegions.exists(
+        _.getOperators.exists(_.id.logicalOpId == msg.targetOperatorId)
+      )
+    ) {
+      manager.markLoopContinuation(
+        msg.targetOperatorId,
+        VirtualIdentityUtils.getPhysicalOpId(ctx.sender).logicalOpId
+      )
+      manager.schedule.jumpTo(msg.targetOperatorId)
+    }
     EmptyReturn()
   }
 }

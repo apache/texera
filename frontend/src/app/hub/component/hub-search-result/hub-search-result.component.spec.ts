@@ -274,10 +274,10 @@ describe("HubSearchResultComponent", () => {
       expect(host.querySelector("texera-filters")).not.toBeNull();
     });
 
-    it("hides the dataset view-toggle when searchType is 'workflow'", () => {
+    it("renders the view-toggle when searchType is 'workflow'", () => {
       build(EntityType.Workflow);
       const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector(".view-toggle")).toBeNull();
+      expect(host.querySelector(".view-toggle")).not.toBeNull();
     });
   });
 
@@ -463,6 +463,21 @@ describe("HubSearchResultComponent rendered template", () => {
     } as unknown as DashboardEntry;
   }
 
+  function makeWorkflowEntry(id: number, name: string): DashboardEntry {
+    return {
+      id,
+      name,
+      description: "",
+      type: "workflow",
+      workflow: { isOwner: false, workflow: { wid: id, name } },
+      accessibleUserIds: [],
+      likeCount: 0,
+      viewCount: 0,
+      isLiked: false,
+      size: 0,
+    } as unknown as DashboardEntry;
+  }
+
   function render(entityType: EntityType, storedViewMode?: string): void {
     TestBed.resetTestingModule();
     localStorage.clear();
@@ -544,11 +559,11 @@ describe("HubSearchResultComponent rendered template", () => {
     expect(toggleButtons().map(button => button.title)).toEqual(["List view", "Card view"]);
   });
 
-  it("omits the view toggle entirely when the search type is workflow", () => {
+  it("renders the view toggle for workflows, the same as for datasets", () => {
     render(EntityType.Workflow);
 
-    expect(host().querySelector(".view-toggle")).toBeNull();
-    expect(toggleButtons()).toEqual([]);
+    expect(host().querySelector(".view-toggle")).not.toBeNull();
+    expect(toggleButtons().map(button => button.title)).toEqual(["List view", "Card view"]);
     // The rest of the filter bar is unaffected.
     expect(host().querySelector("texera-sort-button button#sortDropdown")).not.toBeNull();
   });
@@ -616,15 +631,18 @@ describe("HubSearchResultComponent rendered template", () => {
     expect(cardItems().map(item => item.currentUid)).toEqual([MOCK_USER_ID, MOCK_USER_ID]);
   });
 
-  it("keeps the workflow search type on the list view even when card mode is stored", () => {
+  it("renders every workflow entry through the card template in card mode", async () => {
     render(EntityType.Workflow, "card");
     expect(fixture.componentInstance.viewMode).toBe("card");
 
-    expect(host().querySelector("cdk-virtual-scroll-viewport")).not.toBeNull();
-    expect(host().querySelector(".card-scroll-container")).toBeNull();
-    // The card template itself is withheld too, which the DOM cannot show while
-    // the results list is already pinned to the list view.
-    expect(results().cardTemplate).toBeUndefined();
+    await loadEntries([makeWorkflowEntry(7, "alpha"), makeWorkflowEntry(8, "beta")]);
+
+    expect(host().querySelector("cdk-virtual-scroll-viewport")).toBeNull();
+    expect(host().querySelector(".card-scroll-container")).not.toBeNull();
+    expect(cardNames()).toEqual(["alpha", "beta"]);
+    // The hub is not a private search, so the card shows the like button and none of the owner actions.
+    expect(host().querySelectorAll(".card-grid .like-btn").length).toBe(2);
+    expect(host().querySelector(".card-grid .private-actions")).toBeNull();
   });
 
   it("hands the signed-in uid to the results list", () => {

@@ -25,6 +25,7 @@ import com.typesafe.scalalogging.{LazyLogging, Logger}
 import org.apache.texera.common.compiler.WorkflowCompiler.{
   collectOutputSchemaFromPhysicalPlan,
   convertErrorListToWorkflowFatalErrorMap,
+  inputsFromDifferentLoops,
   normalizeStateReferences,
   unbindableStateReferences
 }
@@ -127,6 +128,20 @@ object WorkflowCompiler {
       )
     }
   }
+
+  /**
+    * An operator holds one loop's state per nesting level. Where a side path that left a loop
+    * without passing its LoopEnd meets a path through that LoopEnd bringing another loop's state at
+    * the same level (`loopSidePathMeetings`), the two states conflict, so the run would stop there.
+    */
+  private def inputsFromDifferentLoops(logicalOp: LogicalOp, plan: LogicalPlan): Option[Throwable] =
+    Option.when(plan.loopSidePathMeetings.contains(logicalOp.operatorIdentifier)) {
+      new IllegalArgumentException(
+        s"${logicalOp.operatorInfo.userFriendlyName} is reached both through a loop's Loop End " +
+          "and by a side path that leaves that loop without passing it, so it would get the " +
+          "states of two different loops at one nesting level"
+      )
+    }
 
   /**
     * The first tuple fails on a loop variable its state has not written yet, and the states of
@@ -311,6 +326,7 @@ class WorkflowCompiler(
             case Some(list) => list.append((logicalOpId, error))
             case None       => throw error
           }
+        inputsFromDifferentLoops(logicalOp, logicalPlan).foreach(report)
         // Before the physical plan: the descriptor serializes its sidecar into its descString.
         normalizeStateReferences(logicalOp, logicalPlan).foreach(report)
         // A generated operator's code is generated once, from probe values where a numeric or
