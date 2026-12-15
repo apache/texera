@@ -69,7 +69,6 @@ export function makeDashboardComputingUnit(
       uid: 1,
       name: "unit-1",
       creationTime: 0,
-      terminateTime: undefined,
       type: "local",
       uri: "",
       ...(cuOverride ?? {}),

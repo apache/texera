@@ -21,7 +21,6 @@ import { Component } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { FormControl, FormGroup, ReactiveFormsModule } from "@angular/forms";
 import { By } from "@angular/platform-browser";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { FieldTypeConfig, FormlyFieldConfig, FormlyModule } from "@ngx-formly/core";
 import { FormlyJsonschema } from "@ngx-formly/core/json-schema";
 import { JSONSchema7 } from "json-schema";
@@ -70,7 +69,7 @@ describe("LoopVariableInputComponent", () => {
 
     beforeEach(async () => {
       await TestBed.configureTestingModule({
-        imports: [LoopVariableInputComponent, NoopAnimationsModule],
+        imports: [LoopVariableInputComponent],
       }).compileComponents();
       component = TestBed.createComponent(LoopVariableInputComponent).componentInstance;
     });
@@ -204,7 +203,6 @@ describe("LoopVariableInputComponent", () => {
       await TestBed.configureTestingModule({
         imports: [
           FormHostComponent,
-          NoopAnimationsModule,
           FormlyModule.forRoot({ types: [{ name: LOOP_VARIABLE_INPUT_TYPE, component: LoopVariableInputComponent }] }),
         ],
       }).compileComponents();

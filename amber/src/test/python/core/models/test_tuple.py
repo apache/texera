@@ -207,13 +207,12 @@ class TestTuple:
         assert tuple_["count"] == expected
         assert type(tuple_["count"]) is int
 
-    def test_finalize_tuples_from_pandas_promoted_int_column(self):
-        # Mirrors the real pipeline: pandas promotes the INT column to
-        # float64 inside Table.from_tuple_likes because of the null row
-        # (119 -> 119.0, None -> NaN). finalize() must restore the int
-        # and map NaN back to None.
+    def test_finalize_tuples_from_a_holed_int_column(self):
+        # Mirrors the real pipeline: Table.from_tuple_likes builds an INT
+        # column with a null row as nullable Int64 (None -> pd.NA).
+        # finalize() must give back a plain int and map NA back to None.
         table = Table([{"weight": 119}, {"weight": None}])
-        assert table["weight"].dtype == "float64"
+        assert table["weight"].dtype == "Int64"
         schema = Schema(raw_schema={"weight": "INTEGER"})
         finalized = []
         for tuple_ in table.as_tuples():
@@ -848,3 +847,13 @@ class TestTuple:
         # Only the null field short-circuits; the other is hashed normally
         # (java_hash_bytes("a") == 97, so 31*31 + 97 == 1058).
         assert hash(Tuple({"a": None, "b": "a"}, schema)) == 1058
+
+    def test_partial_tuple_keeps_the_order_of_the_requested_names(self):
+        # The partial schema keeps the requested order (see test_schema), so the
+        # partial tuple's values must follow the same order or the two disagree.
+        full = Tuple(
+            {"a": 1, "b": "x", "c": True},
+            schema=Schema(raw_schema={"a": "INTEGER", "b": "STRING", "c": "BOOLEAN"}),
+        )
+        partial = full.get_partial_tuple(["c", "a"])
+        assert partial.as_key_value_pairs() == [("c", True), ("a", 1)]

@@ -19,16 +19,10 @@
 
 package org.apache.texera.amber.operator.union
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class UnionOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class UnionOpDescSpec extends OperatorDescSpec {
 
   // ---------------------------------------------------------------------------
   // operatorInfo — descriptor metadata
@@ -56,12 +50,7 @@ class UnionOpDescSpec extends AnyFlatSpec with Matchers {
     "wire the UnionOpExec class name into the OpExecInitInfo" in {
     val op = new UnionOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.union.UnionOpExec"
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.union.UnionOpExec")
   }
 
   it should "expose the same input/output port shape as operatorInfo" in {

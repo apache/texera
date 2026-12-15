@@ -18,7 +18,6 @@
  */
 
 import { Injectable } from "@angular/core";
-import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { BehaviorSubject, merge, Observable, of } from "rxjs";
 import { NotificationService } from "../../../common/service/notification/notification.service";
@@ -96,7 +95,6 @@ export class WorkflowResultExportService {
   hasResultToExportOnHighlightedOperators: boolean = false;
   hasResultToExportOnAllOperators = new BehaviorSubject<boolean>(false);
   constructor(
-    private workflowWebsocketService: WorkflowWebsocketService,
     private workflowActionService: WorkflowActionService,
     private notificationService: NotificationService,
     private executeWorkflowService: ExecuteWorkflowService,
@@ -113,7 +111,11 @@ export class WorkflowResultExportService {
         .getExecutionStateStream()
         .pipe(filter(({ previous, current }) => current.state === ExecutionState.Completed)),
       this.workflowActionService.getJointGraphWrapper().getJointOperatorHighlightStream(),
-      this.workflowActionService.getJointGraphWrapper().getJointOperatorUnhighlightStream()
+      this.workflowActionService.getJointGraphWrapper().getJointOperatorUnhighlightStream(),
+      // Results come and go apart from the execution state: the first push replaces restored
+      // results, which are not offered, and may arrive after the execution has completed.
+      this.workflowResultService.getResultUpdateStream(),
+      this.workflowResultService.getResultClearedStream()
     ).subscribe(() => {
       this.updateExportAvailabilityFlags();
     });
@@ -156,10 +158,14 @@ export class WorkflowResultExportService {
    * - hasResultToExportOnHighlightedOperators: for context menu export button
    * - hasResultToExportOnAllOperators: for top menu export button
    *
-   * Export is only available when execution is idle and operators have results.
+   * Export is only available when execution is idle and operators have results that were not
+   * restored from result-service.
    */
   private updateExportAvailabilityFlags(): void {
     const executionIdle = isNotInExecution(this.executeWorkflowService.getExecutionState().state);
+    // Restored results are not offered: an export runs on the computing unit and reads its own
+    // latest execution, which may be another one than the results were restored from.
+    const canExport = executionIdle && !this.workflowResultService.hasRestoredResults();
 
     const highlightedOperators = this.workflowActionService.getJointGraphWrapper().getCurrentHighlightedOperatorIDs();
 
@@ -169,7 +175,7 @@ export class WorkflowResultExportService {
         this.workflowResultService.getResultService(operatorId)?.getCurrentResultSnapshot() !== undefined
     );
 
-    this.hasResultToExportOnHighlightedOperators = executionIdle && highlightedHasResult;
+    this.hasResultToExportOnHighlightedOperators = canExport && highlightedHasResult;
 
     const allOperatorIds = this.workflowActionService
       .getTexeraGraph()
@@ -177,7 +183,7 @@ export class WorkflowResultExportService {
       .map(operator => operator.operatorID);
 
     const hasAnyResult =
-      executionIdle &&
+      canExport &&
       allOperatorIds.some(
         operatorId =>
           this.workflowResultService.hasAnyResult(operatorId) ||

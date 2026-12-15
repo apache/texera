@@ -26,9 +26,7 @@ import { NzFormDirective, NzFormItemComponent, NzFormLabelComponent, NzFormContr
 import { NzRowDirective, NzColDirective } from "ng-zorro-antd/grid";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzInputDirective } from "ng-zorro-antd/input";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
+import { buttonImports } from "../../../../common/component/ng-zorro-imports";
 
 @UntilDestroy()
 @Component({
@@ -45,9 +43,7 @@ import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patc
     NzFormControlComponent,
     NzSpaceCompactItemDirective,
     NzInputDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
+    ...buttonImports,
   ],
 })
 export class AdminGmailComponent implements OnInit {

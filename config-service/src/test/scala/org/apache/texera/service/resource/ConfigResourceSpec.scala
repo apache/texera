@@ -29,7 +29,7 @@ import jakarta.ws.rs.client.Entity
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.{GET, Path, Produces}
 import org.apache.texera.auth.{JwtAuth, JwtAuthFilter, SessionUser, UnauthorizedExceptionMapper}
-import org.apache.texera.common.config.DefaultsConfig
+import org.apache.texera.common.config.{DefaultsConfig, UserSystemConfig}
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
@@ -142,6 +142,44 @@ class ConfigResourceSpec
       "inviteOnly",
       "emailVerification"
     )
+  }
+
+  it should "hide the Google button when no Google client ID is configured" in {
+    // gui.login.google-login defaults on while user-sys.google.clientId defaults to "", so a
+    // default deployment showed a button that Google answers with "Missing required parameter:
+    // client_id". CI sets no client ID; the guard keeps one exported in a developer's shell from
+    // failing this.
+    if (UserSystemConfig.googleClientId.isBlank) {
+      val payload = resources
+        .target("/config/pre-login")
+        .request(MediaType.APPLICATION_JSON)
+        .get(classOf[Map[String, Any]])
+      payload("googleLogin") shouldBe false
+    }
+  }
+
+  // The endpoint test above sees only the configuration this JVM resolved, since GuiConfig and
+  // UserSystemConfig are read once; these pin the decision itself, with its inputs passed in.
+  "ConfigResource.googleLoginShown" should "show the button when the flag is on and a client ID is set" in {
+    ConfigResource.googleLoginShown(true, "123-abc.apps.googleusercontent.com") shouldBe true
+  }
+
+  it should "hide it when the client ID is empty, blank or absent" in {
+    ConfigResource.googleLoginShown(true, "") shouldBe false
+    ConfigResource.googleLoginShown(true, "   ") shouldBe false
+    ConfigResource.googleLoginShown(true, "\t\n") shouldBe false
+    ConfigResource.googleLoginShown(true, null) shouldBe false
+  }
+
+  it should "hide it when the flag is off, whether or not a client ID is set" in {
+    ConfigResource.googleLoginShown(false, "123-abc.apps.googleusercontent.com") shouldBe false
+    ConfigResource.googleLoginShown(false, "") shouldBe false
+  }
+
+  it should "leave checking the client ID's format to Google" in {
+    // Only presence is checked: a malformed ID still shows the button, and Google's own error page
+    // then names the problem more precisely than this check could.
+    ConfigResource.googleLoginShown(true, "not-a-client-id") shouldBe true
   }
 
   "GET /config/gui" should "return 401 with a Bearer challenge without an Authorization header" in {

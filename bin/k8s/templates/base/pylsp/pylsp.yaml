@@ -31,6 +31,11 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-{{ .Values.pythonLanguageServer.name }}
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.pythonLanguageServer.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       containers:
         - name: {{ .Values.pythonLanguageServer.name }}

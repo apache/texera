@@ -19,27 +19,21 @@
 
 package org.apache.texera.amber.operator.extractdatetime
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImportWithin,
   configuredPython,
-  runSource
+  runPassing
 }
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.sql.Timestamp
 
-class ExtractDateTimeOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class ExtractDateTimeOpDescSpec extends OperatorDescSpec {
 
   private val allFields = Seq(
     DateTimeField.YEAR,
@@ -94,13 +88,10 @@ class ExtractDateTimeOpDescSpec extends AnyFlatSpec with Matchers {
   }
 
   "ExtractDateTimeOpDesc.getPhysicalOp" should "wire ExtractDateTimeOpExec" in {
-    (new ExtractDateTimeOpDesc)
-      .getPhysicalOp(workflowId, executionId)
-      .opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.extractdatetime.ExtractDateTimeOpExec"
-      case other => fail(s"unexpected executor: $other")
-    }
+    expectJvmExecutor(
+      (new ExtractDateTimeOpDesc).getPhysicalOp(workflowId, executionId),
+      "org.apache.texera.amber.operator.extractdatetime.ExtractDateTimeOpExec"
+    )
   }
 
   "The output schema" should "name each added column after the source and the field" in {
@@ -220,10 +211,7 @@ class ExtractDateTimeOpDescSpec extends AnyFlatSpec with Matchers {
          |    print(",".join(str(_v) for _v in _row))
          |""".stripMargin
 
-    val (exitCode, out) =
-      runSource(python, "extract-datetime-bounds-", driver, timeoutSeconds = 180)
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      exitCode shouldBe 0
+    runPassing(python, "extract-datetime-bounds-", driver, timeoutSeconds = 180) { out =>
       out.trim.linesIterator.toSeq shouldBe expected
     }
   }

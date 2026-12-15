@@ -20,11 +20,7 @@
 import { Component, EventEmitter, Input, Output } from "@angular/core";
 import { SortMethod } from "../../../type/sort-method";
 import { NzDropdownADirective, NzDropdownDirective, NzDropdownMenuComponent } from "ng-zorro-antd/dropdown";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactIconButtonImports } from "../../../../common/component/ng-zorro-imports";
 import { NzMenuDirective, NzMenuItemComponent } from "ng-zorro-antd/menu";
 
 @Component({
@@ -34,11 +30,7 @@ import { NzMenuDirective, NzMenuItemComponent } from "ng-zorro-antd/menu";
   imports: [
     NzDropdownADirective,
     NzDropdownDirective,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...compactIconButtonImports,
     NzDropdownMenuComponent,
     NzMenuDirective,
     NzMenuItemComponent,

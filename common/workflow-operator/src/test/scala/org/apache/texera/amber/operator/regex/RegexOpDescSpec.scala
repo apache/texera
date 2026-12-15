@@ -21,9 +21,8 @@ package org.apache.texera.amber.operator.regex
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{FilterSearchSpecSupport, LogicalOp}
+import org.apache.texera.amber.operator.FilterSearchSpecSupport
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 
 class RegexOpDescSpec extends FilterSearchSpecSupport {
@@ -56,10 +55,7 @@ class RegexOpDescSpec extends FilterSearchSpecSupport {
 
   "RegexOpDesc JSON round-trip" should
     "preserve attribute, regex, and caseInsensitive via the polymorphic base" in {
-    val json = objectMapper.writeValueAsString(newDesc("url", "^https?://", caseInsensitive = true))
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[RegexOpDesc]
-    val re = restored.asInstanceOf[RegexOpDesc]
+    val re = roundTrip(newDesc("url", "^https?://", caseInsensitive = true))
     re.attribute shouldBe "url"
     re.regex shouldBe "^https?://"
     re.caseInsensitive shouldBe true

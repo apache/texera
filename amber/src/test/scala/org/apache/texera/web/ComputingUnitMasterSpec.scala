@@ -59,7 +59,6 @@ import org.apache.texera.web.resource.{
   WebsocketPayloadSizeTuner,
   WorkflowWebsocketResource
 }
-import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
@@ -592,7 +591,6 @@ class ComputingUnitMasterSpec
       classOf[PveResource],
       classOf[WorkflowExecutionsResource],
       classOf[SyncExecutionResource],
-      classOf[SessionHandler],
       classOf[RolesAllowedDynamicFeature]
     )
   }

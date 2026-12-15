@@ -29,17 +29,12 @@ import org.apache.arrow.memory.RootAllocator
 import org.apache.arrow.vector.{UInt8Vector, VectorSchemaRoot}
 import org.apache.arrow.vector.ipc.ArrowFileWriter
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema => ArrowFileSchema}
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.{LogicalOp, StandaloneCodeGenerator}
+import org.apache.texera.amber.operator.{OperatorDescSpec, StandaloneCodeGenerator}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.operator.source.scan.FileDecodingMethod
 import org.apache.texera.amber.operator.source.scan.arrow.ArrowSourceFixtures._
 import org.apache.texera.amber.util.ArrowUtils
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.io.{File, FileOutputStream}
 import java.nio.channels.Channels
@@ -47,10 +42,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import scala.jdk.CollectionConverters._
 
-class ArrowSourceOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class ArrowSourceOpDescSpec extends OperatorDescSpec {
 
   "ArrowSourceOpDesc.operatorInfo" should
     "advertise the Arrow file-scan name in the Data Input group with no input and one output" in {
@@ -79,11 +71,10 @@ class ArrowSourceOpDescSpec extends AnyFlatSpec with Matchers {
     "wire the Arrow exec as a source op with no input port and one output port" in {
     val d = new ArrowSourceOpDesc
     val physical = d.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.source.scan.arrow.ArrowSourceOpExec"
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.source.scan.arrow.ArrowSourceOpExec"
+    )
     physical.inputPorts.keySet shouldBe empty
     physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
   }
@@ -101,9 +92,7 @@ class ArrowSourceOpDescSpec extends AnyFlatSpec with Matchers {
     d.fileName = Some("file:///tmp/data.arrow")
     d.limit = Some(7)
     d.offset = Some(3)
-    val restored = objectMapper.readValue(objectMapper.writeValueAsString(d), classOf[LogicalOp])
-    restored shouldBe a[ArrowSourceOpDesc]
-    val r = restored.asInstanceOf[ArrowSourceOpDesc]
+    val r = roundTrip(d)
     r.fileName shouldBe Some("file:///tmp/data.arrow")
     r.limit shouldBe Some(7)
     r.offset shouldBe Some(3)

@@ -30,6 +30,7 @@ import java.io.{File, FileOutputStream, InputStream}
 import java.net.{HttpURLConnection, URI, URL}
 import java.nio.file.Files
 import scala.jdk.CollectionConverters._
+import scala.util.control.NonFatal
 
 /**
   * LakeFSFileStorage provides high-level file storage operations using LakeFS,
@@ -296,6 +297,19 @@ object LakeFSStorageClient extends LazyLogging {
     repoApi.deleteRepository(repoName).execute()
   }
 
+  /**
+    * Runs `body`, the steps that follow creating `repoName`, and deletes the repository if they fail,
+    * so a failed create leaves no repository behind. The original failure is rethrown.
+    */
+  def withRepoRollback[T](repoName: String)(body: => T): T =
+    try body
+    catch {
+      case NonFatal(e) =>
+        try deleteRepo(repoName)
+        catch { case NonFatal(cleanup) => e.addSuppressed(cleanup) }
+        throw e
+    }
+
   private def retrieveVersionsOfRepository(repoName: String): List[Commit] = {
     refsApi
       .logCommits(repoName, branchName)
@@ -338,28 +352,12 @@ object LakeFSStorageClient extends LazyLogging {
     }
   }
 
-  def retrieveRepositorySize(repoName: String, commitHash: String = ""): Long = {
-    val versionHash: String =
-      if (commitHash.isEmpty) {
-        val versionList = retrieveVersionsOfRepository(repoName)
-        if (versionList.isEmpty) {
-          ""
-        } else {
-          versionList.head.getId
-        }
-      } else {
-        commitHash
-      }
-
-    if (versionHash.isEmpty) {
-      0
-    } else {
-      LakeFSStorageClient
-        .retrieveObjectsOfVersion(repoName, versionHash)
-        .map(_.getSizeBytes.longValue())
-        .sum
+  def retrieveRepositorySize(repoName: String): Long =
+    retrieveVersionsOfRepository(repoName).headOption match {
+      case None => 0L
+      case Some(newest) =>
+        retrieveObjectsOfVersion(repoName, newest.getId).map(_.getSizeBytes.longValue()).sum
     }
-  }
 
   /**
     * Retrieves a list of uncommitted (staged) objects in a repository branch.

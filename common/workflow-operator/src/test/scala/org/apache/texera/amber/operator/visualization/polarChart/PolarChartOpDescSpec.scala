@@ -19,7 +19,11 @@
 
 package org.apache.texera.amber.operator.visualization.polarChart
 
-import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.verifyStandaloneChartCases
+import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.{
+  parseCaseVerdicts,
+  verifyStandaloneChartCases,
+  withPytexeraTableDriver
+}
 import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 import org.apache.texera.amber.operator.LogicalOp
@@ -70,6 +74,48 @@ class PolarChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
     val p = restored.asInstanceOf[PolarChartOpDesc]
     p.r shouldBe "radius"
     p.theta shouldBe "angle"
+  }
+
+  // An integer column holding a null reaches the operator as nullable Int64,
+  // which np.issubdtype cannot interpret; the check must draw it, not raise.
+  "PolarChartOpDesc.generatePythonCode" should
+    "draw an integer column holding a null and refuse non-numeric ones" taggedAs NeedsPythonPackages in {
+    val d = new PolarChartOpDesc
+    d.r = "r"
+    d.theta = "theta"
+    withPytexeraTableDriver(
+      "polar_chart",
+      d.generatePythonCode(),
+      "generated_polar_chart",
+      "ProcessTableOperator",
+      """cases = {
+        |    "numpy": pd.DataFrame({"r": [1, 2], "theta": [0, 90]}),
+        |    "holed_integer": pd.DataFrame(
+        |        {"r": pd.array([1, None], dtype="Int64"), "theta": [0, 90]}
+        |    ),
+        |    "boolean": pd.DataFrame({"r": [True, False], "theta": [0, 90]}),
+        |    "text": pd.DataFrame({"r": [1, 2], "theta": ["a", "b"]}),
+        |}
+        |for name, frame in cases.items():
+        |    page = list(op.process_table(frame, 0))[0]["html-content"]
+        |    if "Selected columns must be numeric" in page:
+        |        verdict = "NOT_NUMERIC"
+        |    elif "<h3>" in page:
+        |        verdict = "OTHER_PAGE"
+        |    else:
+        |        verdict = "CHART"
+        |    print("CASE %s %s" % (name, verdict))""".stripMargin
+    ) { (exitCode, output) =>
+      withClue(s"Driver output:\n$output\n") {
+        exitCode shouldBe 0
+        parseCaseVerdicts(output) shouldBe Map(
+          "numpy" -> "CHART",
+          "holed_integer" -> "CHART",
+          "boolean" -> "NOT_NUMERIC",
+          "text" -> "NOT_NUMERIC"
+        )
+      }
+    }
   }
 
   // A source read from Arrow hands over nullable dtypes such as Int64, which

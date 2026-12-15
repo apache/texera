@@ -19,17 +19,11 @@
 
 package org.apache.texera.amber.operator.source.fetcher
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.AttributeType
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class URLFetcherOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class URLFetcherOpDescSpec extends OperatorDescSpec {
 
   private def configured(decoding: DecodingMethod): URLFetcherOpDesc = {
     val op = new URLFetcherOpDesc
@@ -84,12 +78,7 @@ class URLFetcherOpDescSpec extends AnyFlatSpec with Matchers {
     // toString output, which is brittle to scalapb formatting changes.
     val op = configured(DecodingMethod.UTF_8)
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, _) =>
-        className shouldBe "org.apache.texera.amber.operator.source.fetcher.URLFetcherOpExec"
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.source.fetcher.URLFetcherOpExec")
   }
 
   "URLFetcherOpDesc.generateStandaloneCode" should

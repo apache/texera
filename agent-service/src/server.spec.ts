@@ -18,9 +18,10 @@
  */
 
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { buildApp, start, _resetAgentStoreForTests, _getAgentForTests } from "./server";
+import { buildApp, start, resolveAgentName, _resetAgentStoreForTests, _getAgentForTests } from "./server";
+import { TexeraAgent } from "./agent/texera-agent";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
-import { mintTestToken } from "./api/test-token";
+import { mintTestToken, signTestToken } from "./api/test-token";
 import { env } from "./config/env";
 import { ConsoleMessageType, OperatorState } from "./types/execution";
 
@@ -94,6 +95,56 @@ describe(`GET ${API}/healthcheck`, () => {
     expect(body.status).toBe("ok");
     expect(typeof body.timestamp).toBe("string");
   });
+
+  test("does not require a token (readiness probe)", async () => {
+    const res = await app.handle(new Request(url(`${API}/healthcheck`)));
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("auth guard on agent routes", () => {
+  const roleToken = (role: string) =>
+    signTestToken({
+      sub: "tester",
+      userId: 1,
+      email: "tester@example.com",
+      role,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+
+  test("rejects an unauthenticated POST with invalid body as 401 rather than validation 400", async () => {
+    const res = await postJson(`${API}/agents`, {}, {});
+    expect(res.status).toBe(401);
+  });
+
+  test("rejects an expired token (401)", async () => {
+    const expired = signTestToken({
+      sub: "tester",
+      userId: 1,
+      role: "REGULAR",
+      exp: Math.floor(Date.now() / 1000) - 3600,
+    });
+    const res = await getJson(`${API}/agents`, expired);
+    expect(res.status).toBe(401);
+    expect(await readJson<{ error: string }>(res)).toEqual({ error: "Invalid or expired token" });
+  });
+
+  test.each(["INACTIVE", "RESTRICTED"])("rejects a %s user role (403)", async role => {
+    const res = await getJson(`${API}/agents`, roleToken(role));
+    expect(res.status).toBe(403);
+    expect(await readJson<{ error: string }>(res)).toEqual({ error: "Forbidden" });
+  });
+
+  test("rejects an INACTIVE user role on POST with invalid body as 403", async () => {
+    const res = await postJson(`${API}/agents`, {}, bearer(roleToken("INACTIVE")));
+    expect(res.status).toBe(403);
+    expect(await readJson<{ error: string }>(res)).toEqual({ error: "Forbidden" });
+  });
+
+  test("accepts an ADMIN user role (200)", async () => {
+    const res = await getJson(`${API}/agents`, roleToken("ADMIN"));
+    expect(res.status).toBe(200);
+  });
 });
 
 describe(`POST ${API}/agents`, () => {
@@ -147,6 +198,66 @@ describe(`POST ${API}/agents`, () => {
   test("rejects missing modelType", async () => {
     const res = await createAgent({ modelType: undefined, name: "no-model" });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("resolveAgentName", () => {
+  test.each([
+    [undefined, [], "Agent 1"],
+    ["", [], "Agent 1"],
+    ["   ", ["Agent 1"], "Agent 2"],
+    [undefined, ["Agent 1", "Agent 3"], "Agent 2"],
+    ["  Analyst  ", [], "Analyst"],
+    ["Analyst", ["Analyst"], "Analyst (2)"],
+    ["Analyst", ["Analyst", "Analyst (2)"], "Analyst (3)"],
+    ["Analyst", ["Analyst (2)"], "Analyst"],
+  ])("%p with %p taken gives %p", (requested, taken, expected) => {
+    expect(resolveAgentName(requested, new Set(taken))).toBe(expected);
+  });
+});
+
+describe("agent names", () => {
+  const nameOf = async (res: Response) => (await readJson<{ name: string }>(res)).name;
+
+  test("numbers agents created without a name", async () => {
+    expect(await nameOf(await createAgent())).toBe("Agent 1");
+    expect(await nameOf(await createAgent({ name: "  " }))).toBe("Agent 2");
+  });
+
+  test("suffixes a name the owner already uses", async () => {
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst");
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst (2)");
+    expect(await nameOf(await createAgent({ name: " Analyst " }))).toBe("Analyst (3)");
+  });
+
+  test("compares names only within one owner's agents", async () => {
+    await createAgent({ name: "Analyst" });
+    expect(await nameOf(await createAgent({ name: "Analyst" }, OTHER_USER_TOKEN))).toBe("Analyst");
+  });
+
+  test("frees a name when its agent is deleted", async () => {
+    const id = (await readJson<{ id: string }>(await createAgent({ name: "Analyst" }))).id;
+    await del(`${API}/agents/${id}`);
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst");
+  });
+
+  test("gives concurrent creates distinct names", async () => {
+    // The workflow load awaits a request, so both creates are in flight together.
+    const names = await Promise.all([
+      createAgent({ name: "Analyst", workflowId: 1 }).then(nameOf),
+      createAgent({ name: "Analyst", workflowId: 1 }).then(nameOf),
+    ]);
+    expect(names.sort()).toEqual(["Analyst", "Analyst (2)"]);
+  });
+
+  test("releases the reserved name when building the agent throws", async () => {
+    const spy = spyOn(TexeraAgent.prototype, "initialize").mockRejectedValueOnce(new Error("boom"));
+    try {
+      expect((await createAgent({ name: "Analyst" })).status).toBe(500);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await nameOf(await createAgent({ name: "Analyst" }))).toBe("Analyst");
   });
 });
 
@@ -207,7 +318,6 @@ describe("an agent created by another user", () => {
     ["GET", "/system-info", undefined],
     ["POST", "/stop", {}],
     ["POST", "/clear", {}],
-    ["GET", "/operator-types", undefined],
     ["GET", "/settings", undefined],
     ["PATCH", "/settings", { maxSteps: 3 }],
   ];
@@ -412,12 +522,6 @@ describe("agent read routes", () => {
   test("GET /:id/system-info responds", async () => {
     const res = await getJson(`${API}/agents/${id}/system-info`);
     expect(res.status).toBe(200);
-  });
-
-  test("GET /:id/operator-types returns a list", async () => {
-    const res = await getJson(`${API}/agents/${id}/operator-types`);
-    expect(res.status).toBe(200);
-    expect(Array.isArray(await readJson(res))).toBe(true);
   });
 
   test("POST /:id/steps-by-operators returns steps", async () => {

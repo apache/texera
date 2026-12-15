@@ -19,16 +19,13 @@
 
 package org.apache.texera.amber.operator
 
-import org.apache.texera.amber.core.executor.{OpExecWithClassName, OperatorExecutor}
+import org.apache.texera.amber.core.executor.OperatorExecutor
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.PythonTestSupport.{requirePython, runSource}
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-abstract class FilterSearchSpecSupport extends AnyFlatSpec with Matchers {
+abstract class FilterSearchSpecSupport extends OperatorDescSpec {
 
   protected val bodyAttr: Attribute = new Attribute("body", AttributeType.STRING)
   protected val bodySchema: Schema = Schema().add(bodyAttr)
@@ -45,16 +42,9 @@ abstract class FilterSearchSpecSupport extends AnyFlatSpec with Matchers {
     assert(exec.processTuple(tuple(text), port = 0).toList.isEmpty)
 
   protected def assertPhysicalOpWired(op: LogicalOp, expectedClassName: String): Unit = {
-    val physical = op.getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe expectedClassName
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    // Pin the actual port identities (not just counts).
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    val physical = op.getPhysicalOp(workflowId, executionId)
+    expectJvmExecutor(physical, expectedClassName) should not be empty
+    assertDeclaredPorts(op, physical)
   }
 
   protected def assertStandaloneParity[D <: StandaloneCodeGenerator](

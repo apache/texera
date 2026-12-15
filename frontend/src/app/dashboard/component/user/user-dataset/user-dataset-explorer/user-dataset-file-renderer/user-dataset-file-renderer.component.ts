@@ -29,14 +29,8 @@ import { NotificationService } from "../../../../../../common/service/notificati
 import { NgStyle, NgIf, NgFor } from "@angular/common";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
 import { NzAlertComponent } from "ng-zorro-antd/alert";
-import {
-  NzTableComponent,
-  NzTheadComponent,
-  NzTrDirective,
-  NzTableCellDirective,
-  NzThMeasureDirective,
-  NzTbodyComponent,
-} from "ng-zorro-antd/table";
+import { tableHeadRowImports, tableBodyCellImports } from "../../../../../../common/component/ng-zorro-imports";
+import { NzTableComponent } from "ng-zorro-antd/table";
 import { MarkdownComponent } from "ngx-markdown";
 import { NgxJsonViewerModule } from "ngx-json-viewer";
 
@@ -105,12 +99,9 @@ const TEXT_VIEWERS: Partial<Record<string, "displayMarkdown" | "displayJson" | "
     NzSpinComponent,
     NzAlertComponent,
     NzTableComponent,
-    NzTheadComponent,
-    NzTrDirective,
+    ...tableHeadRowImports,
     NgFor,
-    NzTableCellDirective,
-    NzThMeasureDirective,
-    NzTbodyComponent,
+    ...tableBodyCellImports,
     MarkdownComponent,
     NgxJsonViewerModule,
   ],

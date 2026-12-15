@@ -27,7 +27,6 @@ from core.architecture.handlers.control.evaluate_expression_handler import (
 from proto.org.apache.texera.amber.engine.architecture.rpc import (
     EvaluatedValue,
     EvaluatePythonExpressionRequest,
-    TypedValue,
 )
 
 
@@ -50,29 +49,26 @@ class TestEvaluateExpressionHandler:
     def executor(self):
         # A stand-in for the user's UDF instance — anything addressable as
         # `self` from the evaluated expression will do.
-        return SimpleNamespace(state="alive")
+        return object()
 
     @pytest.fixture
     def handler(self, executor):
-        instance = EvaluateExpressionHandler.__new__(EvaluateExpressionHandler)
-        instance.context = SimpleNamespace(
+        context = SimpleNamespace(
             executor_manager=SimpleNamespace(executor=executor),
             tuple_processing_manager=SimpleNamespace(
                 current_input_tuple={"col": 42},
                 current_input_port_id="port-0",
             ),
         )
-        return instance
+        return EvaluateExpressionHandler(context)
 
     @pytest.fixture
     def evaluator(self):
-        with patch(_EVALUATE_TARGET, return_value=EvaluatedValue()) as mock:
+        with patch(_EVALUATE_TARGET) as mock:
             yield mock
 
     def test_returns_what_the_evaluator_returns(self, handler, evaluator):
-        sentinel = EvaluatedValue(
-            value=TypedValue(expression="1+1", value_ref="2", value_type="int")
-        )
+        sentinel = EvaluatedValue()
         evaluator.return_value = sentinel
         result = _eval(handler, "1+1")
 
@@ -100,7 +96,6 @@ class TestEvaluateExpressionHandler:
 
         def capture(_expression, runtime_context):
             captured.append((runtime_context["tuple_"], runtime_context["input_"]))
-            return EvaluatedValue()
 
         evaluator.side_effect = capture
         _eval(handler, "x")
