@@ -64,7 +64,7 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
-import javax.ws.rs.core.MediaType
+import javax.ws.rs.core.{MediaType, Response}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -83,7 +83,10 @@ case class SyncExecutionRequest(
     // computingUnitId is: the agent forwards what the user picked in the UI. Required
     // while per-user warehouses are enabled; absent keeps the shared default when the
     // feature is off (#7751).
-    warehouseId: Option[Int] = None
+    warehouseId: Option[Int] = None,
+    // Starting an execution ends the workflow's execution that is still going. Unless this is
+    // set, a request that would end someone else's is refused instead (#9464).
+    replaceRunningExecution: Boolean = false
 )
 
 case class ConsoleMessageInfo(
@@ -125,6 +128,12 @@ case class TerminalStateReached(state: ExecutionMetadataStore) extends Terminati
 case class ConsoleErrorDetected(consoleState: ExecutionConsoleStore) extends TerminationReason
 case class TargetResultsReady(statsState: ExecutionStatsStore) extends TerminationReason
 
+object SyncExecutionResource {
+
+  /** The scheme of the session URI every execution started through this resource carries. */
+  val SessionUriScheme = "sync-execution"
+}
+
 @Path("/execution")
 @Consumes(Array(MediaType.APPLICATION_JSON))
 @Produces(Array(MediaType.APPLICATION_JSON))
@@ -143,6 +152,10 @@ class SyncExecutionResource extends LazyLogging {
       request: SyncExecutionRequest,
       @Auth user: SessionUser
   ): SyncExecutionResult = {
+    if (!request.replaceRunningExecution) {
+      refuseToEndAnotherExecution(workflowId, user.getUser.getUid)
+    }
+
     val timeoutSeconds = request.timeoutSeconds
 
     val maxOperatorResultCharLimit =
@@ -199,7 +212,7 @@ class SyncExecutionResource extends LazyLogging {
       workflowService.initExecutionService(
         executeRequest,
         Some(user.getUser),
-        new URI(s"sync-execution://$workflowId")
+        new URI(s"${SyncExecutionResource.SessionUriScheme}://$workflowId")
       )
 
       val executionService = workflowService.executionService.getValue
@@ -386,6 +399,28 @@ class SyncExecutionResource extends LazyLogging {
     } finally {
       scope.close()
       span.end()
+    }
+  }
+
+  /**
+    * Answers 409 with the execution that is still going, so the caller can say whose it is and
+    * ask before ending it. An execution the same user started through this resource is not
+    * refused: it is one the caller stopped waiting for, and the next one replaces it as before.
+    */
+  private def refuseToEndAnotherExecution(workflowId: Long, uid: Integer): Unit = {
+    ExecutionSnapshotReader.readInFlight(workflowId.toInt).foreach { held =>
+      val ownEarlierRequest =
+        held.execution.sessionUri.getScheme == SyncExecutionResource.SessionUriScheme &&
+          held.execution.uid == uid
+      if (!ownEarlierRequest) {
+        throw new WebApplicationException(
+          Response
+            .status(Response.Status.CONFLICT)
+            .`type`(MediaType.APPLICATION_JSON)
+            .entity(held.snapshot)
+            .build()
+        )
+      }
     }
   }
 

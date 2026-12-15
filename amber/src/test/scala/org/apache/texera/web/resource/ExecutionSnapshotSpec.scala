@@ -44,6 +44,7 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   OperatorMetrics,
   OperatorStatistics
 }
+import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.util.JSONUtils
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
@@ -67,6 +68,7 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowVersion
 }
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
+import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.scalatest.BeforeAndAfterAll
@@ -76,7 +78,7 @@ import org.scalatest.matchers.should.Matchers
 import java.net.URI
 import java.sql.{Timestamp => SqlTimestamp}
 import java.time.Instant
-import javax.ws.rs.{ForbiddenException, NotFoundException}
+import javax.ws.rs.{ForbiddenException, NotFoundException, WebApplicationException}
 
 /**
   * Tests for the read of a workflow's current or last execution on a computing unit.
@@ -110,7 +112,17 @@ class ExecutionSnapshotSpec
   private val cappedWid = 946415
   private val publicWid = 946416
   private val noExecutionYetWid = 946417
+  private val inFlightWid = 946418
+  private val refusedWid = 946419
+  private val replacedWid = 946430
+  private val ownRequestWid = 946431
+  private val finishedWid = 946432
   private val allWids = List(
+    inFlightWid,
+    refusedWid,
+    replacedWid,
+    ownRequestWid,
+    finishedWid,
     neverExecutedWid,
     recordedWid,
     liveWid,
@@ -219,7 +231,13 @@ class ExecutionSnapshotSpec
     * Publishes an execution the computing unit `onCuid` holds for the workflow, as if `eid` were
     * running there, and returns its stores to fill.
     */
-  private def holdExecution(wid: Int, onCuid: Int, eid: Int): ExecutionStateStore = {
+  private def holdExecution(
+      wid: Int,
+      onCuid: Int,
+      eid: Int,
+      uid: Int = ownerUid,
+      sessionUri: URI = canvasSession
+  ): ExecutionStateStore = {
     val stores = new ExecutionStateStore()
     // Not through updateState's own state transition: that writes the execution row, and these
     // cases set the row themselves.
@@ -240,15 +258,46 @@ class ExecutionSnapshotSpec
       ),
       stores,
       (_: Throwable) => (),
-      Integer.valueOf(ownerUid),
+      Integer.valueOf(uid),
       None,
-      new URI("vfs:///execution-snapshot-spec")
+      sessionUri
     )
     WorkflowService
       .getOrCreate(WorkflowIdentity(wid.toLong), onCuid)
       .executionService
       .onNext(execution)
     stores
+  }
+
+  /** The session an execution started from the canvas carries: the browser's websocket. */
+  private def canvasSession = new URI("ws://localhost:8085/wsapi/workflow-websocket")
+
+  /** The session an execution started through the sync endpoint carries. */
+  private def syncSession(wid: Int) = new URI(s"sync-execution://$wid")
+
+  private def heldBy(wid: Int): WorkflowExecutionService =
+    WorkflowService.get(WorkflowIdentity(wid.toLong)).get.executionService.getValue
+
+  /** A request whose plan cannot compile: it gets as far as the engine and fails there. */
+  private def runRequest(replaceRunningExecution: Boolean = false): SyncExecutionRequest = {
+    val scan = new CSVScanSourceOpDesc()
+    scan.setOperatorId("scan-op")
+    SyncExecutionRequest(
+      executionName = "agent-execution",
+      logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
+      workflowSettings = None,
+      targetOperatorIds = List("scan-op"),
+      timeoutSeconds = 5,
+      maxOperatorResultCharLimit = 100000,
+      maxOperatorResultCellCharLimit = 20000,
+      replaceRunningExecution = replaceRunningExecution
+    )
+  }
+
+  private def refusal(run: => Any): ExecutionSnapshot = {
+    val refused = intercept[WebApplicationException](run)
+    refused.getResponse.getStatus shouldBe 409
+    refused.getResponse.getEntity.asInstanceOf[ExecutionSnapshot]
   }
 
   private def metrics(
@@ -277,6 +326,7 @@ class ExecutionSnapshotSpec
   private def sessionUser(uid: Int): SessionUser = {
     val user = new User
     user.setUid(uid)
+    user.setEmail(s"user-$uid@example.com")
     new SessionUser(user)
   }
 
@@ -581,5 +631,152 @@ class ExecutionSnapshotSpec
       .readTree(mapper.writeValueAsString(snapshot.copy(lastUpdateTime = Some(1700000005000L))))
       .get("lastUpdateTime")
       .asLong() shouldBe 1700000005000L
+  }
+
+  "ExecutionSnapshotReader.readInFlight" should "find nothing while no execution is held" in {
+    ExecutionSnapshotReader.readInFlight(neverExecutedWid) shouldBe None
+    // A canvas is open on the workflow and nothing has run in it.
+    ExecutionSnapshotReader.readInFlight(noExecutionYetWid) shouldBe None
+  }
+
+  it should "find the held execution until it reaches a state it no longer leaves" in {
+    val eid = insertExecution(inFlightWid, otherCuid, "user-run", uid = readerUid)
+    val stores = holdExecution(inFlightWid, otherCuid, eid, uid = readerUid)
+
+    // Held on another unit than a caller might name: this process keeps one per workflow.
+    List(UNINITIALIZED, READY, RUNNING, PAUSING, PAUSED, RESUMING).foreach { state =>
+      stores.metadataStore.updateState(_.withState(state))
+      val held = ExecutionSnapshotReader
+        .readInFlight(inFlightWid)
+        .getOrElse(fail(s"expected the execution to count as going while $state"))
+      held.execution shouldBe heldBy(inFlightWid)
+      held.snapshot.executionId shouldBe eid.toLong
+      held.snapshot.startedBy shouldBe ExecutionStarter(readerUid, "grace")
+      held.snapshot.inMemory shouldBe true
+    }
+
+    List(COMPLETED, FAILED, KILLED, TERMINATED).foreach { state =>
+      stores.metadataStore.updateState(_.withState(state))
+      ExecutionSnapshotReader.readInFlight(inFlightWid) shouldBe None
+    }
+  }
+
+  "executeWorkflowSync" should "refuse to end an execution another user started" in {
+    val eid = insertExecution(refusedWid, cuid, "user-run", uid = readerUid)
+    val stores = holdExecution(refusedWid, cuid, eid, uid = readerUid)
+    stores.metadataStore.updateState(_.withState(RUNNING))
+    val held = heldBy(refusedWid)
+
+    val running = refusal(
+      resource.executeWorkflowSync(refusedWid.toLong, cuid, runRequest(), sessionUser(ownerUid))
+    )
+
+    running.executionId shouldBe eid.toLong
+    running.executionName shouldBe "user-run"
+    running.state shouldBe "Running"
+    running.startedBy shouldBe ExecutionStarter(readerUid, "grace")
+    // Nothing was touched: the same execution is held, still running.
+    heldBy(refusedWid) shouldBe held
+    stores.metadataStore.getState.state shouldBe RUNNING
+    WorkflowExecutionsResource
+      .getLatestExecutionID(refusedWid, cuid)
+      .map(_.intValue()) shouldBe Some(eid)
+  }
+
+  it should "refuse to end the caller's own execution started from the canvas" in {
+    // Still held from the case above; now it is the caller's own, from the canvas.
+    val eid = insertExecution(refusedWid, cuid, "my-canvas-run", uid = ownerUid)
+    holdExecution(refusedWid, cuid, eid, uid = ownerUid).metadataStore
+      .updateState(_.withState(PAUSED))
+
+    val running = refusal(
+      resource.executeWorkflowSync(refusedWid.toLong, cuid, runRequest(), sessionUser(ownerUid))
+    )
+    running.executionName shouldBe "my-canvas-run"
+    running.state shouldBe "Paused"
+    running.startedBy shouldBe ExecutionStarter(ownerUid, "ada")
+  }
+
+  it should "refuse to end an execution another user's agent started" in {
+    val eid = insertExecution(refusedWid, cuid, "agent-execution", uid = readerUid)
+    holdExecution(
+      refusedWid,
+      cuid,
+      eid,
+      uid = readerUid,
+      sessionUri = syncSession(refusedWid)
+    ).metadataStore
+      .updateState(_.withState(RUNNING))
+
+    refusal(
+      resource.executeWorkflowSync(refusedWid.toLong, cuid, runRequest(), sessionUser(ownerUid))
+    ).startedBy shouldBe ExecutionStarter(readerUid, "grace")
+  }
+
+  it should "refuse an execution held on another unit, which the request would end as well" in {
+    refusal(
+      resource.executeWorkflowSync(
+        refusedWid.toLong,
+        otherCuid,
+        runRequest(),
+        sessionUser(ownerUid)
+      )
+    ).executionName shouldBe "agent-execution"
+  }
+
+  it should "end the execution when the request says to replace it" in {
+    val eid = insertExecution(replacedWid, cuid, "user-run", uid = readerUid)
+    holdExecution(replacedWid, cuid, eid, uid = readerUid).metadataStore
+      .updateState(_.withState(RUNNING))
+    val held = heldBy(replacedWid)
+
+    val result = resource.executeWorkflowSync(
+      replacedWid.toLong,
+      cuid,
+      runRequest(replaceRunningExecution = true),
+      sessionUser(ownerUid)
+    )
+
+    // The request went through to the engine, which rejects the plan: a result, not a refusal.
+    result.state shouldBe "Failed"
+    heldBy(replacedWid) should not be held
+    heldBy(replacedWid).uid shouldBe ownerUid
+    WorkflowExecutionsResource
+      .getLatestExecutionID(replacedWid, cuid)
+      .get
+      .intValue() should be > eid
+  }
+
+  it should "replace the caller's own earlier request without being told to" in {
+    // A request the agent stopped waiting for keeps going on the unit until its own timeout.
+    val eid = insertExecution(ownRequestWid, cuid, "agent-execution", uid = ownerUid)
+    holdExecution(
+      ownRequestWid,
+      cuid,
+      eid,
+      uid = ownerUid,
+      sessionUri = syncSession(ownRequestWid)
+    ).metadataStore
+      .updateState(_.withState(RUNNING))
+    val held = heldBy(ownRequestWid)
+
+    val result =
+      resource.executeWorkflowSync(ownRequestWid.toLong, cuid, runRequest(), sessionUser(ownerUid))
+
+    result.state shouldBe "Failed"
+    heldBy(ownRequestWid) should not be held
+  }
+
+  it should "start over an execution that has finished, whoever started it" in {
+    val eid = insertExecution(finishedWid, cuid, "user-run", uid = readerUid, status = 3)
+    holdExecution(finishedWid, cuid, eid, uid = readerUid).metadataStore
+      .updateState(_.withState(COMPLETED))
+    val held = heldBy(finishedWid)
+
+    val result =
+      resource.executeWorkflowSync(finishedWid.toLong, cuid, runRequest(), sessionUser(ownerUid))
+
+    result.state shouldBe "Failed"
+    heldBy(finishedWid) should not be held
   }
 }

@@ -71,6 +71,9 @@ case class ExecutionSnapshot(
     errors: List[ExecutionErrorSnapshot]
 )
 
+/** An execution this process holds, with what a reader is told about it. */
+case class HeldExecution(execution: WorkflowExecutionService, snapshot: ExecutionSnapshot)
+
 object ExecutionSnapshotReader {
 
   /** An operator can log an error per tuple; the newest ones are the ones a reader acts on. */
@@ -103,24 +106,7 @@ object ExecutionSnapshotReader {
 
     executionId.flatMap(eid => fetchRow(wid, eid)).map { row =>
       live match {
-        case Some(execution) =>
-          val stores = execution.executionStateStore
-          val metadata = stores.metadataStore.getState
-          ExecutionSnapshot(
-            executionId = row.executionId,
-            executionName = row.executionName,
-            state = liveState(metadata),
-            inMemory = true,
-            startedBy = row.startedBy,
-            startTime = row.startTime,
-            lastUpdateTime = row.lastUpdateTime,
-            operators = operatorSnapshots(stores.statsStore.getState, stores.consoleStore.getState),
-            errors = metadata.fatalErrors
-              .map(error =>
-                ExecutionErrorSnapshot(error.`type`.name, truncate(error.message), error.operatorId)
-              )
-              .toList
-          )
+        case Some(execution) => heldSnapshot(row, execution)
         case None =>
           ExecutionSnapshot(
             executionId = row.executionId,
@@ -136,6 +122,55 @@ object ExecutionSnapshotReader {
       }
     }
   }
+
+  /**
+    * The workflow's execution that is still going in this process, if there is one. Starting
+    * another execution of the workflow would end it, on whichever computing unit it runs: this
+    * process keeps one execution per workflow.
+    */
+  def readInFlight(wid: Int): Option[HeldExecution] =
+    heldExecution(wid)
+      .filter(execution => !isTerminal(execution.executionStateStore.metadataStore.getState.state))
+      .flatMap { execution =>
+        val executionId = execution.executionStateStore.metadataStore.getState.executionId.id
+        fetchRow(wid, executionId).map(row =>
+          HeldExecution(execution, heldSnapshot(row, execution))
+        )
+      }
+
+  /** Whether the state is one an execution no longer leaves. */
+  def isTerminal(state: WorkflowAggregatedState): Boolean =
+    state match {
+      case WorkflowAggregatedState.COMPLETED | WorkflowAggregatedState.FAILED |
+          WorkflowAggregatedState.KILLED | WorkflowAggregatedState.TERMINATED =>
+        true
+      case _ => false
+    }
+
+  private def heldSnapshot(row: ExecutionRow, execution: WorkflowExecutionService) = {
+    val stores = execution.executionStateStore
+    val metadata = stores.metadataStore.getState
+    ExecutionSnapshot(
+      executionId = row.executionId,
+      executionName = row.executionName,
+      state = liveState(metadata),
+      inMemory = true,
+      startedBy = row.startedBy,
+      startTime = row.startTime,
+      lastUpdateTime = row.lastUpdateTime,
+      operators = operatorSnapshots(stores.statsStore.getState, stores.consoleStore.getState),
+      errors = metadata.fatalErrors
+        .map(error =>
+          ExecutionErrorSnapshot(error.`type`.name, truncate(error.message), error.operatorId)
+        )
+        .toList
+    )
+  }
+
+  private def heldExecution(wid: Int): Option[WorkflowExecutionService] =
+    WorkflowService
+      .get(WorkflowIdentity(wid.toLong))
+      .flatMap(service => Option(service.executionService.getValue))
 
   /**
     * The execution this computing unit holds for the workflow. A single-node deployment serves

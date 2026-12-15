@@ -62,9 +62,9 @@ class WorkflowExecutionService(
     request: WorkflowExecuteRequest,
     val executionStateStore: ExecutionStateStore,
     errorHandler: Throwable => Unit,
-    uid: Integer,
+    val uid: Integer,
     userEmailOpt: Option[String],
-    sessionUri: URI
+    val sessionUri: URI
 ) extends SubscriptionManager
     with LazyLogging {
 
