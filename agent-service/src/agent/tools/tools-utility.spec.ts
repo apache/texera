@@ -32,69 +32,19 @@ import {
   tupleToRecord,
   isErrorResult,
 } from "./tools-utility";
-import {
-  OperatorState,
-  WorkflowFatalErrorType,
-  type IndexedTuple,
-  type OperatorExecutionSummary,
-  type Tuple,
-  type WebOutputMode,
-  type WorkflowFatalError,
-} from "../../types/execution";
-
-function makeFatal(message: string): WorkflowFatalError {
-  return {
-    type: { name: WorkflowFatalErrorType.EXECUTION_FAILURE },
-    timestamp: { seconds: 0, nanos: 0 },
-    message,
-    details: "",
-    operatorId: "",
-    workerId: "",
-  };
-}
-
-// Build an engine-style Tuple with an all-STRING schema from a column->value record.
-function recordToTuple(record: Record<string, unknown>): Tuple {
-  return {
-    schema: { attributes: Object.keys(record).map(name => ({ attributeName: name, attributeType: "string" })) },
-    fields: Object.values(record),
-  };
-}
-
-function toSampleTuples(records: ReadonlyArray<Record<string, unknown>>): ReadonlyArray<IndexedTuple> {
-  return records.map((record, rowIndex) => [rowIndex, recordToTuple(record)]);
-}
-
-function makeResultOpInfo(
-  records: ReadonlyArray<Record<string, unknown>>,
-  resultMode: WebOutputMode = { type: "PaginationMode" }
-): OperatorExecutionSummary {
-  return {
-    state: OperatorState.COMPLETED,
-    errorMessages: [],
-    resultSummary: { resultMode, sampleTuples: toSampleTuples(records), totalTuplesCount: records.length },
-  };
-}
+import { OperatorState, type Tuple } from "../../types/execution";
+import { completedResult, executionError, sampleRows } from "../execution-result.test-utils";
 
 describe("getOperatorErrorText", () => {
-  test("joins the messages of every fatal error", () => {
-    const opInfo = { state: OperatorState.FAILED, errorMessages: [makeFatal("e1"), makeFatal("e2")] };
-    expect(getOperatorErrorText(opInfo)).toBe("e1; e2");
-  });
-
-  test("ignores errors whose message is empty", () => {
-    const opInfo = { state: OperatorState.FAILED, errorMessages: [makeFatal(""), makeFatal("real")] };
-    expect(getOperatorErrorText(opInfo)).toBe("real");
-  });
-
-  test("returns an empty string when every error message is empty", () => {
-    const opInfo = { state: OperatorState.COMPLETED, errorMessages: [makeFatal("")] };
-    expect(getOperatorErrorText(opInfo)).toBe("");
-  });
-
-  test("returns an empty string when there are no errors", () => {
-    const opInfo = { state: OperatorState.COMPLETED, errorMessages: [] };
-    expect(getOperatorErrorText(opInfo)).toBe("");
+  test.each([
+    ["joins the messages of every fatal error", OperatorState.FAILED, ["e1", "e2"], "e1; e2"],
+    ["ignores errors whose message is empty", OperatorState.FAILED, ["", "real"], "real"],
+    ["returns an empty string when every error message is empty", OperatorState.COMPLETED, [""], ""],
+    ["returns an empty string when there are no errors", OperatorState.COMPLETED, [], ""],
+  ] as const)("%s", (_label, state, messages, expected) => {
+    expect(getOperatorErrorText({ state, errorMessages: messages.map(message => executionError(message)) })).toBe(
+      expected
+    );
   });
 });
 
@@ -133,7 +83,7 @@ describe("formatSampleTuplesAsTsv", () => {
       { colA: "val1", colB: 10, colC: null, colD: true },
       { colA: "line\nbreak", colB: 20, colC: "NULL", colD: false },
     ];
-    const lines = formatSampleTuplesAsTsv(toSampleTuples(rows)).split("\n");
+    const lines = formatSampleTuplesAsTsv(sampleRows(rows)).split("\n");
     expect(lines[0]).toBe("\tcolA\tcolB\tcolC\tcolD");
     expect(lines[1]).toBe("0\tval1\t10\tNaN\ttrue");
     expect(lines[2]).toBe("1\tline\\nbreak\t20\tNaN\tfalse");
@@ -142,7 +92,7 @@ describe("formatSampleTuplesAsTsv", () => {
 
 describe("formatOperatorOutput - charLimit truncation", () => {
   const rows = Array.from({ length: 100 }, (_, i) => ({ a: i, b: "x".repeat(20) }));
-  const opInfo = makeResultOpInfo(rows);
+  const opInfo = completedResult(sampleRows(rows));
 
   test("without charLimit keeps every row", () => {
     const out = formatOperatorOutput("op1", opInfo);
@@ -171,7 +121,7 @@ describe("formatOperatorOutput - charLimit truncation", () => {
 
   test("visualization content is skipped even when charLimit is set", () => {
     const html = "<html>" + "y".repeat(5000) + "</html>";
-    const vizInfo = makeResultOpInfo([{ "html-content": html }], { type: "SetSnapshotMode" });
+    const vizInfo = completedResult(sampleRows([{ "html-content": html }]), undefined, { type: "SetSnapshotMode" });
     const out = formatOperatorOutput("op1", vizInfo, 100_000);
     expect(out).not.toContain("<html>");
     expect(out).toContain("<skipped: visualization content>");
@@ -179,22 +129,20 @@ describe("formatOperatorOutput - charLimit truncation", () => {
 });
 
 describe("createToolResult", () => {
-  test("returns the message unchanged", () => {
-    expect(createToolResult("ok")).toBe("ok");
-  });
-
-  test("preserves an empty string", () => {
-    expect(createToolResult("")).toBe("");
+  test.each([
+    ["returns the message unchanged", "ok", "ok"],
+    ["preserves an empty string", "", ""],
+  ])("%s", (_label, text, expected) => {
+    expect(createToolResult(text)).toBe(expected);
   });
 });
 
 describe("createErrorResult", () => {
-  test("wraps the error with the [ERROR] prefix", () => {
-    expect(createErrorResult("boom")).toBe("[ERROR] boom");
-  });
-
-  test("keeps the prefix even for empty error text", () => {
-    expect(createErrorResult("")).toBe("[ERROR] ");
+  test.each([
+    ["wraps the error with the [ERROR] prefix", "boom", "[ERROR] boom"],
+    ["keeps the prefix even for empty error text", "", "[ERROR] "],
+  ])("%s", (_label, text, expected) => {
+    expect(createErrorResult(text)).toBe(expected);
   });
 });
 
@@ -216,45 +164,45 @@ describe("formatExecuteOperatorResult", () => {
 });
 
 describe("formatOperatorError", () => {
-  test("includes both operator id and error text", () => {
-    expect(formatOperatorError("op-1", "bad input")).toBe("Error on operator op-1: bad input");
-  });
-
-  test("retains the trailing colon and space when error is empty", () => {
-    expect(formatOperatorError("op-1", "")).toBe("Error on operator op-1: ");
+  test.each([
+    ["includes both operator id and error text", "bad input", "Error on operator op-1: bad input"],
+    ["retains the trailing colon and space when error is empty", "", "Error on operator op-1: "],
+  ])("%s", (_label, text, expected) => {
+    expect(formatOperatorError("op-1", text)).toBe(expected);
   });
 });
+
+type Links = Parameters<typeof formatModifyOperatorResult>[1];
+
+/** The link cases the add and modify summaries share. `placement` only keeps each suite's test names. */
+function checkLinkSummaries(render: (created?: Links, deleted?: Links) => string, summary: string, placement = "") {
+  const link = (source: string) => ({ source, target: "op-1" });
+
+  test(`appends created links${placement} when only createdLinks is provided`, () => {
+    expect(render([link("u")])).toBe(summary + ", created links: [u --> op-1]");
+  });
+
+  test(`appends deleted links${placement} when only deletedLinks is provided`, () => {
+    expect(render(undefined, [link("u")])).toBe(summary + ", deleted links: [u --> op-1]");
+  });
+
+  test("places deleted-links segment before created-links segment when both are provided", () => {
+    const out = render([link("new")], [link("old")]);
+    expect(out).toBe(summary + ", deleted links: [old --> op-1], created links: [new --> op-1]");
+    expect(out.indexOf("deleted links")).toBeLessThan(out.indexOf("created links"));
+  });
+}
 
 describe("formatAddOperatorResult", () => {
   test("emits only the summary when no links are provided", () => {
     expect(formatAddOperatorResult("op-1", 2, 1)).toBe("Added operator op-1, input ports: 2, output ports: 1");
   });
 
-  test("appends created links after the summary when only createdLinks is provided", () => {
-    const out = formatAddOperatorResult("op-1", 1, 1, [{ source: "u", target: "op-1" }]);
-    expect(out).toBe("Added operator op-1, input ports: 1, output ports: 1, created links: [u --> op-1]");
-  });
-
-  test("appends deleted links after the summary when only deletedLinks is provided", () => {
-    const out = formatAddOperatorResult("op-1", 1, 1, undefined, [{ source: "u", target: "op-1" }]);
-    expect(out).toBe("Added operator op-1, input ports: 1, output ports: 1, deleted links: [u --> op-1]");
-  });
-
-  test("places deleted-links segment before created-links segment when both are provided", () => {
-    const out = formatAddOperatorResult(
-      "op-1",
-      1,
-      1,
-      [{ source: "u", target: "op-1" }],
-      [{ source: "old", target: "op-1" }]
-    );
-    expect(out).toBe(
-      "Added operator op-1, input ports: 1, output ports: 1" +
-        ", deleted links: [old --> op-1]" +
-        ", created links: [u --> op-1]"
-    );
-    expect(out.indexOf("deleted links")).toBeLessThan(out.indexOf("created links"));
-  });
+  checkLinkSummaries(
+    (...links) => formatAddOperatorResult("op-1", 1, 1, ...links),
+    "Added operator op-1, input ports: 1, output ports: 1",
+    " after the summary"
+  );
 
   test("treats empty link arrays as absent (length-0 short-circuit)", () => {
     const out = formatAddOperatorResult("op-1", 0, 0, [], []);
@@ -276,25 +224,7 @@ describe("formatModifyOperatorResult", () => {
     expect(formatModifyOperatorResult("op-1")).toBe("Operator op-1 modified");
   });
 
-  test("appends created links when only createdLinks is provided", () => {
-    const out = formatModifyOperatorResult("op-1", [{ source: "u", target: "op-1" }]);
-    expect(out).toBe("Operator op-1 modified, created links: [u --> op-1]");
-  });
-
-  test("appends deleted links when only deletedLinks is provided", () => {
-    const out = formatModifyOperatorResult("op-1", undefined, [{ source: "u", target: "op-1" }]);
-    expect(out).toBe("Operator op-1 modified, deleted links: [u --> op-1]");
-  });
-
-  test("places deleted-links segment before created-links segment when both are provided", () => {
-    const out = formatModifyOperatorResult(
-      "op-1",
-      [{ source: "new", target: "op-1" }],
-      [{ source: "old", target: "op-1" }]
-    );
-    expect(out).toBe("Operator op-1 modified, deleted links: [old --> op-1], created links: [new --> op-1]");
-    expect(out.indexOf("deleted links")).toBeLessThan(out.indexOf("created links"));
-  });
+  checkLinkSummaries((...links) => formatModifyOperatorResult("op-1", ...links), "Operator op-1 modified");
 
   test("treats empty link arrays as absent", () => {
     const out = formatModifyOperatorResult("op-1", [], []);
