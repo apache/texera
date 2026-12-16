@@ -350,6 +350,24 @@ describe("DatasetSelectionModalComponent", () => {
       expect(confirmButton().disabled).toBe(true);
     });
 
+    it("reopens on the file it was given only while that file is still in the version", () => {
+      modalData.fileMode = true;
+      modalData.selectedPath = `/dataset/${OWNER}/myds/v1/a.csv`;
+      build();
+      expect(component.selectedPath).toBe(`/dataset/${OWNER}/myds/v1/a.csv`);
+      expect(confirmButton().disabled).toBe(false);
+    });
+
+    // A path that starts with the version is not proof the file exists: it may have been deleted
+    // since, and confirming it would hand the run a file it cannot read.
+    it("leaves nothing selected when the saved file is no longer in the version", () => {
+      modalData.fileMode = true;
+      modalData.selectedPath = `/dataset/${OWNER}/myds/v1/gone.csv`;
+      build();
+      expect(component.selectedPath).toBeUndefined();
+      expect(confirmButton().disabled).toBe(true);
+    });
+
     it("reselects the saved version when reopened in non-file mode", () => {
       modalData.selectedPath = `/dataset/${OWNER}/myds/v1`;
       build();
