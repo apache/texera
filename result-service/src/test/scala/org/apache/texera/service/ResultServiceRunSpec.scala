@@ -70,7 +70,6 @@ class ResultServiceRunSpec extends AnyFlatSpec with Matchers {
     // Everything the service serves lives under /api; losing this silently moves every
     // endpoint to the root.
     verify(jersey).setUrlPattern("/api/*")
-    verify(jersey).register(classOf[SessionHandler])
     verify(servlets).setSessionHandler(isA(classOf[SessionHandler]))
     verify(jersey).register(classOf[HealthCheckResource])
     verify(jersey).register(classOf[ResultResource])

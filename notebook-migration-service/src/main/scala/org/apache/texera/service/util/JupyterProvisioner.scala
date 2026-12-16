@@ -111,7 +111,9 @@ class JupyterProvisioner(
     val endpoints = JupyterEndpoints(internalUrl, publicUrlFor(uid, internalUrl), token)
     try {
       createIfAbsent(uid, token)
-      if (!waitUntilAccepting(internalUrl, token)) {
+      // Wait for the pod to accept its own token rather than merely to answer, so a pod that
+      // starts with the wrong token never gets registered.
+      if (!waitFor(accepts(internalUrl, token))) {
         logger.error(s"Jupyter for user $uid did not become ready; removing the pod")
         kubernetes.deletePod(uid)
         None
@@ -144,18 +146,6 @@ class JupyterProvisioner(
     if (publicUrlTemplate.isEmpty) internalUrl
     else publicUrlTemplate.replace("{uid}", uid.toString)
 
-  // Waits for the pod to accept its own token rather than merely to answer, so a pod that
-  // starts with the wrong token never gets registered.
-  private def waitUntilAccepting(internalUrl: String, token: String): Boolean = {
-    val deadline = System.currentTimeMillis() + readinessTimeoutMillis
-    var ready = accepts(internalUrl, token)
-    while (!ready && System.currentTimeMillis() < deadline) {
-      Thread.sleep(readinessPollMillis)
-      ready = accepts(internalUrl, token)
-    }
-    ready
-  }
-
   private def register(endpoints: JupyterEndpoints, uid: Int): Unit = {
     val row = new UserJupyter
     row.setUid(uid)
@@ -177,21 +167,23 @@ class JupyterProvisioner(
     // wait below decides whether the name is free.
     try kubernetes.deletePod(uid)
     catch { case NonFatal(e) => logger.warn(s"Could not delete stale Jupyter pod for $uid", e) }
-    val gone = waitUntilGone(uid)
+    // Deletion is asynchronous even at grace period 0, and podExists counts a Terminating pod as
+    // present, so returning early would make the rebuild skip its create.
+    val gone = waitFor(!kubernetes.podExists(uid))
     dao().deleteById(uid)
     gone
   }
 
-  // Deletion is asynchronous even at grace period 0, and podExists counts a Terminating pod as
-  // present, so returning early would make the rebuild skip its create.
-  private def waitUntilGone(uid: Int): Boolean = {
+  // Checks `condition` now, then every readinessPollMillis until it holds or
+  // readinessTimeoutMillis has passed. Returns whether it held.
+  private def waitFor(condition: => Boolean): Boolean = {
     val deadline = System.currentTimeMillis() + readinessTimeoutMillis
-    var exists = kubernetes.podExists(uid)
-    while (exists && System.currentTimeMillis() < deadline) {
+    var satisfied = condition
+    while (!satisfied && System.currentTimeMillis() < deadline) {
       Thread.sleep(readinessPollMillis)
-      exists = kubernetes.podExists(uid)
+      satisfied = condition
     }
-    !exists
+    satisfied
   }
 
   private def dao() = new UserJupyterDao(SqlServer.getInstance().createDSLContext().configuration())

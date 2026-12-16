@@ -51,7 +51,7 @@ import org.jooq.impl.DSL
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.tagobjects.Slow
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach, Tag}
+import org.scalatest.{BeforeAndAfterEach, Tag}
 import org.slf4j.LoggerFactory
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException, InputStream}
@@ -74,7 +74,6 @@ class DatasetResourceSpec
     with Matchers
     with MockTexeraDB
     with MockLakeFS
-    with BeforeAndAfterAll
     with BeforeAndAfterEach {
 
   // ---------- Response entity helpers ----------

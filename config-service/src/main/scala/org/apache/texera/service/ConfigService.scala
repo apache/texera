@@ -58,7 +58,6 @@ class ConfigService extends Application[ConfigServiceConfiguration] with LazyLog
     // Serve backend at /api
     environment.jersey.setUrlPattern("/api/*")
 
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[HealthCheckResource])
