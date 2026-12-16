@@ -38,6 +38,17 @@ spec:
       backendRefs:
         - name: workflow-computing-unit-manager-svc
           port: 8888
+    # The account's saved Python environments are served by the webserver, not by a computing
+    # unit. This prefix is longer than the dynamic route's /api/pve, so it wins (the longest
+    # PathPrefix match takes precedence across routes) and the request never reaches the
+    # unit-scoped authorization, which has no computing-unit id to check for it (#9767).
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/pve/db
+      backendRefs:
+        - name: webserver-svc
+          port: 8080
     # The curated-image catalogue lives on the computing-unit manager, not the webserver.
     # Without its own rule it falls through to the /api catch-all and every request 404s.
     - matches:
