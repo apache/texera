@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797339979683,
+  "lastUpdate": 1797426257547,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -27268,6 +27268,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 657.6088616088301,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "2544d422ecbcfa1ca5e1925356bec9c0572ba16f",
+          "message": "test(agent-service): share result and workflow fixtures (#10036)\n\n### What changes were proposed in this PR?\nFour of the agent-service specs built the same test data by hand. A new\ntest helper, `execution-result.test-utils.ts`, holds one copy for them:\n\n- `recordToTuple` and `sampleRows` build an engine tuple and numbered\nsample rows from plain records.\n- `completedResult` builds a completed operator's summary; the total\ndefaults to the number of samples and the mode to a table.\n- `executionError` builds an execution failure from a message and an\noptional operator id.\n\n`tools-utility.spec.ts`, `result-formatting.spec.ts`,\n`workflow-read-tools.spec.ts` and `workflow-result-state.spec.ts` build\non them instead of writing these objects out. Repeated cases and\nrepeated setup share code too:\n\n- In `tools-utility.spec.ts`, the cases of `getOperatorErrorText`,\n`createToolResult`, `createErrorResult` and `formatOperatorError` are\n`test.each` tables, and the created-only, deleted-only and both-links\ncases of the add and modify summaries come from one\n`checkLinkSummaries`.\n- `result-formatting.spec.ts` formats through one `formatResult`, and\n`workflow-read-tools.spec.ts` builds seven of its ten workflows with\n`workflowWithOperators`.\n- `workflow-api.spec.ts` stubs the stored-workflow response with\n`stubStoredWorkflow` and restores the mocks in one `afterEach`.\n\nEvery test keeps its name and its assertions, with one change of data:\nthe add summary's case with both created and deleted links names the\ncreated link's source `new` instead of `u`, in its input and its\nexpected text, as the modify summary's case already did.\n\n### Any related issues, documentation, discussions?\nCloses #10035.\n\n### How was this PR tested?\n- `bun test` in `agent-service`, on main and on this branch: the same\n479 tests pass, with the same names in the same order and the same\nnumber of assertions in each test.\n- Seven faults put into the production code fail the same tests on main\nand on this branch: a TSV formatter that never marks a row gap, an error\ntext that keeps empty messages, a modify summary that labels created\nlinks differently, an add summary that puts created links first, a\n`persistWorkflow` that sends the content as an object, a read tool that\nalways says \"rows\", and a result state that returns the oldest ancestor\nentry.\n- Three faults put into `sampleRows` and `completedResult` fail tests\nthat use them: `sampleRows` numbering rows from 1 fails 10 tests,\n`completedResult` defaulting the total to 0 fails 1, and\n`completedResult` ignoring the result mode fails 2.\n- `bun run typecheck` and `bun run format:check` pass.\n\n### Was this PR authored or co-authored using generative AI tooling?\nGenerated-by: Claude Code (Claude Fable 5.2) and Codex (GPT-6)",
+          "timestamp": "2026-12-16T12:43:33Z",
+          "url": "https://github.com/apache/texera/commit/2544d422ecbcfa1ca5e1925356bec9c0572ba16f"
+        },
+        "date": 1797426256781,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 648.052196819829,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1148.8445142339096,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1242.7725444261282,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 869.7097896277688,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1189.6980277623013,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1246.5389794361583,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 893.3528220633741,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1189.5716735261328,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1223.2562141485862,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 741.427645169899,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 960.7179123233578,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 987.9770035957254,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 757.9549656031945,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 967.319663318239,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 987.2559290197993,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 726.0185550355376,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 946.8969798098955,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 962.964728013825,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 464.8174853100546,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 543.4863879552959,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 548.4225948667863,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 465.53747875904946,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 540.9573156216858,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 540.9706008955949,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 444.68864679594765,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 510.6678982394323,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 515.2128338984977,
             "unit": "tuples/sec"
           }
         ]
