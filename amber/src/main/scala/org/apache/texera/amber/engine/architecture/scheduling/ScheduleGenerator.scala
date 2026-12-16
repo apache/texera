@@ -46,13 +46,19 @@ abstract class ScheduleGenerator(
 
   /**
     * A schedule is a ranking on the regions of a region plan.
-    * Regions are dispatched in batches of up to ApplicationConfig.maxConcurrentRegions, respecting the DAG dependencies.
+    * Regions are dispatched in batches of up to maxConcurrentRegions (ApplicationConfig.maxConcurrentRegions by
+    * default), respecting the DAG dependencies.
     * When maxConcurrentRegions == 1, this is equivalent to a total order (fully sequential execution).
     */
-  def generateScheduleFromRegionPlan(regionPlan: RegionPlan): Schedule = {
+  def generateScheduleFromRegionPlan(
+      plan: RegionPlan,
+      maxConcurrentRegions: Int = ApplicationConfig.maxConcurrentRegions
+  ): Schedule = {
+    val loops = plan.loopIterations
+    val regionPlan = plan.withLoopBarriers(loops)
     val inDegree = mutable.Map.empty[RegionIdentity, Int]
     regionPlan.topologicalIterator().foreach { rid =>
-      inDegree(rid) = regionPlan.dag.incomingEdgesOf(rid).asScala.size
+      inDegree(rid) = regionPlan.dag.inDegreeOf(rid)
     }
 
     val readyRegionsQueue = mutable.Queue(
@@ -70,9 +76,13 @@ abstract class ScheduleGenerator(
     //      b. If a successor's in-degree reaches zero, enqueue it to the readyRegionsQueue.
     // 4. Increment level and repeat.
     while (readyRegionsQueue.nonEmpty) {
-      val batchIds = (1 to ApplicationConfig.maxConcurrentRegions).flatMap { _ =>
-        if (readyRegionsQueue.nonEmpty) Some(readyRegionsQueue.dequeue()) else None
-      }.toSet
+      val batch = Set.newBuilder[RegionIdentity]
+      var remaining = maxConcurrentRegions
+      while (remaining > 0 && readyRegionsQueue.nonEmpty) {
+        batch += readyRegionsQueue.dequeue()
+        remaining -= 1
+      }
+      val batchIds = batch.result()
 
       tmpLevelSets(level) = batchIds
       batchIds.foreach { rid =>
@@ -91,6 +101,6 @@ abstract class ScheduleGenerator(
       case (lvl, idSet) =>
         lvl -> idSet.iterator.map(regionPlan.getRegion).toSet
     }.toMap
-    Schedule(levelSets)
+    Schedule(levelSets, loopMembers = loops.map(loop => loop.start -> loop.members).toMap)
   }
 }

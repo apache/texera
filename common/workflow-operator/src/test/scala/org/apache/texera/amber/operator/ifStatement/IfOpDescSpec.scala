@@ -22,25 +22,15 @@ package org.apache.texera.amber.operator.ifStatement
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
-  configuredPython
+  configuredPython,
+  runPassing
 }
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.io.Source
-
-class IfOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class IfOpDescSpec extends OperatorDescSpec {
 
   "IfOpDesc.operatorInfo" should
     "advertise two inputs (Condition + data) and two outputs (False/True) in the Control group" in {
@@ -66,14 +56,11 @@ class IfOpDescSpec extends AnyFlatSpec with Matchers {
     op.conditionName = "ready"
     val physical = op.getPhysicalOp(workflowId, executionId)
     physical.parallelizable shouldBe false
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.ifStatement.IfOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.ifStatement.IfOpExec"
+    ) should not be empty
+    assertDeclaredPorts(op, physical)
   }
 
   "IfOpDesc schema propagation" should
@@ -118,15 +105,7 @@ class IfOpDescSpec extends AnyFlatSpec with Matchers {
          |    print(_switch, list(out1df["id"]), list(out2df["id"]))
          |""".stripMargin
 
-    val script = Files.createTempFile("if-standalone-", ".py")
-    script.toFile.deleteOnExit()
-    Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-    val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(120, TimeUnit.SECONDS)
-
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      process.exitValue() shouldBe 0
+    runPassing(python, "if-standalone-", driver) { out =>
       val lines = out.trim.linesIterator.toSeq
       // out1df is the False port, out2df the True port. Each route has to be
       // exclusive: the rows leave by one and the other comes back empty.

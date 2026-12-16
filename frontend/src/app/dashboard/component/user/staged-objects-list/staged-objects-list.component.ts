@@ -32,10 +32,7 @@ import { NgIf } from "@angular/common";
 import { NzListComponent, NzListItemComponent } from "ng-zorro-antd/list";
 import { NzTagComponent } from "ng-zorro-antd/tag";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactButtonBaseImports, iconImports } from "../../../../common/component/ng-zorro-imports";
 import { NzEmptyComponent } from "ng-zorro-antd/empty";
 import { CdkFixedSizeVirtualScroll, CdkVirtualForOf, CdkVirtualScrollViewport } from "@angular/cdk/scrolling";
 
@@ -53,10 +50,8 @@ import { CdkFixedSizeVirtualScroll, CdkVirtualForOf, CdkVirtualScrollViewport } 
     CdkVirtualForOf,
     NzTagComponent,
     NzTooltipDirective,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...compactButtonBaseImports,
+    ...iconImports,
     NzEmptyComponent,
   ],
 })

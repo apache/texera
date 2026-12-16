@@ -22,7 +22,8 @@ package org.apache.texera.amber.operator.source.scan.json
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
-  configuredPython
+  configuredPython,
+  runScript
 }
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.AttributeType
@@ -36,8 +37,6 @@ import org.scalatest.matchers.should.Matchers
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.io.Source
 
 class JSONLScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
 
@@ -174,16 +173,59 @@ class JSONLScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
          |""".stripMargin.getBytes(StandardCharsets.UTF_8)
     )
 
-    val process = new ProcessBuilder(python, script.toString)
-      .directory(workDir.toFile)
-      .redirectErrorStream(true)
-      .start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(120, TimeUnit.SECONDS)
+    val (exitCode, out) = runScript(python, script, directory = Some(workDir))
 
     withClue(s"python said:\n$out") {
-      process.exitValue() shouldBe 0
+      exitCode shouldBe 0
       out.trim.linesIterator.toSeq.last shouldBe "[1.0000000000000002, 1.0]"
+    }
+  }
+
+  // The executor reads a JSON null and a missing key alike, as an empty cell, so
+  // the export must not hand a null on as the text "null" the way Jackson's
+  // asText spells it.
+  it should "read a null as the empty cell the executor reads" taggedAs NeedsPythonPackages in {
+    val python = configuredPython().getOrElse(cancel("No runnable python executable"))
+    if (!canImport(python, "pandas")) cancel(s"'$python' cannot import pandas")
+
+    val workDir = Files.createTempDirectory("jsonl-standalone-null-")
+    workDir.toFile.deleteOnExit()
+    val data = workDir.resolve("data.jsonl")
+    Files.write(
+      data,
+      Seq(
+        """{"n": 1, "s": "x"}""",
+        """{"n": null, "s": null}""",
+        """{"n": 2}""",
+        """{"n": 3, "s": true}"""
+      ).mkString("", "\n", "\n").getBytes(StandardCharsets.UTF_8)
+    )
+
+    val op = new JSONLScanSourceOpDesc
+    op.fileName = Some(data.toString)
+    op.setResolvedFileName(TestOperators.localFileUri(data.toString))
+    val schema = op.sourceSchema()
+    schema.getAttribute("n").getType shouldBe AttributeType.INTEGER
+    schema.getAttribute("s").getType shouldBe AttributeType.STRING
+
+    val script = workDir.resolve("run.py")
+    Files.write(
+      script,
+      s"""${scriptHeader(op)}
+         |${op.generateStandaloneCode()}
+         |print(repr([None if pd.isna(v) else int(v) for v in out1df["n"]]))
+         |print(repr(out1df["s"].tolist()))
+         |""".stripMargin.getBytes(StandardCharsets.UTF_8)
+    )
+
+    val (exitCode, out) = runScript(python, script, directory = Some(workDir))
+
+    withClue(s"python said:\n$out") {
+      exitCode shouldBe 0
+      out.trim.linesIterator.toSeq.takeRight(2) shouldBe Seq(
+        "[1, None, 2, 3]",
+        "['x', None, None, 'true']"
+      )
     }
   }
 
@@ -191,7 +233,8 @@ class JSONLScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
   private def bindSourceFile(d: JSONLScanSourceOpDesc): String =
     s"""${StandaloneCodeGenerator.SourceFilePlaceholder} = "${d.standaloneSourceName().get}""""
 
-  /** What a script needs before the block: its imports, and the file it reads. */
+  /** What a script needs before the block: its imports, its helpers, and the file it reads. */
   private def scriptHeader(d: JSONLScanSourceOpDesc): String =
-    (d.standaloneImports() :+ "import pandas as pd" :+ bindSourceFile(d)).mkString("\n")
+    (d.standaloneImports() ++ Seq("import pandas as pd") ++ d.standaloneHelpers() :+
+      bindSourceFile(d)).mkString("\n")
 }

@@ -19,21 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.treeplot
 
-import org.apache.texera.amber.util.PythonTestSupport.{
-  NeedsPythonPackages,
-  canImport,
-  configuredPython
-}
+import org.apache.texera.amber.operator.visualization.ChartPythonTestSupport.withPytexeraTableDriver
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.Base64
-import java.util.concurrent.TimeUnit
-
-class TreePlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
+class TreePlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedCodeAssertionChecks {
 
   var opDesc: TreePlotOpDesc = _
 
@@ -41,21 +33,9 @@ class TreePlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
     opDesc = new TreePlotOpDesc()
   }
 
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
-
-  private def carries(output: String, name: String): Boolean =
-    output.contains(name) || output.contains(b64(name))
-
-  private def fieldPart(msg: String): String =
-    msg.toLowerCase.replace("cannot be empty", "")
-
   // The not-blank assert lives directly in generatePythonCode().
   it should "throw AssertionError naming the Edge List Column when it is left empty" in {
-    val ex = intercept[AssertionError](opDesc.generatePythonCode())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("edge")
+    expectEmptyFieldError("edge")(opDesc.generatePythonCode())
   }
 
   it should "generate python code carrying the configured edge list column" in {
@@ -77,33 +57,8 @@ class TreePlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
   // Driver executed by the runtime test below. It stubs only the pytexera import seam;
   // the generated module runs unmodified, and the layout is called directly so the
   // positions it computes are what is read, rather than a rendered picture.
-  private val runtimeDriverScript: String =
-    """import base64
-      |import sys
-      |import types
-      |from typing import Iterator, Optional
-      |
-      |import pandas as pd
-      |
-      |class UDFTableOperator:
-      |    def decode_python_template(self, data):
-      |        return base64.b64decode(data).decode("utf-8")
-      |
-      |stub = types.ModuleType("pytexera")
-      |stub.UDFTableOperator = UDFTableOperator
-      |stub.overrides = lambda fn: fn
-      |stub.Table = pd.DataFrame
-      |stub.TableLike = object
-      |stub.Iterator = Iterator
-      |stub.Optional = Optional
-      |sys.modules["pytexera"] = stub
-      |
-      |ns = {"__name__": "generated_tree_plot"}
-      |with open(sys.argv[1], encoding="utf-8") as f:
-      |    exec(compile(f.read(), sys.argv[1], "exec"), ns)
-      |op = ns["ProcessTableOperator"]()
-      |
-      |cases = [
+  private val runtimeDriverBody: String =
+    """cases = [
       |    ("tree", [("a", "b"), ("a", "c"), ("b", "d"), ("b", "e")]),
       |    ("shared", [("a", "c"), ("b", "c")]),
       |    ("cycle", [("a", "b"), ("b", "c"), ("c", "a")]),
@@ -116,38 +71,23 @@ class TreePlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
       |    placed = " ".join(
       |        "%s=%g,%g" % (label, x, y) for label, (x, y) in zip(labels, coords)
       |    )
-      |    print("CASE %s %s" % (cid, placed))
-      |""".stripMargin
+      |    print("CASE %s %s" % (cid, placed))""".stripMargin
 
   /** `label -> (x, y)` per case, read out of the driver's output. One run for the
     * whole suite: the driver lays every case out in the same process.
     */
   private lazy val layouts: Map[String, Map[String, (Double, Double)]] = {
-    val python = configuredPython().getOrElse(
-      cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
-    )
-    if (!canImport(python, "pandas", "plotly")) {
-      cancel(s"'$python' cannot import pandas and plotly; skipping runtime verification")
-    }
-
     opDesc.edgeListColumn = "edge_pairs"
-    val moduleFile = Files.createTempFile("tree_plot_op_", ".py")
-    val driverFile = Files.createTempFile("tree_plot_driver_", ".py")
-    try {
-      Files.write(moduleFile, opDesc.generatePythonCode().getBytes(StandardCharsets.UTF_8))
-      Files.write(driverFile, runtimeDriverScript.getBytes(StandardCharsets.UTF_8))
-
-      val process = new ProcessBuilder(python, driverFile.toString, moduleFile.toString)
-        .redirectErrorStream(true)
-        .start()
-      val finished = process.waitFor(120, TimeUnit.SECONDS)
-      if (!finished) {
-        process.destroyForcibly()
-        fail("Layout driver timed out after 120s")
-      }
-      val output = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
+    withPytexeraTableDriver(
+      "tree_plot",
+      opDesc.generatePythonCode(),
+      "generated_tree_plot",
+      "ProcessTableOperator",
+      runtimeDriverBody,
+      timeoutMessage = "Layout driver timed out after 120s"
+    ) { (exitCode, output) =>
       withClue(s"Driver output:\n$output\n") {
-        process.exitValue() shouldBe 0
+        exitCode shouldBe 0
       }
       "CASE (\\S+) (.*)".r
         .findAllMatchIn(output)
@@ -165,9 +105,6 @@ class TreePlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
             .toMap
         }
         .toMap
-    } finally {
-      Files.deleteIfExists(moduleFile)
-      Files.deleteIfExists(driverFile)
     }
   }
 

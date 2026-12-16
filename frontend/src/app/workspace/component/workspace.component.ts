@@ -55,7 +55,9 @@ import { ComputingUnitStatusService } from "../../common/service/computing-unit/
 import { ExecuteWorkflowService } from "../service/execute-workflow/execute-workflow.service";
 import { HeatmapStatsRestoreService } from "../service/heatmap/heatmap-stats-restore.service";
 import { WorkflowResultService } from "../service/workflow-result/workflow-result.service";
+import { ResultRestoreService } from "../service/workflow-result/result-restore.service";
 import { checkIfWorkflowBroken } from "../../common/util/workflow-check";
+import { WorkflowVersionService } from "../../dashboard/service/user/workflow-version/workflow-version.service";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
 import { ResultPanelComponent } from "./result-panel/result-panel.component";
 import { WorkflowEditorComponent } from "./workflow-editor/workflow-editor.component";
@@ -140,17 +142,20 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
     private computingUnitStatusService: ComputingUnitStatusService,
     private executeWorkflowService: ExecuteWorkflowService,
     private workflowResultService: WorkflowResultService,
-    private heatmapStatsRestoreService: HeatmapStatsRestoreService
+    private heatmapStatsRestoreService: HeatmapStatsRestoreService,
+    private workflowVersionService: WorkflowVersionService,
+    private resultRestoreService: ResultRestoreService
   ) {}
 
   ngOnInit() {
     this.workflowActionService.setHighlightingEnabled(true);
     // Clear session state when the user switches computing units in-canvas, so
-    // the previous unit's status/console/results don't linger.
+    // the previous unit's status/console/results don't linger. Results restored from
+    // result-service are not the previous unit's but the workflow's latest finished run, so they stay.
     this.computingUnitStatusService
       .getConnectionResetStream()
       .pipe(untilDestroyed(this))
-      .subscribe(() => this.resetWorkflowSessionState());
+      .subscribe(() => this.resetWorkflowSessionState(this.workflowResultService.hasRestoredResults()));
   }
 
   ngAfterViewInit(): void {
@@ -217,6 +222,7 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
     // rather than rebuilt, which is what used to make the switch take seconds.
     if (isLeavingWorkspace(this.router, this.workflowActionService.getOpenWorkflowId())) {
       this.workflowActionService.clearWorkflow();
+      this.workflowVersionService.discardOpenVersionDisplay();
       this.computingUnitStatusService.disconnect();
       this.resetWorkflowSessionState();
       // The overlay's view lives in the root-provided wrapper; the metrics behind it are cleared
@@ -237,10 +243,12 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
    * Clear websocket-derived session state (execution status, console, results).
    * Shared by workspace teardown and in-canvas unit switches.
    */
-  private resetWorkflowSessionState(): void {
+  private resetWorkflowSessionState(keepResults: boolean = false): void {
     this.executeWorkflowService.resetExecutionAndWorkers();
     this.workflowConsoleService.clearConsoleMessages();
-    this.workflowResultService.clearResults();
+    if (!keepResults) {
+      this.workflowResultService.clearResults();
+    }
   }
 
   registerAutoPersistWorkflow(): void {
@@ -312,6 +320,9 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
             .subscribe({
               error: (err: unknown) => console.error("Failed to restore heat-map statistics:", err),
             });
+          // Best-effort as well: show the results of the user's latest finished run until the
+          // computing unit pushes results of its own.
+          this.resultRestoreService.restoreLatestResults();
           // set the URL fragment to previous value
           // because reloadWorkflow will highlight/unhighlight all elements
           // which will change the URL fragment

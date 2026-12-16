@@ -22,6 +22,8 @@ package org.apache.texera.web.model.websocket.event
 import org.apache.texera.web.service.ExecutionResultService.WebResultUpdate
 
 case class WebResultUpdateEvent(
+    // the execution these updates belong to, whose pages result-service serves by this id
+    executionId: Long,
     updates: Map[String, WebResultUpdate],
     tableStats: Map[String, Map[String, Map[String, Any]]]
 ) extends TexeraWebSocketEvent

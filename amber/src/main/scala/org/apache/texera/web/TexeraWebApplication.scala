@@ -52,6 +52,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowResource,
   WorkflowVersionResource
 }
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder}
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
@@ -62,10 +63,6 @@ import java.time.Duration
 object TexeraWebApplication {
 
   def main(args: Array[String]): Unit = {
-
-    // TODO: figure out a safety way of calling discardUncommittedChangesOfAllDatasets
-    // Currently in kubernetes, multiple pods calling this function can result into thread competition
-    // discardUncommittedChangesOfAllDatasets()
 
     // start web server
     new TexeraWebApplication().run(
@@ -127,7 +124,6 @@ class TexeraWebApplication
     )
 
     // register SessionHandler
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[SystemMetadataResource])
@@ -161,6 +157,10 @@ class TexeraWebApplication
     environment.jersey.register(classOf[AIAssistantResource])
     environment.jersey.register(classOf[HuggingFaceModelResource])
     environment.jersey.register(classOf[WarehouseResource])
+    // The account's saved Python environments. Served here and not by a computing unit: on
+    // Kubernetes a request routed to a unit has to name one to pass the gateway's authorization,
+    // and the Environments page has no unit to name (#9767).
+    environment.jersey.register(classOf[UserPveResource])
 
     AuthResource.createAdminUser()
 

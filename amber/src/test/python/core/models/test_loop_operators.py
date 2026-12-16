@@ -62,6 +62,7 @@ from core.models.operator import (
     _RESERVED_STATE_KEYS,
     LoopEndOperator,
     LoopStartOperator,
+    without_definitions,
 )
 
 
@@ -190,6 +191,84 @@ class TestLoopStartProduceStateOnFinish:
         assert "loop_counter" not in produced
         assert "table" not in produced
 
+    def test_imports_functions_and_classes_stay_out_of_the_produced_state(self):
+        # The initialization may import a module or define a function or a
+        # class for the output expression to use, but none of them is a loop
+        # variable: the state Loop Start sends carries the values only, so it
+        # serializes (reviewer feedback on #9366, #discussion_r4520689432).
+        op = _StubLoopStart(
+            initialization=(
+                "import math\n"
+                "from math import floor\n"
+                "def pick(rows, at):\n"
+                "    return rows.iloc[[at]]\n"
+                "class Box:\n"
+                "    pass\n"
+                "i = 0\n"
+                "root = math.sqrt(4)"
+            ),
+            output_expr="pick(table, i)",
+        )
+        op.open()
+        list(op.process_tuple(Tuple({"v": 1}), port=0))
+        list(op.process_tuple(Tuple({"v": 2}), port=0))
+        (out,) = [o for o in op.on_finish(port=0) if o is not None]
+        assert list(out["v"]) == [1], "the output expression still calls pick"
+
+        produced = op.produce_state_on_finish(port=0)
+
+        assert produced == State(
+            {"i": 0, "root": 2.0, "__loop_variables__": ["i", "root"]}
+        )
+        produced.to_tuple(0)  # must not raise
+
+    def test_names_python_binds_itself_stay_out_of_the_produced_state(self):
+        # A docstring makes Python bind __doc__, and an annotated assignment
+        # __annotations__, a dict of classes. Neither is a loop variable, so
+        # the state Loop Start sends carries the values only, and serializes.
+        op = _StubLoopStart(
+            initialization='"""Walk the rows."""\ni: int = 0\nlimit: int = 2',
+            output_expr="table.iloc[[i]]",
+        )
+        op.open()
+        # Initialization and the output cell run once D is complete.
+        list(op.process_tuple(Tuple({"x": 1}), port=0))
+
+        produced = op.produce_state_on_finish(port=0)
+
+        assert produced == State(
+            {"i": 0, "limit": 2, "__loop_variables__": ["i", "limit"]}
+        )
+        produced.to_tuple(0)  # must not raise
+
+    def test_produced_state_lists_the_names_it_sends(self):
+        # A body operator may add names to the loop's state, so the state Loop
+        # Start sends lists its own names under __loop_variables__, which the
+        # Loop End reads to tell the loop's variables from what the body
+        # added. The list names what the state carries: the names the
+        # initialization binds and those an upstream state merged in, and
+        # neither a definition nor a name Python binds itself.
+        op = _StubLoopStart(
+            initialization="import math\ndef f():\n    pass\nlr = 8\ni = 0",
+            output_expr="table.iloc[[i]]",
+        )
+        op.open()
+        assert op.process_state(State({"threshold": 10}), port=0) is None
+        # Initialization and the output cell run once D is complete.
+        list(op.process_tuple(Tuple({"x": 1}), port=0))
+
+        produced = op.produce_state_on_finish(port=0)
+
+        assert produced == State(
+            {
+                "lr": 8,
+                "i": 0,
+                "threshold": 10,
+                "__loop_variables__": ["i", "lr", "threshold"],
+            }
+        )
+        assert State.from_tuple(produced.to_tuple(0)) == produced
+
 
 # ---------------------------------------------------------------------------
 # LoopEndOperator — base class behaviour
@@ -289,6 +368,90 @@ class TestLoopEndMatchingBranch:
         # table (the clear in run_update is what this pins).
         with pytest.raises(RuntimeError, match="not attached"):
             op.process_state(State({"i": 3}), port=0)
+
+    def test_run_update_records_the_names_it_binds_at_top_level(self):
+        # A name the update binds when it runs, at top level, is one of the
+        # loop's own variables, so the runtime saves it for the next iteration
+        # even when only the loop body's change carried it
+        # (MainLoop._next_iteration_state). Every way a top-level name gets
+        # bound counts: also rebinding it to the very object it held
+        # (`best = max(best, score)` while best is larger), a walrus target in
+        # a comprehension, a global that a called function sets, a `for`
+        # target and an import. A name bound only inside a generator
+        # expression, a comprehension or a function does not, and neither does
+        # one in a branch that did not run, nor one the update only reads or
+        # deletes (reviewer feedback on #9366, #discussion_r4520689430).
+        op = _StubLoopEnd(
+            update=(
+                "best = max(best, score)\n"
+                "i += 1\n"
+                'total = sum(score for score in table["v"])\n'
+                "squares = [score * score for score in seen]\n"
+                "[found := v for v in seen if v > best]\n"
+                "def keep():\n"
+                "    global kept\n"
+                "    inner = best\n"
+                "    kept = inner\n"
+                "keep()\n"
+                "for step in range(2):\n"
+                "    pass\n"
+                "if i > 100:\n"
+                "    never = 1\n"
+                "import os.path\n"
+                "from math import floor as round_down\n"
+                "del stale"
+            )
+        )
+        assert op.bound_names == frozenset()
+        op.attach_loop_table(_one_row_table())
+
+        op.process_state(
+            State({"best": 7, "score": 3, "i": 0, "seen": [2, 9], "stale": 0}), port=0
+        )
+
+        assert op.bound_names == {
+            "best",
+            "i",
+            "total",
+            "squares",
+            "found",
+            "keep",
+            "kept",
+            "step",
+            "os",
+            "round_down",
+        }
+        assert op.state["score"] == 3, "the generator's score is its own"
+
+    def test_run_update_records_a_name_it_rebinds_from_itself(self):
+        # The counterpart to the generator expression in the reviewer's case:
+        # `score` assigned at top level is bound, `score` read in it is not.
+        op = _StubLoopEnd(update="score = score * 2")
+        op.attach_loop_table(_one_row_table())
+        op.process_state(State({"score": 3, "i": 0}), port=0)
+        assert op.bound_names == {"score"}
+        assert op.state == State({"score": 6, "i": 0})
+
+    def test_update_and_condition_use_what_the_update_imports_and_defines(self):
+        # An import, a function or a class the update defines stays usable for
+        # the condition; the runtime leaves it out of what it saves for the
+        # next iteration (MainLoop._next_iteration_state), as it is no loop
+        # variable.
+        op = _StubLoopEnd(
+            update=(
+                "import math\n"
+                "def double(v):\n"
+                "    return 2 * v\n"
+                "class Box:\n"
+                "    pass\n"
+                "i = double(i) + 1\n"
+                "root = math.sqrt(4)"
+            ),
+            condition_expr="math.floor(root) == 2 and isinstance(Box(), Box) and i == 1",
+        )
+        op.attach_loop_table(_one_row_table())
+        op.process_state(State({"i": 0}), port=0)
+        assert op.condition() is True
 
 
 # ---------------------------------------------------------------------------
@@ -696,7 +859,9 @@ class TestLoopStartOutputCell:
 
     def test_an_assignment_is_in_the_state_produced_before_on_finish(self):
         op = self._start("file = D.path[i]")
-        assert op.produce_state_on_finish(port=0) == State({"i": 0, "file": "a.txt"})
+        assert op.produce_state_on_finish(port=0) == State(
+            {"i": 0, "file": "a.txt", "__loop_variables__": ["file", "i"]}
+        )
 
     def test_an_assignment_replaces_the_initialization_value(self):
         op = self._start("file = D.path[i]", initialization="i = 0\nfile = 'init'")
@@ -726,7 +891,9 @@ class TestLoopStartOutputCell:
 
     def test_a_single_expression_is_the_data_and_sets_no_variable(self):
         op = self._start("D.iloc[[i]]")
-        assert op.produce_state_on_finish(port=0) == State({"i": 0})
+        assert op.produce_state_on_finish(port=0) == State(
+            {"i": 0, "__loop_variables__": ["i"]}
+        )
         (data,) = self._data(op)
         assert list(data["path"]) == ["a.txt"]
 
@@ -781,7 +948,7 @@ class TestLoopStartOutputCell:
     def test_only_control_variables_reach_the_state(self):
         op = self._start("file = D.path[i]\nD.iloc[[i]]")
         produced = op.produce_state_on_finish(port=0)
-        assert set(produced) == {"i", "file"}
+        assert set(produced) == {"i", "file", "__loop_variables__"}
         State(produced).to_tuple()  # pure-JSON control variables
 
     def test_the_files_example_binds_one_file_per_iteration(self):
@@ -827,13 +994,17 @@ class TestLoopStartOutputCellKeepsOldOutputs:
     @pytest.mark.parametrize("output", [" table.iloc[[i]]", "\tD.iloc[[i]]", "  None"])
     def test_leading_whitespace_is_ignored_as_eval_did(self, output):
         op = self._start(output)
-        assert op.produce_state_on_finish(port=0) == State({"i": 0})
+        assert op.produce_state_on_finish(port=0) == State(
+            {"i": 0, "__loop_variables__": ["i"]}
+        )
         emitted = [out for out in op.on_finish(port=0) if out is not None]
         assert len(emitted) == (0 if output.strip() == "None" else 1)
 
     def test_a_walrus_in_a_single_expression_sets_no_control_variable(self):
         op = self._start("(row := D.iloc[[i]])")
-        assert op.produce_state_on_finish(port=0) == State({"i": 0})
+        assert op.produce_state_on_finish(port=0) == State(
+            {"i": 0, "__loop_variables__": ["i"]}
+        )
         assert len([out for out in op.on_finish(port=0) if out is not None]) == 1
 
 
@@ -856,7 +1027,9 @@ class TestLoopPrimitivesKeepOnlyValues:
         op.open()
         list(op.process_tuple(Tuple({"v": 5}), port=0))
         produced = op.produce_state_on_finish(port=0)
-        assert produced == State({"i": 0, "n": 1, "name": "a"})
+        assert produced == State(
+            {"i": 0, "n": 1, "name": "a", "__loop_variables__": ["i", "n", "name"]}
+        )
         # and the State round-trips, as the back edge needs
         assert State.from_tuple(produced.to_tuple()) == produced
 
@@ -866,15 +1039,19 @@ class TestLoopPrimitivesKeepOnlyValues:
         )
         op.open()
         list(op.process_tuple(Tuple({"v": 1}), port=0))
-        assert op.produce_state_on_finish(port=0) == State({"i": 0})
+        assert op.produce_state_on_finish(port=0) == State(
+            {"i": 0, "__loop_variables__": ["i"]}
+        )
 
-    def test_update_keeps_helpers_out_of_the_state(self):
+    def test_update_keeps_helpers_out_of_what_it_saves(self):
+        # What the update imports stays in the state, for the condition, but is
+        # not a loop variable, so the next iteration never gets it.
         end = _StubLoopEnd(
             update="import math\ni = math.floor(i + 1.5)", condition_expr="i < 3"
         )
         end.attach_loop_table(Table([Tuple({"v": 1})]))
         end.process_state(State({"i": 0}), port=0)
-        assert end.state == State({"i": 1})
+        assert without_definitions(end.state) == State({"i": 1})
 
     def test_a_numeric_value_read_from_D_is_a_control_variable(self):
         op = _StubLoopStart(

@@ -42,7 +42,7 @@ class StateReferenceBindingSpec extends AnyFlatSpec {
   )
 
   /** The descString as the compiler hands it over: placeholders, and the sidecar naming them. */
-  private def descString(references: Map[String, String] = allReferences): String =
+  private def descString(references: Map[String, String]): String =
     s"""{"name":"$$i","limit":0,"ratio":0.0,"enabled":false,"tags":["a","$$t"],
        |"predicates":[{"attribute":"x","value":"kept","threshold":1.5,"count":0},
        |{"attribute":"y","value":"$$v","threshold":0.0,"count":0}],
@@ -95,23 +95,62 @@ class StateReferenceBindingSpec extends AnyFlatSpec {
     assert(exec.state.contains(outer))
   }
 
-  it should "let a later value from the same loop replace an earlier one, until the setting is bound" in {
-    // The later value wins: a loop's own variables are assumed read-only in the body, but nothing
-    // enforces it, and a value that arrives on a control-variable port may change one.
+  it should "accept copies from one loop that agree, and fail on one that gives a variable another value, bound or not" in {
+    def conflict(earlier: Any, later: Any): String =
+      s"loop variable n got two different values in one iteration, $earlier and $later: " +
+        "a loop's variables must not change inside its body"
     val exec = build(Map("/limit" -> "n", "/name" -> "i"))
+    // Copies from several upstream workers or branches: the same number whatever its boxed type,
+    // and a variable no property refers to may differ.
     exec.registerState(State(Map("n" -> 1L, "unrelated" -> 1)), loopCounter = 1)
-    exec.registerState(State(Map("n" -> 1, "unrelated" -> 2)), loopCounter = 1)
-    assert(exec.setting.limit == 1)
+    val copy = State(Map("n" -> 1, "unrelated" -> 2))
+    exec.registerState(copy, loopCounter = 1)
 
-    val later = State(Map("i" -> "x", "n" -> 2L))
-    exec.registerState(later, loopCounter = 1)
-    assert((exec.setting.limit, exec.setting.name) == ((2, "x")))
-    assert(exec.state.contains(later))
-
+    assert(
+      intercept[IllegalStateException](
+        exec.registerState(State(Map("i" -> "x", "n" -> 2L)), loopCounter = 1)
+      ).getMessage == conflict(1, 2)
+    )
+    // Nothing of the refused message is written, not even its i, which no message carried yet and
+    // which sorts before n; nor is the message registered.
+    assert((exec.setting.limit, exec.setting.name) == ((1, "$i")))
+    assert(exec.state.contains(copy))
+    exec.registerState(State(Map("i" -> "y")), loopCounter = 1)
     exec.bindStateReferences()
-    // Once bound, the setting keeps its values.
-    exec.registerState(State(Map("n" -> 3L, "i" -> "y")), loopCounter = 1)
-    assert((exec.setting.limit, exec.setting.name) == ((2, "x")))
+    assert(
+      intercept[IllegalStateException](
+        exec.registerState(State(Map("n" -> "x")), loopCounter = 1)
+      ).getMessage == conflict(1, "x")
+    )
+    assert((exec.setting.limit, exec.setting.name) == ((1, "y")))
+  }
+
+  it should "take copies that carry NaN as one value, and keep a boolean apart from a number" in {
+    // An operator with two inputs registers a copy of the loop's state from each. Two boxed NaNs
+    // differ under `==`, but a copy repeats the value, as the worker's own check takes it
+    // (`State.sameValue`); a number is another value. No loop's state brings a JVM operator a
+    // Double NaN yet: State.fromJson rejects the bare NaN Python writes, and State.toJson writes the
+    // JVM's own NaN as the text "NaN"; this pins the rule. A boolean and a number are two values, as
+    // JSON and Python's runtime keep them.
+    def conflict(name: String, earlier: Any, later: Any): String =
+      s"loop variable $name got two different values in one iteration, $earlier and $later: " +
+        "a loop's variables must not change inside its body"
+    val exec = build(Map("/predicates/1/threshold" -> "h", "/enabled" -> "e"))
+    for (_ <- 1 to 2)
+      exec.registerState(State(Map("h" -> Double.box(Double.NaN), "e" -> false)), loopCounter = 0)
+    exec.bindStateReferences()
+
+    assert(exec.setting.predicates(1).threshold.isNaN)
+    assert(
+      intercept[IllegalStateException](
+        exec.registerState(State(Map("h" -> 1.5)), loopCounter = 0)
+      ).getMessage == conflict("h", Double.NaN, 1.5)
+    )
+    assert(
+      intercept[IllegalStateException](
+        exec.registerState(State(Map("e" -> 0L)), loopCounter = 0)
+      ).getMessage == conflict("e", false, 0)
+    )
   }
 
   it should "fail at binding, naming every reference no state message carried, until one does" in {

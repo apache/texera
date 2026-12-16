@@ -21,12 +21,12 @@ package org.apache.texera.amber.operator.visualization.radarChart
 
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class RadarChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
+class RadarChartOpDescSpec
+    extends AnyFlatSpec
+    with BeforeAndAfter
+    with GeneratedCodeAssertionChecks {
 
   var opDesc: RadarChartOpDesc = _
 
@@ -34,57 +34,33 @@ class RadarChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers
     opDesc = new RadarChartOpDesc()
   }
 
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
-
-  private def carries(output: String, name: String): Boolean =
-    output.contains(name) || output.contains(b64(name))
-
-  private def fieldPart(msg: String): String =
-    msg.toLowerCase.replace("cannot be empty", "")
-
   it should "throw AssertionError naming the Name Column when nothing is configured" in {
-    val ex = intercept[AssertionError](opDesc.manipulateTable())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("name")
+    expectEmptyFieldError("name")(opDesc.manipulateTable())
   }
 
   it should "throw AssertionError naming the Value Columns when only nameColumn is set (null list)" in {
     opDesc.nameColumn = "entity"
     // valueColumns defaults to null; the assert guards null before nonEmpty
-    val ex = intercept[AssertionError](opDesc.manipulateTable())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("value")
+    expectEmptyFieldError("value")(opDesc.manipulateTable())
   }
 
   it should "throw AssertionError naming the Value Columns when the list is explicitly empty" in {
     opDesc.nameColumn = "entity"
     opDesc.valueColumns = List()
-    val ex = intercept[AssertionError](opDesc.manipulateTable())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("value")
+    expectEmptyFieldError("value")(opDesc.manipulateTable())
   }
 
   it should "throw AssertionError naming the Value Columns in createPlotlyFigure when the list is unset" in {
     // createPlotlyFigure now guards valueColumns directly (null-safe), so
     // calling it on an unconfigured operator fails fast with a message
     // instead of an NPE from mapping over null.
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("value")
+    expectEmptyFieldError("value")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError naming the Value Columns in createPlotlyFigure when the list is explicitly empty" in {
     opDesc.nameColumn = "entity"
     opDesc.valueColumns = List()
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("value")
+    expectEmptyFieldError("value")(opDesc.createPlotlyFigure())
   }
 
   it should "render the name column and all value columns when configured" in {

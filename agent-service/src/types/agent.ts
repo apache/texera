@@ -75,8 +75,13 @@ export interface AgentSettings {
   toolTimeoutMs: number;
   executionTimeoutMs: number;
   maxSteps: number;
-  allowedOperatorTypes: string[];
 }
+
+/**
+ * The highest step limit the API accepts, the same as the settings dialog's maximum. A looping
+ * agent stops only at its step limit, so this bounds what one message can cost.
+ */
+export const MAX_STEPS_LIMIT = 50;
 
 export const DEFAULT_AGENT_SETTINGS: Omit<AgentSettings, "systemPrompt"> = {
   disabledTools: new Set(),
@@ -85,27 +90,9 @@ export const DEFAULT_AGENT_SETTINGS: Omit<AgentSettings, "systemPrompt"> = {
   operatorResultSerializationMode: OperatorResultSerializationMode.TSV,
   toolTimeoutMs: 240000,
   executionTimeoutMs: 240000,
-  maxSteps: 100,
-  allowedOperatorTypes: [
-    "CSVFileScan",
-    "Filter",
-    "Projection",
-    "TypeCasting",
-    "Sort",
-    "Limit",
-    "Distinct",
-    "Union",
-    "KeywordSearch",
-    "HashJoin",
-    "Aggregate",
-    "LineChart",
-    "BarChart",
-    "PieChart",
-    "Histogram",
-    "Scatterplot",
-    "WordCloud",
-    "PythonUDFV2",
-  ],
+  // Model calls allowed per user message. Real turns take about 3 and the largest measured took
+  // 13, while a looping agent stops only at this limit, so it stays close to real use.
+  maxSteps: 25,
 };
 
 export interface UserInfo {
@@ -136,7 +123,6 @@ export interface AgentSettingsApi {
   executionTimeoutMinutes?: number;
   disabledTools?: string[];
   maxSteps?: number;
-  allowedOperatorTypes?: string[];
 }
 
 export interface AgentInfo {
@@ -165,5 +151,4 @@ export interface UpdateAgentSettingsRequest {
   executionTimeoutMinutes?: number;
   disabledTools?: string[];
   maxSteps?: number;
-  allowedOperatorTypes?: string[];
 }

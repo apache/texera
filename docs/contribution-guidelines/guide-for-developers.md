@@ -197,6 +197,7 @@ Currently we have couple of micro services for different purposes. If one micros
 | **ConfigService** | `config-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`ConfigService.scala` | Hosts the system configurations to allow the frontend to retrieve configuration data. |
 | **TexeraWebApplication** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`TexeraWebApplication.scala` | Provides user login, community resource read/write operations, and loads metadata for available operators. |
 | **FileService** | `file-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`FileService.scala` | Provides dataset-related endpoints including dataset management, access control, and read/write operations across datasets. |
+| **ResultService** | `result-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`ResultService.scala` | Serves the results of executions, so they can be read without a computing unit. |
 | **WorkflowCompilingService** | `workflow-compiling-service/src/main/scala/`<br>`org/apache/texera/service/`<br>`WorkflowCompilingService.scala` | Propagates schema and checks for static errors during workflow construction. |
 | **ComputingUnitMaster** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`ComputingUnitMaster.scala` | Manages workflow execution and acts as the master node of the computing cluster.<br>**Must start before `ComputingUnitWorker`.** |
 | **ComputingUnitWorker** | `amber/src/main/scala/`<br>`org/apache/texera/web/`<br>`ComputingUnitWorker.scala` | A worker node in the computing cluster (not a web server). |
@@ -307,8 +308,10 @@ Note: Jooq creates DAO for simple operations if the requested SQL query is compl
 ### Disable password login
 Edit `common/config/src/main/resources/gui.conf`, change `local-login` to `false`.
 
-### Enforce invite only
-Edit `common/config/src/main/resources/user-system.conf`, change `invite-only` to `true`.
+### Invite-only sign-up
+Invite-only is on by default: a new account stays inactive until an admin approves it on the **Users** page. To let new accounts in at once, sign in as an admin, open **Admin → Settings**, turn off **Invite Only** under **Registration**, and click **Save**. Accounts that sign up while it is off can run their own code in workflows.
+
+`USER_SYS_INVITE_ONLY` (or `invite_only` in `common/config/src/main/resources/default.conf`) only sets the starting value, which config-service stores the first time it starts. After that the settings page owns it, and its **Reset** button restores the configured value.
 
 ### Backend endpoints Role Annotation
 There are two types of permissions for the backend endpoints:

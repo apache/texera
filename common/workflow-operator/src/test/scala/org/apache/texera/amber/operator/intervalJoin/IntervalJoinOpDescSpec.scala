@@ -22,28 +22,20 @@ package org.apache.texera.amber.operator.intervalJoin
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
-  configuredPython
+  configuredPython,
+  runPassing,
+  runSource
 }
-import org.apache.texera.amber.core.executor.OpExecWithClassName
+
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{HashPartition, PortIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import java.sql.Timestamp
-import java.util.concurrent.TimeUnit
-import scala.io.Source
 
-class IntervalJoinOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class IntervalJoinOpDescSpec extends OperatorDescSpec {
 
   // Set the join keys + a concrete (non-null) Option for timeIntervalType before any
   // path that serializes `this` (getPhysicalOp / round-trip).
@@ -83,14 +75,11 @@ class IntervalJoinOpDescSpec extends AnyFlatSpec with Matchers {
     "wire IntervalJoinOpExec, carry port identities, and require HashPartition on each join key" in {
     val op = configured()
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.intervalJoin.IntervalJoinOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.intervalJoin.IntervalJoinOpExec"
+    ) should not be empty
+    assertDeclaredPorts(op, physical)
     physical.partitionRequirement shouldBe List(
       Option(HashPartition(List("lk"))),
       Option(HashPartition(List("rk")))
@@ -163,14 +152,7 @@ class IntervalJoinOpDescSpec extends AnyFlatSpec with Matchers {
          |print(",".join(map(str, out1df.iloc[0].tolist())))
          |""".stripMargin
 
-    val script = Files.createTempFile("intervaljoin-columns-", ".py")
-    script.toFile.deleteOnExit()
-    Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-    val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(120, TimeUnit.SECONDS)
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      process.exitValue() shouldBe 0
+    runPassing(python, "intervaljoin-columns-", driver) { out =>
       val lines = out.trim.linesIterator.toSeq
       lines.head.split(",").toList shouldBe promised
       // The payload the temporary used to overwrite, and the row still joins.
@@ -226,14 +208,7 @@ class IntervalJoinOpDescSpec extends AnyFlatSpec with Matchers {
            |    print(" ".join(pd.Timestamp(v).isoformat() for v in row))
            |""".stripMargin
 
-      val script = Files.createTempFile("intervaljoin-millis-", ".py")
-      script.toFile.deleteOnExit()
-      Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-      val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-      val out = Source.fromInputStream(process.getInputStream).mkString
-      process.waitFor(120, TimeUnit.SECONDS)
-      withClue(s"python said:\n$out\nscript:\n$driver") {
-        process.exitValue() shouldBe 0
+      runPassing(python, "intervaljoin-millis-", driver) { out =>
         out.trim.linesIterator.toSeq shouldBe engine
       }
       if (includeBounds) engine should have size 3
@@ -306,16 +281,10 @@ class IntervalJoinOpDescSpec extends AnyFlatSpec with Matchers {
                |    print(" ".join(pd.Timestamp(v).isoformat() for v in row))
                |""".stripMargin
 
-          val script = Files.createTempFile("intervaljoin-zone-", ".py")
-          script.toFile.deleteOnExit()
-          Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-          val builder = new ProcessBuilder(python, script.toString).redirectErrorStream(true)
-          builder.environment().put("TZ", zone)
-          val process = builder.start()
-          val out = Source.fromInputStream(process.getInputStream).mkString
-          process.waitFor(120, TimeUnit.SECONDS)
+          val (exitCode, out) =
+            runSource(python, "intervaljoin-zone-", driver, environment = Map("TZ" -> zone))
           withClue(s"$unit from $r, python said:\n$out\nscript:\n$driver") {
-            process.exitValue() shouldBe 0
+            exitCode shouldBe 0
             out.trim.linesIterator.filter(_.nonEmpty).toSeq shouldBe engine
             engine should have size 1
           }
@@ -375,14 +344,9 @@ class IntervalJoinOpDescSpec extends AnyFlatSpec with Matchers {
              |    print(" ".join(str(int(v)) for v in row))
              |""".stripMargin
 
-        val script = Files.createTempFile("intervaljoin-bound-", ".py")
-        script.toFile.deleteOnExit()
-        Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-        val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-        val out = Source.fromInputStream(process.getInputStream).mkString
-        process.waitFor(120, TimeUnit.SECONDS)
+        val (exitCode, out) = runSource(python, "intervaljoin-bound-", driver)
         withClue(s"$attrType constant $constant, python said:\n$out\nscript:\n$driver") {
-          process.exitValue() shouldBe 0
+          exitCode shouldBe 0
           out.trim.linesIterator.filter(_.nonEmpty).toSeq shouldBe engine
         }
     }
@@ -393,9 +357,7 @@ class IntervalJoinOpDescSpec extends AnyFlatSpec with Matchers {
     d.constant = 42L
     d.includeLeftBound = false
     d.includeRightBound = false
-    val restored = objectMapper.readValue(objectMapper.writeValueAsString(d), classOf[LogicalOp])
-    restored shouldBe a[IntervalJoinOpDesc]
-    val ij = restored.asInstanceOf[IntervalJoinOpDesc]
+    val ij = roundTrip(d)
     ij.leftAttributeName shouldBe "lk"
     ij.rightAttributeName shouldBe "rk"
     ij.constant shouldBe 42L

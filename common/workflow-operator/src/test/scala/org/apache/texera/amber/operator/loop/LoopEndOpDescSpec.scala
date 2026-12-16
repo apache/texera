@@ -146,10 +146,13 @@ class LoopEndOpDescSpec extends AnyFlatSpec with LoopOpDescSpecMixin {
     desc().getPhysicalOp(workflowId, executionId).requiresMaterializedExecution shouldBe true
   }
 
-  it should "not mark the physical op as a loop start" in {
+  it should "mark the physical op as a loop end, not a loop start" in {
     // Only Loop Start is a jump / write-back target; the scheduler must not
-    // mint a loop-back entry for a Loop End.
-    desc().getPhysicalOp(workflowId, executionId).isLoopStart shouldBe false
+    // mint a loop-back entry for a Loop End. The scheduler closes the
+    // innermost loop iteration at the operator this flag marks.
+    val physicalOp = desc().getPhysicalOp(workflowId, executionId)
+    physicalOp.isLoopStart shouldBe false
+    physicalOp.isLoopEnd shouldBe true
   }
 
   it should "reuse its output storage across re-execution so RegionExecutionManager skips iceberg recreation" in {

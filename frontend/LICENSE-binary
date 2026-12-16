@@ -231,6 +231,7 @@ Third-party assets:
     frontend/src/assets/notebook_migration_tool/python_folder_diagram.png
     frontend/src/assets/notebook_migration_tool/r_notebook_diagram.png
     frontend/src/assets/notebook_migration_tool/r_file_diagram.png
+    frontend/src/assets/notebook_migration_tool/r_folder_diagram.png
     https://github.com/google/material-design-icons
   - Google Material Symbols icons (area_chart, autorenew, batch_prediction, forest, join_inner, merge, table_chart, tune)
     frontend/src/assets/operator_images/FigureFactoryTable.png
@@ -454,7 +455,6 @@ Angular / npm packages:
   - monaco-breakpoints@0.2.0
   - monaco-languageclient@11.0.3
   - ng-zorro-antd@21.3.3
-  - ngx-color-picker@12.0.1
   - ngx-file-drop@16.0.0
   - ngx-json-viewer@3.2.1
   - ngx-markdown@21.2.0

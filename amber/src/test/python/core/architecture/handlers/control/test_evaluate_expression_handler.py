@@ -27,8 +27,21 @@ from core.architecture.handlers.control.evaluate_expression_handler import (
 from proto.org.apache.texera.amber.engine.architecture.rpc import (
     EvaluatedValue,
     EvaluatePythonExpressionRequest,
-    TypedValue,
 )
+
+
+_EVALUATE_TARGET = (
+    "core.architecture.handlers.control.evaluate_expression_handler"
+    ".ExpressionEvaluator.evaluate"
+)
+
+
+def _eval(handler, expression: str):
+    return asyncio.run(
+        handler.evaluate_python_expression(
+            EvaluatePythonExpressionRequest(expression=expression)
+        )
+    )
 
 
 class TestEvaluateExpressionHandler:
@@ -36,58 +49,45 @@ class TestEvaluateExpressionHandler:
     def executor(self):
         # A stand-in for the user's UDF instance — anything addressable as
         # `self` from the evaluated expression will do.
-        return SimpleNamespace(state="alive")
+        return object()
 
     @pytest.fixture
     def handler(self, executor):
-        instance = EvaluateExpressionHandler.__new__(EvaluateExpressionHandler)
-        instance.context = SimpleNamespace(
+        context = SimpleNamespace(
             executor_manager=SimpleNamespace(executor=executor),
             tuple_processing_manager=SimpleNamespace(
                 current_input_tuple={"col": 42},
                 current_input_port_id="port-0",
             ),
         )
-        return instance
+        return EvaluateExpressionHandler(context)
 
-    def test_returns_what_the_evaluator_returns(self, handler):
-        sentinel = EvaluatedValue(
-            value=TypedValue(expression="1+1", value_ref="2", value_type="int")
-        )
-        with patch(
-            "core.architecture.handlers.control.evaluate_expression_handler"
-            ".ExpressionEvaluator.evaluate",
-            return_value=sentinel,
-        ) as evaluate:
-            result = asyncio.run(
-                handler.evaluate_python_expression(
-                    EvaluatePythonExpressionRequest(expression="1+1")
-                )
-            )
+    @pytest.fixture
+    def evaluator(self):
+        with patch(_EVALUATE_TARGET) as mock:
+            yield mock
+
+    def test_returns_what_the_evaluator_returns(self, handler, evaluator):
+        sentinel = EvaluatedValue()
+        evaluator.return_value = sentinel
+        result = _eval(handler, "1+1")
 
         assert result is sentinel
-        evaluate.assert_called_once()
+        evaluator.assert_called_once()
 
-    def test_runtime_context_exposes_self_tuple_input(self, handler, executor):
-        with patch(
-            "core.architecture.handlers.control.evaluate_expression_handler"
-            ".ExpressionEvaluator.evaluate",
-            return_value=EvaluatedValue(),
-        ) as evaluate:
-            asyncio.run(
-                handler.evaluate_python_expression(
-                    EvaluatePythonExpressionRequest(expression="self.state")
-                )
-            )
+    def test_runtime_context_exposes_self_tuple_input(
+        self, handler, executor, evaluator
+    ):
+        _eval(handler, "self.state")
 
-        expression, runtime_context = evaluate.call_args.args
+        expression, runtime_context = evaluator.call_args.args
         assert expression == "self.state"
         assert runtime_context["self"] is executor
         assert runtime_context["tuple_"] == {"col": 42}
         assert runtime_context["input_"] == "port-0"
 
     def test_runtime_context_reflects_current_tuple_at_call_time(
-        self, handler, executor
+        self, handler, evaluator
     ):
         # The handler must read the *current* tuple/port out of the context on
         # each call — not snapshot them at construction. Drive two calls with
@@ -96,61 +96,31 @@ class TestEvaluateExpressionHandler:
 
         def capture(_expression, runtime_context):
             captured.append((runtime_context["tuple_"], runtime_context["input_"]))
-            return EvaluatedValue()
 
-        with patch(
-            "core.architecture.handlers.control.evaluate_expression_handler"
-            ".ExpressionEvaluator.evaluate",
-            side_effect=capture,
-        ):
-            asyncio.run(
-                handler.evaluate_python_expression(
-                    EvaluatePythonExpressionRequest(expression="x")
-                )
-            )
-            handler.context.tuple_processing_manager.current_input_tuple = {"col": 99}
-            handler.context.tuple_processing_manager.current_input_port_id = "port-1"
-            asyncio.run(
-                handler.evaluate_python_expression(
-                    EvaluatePythonExpressionRequest(expression="x")
-                )
-            )
+        evaluator.side_effect = capture
+        _eval(handler, "x")
+        handler.context.tuple_processing_manager.current_input_tuple = {"col": 99}
+        handler.context.tuple_processing_manager.current_input_port_id = "port-1"
+        _eval(handler, "x")
 
         assert captured == [({"col": 42}, "port-0"), ({"col": 99}, "port-1")]
 
-    def test_handles_none_input_tuple_and_port(self, handler):
+    def test_handles_none_input_tuple_and_port(self, handler, evaluator):
         # Before the worker has received any input, current_input_tuple and
         # current_input_port_id are None. The handler must still build a
         # context (the user might be evaluating `self.foo`).
         handler.context.tuple_processing_manager.current_input_tuple = None
         handler.context.tuple_processing_manager.current_input_port_id = None
-        with patch(
-            "core.architecture.handlers.control.evaluate_expression_handler"
-            ".ExpressionEvaluator.evaluate",
-            return_value=EvaluatedValue(),
-        ) as evaluate:
-            asyncio.run(
-                handler.evaluate_python_expression(
-                    EvaluatePythonExpressionRequest(expression="self.state")
-                )
-            )
+        _eval(handler, "self.state")
 
-        _expression, runtime_context = evaluate.call_args.args
+        _expression, runtime_context = evaluator.call_args.args
         assert runtime_context["tuple_"] is None
         assert runtime_context["input_"] is None
 
-    def test_evaluator_exception_propagates(self, handler):
+    def test_evaluator_exception_propagates(self, handler, evaluator):
         # If the evaluator raises (bad syntax, attribute error in the user's
         # expression, etc.), the handler must not swallow it — the RPC layer
         # is responsible for surfacing the failure to the frontend.
-        with patch(
-            "core.architecture.handlers.control.evaluate_expression_handler"
-            ".ExpressionEvaluator.evaluate",
-            side_effect=AttributeError("no such attribute"),
-        ):
-            with pytest.raises(AttributeError, match="no such attribute"):
-                asyncio.run(
-                    handler.evaluate_python_expression(
-                        EvaluatePythonExpressionRequest(expression="self.missing")
-                    )
-                )
+        evaluator.side_effect = AttributeError("no such attribute")
+        with pytest.raises(AttributeError, match="no such attribute"):
+            _eval(handler, "self.missing")

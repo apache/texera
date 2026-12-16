@@ -22,8 +22,10 @@ package org.apache.texera.amber.operator.hashJoin
 import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
-  configuredPython
+  configuredPython,
+  runPassing
 }
+
 import org.apache.texera.amber.core.tuple.{
   Attribute,
   AttributeType,
@@ -32,18 +34,11 @@ import org.apache.texera.amber.core.tuple.{
   Tuple
 }
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.io.Source
-
-class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
+class HashJoinOpDescSpec extends OperatorDescSpec {
 
   private def leftRight(): (Schema, Schema) =
     (
@@ -116,14 +111,7 @@ class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
          |print(len(out1df), int(out1df["rv"].notna().sum()))
          |""".stripMargin
 
-    val script = Files.createTempFile("hashjoin-null-nan-", ".py")
-    script.toFile.deleteOnExit()
-    Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-    val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-    val out = Source.fromInputStream(process.getInputStream).mkString
-    process.waitFor(120, TimeUnit.SECONDS)
-    withClue(s"python said:\n$out\nscript:\n$driver") {
-      process.exitValue() shouldBe 0
+    runPassing(python, "hashjoin-null-nan-", driver) { out =>
       // Both left rows come back, and exactly one of them found a partner.
       out.trim shouldBe "2 1"
     }
@@ -210,14 +198,7 @@ class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
            |print("\\n".join(sorted(rows)))
            |""".stripMargin
 
-      val script = Files.createTempFile("hashjoin-nan-zero-", ".py")
-      script.toFile.deleteOnExit()
-      Files.write(script, driver.getBytes(StandardCharsets.UTF_8))
-      val process = new ProcessBuilder(python, script.toString).redirectErrorStream(true).start()
-      val out = Source.fromInputStream(process.getInputStream).mkString
-      process.waitFor(120, TimeUnit.SECONDS)
-      withClue(s"python said:\n$out\nscript:\n$driver") {
-        process.exitValue() shouldBe 0
+      runPassing(python, "hashjoin-nan-zero-", driver) { out =>
         out.trim.linesIterator.toList shouldBe engine
       }
     }
@@ -238,9 +219,7 @@ class HashJoinOpDescSpec extends AnyFlatSpec with Matchers {
     d.joinType = JoinType.LEFT_OUTER
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"HashJoin\"")
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[HashJoinOpDesc[_]]
-    val r = restored.asInstanceOf[HashJoinOpDesc[String]]
+    val r = restore[HashJoinOpDesc[String]](json)
     r.buildAttributeName shouldBe "lk"
     r.probeAttributeName shouldBe "rk"
     r.joinType shouldBe JoinType.LEFT_OUTER

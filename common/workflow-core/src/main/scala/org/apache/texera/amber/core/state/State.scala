@@ -20,6 +20,7 @@
 package org.apache.texera.amber.core.state
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.NullNode
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
@@ -59,6 +60,7 @@ object State {
   def loopStartIdFrom(row: Tuple): String = row.getField[String](LoopStartId)
   private val BytesTypeMarker = "__texera_type__"
   private val BytesValue = "bytes"
+  private val DictValue = "dict"
   private val PayloadMarker = "payload"
 
   val schema: Schema = new Schema(
@@ -68,24 +70,48 @@ object State {
   )
 
   def fromJson(payload: String): State =
-    State(
-      objectMapper
-        .readTree(payload)
-        .fields()
-        .asScala
-        .map(entry => entry.getKey -> fromJsonValue(entry.getValue))
-        .toMap
-    )
+    fromJsonValue(objectMapper.readTree(payload)) match {
+      case values: Map[?, ?] => State(values.asInstanceOf[Map[String, Any]])
+      case _                 => throw new IllegalArgumentException("State JSON must contain an object")
+    }
 
   def fromTuple(row: Tuple): State = fromJson(row.getField[String](Content))
 
+  /**
+    * Whether a loop variable that holds `a` keeps its value as `b`: Scala's `==`, so 2 and 2.0 are
+    * equal and a boolean equals no number, except that byte arrays compare by their content, as two
+    * copies of a state decode to two arrays, and NaN equals NaN, which two boxed NaNs never do under
+    * `==`, also inside lists and maps. A worker's write-once check and `StateReferenceBinding`
+    * compare with it; Python's `same_value` is its counterpart.
+    */
+  def sameValue(a: Any, b: Any): Boolean =
+    (a, b) match {
+      case (x: Array[Byte], y: Array[Byte]) => java.util.Arrays.equals(x, y)
+      case (x: java.lang.Number, y: java.lang.Number)
+          if x.doubleValue.isNaN && y.doubleValue.isNaN =>
+        true
+      case (x: Map[?, ?], y: Map[?, ?]) =>
+        val other = y.asInstanceOf[Map[Any, Any]]
+        x.size == y.size && x.forall {
+          case (key, value) => other.get(key).exists(sameValue(value, _))
+        }
+      case (x: scala.collection.Seq[?], y: scala.collection.Seq[?]) =>
+        x.size == y.size && x.iterator.zip(y.iterator).forall { case (p, q) => sameValue(p, q) }
+      case _ => a == b
+    }
+
   private def toJsonValue(value: Any): Any =
     value match {
-      case null => null
+      // A JSON null, not a Java null, which the shared mapper drops from a map (`NON_NULL`): a
+      // variable set to Python's None must keep its name, as Python's serializer keeps it.
+      case null => NullNode.getInstance()
       case bytes: Array[Byte] =>
         Map(BytesTypeMarker -> BytesValue, PayloadMarker -> Base64.getEncoder.encodeToString(bytes))
       case map: Map[?, ?] =>
-        map.iterator.map { case (k, v) => k -> toJsonValue(v) }.toMap
+        val encoded = map.iterator.map { case (k, v) => k -> toJsonValue(v) }.toMap
+        if (map.keysIterator.exists(_ == BytesTypeMarker))
+          Map(BytesTypeMarker -> DictValue, PayloadMarker -> encoded)
+        else encoded
       case iterable: Iterable[_] =>
         iterable.map(toJsonValue).toList
       case other => other
@@ -96,9 +122,20 @@ object State {
       null
     } else if (node.isObject) {
       val fields = node.fields().asScala.map(entry => entry.getKey -> entry.getValue).toMap
+      val exactEnvelope = fields.keySet == Set(BytesTypeMarker, PayloadMarker)
       fields.get(BytesTypeMarker) match {
-        case Some(typeNode) if typeNode.isTextual && typeNode.asText() == BytesValue =>
+        case Some(typeNode)
+            if exactEnvelope && typeNode.isTextual && typeNode.asText() == BytesValue =>
+          require(fields(PayloadMarker).isTextual, "State bytes payload must be a string")
           Base64.getDecoder.decode(fields(PayloadMarker).asText())
+        case Some(typeNode)
+            if exactEnvelope && typeNode.isTextual && typeNode.asText() == DictValue =>
+          require(fields(PayloadMarker).isObject, "State dictionary payload must be an object")
+          fields(PayloadMarker)
+            .fields()
+            .asScala
+            .map(entry => entry.getKey -> fromJsonValue(entry.getValue))
+            .toMap
         case _ =>
           fields.view.mapValues(fromJsonValue).toMap
       }

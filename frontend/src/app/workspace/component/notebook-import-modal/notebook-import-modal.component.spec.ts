@@ -64,22 +64,55 @@ describe("NotebookImportModalComponent", () => {
     fixture.detectChanges();
   }
 
+  const root = (): HTMLElement => fixture.nativeElement as HTMLElement;
+  // Once rendered, a tab pane stays in the DOM and is only hidden, so assert on the
+  // active pane rather than the whole modal.
+  const pane = (): HTMLElement => root().querySelector(".ant-tabs-tabpane-active") as HTMLElement;
+  const activeFileInput = (): Element | null => pane().querySelector("input[type='file']");
+  const submitButton = (): HTMLButtonElement =>
+    root().querySelector(".import-modal-footer button[nzType='primary']") as HTMLButtonElement;
+  const tabAt = (index: number): HTMLElement => root().querySelectorAll(".ant-tabs-tab")[index] as HTMLElement;
+
+  const selectTab = (index: number): void => {
+    component.onTabChange(index);
+    fixture.detectChanges();
+  };
+
+  async function openModal(tab?: number, rNotebookMigrationEnabled = false): Promise<void> {
+    await createWith(of([{ name: "gpt-4" }]), rNotebookMigrationEnabled);
+    if (tab !== undefined) {
+      selectTab(tab);
+    }
+  }
+
+  function stageForm(file: unknown, model = "gpt-4", detect = false): void {
+    component.importForm.setValue({ file, model });
+    if (detect) {
+      fixture.detectChanges();
+    }
+  }
+
+  function deferImport(): (proceed: boolean) => void {
+    let resolveRequest!: (proceed: boolean) => void;
+    requestImport.mockReturnValue(new Promise<boolean>(resolve => (resolveRequest = resolve)));
+    return resolveRequest;
+  }
+
   beforeEach(() => {
     modalRef = { close: vi.fn(), updateConfig: vi.fn() };
     requestImport = vi.fn().mockResolvedValue(true);
   });
 
   it("renders the diagram and a usable model select once models load", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const root = fixture.nativeElement as HTMLElement;
-    expect(root.querySelector("img[alt='Notebook to Workflow']")).not.toBeNull();
-    expect(root.querySelector("nz-select")).not.toBeNull();
-    expect(root.textContent).toContain("Select a model");
+    await openModal();
+    expect(root().querySelector("img[alt='Notebook to Workflow']")).not.toBeNull();
+    expect(root().querySelector("nz-select")).not.toBeNull();
+    expect(root().textContent).toContain("Select a model");
   });
 
   it("shows the loading spinner only while a submission is in flight", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const spinning = () => (fixture.nativeElement as HTMLElement).querySelector(".ant-spin-spinning") !== null;
+    await openModal();
+    const spinning = () => root().querySelector(".ant-spin-spinning") !== null;
     expect(spinning()).toBe(false);
 
     component.isSubmitting = true;
@@ -88,10 +121,9 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("makes the form and footer inert and announces the overlay while submitting", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const root = fixture.nativeElement as HTMLElement;
-    const form = () => root.querySelector(".import-modal-form");
-    const footer = () => root.querySelector(".import-modal-footer");
+    await openModal();
+    const form = () => root().querySelector(".import-modal-form");
+    const footer = () => root().querySelector(".import-modal-footer");
 
     expect(form()?.hasAttribute("inert")).toBe(false);
     expect(footer()?.hasAttribute("inert")).toBe(false);
@@ -103,29 +135,29 @@ describe("NotebookImportModalComponent", () => {
     // and the overlay is a live region so its status is announced.
     expect(form()?.hasAttribute("inert")).toBe(true);
     expect(footer()?.hasAttribute("inert")).toBe(true);
-    expect(root.querySelector(".import-modal-loading")?.getAttribute("role")).toBe("status");
+    expect(root().querySelector(".import-modal-loading")?.getAttribute("role")).toBe("status");
   });
 
   it("shows the disabled 'no models available' select when the list is empty", async () => {
     await createWith(of([]));
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain("No models available");
+    expect(root().textContent).toContain("No models available");
   });
 
   it("shows the loading select while models have not resolved yet", async () => {
     // A subject that never emits keeps the async pipe pending, so the loading branch renders.
     await createWith(new Subject());
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain("Loading models...");
+    expect(root().textContent).toContain("Loading models...");
   });
 
   it("shows the selected file name once a file is on the form", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
     component.importForm.patchValue({ file: { name: "demo.ipynb" } });
     fixture.detectChanges();
-    expect((fixture.nativeElement as HTMLElement).textContent).toContain("Selected file: demo.ipynb");
+    expect(root().textContent).toContain("Selected file: demo.ipynb");
   });
 
   it("beforeUpload stores the file on the form and prevents auto-upload", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
     const file = { name: "x.ipynb" } as NzUploadFile;
 
     const result = component.beforeUpload(file, [file]);
@@ -135,25 +167,19 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("Submit is disabled until the form has both a file and a model", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const submit = () =>
-      (fixture.nativeElement as HTMLElement).querySelector(
-        ".import-modal-footer button[nzType='primary']"
-      ) as HTMLButtonElement;
+    await openModal();
 
     // Empty form -> disabled.
-    expect(submit().disabled).toBe(true);
+    expect(submitButton().disabled).toBe(true);
 
-    component.importForm.setValue({ file: { name: "x.ipynb" }, model: "gpt-4" });
-    fixture.detectChanges();
-    expect(submit().disabled).toBe(false);
+    stageForm({ name: "x.ipynb" }, "gpt-4", true);
+    expect(submitButton().disabled).toBe(false);
   });
 
   it("onSubmit asks the opener to import and closes when it proceeds", async () => {
-    requestImport.mockResolvedValue(true);
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
     const file = { name: "x.ipynb" } as NzUploadFile;
-    component.importForm.setValue({ file, model: "gpt-4" });
+    stageForm(file);
 
     await component.onSubmit();
 
@@ -164,8 +190,8 @@ describe("NotebookImportModalComponent", () => {
   it("onSubmit keeps the modal open when the opener declines", async () => {
     // e.g. generation failed and the user can retry.
     requestImport.mockResolvedValue(false);
-    await createWith(of([{ name: "gpt-4" }]));
-    component.importForm.setValue({ file: { name: "x.ipynb" } as NzUploadFile, model: "gpt-4" });
+    await openModal();
+    stageForm({ name: "x.ipynb" } as NzUploadFile);
 
     await component.onSubmit();
 
@@ -174,10 +200,9 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("locks the modal shut while generating and restores the close controls on failure", async () => {
-    let resolveRequest!: (proceed: boolean) => void;
-    requestImport.mockReturnValue(new Promise<boolean>(resolve => (resolveRequest = resolve)));
-    await createWith(of([{ name: "gpt-4" }]));
-    component.importForm.setValue({ file: { name: "x.ipynb" } as NzUploadFile, model: "gpt-4" });
+    const resolveRequest = deferImport();
+    await openModal();
+    stageForm({ name: "x.ipynb" } as NzUploadFile);
 
     const submitting = component.onSubmit();
     // While generation is pending, the X, mask click, and ESC are disabled.
@@ -199,7 +224,7 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("computes the elapsed time from the start timestamp as mm:ss", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
     // No generation started yet -> no start timestamp -> zero.
     expect(component.formattedElapsedTime).toBe("0:00");
     (component as any).startTime = 1000;
@@ -208,10 +233,9 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("runs the stopwatch off wall-clock time while generating and stops the interval when done", async () => {
-    let resolveRequest!: (proceed: boolean) => void;
-    requestImport.mockReturnValue(new Promise<boolean>(resolve => (resolveRequest = resolve)));
-    await createWith(of([{ name: "gpt-4" }]));
-    component.importForm.setValue({ file: { name: "x.ipynb" } as NzUploadFile, model: "gpt-4" });
+    const resolveRequest = deferImport();
+    await openModal();
+    stageForm({ name: "x.ipynb" } as NzUploadFile);
 
     vi.useFakeTimers();
     try {
@@ -232,7 +256,7 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("wires document visibilitychange to the host listener that repaints the stopwatch", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
     // Spying after creation still observes the call: the generated host handler resolves
     // ctx.onVisibilityChange at dispatch time. The method body is empty on purpose, so the
     // wiring is the only thing worth asserting.
@@ -244,7 +268,7 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("clears the stopwatch interval on destroy", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
     const clearSpy = vi.spyOn(globalThis, "clearInterval");
     (component as any).timerHandle = setInterval(() => {}, 1000);
 
@@ -256,10 +280,9 @@ describe("NotebookImportModalComponent", () => {
 
   it("ignores a second submit while the first is still pending", async () => {
     // A pending requestImport models the opener still showing its overwrite confirmation.
-    let resolveRequest!: (proceed: boolean) => void;
-    requestImport.mockReturnValue(new Promise<boolean>(resolve => (resolveRequest = resolve)));
-    await createWith(of([{ name: "gpt-4" }]));
-    component.importForm.setValue({ file: { name: "x.ipynb" } as NzUploadFile, model: "gpt-4" });
+    const resolveRequest = deferImport();
+    await openModal();
+    stageForm({ name: "x.ipynb" } as NzUploadFile);
 
     const first = component.onSubmit();
     const second = component.onSubmit(); // double-click while the first is in flight
@@ -273,8 +296,8 @@ describe("NotebookImportModalComponent", () => {
 
   it("re-enables submit after the opener declines, allowing another attempt", async () => {
     requestImport.mockResolvedValue(false);
-    await createWith(of([{ name: "gpt-4" }]));
-    component.importForm.setValue({ file: { name: "x.ipynb" } as NzUploadFile, model: "gpt-4" });
+    await openModal();
+    stageForm({ name: "x.ipynb" } as NzUploadFile);
 
     await component.onSubmit();
     expect(component.isSubmitting).toBe(false);
@@ -285,8 +308,8 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("onSubmit does nothing while the form is invalid", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    component.importForm.setValue({ file: null, model: "" });
+    await openModal();
+    stageForm(null, "");
 
     await component.onSubmit();
 
@@ -295,7 +318,7 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("onCancel closes the modal without importing", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
 
     component.onCancel();
 
@@ -304,66 +327,50 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("swaps the diagram, description and upload target when the Python tab is selected", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const root = fixture.nativeElement as HTMLElement;
-    // Once rendered, a tab pane stays in the DOM and is only hidden, so assert on the
-    // active pane rather than the whole modal.
-    const pane = () => root.querySelector(".ant-tabs-tabpane-active") as HTMLElement;
-    const accept = () => pane().querySelector("input[type='file']")?.getAttribute("accept");
-
+    await openModal();
     // The src is asserted, not just the alt: a wrong path would otherwise pass here and 404 in
     // the browser. ngSrc rewrites the attribute, so match on a suffix rather than the whole value.
     const diagramSrc = () => pane().querySelector("img")?.getAttribute("src") ?? "";
 
     expect(pane().querySelector("img[alt='Notebook to Workflow']")).not.toBeNull();
     expect(diagramSrc()).toContain("assets/notebook_migration_tool/tool_popup_diagram.png");
-    expect(accept()).toBe(".ipynb");
+    expect(activeFileInput()?.getAttribute("accept")).toBe(".ipynb");
 
-    component.onTabChange(1);
-    fixture.detectChanges();
+    selectTab(1);
 
     expect(pane().querySelector("img[alt='Notebook to Workflow']")).toBeNull();
     expect(pane().querySelector("img[alt='Python File to Workflow']")).not.toBeNull();
     expect(diagramSrc()).toContain("assets/notebook_migration_tool/python_file_diagram.png");
-    expect(accept()).toBe(".py");
+    expect(activeFileInput()?.getAttribute("accept")).toBe(".py");
     expect(pane().textContent).toContain("Upload Python File");
   });
 
   it("drops the selected file when switching tabs so it cannot be staged under the wrong extension", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    component.importForm.setValue({ file: { name: "demo.ipynb" }, model: "gpt-4" });
+    await openModal();
+    stageForm({ name: "demo.ipynb" });
 
-    component.onTabChange(1);
-    fixture.detectChanges();
+    selectTab(1);
 
     expect(component.importForm.get("file")?.value).toBeNull();
     // The model applies to either input, so it survives the switch.
     expect(component.importForm.get("model")?.value).toBe("gpt-4");
-    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain("Selected file:");
+    expect(root().textContent).not.toContain("Selected file:");
   });
 
   it("enables Submit on the Python tab once a file and model are chosen", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const root = fixture.nativeElement as HTMLElement;
-    const submit = () => root.querySelector(".import-modal-footer button[nzType='primary']") as HTMLButtonElement;
-
-    component.onTabChange(1);
-    fixture.detectChanges();
+    await openModal(1);
     // Switching tabs clears the file, so the form is incomplete until one is staged.
-    expect(submit().disabled).toBe(true);
+    expect(submitButton().disabled).toBe(true);
 
-    component.importForm.setValue({ file: { name: "demo.py" }, model: "gpt-4" });
-    fixture.detectChanges();
+    stageForm({ name: "demo.py" }, "gpt-4", true);
 
-    expect(submit().disabled).toBe(false);
+    expect(submitButton().disabled).toBe(false);
   });
 
   it("submits a Python file to the opener the same way it submits a notebook", async () => {
-    requestImport.mockResolvedValue(true);
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal(1);
     const file = { name: "demo.py" } as NzUploadFile;
-    component.onTabChange(1);
-    component.importForm.setValue({ file, model: "gpt-4" });
+    stageForm(file);
 
     await component.onSubmit();
 
@@ -372,10 +379,8 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("the footer Cancel button closes the modal", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const cancel = (fixture.nativeElement as HTMLElement).querySelector(
-      ".import-modal-footer button:not([nzType='primary'])"
-    ) as HTMLButtonElement;
+    await openModal();
+    const cancel = root().querySelector(".import-modal-footer button:not([nzType='primary'])") as HTMLButtonElement;
 
     // Clicked rather than calling onCancel(), so the template's click binding is exercised too.
     cancel.click();
@@ -385,18 +390,12 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("the footer Submit button runs the import with the staged file and model", async () => {
-    requestImport.mockResolvedValue(true);
-    await createWith(of([{ name: "gpt-4" }]));
+    await openModal();
     const file = { name: "demo.ipynb" } as NzUploadFile;
-    component.importForm.setValue({ file, model: "gpt-4" });
-    fixture.detectChanges();
+    stageForm(file, "gpt-4", true);
 
     // Clicked rather than calling onSubmit(), so the template's click binding is exercised too.
-    (
-      (fixture.nativeElement as HTMLElement).querySelector(
-        ".import-modal-footer button[nzType='primary']"
-      ) as HTMLButtonElement
-    ).click();
+    submitButton().click();
     await fixture.whenStable();
 
     expect(requestImport).toHaveBeenCalledWith(file, "gpt-4", "python");
@@ -404,9 +403,9 @@ describe("NotebookImportModalComponent", () => {
   });
 
   it("selects the Python tab from a click on its header, not just a direct call", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const headers = (fixture.nativeElement as HTMLElement).querySelectorAll(".ant-tabs-tab");
-    expect(headers.length).toBe(4);
+    await openModal();
+    const headers = root().querySelectorAll(".ant-tabs-tab");
+    expect(headers.length).toBe(5);
 
     (headers[1] as HTMLElement).click();
     // nz-tabs emits nzSelectedIndexChange from a microtask inside ngAfterContentChecked,
@@ -416,30 +415,107 @@ describe("NotebookImportModalComponent", () => {
     fixture.detectChanges();
 
     expect(component.selectedTabIndex).toBe(1);
-    expect(
-      (fixture.nativeElement as HTMLElement)
-        .querySelector(".ant-tabs-tabpane-active input[type='file']")
-        ?.getAttribute("accept")
-    ).toBe(".py");
+    expect(activeFileInput()?.getAttribute("accept")).toBe(".py");
   });
 
   it("restores the notebook upload target when switching back", async () => {
-    await createWith(of([{ name: "gpt-4" }]));
-    const root = fixture.nativeElement as HTMLElement;
-    const pane = () => root.querySelector(".ant-tabs-tabpane-active") as HTMLElement;
-    const submit = () => root.querySelector(".import-modal-footer button[nzType='primary']") as HTMLButtonElement;
-
-    component.onTabChange(1);
-    fixture.detectChanges();
-    expect(pane().querySelector("input[type='file']")?.getAttribute("accept")).toBe(".py");
+    await openModal(1);
+    expect(activeFileInput()?.getAttribute("accept")).toBe(".py");
 
     component.onTabChange(0);
-    component.importForm.setValue({ file: { name: "demo.ipynb" }, model: "gpt-4" });
-    fixture.detectChanges();
+    stageForm({ name: "demo.ipynb" }, "gpt-4", true);
 
-    expect(pane().querySelector("input[type='file']")?.getAttribute("accept")).toBe(".ipynb");
-    expect(submit().disabled).toBe(false);
+    expect(activeFileInput()?.getAttribute("accept")).toBe(".ipynb");
+    expect(submitButton().disabled).toBe(false);
   });
+
+  // One row per pane, so a diagram, text or upload setting wired to the wrong pane fails that pane's test.
+  it.each([
+    {
+      tab: 0,
+      src: "tool_popup_diagram.png",
+      alt: "Notebook to Workflow",
+      intro: "converts a Python Jupyter Notebook",
+      reference: "the uploaded notebook",
+      label: "Upload Python Jupyter Notebook",
+      action: "Upload notebook",
+      accept: ".ipynb",
+      directory: false,
+    },
+    {
+      tab: 0,
+      language: "r",
+      src: "r_notebook_diagram.png",
+      alt: "R Notebook to Workflow",
+      intro: "converts an R Jupyter Notebook",
+      reference: "the uploaded notebook",
+      label: "Upload R Jupyter Notebook",
+      action: "Upload R notebook",
+      accept: ".ipynb",
+      directory: false,
+    },
+    {
+      tab: 1,
+      src: "python_file_diagram.png",
+      alt: "Python File to Workflow",
+      intro: "converts a Python file",
+      reference: "containing your script",
+      label: "Upload Python File",
+      action: "Upload Python file",
+      accept: ".py",
+      directory: false,
+    },
+    {
+      tab: 2,
+      src: "python_folder_diagram.png",
+      alt: "Python Folder to Workflow",
+      intro: "converts a folder of Python files",
+      reference: "the file that runs your project",
+      label: "Upload Python Folder",
+      action: "Upload Python folder",
+      accept: null,
+      directory: true,
+    },
+    {
+      tab: 3,
+      src: "r_file_diagram.png",
+      alt: "R File to Workflow",
+      intro: "converts an R file",
+      reference: "containing your script",
+      label: "Upload R File",
+      action: "Upload R file",
+      accept: ".R,.r",
+      directory: false,
+    },
+    {
+      tab: 4,
+      src: "r_folder_diagram.png",
+      alt: "R Folder to Workflow",
+      intro: "converts a folder of R files",
+      reference: "the file that runs your project",
+      label: "Upload R Folder",
+      action: "Upload R folder",
+      accept: null,
+      directory: true,
+    },
+  ])("renders the $alt pane from its own catalog entry", async row => {
+    await openModal(row.tab, true);
+    if (row.language === "r") {
+      component.notebookLanguage.setValue("r");
+      fixture.detectChanges();
+    }
+
+    const img = pane().querySelector("img");
+    expect(img?.getAttribute("alt")).toBe(row.alt);
+    expect(img?.getAttribute("src")).toContain(`assets/notebook_migration_tool/${row.src}`);
+    expect(pane().querySelector(".import-modal-text")?.textContent).toContain(row.intro);
+    expect(pane().querySelector(".import-modal-list li:last-child")?.textContent).toContain(row.reference);
+    expect(pane().querySelector(".import-modal-label")?.textContent?.trim()).toBe(row.label);
+    expect(pane().querySelector(".import-modal-upload-row button")?.getAttribute("aria-label")).toBe(row.action);
+    expect(activeFileInput()?.getAttribute("accept") || null).toBe(row.accept);
+    expect(activeFileInput()?.hasAttribute("webkitdirectory")).toBe(row.directory);
+  });
+
   describe("Python folder tab", () => {
     // What beforeUpload actually receives: ng-zorro's attachUid tacks a uid onto the browser File
     // and hands that over. originFileObj is only set later, when it builds the display list, so a
@@ -458,23 +534,17 @@ describe("NotebookImportModalComponent", () => {
     }
 
     it("renders its own diagram and a directory-picking input", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      const root = fixture.nativeElement as HTMLElement;
+      await openModal(2);
 
-      component.onTabChange(2);
-      fixture.detectChanges();
-
-      const pane = root.querySelector(".ant-tabs-tabpane-active") as HTMLElement;
-      expect(pane.querySelector("img[alt='Python Folder to Workflow']")).not.toBeNull();
+      expect(pane().querySelector("img[alt='Python Folder to Workflow']")).not.toBeNull();
       // webkitdirectory is what makes the picker select a folder rather than a file.
-      expect(pane.querySelector("input[type='file']")?.hasAttribute("webkitdirectory")).toBe(true);
+      expect(activeFileInput()?.hasAttribute("webkitdirectory")).toBe(true);
       // No accept filter, so a folder with no .py still reaches the service, which explains why.
-      expect(pane.querySelector("input[type='file']")?.getAttribute("accept")).toBeFalsy();
+      expect(activeFileInput()?.getAttribute("accept")).toBeFalsy();
     });
 
     it("stores the whole picked list, not the single file it was called with", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       const files = [pickedFile("proj/main.py"), pickedFile("proj/pkg/train.py")];
 
       const result = component.beforeUpload(files[0], files);
@@ -484,8 +554,7 @@ describe("NotebookImportModalComponent", () => {
     });
 
     it("patches the form once for a whole directory pick", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       const files = [pickedFile("proj/a.py"), pickedFile("proj/b.py"), pickedFile("proj/c.py")];
       const patch = vi.spyOn(component.importForm, "patchValue");
 
@@ -496,28 +565,25 @@ describe("NotebookImportModalComponent", () => {
     });
 
     it("names the selected folder rather than listing its files", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       component.importForm.patchValue({ file: [pickedFile("proj/main.py"), pickedFile("proj/pkg/train.py")] });
       fixture.detectChanges();
 
-      expect((fixture.nativeElement as HTMLElement).textContent).toContain("Selected folder: proj");
+      expect(root().textContent).toContain("Selected folder: proj");
     });
 
     it("names the folder just the same when the file arrives wrapped", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       component.importForm.patchValue({ file: [wrappedFile("proj/main.py")] });
       fixture.detectChanges();
 
-      expect((fixture.nativeElement as HTMLElement).textContent).toContain("Selected folder: proj");
+      expect(root().textContent).toContain("Selected folder: proj");
     });
 
     it("hands the whole list to requestImport on submit", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       const files = [pickedFile("proj/main.py")];
-      component.importForm.setValue({ file: files, model: "gpt-4" });
+      stageForm(files);
 
       await component.onSubmit();
 
@@ -535,8 +601,7 @@ describe("NotebookImportModalComponent", () => {
     }
 
     it("stages nothing when a folder is dropped instead of picked", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       const dropped = [droppedFile("main.py"), droppedFile("train.py")];
 
       dropped.forEach(file => expect(component.beforeUpload(file, [file])).toBe(false));
@@ -544,12 +609,11 @@ describe("NotebookImportModalComponent", () => {
 
       // Accepting one would convert a single arbitrary file as if it were the whole project.
       expect(component.importForm.get("file")?.value).toBeNull();
-      expect((fixture.nativeElement as HTMLElement).textContent).not.toContain("Selected folder");
+      expect(root().textContent).not.toContain("Selected folder");
     });
 
     it("tells the user once per drop, not once per dropped file", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       const error = vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
       const dropped = Array.from({ length: 5 }, (_unused, index) => droppedFile(`f${index}.py`));
 
@@ -562,8 +626,7 @@ describe("NotebookImportModalComponent", () => {
     it("keeps the message latched however long the directory walk takes", async () => {
       vi.useFakeTimers();
       try {
-        await createWith(of([{ name: "gpt-4" }]));
-        component.onTabChange(2);
+        await openModal(2);
         const error = vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
 
         // One slow walk: files keep arriving, each gap shorter than the latch but the whole
@@ -586,8 +649,7 @@ describe("NotebookImportModalComponent", () => {
     });
 
     it("still accepts a dropped file on the single-file tabs", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(1);
+      await openModal(1);
       const dropped = droppedFile("script.py");
 
       expect(component.beforeUpload(dropped, [dropped])).toBe(false);
@@ -595,35 +657,31 @@ describe("NotebookImportModalComponent", () => {
     });
 
     it("names a single picked file without the plural", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       component.importForm.patchValue({ file: [{ uid: "1", name: "a.py" } as NzUploadFile] });
       fixture.detectChanges();
 
-      expect((fixture.nativeElement as HTMLElement).textContent).toContain("Selected folder: 1 file");
-      expect((fixture.nativeElement as HTMLElement).textContent).not.toContain("1 files");
+      expect(root().textContent).toContain("Selected folder: 1 file");
+      expect(root().textContent).not.toContain("1 files");
     });
 
     it("shows nothing for an empty list, rather than naming a folder with no files", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       component.importForm.patchValue({ file: [] });
       fixture.detectChanges();
 
       expect(component.selectionSummary).toBeNull();
-      expect((fixture.nativeElement as HTMLElement).textContent).not.toContain("Selected folder");
+      expect(root().textContent).not.toContain("Selected folder");
     });
 
     it("drops a folder selection when switching away", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-      component.onTabChange(2);
+      await openModal(2);
       component.importForm.patchValue({ file: [pickedFile("proj/main.py")] });
 
-      component.onTabChange(1);
-      fixture.detectChanges();
+      selectTab(1);
 
       expect(component.importForm.get("file")?.value).toBeNull();
-      expect((fixture.nativeElement as HTMLElement).textContent).not.toContain("Selected folder");
+      expect(root().textContent).not.toContain("Selected folder");
     });
   });
 
@@ -635,9 +693,21 @@ describe("NotebookImportModalComponent", () => {
     return host.injector.get(NzTooltipDirective).title;
   }
 
+  async function expectRTabDisabled(tabIndex: number, label: string): Promise<void> {
+    await openModal();
+    expect(tabAt(tabIndex).classList).toContain("ant-tabs-tab-disabled");
+    expect(tooltipOn(label)).toBe(R_DISABLED_TOOLTIP);
+  }
+
+  async function expectRTabBlocked(tabIndex: number): Promise<void> {
+    await openModal();
+    (tabAt(tabIndex).querySelector(".ant-tabs-tab-btn") as HTMLElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.selectedTabIndex).toBe(0);
+  }
+
   describe("notebook language switch", () => {
-    const root = () => fixture.nativeElement as HTMLElement;
-    const pane = () => root().querySelector(".ant-tabs-tabpane-active") as HTMLElement;
     const option = (text: string) =>
       Array.from(pane().querySelectorAll("label[nz-segmented-item]")).find(
         label => label.textContent?.trim() === text
@@ -645,7 +715,7 @@ describe("NotebookImportModalComponent", () => {
     const rTooltip = () => tooltipOn("R Notebook");
 
     it("defaults to Python and keeps the Python diagram", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
+      await openModal(undefined, true);
 
       expect(component.notebookLanguage.value).toBe("python");
       expect(component.language).toBe("python");
@@ -653,21 +723,21 @@ describe("NotebookImportModalComponent", () => {
     });
 
     it("disables R with an explanation while the R flag is off", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
+      await openModal();
 
       expect(option("R Notebook").classList).toContain("ant-segmented-item-disabled");
       expect(rTooltip()).toBe(R_DISABLED_TOOLTIP);
     });
 
     it("enables R without a tooltip while the R flag is on", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
+      await openModal(undefined, true);
 
       expect(option("R Notebook").classList).not.toContain("ant-segmented-item-disabled");
       expect(rTooltip()).toBeNull();
     });
 
     it("switches to R notebooks and drops the staged notebook", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
+      await openModal(undefined, true);
       component.importForm.patchValue({ file: { name: "analysis.ipynb" } });
 
       option("R Notebook").click();
@@ -680,19 +750,16 @@ describe("NotebookImportModalComponent", () => {
     });
 
     it("keeps R selected when the tab is re-rendered", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
+      await openModal(undefined, true);
       component.notebookLanguage.setValue("r");
-      component.onTabChange(1);
-      fixture.detectChanges();
-
-      component.onTabChange(0);
-      fixture.detectChanges();
+      selectTab(1);
+      selectTab(0);
 
       expect(pane().querySelector("img[alt='R Notebook to Workflow']")).not.toBeNull();
     });
 
     it("uses each tab's own language outside the notebook tab", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
+      await openModal(undefined, true);
       component.notebookLanguage.setValue("r");
 
       component.onTabChange(1);
@@ -701,10 +768,10 @@ describe("NotebookImportModalComponent", () => {
     });
 
     it("submits R notebooks with the R language", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
+      await openModal(undefined, true);
       component.notebookLanguage.setValue("r");
       const file = { name: "analysis.ipynb" } as NzUploadFile;
-      component.importForm.setValue({ file, model: "gpt-4" });
+      stageForm(file);
 
       await component.onSubmit();
 
@@ -713,49 +780,65 @@ describe("NotebookImportModalComponent", () => {
   });
 
   describe("R File tab", () => {
-    const root = () => fixture.nativeElement as HTMLElement;
-    const pane = () => root().querySelector(".ant-tabs-tabpane-active") as HTMLElement;
-    const rFileTab = () => root().querySelectorAll(".ant-tabs-tab")[3] as HTMLElement;
-
     it("is shown but disabled with an explanation while the R flag is off", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-
-      expect(root().querySelectorAll(".ant-tabs-tab").length).toBe(4);
-      expect(rFileTab().classList).toContain("ant-tabs-tab-disabled");
-      expect(tooltipOn("R File")).toBe(R_DISABLED_TOOLTIP);
+      await expectRTabDisabled(3, "R File");
+      expect(root().querySelectorAll(".ant-tabs-tab").length).toBe(5);
     });
 
     it("cannot be selected while the R flag is off", async () => {
-      await createWith(of([{ name: "gpt-4" }]));
-
-      (rFileTab().querySelector(".ant-tabs-tab-btn") as HTMLElement).click();
-      fixture.detectChanges();
-      await fixture.whenStable();
-
-      expect(component.selectedTabIndex).toBe(0);
+      await expectRTabBlocked(3);
     });
 
     it("takes R files with the R language while the R flag is on", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
-      component.onTabChange(3);
-      fixture.detectChanges();
+      await openModal(3, true);
 
-      expect(rFileTab().classList).not.toContain("ant-tabs-tab-disabled");
+      expect(tabAt(3).classList).not.toContain("ant-tabs-tab-disabled");
       expect(tooltipOn("R File")).toBeNull();
       expect(pane().querySelector("img[alt='R File to Workflow']")).not.toBeNull();
-      expect(pane().querySelector("input[type='file']")?.getAttribute("accept")).toBe(".R,.r");
+      expect(activeFileInput()?.getAttribute("accept")).toBe(".R,.r");
       expect(component.language).toBe("r");
     });
 
     it("submits R files with the R language", async () => {
-      await createWith(of([{ name: "gpt-4" }]), true);
-      component.onTabChange(3);
+      await openModal(3, true);
       const file = { name: "analysis.R" } as NzUploadFile;
-      component.importForm.setValue({ file, model: "gpt-4" });
+      stageForm(file);
 
       await component.onSubmit();
 
       expect(requestImport).toHaveBeenCalledWith(file, "gpt-4", "r");
+    });
+  });
+
+  describe("R Folder tab", () => {
+    it("is shown but disabled with an explanation while the R flag is off", async () => {
+      await expectRTabDisabled(4, "R Folder");
+    });
+
+    it("cannot be selected while the R flag is off", async () => {
+      await expectRTabBlocked(4);
+    });
+
+    it("picks a directory with the R language while the R flag is on", async () => {
+      await openModal(4, true);
+
+      expect(tabAt(4).classList).not.toContain("ant-tabs-tab-disabled");
+      expect(tooltipOn("R Folder")).toBeNull();
+      expect(pane().querySelector("img[alt='R Folder to Workflow']")).not.toBeNull();
+      expect(activeFileInput()?.hasAttribute("webkitdirectory")).toBe(true);
+      expect(component.isFolderTab).toBe(true);
+      expect(component.language).toBe("r");
+    });
+
+    it("submits the whole R folder with the R language", async () => {
+      await openModal(4, true);
+      const files = [{ name: "main.R", webkitRelativePath: "proj/main.R" }] as unknown as NzUploadFile[];
+      component.beforeUpload(files[0], files);
+      component.importForm.patchValue({ model: "gpt-4" });
+
+      await component.onSubmit();
+
+      expect(requestImport).toHaveBeenCalledWith(files, "gpt-4", "r");
     });
   });
 });
