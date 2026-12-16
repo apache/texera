@@ -714,6 +714,28 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     assert(exec.setting.limit == 3)
   }
 
+  it should "take a tuple on the control-variable port into its loop's variables write-once" in {
+    // Inside a loop, the tuple's columns join the variables of the loop state that arrived on the
+    // port before it, write-once as that state's: a column that gives one another value is an
+    // error, even where no setting refers to it.
+    val (dp, _, sent) = initializedWith(limitReferringToN)
+    val port = portChannel(dp, "feeder")
+    openExecutor(dp)
+
+    dp.processDataPayload(port, StateFrame(State(Map("n" -> 3L, "other" -> "y")), 0L, "loop"))
+    drain(dp)
+    assert(!dp.pauseManager.isPaused, consoleTitles(sent))
+    dp.processDataPayload(port, DataFrame(Array(feederRow(3L))))
+    drain(dp)
+
+    assert(dp.pauseManager.isPaused)
+    assert(
+      consoleTitles(sent).exists(
+        _.contains("loop variable other got two different values in one iteration, y and x")
+      )
+    )
+  }
+
   "data processor" should "run an operator whose setting refers to a loop variable as any other, the variable written in as the state arrives" in {
     val (dp, exec, sent) = initializedWith(limitReferringToN)
     // The operator's own executor, built at worker start from the descString with its placeholder.
