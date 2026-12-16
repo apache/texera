@@ -704,10 +704,8 @@ describe("UiUdfParametersParserService choices", () => {
 
   it("keeps the backslashes of a raw string, and an escape Python does not know", () => {
     expect(
-      choicesOf(
-        inOpen('self.UiParameter("m", AttributeType.STRING, choices=[r"a\\nb", R"\\u00e9", "\\q", "\\N{BULLET}"])')
-      )
-    ).toEqual(["a\\nb", "\\u00e9", "\\q", "\\N{BULLET}"]);
+      choicesOf(inOpen('self.UiParameter("m", AttributeType.STRING, choices=[r"a\\nb", R"\\u00e9", "\\q"])'))
+    ).toEqual(["a\\nb", "\\u00e9", "\\q"]);
   });
 
   it("joins the lines a backslash-newline continues, and decodes the parameter's name the same way", () => {
@@ -746,6 +744,9 @@ describe("UiUdfParametersParserService choices", () => {
       'self.UiParameter("m", AttributeType.STRING, choices=["a", "a"])',
       'self.UiParameter("m", AttributeType.STRING, choices=["a", ""])',
       'self.UiParameter("m", AttributeType.STRING, choices=[f"a"])',
+      // A named Unicode escape needs the name table Python has and the browser does not: rather
+      // than offer a list that differs from what pytexera sees, the list is unreadable.
+      'self.UiParameter("m", AttributeType.STRING, choices=["\\N{BULLET} a", "b"])',
     ]) {
       const parsed = service.parse(inOpen(declaration), "python");
       expect(parsed).toHaveLength(1);

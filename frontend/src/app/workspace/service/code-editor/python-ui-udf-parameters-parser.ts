@@ -427,10 +427,13 @@ const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
 
 /**
  * Python's escape sequences in a non-raw str literal. An escape Python does not know keeps its
- * backslash, as Python keeps it; `\N{NAME}` needs the Unicode name table and is left as written.
+ * backslash, as Python keeps it. `\N{NAME}` needs the Unicode name table, which the browser does
+ * not have, so a literal using it is unreadable (undefined) rather than decoded differently from
+ * Python: the parameter then keeps its row with no choices, and nothing is compared against it.
  */
-function decodePythonEscapes(body: string): string {
-  return body.replace(
+function decodePythonEscapes(body: string): string | undefined {
+  let unreadable = false;
+  const decoded = body.replace(
     /\\(?:(x[0-9A-Fa-f]{2})|(u[0-9A-Fa-f]{4})|(U[0-9A-Fa-f]{8})|([0-7]{1,3})|(\r?\n)|(N\{[^}]*\})|([\s\S]))/g,
     (whole, hex, u16, u32, octal, newline, named, other) => {
       if (hex) return String.fromCharCode(parseInt(hex.slice(1), 16));
@@ -439,8 +442,12 @@ function decodePythonEscapes(body: string): string {
       if (octal) return String.fromCharCode(parseInt(octal, 8));
       // A backslash before a line break joins the two lines.
       if (newline) return "";
-      if (named) return whole;
+      if (named) {
+        unreadable = true;
+        return whole;
+      }
       return SIMPLE_ESCAPES[other] ?? whole;
     }
   );
+  return unreadable ? undefined : decoded;
 }
