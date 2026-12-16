@@ -18,13 +18,18 @@
  */
 
 import { AfterViewInit, ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, OnInit } from "@angular/core";
-import { combineLatest, fromEvent, merge, Subject } from "rxjs";
+import { combineLatest, fromEvent, merge, of, Subject } from "rxjs";
 import { NzModalCommentBoxComponent } from "./comment-box-modal/nz-modal-comment-box.component";
 import { NzModalRef, NzModalService } from "ng-zorro-antd/modal";
 import { DragDropService } from "../../service/drag-drop/drag-drop.service";
 import { DynamicSchemaService } from "../../service/dynamic-schema/dynamic-schema.service";
 import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
-import { fromJointPaperEvent, JointUIService, linkPathStrokeColor } from "../../service/joint-ui/joint-ui.service";
+import {
+  fromJointGraphCellEvent,
+  fromJointPaperEvent,
+  JointUIService,
+  linkPathStrokeColor,
+} from "../../service/joint-ui/joint-ui.service";
 import { Validation, ValidationWorkflowService } from "../../service/validation/validation-workflow.service";
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
 import { WorkflowStatusService } from "../../service/workflow-status/workflow-status.service";
@@ -38,7 +43,7 @@ import {
 import { ExecutionState, OperatorState } from "../../types/execute-workflow.interface";
 import { LogicalPort, OperatorLink, OperatorPredicate, Point } from "../../types/workflow-common.interface";
 import { isDefined } from "../../../common/util/predicate";
-import { auditTime, filter, map, takeUntil, withLatestFrom } from "rxjs/operators";
+import { auditTime, filter, map, switchMap, takeUntil, withLatestFrom } from "rxjs/operators";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { UndoRedoService } from "../../service/undo-redo/undo-redo.service";
 import { WorkflowVersionService } from "../../../dashboard/service/user/workflow-version/workflow-version.service";
@@ -52,6 +57,10 @@ import { line, curveCatmullRomClosed } from "d3-shape";
 import concaveman from "concaveman";
 import { AgentService, IndexedTuple, OperatorExecutionSummary } from "../../service/agent/agent.service";
 import type { WebOutputMode } from "../../types/execute-workflow.interface";
+import {
+  OperatorRecommendation,
+  OperatorRecommendationService,
+} from "../../service/operator-recommendation/operator-recommendation.service";
 import { NzNoAnimationDirective } from "ng-zorro-antd/core/animation";
 import { ContextMenuComponent } from "./context-menu/context-menu/context-menu.component";
 import { NgFor, NgIf } from "@angular/common";
@@ -180,6 +189,27 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
     position: { x: number; y: number };
   } | null = null;
 
+  // Ambient operator recommender state (apache/texera#5240). Holds the faded
+  // next-operator suggestions anchored beside the free output port they were
+  // requested for; null when nothing is being suggested.
+  public nextOperatorSuggestion: {
+    operatorId: string;
+    sourceOutputPortID: string;
+    position: { x: number; y: number };
+    recommendations: OperatorRecommendation[];
+  } | null = null;
+  private readonly repositionNextOperatorSuggestion$ = new Subject<void>();
+  // Drives every suggestion request; `null` cancels whatever is in flight.
+  private readonly nextOperatorSuggestionRequest$ = new Subject<{
+    operator: OperatorPredicate;
+    sourceOutputPortID: string;
+  } | null>();
+
+  // Screen-pixel gap between the operator's right edge and the suggestion chips.
+  private static readonly NEXT_OPERATOR_SUGGESTION_GAP_X = 20;
+  // Screen-pixel drop below the operator box, clearing the display-name text.
+  private static readonly CHAT_POPOVER_GAP_Y = 40;
+
   // Cached agent result summaries for port label display
 
   constructor(
@@ -201,7 +231,8 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
     private elementRef: ElementRef,
     private config: GuiConfigService,
     private agentService: AgentService,
-    private jupyterPanelService: JupyterPanelService
+    private jupyterPanelService: JupyterPanelService,
+    private operatorRecommendationService: OperatorRecommendationService
   ) {
     this.wrapper = this.workflowActionService.getJointGraphWrapper();
   }
@@ -296,6 +327,7 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
     this.invokeResize();
     this.handleCenterEvent();
     this.handleOperatorChatButton();
+    this.handleNextOperatorSuggestions();
   }
 
   ngOnDestroy(): void {
@@ -752,17 +784,10 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
    * from the operator's top or bottom to the window's nearest edge.
    */
   public pinnedConnectorPath(pinned: { operatorId: string; dx: number; dy: number }): string {
-    const cell = this.paper.getModelById(pinned.operatorId);
-    if (!cell) return "";
-    const bbox = cell.getBBox();
-    const scale = this.paper.scale();
-    const translate = this.paper.translate();
-    const op = {
-      left: bbox.x * scale.sx + translate.tx,
-      right: (bbox.x + bbox.width) * scale.sx + translate.tx,
-      top: bbox.y * scale.sy + translate.ty,
-      bottom: (bbox.y + bbox.height) * scale.sy + translate.ty,
-    };
+    const topLeft = this.getOperatorAnchorPosition(pinned.operatorId, { anchorX: 0, anchorY: 0 });
+    const bottomRight = this.getOperatorAnchorPosition(pinned.operatorId, { anchorX: 1, anchorY: 1 });
+    if (!topLeft || !bottomRight) return "";
+    const op = { left: topLeft.x, right: bottomRight.x, top: topLeft.y, bottom: bottomRight.y };
     const midX = (op.left + op.right) / 2;
     const midY = (op.top + op.bottom) / 2;
 
@@ -792,15 +817,7 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
 
   /** Just right of the operator's box, level with its top, in the editor's coordinates. */
   private operatorAnchor(operatorId: string): { x: number; y: number } {
-    const cell = this.paper.getModelById(operatorId);
-    if (!cell) return { x: 0, y: 0 };
-    const bbox = cell.getBBox();
-    const scale = this.paper.scale();
-    const translate = this.paper.translate();
-    return {
-      x: (bbox.x + bbox.width) * scale.sx + translate.tx + 12,
-      y: bbox.y * scale.sy + translate.ty,
-    };
+    return this.getOperatorAnchorPosition(operatorId, { anchorX: 1, anchorY: 0, offsetX: 12 }) ?? { x: 0, y: 0 };
   }
 
   /**
@@ -2273,9 +2290,22 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
   }
 
   /**
-   * Get the screen position for the chat popover relative to an operator.
+   * Screen position of a point on an operator's bounding box, applying the
+   * paper's current zoom and pan.
+   *
+   * `anchorX` / `anchorY` pick the point in box-relative fractions (0 is the
+   * left/top edge, 0.5 the center, 1 the right/bottom edge), and `offsetX` /
+   * `offsetY` nudge it afterwards in screen pixels. Every floating overlay
+   * anchored to an operator (chat popover, next-operator suggestions, result
+   * preview card and pinned result windows) goes through here, so the
+   * paper-to-screen transform is defined once rather than re-derived per overlay.
+   *
+   * Returns null when the operator has no cell on the paper.
    */
-  private getOperatorChatPopoverPosition(operatorId: string): { x: number; y: number } | null {
+  private getOperatorAnchorPosition(
+    operatorId: string,
+    anchor: { anchorX: number; anchorY: number; offsetX?: number; offsetY?: number }
+  ): { x: number; y: number } | null {
     const jointCell = this.paper.getModelById(operatorId);
     if (!jointCell) {
       return null;
@@ -2285,12 +2315,23 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
     const scale = this.paper.scale();
     const translate = this.paper.translate();
 
-    // Position popover below the operator, centered horizontally
-    // Add extra offset for the display name text below the operator box
-    const screenX = (bbox.x + bbox.width / 2) * scale.sx + translate.tx;
-    const screenY = (bbox.y + bbox.height) * scale.sy + translate.ty + 40;
+    return {
+      x: (bbox.x + bbox.width * anchor.anchorX) * scale.sx + translate.tx + (anchor.offsetX ?? 0),
+      y: (bbox.y + bbox.height * anchor.anchorY) * scale.sy + translate.ty + (anchor.offsetY ?? 0),
+    };
+  }
 
-    return { x: screenX, y: screenY };
+  /**
+   * Get the screen position for the chat popover relative to an operator:
+   * below the operator, centered horizontally, dropped far enough to clear the
+   * display-name text under the operator box.
+   */
+  private getOperatorChatPopoverPosition(operatorId: string): { x: number; y: number } | null {
+    return this.getOperatorAnchorPosition(operatorId, {
+      anchorX: 0.5,
+      anchorY: 1,
+      offsetY: WorkflowEditorComponent.CHAT_POPOVER_GAP_Y,
+    });
   }
 
   /**
@@ -2311,6 +2352,262 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
 
   isOperatorVisualization(operatorId: string): boolean {
     return this.getOperatorResultMode(operatorId)?.type === "SetSnapshotMode";
+  }
+
+  /**
+   * Ambient operator recommender (apache/texera#5240). When the user drops an
+   * operator onto the canvas, ask the recommender for likely next operators and
+   * float them as suggestion chips on the operator's output port; clicking one
+   * materializes it. The whole feature is opt-in and self-effacing: if it is
+   * disabled or the backend returns nothing, the canvas is untouched.
+   */
+  private handleNextOperatorSuggestions(): void {
+    if (!this.operatorRecommendationService.isEnabled()) {
+      return;
+    }
+
+    // Repositioning is throttled: change:position fires once per drag frame.
+    this.repositionNextOperatorSuggestion$
+      .pipe(auditTime(100), untilDestroyed(this))
+      .subscribe(() => this.repositionNextOperatorSuggestions());
+
+    // Every suggestion request (from a drop or from chaining after a click)
+    // goes through this one pipeline. switchMap unsubscribes the previous
+    // request, so a slow response can neither overwrite newer suggestions nor
+    // re-open the overlay after the user dismissed it; `null` means "cancel".
+    this.nextOperatorSuggestionRequest$
+      .pipe(
+        switchMap(request =>
+          request === null
+            ? of(null)
+            : this.operatorRecommendationService
+                .getRecommendations(request.operator, request.sourceOutputPortID)
+                .pipe(map(recommendations => ({ ...request, recommendations })))
+        ),
+        untilDestroyed(this)
+      )
+      .subscribe(result => this.showNextOperatorSuggestions(result));
+
+    // Trigger: the user interactively dropped an operator onto the canvas.
+    // Deliberately not the graph's operator-add stream, which also fires on
+    // workflow load, undo/redo, paste, and remote co-editor edits (none of
+    // which are a user authoring a next step).
+    this.dragDropService.operatorDropStream
+      .pipe(untilDestroyed(this))
+      .subscribe(operator => this.requestNextOperatorSuggestionsFor(operator));
+
+    // Dismiss when the user clicks on blank canvas.
+    fromJointPaperEvent(this.paper, "blank:pointerdown")
+      .pipe(untilDestroyed(this))
+      .subscribe(() => this.closeNextOperatorSuggestions());
+
+    // Dismiss when the canvas is frozen: during execution, version preview, or a
+    // read-only view. Materializing writes to the shared model, and undo refuses
+    // while the lock is on, so a click here could not be undone; the chips must
+    // not stay on screen looking clickable either.
+    this.workflowActionService
+      .getWorkflowModificationEnabledStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(enabled => {
+        if (!enabled) {
+          this.closeNextOperatorSuggestions();
+        }
+      });
+
+    // Dismiss if the anchor operator is deleted out from under the suggestions.
+    this.workflowActionService
+      .getTexeraGraph()
+      .getOperatorDeleteStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(({ deletedOperatorID }) => {
+        if (this.nextOperatorSuggestion?.operatorId === deletedOperatorID) {
+          this.closeNextOperatorSuggestions();
+        }
+      });
+
+    // Dismiss when a link leaves the anchor port. Hand-drawing one starts as a
+    // magnet drag on the port, which never fires blank:pointerdown, and a
+    // co-editor's link arrives with no local gesture at all.
+    this.workflowActionService
+      .getTexeraGraph()
+      .getLinkAddStream()
+      .pipe(untilDestroyed(this))
+      .subscribe(link => {
+        const suggestion = this.nextOperatorSuggestion;
+        if (
+          suggestion &&
+          link.source.operatorID === suggestion.operatorId &&
+          link.source.portID === suggestion.sourceOutputPortID
+        ) {
+          this.closeNextOperatorSuggestions();
+        }
+      });
+
+    // Keep the suggestions anchored to the operator's output port as it moves.
+    fromJointGraphCellEvent(this.paper.model, "change:position")
+      .pipe(untilDestroyed(this))
+      .subscribe(cell => {
+        if (this.nextOperatorSuggestion && cell.id.toString() === this.nextOperatorSuggestion.operatorId) {
+          this.repositionNextOperatorSuggestion$.next();
+        }
+      });
+
+    // Keep the suggestions anchored when the canvas zooms or pans, whatever
+    // moved it: zoom buttons, blank-canvas drag, Center View, the mini-map, or
+    // resetting zoom and offset all go through paper.scale / paper.translate.
+    merge(fromJointPaperEvent(this.paper, "translate"), fromJointPaperEvent(this.paper, "scale"))
+      .pipe(untilDestroyed(this))
+      .subscribe(() => this.repositionNextOperatorSuggestions());
+  }
+
+  /** Ask for suggestions on `operator`, cancelling whatever was in flight. */
+  private requestNextOperatorSuggestionsFor(operator: OperatorPredicate): void {
+    this.closeNextOperatorSuggestions();
+    // Suggest for the first output port that has nothing leaving it. A drop can
+    // arrive already wired (onto an existing edge, or auto-linked to a nearby
+    // operator), and a wired port already has its next step, so suggesting
+    // there would be noise and could land on top of that successor. A
+    // multi-output operator such as Split still gets suggestions for its free
+    // port. No ports, or all of them wired, means nothing to ask for.
+    const sourceOutputPortID = operator.outputPorts.find(
+      port => !this.isOutputPortLinked(operator.operatorID, port.portID)
+    )?.portID;
+    if (sourceOutputPortID === undefined) {
+      return;
+    }
+    this.nextOperatorSuggestionRequest$.next({ operator, sourceOutputPortID });
+  }
+
+  /** Whether `portID` on `operatorID` already has a link leaving it. */
+  private isOutputPortLinked(operatorID: string, portID: string): boolean {
+    return this.workflowActionService
+      .getTexeraGraph()
+      .getAllLinks()
+      .some(link => link.source.operatorID === operatorID && link.source.portID === portID);
+  }
+
+  /** Render the result of the most recent, uncancelled suggestion request. */
+  private showNextOperatorSuggestions(
+    result: {
+      operator: OperatorPredicate;
+      sourceOutputPortID: string;
+      recommendations: OperatorRecommendation[];
+    } | null
+  ): void {
+    if (result === null || result.recommendations.length === 0) {
+      return;
+    }
+    const { operator, sourceOutputPortID, recommendations } = result;
+    // While the request was in flight the operator may have been deleted, or a
+    // link may have left the port (the link-add listener only dismisses chips
+    // that are already showing).
+    if (
+      !this.workflowActionService.getTexeraGraph().hasOperator(operator.operatorID) ||
+      this.isOutputPortLinked(operator.operatorID, sourceOutputPortID)
+    ) {
+      return;
+    }
+    const position = this.getNextOperatorSuggestionPosition(operator.operatorID, sourceOutputPortID);
+    if (!position) {
+      return;
+    }
+    this.nextOperatorSuggestion = {
+      operatorId: operator.operatorID,
+      sourceOutputPortID,
+      position,
+      recommendations,
+    };
+    this.changeDetectorRef.detectChanges();
+  }
+
+  /**
+   * Materialize a clicked suggestion into a real operator wired onto the
+   * source operator's output port, then suggest what could follow that new
+   * operator in turn: accepting a suggestion leaves the canvas ready for the
+   * next one, the way accepting a code completion does.
+   */
+  materializeNextOperatorSuggestion(recommendation: OperatorRecommendation): void {
+    if (!this.nextOperatorSuggestion) {
+      return;
+    }
+    const graph = this.workflowActionService.getTexeraGraph();
+    let newOperatorID: string | undefined;
+    // Re-check state the chips cannot see: the lock can engage between render
+    // and click. The operator and port checks are belt-and-braces, since the
+    // delete and link-add listeners above already dismiss the chips; without
+    // the port check a stray click would add a second successor on that port.
+    if (
+      this.workflowActionService.checkWorkflowModificationEnabled() &&
+      graph.hasOperator(this.nextOperatorSuggestion.operatorId) &&
+      !this.isOutputPortLinked(this.nextOperatorSuggestion.operatorId, this.nextOperatorSuggestion.sourceOutputPortID)
+    ) {
+      const sourceOperator = graph.getOperator(this.nextOperatorSuggestion.operatorId);
+      newOperatorID = this.operatorRecommendationService.materialize(
+        sourceOperator,
+        this.nextOperatorSuggestion.sourceOutputPortID,
+        recommendation
+      );
+    }
+    this.closeNextOperatorSuggestions();
+
+    // Chaining has to be explicit: a materialized operator reaches the graph
+    // through addOperatorsAndLinks, not through a drop, so the drop-gated
+    // trigger above will never fire for it.
+    if (newOperatorID !== undefined && graph.hasOperator(newOperatorID)) {
+      this.requestNextOperatorSuggestionsFor(graph.getOperator(newOperatorID));
+    }
+  }
+
+  private closeNextOperatorSuggestions(): void {
+    // Cancel any in-flight request too: nulling the state alone would let a
+    // late response re-open the overlay the user just dismissed.
+    this.nextOperatorSuggestionRequest$.next(null);
+    if (this.nextOperatorSuggestion) {
+      this.nextOperatorSuggestion = null;
+      this.changeDetectorRef.detectChanges();
+    }
+  }
+
+  private repositionNextOperatorSuggestions(): void {
+    if (!this.nextOperatorSuggestion) {
+      return;
+    }
+    const position = this.getNextOperatorSuggestionPosition(
+      this.nextOperatorSuggestion.operatorId,
+      this.nextOperatorSuggestion.sourceOutputPortID
+    );
+    const prev = this.nextOperatorSuggestion.position;
+    if (!position || (position.x === prev.x && position.y === prev.y)) {
+      return;
+    }
+    this.nextOperatorSuggestion = { ...this.nextOperatorSuggestion, position };
+    this.changeDetectorRef.detectChanges();
+  }
+
+  /**
+   * Screen position for the suggestions: just off the right edge of the
+   * operator (the direction output ports face), level with the given output
+   * port. Falls back to the vertical center if the port has no position.
+   */
+  private getNextOperatorSuggestionPosition(
+    operatorId: string,
+    sourceOutputPortID: string
+  ): { x: number; y: number } | null {
+    const cell = this.paper.getModelById(operatorId);
+    let anchorY = 0.5;
+    if (cell?.isElement()) {
+      const element = cell as joint.dia.Element;
+      const portY = element.getPortsPositions("out")[sourceOutputPortID]?.y;
+      const height = element.size().height;
+      if (portY !== undefined && height > 0) {
+        anchorY = portY / height;
+      }
+    }
+    return this.getOperatorAnchorPosition(operatorId, {
+      anchorX: 1,
+      anchorY,
+      offsetX: WorkflowEditorComponent.NEXT_OPERATOR_SUGGESTION_GAP_X,
+    });
   }
 
   /**
