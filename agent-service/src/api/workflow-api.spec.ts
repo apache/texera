@@ -28,20 +28,22 @@ const content = {
   links: [],
 } as unknown as WorkflowContent;
 
-/** The backend stores `content` as a JSON string, so responses echo it back in that form. */
-function storedWorkflow(overrides: Partial<Workflow> = {}): Record<string, unknown> {
-  return { wid: 5, name: "flow", content: JSON.stringify(content), ...overrides };
+/**
+ * Stubs fetch with a 200 response that carries a stored workflow, and returns the spy. The backend
+ * stores `content` as a JSON string, so the response echoes it in that form unless `overrides` replaces it.
+ */
+function stubStoredWorkflow(overrides: Partial<Workflow> = {}) {
+  const responseBody = { wid: 5, name: "flow", content: JSON.stringify(content), ...overrides };
+  return spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(responseBody), { status: 200 }));
 }
 
-describe("persistWorkflow", () => {
-  afterEach(() => {
-    mock.restore();
-  });
+afterEach(() => {
+  mock.restore();
+});
 
+describe("persistWorkflow", () => {
   test("POSTs the workflow with the caller's bearer token", async () => {
-    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(storedWorkflow()), { status: 200 })
-    );
+    const fetchSpy = stubStoredWorkflow();
 
     await persistWorkflow(TOKEN, 5, "flow", content, "a description");
 
@@ -57,9 +59,7 @@ describe("persistWorkflow", () => {
   test("serializes the content as a nested JSON string, not a nested object", async () => {
     // The persist endpoint takes `content` as a string field. Sending the object directly is the
     // obvious-looking mistake and the backend rejects it, so the double encoding is pinned here.
-    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(storedWorkflow()), { status: 200 })
-    );
+    const fetchSpy = stubStoredWorkflow();
 
     await persistWorkflow(TOKEN, 5, "flow", content, "a description");
 
@@ -70,9 +70,7 @@ describe("persistWorkflow", () => {
   });
 
   test("sends an empty description when none is given", async () => {
-    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(storedWorkflow()), { status: 200 })
-    );
+    const fetchSpy = stubStoredWorkflow();
 
     await persistWorkflow(TOKEN, 5, "flow", content);
 
@@ -81,7 +79,7 @@ describe("persistWorkflow", () => {
   });
 
   test("parses the stringified content on the way back out", async () => {
-    spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(storedWorkflow()), { status: 200 }));
+    stubStoredWorkflow();
 
     const saved = await persistWorkflow(TOKEN, 5, "flow", content);
 
@@ -89,9 +87,7 @@ describe("persistWorkflow", () => {
   });
 
   test("leaves an already-parsed content object alone", async () => {
-    spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ wid: 5, name: "flow", content }), { status: 200 })
-    );
+    stubStoredWorkflow({ content });
 
     const saved = await persistWorkflow(TOKEN, 5, "flow", content);
 
@@ -110,14 +106,8 @@ describe("persistWorkflow", () => {
 });
 
 describe("retrieveWorkflow", () => {
-  afterEach(() => {
-    mock.restore();
-  });
-
   test("GETs the workflow by id with the caller's bearer token", async () => {
-    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(storedWorkflow()), { status: 200 })
-    );
+    const fetchSpy = stubStoredWorkflow();
 
     await retrieveWorkflow(TOKEN, 5);
 
@@ -131,7 +121,7 @@ describe("retrieveWorkflow", () => {
   });
 
   test("parses the stringified content on the way back out", async () => {
-    spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(storedWorkflow()), { status: 200 }));
+    stubStoredWorkflow();
 
     const loaded = await retrieveWorkflow(TOKEN, 5);
 
