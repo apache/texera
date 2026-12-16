@@ -2490,12 +2490,8 @@ describe("PowerButtonComponent", () => {
       } = {}
     ) {
       stubWarehouseStatus(opts.enabled ?? true, opts.warehouses ?? TWO_WAREHOUSES);
-      const {
-        comp,
-        fixture: pickerFixture,
-        emit,
-      } = bootWithMetaStream({ latest: opts.latest, workflowId: opts.workflowId });
-      return { comp, pickerFixture, emit };
+      const { comp, fixture, emit } = bootWithMetaStream({ latest: opts.latest, workflowId: opts.workflowId });
+      return { comp, pickerFixture: fixture, emit };
     }
 
     it("preselects the latest execution's warehouse when it still exists", () => {
