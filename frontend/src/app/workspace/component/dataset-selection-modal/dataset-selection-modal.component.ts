@@ -63,6 +63,19 @@ function isFileUnder(path: string, versionPath: string): boolean {
   );
 }
 
+/**
+ * Whether a file at `path` is in a version's file tree (a directory of that name is not a file).
+ * Paths are compared by their segments, so a legacy unprefixed path matches the tree's prefixed one.
+ */
+function treeHasFile(nodes: readonly DatasetFileNode[] | undefined, path: string): boolean {
+  const wanted = pathSegments(path).join("/");
+  return (nodes ?? []).some(
+    node =>
+      (node.type === "file" && pathSegments(getFullPathFromDatasetFileNode(node)).join("/") === wanted) ||
+      treeHasFile(node.children, path)
+  );
+}
+
 @UntilDestroy()
 @Component({
   templateUrl: "dataset-selection-modal.component.html",
@@ -157,19 +170,22 @@ export class DatasetSelectionModalComponent implements OnInit {
       this.selectedPath = undefined;
       const savedFilePath = this.savedFilePath;
       this.savedFilePath = undefined;
+      const versionPath = versionPathOf(this.selectedDataset, this.selectedVersion);
+      if (!this.data.fileMode) {
+        this.selectedPath = versionPath;
+      }
       this.datasetService
         .retrieveDatasetVersionFileTree(this.selectedDataset.dataset.did, this.selectedVersion.dvid)
         .pipe(untilDestroyed(this))
         .subscribe(data => {
           this.fileTree = data.fileNodes;
+          // The file the window was given is reselected only once the version's tree says it is
+          // still there: a path that merely starts with the version could name a file deleted
+          // since, and the picker would confirm a file the run cannot read.
+          if (savedFilePath && isFileUnder(savedFilePath, versionPath) && treeHasFile(data.fileNodes, savedFilePath)) {
+            this.selectedPath = savedFilePath;
+          }
         });
-      const versionPath = versionPathOf(this.selectedDataset, this.selectedVersion);
-      if (!this.data.fileMode) {
-        this.selectedPath = versionPath;
-      }
-      if (savedFilePath && isFileUnder(savedFilePath, versionPath)) {
-        this.selectedPath = savedFilePath;
-      }
     }
   }
 
