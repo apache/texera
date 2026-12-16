@@ -166,10 +166,11 @@ class DataProcessor(
 
   /**
     * A tuple on the control-variable port becomes control variables, one per column, and is not
-    * handed to the operator. They are registered like a state message and sent on with the loop
-    * envelope of the last state that arrived on the port, so they stay inside the loop block. No
-    * row can be chosen on the port yet, so an edge into it must carry exactly one tuple: a second
-    * one is an error rather than a value the user never picked.
+    * handed to the operator. They are taken like a state message, write-once inside a loop
+    * (`takeLoopState`), and sent on with the loop envelope of the last state that arrived on the
+    * port, so they stay inside the loop block. No row can be chosen on the port yet, so an edge into
+    * it must carry exactly one tuple: a second one is an error rather than a value the user never
+    * picked.
     */
   private[this] def registerControlVariables(tuple: Tuple): Unit = {
     if (!controlVariableTupleChannels.add(inputManager.currentChannelId)) {
@@ -180,8 +181,10 @@ class DataProcessor(
     }
     val state = State(tuple.getSchema.getAttributeNames.zip(tuple.getFields).toMap)
     val (loopCounter, loopStartId) = controlVariableEnvelope
-    executor.registerState(state, loopCounter)
-    outputManager.emitState(state, loopCounter, loopStartId)
+    if (loopStartId.isEmpty || takeLoopState(state, ControlVariablePort.Id.id, loopCounter)) {
+      executor.registerState(state, loopCounter)
+      outputManager.emitState(state, loopCounter, loopStartId)
+    }
   }
 
   private[this] def processInputState(
