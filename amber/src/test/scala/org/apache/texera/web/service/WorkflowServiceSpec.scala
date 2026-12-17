@@ -856,13 +856,11 @@ class WorkflowServiceSpec
 
   it should "tell a connected session about a run that waits in the queue, and its kill" in {
     // Through `connect` itself: until the run starts it has no execution whose stores would.
-    val service = new UnfinishedRunWorkflowService(15L, new FullQueue().queue)
+    val service = new UnfinishedRunWorkflowService(16L, new FullQueue().queue)
     val events = ArrayBuffer.empty[TexeraWebSocketEvent]
-    val connection = service.connect(events += _)
-    try {
-      submit(service)
-      service.cancelQueuedExecution() shouldBe true
-    } finally connection.dispose()
+    service.connect(events += _)
+    submit(service)
+    service.cancelQueuedExecution() shouldBe true
 
     events.collect { case WorkflowStateEvent(state) => state } shouldBe Seq(
       "Initializing",

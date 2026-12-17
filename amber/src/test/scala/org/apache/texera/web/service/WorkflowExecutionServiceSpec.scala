@@ -345,11 +345,10 @@ class WorkflowExecutionServiceSpec
       LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty)
     )
 
-    // This is the assertion that pins the early `return`, and it has to wrap the call itself:
-    // without the `return` the run falls through to `createAmberRuntime`, dereferences the still
-    // null `workflow` on the way in, and throws out of `executeWorkflow` -- which is also what
-    // keeps a "unit" test out of the live-runtime half on whatever actor system the shared JVM
-    // holds.
+    // This is the assertion that pins the catch around the whole setup, and it has to wrap the
+    // call itself: without it the failure escapes `executeWorkflow` instead of being returned. The
+    // compilation failure stops the setup before `createAmberRuntime`, which is also what keeps a
+    // "unit" test out of the live-runtime half on whatever actor system the shared JVM holds.
     var setupFailure: Option[Throwable] = None
     noException should be thrownBy { setupFailure = service.executeWorkflow() }
 
@@ -360,9 +359,9 @@ class WorkflowExecutionServiceSpec
     errors should have size 1
     errors.head.getMessage should include("No file selected")
     // Documentation, not a pin: both fields are still at their `_` defaults on this path, because
-    // the only assignments to them sit after the throw and after the `return`. Neither assertion
-    // can fail while the two above hold -- they record the post-condition the early return leaves
-    // behind, and they are the suite's only read of `workflow`.
+    // the only assignments to them sit after the throw. Neither assertion can fail while the two
+    // above hold -- they record the post-condition a compilation failure leaves behind, and they
+    // are the suite's only read of `workflow`.
     service.workflow shouldBe null
     service.client shouldBe null
   }

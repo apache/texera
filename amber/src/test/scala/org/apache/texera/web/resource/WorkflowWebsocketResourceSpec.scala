@@ -94,7 +94,8 @@ import scala.jdk.CollectionConverters.{
   *     `ServletAwareConfigurator` hard-codes WRITE, but live under Kubernetes where the privilege
   *     comes from the `x-user-computing-unit-access` header.
   *   - the catch-all error mapper, which turns any exception into a `WorkflowFatalError`, routes it
-  *     either to the execution's metadata store or (with no execution) straight to the socket, and
+  *     either to the execution's metadata store or (with no execution, or a torn-down one) straight
+  *     to the socket, and
   *     then rethrows so the container sees it too. Both halves are asserted: dropping either the
   *     send or the rethrow would leave the other silently missing. `objectMapper.readValue` runs
   *     INSIDE the guarded region, so an unparseable frame is reported through that same mapper
@@ -367,6 +368,17 @@ class WorkflowWebsocketResourceSpec
       None,
       new URI("vfs:///test")
     )
+
+  /** The executions a kill reaches, in the order it reaches them. */
+  private def recordKills(
+      executions: WorkflowExecutionService*
+  ): ConcurrentLinkedQueue[WorkflowExecutionService] = {
+    val killed = new ConcurrentLinkedQueue[WorkflowExecutionService]()
+    executions.foreach(execution =>
+      execution.wsInput.subscribe[WorkflowKillRequest]((_, _) => killed.add(execution))
+    )
+    killed
+  }
 
   /** A session state holding `workflow`, with `execution` published into it when given. */
   private def attach(
@@ -658,10 +670,7 @@ class WorkflowWebsocketResourceSpec
     val previous = newExecution()
     val next = newExecution()
     attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
-    val killed = new ConcurrentLinkedQueue[WorkflowExecutionService]()
-    Seq(previous, next).foreach(execution =>
-      execution.wsInput.subscribe[WorkflowKillRequest]((_, _) => killed.add(execution))
-    )
+    val killed = recordKills(previous, next)
     val entered = new CountDownLatch(1)
     val finish = new CountDownLatch(1)
     workflow.onStart = () => {
@@ -692,10 +701,7 @@ class WorkflowWebsocketResourceSpec
     val previous = newExecution()
     val next = newExecution()
     attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
-    val killed = new ConcurrentLinkedQueue[WorkflowExecutionService]()
-    Seq(previous, next).foreach(execution =>
-      execution.wsInput.subscribe[WorkflowKillRequest]((_, _) => killed.add(execution))
-    )
+    val killed = recordKills(previous, next)
     workflow.onStart = () => workflow.executionService.onNext(next)
     resource.myOnMsg(session, frameOf(executeRequest))
 
