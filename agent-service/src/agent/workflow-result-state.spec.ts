@@ -19,14 +19,11 @@
 
 import { describe, expect, test } from "bun:test";
 import { WorkflowResultState } from "./workflow-result-state";
-import { OperatorState, type OperatorExecutionSummary } from "../types/execution";
+import type { OperatorExecutionSummary } from "../types/execution";
+import { completedResult } from "./execution-result.test-utils";
 
 function makeInfo(totalTuplesCount: number): OperatorExecutionSummary {
-  return {
-    state: OperatorState.COMPLETED,
-    errorMessages: [],
-    resultSummary: { resultMode: { type: "PaginationMode" }, sampleTuples: [], totalTuplesCount },
-  };
+  return completedResult([], totalTuplesCount);
 }
 
 describe("WorkflowResultState - ancestor walk", () => {
