@@ -755,6 +755,22 @@ describe("AiWorkflowFixerService", () => {
       expect(executeWorkflow).toHaveBeenCalledWith("");
     });
 
+    it("kills a run that waits in the queue before writing, since it locks modification too", async () => {
+      executionState = ExecutionState.Queued;
+      modificationEnabled = false;
+      stubModel(suggestion());
+      await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
+
+      const applying = service.applyFix();
+      expect(killWorkflow).toHaveBeenCalled();
+
+      modificationEnabled = true;
+      modificationEnabled$.next(true);
+      await applying;
+
+      expect(setOperatorProperty).toHaveBeenCalled();
+    });
+
     it("explains a lock that never clears, instead of reporting a bare timeout", fakeAsync(() => {
       // rxjs reports this as "Timeout has occurred", which says nothing about what the
       // panel was waiting for.

@@ -531,6 +531,13 @@ export class MenuComponent implements OnInit, OnDestroy {
           disable: false,
           onClick: () => this.runWorkflow(),
         };
+      case ExecutionState.Queued:
+        return {
+          text: "Queued",
+          icon: "clock-circle",
+          disable: true,
+          onClick: () => {},
+        };
       case ExecutionState.Initializing:
         return {
           text: "Submitting",

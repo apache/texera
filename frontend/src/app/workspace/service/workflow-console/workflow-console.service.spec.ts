@@ -119,6 +119,14 @@ describe("WorkflowConsoleService", () => {
     expect(service.hasConsoleMessages("op1")).toBe(false);
   });
 
+  it("keeps the console of the last run while a new run waits in the queue", () => {
+    consoleUpdateEvent$.next({ operatorId: "op1", messages: [consoleMessage("PRINT")] });
+
+    workflowStateEvent$.next({ state: ExecutionState.Queued });
+
+    expect(service.hasConsoleMessages("op1")).toBe(true);
+  });
+
   it("leaves the store untouched for a non-initializing workflow state event", () => {
     consoleUpdateEvent$.next({ operatorId: "op1", messages: [consoleMessage("PRINT")] });
 

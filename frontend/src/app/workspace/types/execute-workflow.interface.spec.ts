@@ -77,6 +77,7 @@ describe("isNotInExecution", () => {
   });
 
   it("returns false for active execution states", () => {
+    expect(isNotInExecution(ExecutionState.Queued)).toBe(false);
     expect(isNotInExecution(ExecutionState.Initializing)).toBe(false);
     expect(isNotInExecution(ExecutionState.Running)).toBe(false);
     expect(isNotInExecution(ExecutionState.Pausing)).toBe(false);

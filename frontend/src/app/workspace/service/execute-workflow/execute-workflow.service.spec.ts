@@ -323,6 +323,7 @@ describe("ExecuteWorkflowService", () => {
     });
 
     it.each([
+      ExecutionState.Queued,
       ExecutionState.Initializing,
       ExecutionState.Running,
       ExecutionState.Pausing,
@@ -385,6 +386,7 @@ describe("ExecuteWorkflowService", () => {
       expect(service.isExecutionInFlight()).toBe(false); // Uninitialized
 
       for (const state of [
+        ExecutionState.Queued,
         ExecutionState.Initializing,
         ExecutionState.Running,
         ExecutionState.Pausing,

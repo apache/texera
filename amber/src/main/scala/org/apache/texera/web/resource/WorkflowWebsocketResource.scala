@@ -65,7 +65,7 @@ class WorkflowWebsocketResource extends LazyLogging {
       WorkflowService.getOrCreate(WorkflowIdentity(wid), cuid)
     sessionState.subscribe(workflowState)
     // After the previous run's replayed state, which a run waiting in the queue supersedes.
-    if (workflowState.hasRunInLine) sessionState.send(WorkflowStateEvent("Initializing"))
+    if (workflowState.hasRunInLine) sessionState.send(WorkflowStateEvent(WorkflowStateEvent.Queued))
     sessionState.send(ClusterStatusUpdateEvent(ClusterListener.numWorkerNodesInCluster))
   }
 

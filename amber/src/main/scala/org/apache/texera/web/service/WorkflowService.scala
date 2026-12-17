@@ -285,7 +285,7 @@ class WorkflowService(
       try initExecutionService(req, user, sessionUri, release)
       finally scope.close()
     }
-    if (!started.isDone) runStartEvents.onNext(WorkflowStateEvent("Initializing"))
+    if (!started.isDone) runStartEvents.onNext(WorkflowStateEvent(WorkflowStateEvent.Queued))
     // Not into the previous run's state stores: the start tore that run down before it failed, so
     // they no longer forward anything.
     started.whenComplete { (_: Unit, error: Throwable) =>

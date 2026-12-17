@@ -157,6 +157,8 @@ export function isNotInExecution(state: ExecutionState) {
 
 export enum ExecutionState {
   Uninitialized = "Uninitialized",
+  // Waiting in the computing unit's queue for a free slot; the run reports Initializing once it starts.
+  Queued = "Queued",
   Initializing = "Initializing",
   Running = "Running",
   Pausing = "Pausing",
@@ -173,6 +175,7 @@ export type ExecutionStateInfo = Readonly<
   | {
       state:
         | ExecutionState.Uninitialized
+        | ExecutionState.Queued
         | ExecutionState.Initializing
         | ExecutionState.Pausing
         | ExecutionState.Running

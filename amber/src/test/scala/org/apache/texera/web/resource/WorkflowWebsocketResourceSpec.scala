@@ -608,9 +608,9 @@ class WorkflowWebsocketResourceSpec
     workflow.initCalls shouldBe empty
 
     resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
-    // Initializing from the request, then from the workflow, which tells every session that a run
-    // waits; and Killed rather than left at Initializing, so the run button comes back.
-    sentStates(sent) shouldBe Seq("Initializing", "Initializing", "Killed")
+    // Initializing from the request, then Queued from the workflow, which tells every session that
+    // the run waits; and Killed rather than left Queued, so the run button comes back.
+    sentStates(sent) shouldBe Seq("Initializing", "Queued", "Killed")
 
     full.releaseHolder()
     workflow.initCalls shouldBe empty
@@ -628,13 +628,13 @@ class WorkflowWebsocketResourceSpec
     full.releaseHolder()
     workflow.initCalls should have size 1
     workflow.initCalls.head._2.getUid.intValue() shouldBe 42
-    sentStates(sent) shouldBe Seq("Initializing", "Initializing")
+    sentStates(sent) shouldBe Seq("Initializing", "Queued")
   }
 
   it should "report a run that fails to start after waiting in the queue" in {
     // The handler returned long before, so the failure cannot travel through its catch arm. Nor
     // through the previous execution's store: the start tore that down before it failed. It has to
-    // reach the client on its own, or the run button spins at Initializing forever.
+    // reach the client on its own, or the run stays Queued forever.
     val full = new FullQueue
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9112L, full.queue)
@@ -650,7 +650,7 @@ class WorkflowWebsocketResourceSpec
 
   it should "tell every session of the workflow about a waiting run and its kill" in {
     // Not only the one that sent it: any session may be the one to kill it, and the one that sent
-    // it must not spin at Initializing once another killed it.
+    // it must not stay Queued once another killed it.
     val full = new FullQueue
     val workflow = new TestWorkflowService(9115L, full.queue)
     val (submitter, submitterSent) = mockSession(uid = Some(42))
@@ -661,8 +661,8 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(submitter, frameOf(executeRequest))
     new WorkflowWebsocketResource().myOnMsg(killer, frameOf(WorkflowKillRequest()))
 
-    sentStates(submitterSent) shouldBe Seq("Initializing", "Initializing", "Killed")
-    sentStates(killerSent) shouldBe Seq("Initializing", "Killed")
+    sentStates(submitterSent) shouldBe Seq("Initializing", "Queued", "Killed")
+    sentStates(killerSent) shouldBe Seq("Queued", "Killed")
   }
 
   it should "tell every session that a newer run took a waiting run's place" in {
@@ -677,10 +677,10 @@ class WorkflowWebsocketResourceSpec
     new WorkflowWebsocketResource().myOnMsg(second, frameOf(executeRequest))
 
     // The newer run waits in the first one's place. Not Killed for the first: the newer run's own
-    // Initializing tells the sessions what became of it, and a Killed sent from another thread could
+    // Queued tells the sessions what became of it, and a Killed sent from another thread could
     // arrive after it.
-    sentStates(firstSent) shouldBe Seq("Initializing", "Initializing", "Initializing")
-    sentStates(secondSent) shouldBe Seq("Initializing", "Initializing", "Initializing")
+    sentStates(firstSent) shouldBe Seq("Initializing", "Queued", "Queued")
+    sentStates(secondSent) shouldBe Seq("Queued", "Initializing", "Queued")
   }
 
   it should "hand a command sent while a run that waited is starting to that run" in {
@@ -1106,7 +1106,7 @@ class WorkflowWebsocketResourceSpec
 
       resource.myOnOpen(session, null)
 
-      sentStates(sent) shouldBe Seq("Uninitialized", "Initializing")
+      sentStates(sent) shouldBe Seq("Uninitialized", "Queued")
     } finally services.remove(key)
   }
 

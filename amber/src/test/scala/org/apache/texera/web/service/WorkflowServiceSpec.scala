@@ -862,10 +862,7 @@ class WorkflowServiceSpec
     submit(service)
     service.cancelQueuedExecution() shouldBe true
 
-    events.collect { case WorkflowStateEvent(state) => state } shouldBe Seq(
-      "Initializing",
-      "Killed"
-    )
+    events.collect { case WorkflowStateEvent(state) => state } shouldBe Seq("Queued", "Killed")
   }
 
   it should "refuse a bad request before it takes over the slot of its running run" in {

@@ -20,3 +20,12 @@
 package org.apache.texera.web.model.websocket.event
 
 case class WorkflowStateEvent(state: String) extends TexeraWebSocketEvent
+
+object WorkflowStateEvent {
+
+  /**
+    * The state of a run that waits in its computing unit's queue. It has no engine yet, so no
+    * engine state; the run reports Initializing once it leaves the queue and starts.
+    */
+  val Queued = "Queued"
+}

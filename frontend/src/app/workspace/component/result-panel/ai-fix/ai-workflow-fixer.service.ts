@@ -100,6 +100,7 @@ export const UNLOCK_TIMEOUT_MS = 15_000;
 // A run in one of these is live enough to be worth stopping; a lock coming from anything
 // else is not something killing an execution can clear.
 const LIVE_STATES: ReadonlySet<ExecutionState> = new Set([
+  ExecutionState.Queued,
   ExecutionState.Initializing,
   ExecutionState.Running,
   ExecutionState.Pausing,

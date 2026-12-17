@@ -515,6 +515,7 @@ export class ExecuteWorkflowService {
    */
   public isExecutionInFlight(state: ExecutionState = this.currentState.state): boolean {
     switch (state) {
+      case ExecutionState.Queued:
       case ExecutionState.Initializing:
       case ExecutionState.Running:
       case ExecutionState.Pausing:
