@@ -128,6 +128,8 @@ object ImageTaskCodegen extends TaskCodegen {
       |                    return body[0].get("generated_text", json.dumps(body))
       |                return json.dumps(body)
       |            elif task == "image-to-image":
+      |                # Every url below comes from the provider, so only an http string is
+      |                # fetched; anything else falls through to the body.
       |                if isinstance(body, dict):
       |                    if "output" in body:
       |                        out = body["output"]
@@ -136,8 +138,10 @@ object ImageTaskCodegen extends TaskCodegen {
       |                            return self._url_to_data_url(url)
       |                    if "images" in body:
       |                        images = body["images"]
-      |                        if images and isinstance(images[0], dict) and "url" in images[0]:
-      |                            return self._url_to_data_url(images[0]["url"])
+      |                        if isinstance(images, list) and images and isinstance(images[0], dict):
+      |                            url = images[0].get("url")
+      |                            if isinstance(url, str) and url.startswith("http"):
+      |                                return self._url_to_data_url(url)
       |                    if "data" in body:
       |                        data = body["data"]
       |                        if isinstance(data, dict) and "outputs" in data:
@@ -151,8 +155,9 @@ object ImageTaskCodegen extends TaskCodegen {
       |                            b64 = data[0].get("b64_json")
       |                            if isinstance(b64, str) and b64:
       |                                return f"data:image/png;base64,{b64}"
-      |                            if "url" in data[0]:
-      |                                return self._url_to_data_url(data[0]["url"])
+      |                            url = data[0].get("url")
+      |                            if isinstance(url, str) and url.startswith("http"):
+      |                                return self._url_to_data_url(url)
       |                return json.dumps(body)
       |            elif task == "zero-shot-image-classification":
       |                content = self._chat_message_content(body)
