@@ -103,8 +103,9 @@ import scala.collection.mutable.ArrayBuffer
   * passed as `null` (the pattern `WorkflowExecutionServiceSpec` establishes: construction does no
   * external work), so the events observed here travel through the production diff handler.
   *
-  * Two cases run `initExecutionService` end to end against `MockTexeraDB`, for the previous-run
-  * clean-up it performs before inserting the new execution row. Both are steered into a
+  * Three cases run `initExecutionService` end to end against `MockTexeraDB`: two for the
+  * previous-run clean-up it performs before inserting the new execution row, one for the queue slot
+  * a failed run frees. All are steered into a
   * compilation failure (a CSV scan with no file selected, the recipe `SyncExecutionResourceSpec`
   * establishes) so the method stops inside `executeWorkflow` and never reaches
   * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
@@ -659,16 +660,7 @@ class WorkflowServiceSpec
     val previous = newExecution()
     service.executionService.onNext(previous)
     val events = collectExecutionEvents(previous)
-    val request = WorkflowExecuteRequest(
-      executionName = "test",
-      engineVersion = "test",
-      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = 1,
-      warehouseId = Some(1)
-    )
+    val request = emptyRequest.copy(warehouseId = Some(1))
 
     val error = intercept[IllegalArgumentException] {
       submit(service, request)
@@ -684,20 +676,10 @@ class WorkflowServiceSpec
     val previous = newExecution()
     service.executionService.onNext(previous)
     val events = collectExecutionEvents(previous)
-    val request = WorkflowExecuteRequest(
-      executionName = "test",
-      engineVersion = "test",
-      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = 1,
-      warehouseId = None
-    )
 
     // uid is NOT NULL in the DB, so this has to fail before the execution row is inserted.
     val error = intercept[IllegalArgumentException] {
-      submit(service, request, userOpt = None)
+      submit(service, userOpt = None)
     }
     error.getMessage should include("user id")
 
@@ -851,8 +833,7 @@ class WorkflowServiceSpec
       computingUnitId = testCuid
     )
 
-    submit(service, request).isDone shouldBe
-      true
+    submit(service, request).isDone shouldBe true
     service.executionService.getValue.executionStateStore.metadataStore.getState.state shouldBe
       FAILED
 

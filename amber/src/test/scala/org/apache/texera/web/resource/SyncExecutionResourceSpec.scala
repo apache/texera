@@ -523,8 +523,7 @@ class SyncExecutionResourceSpec
       started,
       () => { cancelled = true; true },
       aMillisecond
-    ) shouldBe
-      true
+    ) shouldBe true
     cancelled shouldBe false
   }
 

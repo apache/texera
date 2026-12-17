@@ -391,6 +391,12 @@ class WorkflowWebsocketResourceSpec
       .flatMap(_.get("fatalErrors").elements().asScala)
       .map(_.get("message").asText())
 
+  private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
+    sent.toSeq
+      .map(objectMapper.readTree)
+      .filter(_.get("type").asText() == "WorkflowStateEvent")
+      .map(_.get("state").asText())
+
   // -- heartbeat ----------------------------------------------------------------
 
   "myOnMsg" should "answer a heartbeat without needing a workflow" in {
@@ -533,12 +539,6 @@ class WorkflowWebsocketResourceSpec
   }
 
   // -- the computing unit's execution queue (#10065) -----------------------------
-
-  private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
-    sent.toSeq
-      .map(objectMapper.readTree)
-      .filter(_.get("type").asText() == "WorkflowStateEvent")
-      .map(_.get("state").asText())
 
   it should "take a run that waits in the queue out of it on a kill request" in {
     // A waiting run has no execution yet, so the kill cannot reach one; without this the run

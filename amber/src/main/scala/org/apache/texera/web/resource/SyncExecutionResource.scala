@@ -57,8 +57,7 @@ import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.web.service.WorkflowService
-import org.apache.texera.web.storage.ExecutionStateStore
-import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
+import org.apache.texera.web.storage.ExecutionStateStore.{isTerminal, updateWorkflowState}
 
 import java.net.URI
 import java.util.concurrent.{
@@ -276,7 +275,7 @@ class SyncExecutionResource extends LazyLogging {
       }
 
       val terminationReason: TerminationReason =
-        if (ExecutionStateStore.isTerminal(currentState.state)) {
+        if (isTerminal(currentState.state)) {
           TerminalStateReached(currentState)
         } else if (hasConsoleError(currentConsoleState)) {
           ConsoleErrorDetected(currentConsoleState)
@@ -285,9 +284,7 @@ class SyncExecutionResource extends LazyLogging {
         } else {
           val terminalStateObservable: Observable[TerminationReason] =
             executionService.executionStateStore.metadataStore.getStateObservable
-              .filter((state: ExecutionMetadataStore) =>
-                ExecutionStateStore.isTerminal(state.state)
-              )
+              .filter((state: ExecutionMetadataStore) => isTerminal(state.state))
               .map[TerminationReason](state => TerminalStateReached(state))
 
           val consoleErrorObservable: Observable[TerminationReason] =

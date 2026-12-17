@@ -209,7 +209,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val started = new ConcurrentLinkedQueue[String]()
     def submitOnNewThread(name: String): (Thread, AtomicReference[CompletableFuture[Unit]]) = {
       val future = new AtomicReference[CompletableFuture[Unit]]()
-      val thread = new Thread(() => future.set(q.submit("w") { _ => started.add(name); () }))
+      val thread = new Thread(() => future.set(q.submit("w") { _ => started.add(name) }))
       thread.start()
       (thread, future)
     }

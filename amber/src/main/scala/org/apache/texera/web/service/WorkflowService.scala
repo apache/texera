@@ -281,8 +281,6 @@ class WorkflowService(
     val scope = span.makeCurrent()
     try {
 
-      val uid = user.getUid
-
       if (executionService.hasValue) {
         executionService.getValue.unsubscribeAll()
       }
@@ -300,7 +298,7 @@ class WorkflowService(
 
       workflowContext.executionId = ExecutionsMetadataPersistService.insertNewExecution(
         workflowContext.workflowId,
-        uid,
+        user.getUid,
         req.executionName,
         convertToJson(req.engineVersion),
         req.computingUnitId,
@@ -395,7 +393,7 @@ class WorkflowService(
           req,
           executionStateStore,
           errorHandler,
-          uid,
+          user.getUid,
           Some(user.getEmail),
           sessionUri,
           releaseSlot

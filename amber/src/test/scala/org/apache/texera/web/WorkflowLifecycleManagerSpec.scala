@@ -200,27 +200,7 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
     field.get(manager).asInstanceOf[Cancellable]
   }
 
-  "WorkflowLifecycleManager" should "put the clean-up off while the workflow has a run waiting in the queue" in {
-    // The waiting run needs the workflow's state when it starts. Once it no longer waits, because
-    // it started or was cancelled, the clean-up has to come back on its own.
-    val id = "run-waiting"
-    val waiting = new AtomicBoolean(true)
-    val (manager, cleaned) = managerWithCallback(id = id, hasRunWaiting = () => waiting.get)
-
-    withInfoLogs(id) { messages =>
-      manager.increaseUserCount()
-      manager.decreaseUserCount(None)
-
-      val logged = awaitMessage(messages, "a run is waiting in the queue", seconds = 5)
-      assert(cleaned.getCount == 1, "cleaned up while a run waited in the queue")
-      assert(!logged.exists(_.contains("clean up completed")), s"reported a clean-up: $logged")
-
-      waiting.set(false)
-      assertCleanUpWithin(cleaned, seconds = 5)
-    }
-  }
-
-  it should "wait for the last user before scheduling cleanup" in {
+  "WorkflowLifecycleManager" should "wait for the last user before scheduling cleanup" in {
     val (manager, cleaned) = managerWithCallback()
 
     manager.increaseUserCount()
@@ -234,6 +214,26 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
 
     manager.decreaseUserCount(None)
     assertCleanUpWithin(cleaned, seconds = 5)
+  }
+
+  it should "put the clean-up off while the workflow has a run waiting in the queue" in {
+    // The waiting run needs the workflow's state when it starts. Once it no longer waits, because
+    // it started or was cancelled, the clean-up has to come back on its own.
+    val id = "run-waiting"
+    val waiting = new AtomicBoolean(true)
+    val (manager, cleaned) = managerWithCallback(id = id, hasRunWaiting = () => waiting.get)
+
+    withInfoLogs(id) { messages =>
+      manager.increaseUserCount()
+      manager.decreaseUserCount(None)
+
+      val logged = awaitMessage(messages, "a run is waiting to start", seconds = 5)
+      assert(cleaned.getCount == 1, "cleaned up while a run waited in the queue")
+      assert(!logged.exists(_.contains("clean up completed")), s"reported a clean-up: $logged")
+
+      waiting.set(false)
+      assertCleanUpWithin(cleaned, seconds = 5)
+    }
   }
 
   it should "cancel cleanup while the workflow is running and resume after completion" in {
