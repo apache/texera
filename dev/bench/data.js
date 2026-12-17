@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797426261137,
+  "lastUpdate": 1797511854477,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -27425,6 +27425,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 515.2128338984977,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7c21d180df146b67d105d2a5c479b135956a30fc",
+          "message": "test(frontend): share graph link and workflow test fixtures (#10061)\n\n### What changes were proposed in this PR?\nTwo workflow-graph specs repeated their setup. Each now shares it within\nthe file; no code under test changes.\n\n`sync-texera-model.spec.ts`\n- Six link-event tests go through `replayLinkEvents`, which replays the\ngiven events on stubbed JointJS link streams, builds the synchronizer\nand runs the test's checks when the observed stream completes. It throws\nif a test observes a stream it does not replay: a real stream never\ncompletes, so the checks would never run.\n- Five of them add the scan and result operators with\n`addScanAndResult`.\n\n`workflow-util.service.spec.ts`\n- `expectUniqueIds` replaces three copies of the unique-id loop, and\n`savedOperator`, `workflowContent` and `workflowWithContent` build the\nsaved operator, the workflow content and the workflow that five tests\nwrote out.\n\nEvery test keeps its name and its checks, and two link tests now check\nwhat their names say:\n- \"should not create a link when an incomplete link is added in JointJS\"\nwaited for the real delete stream, which never completes, so its check\nnever ran. It now waits for the add stream it replays, and the check\nruns.\n- \"should ignore JointJS link delete event of an incomplete link\" ran\nits check when the add stream completed, in the same frame as the delete\nevent. It now runs it when the delete stream completes, after the delete\nevent.\n\n### Any related issues, documentation, discussions?\nCloses #10059.\n\n### How was this PR tested?\n- `npx ng test --watch=false --include='**/sync-texera-model.spec.ts'\n--include='**/workflow-util.service.spec.ts'`, on main and on this\nbranch: the same 24 tests pass under the same names in the same order.\nCounting the `expect` calls each test makes (a temporary `afterEach`\nhook that logged `expect.getState().assertionCalls`), they match except\nin the incomplete-add test, which makes one where it made none on main.\n- Seven faults put into the production code fail the same tests on main\nand on this branch: the synchronizer ignoring a JointJS link addition,\nignoring a link deletion, or deleting a retargeted link without adding\nit back; operator ids and link ids that are not unique; an updated\noperator that keeps its stale version; and workflow content that is not\nparsed from a string.\n- Five faults put into the new helpers on this branch each fail tests\nthat use them: `replayLinkEvents` without the synchronizer fails 4\ntests, `addScanAndResult` adding only the scan fails 3, `savedOperator`\nignoring its overrides fails 2, `workflowWithContent` dropping the\ncontent fails 2, and `expectUniqueIds` expecting one id more fails 3.\n- `corepack yarn format:ci` (Prettier and ESLint) and `npx tsc --noEmit`\nwith `src/tsconfig.spec.json` and with `src/tsconfig.app.json` pass.\n\n### Was this PR authored or co-authored using generative AI tooling?\nGenerated-by: Claude Code (Claude Opus 5.5) and Codex (GPT-6)",
+          "timestamp": "2026-12-17T08:13:28Z",
+          "url": "https://github.com/apache/texera/commit/7c21d180df146b67d105d2a5c479b135956a30fc"
+        },
+        "date": 1797511853524,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 958.4576064673591,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1760.421289179054,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1913.1165517754682,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 1225.2952262311128,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1802.8752735328562,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1922.8832940171446,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 1269.6229511213637,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1780.1121039713764,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1926.9791307279609,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 1056.8264233829696,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 1431.686128214501,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 1503.9851836273676,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 1059.690190925611,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 1464.1839869081653,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 1481.2101845272375,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 1097.1912727955676,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 1429.2562591581577,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 1461.2689761635067,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 663.4480686667796,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 770.8379257777294,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 776.3491820802567,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 662.1541247116957,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 766.8176731136728,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 769.7208240750731,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 631.4604685012714,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 729.8105649049518,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 729.4296619393772,
             "unit": "tuples/sec"
           }
         ]
