@@ -233,9 +233,6 @@ class WorkflowServiceSpec
       queue: ExecutionQueue[WorkflowIdentity],
       onStart: () => Unit = () => ()
   ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeoutSecs, queue) {
-    val lifecycle = new RecordingLifecycleManager
-    override val lifeCycleManager: WorkflowLifecycleManager = lifecycle
-
     override def initExecutionService(
         req: WorkflowExecuteRequest,
         user: User,
@@ -863,34 +860,17 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
   }
 
-  it should "keep its clean-up off while a run waits in the queue, until it will not start" in {
-    // Cleaned up, the service would leave the registry while the run still waits to start in it;
-    // the run would then execute where no client can reach it.
+  it should "report a run waiting in the queue, which puts its clean-up off" in {
+    // Cleaning up would drop this service from the registry while the run still waits to start in
+    // it; the run would then execute where no client can reach it.
     val service = new TestWorkflowService(12L, queue = new FullQueue().queue)
+    service.hasRunWaiting shouldBe false
 
     submit(service)
-    service.lifecycle.increaseCount shouldBe 1
-    service.lifecycle.reportedStates shouldBe empty
+    service.hasRunWaiting shouldBe true
 
     service.cancelQueuedExecution() shouldBe true
-    // Let go the way a client that leaves does, with no execution started.
-    service.lifecycle.reportedStates shouldBe Seq(None)
-  }
-
-  it should "keep its clean-up off only until its run has started or failed to start" in {
-    val started = new UnfinishedRunWorkflowService(15L, TestQueues.unlimited())
-    submit(started)
-    started.lifecycle.increaseCount shouldBe 1
-    started.lifecycle.reportedStates should have size 1
-
-    val failed = new UnfinishedRunWorkflowService(
-      16L,
-      TestQueues.unlimited(),
-      onStart = () => throw new IllegalStateException("no database")
-    )
-    an[IllegalStateException] should be thrownBy submit(failed)
-    failed.lifecycle.increaseCount shouldBe 1
-    failed.lifecycle.reportedStates shouldBe Seq(None)
+    service.hasRunWaiting shouldBe false
   }
 
   it should "refuse a bad request before it takes over the slot of its running run" in {

@@ -87,6 +87,13 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   }
 
   /**
+    * Whether `key` has a run in line, or one that was admitted and has not finished starting. Its
+    * workflow's state must stay until then, since the run starts in it.
+    */
+  def isWaiting(key: K): Boolean =
+    synchronized(waiting.contains(key) || running.get(key).exists(!_.isDone))
+
+  /**
     * Runs `start` once no other start of `key` is under way, and frees the run's slot again if it
     * fails to start. A run that a newer run of `key` replaced in the meantime is cancelled instead.
     *

@@ -190,8 +190,11 @@ class WorkflowService(
         executionService.getValue.client.shutdown()
       }
       unsubscribeAll()
-    }
+    },
+    hasRunWaiting = () => hasRunWaiting
   )
+
+  private[service] def hasRunWaiting: Boolean = executionQueue.isWaiting(workflowId)
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -250,21 +253,11 @@ class WorkflowService(
     val warehouseName = WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
     // A run that waited starts on another thread; keep it in the caller's trace.
     val callerContext = Context.current()
-    // The run needs this workflow's state to start in, so until it has started, or will not
-    // start, it keeps the clean-up off the way a connected client does, and lets go the same way.
-    lifeCycleManager.increaseUserCount()
-    val started =
-      try executionQueue.submit(workflowId) { release =>
-        val scope = callerContext.makeCurrent()
-        try initExecutionService(req, user, warehouseName, sessionUri, release)
-        finally scope.close()
-      } catch {
-        case error: Throwable =>
-          disconnect()
-          throw error
-      }
-    started.whenComplete((_: Unit, _: Throwable) => disconnect())
-    started
+    executionQueue.submit(workflowId) { release =>
+      val scope = callerContext.makeCurrent()
+      try initExecutionService(req, user, warehouseName, sessionUri, release)
+      finally scope.close()
+    }
   }
 
   /** Takes this workflow's waiting run out of the queue. False when none is waiting. */
