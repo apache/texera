@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:b309b0b3ca79b88ecd533f6acd49e83a4f7e234d68403c2574a82e3b249adc13 AS build
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:7bdc58461f0c6e165953edadc1896ef599e84f74c45d4db431d37fa60bcdf213 AS build
 
 # Set working directory
 WORKDIR /texera
