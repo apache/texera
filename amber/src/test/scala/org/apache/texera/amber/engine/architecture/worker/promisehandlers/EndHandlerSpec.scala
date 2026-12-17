@@ -20,7 +20,13 @@
 package org.apache.texera.amber.engine.architecture.worker.promisehandlers
 
 import com.twitter.util.{Await, Duration, Future}
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple, TupleLike}
+import org.apache.texera.amber.core.tuple.{
+  AttributeType,
+  FinalizeExecutor,
+  Schema,
+  Tuple,
+  TupleLike
+}
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
@@ -284,5 +290,31 @@ class EndHandlerSpec extends AnyFlatSpec {
     assert(channel.hasMessage)
     assert(channel.take eq message)
     assert(!channel.hasMessage)
+  }
+
+  private def handlerWithOnlyFinalizeExecutor(): DataProcessorRPCHandlerInitializer = {
+    val handler = handlerWithEmptyArrivalQueue()
+    val output = handler.dp.outputManager
+    assert(output.isMissingOutputPort)
+    output.finalizeOutput()
+    assert(output.outputIterator.queue.toList == List((FinalizeExecutor(), None)))
+    handler
+  }
+
+  it should "reply successfully when a paused worker holds only `FinalizeExecutor`" in {
+    val handler = handlerWithOnlyFinalizeExecutor()
+    val dp = handler.dp
+    dp.pauseManager.pause(UserPause)
+    assert(dp.outputManager.hasUnfinishedOutput && dp.pauseManager.isPaused)
+
+    assert(await(handler.endWorker(EmptyRequest(), rpcContext)) == EmptyReturn())
+  }
+
+  it should "fail while it holds only `FinalizeExecutor` and is not paused" in {
+    val handler = handlerWithOnlyFinalizeExecutor()
+    val dp = handler.dp
+    assert(dp.outputManager.hasUnfinishedOutput && !dp.pauseManager.isPaused)
+
+    assertEndWorkerFails(handler)
   }
 }
