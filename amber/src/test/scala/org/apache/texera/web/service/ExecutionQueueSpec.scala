@@ -203,7 +203,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     finishFirst.countDown()
     Seq(first, second, third).foreach(_.join(10000))
     started.asScala.toSeq shouldBe Seq("third")
-    an[ExecutionQueue.Replaced] should be thrownBy secondFuture.get.get()
+    an[ExecutionQueue.Replaced] should be thrownBy secondFuture.get.get(10, TimeUnit.SECONDS)
     thirdFuture.get.isCancelled shouldBe false
     thirdFuture.get.isDone shouldBe true
   }

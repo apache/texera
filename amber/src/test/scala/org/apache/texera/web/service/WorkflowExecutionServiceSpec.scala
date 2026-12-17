@@ -89,13 +89,8 @@ import scala.collection.mutable.ListBuffer
   * The runtime half of `executeWorkflow` (everything from `createAmberRuntime` on) is
   * out of reach here for the reason above and is exercised by the integration suites.
   *
-  * Three further gaps are deliberately described and NOT pinned, because a test that
+  * Two further gaps are deliberately described and NOT pinned, because a test that
   * froze the current behaviour would cement it:
-  *
-  *   - Partial construction. `executeWorkflow` assigns `client` first and the four
-  *     services after it, and `WorkflowService` catches whatever they throw while
-  *     leaving the half-built service published. `unsubscribeAll` then passes its
-  *     `client != null` guard and NPEs on the first null service, aborting teardown.
   *
   *   - A recovery that ends in failure. `createStateEvent` carves out COMPLETED only,
   *     while the flag itself is lowered only by a `WorkflowRecoveryStatus(false)` from
@@ -469,11 +464,9 @@ class WorkflowExecutionServiceSpec
     // four service fields are still null: teardown of that execution must not throw, and its own
     // subscriptions must still be let go.
     //
-    // Which field the guard reads is NOT observed here, and cannot honestly be. The two states
-    // that would separate the five candidates are (client set, services null) -- whose current
-    // behaviour is an NPE, so pinning it would cement the partial-construction defect noted in the
-    // class header -- and (client null, services set), which the assignment order in
-    // `executeWorkflow` makes unreachable.
+    // Which field the guard reads is NOT observed here, and cannot honestly be: the one state that
+    // would separate the five candidates, (client null, services set), is one the assignment order
+    // in `executeWorkflow` makes unreachable.
     val store = new ExecutionStateStore()
     val service = buildService(store)
     val events = collectEvents(store)

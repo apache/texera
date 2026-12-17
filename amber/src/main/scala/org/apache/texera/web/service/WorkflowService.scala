@@ -317,8 +317,11 @@ class WorkflowService(
     */
   def executionAfterStart(): Option[WorkflowExecutionService] = {
     executionQueue.startUnderWay(workflowId).foreach(_.handle((_: Unit, _: Throwable) => ()).join())
-    Option(executionService.getValue)
+    currentExecution
   }
+
+  /** This workflow's execution now, without waiting for a start under way. */
+  def currentExecution: Option[WorkflowExecutionService] = Option(executionService.getValue)
 
   /**
     * Starts a run of a request that [[submitExecution]] checked, once the queue admits it.

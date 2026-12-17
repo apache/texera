@@ -144,9 +144,7 @@ class WorkflowWebsocketResource extends LazyLogging {
         // Into the execution there is now, without waiting for a start under way: a frame that
         // never needed the run's execution, such as a page read, must not land on the run that
         // starts. Not into one that a failed start tore down, whose store forwards nothing.
-        val reportTo = workflowStateOpt
-          .flatMap(x => Option(x.executionService.getValue))
-          .filterNot(_.isTornDown)
+        val reportTo = workflowStateOpt.flatMap(_.currentExecution).filterNot(_.isTornDown)
         if (reportTo.isDefined) {
           reportTo.get.executionStateStore.metadataStore.updateState { metadataStore =>
             metadataStore

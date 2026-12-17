@@ -82,7 +82,6 @@ import scala.jdk.CollectionConverters.{
   MapHasAsJava,
   SeqHasAsJava
 }
-import scala.util.Try
 
 /**
   * Unit tests for the websocket endpoint's message handling.
@@ -366,6 +365,28 @@ class WorkflowWebsocketResourceSpec
       None,
       new URI("vfs:///test")
     )
+
+  /**
+    * Frees `full`'s holder on a new thread and returns once the run behind it is starting. The start
+    * goes on when the returned latch is counted down, publishing `next` if given.
+    */
+  private def holdStart(
+      full: FullQueue,
+      workflow: TestWorkflowService,
+      next: Option[WorkflowExecutionService] = None
+  ): (Thread, CountDownLatch) = {
+    val entered = new CountDownLatch(1)
+    val finish = new CountDownLatch(1)
+    workflow.onStart = () => {
+      entered.countDown()
+      finish.await(10, TimeUnit.SECONDS)
+      next.foreach(workflow.executionService.onNext)
+    }
+    val starter = new Thread(() => full.releaseHolder())
+    starter.start()
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    (starter, finish)
+  }
 
   /** The executions a kill reaches, in the order it reaches them. */
   private def recordKills(
@@ -669,18 +690,9 @@ class WorkflowWebsocketResourceSpec
     val next = newExecution()
     attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
     val killed = recordKills(previous, next)
-    val entered = new CountDownLatch(1)
-    val finish = new CountDownLatch(1)
-    workflow.onStart = () => {
-      entered.countDown()
-      finish.await(10, TimeUnit.SECONDS)
-      workflow.executionService.onNext(next)
-    }
     resource.myOnMsg(session, frameOf(executeRequest))
 
-    val starter = new Thread(() => full.releaseHolder())
-    starter.start()
-    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    val (starter, finish) = holdStart(full, workflow, Some(next))
     val killer = new Thread(() => resource.myOnMsg(session, frameOf(WorkflowKillRequest())))
     killer.start()
     TestQueues.awaitWaiting(killer)
@@ -858,26 +870,16 @@ class WorkflowWebsocketResourceSpec
     val (session, _) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9121L, full.queue)
     attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution()))
-    val entered = new CountDownLatch(1)
-    val finish = new CountDownLatch(1)
-    workflow.onStart = () => {
-      entered.countDown()
-      finish.await(10, TimeUnit.SECONDS)
-    }
     resource.myOnMsg(session, frameOf(executeRequest))
-    val starter = new Thread(() => full.releaseHolder())
-    starter.start()
-    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    val (starter, finish) = holdStart(full, workflow)
 
-    val reporter =
-      new Thread(() => Try(resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")))
-    reporter.start()
-    reporter.join(5000)
-    val reportedDuringStart = !reporter.isAlive
+    intercept[InvalidTypeIdException] {
+      resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
+    }
+    // Reported while the start is still held, so the report did not wait for it.
+    full.queue.startUnderWay(workflow.workflowId) should not be empty
     finish.countDown()
-    Seq(starter, reporter).foreach(_.join(10000))
-
-    reportedDuringStart shouldBe true
+    starter.join(10000)
   }
 
   it should "record an unparseable frame in the execution's metadata store when one exists" in {
