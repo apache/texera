@@ -16,9 +16,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Runs the unit tests for pr-event.js, which resolves the pull request behind
-# a PR Event workflow_run. The infra CI job discovers this file by its
-# test_*.sh name; the cases live in pr-event.test.js and use Node's built-in
+# Runs the unit tests for ci-stacks.js, which picks the build stacks a change
+# needs (precheck.yml). The infra CI job discovers this file by its
+# test_*.sh name; the cases live in ci-stacks.test.js and use Node's built-in
 # test runner, which the ubuntu and macOS runner images ship with.
 
 set -euo pipefail
@@ -26,4 +26,4 @@ set -euo pipefail
 command -v node >/dev/null || { echo "node is required to run these tests" >&2; exit 1; }
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-node --test "$script_dir/pr-event.test.js"
+node --test "$script_dir/ci-stacks.test.js"

@@ -27,12 +27,10 @@
 #      bench's JSON output file with the right `tool:` setting.
 # This workflow file otherwise stays unchanged.
 #
-# Triggering — mirrors amber-integration's label gate (NOT file paths):
-#   - PR: runs only when one of the labels mapped to the amber-integration
-#     stack in required-checks.yml's LABEL_STACKS is present on the PR.
-#     Labels are applied by the .github/labeler.yml workflow on opened /
-#     synchronize, so we wait for that workflow to complete before
-#     deciding (same pattern required-checks.yml uses). A PR run benches
+# Triggering — runs exactly when the amber-integration stack does:
+#   - PR: the shared precheck (.github/workflows/precheck.yml) picks the
+#     stacks from the PR's changed files and labels, and the bench runs when
+#     amber-integration is among them. A PR run benches
 #     the PR head, then re-runs the IDENTICAL trimmed grid against the
 #     base-branch (main) commit it targets, in the SAME runner (see the
 #     "Benchmark main baseline in the same runner" step). The delta between
@@ -97,82 +95,19 @@ concurrency:
 
 jobs:
   precheck:
-    # Decide whether to run based on PR labels (push / dispatch always
-    # run). Lifted from required-checks.yml's precheck so the trigger
-    # surface matches amber-integration exactly.
-    name: Precheck
-    runs-on: ubuntu-slim
-    outputs:
-      run_bench: ${{ steps.decide.outputs.run_bench }}
-    steps:
-      - name: Wait for Pull Request Labeler
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const ref = context.payload.pull_request.head.sha;
-            const maxAttempts = 30;
-            for (let i = 0; i < maxAttempts; i++) {
-              const { data } = await github.rest.checks.listForRef({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                ref,
-                check_name: "labeler",
-              });
-              const check = data.check_runs[0];
-              if (check && check.status === "completed") {
-                core.info(`labeler ${check.conclusion}`);
-                return;
-              }
-              core.info(`labeler not ready (attempt ${i + 1}/${maxAttempts})`);
-              await new Promise((r) => setTimeout(r, 10000));
-            }
-            core.warning("labeler did not complete within 5 minutes; proceeding with current labels.");
-
-      - name: Decide whether to run bench
-        id: decide
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const eventName = context.eventName;
-            if (eventName !== "pull_request") {
-              // push to main / workflow_dispatch always run.
-              core.info(`event=${eventName} — running unconditionally`);
-              core.setOutput("run_bench", "true");
-              return;
-            }
-            // Re-fetch labels: the labeler may have just added some.
-            const { data: pr } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
-            });
-            const labels = pr.labels.map((l) => l.name);
-            core.info(`PR labels: ${labels.join(", ") || "(none)"}`);
-            // Mirrors LABEL_STACKS in required-checks.yml: every label
-            // whose stack list contains "amber-integration" triggers this
-            // bench. Keep in sync if LABEL_STACKS there changes.
-            const TRIGGER_LABELS = new Set([
-              "pyamber",
-              "engine",
-              "amber-integration",
-              "common",
-              "ddl-change",
-              "ci",
-            ]);
-            const matched = labels.filter((l) => TRIGGER_LABELS.has(l));
-            const shouldRun = matched.length > 0;
-            core.info(
-              shouldRun
-                ? `Triggering on labels: ${matched.join(", ")}`
-                : "No trigger label present; skipping bench."
-            );
-            core.setOutput("run_bench", shouldRun ? "true" : "false");
+    # Shared with Required Checks, so the bench and the amber-integration
+    # stack it measures are chosen by the same rules. Non-PR events build
+    # every stack.
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/precheck.yml
 
   bench:
     name: Bench
     needs: precheck
-    if: ${{ needs.precheck.outputs.run_bench == 'true' }}
+    if: ${{ needs.precheck.outputs.run_amber_integration == 'true' }}
     runs-on: ubuntu-latest
     env:
       JAVA_OPTS: -Xms2048M -Xmx2048M -Xss6M -XX:ReservedCodeCacheSize=256M -Dfile.encoding=UTF-8
