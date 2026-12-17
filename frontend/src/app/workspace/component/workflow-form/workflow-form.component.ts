@@ -2024,7 +2024,7 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   /** What the results section says while no step has a result to show. */
   public get resultsEmptyNote(): string {
     if (this.isQueued) {
-      return "Results appear here once the run starts.";
+      return "The run has not started, so there are no results yet.";
     }
     if (this.isRunning) {
       return "Working…";

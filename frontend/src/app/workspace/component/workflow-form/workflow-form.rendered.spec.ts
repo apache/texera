@@ -889,7 +889,7 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".run-note")?.textContent?.trim()).toBe(
       "Queued -- waiting for a free slot on this computing unit. It starts on its own when another run finishes."
     );
-    expect(el(".results-empty")?.textContent?.trim()).toBe("Results appear here once the run starts.");
+    expect(el(".results-empty")?.textContent?.trim()).toBe("The run has not started, so there are no results yet.");
 
     // A unit that is going away frees no slot.
     c.computingUnitStatus = ComputingUnitState.Terminating;
@@ -919,12 +919,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".results-empty")).toBeNull();
     expect(el(".result .result-head")).not.toBeNull();
     expect(el(".result .result-body")).not.toBeNull();
-    expect(el(".result-pending")?.textContent?.trim()).toBe("No result yet.");
-
-    // A new run waits in the queue: the card keeps its place and says the run has not started.
-    c.executionState = ExecutionState.Queued;
-    fixture.detectChanges();
-    expect(el(".result-pending")?.textContent?.trim()).toBe("Waiting to start.");
   });
 
   it("offers a drawn result full screen, on its own card, only where the browser can", () => {

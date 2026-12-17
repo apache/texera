@@ -2049,7 +2049,7 @@ describe("MenuComponent", () => {
           "Stop this run. It leaves the queue and won't start."
         );
 
-        // The unit starts shutting down: the label changes, and its hint and the popover go with it.
+        // The unit starts shutting down: the label changes, its hint goes, and the settings popover returns.
         component.computingUnitStatus = ComputingUnitState.Terminating;
         component.applyRunButtonBehavior(component.getRunButtonBehavior());
         fixture.detectChanges();
