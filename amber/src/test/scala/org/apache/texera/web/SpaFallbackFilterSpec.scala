@@ -19,7 +19,14 @@
 
 package org.apache.texera.web
 
-import org.apache.texera.web.SpaFallbackFilter.{contextRelativePath, isAppRoute, IndexPath}
+import org.apache.texera.web.SpaFallbackFilter.{
+  contextRelativePath,
+  indexFor,
+  isAppRoute,
+  isExperimental,
+  ExperimentalIndexPath,
+  IndexPath
+}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -75,6 +82,44 @@ class SpaFallbackFilterSpec extends AnyFlatSpec with Matchers {
     // A dot in a directory name is not an extension.
     isAppRoute("GET", "/v1.2/workflow") shouldBe true
     isAppRoute("GET", "/v1.2/report.csv") shouldBe false
+  }
+
+  "isExperimental" should "take /experimental and the paths under it" in {
+    isExperimental("/experimental") shouldBe true
+    isExperimental("/experimental/") shouldBe true
+    isExperimental("/experimental/workflow/42") shouldBe true
+  }
+
+  it should "leave paths merely starting with its letters, or holding it deeper, to Angular" in {
+    isExperimental("/experimental-x") shouldBe false
+    isExperimental("/experimentals/1") shouldBe false
+    isExperimental("/user/experimental") shouldBe false
+    isExperimental("/") shouldBe false
+  }
+
+  "indexFor" should "answer an Angular route with the Angular index, whatever the flag" in {
+    Seq(true, false).foreach { enabled =>
+      indexFor("GET", "/user/workflow/42", enabled) shouldBe Some(IndexPath)
+      indexFor("GET", "/experimental-x", enabled) shouldBe Some(IndexPath)
+    }
+  }
+
+  it should "answer a React route with the React index when the flag is on" in {
+    ExperimentalIndexPath shouldBe "/experimental/index.html"
+    Seq("/experimental", "/experimental/", "/experimental/workflow/42").foreach { path =>
+      indexFor("GET", path, experimentalFrontendEnabled = true) shouldBe Some(ExperimentalIndexPath)
+    }
+  }
+
+  it should "leave a React route alone when the flag is off, so it is a 404 and not Angular" in {
+    Seq("/experimental", "/experimental/", "/experimental/workflow/42").foreach { path =>
+      indexFor("GET", path, experimentalFrontendEnabled = false) shouldBe None
+    }
+  }
+
+  it should "leave React files and other methods to the servlets" in {
+    indexFor("GET", "/experimental/assets/index-KYlWFcDx.js", true) shouldBe None
+    indexFor("POST", "/experimental/workflow/42", true) shouldBe None
   }
 
   // --- doFilter wiring, exercised via dependency-free dynamic-proxy doubles ---
@@ -227,6 +272,36 @@ class SpaFallbackFilterSpec extends AnyFlatSpec with Matchers {
     dispatchedTo.toSeq shouldBe Seq(IndexPath)
     forwarded.get() shouldBe true
     chained.get() shouldBe false
+  }
+
+  it should "forward a React route under a context path to the React index when the flag is on" in {
+    val dispatchedTo = mutable.ListBuffer.empty[String]
+    val forwarded = new AtomicBoolean(false)
+    val chained = new AtomicBoolean(false)
+
+    new SpaFallbackFilter(experimentalFrontendEnabled = true).doFilter(
+      httpRequest("GET", "/twitter/experimental/workflow/42", dispatchedTo, forwarded, "/twitter"),
+      httpResponse(),
+      recordingChain(chained)
+    )
+
+    dispatchedTo.toSeq shouldBe Seq(ExperimentalIndexPath)
+    forwarded.get() shouldBe true
+    chained.get() shouldBe false
+  }
+
+  it should "continue the chain for a React route by default" in {
+    val dispatchedTo = mutable.ListBuffer.empty[String]
+    val chained = new AtomicBoolean(false)
+
+    new SpaFallbackFilter().doFilter(
+      httpRequest("GET", "/experimental/workflow/42", dispatchedTo, new AtomicBoolean(false)),
+      httpResponse(),
+      recordingChain(chained)
+    )
+
+    dispatchedTo shouldBe empty
+    chained.get() shouldBe true
   }
 
   it should "continue the chain for a non-HTTP request" in {
