@@ -43,17 +43,15 @@ object VisualizationJsonComparator extends LazyLogging {
 
   def assertEqual(
       actualVisualizationJsonl: Path,
-      expectedPlotlyJson: Path,
-      pythonExe: String = resolvePython()
+      expectedPlotlyJson: Path
   ): Unit = {
-    val (exit, stdout, stderr) =
-      compare(actualVisualizationJsonl, expectedPlotlyJson, pythonExe)
+    val (exit, stderr) =
+      compare(actualVisualizationJsonl, expectedPlotlyJson, resolvePython())
     if (exit != 0) {
       throw new VisualizationJsonMismatchException(
         actual = actualVisualizationJsonl,
         expected = expectedPlotlyJson,
         exitCode = exit,
-        stdout = stdout,
         stderr = stderr
       )
     }
@@ -62,7 +60,7 @@ object VisualizationJsonComparator extends LazyLogging {
   // Pooled worker first, one-shot CLI as the fallback and as the behavior
   // selected by TEXERA_TEST_PYTHON_WORKER=0. Both run the same
   // `_run_plotly_comparison`, so results are identical.
-  private def compare(actual: Path, expected: Path, pythonExe: String): (Int, String, String) = {
+  private def compare(actual: Path, expected: Path, pythonExe: String): (Int, String) = {
     if (PythonWorkerPool.enabled) {
       try {
         val req = objectMapper.createObjectNode()
@@ -70,7 +68,7 @@ object VisualizationJsonComparator extends LazyLogging {
         req.put("actual", actual.toString)
         req.put("expected", expected.toString)
         val o = PythonWorkerPool.run(ScriptResourcePath, Seq("--serve"), pythonExe, req)
-        return (o.exit, o.stdout, o.stderr)
+        return (o.exit, o.stderr)
       } catch {
         case e: PythonWorkerPool.WorkerDiedException =>
           logger.warn(
@@ -81,16 +79,15 @@ object VisualizationJsonComparator extends LazyLogging {
     runCli(actual, expected, pythonExe)
   }
 
-  private def runCli(actual: Path, expected: Path, pythonExe: String): (Int, String, String) = {
+  private def runCli(actual: Path, expected: Path, pythonExe: String): (Int, String) = {
     val scriptPath = extractScript()
-    val outBuf = ArrayBuffer.empty[String]
     val errBuf = ArrayBuffer.empty[String]
-    val processLogger = ProcessLogger(line => outBuf += line, line => errBuf += line)
+    val processLogger = ProcessLogger(_ => (), line => errBuf += line)
 
     val exit = Process(
       Seq(pythonExe, scriptPath.toString, "--plotly", actual.toString, expected.toString)
     ).!(processLogger)
-    (exit, outBuf.mkString("\n"), errBuf.mkString("\n"))
+    (exit, errBuf.mkString("\n"))
   }
 
   private def extractScript(): Path = {
@@ -109,10 +106,9 @@ object VisualizationJsonComparator extends LazyLogging {
 }
 
 final class VisualizationJsonMismatchException(
-    val actual: Path,
-    val expected: Path,
-    val exitCode: Int,
-    val stdout: String,
+    actual: Path,
+    expected: Path,
+    exitCode: Int,
     val stderr: String
 ) extends RuntimeException(
       s"""Visualization JSON mismatch (compare.py --plotly exit $exitCode):

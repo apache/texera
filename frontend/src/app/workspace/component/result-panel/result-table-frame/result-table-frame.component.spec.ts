@@ -26,7 +26,7 @@ import { OperatorMetadataService } from "../../../service/operator-metadata/oper
 import { StubOperatorMetadataService } from "../../../service/operator-metadata/stub-operator-metadata.service";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { NzModalModule, NzModalService } from "ng-zorro-antd/modal";
-import { NzTableModule, NzTableQueryParams } from "ng-zorro-antd/table";
+import { NzTableQueryParams } from "ng-zorro-antd/table";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { By, DomSanitizer } from "@angular/platform-browser";
 import { of, Subject } from "rxjs";
@@ -119,7 +119,7 @@ describe("ResultTableFrameComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [ResultTableFrameComponent, HttpClientTestingModule, NzModalModule, NzTableModule, NoopAnimationsModule],
+      imports: [ResultTableFrameComponent, HttpClientTestingModule, NzModalModule, NoopAnimationsModule],
       providers: [
         {
           provide: OperatorMetadataService,
