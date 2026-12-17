@@ -510,6 +510,48 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     privileged.contains(true) shouldBe false
   }
 
+  it should "give the unit the AppCDS archive only when enabled and on the deployment's image" in {
+    def build(enabled: Boolean, curatedImage: Option[String]): Pod =
+      captureCreatedPod(7) { (client, cuid) =>
+        new KubernetesClient(
+          client,
+          mountingEnabled = false,
+          testAccessControlServiceUrl,
+          testPodMountRoot,
+          appCdsEnabled = enabled
+        ).createPod(cuid, "1", "2Gi", "0", Map("JAVA_OPTS" -> "-Xmx1g"), None, curatedImage)
+      }
+    def javaOpts(pod: Pod): String =
+      pod.getSpec.getContainers.asScala.head.getEnv.asScala
+        .find(_.getName == "JAVA_OPTS")
+        .get
+        .getValue
+    def volumes(pod: Pod): List[String] =
+      Option(pod.getSpec.getVolumes).map(_.asScala.map(_.getName).toList).getOrElse(Nil)
+
+    val withArchive = build(enabled = true, curatedImage = None)
+    // Appended, so the heap size the user asked for is kept.
+    javaOpts(withArchive) shouldBe
+      "-Xmx1g -XX:SharedArchiveFile=/app-cds/computing-unit.jsa -Xshare:auto"
+    val volume = withArchive.getSpec.getVolumes.asScala.find(_.getName == "app-cds")
+    volume.get.getHostPath.getPath shouldBe KubernetesConfig.appCdsHostPath
+    volume.get.getHostPath.getType shouldBe "DirectoryOrCreate"
+    val mount = withArchive.getSpec.getContainers.asScala.head.getVolumeMounts.asScala
+      .find(_.getName == "app-cds")
+    mount.get.getMountPath shouldBe "/app-cds"
+    mount.get.getReadOnly shouldBe true
+
+    // An archive fits only the image it was built from.
+    val curated = build(enabled = true, curatedImage = Some("registry/curated:1"))
+    javaOpts(curated) shouldBe "-Xmx1g"
+    volumes(curated) should not contain "app-cds"
+
+    // The default: no hostPath, as before the feature existed.
+    val disabled = build(enabled = false, curatedImage = None)
+    javaOpts(disabled) shouldBe "-Xmx1g"
+    volumes(disabled) should not contain "app-cds"
+  }
+
   it should "mount a shared-memory volume only when a size is asked for" in {
     // /dev/shm defaults to 64Mi in Kubernetes, which is too small for the Python workers, so the
     // volume is the fix — but it must not appear when no size was requested.
