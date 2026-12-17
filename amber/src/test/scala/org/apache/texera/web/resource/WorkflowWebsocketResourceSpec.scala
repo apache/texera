@@ -25,7 +25,6 @@ import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 import org.apache.texera.amber.core.workflow.WorkflowContext
-import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.{
   COMPILATION_ERROR,
   EXECUTION_FAILURE
@@ -96,11 +95,12 @@ import scala.jdk.CollectionConverters.{
   *     comes from the `x-user-computing-unit-access` header.
   *   - the catch-all error mapper, which turns any exception into a `WorkflowFatalError`, routes it
   *     either to the execution's metadata store or (with no execution, a torn-down one, or a run
-  *     that is starting) straight to the socket, and then rethrows so the container sees it too. Both halves are asserted: dropping either the
-  *     send or the rethrow would leave the other silently missing. `objectMapper.readValue` runs
-  *     INSIDE the guarded region, so an unparseable frame is reported through that same mapper
-  *     rather than escaping un-mapped with the client told nothing; both of the mapper's routing
-  *     arms are asserted for a parse failure as well as for a handler failure.
+  *     that is starting) straight to the socket, and then rethrows so the container sees it too.
+  *     Both halves are asserted: dropping either the send or the rethrow would leave the other
+  *     silently missing. `objectMapper.readValue` runs INSIDE the guarded region, so an
+  *     unparseable frame is reported through that same mapper rather than escaping un-mapped with
+  *     the client told nothing; both of the mapper's routing arms are asserted for a parse failure
+  *     as well as for a handler failure.
   *   - the three-state distinction every execution-scoped arm has to make: no workflow, a workflow
   *     with no execution yet, and a live execution. `executionService` is a `BehaviorSubject`
   *     created without an initial value, so `getValue` is null until one is published, and reading
@@ -977,13 +977,12 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a failure on the socket when a start tore the execution down meanwhile" in {
-    // Torn down between the catch's check and its write, the store forwards nothing either.
+    // Torn down as the catch writes the error, after it checked: the store may forward nothing.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9122L)
     val execution = newExecution()
-    execution.executionStateStore.metadataStore.getStateObservable.subscribe {
-      (state: ExecutionMetadataStore) => if (state.fatalErrors.nonEmpty) execution.unsubscribeAll()
-    }
+    execution.executionStateStore.metadataStore.getStateObservable
+      .subscribe(state => if (state.fatalErrors.nonEmpty) execution.unsubscribeAll())
     attach(session, PrivilegeEnum.READ, workflow, Some(execution))
 
     intercept[IllegalStateException] {
@@ -992,6 +991,7 @@ class WorkflowWebsocketResourceSpec
 
     execution.isTornDown shouldBe true
     sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+    fatalErrorMessages(sent).head should include("write access")
   }
 
   it should "report a run that fails to start at once on the socket, not in an execution's store" in {
