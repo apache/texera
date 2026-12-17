@@ -202,13 +202,16 @@ class SyncExecutionResource extends LazyLogging {
         warehouseId = request.warehouseId
       )
 
-      // The timeout covers the wait in the computing unit's execution queue as well as the run.
-      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds.toLong)
+      val submittedAt = System.nanoTime()
       val started = workflowService.submitExecution(
         executeRequest,
         Some(user.getUser),
         new URI(s"sync-execution://$workflowId")
       )
+      // A run that started at once gets the whole timeout, as before the queue existed. For one
+      // that has to wait, the timeout also covers its wait in the computing unit's queue.
+      val deadline = (if (started.isDone) System.nanoTime() else submittedAt) +
+        TimeUnit.SECONDS.toNanos(timeoutSeconds.toLong)
       if (
         !awaitStart(
           started,
@@ -433,7 +436,11 @@ class SyncExecutionResource extends LazyLogging {
       catch {
         case _: TimeoutException if cancelIfWaiting() => return false
         // Admitted just as the time ran out: its start is under way, so let it finish.
-        case _: TimeoutException => started.get()
+        case _: TimeoutException               => started.get()
+        case interrupted: InterruptedException =>
+          // Nobody waits for the run any more, so it must not start later on its own.
+          cancelIfWaiting()
+          throw interrupted
       }
       true
     } catch {

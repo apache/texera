@@ -577,6 +577,21 @@ class SyncExecutionResourceSpec
     error.getMessage should include("replaced or killed")
   }
 
+  it should "take a waiting run out of the queue when the request thread is interrupted" in {
+    // Otherwise the run would start later with nobody waiting for it and no timeout to stop it.
+    var cancelled = false
+    Thread.currentThread().interrupt()
+
+    intercept[InterruptedException] {
+      resource invokePrivate awaitStart(
+        new CompletableFuture[Unit](),
+        () => { cancelled = true; true },
+        TimeUnit.SECONDS.toNanos(10)
+      )
+    }
+    cancelled shouldBe true
+  }
+
   "hasConsoleError" should "find an ERROR anywhere in any operator's console" in {
     resource invokePrivate hasConsoleError(ExecutionConsoleStore()) shouldBe false
 

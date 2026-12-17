@@ -22,7 +22,8 @@ package org.apache.texera.web.service
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.concurrent.{CompletableFuture, ExecutionException}
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{CompletableFuture, ExecutionException, Executors, TimeUnit}
 import scala.collection.mutable
 
 /**
@@ -98,14 +99,91 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     runs.started shouldBe Seq("a", "b", "c", "d")
   }
 
-  it should "never make a run wait when the limit is 0" in {
-    val (q, executor, runs) = queue(limit = 0)
+  it should "never make a run wait when it has no limit, set as 0 or less" in {
+    for (limit <- Seq(0, -1)) {
+      val (q, executor, runs) = queue(limit)
 
-    val futures = (1 to 50).map(i => q.submit(s"w$i")(runs.start(s"w$i")))
+      val futures = (1 to 50).map(i => q.submit(s"w$i")(runs.start(s"w$i")))
 
-    runs.started should have size 50
-    futures.forall(_.isDone) shouldBe true
-    executor.pending shouldBe 0
+      runs.started should have size 50
+      futures.forall(_.isDone) shouldBe true
+      executor.pending shouldBe 0
+    }
+  }
+
+  it should "give a freed slot to the head of the line, not to a run submitted after it freed" in {
+    val (q, executor, runs) = queue(limit = 1)
+    q.submit("a")(runs.start("a"))
+    q.submit("b")(runs.start("b"))
+
+    runs.finish("a")
+    val c = q.submit("c")(runs.start("c"))
+    c.isDone shouldBe false
+
+    executor.runAll()
+    runs.started shouldBe Seq("a", "b")
+    q.isWaiting("c") shouldBe true
+  }
+
+  it should "keep a run in line until it starts, so that a cancel still takes it out" in {
+    // Its slot has freed, but the executor has not started it yet.
+    val (q, executor, runs) = queue(limit = 1)
+    q.submit("a")(runs.start("a"))
+    val b = q.submit("b")(runs.start("b"))
+    runs.finish("a")
+
+    q.isWaiting("b") shouldBe true
+    q.cancel("b") shouldBe true
+
+    executor.runAll()
+    runs.started shouldBe Seq("a")
+    b.isCancelled shouldBe true
+  }
+
+  it should "start only the newest run of a workflow resubmitted while its start is pending" in {
+    val (q, executor, runs) = queue(limit = 1)
+    q.submit("a")(runs.start("a"))
+    val b1 = q.submit("b")(runs.start("b1"))
+    runs.finish("a")
+
+    val b2 = q.submit("b")(runs.start("b2"))
+    executor.runAll()
+
+    runs.started shouldBe Seq("a", "b2")
+    b1.isCancelled shouldBe true
+    b2.isDone shouldBe true
+  }
+
+  it should "never run more than its limit at once while many threads submit and finish runs" in {
+    val limit = 3
+    val deferredStarts = Executors.newSingleThreadExecutor()
+    val threads = Executors.newFixedThreadPool(8)
+    val q = new ExecutionQueue[Int](limit, deferredStarts)
+    val runningNow = new AtomicInteger
+    val mostAtOnce = new AtomicInteger
+    try {
+      val submitted = (0 until 200).map { key =>
+        CompletableFuture.supplyAsync(
+          () =>
+            q.submit(key) { release =>
+              mostAtOnce.accumulateAndGet(runningNow.incrementAndGet(), (a, b) => math.max(a, b))
+              // Each run finishes on another thread, as an engine reports a final state.
+              threads.execute { () =>
+                runningNow.decrementAndGet()
+                release()
+              }
+            },
+          threads
+        )
+      }
+      val started = submitted.map(_.get(10, TimeUnit.SECONDS))
+      CompletableFuture.allOf(started: _*).get(30, TimeUnit.SECONDS)
+
+      mostAtOnce.get should (be >= 1 and be <= limit)
+    } finally {
+      threads.shutdownNow()
+      deferredStarts.shutdownNow()
+    }
   }
 
   it should "let a new run of a running workflow take over its slot at once" in {

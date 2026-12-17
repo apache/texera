@@ -233,7 +233,8 @@ class WorkflowWebsocketResourceSpec
     */
   private class TestWorkflowService(
       id: Long,
-      queue: ExecutionQueue[WorkflowIdentity] = WorkflowService.executionQueue
+      // Its own, unlimited queue: runs that never finish must not hold the process-wide one's slots.
+      queue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
   ) extends WorkflowService(WorkflowIdentity(id), 1, 10, queue) {
     var initCalls: List[(WorkflowExecuteRequest, Option[User], URI)] = Nil
 

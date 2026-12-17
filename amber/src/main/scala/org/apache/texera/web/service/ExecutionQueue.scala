@@ -32,9 +32,9 @@ import scala.collection.mutable
   * of a waiting one. Either way the number of running executions does not grow.
   *
   * @param limit          the most executions that run at the same time; 0 or less means no limit.
-  * @param deferredStarts runs the start of a run that had to wait. Such a start happens when
-  *                       another run finishes, and the thread reporting that may be holding the
-  *                       finished run's state store, so the start must not run on it.
+  * @param deferredStarts starts the run at the head of the line once a slot frees. A slot frees
+  *                       when a run finishes, and the thread reporting that may be holding the
+  *                       finished run's state store, so the next start must not run on it.
   */
 class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
 
@@ -47,7 +47,8 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   )
 
   private val running = mutable.HashMap.empty[K, Slot]
-  // Insertion-ordered; updating an existing key keeps its place.
+  // Insertion-ordered; updating an existing key keeps its place. A run stays here until the
+  // moment it starts, so it can be replaced or cancelled until then.
   private val waiting = mutable.LinkedHashMap.empty[K, Waiting]
 
   /**
@@ -62,14 +63,11 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   def submit(key: K)(start: (() => Unit) => Unit): CompletableFuture[Unit] = {
     val started = new CompletableFuture[Unit]()
     val (admitted, replaced) = synchronized {
-      if (limit <= 0 || running.contains(key) || running.size < limit) {
-        val slot = new Slot
-        running(key) = slot
-        (Some(slot), None)
+      // A free slot goes to the head of the line first, so a newcomer takes it only if none waits.
+      if (limit <= 0 || running.contains(key) || (running.size < limit && waiting.isEmpty)) {
+        (Some(admit(key)), None)
       } else {
-        val previous = waiting.get(key)
-        waiting(key) = Waiting(start, started)
-        (None, previous)
+        (None, waiting.put(key, Waiting(start, started)))
       }
     }
     replaced.foreach(_.started.cancel(false))
@@ -93,6 +91,13 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
 
   def isWaiting(key: K): Boolean = synchronized(waiting.contains(key))
 
+  /** Gives `key` a new slot. Call with the lock held. */
+  private def admit(key: K): Slot = {
+    val slot = new Slot
+    running(key) = slot
+    slot
+  }
+
   /** Runs `start` in `slot`, and frees the slot again if the run fails to start. */
   private def run(
       key: K,
@@ -110,24 +115,30 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   }
 
   private def release(key: K, slot: Slot): Unit = {
-    val next = synchronized {
-      if (running.get(key).contains(slot)) {
+    val someoneWaits = synchronized {
+      running.get(key).contains(slot) && {
         running.remove(key)
+        waiting.nonEmpty
+      }
+    }
+    if (someoneWaits) deferredStarts.execute(() => startNext())
+  }
+
+  /** Starts the run at the head of the line, if a slot is free for it. */
+  private def startNext(): Unit = {
+    val next = synchronized {
+      if (running.size >= limit) None
+      else
         waiting.headOption.map {
-          case (nextKey, entry) =>
-            waiting.remove(nextKey)
-            val nextSlot = new Slot
-            running(nextKey) = nextSlot
-            (nextKey, nextSlot, entry)
+          case (key, entry) =>
+            waiting.remove(key)
+            (key, admit(key), entry)
         }
-      } else None
     }
     next.foreach {
-      case (nextKey, nextSlot, entry) =>
-        deferredStarts.execute { () =>
-          try run(nextKey, nextSlot, entry.start, entry.started)
-          catch { case error: Throwable => entry.started.completeExceptionally(error) }
-        }
+      case (key, slot, entry) =>
+        try run(key, slot, entry.start, entry.started)
+        catch { case error: Throwable => entry.started.completeExceptionally(error) }
     }
   }
 }

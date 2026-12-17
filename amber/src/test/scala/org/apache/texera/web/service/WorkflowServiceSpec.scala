@@ -212,7 +212,8 @@ class WorkflowServiceSpec
   private final class TestWorkflowService(
       id: Long,
       cuid: Int = 1,
-      queue: ExecutionQueue[WorkflowIdentity] = WorkflowService.executionQueue
+      // Its own, unlimited queue: runs that never finish must not hold the process-wide one's slots.
+      queue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
   ) extends WorkflowService(
         WorkflowIdentity(id),
         computingUnitId = cuid,
@@ -850,20 +851,34 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
   }
 
-  it should "keep its state while its run waits in the queue" in {
+  it should "report a run waiting in the queue, which puts its clean-up off" in {
     // Cleaning up would drop this service from the registry while the run still waits to start in
     // it; the run would then execute where no client can reach it.
     val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
     queue.submit(WorkflowIdentity(-1L))(_ => ()) // another workflow's run holds the only slot
     val service = new TestWorkflowService(12L, queue = queue)
-    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    service.hasRunWaiting shouldBe false
 
-    service.cleanUp()
-    service.results.unsubscribeCount shouldBe 0
+    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    service.hasRunWaiting shouldBe true
 
     service.cancelQueuedExecution() shouldBe true
-    service.cleanUp()
-    service.results.unsubscribeCount shouldBe 1
+    service.hasRunWaiting shouldBe false
+  }
+
+  it should "refuse a bad request before it takes over the slot of its running run" in {
+    // Taken over and then refused, the request would free the slot while the run in it goes on.
+    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
+    val service = new UnfinishedRunWorkflowService(14L, queue)
+    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+
+    val error = intercept[IllegalArgumentException] {
+      service.submitExecution(emptyRequest, None, new URI("vfs:///session"))
+    }
+    error.getMessage should include("user id")
+
+    // The running run still holds the only slot.
+    queue.submit(WorkflowIdentity(-4L))(_ => ()).isDone shouldBe false
   }
 
   it should "free its run's slot when its state is cleaned up before the run finished" in {

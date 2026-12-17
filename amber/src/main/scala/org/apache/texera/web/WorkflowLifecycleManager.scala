@@ -30,8 +30,17 @@ import org.apache.texera.web.storage.ExecutionStateStore
 import java.time.{LocalDateTime, Duration => JDuration}
 import scala.concurrent.duration.DurationInt
 
-class WorkflowLifecycleManager(id: String, cleanUpTimeout: Int, cleanUpCallback: () => Unit)
-    extends LazyLogging {
+/**
+  * @param hasRunWaiting whether the workflow has a run waiting in the computing unit's execution
+  *                      queue. That run needs the workflow's state when it starts, so the clean-up
+  *                      is put off by another `cleanUpTimeout` while it waits.
+  */
+class WorkflowLifecycleManager(
+    id: String,
+    cleanUpTimeout: Int,
+    cleanUpCallback: () => Unit,
+    hasRunWaiting: () => Boolean = () => false
+) extends LazyLogging {
   private var userCount = 0
   private var cleanUpExecution: Cancellable = Cancellable.alreadyCancelled
 
@@ -64,6 +73,10 @@ class WorkflowLifecycleManager(id: String, cleanUpTimeout: Int, cleanUpCallback:
       if (userCount > 0) {
         // do nothing
         logger.info(s"[$id] workflow state clean up failed. current user count = $userCount")
+      } else if (hasRunWaiting()) {
+        logger.info(s"[$id] workflow state clean up postponed: a run is waiting in the queue")
+        cleanUpExecution = Cancellable.alreadyCancelled
+        refreshDeadline()
       } else {
         cleanUpExecution.cancel()
         cleanUpCallback()
