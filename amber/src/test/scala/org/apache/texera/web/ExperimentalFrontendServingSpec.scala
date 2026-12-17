@@ -75,7 +75,7 @@ class ExperimentalFrontendServingSpec extends AnyFlatSpec with Matchers with Bef
         EnumSet.allOf(classOf[DispatcherType])
       )
       context.addFilter(
-        new FilterHolder(new SpaFallbackFilter(experimentalFrontendEnabled)),
+        new FilterHolder(new SpaFallbackFilter),
         "/*",
         EnumSet.of(DispatcherType.REQUEST)
       )

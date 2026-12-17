@@ -210,7 +210,7 @@ class TexeraWebApplication(
     // status on the response (#9768). After the request logger, so the access line still names
     // the route that was loaded rather than the index it was answered with.
     environment.getApplicationContext.addFilter(
-      new FilterHolder(new SpaFallbackFilter(experimentalFrontendEnabled)),
+      new FilterHolder(new SpaFallbackFilter),
       "/*",
       java.util.EnumSet.of(javax.servlet.DispatcherType.REQUEST)
     )

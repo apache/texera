@@ -63,16 +63,9 @@ object SpaFallbackFilter {
     !lastSegment.contains('.')
   }
 
-  /** The index document that answers the request, or None to leave it to the servlets. */
-  def indexFor(
-      method: String,
-      path: String,
-      experimentalFrontendEnabled: Boolean
-  ): Option[String] =
-    if (!isAppRoute(method, path)) None
-    else if (!isExperimental(path)) Some(IndexPath)
-    else if (experimentalFrontendEnabled) Some(ExperimentalIndexPath)
-    else None
+  /** The index document of the frontend that the app route `path` belongs to. */
+  def indexFor(path: String): String =
+    if (isExperimental(path)) ExperimentalIndexPath else IndexPath
 
   /**
     * The request's path within the servlet context, always starting with `/`. `getRequestURI`
@@ -93,10 +86,10 @@ object SpaFallbackFilter {
   * honest to nothing that reads status codes, and a proxy that substitutes its own page for a
   * 404 would blank the app. A real miss -- a file, or a backend path -- keeps its own status.
   *
-  * A route under `/experimental` gets the React index when `experimentalFrontendEnabled`, and
-  * otherwise goes on to the asset servlet, which has no such file and answers 404.
+  * A route under `/experimental` is forwarded to the React index. When the React frontend is not
+  * served, that path reaches the Angular asset servlet, which has no such file and answers 404.
   */
-class SpaFallbackFilter(val experimentalFrontendEnabled: Boolean = false) extends Filter {
+class SpaFallbackFilter extends Filter {
   override def init(filterConfig: FilterConfig): Unit = {}
 
   override def doFilter(
@@ -105,20 +98,16 @@ class SpaFallbackFilter(val experimentalFrontendEnabled: Boolean = false) extend
       chain: FilterChain
   ): Unit =
     request match {
-      case req: HttpServletRequest =>
-        SpaFallbackFilter.indexFor(
-          req.getMethod,
-          SpaFallbackFilter.contextRelativePath(req),
-          experimentalFrontendEnabled
-        ) match {
-          case Some(index) =>
-            // A forward, not a redirect: the address bar keeps the route, and the asset servlet
-            // serves the index with its own headers (the cache filter's Cache-Control included).
-            // The dispatcher's path is context-relative, so this holds under a context path too.
-            req.getRequestDispatcher(index).forward(request, response)
-          case None =>
-            chain.doFilter(request, response)
-        }
+      case req: HttpServletRequest
+          if SpaFallbackFilter.isAppRoute(
+            req.getMethod,
+            SpaFallbackFilter.contextRelativePath(req)
+          ) =>
+        // A forward, not a redirect: the address bar keeps the route, and the asset servlet
+        // serves the index with its own headers (the cache filter's Cache-Control included).
+        // The dispatcher's path is context-relative, so this holds under a context path too.
+        val index = SpaFallbackFilter.indexFor(SpaFallbackFilter.contextRelativePath(req))
+        req.getRequestDispatcher(index).forward(request, response)
       case _ =>
         chain.doFilter(request, response)
     }

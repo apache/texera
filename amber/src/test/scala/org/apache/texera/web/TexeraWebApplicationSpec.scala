@@ -132,9 +132,7 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     val environment = newEnvironment()
     val priorContext = Try(SqlServer.getInstance().createDSLContext()).toOption
     try {
-      // The flag on, so the assertion below fails if run() stops passing it to the filter.
-      new TexeraWebApplication(experimentalFrontendEnabled = true)
-        .run(new TexeraWebConfiguration, environment)
+      new TexeraWebApplication().run(new TexeraWebConfiguration, environment)
       pooledJdbcUrl = Try(
         SqlServer
           .getInstance()
@@ -327,14 +325,6 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "pass the experimental frontend flag to the fallback filter" in {
-    assume(
-      databaseReachable,
-      "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
-    )
-    spaFallbackFilter.experimentalFrontendEnabled shouldBe true
-  }
-
   it should "enable HTTP sessions on the servlet context" in {
     assume(
       databaseReachable,
@@ -450,10 +440,10 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       .find(_.isInstanceOf[StaticAssetCacheFilter])
       .getOrElse(fail("StaticAssetCacheFilter was not registered"))
 
-  private def spaFallbackFilter: SpaFallbackFilter =
+  private def spaFallbackFilter: Filter =
     filterHolders
-      .map(_.getFilter)
-      .collectFirst { case filter: SpaFallbackFilter => filter }
+      .flatMap(holder => Option(holder.getFilter))
+      .find(_.isInstanceOf[SpaFallbackFilter])
       .getOrElse(fail("SpaFallbackFilter was not registered"))
 
   private def requestLogFilter: Filter =
