@@ -195,7 +195,7 @@ export class AiWorkflowFixerService {
     private workflowConsoleService: WorkflowConsoleService
   ) {
     // The panel holds whatever it last showed until something clears it, and after Apply
-    // that is the green "re-running..." message. Resetting when the run ends -- rather than
+    // that is the green "submitted to run again" message. Resetting when the run ends -- rather than
     // when the next one starts -- keeps that message truthful for exactly as long as the run
     // it describes, so a run that fails again does not reopen the tab on a finished claim.
     this.executeWorkflowService

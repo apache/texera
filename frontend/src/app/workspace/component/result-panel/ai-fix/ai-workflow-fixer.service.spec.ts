@@ -134,7 +134,7 @@ describe("AiWorkflowFixerService", () => {
             killWorkflow,
             getExecutionState: () => ({ state: executionState }),
             getExecutionStateStream: () => executionState$.asObservable(),
-            // The real classification, so the states Apply kills are the ones that lock the graph.
+            // The real classification of which states lock the graph.
             isExecutionInFlight: () => ExecuteWorkflowService.prototype.isExecutionInFlight(executionState),
           },
         },

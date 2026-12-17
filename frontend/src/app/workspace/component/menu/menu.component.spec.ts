@@ -692,10 +692,10 @@ describe("MenuComponent", () => {
       component.executionState = ExecutionState.Queued;
       component.computingUnitStatus = ComputingUnitState.Terminating;
 
-      const behavior = component.getRunButtonBehavior();
+      component.applyRunButtonBehavior(component.getRunButtonBehavior());
 
-      expect(behavior.text).toBe("Shutting Down");
-      expect(behavior.title).toBeUndefined();
+      expect(component.runButtonText).toBe("Shutting Down");
+      expect(component.runButtonTitle).toBeUndefined();
     });
 
     it("falls back to 'Run' for a state the switch does not list", () => {

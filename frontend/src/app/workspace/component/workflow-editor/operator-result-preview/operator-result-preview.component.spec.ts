@@ -203,7 +203,7 @@ describe("OperatorResultPreviewComponent", () => {
 
     expect(component.preview.kind).toBe("none");
     expect(component.preview.detail).toBe(
-      "This run waits for a free slot on the computing unit. Its result shows here once it runs."
+      "This run is waiting for a free slot on the computing unit, so it has no result yet."
     );
   });
 
