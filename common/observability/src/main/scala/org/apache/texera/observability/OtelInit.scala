@@ -22,7 +22,10 @@ package org.apache.texera.observability
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.common.config.{EnvironmentalVariable, ObservabilityConfig}
 import io.opentelemetry.api.{GlobalOpenTelemetry, OpenTelemetry}
+import io.opentelemetry.api.baggage.propagation.W3CBaggagePropagator
 import io.opentelemetry.api.common.{AttributeKey, Attributes}
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
+import io.opentelemetry.context.propagation.{ContextPropagators, TextMapPropagator}
 import io.opentelemetry.exporter.otlp.logs.OtlpGrpcLogRecordExporter
 import io.opentelemetry.exporter.otlp.metrics.OtlpGrpcMetricExporter
 import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter
@@ -220,7 +223,22 @@ object OtelInit extends LazyLogging {
       .addSpanProcessor(BatchSpanProcessor.builder(spanExporter).build())
       .build()
 
-    val sdkBuilder = OpenTelemetrySdk.builder().setTracerProvider(tracerProvider)
+    // Register W3C Trace Context (+ Baggage) propagators so a trace can be
+    // carried across boundaries the OTel Context cannot cross on its own: the
+    // engine's actor/process handoff relies on this to continue the web
+    // request's trace (issue #9849). Without an explicit propagator the SDK
+    // installs a no-op one and inject/extract silently drop the context.
+    val sdkBuilder = OpenTelemetrySdk
+      .builder()
+      .setTracerProvider(tracerProvider)
+      .setPropagators(
+        ContextPropagators.create(
+          TextMapPropagator.composite(
+            W3CTraceContextPropagator.getInstance(),
+            W3CBaggagePropagator.getInstance()
+          )
+        )
+      )
 
     // Logger provider is optional; the factory returns None in tests.
     val loggerProviderOpt = logExporterFactory(endpoint).map { logExporter =>
