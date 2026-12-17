@@ -141,23 +141,21 @@ class WorkflowWebsocketResource extends LazyLogging {
       case err: Exception =>
         logger.error("error occurred in websocket", err)
         val errEvt = WorkflowService.requestError(err)
-        // Into the execution there is now, without waiting for a start under way: a frame that
-        // never needed the run's execution, such as a page read, must not land on the run that
-        // starts. Not into one that a failed start tore down, whose store forwards nothing.
-        val reportTo = workflowStateOpt.flatMap(_.currentExecution).filterNot(_.isTornDown)
-        if (reportTo.isDefined) {
-          reportTo.get.executionStateStore.metadataStore.updateState { metadataStore =>
-            metadataStore
-              .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
-              .addFatalErrors(errEvt)
-          }
-        } else {
-          sessionState.send(
-            WorkflowErrorEvent(
-              Seq(errEvt)
-            )
-          )
-        }
+        // Not into a run that is starting: a frame that never needed it, such as a page read or
+        // another session's refused request, may fail meanwhile, and the start resets its errors.
+        // Not into one that a failed start tore down, whose store forwards nothing.
+        val reportTo = for {
+          workflow <- workflowStateOpt
+          execution <- workflow.currentExecution
+          if !workflow.hasStartUnderWay && !execution.isTornDown
+        } yield execution
+        reportTo.foreach(_.executionStateStore.metadataStore.updateState { metadataStore =>
+          metadataStore
+            .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
+            .addFatalErrors(errEvt)
+        })
+        // Also when a start that began meanwhile tore the execution down before it forwarded this.
+        if (reportTo.forall(_.isTornDown)) sessionState.send(WorkflowErrorEvent(Seq(errEvt)))
         throw err
     }
 

@@ -883,6 +883,19 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-4L))(_ => ()).isDone shouldBe false
   }
 
+  it should "clean up a workflow whose last run never got an engine" in {
+    // A run that fails to compile leaves an execution with no engine client. Clean-up used to shut
+    // that client down itself, and threw before it tore anything down.
+    val service = new TestWorkflowService(18L)
+    val execution = newExecution()
+    service.executionService.onNext(execution)
+
+    service.cleanUp()
+
+    execution.isTornDown shouldBe true
+    service.results.unsubscribeCount shouldBe 1
+  }
+
   it should "free its run's slot when the run is torn down before it finished" in {
     // A paused run that nobody watches is cleaned up without ever reaching a final state, and a
     // newer run replaces one in the same way.

@@ -196,21 +196,23 @@ class WorkflowService(
   val lifeCycleManager: WorkflowLifecycleManager = new WorkflowLifecycleManager(
     s"workflowId=$workflowId",
     cleanUpTimeout,
-    () => {
-      // clear the storage resources associated with the latest execution
-      WorkflowExecutionService
-        .getLatestExecutionId(workflowId, computingUnitId)
-        .foreach(eid => {
-          clearExecutionResources(eid)
-        })
-      WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
-      // Shuts the execution's engine down too, if it has one.
-      unsubscribeAll()
-    },
+    () => cleanUp(),
     // In line, or admitted and still starting: either way the run starts in this workflow's state.
     // In that order, since a run leaves the line and starts in one step under the queue's lock.
-    hasRunWaiting = () => hasRunInLine || executionQueue.startUnderWay(workflowId).isDefined
+    hasRunWaiting = () => hasRunInLine || hasStartUnderWay
   )
+
+  private[service] def cleanUp(): Unit = {
+    // clear the storage resources associated with the latest execution
+    WorkflowExecutionService
+      .getLatestExecutionId(workflowId, computingUnitId)
+      .foreach(eid => {
+        clearExecutionResources(eid)
+      })
+    WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
+    // Shuts the execution's engine down too, if it has one.
+    unsubscribeAll()
+  }
 
   // What becomes of a run before it has an execution whose state stores would tell them, for every
   // session on this workflow: that it waits in the queue, is killed there, or fails to start.
@@ -303,6 +305,9 @@ class WorkflowService(
   /** Whether this workflow has a run waiting in line in the queue. */
   def hasRunInLine: Boolean = executionQueue.isInLine(workflowId)
 
+  /** Whether a run of this workflow left the queue and is starting. */
+  def hasStartUnderWay: Boolean = executionQueue.startUnderWay(workflowId).isDefined
+
   /**
     * Takes this workflow's waiting run out of the queue, or, given `run`, only the run whose
     * `submitExecution` returned `run`. False when there is no such run waiting.
@@ -313,14 +318,17 @@ class WorkflowService(
   /**
     * This workflow's execution, once a run of it that left the queue has started, or failed to.
     * Such a run starts on another thread, and a command meant for it would otherwise reach the run
-    * before it. `Option`, since `executionService` is a BehaviorSubject with no initial value.
+    * before it.
     */
   def executionAfterStart(): Option[WorkflowExecutionService] = {
     executionQueue.startUnderWay(workflowId).foreach(_.handle((_: Unit, _: Throwable) => ()).join())
     currentExecution
   }
 
-  /** This workflow's execution now, without waiting for a start under way. */
+  /**
+    * This workflow's execution now, without waiting for a start under way. `Option`, since
+    * `executionService` is a BehaviorSubject with no initial value.
+    */
   def currentExecution: Option[WorkflowExecutionService] = Option(executionService.getValue)
 
   /**

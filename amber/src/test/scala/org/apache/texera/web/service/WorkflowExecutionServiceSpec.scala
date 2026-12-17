@@ -71,8 +71,8 @@ import scala.collection.mutable.ListBuffer
   *     through `errorHandler`) with a CSV scan that has no file selected -- the
   *     recipe `SyncExecutionResourceSpec` establishes and `WorkflowServiceSpec`
   *     reuses. Compilation rejects it inside `LogicalPlan.resolveScanSourceOpFileName`
-  *     before `FileResolver` is reached, so no storage is involved, and the early
-  *     `return` stops the method before `ComputingUnitMaster.createAmberRuntime`,
+  *     before `FileResolver` is reached, so no storage is involved, and the method
+  *     stops there, before `ComputingUnitMaster.createAmberRuntime`,
   *     which would build an `AmberClient` on `AmberRuntime.actorSystem` -- null
   *     outside a started coordinator, and whatever another suite left behind inside
   *     the shared serial JVM.
@@ -463,10 +463,6 @@ class WorkflowExecutionServiceSpec
     // `unsubscribeAll` also runs for an execution that failed to compile, where the client and all
     // four service fields are still null: teardown of that execution must not throw, and its own
     // subscriptions must still be let go.
-    //
-    // Which field the guard reads is NOT observed here, and cannot honestly be: the one state that
-    // would separate the five candidates, (client null, services set), is one the assignment order
-    // in `executeWorkflow` makes unreachable.
     val store = new ExecutionStateStore()
     val service = buildService(store)
     val events = collectEvents(store)

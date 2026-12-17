@@ -367,20 +367,23 @@ class WorkflowWebsocketResourceSpec
     )
 
   /**
-    * Frees `full`'s holder on a new thread and returns once the run behind it is starting. The start
-    * goes on when the returned latch is counted down, publishing `next` if given.
+    * Frees `full`'s holder on a new thread and returns once the run behind it is starting, having
+    * published `publishedFirst` as a real start does before its engine is up. The start goes on when
+    * the returned latch is counted down, publishing `publishedLast`.
     */
   private def holdStart(
       full: FullQueue,
       workflow: TestWorkflowService,
-      next: Option[WorkflowExecutionService] = None
+      publishedFirst: Option[WorkflowExecutionService] = None,
+      publishedLast: Option[WorkflowExecutionService] = None
   ): (Thread, CountDownLatch) = {
     val entered = new CountDownLatch(1)
     val finish = new CountDownLatch(1)
     workflow.onStart = () => {
+      publishedFirst.foreach(workflow.executionService.onNext)
       entered.countDown()
       finish.await(10, TimeUnit.SECONDS)
-      next.foreach(workflow.executionService.onNext)
+      publishedLast.foreach(workflow.executionService.onNext)
     }
     val starter = new Thread(() => full.releaseHolder())
     starter.start()
@@ -692,7 +695,7 @@ class WorkflowWebsocketResourceSpec
     val killed = recordKills(previous, next)
     resource.myOnMsg(session, frameOf(executeRequest))
 
-    val (starter, finish) = holdStart(full, workflow, Some(next))
+    val (starter, finish) = holdStart(full, workflow, publishedLast = Some(next))
     val killer = new Thread(() => resource.myOnMsg(session, frameOf(WorkflowKillRequest())))
     killer.start()
     TestQueues.awaitWaiting(killer)
@@ -863,15 +866,16 @@ class WorkflowWebsocketResourceSpec
     fatalErrorMessages(sent).head should include("NoSuchWebSocketRequest")
   }
 
-  it should "report a failed frame that never needed the execution without waiting for a start" in {
-    // A page read that fails because a starting run is clearing the results it reads would
-    // otherwise wait for that start and land on the new run, which every session then shows Failed.
+  it should "report a frame that fails while a run starts to its sender, not the starting run" in {
+    // A page read that fails because a starting run is clearing the results it reads, or another
+    // session's refused request: in the run that is starting, every session would show it Failed.
     val full = new FullQueue
-    val (session, _) = mockSession(uid = Some(42))
+    val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9121L, full.queue)
     attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution()))
     resource.myOnMsg(session, frameOf(executeRequest))
-    val (starter, finish) = holdStart(full, workflow)
+    val next = newExecution()
+    val (starter, finish) = holdStart(full, workflow, publishedFirst = Some(next))
 
     intercept[InvalidTypeIdException] {
       resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
@@ -880,6 +884,9 @@ class WorkflowWebsocketResourceSpec
     full.queue.startUnderWay(workflow.workflowId) should not be empty
     finish.countDown()
     starter.join(10000)
+
+    fatalErrorMessages(sent).head should include("NoSuchWebSocketRequest")
+    next.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
   }
 
   it should "record an unparseable frame in the execution's metadata store when one exists" in {
