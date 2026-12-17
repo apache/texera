@@ -2021,6 +2021,17 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       : waiting;
   }
 
+  /** What the results section says while no step has a result to show. */
+  public get resultsEmptyNote(): string {
+    if (this.isQueued) {
+      return "Results appear here once the run starts.";
+    }
+    if (this.isRunning) {
+      return "Working…";
+    }
+    return this.hasRunFinished ? "This run produced no results to show." : "Press Run and the results appear here.";
+  }
+
   /**
    * A run has started and ended, as opposed to never having run. Lets the empty results section say
    * "this run produced nothing" after a completed-but-empty run, instead of the "press Run" hint

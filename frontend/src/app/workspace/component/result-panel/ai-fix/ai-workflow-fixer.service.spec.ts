@@ -423,7 +423,8 @@ describe("AiWorkflowFixerService", () => {
   });
 
   describe("a finished run clears the panel", () => {
-    const ended = (state: string) => executionState$.next({ previous: {}, current: { state } });
+    const ended = (state: string, previous?: ExecutionState) =>
+      executionState$.next({ previous: previous ? { state: previous } : {}, current: { state } });
 
     it("drops the applied message once the re-run is over", async () => {
       stubModel(suggestion());
@@ -441,7 +442,7 @@ describe("AiWorkflowFixerService", () => {
       stubModel(suggestion());
       await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
 
-      executionState$.next({ previous: { state: ExecutionState.Queued }, current: { state: ExecutionState.Killed } });
+      ended("Killed", ExecutionState.Queued);
 
       expect(state().status).toEqual("ready");
     });
@@ -451,7 +452,7 @@ describe("AiWorkflowFixerService", () => {
       await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
       await service.applyFix();
 
-      executionState$.next({ previous: { state: ExecutionState.Queued }, current: { state: ExecutionState.Killed } });
+      ended("Killed", ExecutionState.Queued);
 
       expect(state().status).toEqual("idle");
     });

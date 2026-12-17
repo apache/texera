@@ -181,8 +181,7 @@ export class MenuComponent implements OnInit, OnDestroy {
   public runButtonText = "Run";
   public runIcon = "play-circle";
   public runDisable = false;
-  // Hover text for the label shown, when it needs explaining.
-  public runButtonTitle: string | null = null;
+  public runButtonTitle?: string;
 
   public executionDuration = 0;
 
@@ -422,7 +421,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     this.runButtonText = behavior.text;
     this.runIcon = behavior.icon;
     this.runDisable = behavior.disable;
-    this.runButtonTitle = behavior.title ?? null;
+    this.runButtonTitle = behavior.title;
     this.onClickRunHandler = behavior.onClick;
   }
 

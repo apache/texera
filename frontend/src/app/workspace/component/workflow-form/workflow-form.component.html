@@ -555,8 +555,7 @@
       <p
         class="results-empty"
         *ngIf="resultIdsToShow.length === 0">
-        {{ isQueued ? "Results appear here once the run starts." : isRunning ? "Working…" : hasRunFinished ? "This run
-        produced no results to show." : "Press Run and the results appear here." }}
+        {{ resultsEmptyNote }}
       </p>
       <!-- A card only for a step that actually produced a result. Whether a Python UDF
            yields one cannot be told from the graph, so a step earns its card at runtime rather than

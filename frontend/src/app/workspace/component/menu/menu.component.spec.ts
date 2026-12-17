@@ -359,6 +359,14 @@ describe("MenuComponent", () => {
     expect(navigate).toHaveBeenCalledWith(7);
   });
 
+  /** Puts the component into the valid, connected state the run button's state switch needs. */
+  function connected(): void {
+    component.isWorkflowValid = true;
+    component.isWorkflowEmpty = false;
+    component.computingUnitStatus = ComputingUnitState.Running;
+    Object.defineProperty(component.workflowWebsocketService, "isConnected", { get: () => true, configurable: true });
+  }
+
   describe("run button enablement (#8587)", () => {
     const runButton = () => fixture.nativeElement.querySelector("#run-button") as HTMLButtonElement;
 
@@ -599,14 +607,6 @@ describe("MenuComponent", () => {
         expect(behavior.disable).toBe(true);
       }
     });
-
-    /** Puts the component into the valid, connected state the state switch needs. */
-    function connected(): void {
-      component.isWorkflowValid = true;
-      component.isWorkflowEmpty = false;
-      component.computingUnitStatus = ComputingUnitState.Running;
-      Object.defineProperty(component.workflowWebsocketService, "isConnected", { get: () => true, configurable: true });
-    }
 
     it("wires both the 'Connect' and the 'Run' descriptor to runWorkflow", () => {
       const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
@@ -2033,13 +2033,7 @@ describe("MenuComponent", () => {
         const settings = q("#run-button").injector.get(NzPopoverDirective);
         expect(settings.title).toBe("Execution Settings");
         // As the state stream does: the state, then the button behavior that follows from it.
-        component.isWorkflowValid = true;
-        component.isWorkflowEmpty = false;
-        component.computingUnitStatus = ComputingUnitState.Running;
-        Object.defineProperty(component.workflowWebsocketService, "isConnected", {
-          get: () => true,
-          configurable: true,
-        });
+        connected();
         component.executionState = ExecutionState.Queued;
         component.applyRunButtonBehavior(component.getRunButtonBehavior());
         fixture.detectChanges();
