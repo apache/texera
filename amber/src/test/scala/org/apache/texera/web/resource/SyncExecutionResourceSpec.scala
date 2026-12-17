@@ -120,11 +120,9 @@ import org.apache.texera.observability.SpanAttrs
   * per-row size (`rowChars`) rather than round numbers, which land in a neighbouring branch.
   *
   * Deliberately NOT covered, and why:
-  *   - `shutdownPreviousExecution` (350-361) and `killExecution`'s `client.shutdown()` line (368).
-  *     Both need an `AmberClient` test double; amber's test scope has no mocking library, and
-  *     `AmberClient`'s constructor needs a started `AmberRuntime`. `shutdownPreviousExecution` is
-  *     additionally unpinnable in principle: its whole body sits inside `catch (Exception) => warn`,
-  *     so removing either null guard turns a no-op into a *swallowed* NPE — no observable change.
+  *   - `killExecution`'s `client.shutdown()` line. It needs an `AmberClient` test double; amber's
+  *     test scope has no mocking library, and `AmberClient`'s constructor needs a started
+  *     `AmberRuntime`.
   *   - the document-reading half of `collectConsoleLogs`. Reachable by the same fixture technique
   *     (a console-messages document whose single column holds ASCII-serialized `ConsoleMessage`
   *     protos), just not done here; its database half, `getConsoleMessageUri`, is pinned below.
@@ -589,6 +587,22 @@ class SyncExecutionResourceSpec
       )
     }
     cancelled shouldBe true
+  }
+
+  it should "let a run that left the queue start when the request thread is interrupted" in {
+    // Too late to take it out of line. The interrupt is kept, so the wait for the run that follows
+    // gives up and kills it rather than leaving it going with nobody waiting.
+    val started = new CompletableFuture[Unit]()
+    Thread.currentThread().interrupt()
+
+    try {
+      resource invokePrivate awaitStart(
+        started,
+        () => { started.complete(()); false },
+        TimeUnit.SECONDS.toNanos(10)
+      ) shouldBe true
+      Thread.currentThread().isInterrupted shouldBe true
+    } finally Thread.interrupted()
   }
 
   "hasConsoleError" should "find an ERROR anywhere in any operator's console" in {

@@ -79,9 +79,16 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     started
   }
 
-  /** Takes `key`'s waiting run out of line. False when `key` has no run waiting. */
-  def cancel(key: K): Boolean = {
-    val removed = synchronized(waiting.remove(key))
+  /**
+    * Takes `key`'s waiting run out of line, or, given `run`, only the run `submit` returned `run`
+    * for: a newer run of `key` may have taken its place. False when there is no such run waiting.
+    */
+  def cancel(key: K, run: Option[CompletableFuture[Unit]] = None): Boolean = {
+    val removed = synchronized {
+      val entry = waiting.get(key).filter(entry => run.forall(_ eq entry.started))
+      entry.foreach(_ => waiting.remove(key))
+      entry
+    }
     removed.foreach(_.started.cancel(false))
     removed.isDefined
   }
@@ -91,7 +98,11 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     * workflow's state must stay until then, since the run starts in it.
     */
   def isWaiting(key: K): Boolean =
-    synchronized(waiting.contains(key) || running.get(key).exists(!_.isDone))
+    synchronized(waiting.contains(key) || startUnderWay(key).isDefined)
+
+  /** The future of `key`'s run that left the line and has not finished starting, if any. */
+  def startUnderWay(key: K): Option[CompletableFuture[Unit]] =
+    synchronized(running.get(key).filterNot(_.isDone))
 
   /**
     * Runs `start` once no other start of `key` is under way, and frees the run's slot again if it

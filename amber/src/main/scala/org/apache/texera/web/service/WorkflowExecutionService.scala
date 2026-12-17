@@ -92,7 +92,14 @@ class WorkflowExecutionService(
   )
 
   workflowContext.workflowSettings = request.workflowSettings
-  val wsInput = new WebsocketInput(errorHandler)
+
+  // Reports a failure as `errorHandler` does, and stops the engine too: the run is FAILED from then
+  // on, and that state frees its slot in the queue, so its engine must not run on.
+  private val failRun: Throwable => Unit = { error =>
+    if (client != null) client.shutdown()
+    errorHandler(error)
+  }
+  val wsInput = new WebsocketInput(failRun)
 
   private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent = {
     if (state.isRecovering && state.state != COMPLETED) {
@@ -134,7 +141,7 @@ class WorkflowExecutionService(
       workflow.context,
       workflow.physicalPlan,
       coordinatorConfig,
-      errorHandler
+      failRun
     )
     executionReconfigurationService =
       new ExecutionReconfigurationService(client, executionStateStore, workflow)
@@ -170,7 +177,7 @@ class WorkflowExecutionService(
     client.coordinatorInterface
       .startWorkflow(EmptyRequest(), ())
       .onFailure(err => {
-        errorHandler(err)
+        failRun(err)
       })
       .onSuccess(resp =>
         executionStateStore.metadataStore.updateState(metadataStore =>
@@ -190,12 +197,14 @@ class WorkflowExecutionService(
       try super.unsubscribeAll()
       finally {
         if (client != null) {
-          // runtime created
+          // runtime created; its services may not be, if executeWorkflow failed in between
           client.shutdown()
-          executionRuntimeService.unsubscribeAll()
-          executionConsoleService.unsubscribeAll()
-          executionStatsService.unsubscribeAll()
-          executionReconfigurationService.unsubscribeAll()
+          Seq(
+            executionRuntimeService,
+            executionConsoleService,
+            executionStatsService,
+            executionReconfigurationService
+          ).filter(_ != null).foreach(_.unsubscribeAll())
         }
       }
     } finally {

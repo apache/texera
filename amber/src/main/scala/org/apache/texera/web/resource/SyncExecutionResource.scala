@@ -175,15 +175,6 @@ class SyncExecutionResource extends LazyLogging {
         computingUnitId
       )
 
-      // Same rule as submitExecution: check the pick before anything
-      // destructive, or an agent request that is going to be refused takes the
-      // execution in flight down with it. Resolved again when the run is
-      // submitted — one indexed single-row read, against a request that already
-      // writes several rows.
-      WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
-
-      shutdownPreviousExecution(workflowService)
-
       // "Execute To" semantics: when a single target is given, run only its upstream sub-DAG.
       val effectiveLogicalPlan =
         computeSubDAGIfNeeded(request.logicalPlan, request.targetOperatorIds)
@@ -208,13 +199,13 @@ class SyncExecutionResource extends LazyLogging {
         Some(user.getUser),
         new URI(s"sync-execution://$workflowId")
       )
-      // A run that started at once gets the whole timeout, as before the queue existed. For one
-      // that has to wait, the timeout also covers its wait in the computing unit's queue.
+      // A run admitted at once gets the whole timeout once it has started, as before the queue
+      // existed. For one that has to wait, the timeout also covers its wait in the queue.
       val deadline = (if (started.isDone) Deadline.now else submitted) + timeoutSeconds.seconds
       if (
         !awaitStart(
           started,
-          () => workflowService.cancelQueuedExecution(),
+          () => workflowService.cancelQueuedExecution(Some(started)),
           deadline.timeLeft.toNanos
         )
       ) {
@@ -321,6 +312,10 @@ class SyncExecutionResource extends LazyLogging {
               )
             case e: Exception =>
               logger.error(s"Error waiting for execution: ${e.getMessage}", e)
+              // Nobody waits for the run any more, so it must not hold its slot on its own.
+              if (!isTerminal(executionService.executionStateStore.metadataStore.getState.state)) {
+                killExecution(executionService)
+              }
               return SyncExecutionResult(
                 success = false,
                 state = "Error",
@@ -436,8 +431,11 @@ class SyncExecutionResource extends LazyLogging {
         case _: TimeoutException               => started.get()
         case interrupted: InterruptedException =>
           // Nobody waits for the run any more, so it must not start later on its own.
-          cancelIfWaiting()
-          throw interrupted
+          if (cancelIfWaiting()) throw interrupted
+          // It left the line already: let its start finish, and keep the interrupt, so that the
+          // caller's wait for the run gives up and kills it.
+          started.get()
+          Thread.currentThread().interrupt()
       }
       true
     } catch {
@@ -447,19 +445,6 @@ class SyncExecutionResource extends LazyLogging {
         )
       case e: ExecutionException => throw e.getCause
     }
-
-  private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
-    try {
-      val previousEs = workflowService.executionService.getValue
-      if (previousEs != null && previousEs.client != null) {
-        logger.info(s"Shutting down previous execution client")
-        previousEs.client.shutdown()
-      }
-    } catch {
-      case e: Exception =>
-        logger.warn(s"Error shutting down previous execution client: ${e.getMessage}")
-    }
-  }
 
   private def killExecution(
       executionService: org.apache.texera.web.service.WorkflowExecutionService

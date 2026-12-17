@@ -191,10 +191,8 @@ class WorkflowService(
       }
       unsubscribeAll()
     },
-    hasRunWaiting = () => hasRunWaiting
+    hasRunWaiting = () => executionQueue.isWaiting(workflowId)
   )
-
-  private[service] def hasRunWaiting: Boolean = executionQueue.isWaiting(workflowId)
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -250,18 +248,29 @@ class WorkflowService(
         "Cannot start execution: a user id (uid) is required but none was provided."
       )
     )
-    val warehouseName = WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
+    WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
     // A run that waited starts on another thread; keep it in the caller's trace.
     val callerContext = Context.current()
     executionQueue.submit(workflowId) { release =>
       val scope = callerContext.makeCurrent()
-      try initExecutionService(req, user, warehouseName, sessionUri, release)
+      try initExecutionService(req, user, sessionUri, release)
       finally scope.close()
     }
   }
 
-  /** Takes this workflow's waiting run out of the queue. False when none is waiting. */
-  def cancelQueuedExecution(): Boolean = executionQueue.cancel(workflowId)
+  /**
+    * Takes this workflow's waiting run out of the queue, or, given `run`, only the run whose
+    * `submitExecution` returned `run`. False when there is no such run waiting.
+    */
+  def cancelQueuedExecution(run: Option[CompletableFuture[Unit]] = None): Boolean =
+    executionQueue.cancel(workflowId, run)
+
+  /**
+    * Waits until a run of this workflow that left the queue has started, or failed to. Such a run
+    * starts on another thread, and a command meant for it would otherwise reach the run before it.
+    */
+  def awaitStartUnderWay(): Unit =
+    executionQueue.startUnderWay(workflowId).foreach(_.handle((_: Unit, _: Throwable) => ()).join())
 
   /**
     * Starts a run of a request that [[submitExecution]] checked, once the queue admits it.
@@ -270,7 +279,6 @@ class WorkflowService(
   protected def initExecutionService(
       req: WorkflowExecuteRequest,
       user: User,
-      warehouseName: Option[String],
       sessionUri: URI,
       releaseSlot: () => Unit
   ): Unit = {
@@ -286,7 +294,10 @@ class WorkflowService(
       }
 
       val workflowContext: WorkflowContext = createWorkflowContext()
-      workflowContext.warehouse = warehouseName
+      // Again, since a run that waited starts long after submitExecution checked the pick: after
+      // the previous run is torn down, whose slot a refusal frees, and before its results are lost.
+      workflowContext.warehouse =
+        WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
       var coordinatorConf = CoordinatorConfig.default
 
       // clean up results from previous run

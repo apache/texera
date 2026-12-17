@@ -39,13 +39,15 @@ class WorkflowLifecycleManager(
     id: String,
     cleanUpTimeout: Int,
     cleanUpCallback: () => Unit,
-    hasRunWaiting: () => Boolean = () => false
+    private[web] val hasRunWaiting: () => Boolean = () => false
 ) extends LazyLogging {
   private var userCount = 0
+  private var running = false
   private var cleanUpExecution: Cancellable = Cancellable.alreadyCancelled
 
   private[this] def setCleanUpDeadline(status: WorkflowAggregatedState): Unit = {
     synchronized {
+      running = status == RUNNING
       if (userCount > 0 || status == RUNNING) {
         cleanUpExecution.cancel()
         logger.info(
@@ -73,6 +75,10 @@ class WorkflowLifecycleManager(
       if (userCount > 0) {
         // do nothing
         logger.info(s"[$id] workflow state clean up failed. current user count = $userCount")
+      } else if (running) {
+        // Fired before RUNNING could cancel it, as a waited run started; the run's end re-arms it.
+        logger.info(s"[$id] workflow state clean up postponed: the workflow is running")
+        cleanUpExecution = Cancellable.alreadyCancelled
       } else if (hasRunWaiting()) {
         logger.info(s"[$id] workflow state clean up postponed: a run is waiting to start")
         cleanUpExecution = Cancellable.alreadyCancelled

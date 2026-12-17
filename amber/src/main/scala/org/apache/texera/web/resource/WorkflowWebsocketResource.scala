@@ -40,6 +40,7 @@ import org.apache.texera.web.{ServletAwareConfigurator, SessionState}
 
 import java.time.Instant
 import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicLong
 import javax.websocket._
 import javax.websocket.server.ServerEndpoint
 import scala.jdk.CollectionConverters.MapHasAsScala
@@ -49,6 +50,9 @@ import scala.jdk.CollectionConverters.MapHasAsScala
   configurator = classOf[ServletAwareConfigurator]
 )
 class WorkflowWebsocketResource extends LazyLogging {
+
+  // Runs this session has sent; the container makes one endpoint instance per session.
+  private val submissions = new AtomicLong()
 
   @OnOpen
   def myOnOpen(session: Session, config: EndpointConfig): Unit = {
@@ -121,28 +125,39 @@ class WorkflowWebsocketResource extends LazyLogging {
           workflowStateOpt match {
             case Some(workflow) =>
               sessionState.send(WorkflowStateEvent("Initializing"))
+              val submission = submissions.incrementAndGet()
               synchronized {
                 workflow
                   .submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
                   .whenComplete { (_: Unit, error: Throwable) =>
                     error match {
-                      case null | _: CancellationException =>
-                      case _                               =>
+                      case null                     =>
+                      case _: CancellationException =>
+                        // Killed, or replaced by another session's run, before it started. Unless
+                        // this session has since sent a newer run, its Initializing ends here.
+                        if (submissions.get == submission) {
+                          sessionState.send(WorkflowStateEvent(aggregatedStateToString(KILLED)))
+                        }
+                      case _ =>
                         // Only a run that waited fails here: one admitted at once throws its
-                        // failure to start out of `submitExecution`, into the catch below.
-                        reportError(sessionState, Option(workflow.executionService.getValue), error)
+                        // failure to start out of `submitExecution`, into the catch below. Straight
+                        // to the socket, since the start already tore the previous execution down.
+                        reportError(sessionState, None, error)
                     }
                   }
               }
             case None => throw new IllegalStateException("workflow is not initialized")
           }
         case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
-          // The run was still waiting in the queue, so there is no execution to kill.
-          sessionState.send(WorkflowStateEvent(aggregatedStateToString(KILLED)))
+        // The run was still waiting in the queue, so there is no execution to kill; the session
+        // that sent it is told through the run's own callback above.
         case other =>
-          // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
-          // wraps a null execution into Some(null), which walks past the None arm below and NPEs.
-          executionStateOpt match {
+          // A run that left the queue may still be starting on another thread. Wait for it, as a
+          // frame once waited for a start on its own socket, so the command reaches that run.
+          workflowStateOpt.foreach(_.awaitStartUnderWay())
+          // `Option(getValue)`, not `map(_.executionService.getValue)`: the latter wraps a null
+          // execution into Some(null), which walks past the None arm below and NPEs.
+          workflowStateOpt.flatMap(workflow => Option(workflow.executionService.getValue)) match {
             case Some(value) => value.wsInput.onNext(other, uidOpt)
             case None        => throw new IllegalStateException("workflow execution is not initialized")
           }

@@ -237,7 +237,6 @@ class WorkflowServiceSpec
     override def initExecutionService(
         req: WorkflowExecuteRequest,
         user: User,
-        warehouseName: Option[String],
         sessionUri: URI,
         releaseSlot: () => Unit
     ): Unit = {
@@ -841,17 +840,18 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
   }
 
-  it should "report a run waiting in the queue, which puts its clean-up off" in {
+  it should "put its clean-up off while it has a run waiting in the queue" in {
     // Cleaning up would drop this service from the registry while the run still waits to start in
-    // it; the run would then execute where no client can reach it.
-    val service = new TestWorkflowService(12L, queue = new FullQueue().queue)
-    service.hasRunWaiting shouldBe false
+    // it; the run would then execute where no client can reach it. Asked of the service's own
+    // lifecycle manager, so the wiring between the two is pinned too.
+    val service = new UnfinishedRunWorkflowService(12L, new FullQueue().queue)
+    service.lifeCycleManager.hasRunWaiting() shouldBe false
 
     submit(service)
-    service.hasRunWaiting shouldBe true
+    service.lifeCycleManager.hasRunWaiting() shouldBe true
 
     service.cancelQueuedExecution() shouldBe true
-    service.hasRunWaiting shouldBe false
+    service.lifeCycleManager.hasRunWaiting() shouldBe false
   }
 
   it should "refuse a bad request before it takes over the slot of its running run" in {

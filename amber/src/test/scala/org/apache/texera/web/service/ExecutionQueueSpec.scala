@@ -340,6 +340,37 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     q.submit("c")(runs.start("c")).isDone shouldBe true
   }
 
+  it should "cancel only the run it is given, not a newer run that took its place in line" in {
+    // The caller giving up on its run must not drop someone else's run of the same workflow.
+    val (q, executor, runs) = queue(limit = 1)
+    q.submit("a")(runs.start("a"))
+    val b1 = q.submit("b")(runs.start("b1"))
+    val b2 = q.submit("b")(runs.start("b2"))
+
+    q.cancel("b", Some(b1)) shouldBe false
+    q.isWaiting("b") shouldBe true
+    q.cancel("b", Some(b2)) shouldBe true
+    b2.isCancelled shouldBe true
+
+    runs.finish("a")
+    executor.runAll()
+    runs.started shouldBe Seq("a")
+  }
+
+  it should "hand out the start of a run that left the line until it has finished starting" in {
+    // A command meant for the run waits on it, or it would reach the run before.
+    val (q, executor, runs) = queue(limit = 1)
+    q.submit("a")(runs.start("a"))
+    var underWayDuringStart: Option[CompletableFuture[Unit]] = None
+    val b = q.submit("b")(_ => underWayDuringStart = q.startUnderWay("b"))
+    q.startUnderWay("b") shouldBe None
+    runs.finish("a")
+
+    executor.runAll()
+    underWayDuringStart.exists(_ eq b) shouldBe true
+    q.startUnderWay("b") shouldBe None
+  }
+
   it should "cancel nothing for a workflow that is running or unknown" in {
     val (q, _, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))
