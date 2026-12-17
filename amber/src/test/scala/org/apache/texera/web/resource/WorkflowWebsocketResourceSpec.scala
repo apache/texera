@@ -36,7 +36,11 @@ import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.SessionState
-import org.apache.texera.web.model.websocket.event.{PaginatedResultEvent, TexeraWebSocketEvent}
+import org.apache.texera.web.model.websocket.event.{
+  PaginatedResultEvent,
+  TexeraWebSocketEvent,
+  WorkflowStateEvent
+}
 import org.apache.texera.web.model.websocket.request.{
   HeartBeatRequest,
   ModifyLogicRequest,
@@ -262,13 +266,18 @@ class WorkflowWebsocketResourceSpec
     /** When set, `initExecutionService` publishes this execution and then fails. */
     var publishThenFail: Option[WorkflowExecutionService] = None
 
+    /** What a session subscribing to the current execution is replayed, as the real store does. */
+    var replayedOnConnect: Seq[TexeraWebSocketEvent] = Seq.empty
+
     val results = new StubResultService(workflowId, computingUnitId, stateStore)
     override val resultService: ExecutionResultService = results
 
     override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable =
       runStartEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }
-    override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable =
+    override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable = {
+      replayedOnConnect.foreach(onNext)
       Disposable.empty()
+    }
     override def disconnect(): Unit = ()
 
     override def cancelQueuedExecution(run: Option[CompletableFuture[Unit]]): Boolean = {
@@ -1087,7 +1096,7 @@ class WorkflowWebsocketResourceSpec
     bound should be theSameInstanceAs existing
   }
 
-  it should "tell a session that opens while a run waits in the queue that it is initializing" in {
+  it should "tell a session that opens while a run waits in the queue that it is queued" in {
     // A page reloaded, or a collaborator joining, would otherwise see the previous run's state, with
     // no way to kill a run that is going to start.
     val wid = 970104L
@@ -1101,12 +1110,14 @@ class WorkflowWebsocketResourceSpec
       val user = new User
       user.setUid(42)
       workflow.submitExecution(executeRequest, Some(user), new URI("vfs:///test"))
+      // The previous run's state, which a joining session is replayed first and Queued supersedes.
+      workflow.replayedOnConnect = Seq(WorkflowStateEvent("Completed"))
       val (session, sent) = mockSession(wid = wid)
       registeredSessions += session.getId
 
       resource.myOnOpen(session, null)
 
-      sentStates(sent) shouldBe Seq("Uninitialized", "Queued")
+      sentStates(sent) shouldBe Seq("Uninitialized", "Completed", "Queued")
     } finally services.remove(key)
   }
 

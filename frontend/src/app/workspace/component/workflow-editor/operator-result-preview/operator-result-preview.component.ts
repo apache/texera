@@ -202,14 +202,17 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
       return { ...base, kind: "chart", summary: "chart" };
     }
 
-    const hasRun = this.executeWorkflowService.getExecutionState().state !== ExecutionState.Uninitialized;
+    const state = this.executeWorkflowService.getExecutionState().state;
     return {
       ...base,
       kind: "none",
       summary: "no result",
-      detail: hasRun
-        ? "This run did not keep this operator's result. Turn on its eye icon to keep it next time."
-        : "Run the workflow to see its result.",
+      detail:
+        state === ExecutionState.Queued
+          ? "This run waits for a free slot on the computing unit. Its result shows here once it runs."
+          : state !== ExecutionState.Uninitialized
+            ? "This run did not keep this operator's result. Turn on its eye icon to keep it next time."
+            : "Run the workflow to see its result.",
     };
   }
 

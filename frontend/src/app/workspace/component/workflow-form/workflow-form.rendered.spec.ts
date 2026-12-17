@@ -876,6 +876,19 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".run-note")?.getAttribute("role")).toBe("status");
   });
 
+  it("says a run waiting in the queue waits, rather than that it runs", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+
+    c.executionState = ExecutionState.Queued;
+    fixture.detectChanges();
+
+    expect(el(".run-note")?.getAttribute("role")).toBe("status");
+    expect(el(".run-note")?.textContent).toContain("Queued -- waiting for a free slot on this computing unit.");
+    expect(el(".results-empty")?.textContent?.trim()).toBe("Results appear here once the run starts.");
+  });
+
   it("renders the results section: empty state, then a result card for a produced step", () => {
     fixture.detectChanges();
     finishLoad();

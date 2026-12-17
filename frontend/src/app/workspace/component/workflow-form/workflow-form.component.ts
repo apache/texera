@@ -2001,6 +2001,11 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     );
   }
 
+  /** Waiting for a free slot on the computing unit: running as far as Stop goes, but not computing yet. */
+  public get isQueued(): boolean {
+    return this.executionState === ExecutionState.Queued;
+  }
+
   /**
    * A run has started and ended, as opposed to never having run. Lets the empty results section say
    * "this run produced nothing" after a completed-but-empty run, instead of the "press Run" hint

@@ -2735,9 +2735,10 @@ describe("WorkflowFormComponent", () => {
       expect(component.runButtonState.disabled).toBe(false);
     });
 
-    it("shows Stop while running", () => {
+    // A run waiting in the computing unit's queue is stopped the same way.
+    it.each([ExecutionState.Running, ExecutionState.Queued])("shows Stop while %s", state => {
       build(formViewWorkflow).ngOnInit();
-      h.executionStateStream.next({ current: { state: ExecutionState.Running } });
+      h.executionStateStream.next({ current: { state } });
 
       expect(component.isRunning).toBe(true);
       expect(component.runButtonState).toEqual({ label: "Stop", icon: "stop", disabled: false });
@@ -2947,15 +2948,18 @@ describe("WorkflowFormComponent", () => {
       expect(component.hasRunFinished).toBe(true);
     });
 
-    it("stops a running workflow instead of starting another", () => {
-      build(formViewWorkflow).ngOnInit();
-      h.executionStateStream.next({ current: { state: ExecutionState.Running } });
+    it.each([ExecutionState.Running, ExecutionState.Queued])(
+      "stops a %s workflow instead of starting another",
+      state => {
+        build(formViewWorkflow).ngOnInit();
+        h.executionStateStream.next({ current: { state } });
 
-      component.onRun();
+        component.onRun();
 
-      expect(h.executeWorkflowService.killWorkflow).toHaveBeenCalled();
-      expect(h.executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
-    });
+        expect(h.executeWorkflowService.killWorkflow).toHaveBeenCalled();
+        expect(h.executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
+      }
+    );
 
     it("does nothing when the button is disabled", () => {
       build(formViewWorkflow).ngOnInit();

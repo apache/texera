@@ -97,18 +97,6 @@ export interface FixState {
 export const AI_FIXER_TIMEOUT_MS = 120_000;
 export const UNLOCK_TIMEOUT_MS = 15_000;
 
-// A run in one of these is live enough to be worth stopping; a lock coming from anything
-// else is not something killing an execution can clear.
-const LIVE_STATES: ReadonlySet<ExecutionState> = new Set([
-  ExecutionState.Queued,
-  ExecutionState.Initializing,
-  ExecutionState.Running,
-  ExecutionState.Pausing,
-  ExecutionState.Paused,
-  ExecutionState.Resuming,
-  ExecutionState.Recovering,
-]);
-
 // A run that reached one of these is over, so anything the panel still shows predates it.
 // `Uninitialized` is deliberately absent even though updateWorkflowActionLock treats it as
 // over: a kill lands there, and a kill is how Apply itself clears the lock, so resetting on
@@ -214,6 +202,11 @@ export class AiWorkflowFixerService {
       .getExecutionStateStream()
       .pipe(
         filter(event => TERMINAL_STATES.has(event.current.state)),
+        // A run that ends while still in the computing unit's queue never ran, so the error on
+        // screen is still current -- unless the panel claims that run as its re-run.
+        filter(
+          event => event.previous.state !== ExecutionState.Queued || this.stateSubject.getValue().status === "applied"
+        ),
         // applyFix kills a live execution before it writes; that kill must not wipe the
         // state the apply is in the middle of publishing.
         filter(() => this.stateSubject.getValue().status !== "applying")
@@ -480,9 +473,14 @@ export class AiWorkflowFixerService {
     if (this.workflowActionService.getWorkflowMetadata().readonly) {
       throw new Error("this workflow is read-only, so the fix cannot be written");
     }
+    // A waiting run may be a co-editor's, and killing it to write the fix would also cost it
+    // its place in line; the user can stop it themselves.
+    if (this.executeWorkflowService.getExecutionState().state === ExecutionState.Queued) {
+      throw new Error("a run is waiting in the computing unit's queue; stop it, then apply the fix");
+    }
     // The lock has other causes -- loading, a version preview -- and killing then both fails
-    // and reports the wrong reason.
-    if (!LIVE_STATES.has(this.executeWorkflowService.getExecutionState().state)) {
+    // and reports the wrong reason. Only a run in flight is worth stopping.
+    if (!this.executeWorkflowService.isExecutionInFlight()) {
       throw new Error("the workflow is locked by something other than a running execution");
     }
     try {

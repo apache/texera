@@ -461,12 +461,14 @@
             nz-icon
             nzType="close-circle"></i>
         </button>
+        <!-- A label that explains itself on hover drops the settings popover, which would cover the
+             explanation, and whose settings are for a run not yet submitted. -->
         <button
           (click)="onClickRunHandler()"
           nz-popover
-          nzPopoverTitle="Execution Settings"
+          [nzPopoverTitle]="runButtonTitle ? null : 'Execution Settings'"
           [nzPopoverTrigger]="'hover'"
-          [nzPopoverContent]="executionSettings"
+          [nzPopoverContent]="runButtonTitle ? null : executionSettings"
           nzPopoverPlacement="bottom"
           [attr.title]="runButtonTitle"
           [disabled]="runDisable || (!workflowWebsocketService.isConnected && computingUnitStatus !== ComputingUnitState.NoComputingUnit) || displayParticularWorkflowVersion || (selectedComputingUnit !== null && selectedComputingUnit.accessPrivilege !== Privilege.WRITE)"

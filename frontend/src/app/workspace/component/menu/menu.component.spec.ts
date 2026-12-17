@@ -18,6 +18,7 @@
  */
 
 import { DatePipe, Location } from "@angular/common";
+import { NzPopoverDirective } from "ng-zorro-antd/popover";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
@@ -414,6 +415,8 @@ describe("MenuComponent", () => {
       [ExecutionState.Running, ComputingUnitState.NoComputingUnit, true, false],
       [ExecutionState.Running, ComputingUnitState.Running, false, true],
       [ExecutionState.Running, ComputingUnitState.Running, true, false],
+      // Kill is the only way to take a run out of the queue.
+      [ExecutionState.Queued, ComputingUnitState.Running, true, false],
       [ExecutionState.Completed, ComputingUnitState.Running, false, true],
       [ExecutionState.Completed, ComputingUnitState.Running, true, true],
     ])(
@@ -678,7 +681,21 @@ describe("MenuComponent", () => {
       behavior.onClick();
 
       expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued", "clock-circle", true]);
+      expect(behavior.title).toBe(
+        "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
+      );
       expect(runSpy).not.toHaveBeenCalled();
+    });
+
+    it("explains only the label it shows: a queued run on a unit shutting down is not waiting for a slot", () => {
+      connected();
+      component.executionState = ExecutionState.Queued;
+      component.computingUnitStatus = ComputingUnitState.Terminating;
+
+      const behavior = component.getRunButtonBehavior();
+
+      expect(behavior.text).toBe("Shutting Down");
+      expect(behavior.title).toBeUndefined();
     });
 
     it("falls back to 'Run' for a state the switch does not list", () => {
@@ -2013,12 +2030,25 @@ describe("MenuComponent", () => {
 
       it("tells why a queued run waits, and what stopping it does", () => {
         fixture.detectChanges();
+        const settings = q("#run-button").injector.get(NzPopoverDirective);
+        expect(settings.title).toBe("Execution Settings");
+        // As the state stream does: the state, then the button behavior that follows from it.
+        component.isWorkflowValid = true;
+        component.isWorkflowEmpty = false;
+        component.computingUnitStatus = ComputingUnitState.Running;
+        Object.defineProperty(component.workflowWebsocketService, "isConnected", {
+          get: () => true,
+          configurable: true,
+        });
         component.executionState = ExecutionState.Queued;
+        component.applyRunButtonBehavior(component.getRunButtonBehavior());
         fixture.detectChanges();
 
         expect(q("#run-button").nativeElement.getAttribute("title")).toBe(
           "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
         );
+        // The settings popover would cover the explanation, so it has nothing to show.
+        expect([settings.title, settings.content]).toEqual([null, null]);
         expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
           "Stop this run. It leaves the queue and won't start."
         );

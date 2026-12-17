@@ -103,6 +103,9 @@ export const HANDOVER_DRAIN_TIMEOUT_MS = 10_000;
 /** What the bounded wait yields past the bound, in place of the drain. */
 const DRAIN_TIMED_OUT = "drain timed out" as const;
 
+/** What the run button shows and does; `title` is hover text for a label that needs explaining. */
+type RunButtonBehavior = { text: string; icon: string; disable: boolean; onClick: () => void; title?: string };
+
 @UntilDestroy()
 @Component({
   selector: "texera-menu",
@@ -178,12 +181,15 @@ export class MenuComponent implements OnInit, OnDestroy {
   public runButtonText = "Run";
   public runIcon = "play-circle";
   public runDisable = false;
+  // Hover text for the label shown, when it needs explaining.
+  public runButtonTitle: string | null = null;
 
   public executionDuration = 0;
 
   // flag to display a particular version in the current canvas
   public displayParticularWorkflowVersion: boolean = false;
-  public onClickRunHandler: () => void;
+  // Set with the rest of the run button by applyRunButtonBehavior, from the constructor on.
+  public onClickRunHandler: () => void = () => {};
 
   // Computing unit status variables
   public selectedComputingUnit: DashboardWorkflowComputingUnit | null = null;
@@ -230,11 +236,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     this.executionState = executeWorkflowService.getExecutionState().state;
     // return the run button after the execution is finished, either
     //  when the value is valid or invalid
-    const initBehavior = this.getRunButtonBehavior();
-    this.runButtonText = initBehavior.text;
-    this.runIcon = initBehavior.icon;
-    this.runDisable = initBehavior.disable;
-    this.onClickRunHandler = initBehavior.onClick;
+    this.applyRunButtonBehavior(this.getRunButtonBehavior());
     this.registerWorkflowModifiableChangedHandler();
     this.registerWorkflowIdUpdateHandler();
 
@@ -416,10 +418,11 @@ export class MenuComponent implements OnInit, OnDestroy {
   }
 
   // apply a behavior to the run button via bound variables
-  public applyRunButtonBehavior(behavior: { text: string; icon: string; disable: boolean; onClick: () => void }) {
+  public applyRunButtonBehavior(behavior: RunButtonBehavior) {
     this.runButtonText = behavior.text;
     this.runIcon = behavior.icon;
     this.runDisable = behavior.disable;
+    this.runButtonTitle = behavior.title ?? null;
     this.onClickRunHandler = behavior.onClick;
   }
 
@@ -434,12 +437,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     ].includes(this.executionState);
   }
 
-  public getRunButtonBehavior(): {
-    text: string;
-    icon: string;
-    disable: boolean;
-    onClick: () => void;
-  } {
+  public getRunButtonBehavior(): RunButtonBehavior {
     // If workflow is invalid, always disable and show "Invalid Workflow". A failed compile
     // does the same, but only where the button would start a run: a compile can answer
     // after the run started, and it must not take Pause/Resume away from that run.
@@ -537,6 +535,7 @@ export class MenuComponent implements OnInit, OnDestroy {
           icon: "clock-circle",
           disable: true,
           onClick: () => {},
+          title: "Waiting for a free slot on this computing unit. It starts on its own when another run finishes.",
         };
       case ExecutionState.Initializing:
         return {
@@ -592,13 +591,6 @@ export class MenuComponent implements OnInit, OnDestroy {
 
   public onClickAddCommentBox(): void {
     this.workflowActionService.addCommentBox(this.workflowUtilService.getNewCommentBox());
-  }
-
-  /** Hover text for the run button: why a queued run waits, and that it starts by itself. */
-  public get runButtonTitle(): string | null {
-    return this.executionState === ExecutionState.Queued
-      ? "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
-      : null;
   }
 
   public get killButtonTitle(): string {

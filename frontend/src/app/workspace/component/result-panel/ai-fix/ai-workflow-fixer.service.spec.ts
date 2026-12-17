@@ -134,6 +134,8 @@ describe("AiWorkflowFixerService", () => {
             killWorkflow,
             getExecutionState: () => ({ state: executionState }),
             getExecutionStateStream: () => executionState$.asObservable(),
+            // The real classification, so the states Apply kills are the ones that lock the graph.
+            isExecutionInFlight: () => ExecuteWorkflowService.prototype.isExecutionInFlight(executionState),
           },
         },
         {
@@ -432,6 +434,25 @@ describe("AiWorkflowFixerService", () => {
       ended("Completed");
 
       // Otherwise a run that failed again brought the tab back still claiming a re-run.
+      expect(state().status).toEqual("idle");
+    });
+
+    it("keeps a suggestion when a run ends without leaving the queue, since the error is still current", async () => {
+      stubModel(suggestion());
+      await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
+
+      executionState$.next({ previous: { state: ExecutionState.Queued }, current: { state: ExecutionState.Killed } });
+
+      expect(state().status).toEqual("ready");
+    });
+
+    it("drops the applied message when its re-run ends in the queue", async () => {
+      stubModel(suggestion());
+      await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
+      await service.applyFix();
+
+      executionState$.next({ previous: { state: ExecutionState.Queued }, current: { state: ExecutionState.Killed } });
+
       expect(state().status).toEqual("idle");
     });
 
@@ -755,20 +776,18 @@ describe("AiWorkflowFixerService", () => {
       expect(executeWorkflow).toHaveBeenCalledWith("");
     });
 
-    it("kills a run that waits in the queue before writing, since it locks modification too", async () => {
+    it("refuses while a run waits in the queue, instead of killing it", async () => {
+      // The waiting run may be a co-editor's, and a kill would also cost it its place in line.
       executionState = ExecutionState.Queued;
       modificationEnabled = false;
       stubModel(suggestion());
       await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
 
-      const applying = service.applyFix();
-      expect(killWorkflow).toHaveBeenCalled();
+      await service.applyFix();
 
-      modificationEnabled = true;
-      modificationEnabled$.next(true);
-      await applying;
-
-      expect(setOperatorProperty).toHaveBeenCalled();
+      expect(killWorkflow).not.toHaveBeenCalled();
+      expect(setOperatorProperty).not.toHaveBeenCalled();
+      expect(state().applyError).toContain("waiting in the computing unit's queue");
     });
 
     it("explains a lock that never clears, instead of reporting a bare timeout", fakeAsync(() => {
