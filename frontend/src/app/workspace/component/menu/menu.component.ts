@@ -594,6 +594,19 @@ export class MenuComponent implements OnInit, OnDestroy {
     this.workflowActionService.addCommentBox(this.workflowUtilService.getNewCommentBox());
   }
 
+  /** Hover text for the run button: why a queued run waits, and that it starts by itself. */
+  public get runButtonTitle(): string | null {
+    return this.executionState === ExecutionState.Queued
+      ? "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
+      : null;
+  }
+
+  public get killButtonTitle(): string {
+    return this.executionState === ExecutionState.Queued
+      ? "Stop this run. It leaves the queue and won't start."
+      : "Stop this run. A stopped run can't be resumed.";
+  }
+
   public handleKill(): void {
     this.executeWorkflowService.killWorkflow();
   }

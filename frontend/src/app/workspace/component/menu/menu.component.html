@@ -446,7 +446,7 @@
         </button>
         <button
           (click)="handleKill()"
-          title="Stop this run. A stopped run can't be resumed."
+          [title]="killButtonTitle"
           [disabled]="
         executionState === ExecutionState.Uninitialized ||
         executionState === ExecutionState.Completed ||
@@ -468,6 +468,7 @@
           [nzPopoverTrigger]="'hover'"
           [nzPopoverContent]="executionSettings"
           nzPopoverPlacement="bottom"
+          [attr.title]="runButtonTitle"
           [disabled]="runDisable || (!workflowWebsocketService.isConnected && computingUnitStatus !== ComputingUnitState.NoComputingUnit) || displayParticularWorkflowVersion || (selectedComputingUnit !== null && selectedComputingUnit.accessPrivilege !== Privilege.WRITE)"
           id="run-button"
           nz-button

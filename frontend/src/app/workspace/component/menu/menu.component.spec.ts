@@ -2007,6 +2007,21 @@ describe("MenuComponent", () => {
         expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
           "Stop this run. A stopped run can't be resumed."
         );
+        // Outside the queue the run button has no hover text, only its settings popover.
+        expect(q("#run-button").nativeElement.hasAttribute("title")).toBe(false);
+      });
+
+      it("tells why a queued run waits, and what stopping it does", () => {
+        fixture.detectChanges();
+        component.executionState = ExecutionState.Queued;
+        fixture.detectChanges();
+
+        expect(q("#run-button").nativeElement.getAttribute("title")).toBe(
+          "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
+        );
+        expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
+          "Stop this run. It leaves the queue and won't start."
+        );
       });
     });
 
