@@ -134,7 +134,7 @@ describe("AiWorkflowFixerService", () => {
             killWorkflow,
             getExecutionState: () => ({ state: executionState }),
             getExecutionStateStream: () => executionState$.asObservable(),
-            // The real classification of which states lock the graph.
+            // The real classification, so the fixer's lock check sees exactly what locks the graph.
             isExecutionInFlight: () => ExecuteWorkflowService.prototype.isExecutionInFlight(executionState),
           },
         },
@@ -599,7 +599,7 @@ describe("AiWorkflowFixerService", () => {
     it("goes back to idle when the operator reports a newer error", async () => {
       // The main case this panel exists for never reaches a terminal state: a UDF that
       // raises leaves the execution Running, so resetting on Completed/Failed/Killed misses
-      // it entirely and the tab came back saying "re-running" over a run stuck on an error.
+      // it entirely and the tab came back claiming a re-run over a run stuck on an error.
       consoleMessages = [errorAt(100)];
       stubModel(suggestion());
       await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
@@ -733,8 +733,8 @@ describe("AiWorkflowFixerService", () => {
 
     it("writes the fix but claims no re-run when the deployment refuses one", async () => {
       // Whatever the reason -- no warehouse, a computing unit shutting down -- the panel
-      // asks instead of predicting, so it cannot report "re-running" over the toast that
-      // says the run was refused.
+      // asks instead of predicting, so it cannot claim a re-run over the toast that says the
+      // run was refused.
       executeWorkflow.mockReturnValue(false);
       stubModel(suggestion());
       await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);

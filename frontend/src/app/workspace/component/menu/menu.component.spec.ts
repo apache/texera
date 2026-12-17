@@ -692,10 +692,10 @@ describe("MenuComponent", () => {
       component.executionState = ExecutionState.Queued;
       component.computingUnitStatus = ComputingUnitState.Terminating;
 
-      component.applyRunButtonBehavior(component.getRunButtonBehavior());
+      const behavior = component.getRunButtonBehavior();
 
-      expect(component.runButtonText).toBe("Shutting Down");
-      expect(component.runButtonTitle).toBeUndefined();
+      expect(behavior.text).toBe("Shutting Down");
+      expect(behavior.title).toBeUndefined();
     });
 
     it("falls back to 'Run' for a state the switch does not list", () => {
@@ -758,12 +758,14 @@ describe("MenuComponent", () => {
       icon: "custom-icon",
       disable: true,
       onClick: handler,
+      title: "Custom hint",
     });
 
     expect(component.runButtonText).toBe("Custom");
     expect(component.runIcon).toBe("custom-icon");
     expect(component.runDisable).toBe(true);
     expect(component.onClickRunHandler).toBe(handler);
+    expect(component.runButtonTitle).toBe("Custom hint");
   });
 
   it("re-applies run button behavior when the validation stream reports an empty workflow", () => {
@@ -2046,6 +2048,14 @@ describe("MenuComponent", () => {
         expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
           "Stop this run. It leaves the queue and won't start."
         );
+
+        // The unit starts shutting down: the label changes, and its hint and the popover go with it.
+        component.computingUnitStatus = ComputingUnitState.Terminating;
+        component.applyRunButtonBehavior(component.getRunButtonBehavior());
+        fixture.detectChanges();
+
+        expect(q("#run-button").nativeElement.hasAttribute("title")).toBe(false);
+        expect(settings.title).toBe("Execution Settings");
       });
     });
 

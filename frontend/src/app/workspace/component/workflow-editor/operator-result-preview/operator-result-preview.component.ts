@@ -211,7 +211,7 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
         state === ExecutionState.Uninitialized
           ? "Run the workflow to see its result."
           : state === ExecutionState.Queued
-            ? "This run is waiting for a free slot on the computing unit, so it has no result yet."
+            ? "This run is waiting for a free slot on the computing unit and has not started."
             : "This run did not keep this operator's result. Turn on its eye icon to keep it next time.",
     };
   }

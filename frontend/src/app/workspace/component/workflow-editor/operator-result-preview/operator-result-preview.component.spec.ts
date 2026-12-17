@@ -202,9 +202,7 @@ describe("OperatorResultPreviewComponent", () => {
     vi.spyOn(executeService, "getExecutionState").mockReturnValue({ state: ExecutionState.Queued });
 
     expect(component.preview.kind).toBe("none");
-    expect(component.preview.detail).toBe(
-      "This run is waiting for a free slot on the computing unit, so it has no result yet."
-    );
+    expect(component.preview.detail).toContain("has not started");
   });
 
   it("renders the first rows under the first columns, and counts the columns left out", () => {

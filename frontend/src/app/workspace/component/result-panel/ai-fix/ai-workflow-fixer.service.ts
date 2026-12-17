@@ -194,10 +194,10 @@ export class AiWorkflowFixerService {
     private executeWorkflowService: ExecuteWorkflowService,
     private workflowConsoleService: WorkflowConsoleService
   ) {
-    // The panel holds whatever it last showed until something clears it, and after Apply
-    // that is the green "submitted to run again" message. Resetting when the run ends -- rather than
-    // when the next one starts -- keeps that message truthful for exactly as long as the run
-    // it describes, so a run that fails again does not reopen the tab on a finished claim.
+    // The panel holds whatever it last showed until something clears it, and after Apply that
+    // is the "applied" message. Resetting when the run ends -- rather than when the next one
+    // starts -- ties that message to the run it describes, so a run that fails again does not
+    // reopen the tab on the previous fix's message.
     this.executeWorkflowService
       .getExecutionStateStream()
       .pipe(
@@ -330,8 +330,8 @@ export class AiWorkflowFixerService {
       const properties = this.patchedProperties(current, fix);
       this.workflowActionService.setOperatorProperty(current.operatorId, properties);
       // Asked rather than predicted: mirroring ExecuteWorkflowService's refusal conditions
-      // here means every one it gains has to be repeated, and missing one reports
-      // "re-running" over a toast saying the opposite. The empty execution name is the one
+      // here means every one it gains has to be repeated, and missing one claims a re-run
+      // over a toast saying the opposite. The empty execution name is the one
       // the operator menu uses for an ad-hoc run.
       const started = this.executeWorkflowService.executeWorkflow("");
       if (seq !== this.analysisSeq) {
