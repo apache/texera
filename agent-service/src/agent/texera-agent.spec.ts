@@ -276,6 +276,27 @@ describe("TexeraAgent", () => {
     });
   });
 
+  describe("get_execution", () => {
+    const toolNames = () => agent.getSystemInfo().tools.map(t => t.name);
+
+    test("is offered once the agent knows whose workflow to read, next to the tool that executes", () => {
+      expect(toolNames()).not.toContain("get_execution");
+      expect(toolNames()).not.toContain("executeOperator");
+
+      agent.setDelegateConfig({ userToken: "tok", workflowId: 7 });
+
+      expect(toolNames()).toContain("get_execution");
+      expect(toolNames()).toContain("executeOperator");
+    });
+
+    test("can be switched off like any tool that is not needed to see the workflow", () => {
+      agent.setDelegateConfig({ userToken: "tok", workflowId: 7 });
+      agent.updateSettings({ disabledTools: new Set(["get_execution"]) });
+
+      expect(agent.getSystemInfo().tools.find(t => t.name === "get_execution")?.enabled).toBe(false);
+    });
+  });
+
   describe("clients", () => {
     test("tracks and drops subscribers", () => {
       const ws = { id: 1 };

@@ -57,4 +57,10 @@ describe("buildSystemPrompt", () => {
     expect(prompt).not.toContain("# Ongoing Task");
     expect(prompt).not.toContain("### Turn");
   });
+
+  test("sends the model to get_execution for an execution it did not start", () => {
+    expect(prompt).toContain("## Executions");
+    expect(prompt).toContain("`get_execution` returns its current or last execution there, whoever started it");
+    expect(prompt).toContain("It executes nothing and returns no records.");
+  });
 });
