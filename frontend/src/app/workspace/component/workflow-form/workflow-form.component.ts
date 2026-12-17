@@ -2002,7 +2002,7 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   }
 
   /** Waiting for a free slot on the computing unit: running as far as Stop goes, but not computing yet. */
-  public get isQueued(): boolean {
+  private get isQueued(): boolean {
     return this.executionState === ExecutionState.Queued;
   }
 
@@ -2024,7 +2024,7 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   /** What the results section says while no step has a result to show. */
   public get resultsEmptyNote(): string {
     if (this.isQueued) {
-      return "The run has not started, so there are no results yet.";
+      return "The run has not started.";
     }
     if (this.isRunning) {
       return "Working…";

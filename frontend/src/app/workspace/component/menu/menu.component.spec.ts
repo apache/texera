@@ -2056,6 +2056,7 @@ describe("MenuComponent", () => {
 
         expect(q("#run-button").nativeElement.hasAttribute("title")).toBe(false);
         expect(settings.title).toBe("Execution Settings");
+        expect(settings.content).toBeTruthy();
       });
     });
 
