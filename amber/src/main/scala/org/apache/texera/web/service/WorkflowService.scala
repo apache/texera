@@ -48,6 +48,7 @@ import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   FAILED
 }
+import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
   FaultToleranceConfig,
   StateRestoreConfig
@@ -69,7 +70,7 @@ import play.api.libs.json.Json
 
 import java.net.URI
 import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, Executors}
 import scala.jdk.CollectionConverters.IterableHasAsScala
 import scala.util.control.NonFatal
 
@@ -122,6 +123,16 @@ object WorkflowService {
   }
   val cleanUpDeadlineInSeconds: Int = ApplicationConfig.executionStateCleanUpInSecs
 
+  /** Every execution in this computing unit starts through this queue (#10065). */
+  val executionQueue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(
+    ApplicationConfig.maxConcurrentExecutions,
+    Executors.newSingleThreadExecutor { task =>
+      val thread = new Thread(task, "execution-queue")
+      thread.setDaemon(true)
+      thread
+    }
+  )
+
   def getAllWorkflowServices: Iterable[WorkflowService] = workflowServiceMapping.values().asScala
 
   def mkWorkflowStateId(workflowId: WorkflowIdentity): String = {
@@ -149,7 +160,8 @@ object WorkflowService {
 class WorkflowService(
     val workflowId: WorkflowIdentity,
     val computingUnitId: Int,
-    cleanUpTimeout: Int
+    cleanUpTimeout: Int,
+    executionQueue: ExecutionQueue[WorkflowIdentity] = WorkflowService.executionQueue
 ) extends SubscriptionManager
     with LazyLogging {
 
@@ -157,12 +169,19 @@ class WorkflowService(
   val stateStore = new WorkflowStateStore()
   var executionService: BehaviorSubject[WorkflowExecutionService] = BehaviorSubject.create()
 
+  // Frees the queue slot of this workflow's latest admitted run; a no-op once that run finished.
+  @volatile private var releaseSlot: () => Unit = () => ()
+
   val resultService: ExecutionResultService =
     new ExecutionResultService(workflowId, computingUnitId, stateStore)
-  val lifeCycleManager: WorkflowLifecycleManager = new WorkflowLifecycleManager(
-    s"workflowId=$workflowId",
-    cleanUpTimeout,
-    () => {
+  val lifeCycleManager: WorkflowLifecycleManager =
+    new WorkflowLifecycleManager(s"workflowId=$workflowId", cleanUpTimeout, () => cleanUp())
+
+  private[service] def cleanUp(): Unit = {
+    if (executionQueue.isWaiting(workflowId)) {
+      // The waiting run needs this service when it starts, and starting it arms the clean-up again.
+      logger.info(s"[workflowId=$workflowId] clean up skipped: a run is waiting in the queue")
+    } else {
       // clear the storage resources associated with the latest execution
       WorkflowExecutionService
         .getLatestExecutionId(workflowId, computingUnitId)
@@ -175,8 +194,10 @@ class WorkflowService(
         executionService.getValue.client.shutdown()
       }
       unsubscribeAll()
+      // A paused run that nobody watches is cleaned up without reaching a final state.
+      releaseSlot()
     }
-  )
+  }
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -215,10 +236,35 @@ class WorkflowService(
     new WorkflowContext(workflowId = workflowId, cuid = Some(computingUnitId))
   }
 
-  def initExecutionService(
+  /**
+    * Starts a run of this workflow once the computing unit's execution queue admits it (#10065).
+    *
+    * Admitted at once, the run starts on the calling thread and a failure to start is thrown here,
+    * as before the queue existed. Otherwise the run waits, and the returned future completes once
+    * it has started, fails with the reason it could not, or is cancelled if it never starts.
+    */
+  def submitExecution(
       req: WorkflowExecuteRequest,
       userOpt: Option[User],
       sessionUri: URI
+  ): CompletableFuture[Unit] =
+    executionQueue.submit(workflowId) { release =>
+      releaseSlot = release
+      initExecutionService(req, userOpt, sessionUri, release)
+    }
+
+  /** Takes this workflow's waiting run out of the queue. False when none is waiting. */
+  def cancelQueuedExecution(): Boolean = executionQueue.cancel(workflowId)
+
+  /**
+    * Starts a run right away. Callers go through [[submitExecution]], which calls this once the
+    * queue admits the run; `releaseSlot` frees the run's slot when it finishes.
+    */
+  def initExecutionService(
+      req: WorkflowExecuteRequest,
+      userOpt: Option[User],
+      sessionUri: URI,
+      releaseSlot: () => Unit = () => ()
   ): Unit = {
     val span = TexeraTracer.tracer
       .spanBuilder("WorkflowService.initExecutionService")
@@ -296,6 +342,11 @@ class WorkflowService(
       }
 
       val executionStateStore = new ExecutionStateStore()
+      // Free the run's slot in the queue once it finishes, however it finishes.
+      executionStateStore.metadataStore.getStateObservable
+        .filter((state: ExecutionMetadataStore) => ExecutionStateStore.isTerminal(state.state))
+        .firstElement()
+        .subscribe((_: ExecutionMetadataStore) => releaseSlot())
       // assign execution id to find the execution from DB in case the constructor fails.
       executionStateStore.metadataStore.updateState(state =>
         state.withExecutionId(workflowContext.executionId)

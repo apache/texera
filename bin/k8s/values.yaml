@@ -533,6 +533,10 @@ texeraEnvVars:
     value: "true"
   - name: MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB
     value: "1024"
+  # The most executions each computing unit runs at the same time. More wait in submission order
+  # and start as running ones finish. "0" means no limit.
+  - name: WEB_SERVER_MAX_CONCURRENT_EXECUTIONS
+    value: "0"
   - name: MAX_NUM_OF_RUNNING_COMPUTING_UNITS_PER_USER
     value: "10"
   - name: KUBERNETES_COMPUTING_UNIT_CPU_LIMIT_OPTIONS

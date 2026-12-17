@@ -57,10 +57,17 @@ import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{
+  CancellationException,
+  CompletableFuture,
+  ExecutionException,
+  TimeUnit,
+  TimeoutException
+}
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.MediaType
@@ -195,11 +202,33 @@ class SyncExecutionResource extends LazyLogging {
         warehouseId = request.warehouseId
       )
 
-      workflowService.initExecutionService(
+      // The timeout covers the wait in the computing unit's execution queue as well as the run.
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds.toLong)
+      val started = workflowService.submitExecution(
         executeRequest,
         Some(user.getUser),
         new URI(s"sync-execution://$workflowId")
       )
+      if (
+        !awaitStart(
+          started,
+          () => workflowService.cancelQueuedExecution(),
+          deadline - System.nanoTime()
+        )
+      ) {
+        return SyncExecutionResult(
+          success = false,
+          state = "Error",
+          operators = Map.empty,
+          compilationErrors = None,
+          errors = Some(
+            List(
+              s"Timeout after $timeoutSeconds seconds while waiting for other executions " +
+                "in the computing unit to finish"
+            )
+          )
+        )
+      }
 
       val executionService = workflowService.executionService.getValue
       if (executionService == null) {
@@ -244,7 +273,7 @@ class SyncExecutionResource extends LazyLogging {
       }
 
       val terminationReason: TerminationReason =
-        if (isTerminalState(currentState.state)) {
+        if (ExecutionStateStore.isTerminal(currentState.state)) {
           TerminalStateReached(currentState)
         } else if (hasConsoleError(currentConsoleState)) {
           ConsoleErrorDetected(currentConsoleState)
@@ -253,7 +282,9 @@ class SyncExecutionResource extends LazyLogging {
         } else {
           val terminalStateObservable: Observable[TerminationReason] =
             executionService.executionStateStore.metadataStore.getStateObservable
-              .filter((state: ExecutionMetadataStore) => isTerminalState(state.state))
+              .filter((state: ExecutionMetadataStore) =>
+                ExecutionStateStore.isTerminal(state.state)
+              )
               .map[TerminationReason](state => TerminalStateReached(state))
 
           val consoleErrorObservable: Observable[TerminationReason] =
@@ -276,7 +307,7 @@ class SyncExecutionResource extends LazyLogging {
                 )
               )
               .firstOrError()
-              .timeout(timeoutSeconds.toLong, TimeUnit.SECONDS)
+              .timeout(math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
               .blockingGet()
           } catch {
             case e: Exception if isCausedByTimeout(e) =>
@@ -387,6 +418,31 @@ class SyncExecutionResource extends LazyLogging {
       span.end()
     }
   }
+
+  /**
+    * Waits up to `timeoutNanos` for a run to leave the computing unit's execution queue and start.
+    * Returns false, with the run taken out of the queue, when the time runs out first.
+    */
+  private def awaitStart(
+      started: CompletableFuture[Unit],
+      cancelIfWaiting: () => Boolean,
+      timeoutNanos: Long
+  ): Boolean =
+    try {
+      try started.get(timeoutNanos, TimeUnit.NANOSECONDS)
+      catch {
+        case _: TimeoutException if cancelIfWaiting() => return false
+        // Admitted just as the time ran out: its start is under way, so let it finish.
+        case _: TimeoutException => started.get()
+      }
+      true
+    } catch {
+      case _: CancellationException =>
+        throw new IllegalStateException(
+          "The run was replaced or killed while it waited in the computing unit's execution queue"
+        )
+      case e: ExecutionException => throw e.getCause
+    }
 
   private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
     try {
@@ -864,13 +920,6 @@ class SyncExecutionResource extends LazyLogging {
         .fetchOneInto(classOf[String])
     ).filter(uri => uri != null && uri.nonEmpty)
       .map(s => URI.create(s))
-  }
-
-  private def isTerminalState(state: WorkflowAggregatedState): Boolean = {
-    state match {
-      case COMPLETED | FAILED | KILLED | TERMINATED => true
-      case _                                        => false
-    }
   }
 
   private def isCausedByTimeout(error: Throwable): Boolean = {

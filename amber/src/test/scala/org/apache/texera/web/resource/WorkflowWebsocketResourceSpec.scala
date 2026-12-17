@@ -43,12 +43,15 @@ import org.apache.texera.web.model.websocket.request.{
   ResultPaginationRequest,
   RetryRequest,
   TexeraWebSocketRequest,
-  WorkflowExecuteRequest
+  WorkflowExecuteRequest,
+  WorkflowKillRequest
 }
 import org.apache.texera.web.model.websocket.response.ModifyLogicResponse
 import org.apache.texera.web.service.{
+  ExecutionQueue,
   ExecutionReconfigurationService,
   ExecutionResultService,
+  ManualExecutor,
   WorkflowExecutionService,
   WorkflowService
 }
@@ -228,8 +231,14 @@ class WorkflowWebsocketResourceSpec
     * lifecycle manager out of it: a real `disconnect()` drops the user count to zero and reaches
     * `AmberRuntime.scheduleCallThroughActorSystem`, whose actor system is null in a unit JVM.
     */
-  private class TestWorkflowService(id: Long) extends WorkflowService(WorkflowIdentity(id), 1, 10) {
+  private class TestWorkflowService(
+      id: Long,
+      queue: ExecutionQueue[WorkflowIdentity] = WorkflowService.executionQueue
+  ) extends WorkflowService(WorkflowIdentity(id), 1, 10, queue) {
     var initCalls: List[(WorkflowExecuteRequest, Option[User], URI)] = Nil
+
+    /** When set, `initExecutionService` fails before it publishes any execution. */
+    var failToStart = false
 
     /**
       * When set, `initExecutionService` publishes this execution and then fails — the shape a real
@@ -249,9 +258,11 @@ class WorkflowWebsocketResourceSpec
     override def initExecutionService(
         req: WorkflowExecuteRequest,
         userOpt: Option[User],
-        sessionUri: URI
+        sessionUri: URI,
+        releaseSlot: () => Unit
     ): Unit = {
       initCalls = initCalls :+ ((req, userOpt, sessionUri))
+      if (failToStart) throw new IllegalStateException("failed while starting the execution")
       publishThenFail.foreach { execution =>
         executionService.onNext(execution)
         throw new IllegalStateException("failed while starting the execution")
@@ -517,6 +528,91 @@ class WorkflowWebsocketResourceSpec
 
     sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("workflow execution is not initialized")
+  }
+
+  // -- the computing unit's execution queue (#10065) -----------------------------
+
+  /** A queue whose one slot a run of another workflow holds until `releaseHolder` is called. */
+  private final class FullQueue {
+    val executor = new ManualExecutor
+    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
+    private var holderRelease: () => Unit = () => ()
+    queue.submit(WorkflowIdentity(-1L))(release => holderRelease = release)
+
+    def releaseHolder(): Unit = {
+      holderRelease()
+      executor.runAll()
+    }
+  }
+
+  private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
+    sent.toSeq
+      .map(objectMapper.readTree)
+      .filter(_.get("type").asText() == "WorkflowStateEvent")
+      .map(_.get("state").asText())
+
+  it should "take a run that waits in the queue out of it on a kill request" in {
+    // A waiting run has no execution yet, so the kill cannot reach one; without this the run
+    // would start anyway once a slot freed, after the user stopped it.
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9110L, full.queue)
+    attach(session, PrivilegeEnum.WRITE, workflow)
+
+    resource.myOnMsg(session, frameOf(executeRequest))
+    workflow.initCalls shouldBe empty
+
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+    // Killed rather than left at Initializing, so the run button comes back.
+    sentStates(sent) shouldBe Seq("Initializing", "Killed")
+
+    full.releaseHolder()
+    workflow.initCalls shouldBe empty
+  }
+
+  it should "start a run that waited in the queue once a slot frees" in {
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9111L, full.queue)
+    attach(session, PrivilegeEnum.WRITE, workflow)
+
+    resource.myOnMsg(session, frameOf(executeRequest))
+    workflow.initCalls shouldBe empty
+
+    full.releaseHolder()
+    workflow.initCalls should have size 1
+    workflow.initCalls.head._2.map(_.getUid.intValue()) shouldBe Some(42)
+    sentTypes(sent) shouldBe Seq("WorkflowStateEvent")
+  }
+
+  it should "report a run that fails to start after waiting in the queue" in {
+    // The handler returned long before, so the failure cannot travel through its catch arm; it has
+    // to reach the client on its own, or the run button spins at Initializing forever.
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9112L, full.queue)
+    workflow.failToStart = true
+    attach(session, PrivilegeEnum.WRITE, workflow)
+
+    noException should be thrownBy resource.myOnMsg(session, frameOf(executeRequest))
+    full.releaseHolder()
+
+    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
+    fatalErrorMessages(sent).head should include("failed while starting the execution")
+  }
+
+  it should "hand a kill request to the execution when no run is waiting" in {
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9113L, new FullQueue().queue)
+    val execution = newExecution()
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    val received = ArrayBuffer.empty[WorkflowKillRequest]
+    execution.wsInput.subscribe[WorkflowKillRequest]((req, _) => received += req)
+
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+
+    received should have size 1
+    sent shouldBe empty
   }
 
   // -- reconfiguration ----------------------------------------------------------

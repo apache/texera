@@ -33,10 +33,11 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.model.websocket.event.{WorkflowErrorEvent, WorkflowStateEvent}
 import org.apache.texera.web.model.websocket.request._
 import org.apache.texera.web.model.websocket.response._
-import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
 import org.apache.texera.web.{ServletAwareConfigurator, SessionState}
 
 import java.time.Instant
+import java.util.concurrent.CancellationException
 import javax.websocket._
 import javax.websocket.server.ServerEndpoint
 import scala.jdk.CollectionConverters.MapHasAsScala
@@ -119,14 +120,23 @@ class WorkflowWebsocketResource extends LazyLogging {
             case Some(workflow) =>
               sessionState.send(WorkflowStateEvent("Initializing"))
               synchronized {
-                workflow.initExecutionService(
-                  workflowExecuteRequest,
-                  userOpt,
-                  session.getRequestURI
-                )
+                workflow
+                  .submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
+                  .whenComplete { (_: Unit, error: Throwable) =>
+                    // Reached only by a run that waited in the queue: one admitted at once
+                    // throws its failure to start out of `submitExecution`, into the catch below.
+                    error match {
+                      case null | _: CancellationException =>
+                      case _ =>
+                        reportError(sessionState, Option(workflow.executionService.getValue), error)
+                    }
+                  }
               }
             case None => throw new IllegalStateException("workflow is not initialized")
           }
+        case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
+          // The run was still waiting in the queue, so there is no execution to kill.
+          sessionState.send(WorkflowStateEvent("Killed"))
         case other =>
           // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
           // wraps a null execution into Some(null), which walks past the None arm below and NPEs.
@@ -137,29 +147,41 @@ class WorkflowWebsocketResource extends LazyLogging {
       }
     } catch {
       case err: Exception =>
-        logger.error("error occurred in websocket", err)
-        val errEvt = WorkflowFatalError(
-          COMPILATION_ERROR,
-          Timestamp(Instant.now),
-          err.toString,
-          getStackTraceWithAllCauses(err),
-          "unknown operator"
-        )
-        if (executionStateOpt.isDefined) {
-          executionStateOpt.get.executionStateStore.metadataStore.updateState { metadataStore =>
-            metadataStore
-              .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
-              .addFatalErrors(errEvt)
-          }
-        } else {
-          sessionState.send(
-            WorkflowErrorEvent(
-              Seq(errEvt)
-            )
-          )
-        }
+        reportError(sessionState, executionStateOpt, err)
         throw err
     }
 
+  }
+
+  /**
+    * Shows `err` to the client: in the execution's metadata store when there is one, which
+    * forwards it, and straight on the socket otherwise.
+    */
+  private def reportError(
+      sessionState: SessionState,
+      executionStateOpt: Option[WorkflowExecutionService],
+      err: Throwable
+  ): Unit = {
+    logger.error("error occurred in websocket", err)
+    val errEvt = WorkflowFatalError(
+      COMPILATION_ERROR,
+      Timestamp(Instant.now),
+      err.toString,
+      getStackTraceWithAllCauses(err),
+      "unknown operator"
+    )
+    if (executionStateOpt.isDefined) {
+      executionStateOpt.get.executionStateStore.metadataStore.updateState { metadataStore =>
+        metadataStore
+          .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
+          .addFatalErrors(errEvt)
+      }
+    } else {
+      sessionState.send(
+        WorkflowErrorEvent(
+          Seq(errEvt)
+        )
+      )
+    }
   }
 }

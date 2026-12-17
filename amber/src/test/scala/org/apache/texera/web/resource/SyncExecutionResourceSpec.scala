@@ -86,7 +86,7 @@ import org.scalatest.{BeforeAndAfterAll, PrivateMethodTester}
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.{FutureTask, TimeUnit}
+import java.util.concurrent.{CompletableFuture, FutureTask, TimeUnit}
 import scala.jdk.CollectionConverters._
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.trace.StatusCode
@@ -173,7 +173,7 @@ class SyncExecutionResourceSpec
   }
 
   private val stateToString = PrivateMethod[String](Symbol("stateToString"))
-  private val isTerminalState = PrivateMethod[Boolean](Symbol("isTerminalState"))
+  private val awaitStart = PrivateMethod[Boolean](Symbol("awaitStart"))
   private val isCausedByTimeout = PrivateMethod[Boolean](Symbol("isCausedByTimeout"))
   private val hasConsoleError = PrivateMethod[Boolean](Symbol("hasConsoleError"))
   private val symmetricTruncateCellValue =
@@ -511,24 +511,70 @@ class SyncExecutionResourceSpec
     ) shouldBe "Unknown"
   }
 
-  "isTerminalState" should "treat exactly the four finished states as terminal" in {
-    // Partitioning every declared state, so neither adding nor dropping a case survives: a state
-    // wrongly called terminal makes executeWorkflowSync skip waiting for the run to finish.
-    val terminal = List(
-      UNINITIALIZED,
-      READY,
-      RUNNING,
-      PAUSING,
-      PAUSED,
-      RESUMING,
-      COMPLETED,
-      FAILED,
-      WorkflowAggregatedState.UNKNOWN,
-      KILLED,
-      TERMINATED
-    ).filter(state => resource invokePrivate isTerminalState(state))
+  // -- waiting in the computing unit's execution queue (#10065) ------------------------------------
 
-    terminal should contain theSameElementsAs List(COMPLETED, FAILED, KILLED, TERMINATED)
+  private val aMillisecond = TimeUnit.MILLISECONDS.toNanos(1)
+
+  "awaitStart" should "report a run that has started" in {
+    var cancelled = false
+    val started = CompletableFuture.completedFuture(())
+
+    resource invokePrivate awaitStart(
+      started,
+      () => { cancelled = true; true },
+      aMillisecond
+    ) shouldBe
+      true
+    cancelled shouldBe false
+  }
+
+  it should "give up when the time runs out first, taking the run out of the queue" in {
+    var cancelled = false
+
+    val result = resource invokePrivate awaitStart(
+      new CompletableFuture[Unit](),
+      () => { cancelled = true; true },
+      aMillisecond
+    )
+
+    result shouldBe false
+    cancelled shouldBe true
+  }
+
+  it should "let a run admitted just as the time ran out start" in {
+    // Too late to cancel: the queue has already handed the run its slot, so giving up here would
+    // leave a run going that the caller has stopped waiting for.
+    val started = new CompletableFuture[Unit]()
+
+    val result = resource invokePrivate awaitStart(
+      started,
+      () => { started.complete(()); false },
+      aMillisecond
+    )
+
+    result shouldBe true
+  }
+
+  it should "throw why a run that waited failed to start, not the future's wrapper" in {
+    // Thrown the way a run admitted at once fails, so the caller maps both the same way.
+    val started = new CompletableFuture[Unit]()
+    started.completeExceptionally(new IllegalArgumentException("no warehouse with id 7"))
+
+    val error = intercept[IllegalArgumentException] {
+      resource invokePrivate awaitStart(started, () => false, aMillisecond)
+    }
+    error.getMessage shouldBe "no warehouse with id 7"
+  }
+
+  it should "explain a run that left the queue without starting" in {
+    // A newer run of the workflow took its place, or a user killed it from the workspace.
+    val started = new CompletableFuture[Unit]()
+    started.cancel(false)
+
+    val error = intercept[IllegalStateException] {
+      resource invokePrivate awaitStart(started, () => false, aMillisecond)
+    }
+    error.getMessage should include("replaced or killed")
   }
 
   "hasConsoleError" should "find an ERROR anywhere in any operator's console" in {

@@ -31,6 +31,7 @@ import org.apache.texera.amber.core.workflow.{WorkflowContext, WorkflowSettings}
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
+  FAILED,
   PAUSED,
   RUNNING
 }
@@ -208,12 +209,33 @@ class WorkflowServiceSpec
     }
   }
 
-  private final class TestWorkflowService(id: Long, cuid: Int = 1)
-      extends WorkflowService(WorkflowIdentity(id), computingUnitId = cuid, cleanUpTimeoutSecs) {
+  private final class TestWorkflowService(
+      id: Long,
+      cuid: Int = 1,
+      queue: ExecutionQueue[WorkflowIdentity] = WorkflowService.executionQueue
+  ) extends WorkflowService(
+        WorkflowIdentity(id),
+        computingUnitId = cuid,
+        cleanUpTimeoutSecs,
+        queue
+      ) {
     val lifecycle = new RecordingLifecycleManager
     override val lifeCycleManager: WorkflowLifecycleManager = lifecycle
     val results = new RecordingResultService(workflowId, computingUnitId, stateStore)
     override val resultService: ExecutionResultService = results
+  }
+
+  /** Its runs start and never finish, the way a paused run does. No engine, no database. */
+  private final class UnfinishedRunWorkflowService(
+      id: Long,
+      queue: ExecutionQueue[WorkflowIdentity]
+  ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeoutSecs, queue) {
+    override def initExecutionService(
+        req: WorkflowExecuteRequest,
+        userOpt: Option[User],
+        sessionUri: URI,
+        releaseSlot: () => Unit
+    ): Unit = ()
   }
 
   // ---------------------------------------------------------------------------
@@ -230,6 +252,9 @@ class WorkflowServiceSpec
 
   /** A second workflow that shares `testCuid`, so the WID leg of the predicate is not vacuous. */
   private val otherWid = 9412
+
+  /** A workflow with no executions, for the queue cases: its run has no previous run to clear. */
+  private val queueWid = 9417
   private val testUid = 9413
 
   /** The computing unit the run under test executes on. */
@@ -286,7 +311,11 @@ class WorkflowServiceSpec
 
     val workflowDao = new WorkflowDao(cfg)
     val versionDao = new WorkflowVersionDao(cfg)
-    List(testWid -> "workflow_service_spec_workflow", otherWid -> "workflow_service_spec_other")
+    List(
+      testWid -> "workflow_service_spec_workflow",
+      otherWid -> "workflow_service_spec_other",
+      queueWid -> "workflow_service_spec_queue"
+    )
       .foreach {
         case (wid, name) =>
           val workflow = new Workflow
@@ -447,8 +476,8 @@ class WorkflowServiceSpec
   private def executionRowCount(eid: Int): Int =
     getDSLContext.fetchCount(WORKFLOW_EXECUTIONS, WORKFLOW_EXECUTIONS.EID.eq(eid))
 
-  private def newExecution(): WorkflowExecutionService = {
-    val request = WorkflowExecuteRequest(
+  private def emptyRequest: WorkflowExecuteRequest =
+    WorkflowExecuteRequest(
       executionName = "test",
       engineVersion = "test",
       logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
@@ -458,11 +487,13 @@ class WorkflowServiceSpec
       computingUnitId = 1,
       warehouseId = None
     )
+
+  private def newExecution(): WorkflowExecutionService = {
     new WorkflowExecutionService(
       null,
       new WorkflowContext(),
       null,
-      request,
+      emptyRequest,
       new ExecutionStateStore(),
       (_: Throwable) => (),
       Integer.valueOf(1), // uid; these tests never resolve a file
@@ -785,6 +816,70 @@ class WorkflowServiceSpec
     // delete rather than merely somewhere in the same method.
     portRowCount(probeEid) shouldBe 0
     operatorRowCount(probeEid) shouldBe 0
+  }
+
+  // -- the computing unit's execution queue (#10065) ---------------------------------------------
+  //
+  // After the clean-up cases on purpose: the run below inserts an execution row, and those cases
+  // count the rows outside their fixture.
+
+  it should "free its slot in the execution queue once its run finishes" in {
+    // The run fails to compile (the recipe above), which is a finished run like any other. If the
+    // slot were not freed, every later run in the computing unit would wait forever.
+    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
+    val service = new TestWorkflowService(queueWid.toLong, testCuid, queue)
+    val scan = new CSVScanSourceOpDesc()
+    scan.setOperatorId("scan-op")
+    val request = WorkflowExecuteRequest(
+      executionName = "queue-spec-run",
+      engineVersion = "test",
+      logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
+      replayFromExecution = None,
+      workflowSettings = WorkflowSettings(),
+      emailNotificationEnabled = false,
+      computingUnitId = testCuid,
+      warehouseId = None
+    )
+
+    service.submitExecution(request, Some(executingUser), new URI("vfs:///session")).isDone shouldBe
+      true
+    service.executionService.getValue.executionStateStore.metadataStore.getState.state shouldBe
+      FAILED
+
+    // With the only slot free again, another workflow's run starts at once instead of waiting.
+    queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
+  }
+
+  it should "keep its state while its run waits in the queue" in {
+    // Cleaning up would drop this service from the registry while the run still waits to start in
+    // it; the run would then execute where no client can reach it.
+    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
+    queue.submit(WorkflowIdentity(-1L))(_ => ()) // another workflow's run holds the only slot
+    val service = new TestWorkflowService(12L, queue = queue)
+    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+
+    service.cleanUp()
+    service.results.unsubscribeCount shouldBe 0
+
+    service.cancelQueuedExecution() shouldBe true
+    service.cleanUp()
+    service.results.unsubscribeCount shouldBe 1
+  }
+
+  it should "free its run's slot when its state is cleaned up before the run finished" in {
+    // A paused run that nobody watches is cleaned up without ever reaching a final state.
+    val executor = new ManualExecutor
+    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
+    val service = new UnfinishedRunWorkflowService(13L, queue)
+    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    var nextStarted = false
+    queue.submit(WorkflowIdentity(-3L))(_ => nextStarted = true)
+    nextStarted shouldBe false
+
+    service.cleanUp()
+    executor.runAll()
+
+    nextStarted shouldBe true
   }
 
   it should "record the engine version as a JSON object" in {

@@ -19,6 +19,8 @@
 
 package org.apache.texera.web.storage
 
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.executionruntimestate.{
   ExecutionBreakpointStore,
   ExecutionConsoleStore,
@@ -52,5 +54,26 @@ class ExecutionStateStoreSpec extends AnyFlatSpec with Matchers {
     stores(2) should be theSameInstanceAs s.breakpointStore
     stores(3) should be theSameInstanceAs s.metadataStore
     stores(4) should be theSameInstanceAs s.reconfigurationStore
+  }
+
+  "isTerminal" should "treat exactly the four finished states as terminal" in {
+    // Partitioning every declared state, so neither adding nor dropping a case survives. A state
+    // wrongly called terminal frees a run's slot in the execution queue while it still runs, and
+    // makes the synchronous endpoint stop waiting for it; one wrongly left out holds its slot forever.
+    val terminal = List(
+      UNINITIALIZED,
+      READY,
+      RUNNING,
+      PAUSING,
+      PAUSED,
+      RESUMING,
+      COMPLETED,
+      FAILED,
+      WorkflowAggregatedState.UNKNOWN,
+      KILLED,
+      TERMINATED
+    ).filter(ExecutionStateStore.isTerminal)
+
+    terminal should contain theSameElementsAs List(COMPLETED, FAILED, KILLED, TERMINATED)
   }
 }
