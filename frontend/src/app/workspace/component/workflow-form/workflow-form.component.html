@@ -397,8 +397,7 @@
       [class.err]="runError"
       [attr.role]="runError ? 'alert' : 'status'"
       *ngIf="runError || isRunning">
-      {{ runError || (isQueued ? "Queued -- waiting for a free slot on this computing unit. It starts on its own when
-      another run finishes." : "Running -- this keeps going if you look away.") }}
+      {{ runNote }}
     </p>
 
     <!-- The workflow, out of the way unless the reader goes looking. Results are added on top of

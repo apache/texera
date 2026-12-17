@@ -2006,6 +2006,21 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     return this.executionState === ExecutionState.Queued;
   }
 
+  /** The line under the run button while a run is under way or has failed. */
+  public get runNote(): string {
+    if (this.runError) {
+      return this.runError;
+    }
+    if (!this.isQueued) {
+      return "Running -- this keeps going if you look away.";
+    }
+    const waiting = "Queued -- waiting for a free slot on this computing unit.";
+    // A unit that is going away frees no slot, so promise no start on it.
+    return unavailableComputingUnitReason(this.computingUnitStatus) === undefined
+      ? `${waiting} It starts on its own when another run finishes.`
+      : waiting;
+  }
+
   /**
    * A run has started and ended, as opposed to never having run. Lets the empty results section say
    * "this run produced nothing" after a completed-but-empty run, instead of the "press Run" hint

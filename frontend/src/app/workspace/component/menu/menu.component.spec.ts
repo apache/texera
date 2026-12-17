@@ -2048,7 +2048,7 @@ describe("MenuComponent", () => {
           "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
         );
         // The settings popover would cover the explanation, so it has nothing to show.
-        expect([settings.title, settings.content]).toEqual([null, null]);
+        expect([settings.title, settings.content]).toEqual([undefined, undefined]);
         expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
           "Stop this run. It leaves the queue and won't start."
         );

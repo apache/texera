@@ -466,9 +466,9 @@
         <button
           (click)="onClickRunHandler()"
           nz-popover
-          [nzPopoverTitle]="runButtonTitle ? null : 'Execution Settings'"
+          [nzPopoverTitle]="runButtonTitle ? undefined : 'Execution Settings'"
           [nzPopoverTrigger]="'hover'"
-          [nzPopoverContent]="runButtonTitle ? null : executionSettings"
+          [nzPopoverContent]="runButtonTitle ? undefined : executionSettings"
           nzPopoverPlacement="bottom"
           [attr.title]="runButtonTitle"
           [disabled]="runDisable || (!workflowWebsocketService.isConnected && computingUnitStatus !== ComputingUnitState.NoComputingUnit) || displayParticularWorkflowVersion || (selectedComputingUnit !== null && selectedComputingUnit.accessPrivilege !== Privilege.WRITE)"

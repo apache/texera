@@ -77,6 +77,7 @@ import { ComputingUnitActionsService } from "../../../common/service/computing-u
 import { WorkflowPveService } from "../../service/virtual-environment/virtual-environment.service";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { ExecutionState } from "../../types/execute-workflow.interface";
+import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 
 /**
@@ -885,8 +886,15 @@ describe("WorkflowFormComponent (rendered template)", () => {
     fixture.detectChanges();
 
     expect(el(".run-note")?.getAttribute("role")).toBe("status");
-    expect(el(".run-note")?.textContent).toContain("Queued -- waiting for a free slot on this computing unit.");
+    expect(el(".run-note")?.textContent?.trim()).toBe(
+      "Queued -- waiting for a free slot on this computing unit. It starts on its own when another run finishes."
+    );
     expect(el(".results-empty")?.textContent?.trim()).toBe("Results appear here once the run starts.");
+
+    // A unit that is going away frees no slot.
+    c.computingUnitStatus = ComputingUnitState.Terminating;
+    fixture.detectChanges();
+    expect(el(".run-note")?.textContent?.trim()).toBe("Queued -- waiting for a free slot on this computing unit.");
   });
 
   it("renders the results section: empty state, then a result card for a produced step", () => {
