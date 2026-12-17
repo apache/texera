@@ -51,13 +51,7 @@ import org.apache.texera.amber.engine.architecture.coordinator.{
   FatalError,
   OperatorPortResultUriAvailable
 }
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
-  COMPLETED,
-  FAILED,
-  KILLED,
-  RUNNING,
-  TERMINATED
-}
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.RUNNING
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
@@ -303,9 +297,7 @@ class ExecutionResultService(
     addSubscription(
       client
         .registerCallback[ExecutionStateUpdate](evt => {
-          if (
-            evt.state == COMPLETED || evt.state == FAILED || evt.state == KILLED || evt.state == TERMINATED
-          ) {
+          if (ExecutionStateStore.isTerminal(evt.state)) {
             logger.info("Workflow execution terminated. Stop update results.")
             if (resultUpdateCancellable.cancel() || resultUpdateCancellable.isCancelled) {
               // immediately perform final update

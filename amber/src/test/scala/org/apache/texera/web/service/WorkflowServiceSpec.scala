@@ -233,10 +233,11 @@ class WorkflowServiceSpec
   ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeoutSecs, queue) {
     override def initExecutionService(
         req: WorkflowExecuteRequest,
-        userOpt: Option[User],
+        user: User,
+        warehouseName: Option[String],
         sessionUri: URI,
         releaseSlot: () => Unit
-    ): Unit = ()
+    ): Unit = executionService.onNext(newExecution(releaseSlot))
   }
 
   // ---------------------------------------------------------------------------
@@ -489,7 +490,7 @@ class WorkflowServiceSpec
       warehouseId = None
     )
 
-  private def newExecution(): WorkflowExecutionService = {
+  private def newExecution(releaseSlot: () => Unit = () => ()): WorkflowExecutionService = {
     new WorkflowExecutionService(
       null,
       new WorkflowContext(),
@@ -499,7 +500,8 @@ class WorkflowServiceSpec
       (_: Throwable) => (),
       Integer.valueOf(1), // uid; these tests never resolve a file
       None,
-      new URI("vfs:///test")
+      new URI("vfs:///test"),
+      releaseSlot
     )
   }
 
@@ -657,7 +659,7 @@ class WorkflowServiceSpec
     )
 
     val error = intercept[IllegalArgumentException] {
-      service.initExecutionService(request, Some(executingUser), new URI("vfs:///session"))
+      service.submitExecution(request, Some(executingUser), new URI("vfs:///session"))
     }
     error.getMessage should include("warehouse")
 
@@ -683,7 +685,7 @@ class WorkflowServiceSpec
 
     // uid is NOT NULL in the DB, so this has to fail before the execution row is inserted.
     val error = intercept[IllegalArgumentException] {
-      service.initExecutionService(request, None, new URI("vfs:///session"))
+      service.submitExecution(request, None, new URI("vfs:///session"))
     }
     error.getMessage should include("user id")
 
@@ -725,7 +727,7 @@ class WorkflowServiceSpec
     portRowCount(previousEid) shouldBe 2
     executionsOutsideFixture shouldBe 0
 
-    service.initExecutionService(request, Some(executingUser), new URI("vfs:///session"))
+    service.submitExecution(request, Some(executingUser), new URI("vfs:///session"))
 
     val execution = service.executionService.getValue
     // Stopped exactly where the header says it stops: one fatal error, the compiler's. A second
@@ -808,7 +810,7 @@ class WorkflowServiceSpec
     operatorRowCount(probeEid) shouldBe 1
 
     val error = intercept[IllegalArgumentException] {
-      service.initExecutionService(request, Some(executingUser), new URI("vfs:///session"))
+      service.submitExecution(request, Some(executingUser), new URI("vfs:///session"))
     }
     // From the decoder, not from the uid check the sibling case above exercises.
     error.getMessage should include("Invalid URI scheme")
@@ -854,9 +856,7 @@ class WorkflowServiceSpec
   it should "report a run waiting in the queue, which puts its clean-up off" in {
     // Cleaning up would drop this service from the registry while the run still waits to start in
     // it; the run would then execute where no client can reach it.
-    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
-    queue.submit(WorkflowIdentity(-1L))(_ => ()) // another workflow's run holds the only slot
-    val service = new TestWorkflowService(12L, queue = queue)
+    val service = new TestWorkflowService(12L, queue = new FullQueue().queue)
     service.hasRunWaiting shouldBe false
 
     service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
@@ -881,8 +881,9 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-4L))(_ => ()).isDone shouldBe false
   }
 
-  it should "free its run's slot when its state is cleaned up before the run finished" in {
-    // A paused run that nobody watches is cleaned up without ever reaching a final state.
+  it should "free its run's slot when the run is torn down before it finished" in {
+    // A paused run that nobody watches is cleaned up without ever reaching a final state, and a
+    // newer run replaces one in the same way.
     val executor = new ManualExecutor
     val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
     val service = new UnfinishedRunWorkflowService(13L, queue)
@@ -891,7 +892,8 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-3L))(_ => nextStarted = true)
     nextStarted shouldBe false
 
-    service.cleanUp()
+    // What the workflow's clean-up and a replacing run both do to the run in flight.
+    service.unsubscribeAll()
     executor.runAll()
 
     nextStarted shouldBe true

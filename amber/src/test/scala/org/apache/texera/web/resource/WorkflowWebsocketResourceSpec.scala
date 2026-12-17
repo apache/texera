@@ -49,6 +49,7 @@ import org.apache.texera.web.model.websocket.request.{
 import org.apache.texera.web.model.websocket.response.ModifyLogicResponse
 import org.apache.texera.web.service.{
   ExecutionQueue,
+  FullQueue,
   ExecutionReconfigurationService,
   ExecutionResultService,
   ManualExecutor,
@@ -236,7 +237,7 @@ class WorkflowWebsocketResourceSpec
       // Its own, unlimited queue: runs that never finish must not hold the process-wide one's slots.
       queue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
   ) extends WorkflowService(WorkflowIdentity(id), 1, 10, queue) {
-    var initCalls: List[(WorkflowExecuteRequest, Option[User], URI)] = Nil
+    var initCalls: List[(WorkflowExecuteRequest, User, URI)] = Nil
 
     /** When set, `initExecutionService` fails before it publishes any execution. */
     var failToStart = false
@@ -258,11 +259,12 @@ class WorkflowWebsocketResourceSpec
 
     override def initExecutionService(
         req: WorkflowExecuteRequest,
-        userOpt: Option[User],
+        user: User,
+        warehouseName: Option[String],
         sessionUri: URI,
         releaseSlot: () => Unit
     ): Unit = {
-      initCalls = initCalls :+ ((req, userOpt, sessionUri))
+      initCalls = initCalls :+ ((req, user, sessionUri))
       if (failToStart) throw new IllegalStateException("failed while starting the execution")
       publishThenFail.foreach { execution =>
         executionService.onNext(execution)
@@ -463,7 +465,7 @@ class WorkflowWebsocketResourceSpec
     forwardedReq.executionName shouldBe request.executionName
     // The uid is read out of the session's user-properties map; a wrong key would silently
     // degrade every execution to anonymous.
-    forwardedUser.map(_.getUid.intValue()) shouldBe Some(42)
+    forwardedUser.getUid.intValue() shouldBe 42
     forwardedUri.toString should endWith("/wsapi/workflow-websocket")
   }
 
@@ -533,19 +535,6 @@ class WorkflowWebsocketResourceSpec
 
   // -- the computing unit's execution queue (#10065) -----------------------------
 
-  /** A queue whose one slot a run of another workflow holds until `releaseHolder` is called. */
-  private final class FullQueue {
-    val executor = new ManualExecutor
-    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
-    private var holderRelease: () => Unit = () => ()
-    queue.submit(WorkflowIdentity(-1L))(release => holderRelease = release)
-
-    def releaseHolder(): Unit = {
-      holderRelease()
-      executor.runAll()
-    }
-  }
-
   private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
     sent.toSeq
       .map(objectMapper.readTree)
@@ -582,7 +571,7 @@ class WorkflowWebsocketResourceSpec
 
     full.releaseHolder()
     workflow.initCalls should have size 1
-    workflow.initCalls.head._2.map(_.getUid.intValue()) shouldBe Some(42)
+    workflow.initCalls.head._2.getUid.intValue() shouldBe 42
     sentTypes(sent) shouldBe Seq("WorkflowStateEvent")
   }
 
@@ -604,7 +593,7 @@ class WorkflowWebsocketResourceSpec
 
   it should "hand a kill request to the execution when no run is waiting" in {
     val (session, sent) = mockSession(uid = Some(42))
-    val workflow = new TestWorkflowService(9113L, new FullQueue().queue)
+    val workflow = new TestWorkflowService(9113L)
     val execution = newExecution()
     attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
     val received = ArrayBuffer.empty[WorkflowKillRequest]

@@ -72,6 +72,7 @@ import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.MediaType
 import scala.collection.mutable
+import scala.concurrent.duration.{Deadline, DurationInt}
 import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
@@ -175,11 +176,11 @@ class SyncExecutionResource extends LazyLogging {
         computingUnitId
       )
 
-      // Same rule as initExecutionService: check the pick before anything
+      // Same rule as submitExecution: check the pick before anything
       // destructive, or an agent request that is going to be refused takes the
-      // execution in flight down with it. Resolved again inside the init call —
-      // one indexed single-row read, against a request that already writes
-      // several rows.
+      // execution in flight down with it. Resolved again when the run is
+      // submitted — one indexed single-row read, against a request that already
+      // writes several rows.
       WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
 
       shutdownPreviousExecution(workflowService)
@@ -202,7 +203,7 @@ class SyncExecutionResource extends LazyLogging {
         warehouseId = request.warehouseId
       )
 
-      val submittedAt = System.nanoTime()
+      val submitted = Deadline.now
       val started = workflowService.submitExecution(
         executeRequest,
         Some(user.getUser),
@@ -210,13 +211,12 @@ class SyncExecutionResource extends LazyLogging {
       )
       // A run that started at once gets the whole timeout, as before the queue existed. For one
       // that has to wait, the timeout also covers its wait in the computing unit's queue.
-      val deadline = (if (started.isDone) System.nanoTime() else submittedAt) +
-        TimeUnit.SECONDS.toNanos(timeoutSeconds.toLong)
+      val deadline = (if (started.isDone) Deadline.now else submitted) + timeoutSeconds.seconds
       if (
         !awaitStart(
           started,
           () => workflowService.cancelQueuedExecution(),
-          deadline - System.nanoTime()
+          deadline.timeLeft.toNanos
         )
       ) {
         return SyncExecutionResult(
@@ -310,7 +310,7 @@ class SyncExecutionResource extends LazyLogging {
                 )
               )
               .firstOrError()
-              .timeout(math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
+              .timeout(math.max(0L, deadline.timeLeft.toNanos), TimeUnit.NANOSECONDS)
               .blockingGet()
           } catch {
             case e: Exception if isCausedByTimeout(e) =>

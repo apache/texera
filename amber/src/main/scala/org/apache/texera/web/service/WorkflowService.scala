@@ -127,7 +127,9 @@ object WorkflowService {
   /** Every execution in this computing unit starts through this queue (#10065). */
   val executionQueue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(
     ApplicationConfig.maxConcurrentExecutions,
-    Executors.newSingleThreadExecutor { task =>
+    // Not a single thread: one slow start, such as clearing a large previous result, must not hold
+    // up the starts of runs that take other slots freed at the same time.
+    Executors.newCachedThreadPool { task =>
       val thread = new Thread(task, "execution-queue")
       thread.setDaemon(true)
       thread
@@ -170,36 +172,29 @@ class WorkflowService(
   val stateStore = new WorkflowStateStore()
   var executionService: BehaviorSubject[WorkflowExecutionService] = BehaviorSubject.create()
 
-  // Frees the queue slot of this workflow's latest admitted run; a no-op once that run finished.
-  @volatile private var releaseSlot: () => Unit = () => ()
-
   val resultService: ExecutionResultService =
     new ExecutionResultService(workflowId, computingUnitId, stateStore)
   val lifeCycleManager: WorkflowLifecycleManager = new WorkflowLifecycleManager(
     s"workflowId=$workflowId",
     cleanUpTimeout,
-    () => cleanUp(),
-    () => hasRunWaiting
+    () => {
+      // clear the storage resources associated with the latest execution
+      WorkflowExecutionService
+        .getLatestExecutionId(workflowId, computingUnitId)
+        .foreach(eid => {
+          clearExecutionResources(eid)
+        })
+      WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
+      if (executionService.getValue != null) {
+        // shutdown client
+        executionService.getValue.client.shutdown()
+      }
+      unsubscribeAll()
+    },
+    hasRunWaiting = () => hasRunWaiting
   )
 
   private[service] def hasRunWaiting: Boolean = executionQueue.isWaiting(workflowId)
-
-  private[service] def cleanUp(): Unit = {
-    // clear the storage resources associated with the latest execution
-    WorkflowExecutionService
-      .getLatestExecutionId(workflowId, computingUnitId)
-      .foreach(eid => {
-        clearExecutionResources(eid)
-      })
-    WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
-    if (executionService.getValue != null) {
-      // shutdown client
-      executionService.getValue.client.shutdown()
-    }
-    unsubscribeAll()
-    // A paused run that nobody watches is cleaned up without reaching a final state.
-    releaseSlot()
-  }
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -250,17 +245,15 @@ class WorkflowService(
       userOpt: Option[User],
       sessionUri: URI
   ): CompletableFuture[Unit] = {
-    // Refused here, a bad request never takes over the slot of this workflow's running run, which
-    // it would free on failing while that run goes on.
-    checkRequest(req, userOpt)
+    // Checked before the queue: refused after taking over the slot of this workflow's running run,
+    // the request would free that slot while the run in it goes on.
+    val (user, warehouseName) = checkRequest(req, userOpt)
     // A run that waited starts on another thread; keep it in the caller's trace.
     val callerContext = Context.current()
     executionQueue.submit(workflowId) { release =>
       val scope = callerContext.makeCurrent()
-      try {
-        releaseSlot = release
-        initExecutionService(req, userOpt, sessionUri, release)
-      } finally scope.close()
+      try initExecutionService(req, user, warehouseName, sessionUri, release)
+      finally scope.close()
     }
   }
 
@@ -268,14 +261,15 @@ class WorkflowService(
   def cancelQueuedExecution(): Boolean = executionQueue.cancel(workflowId)
 
   /**
-    * Starts a run right away. Callers go through [[submitExecution]], which calls this once the
-    * queue admits the run; `releaseSlot` frees the run's slot when it finishes.
+    * Starts a run of a request that [[submitExecution]] checked, once the queue admits it.
+    * `releaseSlot` frees the run's slot, which happens when the run finishes or is torn down.
     */
-  def initExecutionService(
+  protected def initExecutionService(
       req: WorkflowExecuteRequest,
-      userOpt: Option[User],
+      user: User,
+      warehouseName: Option[String],
       sessionUri: URI,
-      releaseSlot: () => Unit = () => ()
+      releaseSlot: () => Unit
   ): Unit = {
     val span = TexeraTracer.tracer
       .spanBuilder("WorkflowService.initExecutionService")
@@ -284,9 +278,7 @@ class WorkflowService(
     val scope = span.makeCurrent()
     try {
 
-      // Validate before touching the execution already in flight: a request that is
-      // going to be refused must not take the running one's subscriptions with it.
-      val (uid, warehouseName) = checkRequest(req, userOpt)
+      val uid = user.getUid
 
       if (executionService.hasValue) {
         executionService.getValue.unsubscribeAll()
@@ -401,8 +393,9 @@ class WorkflowService(
           executionStateStore,
           errorHandler,
           uid,
-          userOpt.map(_.getEmail),
-          sessionUri
+          Some(user.getEmail),
+          sessionUri,
+          releaseSlot
         )
         lifeCycleManager.registerCleanUpOnStateChange(executionStateStore)
         executionService.onNext(execution)
@@ -436,20 +429,18 @@ class WorkflowService(
     }
   }
 
-  /** The request's user id and warehouse name; throws if the request has to be refused. */
+  /** The request's user and warehouse name; throws if the request has to be refused. */
   private def checkRequest(
       req: WorkflowExecuteRequest,
       userOpt: Option[User]
-  ): (Integer, Option[String]) = {
+  ): (User, Option[String]) = {
     // uid is NOT NULL in the DB; fail early here rather than letting the insert fail downstream.
-    val uid = userOpt
-      .map(_.getUid)
-      .getOrElse(
-        throw new IllegalArgumentException(
-          "Cannot start execution: a user id (uid) is required but none was provided."
-        )
+    val user = userOpt.getOrElse(
+      throw new IllegalArgumentException(
+        "Cannot start execution: a user id (uid) is required but none was provided."
       )
-    (uid, WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, uid))
+    )
+    (user, WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid))
   }
 
   def convertToJson(frontendVersion: String): String = {

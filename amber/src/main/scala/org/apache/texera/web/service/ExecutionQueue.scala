@@ -71,14 +71,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
       }
     }
     replaced.foreach(_.started.cancel(false))
-    admitted.foreach { slot =>
-      try run(key, slot, start, started)
-      catch {
-        case error: Throwable =>
-          started.completeExceptionally(error)
-          throw error
-      }
-    }
+    admitted.foreach(run(key, _, start, started))
     started
   }
 

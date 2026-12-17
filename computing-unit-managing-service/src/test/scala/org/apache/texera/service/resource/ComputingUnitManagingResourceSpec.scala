@@ -619,7 +619,7 @@ class ComputingUnitManagingResourceSpec extends DatabaseFlatSpec() {
       Map(payloadSize -> "2048", stateCleanup -> "2048", concurrentExecutions -> "2048")
   }
 
-  // application.conf defaults both; forwarding "" would override a default with a value HOCON
+  // application.conf defaults each; forwarding "" would override a default with a value HOCON
   // cannot read as an int.
   it should "forward nothing when unset or blank" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => None) shouldBe empty

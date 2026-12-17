@@ -25,6 +25,8 @@ import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.KILLED
+import org.apache.texera.amber.engine.common.Utils.aggregatedStateToString
 import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.auth.util.HeaderField
@@ -136,7 +138,7 @@ class WorkflowWebsocketResource extends LazyLogging {
           }
         case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
           // The run was still waiting in the queue, so there is no execution to kill.
-          sessionState.send(WorkflowStateEvent("Killed"))
+          sessionState.send(WorkflowStateEvent(aggregatedStateToString(KILLED)))
         case other =>
           // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
           // wraps a null execution into Some(null), which walks past the None arm below and NPEs.

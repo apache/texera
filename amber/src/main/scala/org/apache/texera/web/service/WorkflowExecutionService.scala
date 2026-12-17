@@ -64,7 +64,9 @@ class WorkflowExecutionService(
     errorHandler: Throwable => Unit,
     uid: Integer,
     userEmailOpt: Option[String],
-    sessionUri: URI
+    sessionUri: URI,
+    // Frees the run's slot in the computing unit's execution queue; see unsubscribeAll.
+    releaseSlot: () => Unit = () => ()
 ) extends SubscriptionManager
     with LazyLogging {
 
@@ -192,7 +194,9 @@ class WorkflowExecutionService(
       executionStatsService.unsubscribeAll()
       executionReconfigurationService.unsubscribeAll()
     }
-
+    // Torn down without reaching a final state: a newer run replaced it, or nobody watched it
+    // while it was paused and its workflow was cleaned up.
+    releaseSlot()
   }
 
 }
