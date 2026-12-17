@@ -77,7 +77,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.{CompletableFuture, ExecutionException}
 import java.util.UUID
 import scala.collection.mutable.ArrayBuffer
 
@@ -802,9 +802,9 @@ class WorkflowServiceSpec
     portRowCount(probeEid) shouldBe 1
     operatorRowCount(probeEid) shouldBe 1
 
-    val error = intercept[IllegalArgumentException] {
-      submit(service, request)
-    }
+    // A failure to start fails the run's future, the way a run that waited fails.
+    val error = intercept[ExecutionException](submit(service, request).get()).getCause
+    error shouldBe an[IllegalArgumentException]
     // From the decoder, not from the uid check the sibling case above exercises.
     error.getMessage should include("Invalid URI scheme")
 
@@ -822,7 +822,7 @@ class WorkflowServiceSpec
   it should "free its slot in the execution queue once its run finishes" in {
     // The run fails to compile (the recipe above), which is a finished run like any other. If the
     // slot were not freed, every later run in the computing unit would wait forever.
-    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
+    val (queue, _) = TestQueues.singleSlot()
     val service = new TestWorkflowService(queueWid.toLong, testCuid, queue)
     val scan = new CSVScanSourceOpDesc()
     scan.setOperatorId("scan-op")
@@ -856,7 +856,7 @@ class WorkflowServiceSpec
 
   it should "refuse a bad request before it takes over the slot of its running run" in {
     // Taken over and then refused, the request would free the slot while the run in it goes on.
-    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
+    val (queue, _) = TestQueues.singleSlot()
     val service = new UnfinishedRunWorkflowService(14L, queue)
     submit(service)
 
@@ -872,8 +872,7 @@ class WorkflowServiceSpec
   it should "free its run's slot when the run is torn down before it finished" in {
     // A paused run that nobody watches is cleaned up without ever reaching a final state, and a
     // newer run replaces one in the same way.
-    val executor = new ManualExecutor
-    val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
+    val (queue, executor) = TestQueues.singleSlot()
     val service = new UnfinishedRunWorkflowService(13L, queue)
     submit(service)
     var nextStarted = false

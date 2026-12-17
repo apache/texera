@@ -30,7 +30,7 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.model.websocket.event.{WorkflowErrorEvent, WorkflowStateEvent}
 import org.apache.texera.web.model.websocket.request._
 import org.apache.texera.web.model.websocket.response._
-import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
+import org.apache.texera.web.service.WorkflowService
 import org.apache.texera.web.{ServletAwareConfigurator, SessionState}
 
 import javax.websocket._
@@ -83,20 +83,9 @@ class WorkflowWebsocketResource extends LazyLogging {
 
     val sessionState = SessionState.getState(session.getId)
     val workflowStateOpt = sessionState.getCurrentWorkflowState
-    val executionStateOpt = workflowStateOpt.flatMap(x => Option(x.executionService.getValue))
-    // Where a failure is reported: the execution there was when the frame arrived, unless the
-    // command waited for a newer run to start.
-    var reportTo = executionStateOpt
-
-    // A run that left the queue may still be starting on another thread. Waits for it, as a frame
-    // once waited for a start on its own socket, so the command reaches that run. `Option`, since
-    // `executionService` is a BehaviorSubject with no initial value: Some(null) would NPE later.
-    def executionAfterStart(): Option[WorkflowExecutionService] = {
-      workflowStateOpt.foreach(_.awaitStartUnderWay())
-      reportTo = workflowStateOpt.flatMap(x => Option(x.executionService.getValue))
-      reportTo
-    }
-
+    // After any start of the workflow under way on another thread, so a command reaches the run it
+    // starts rather than the run before.
+    val executionStateOpt = workflowStateOpt.flatMap(_.executionAfterStart())
     try {
       // Inside the try on purpose: a frame the mapper cannot bind is an error like any other, and
       // has to travel back to the client through the same reporting path as a handler failure.
@@ -113,7 +102,7 @@ class WorkflowWebsocketResource extends LazyLogging {
             // Reconfiguration needs the execution, not merely the workflow. `executionService` is a
             // BehaviorSubject with no initial value, so reading it through a workflow-shaped guard
             // yields null and NPEs one dereference later.
-            val executionService = executionAfterStart().getOrElse(
+            val executionService = executionStateOpt.getOrElse(
               throw new IllegalStateException("workflow execution is not initialized")
             )
             val modifyLogicResponse =
@@ -129,8 +118,8 @@ class WorkflowWebsocketResource extends LazyLogging {
           workflowStateOpt match {
             case Some(workflow) =>
               sessionState.send(WorkflowStateEvent("Initializing"))
-              // A run that waits in the queue, and what becomes of it, the workflow tells every
-              // session; one admitted at once throws its failure to start into the catch below.
+              // What becomes of the run before it has an execution, the workflow tells every
+              // session; a request it refuses throws into the catch below.
               synchronized {
                 workflow.submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
               }
@@ -140,39 +129,32 @@ class WorkflowWebsocketResource extends LazyLogging {
         // The run was still waiting in the queue, so there is no execution to kill; the workflow
         // tells every session that the run is killed.
         case other =>
-          executionAfterStart() match {
+          // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
+          // wraps a null execution into Some(null), which walks past the None arm below and NPEs.
+          executionStateOpt match {
             case Some(value) => value.wsInput.onNext(other, uidOpt)
             case None        => throw new IllegalStateException("workflow execution is not initialized")
           }
       }
     } catch {
       case err: Exception =>
-        reportError(sessionState, reportTo, err)
+        logger.error("error occurred in websocket", err)
+        val errEvt = WorkflowService.requestError(err)
+        if (executionStateOpt.isDefined) {
+          executionStateOpt.get.executionStateStore.metadataStore.updateState { metadataStore =>
+            metadataStore
+              .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
+              .addFatalErrors(errEvt)
+          }
+        } else {
+          sessionState.send(
+            WorkflowErrorEvent(
+              Seq(errEvt)
+            )
+          )
+        }
         throw err
     }
 
-  }
-
-  /**
-    * Shows `err` to the client: in the execution's metadata store when there is one, which
-    * forwards it, and straight on the socket otherwise.
-    */
-  private def reportError(
-      sessionState: SessionState,
-      executionStateOpt: Option[WorkflowExecutionService],
-      err: Throwable
-  ): Unit = {
-    logger.error("error occurred in websocket", err)
-    val errEvt = WorkflowService.requestError(err)
-    executionStateOpt match {
-      case Some(execution) =>
-        execution.executionStateStore.metadataStore.updateState { metadataStore =>
-          metadataStore
-            .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
-            .addFatalErrors(errEvt)
-        }
-      case None =>
-        sessionState.send(WorkflowErrorEvent(Seq(errEvt)))
-    }
   }
 }

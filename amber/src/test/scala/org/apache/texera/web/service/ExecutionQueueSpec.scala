@@ -19,11 +19,8 @@
 
 package org.apache.texera.web.service
 
-import org.scalatest.concurrent.Eventually.eventually
-import org.scalatest.concurrent.PatienceConfiguration.{Interval, Timeout}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import org.scalatest.time.{Millis, Seconds, Span}
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import java.util.concurrent.{
@@ -64,12 +61,6 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val executor = new ManualExecutor
     (new ExecutionQueue[String](limit, executor), executor, new Runs)
   }
-
-  /** Waits until `thread` is parked, as a start that waits for its workflow's other start is. */
-  private def awaitWaiting(thread: Thread): Unit =
-    eventually(Timeout(Span(10, Seconds)), Interval(Span(5, Millis))) {
-      thread.getState shouldBe Thread.State.WAITING
-    }
 
   /**
     * Starts a run of "w" on a thread of its own, and returns once the run is inside its start, which
@@ -165,25 +156,12 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val b = q.submit("b")(runs.start("b"))
     runs.finish("a")
 
-    q.isWaiting("b") shouldBe true
+    q.isInLine("b") shouldBe true
     q.cancel("b") shouldBe true
 
     executor.runAll()
     runs.started shouldBe Seq("a")
     b.isCancelled shouldBe true
-  }
-
-  it should "count a run that left the line as waiting until it has started" in {
-    // Its workflow's clean-up must not remove the state the run is being started in.
-    val (q, executor, runs) = queue(limit = 1)
-    q.submit("a")(runs.start("a"))
-    var waitingDuringStart = false
-    q.submit("b")(_ => waitingDuringStart = q.isWaiting("b"))
-    runs.finish("a")
-
-    executor.runAll()
-    waitingDuringStart shouldBe true
-    q.isWaiting("b") shouldBe false
   }
 
   it should "start only the newest run of a workflow resubmitted while its start is pending" in {
@@ -215,9 +193,9 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     }
 
     val (second, secondFuture) = submitOnNewThread("second")
-    awaitWaiting(second)
+    TestQueues.awaitWaiting(second)
     val (third, thirdFuture) = submitOnNewThread("third")
-    awaitWaiting(third)
+    TestQueues.awaitWaiting(third)
     started shouldBe empty
 
     finishFirst.countDown()
@@ -240,7 +218,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
       stillInterrupted.set(Thread.currentThread().isInterrupted)
     })
     second.start()
-    awaitWaiting(second)
+    TestQueues.awaitWaiting(second)
 
     second.interrupt()
     finishFirst.countDown()
@@ -330,7 +308,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
     q.cancel("b") shouldBe true
     b.isCancelled shouldBe true
-    q.isWaiting("b") shouldBe false
+    q.isInLine("b") shouldBe false
 
     runs.finish("a")
     executor.runAll()
@@ -348,7 +326,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val b2 = q.submit("b")(runs.start("b2"))
 
     q.cancel("b", Some(b1)) shouldBe false
-    q.isWaiting("b") shouldBe true
+    q.isInLine("b") shouldBe true
     q.cancel("b", Some(b2)) shouldBe true
     b2.isCancelled shouldBe true
 
@@ -358,7 +336,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "hand out the start of a run that left the line until it has finished starting" in {
-    // A command meant for the run waits on it, or it would reach the run before.
+    // A command meant for the run waits on it, or it would reach the run before; and its
+    // workflow's clean-up must not remove the state the run is being started in.
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))
     var underWayDuringStart: Option[CompletableFuture[Unit]] = None
@@ -397,13 +376,12 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     c.isDone shouldBe false
   }
 
-  it should "free the slot of a run that fails to start at once, and rethrow the failure" in {
+  it should "free the slot of a run that fails to start at once, and fail its future" in {
     val (q, _, runs) = queue(limit = 1)
 
-    val error = intercept[IllegalStateException] {
-      q.submit("a")(_ => throw new IllegalStateException("no database"))
-    }
-    error.getMessage shouldBe "no database"
+    val a = q.submit("a")(_ => throw new IllegalStateException("no database"))
+    val error = intercept[ExecutionException](a.get())
+    error.getCause.getMessage shouldBe "no database"
 
     q.submit("b")(runs.start("b")).isDone shouldBe true
     runs.started shouldBe Seq("b")

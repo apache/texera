@@ -65,10 +65,22 @@ class WorkflowExecutionService(
     uid: Integer,
     userEmailOpt: Option[String],
     sessionUri: URI,
-    // Frees the run's slot in the computing unit's execution queue; see unsubscribeAll.
+    // Frees the run's slot in the computing unit's execution queue, once the run ends or is torn
+    // down; calls after the first do nothing.
     releaseSlot: () => Unit = () => ()
 ) extends SubscriptionManager
     with LazyLogging {
+
+  // Free the run's slot once it ends, however it ends. A FAILED that a callback's error reports
+  // while the engine runs on is no end: the engine still holds its resources.
+  addSubscription(
+    executionStateStore.metadataStore.getStateObservable
+      .filter((state: ExecutionMetadataStore) =>
+        ExecutionStateStore.isTerminal(state.state) && (state.state != FAILED || engineStopped)
+      )
+      .firstElement()
+      .subscribe((_: ExecutionMetadataStore) => releaseSlot())
+  )
 
   // Wire error/state reporting first, before any other construction work, so a
   // fatalErrors update (recorded by errorHandler) always has an emitter.
@@ -185,7 +197,7 @@ class WorkflowExecutionService(
   }
 
   /** Whether the run's engine has stopped, or never started. */
-  def engineStopped: Boolean = client == null || client.isShutDown
+  private def engineStopped: Boolean = client == null || client.isShutDown
 
   override def unsubscribeAll(): Unit = {
     try {

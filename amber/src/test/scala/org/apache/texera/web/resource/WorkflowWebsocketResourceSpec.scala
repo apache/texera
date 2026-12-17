@@ -59,24 +59,15 @@ import org.apache.texera.web.service.{
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.BeforeAndAfterEach
-import org.scalatest.concurrent.Eventually.eventually
-import org.scalatest.concurrent.PatienceConfiguration.{Interval, Timeout}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import org.scalatest.time.{Millis, Seconds, Span}
 
 import io.reactivex.rxjava3.disposables.Disposable
 
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.{
-  ConcurrentHashMap,
-  ConcurrentLinkedQueue,
-  CountDownLatch,
-  TimeUnit,
-  Future => JFuture
-}
+import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit, Future => JFuture}
 import javax.websocket.{RemoteEndpoint, Session}
 import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters.{
@@ -260,8 +251,7 @@ class WorkflowWebsocketResourceSpec
 
     /**
       * When set, `initExecutionService` publishes this execution and then fails — the shape a real
-      * `executeWorkflow()` failure takes, and the only way to reach the endpoint's catch arm with an
-      * execution that did NOT exist when the frame arrived.
+      * `executeWorkflow()` failure takes.
       */
     var publishThenFail: Option[WorkflowExecutionService] = None
 
@@ -269,7 +259,7 @@ class WorkflowWebsocketResourceSpec
     override val resultService: ExecutionResultService = results
 
     override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable =
-      queuedRunEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }
+      runStartEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }
     override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable =
       Disposable.empty()
     override def disconnect(): Unit = ()
@@ -670,9 +660,7 @@ class WorkflowWebsocketResourceSpec
     entered.await(10, TimeUnit.SECONDS) shouldBe true
     val killer = new Thread(() => resource.myOnMsg(session, frameOf(WorkflowKillRequest())))
     killer.start()
-    eventually(Timeout(Span(10, Seconds)), Interval(Span(5, Millis))) {
-      killer.getState shouldBe Thread.State.WAITING
-    }
+    TestQueues.awaitWaiting(killer)
     finish.countDown()
     starter.join(10000)
     killer.join(10000)
@@ -892,27 +880,22 @@ class WorkflowWebsocketResourceSpec
     sent shouldBe empty
   }
 
-  it should "route a failure raised while the execution is being created to the socket" in {
-    // `executionStateOpt` is captured BEFORE the try, so it names the execution that existed when
-    // the frame arrived. An execution created DURING the request therefore does not receive the
-    // error — it goes to the socket instead. Recomputing that capture inside the catch (it is used
-    // nowhere else) would reverse the routing, and no other case in this suite can see the
-    // difference, because every other one either has an execution throughout or never gains one.
+  it should "report a run that fails to start at once on the socket, not in an execution's store" in {
+    // The start tore the previous execution down, whose store forwards nothing any more, and the
+    // execution it published before failing is not the one the client is attached to yet.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9106L)
-    val execution = newExecution()
-    workflow.publishThenFail = Some(execution)
-    // Attached with NO execution: the capture is None.
-    attach(session, PrivilegeEnum.WRITE, workflow)
+    val previous = newExecution()
+    val published = newExecution()
+    workflow.publishThenFail = Some(published)
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
 
-    intercept[IllegalStateException] {
-      resource.myOnMsg(session, frameOf(executeRequest))
-    }
+    noException should be thrownBy resource.myOnMsg(session, frameOf(executeRequest))
 
-    // The execution exists by the time the handler fails ...
-    workflow.executionService.getValue shouldBe execution
-    // ... and is nonetheless not where the error was recorded.
-    execution.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
+    workflow.executionService.getValue shouldBe published
+    Seq(previous, published).foreach(
+      _.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
+    )
     sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
@@ -995,14 +978,9 @@ class WorkflowWebsocketResourceSpec
     // no way to kill a run that is going to start.
     val wid = 970104L
     val workflow = new TestWorkflowService(wid, new FullQueue().queue)
-    // The registry `getOrCreate` reads, reached by reflection: its name is mangled, being private
-    // to the companion object, and a test of its own queue is what puts a run in line here.
-    val registry = WorkflowService.getClass.getDeclaredFields
-      .find(_.getName.endsWith("workflowServiceMapping"))
-      .getOrElse(fail("no workflowServiceMapping in WorkflowService"))
-    registry.setAccessible(true)
-    val services =
-      registry.get(WorkflowService).asInstanceOf[ConcurrentHashMap[String, WorkflowService]]
+    // Put in the registry `getOrCreate` reads, since a queue of the test's own is what puts a run
+    // in line here.
+    val services = WorkflowService.workflowServiceMapping
     val key = WorkflowService.mkWorkflowStateId(WorkflowIdentity(wid))
     services.put(key, workflow)
     try {

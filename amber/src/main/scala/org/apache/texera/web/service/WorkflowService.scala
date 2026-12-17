@@ -54,7 +54,6 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
   KILLED
 }
 import org.apache.texera.amber.engine.common.Utils.aggregatedStateToString
-import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
   FaultToleranceConfig,
   StateRestoreConfig
@@ -96,7 +95,7 @@ object WorkflowService {
       "unknown operator"
     )
 
-  private val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
+  private[web] val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
 
   /**
     * Maps an execution's chosen warehouse (its user_warehouse row id) to its Lakekeeper
@@ -211,12 +210,14 @@ class WorkflowService(
       }
       unsubscribeAll()
     },
-    hasRunWaiting = () => executionQueue.isWaiting(workflowId)
+    // In line, or admitted and still starting: either way the run starts in this workflow's state.
+    // In that order, since a run leaves the line and starts in one step under the queue's lock.
+    hasRunWaiting = () => hasRunInLine || executionQueue.startUnderWay(workflowId).isDefined
   )
 
-  // What becomes of a run that waits in the queue, for every session on this workflow: until it
-  // starts, the run has no execution whose state stores would tell them.
-  private[web] val queuedRunEvents = PublishSubject.create[TexeraWebSocketEvent]()
+  // What becomes of a run before it has an execution whose state stores would tell them, for every
+  // session on this workflow: that it waits in the queue, is killed there, or fails to start.
+  private[web] val runStartEvents = PublishSubject.create[TexeraWebSocketEvent]()
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -227,7 +228,7 @@ class WorkflowService(
       )
       .toSeq
     new CompositeDisposable(
-      subscriptions :+ queuedRunEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }: _*
+      subscriptions :+ runStartEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }: _*
     )
   }
 
@@ -259,8 +260,9 @@ class WorkflowService(
 
   /**
     * Starts a run of this workflow once the computing unit's execution queue admits it (#10065).
-    * The returned future, and when this call throws, are as [[ExecutionQueue.submit]] describes.
-    * A request that is going to be refused is refused here, before it joins the queue.
+    * The returned future is as [[ExecutionQueue.submit]] describes, and what becomes of the run
+    * before it has an execution goes to every session on this workflow. A request that is going to
+    * be refused is refused here, by throwing, before it joins the queue.
     */
   def submitExecution(
       req: WorkflowExecuteRequest,
@@ -282,17 +284,17 @@ class WorkflowService(
       try initExecutionService(req, user, sessionUri, release)
       finally scope.close()
     }
-    if (!started.isDone) {
-      queuedRunEvents.onNext(WorkflowStateEvent("Initializing"))
-      started.whenComplete { (_: Unit, error: Throwable) =>
-        error match {
-          case null =>
-          case _: CancellationException =>
-            queuedRunEvents.onNext(WorkflowStateEvent(aggregatedStateToString(KILLED)))
-          case _ =>
-            logger.error("a run that waited in the queue failed to start", error)
-            queuedRunEvents.onNext(WorkflowErrorEvent(Seq(WorkflowService.requestError(error))))
-        }
+    if (!started.isDone) runStartEvents.onNext(WorkflowStateEvent("Initializing"))
+    // Not into the previous run's state stores: the start tore that run down before it failed, so
+    // they no longer forward anything.
+    started.whenComplete { (_: Unit, error: Throwable) =>
+      error match {
+        case null =>
+        case _: CancellationException =>
+          runStartEvents.onNext(WorkflowStateEvent(aggregatedStateToString(KILLED)))
+        case _ =>
+          logger.error("a run failed to start", error)
+          runStartEvents.onNext(WorkflowErrorEvent(Seq(WorkflowService.requestError(error))))
       }
     }
     started
@@ -309,11 +311,14 @@ class WorkflowService(
     executionQueue.cancel(workflowId, run)
 
   /**
-    * Waits until a run of this workflow that left the queue has started, or failed to. Such a run
-    * starts on another thread, and a command meant for it would otherwise reach the run before it.
+    * This workflow's execution, once a run of it that left the queue has started, or failed to.
+    * Such a run starts on another thread, and a command meant for it would otherwise reach the run
+    * before it. `Option`, since `executionService` is a BehaviorSubject with no initial value.
     */
-  def awaitStartUnderWay(): Unit =
+  def executionAfterStart(): Option[WorkflowExecutionService] = {
     executionQueue.startUnderWay(workflowId).foreach(_.handle((_: Unit, _: Throwable) => ()).join())
+    Option(executionService.getValue)
+  }
 
   /**
     * Starts a run of a request that [[submitExecution]] checked, once the queue admits it.
@@ -392,16 +397,6 @@ class WorkflowService(
       }
 
       val executionStateStore = new ExecutionStateStore()
-      @volatile var execution: WorkflowExecutionService = null
-      // Free the run's slot in the queue once it ends, however it ends. A FAILED that a callback's
-      // error reports while the engine runs on is no end: the engine still holds its resources.
-      executionStateStore.metadataStore.getStateObservable
-        .filter((state: ExecutionMetadataStore) =>
-          ExecutionStateStore.isTerminal(state.state) &&
-            (state.state != FAILED || execution == null || execution.engineStopped)
-        )
-        .firstElement()
-        .subscribe((_: ExecutionMetadataStore) => releaseSlot())
       // assign execution id to find the execution from DB in case the constructor fails.
       executionStateStore.metadataStore.updateState(state =>
         state.withExecutionId(workflowContext.executionId)
@@ -445,7 +440,7 @@ class WorkflowService(
       // recorded by `errorHandler` into the metadata store, whose handler emits a
       // WorkflowErrorEvent that `connectToExecution` forwards.
       try {
-        execution = new WorkflowExecutionService(
+        val execution = new WorkflowExecutionService(
           coordinatorConf,
           workflowContext,
           resultService,

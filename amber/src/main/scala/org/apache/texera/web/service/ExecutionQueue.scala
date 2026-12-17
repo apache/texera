@@ -58,10 +58,9 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     * newer run of `key` replaced, do nothing.
     *
     * Admitted at once, the run starts on the calling thread, after any start of `key` already under
-    * way, and a failure to start is thrown here. Otherwise the run waits in line. Either way the
-    * returned future completes when the run has started, fails with the reason it could not start
-    * after waiting, or is cancelled when the run is cancelled or a newer run of `key` replaced it
-    * before it started.
+    * way; otherwise it waits in line. Either way the returned future completes when the run has
+    * started, fails with the reason it could not start, or is cancelled when the run is cancelled
+    * or a newer run of `key` replaced it before it started.
     */
   def submit(key: K)(start: (() => Unit) => Unit): CompletableFuture[Unit] = {
     val started = new CompletableFuture[Unit]()
@@ -93,12 +92,6 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     removed.isDefined
   }
 
-  /**
-    * Whether `key` has a run in line, or one that was admitted and has not finished starting. Its
-    * workflow's state must stay until then, since the run starts in it.
-    */
-  def isWaiting(key: K): Boolean = synchronized(isInLine(key) || startUnderWay(key).isDefined)
-
   /** Whether `key` has a run in line. */
   def isInLine(key: K): Boolean = synchronized(waiting.contains(key))
 
@@ -108,7 +101,8 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
 
   /**
     * Runs `start` once no other start of `key` is under way, and frees the run's slot again if it
-    * fails to start. A run that a newer run of `key` replaced in the meantime is cancelled instead.
+    * fails to start, failing `started` with the reason. A run that a newer run of `key` replaced in
+    * the meantime is cancelled instead.
     *
     * The wait does not end on an interrupt: a run admitted to the slot of a running one is what
     * tears that one down, so giving up would free the slot while the replaced run goes on. The
@@ -131,16 +125,19 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     }
     try {
       if (current) {
-        try start(() => release(key, started))
-        catch {
-          case error: Throwable =>
-            release(key, started)
-            throw error
-        } finally synchronized {
-          starting -= key
-          notifyAll()
-        }
-        started.complete(())
+        val failure =
+          try {
+            start(() => release(key, started))
+            None
+          } catch {
+            case error: Throwable =>
+              release(key, started)
+              Some(error)
+          } finally synchronized {
+            starting -= key
+            notifyAll()
+          }
+        failure.fold(started.complete(()))(started.completeExceptionally)
       } else started.cancel(false)
     } finally {
       if (interrupted) Thread.currentThread().interrupt()
@@ -173,10 +170,6 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
             (key, entry)
         }
     }
-    next.foreach {
-      case (key, entry) =>
-        try run(key, entry.start, entry.started)
-        catch { case error: Throwable => entry.started.completeExceptionally(error) }
-    }
+    next.foreach { case (key, entry) => run(key, entry.start, entry.started) }
   }
 }

@@ -20,11 +20,27 @@
 package org.apache.texera.web.service
 
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
+import org.scalatest.Assertions.assert
+import org.scalatest.concurrent.Eventually.eventually
+import org.scalatest.concurrent.PatienceConfiguration.{Interval, Timeout}
+import org.scalatest.time.{Millis, Seconds, Span}
 
 object TestQueues {
 
   /** A queue of a test's own, with no limit, so runs a test never finishes hold no global slot. */
   def unlimited(): ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
+
+  /** A queue with a single slot, and the executor that starts a run once that slot frees. */
+  def singleSlot(): (ExecutionQueue[WorkflowIdentity], ManualExecutor) = {
+    val executor = new ManualExecutor
+    (new ExecutionQueue(limit = 1, executor), executor)
+  }
+
+  /** Waits until `thread` is parked, as a thread that waits for a workflow's start is. */
+  def awaitWaiting(thread: Thread): Unit =
+    eventually(Timeout(Span(10, Seconds)), Interval(Span(5, Millis))) {
+      assert(thread.getState == Thread.State.WAITING)
+    }
 }
 
 /** An execution queue whose only slot another workflow's run holds, so the next run waits. */

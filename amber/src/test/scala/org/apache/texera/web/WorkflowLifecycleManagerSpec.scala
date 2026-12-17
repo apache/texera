@@ -240,10 +240,11 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
     // The clean-up fires as the waited run starts, too late to be cancelled, and is armed again
     // because the run is still starting. RUNNING then arrives with nothing armed to cancel, so the
     // next firing finds the run going and no run waiting: it must leave the run alone.
+    val id = "running-after-wait"
     val stateStore = new ExecutionStateStore
     val firstCheck = new AtomicBoolean(true)
     val (manager, cleaned) = managerWithCallback(
-      id = "running-after-wait",
+      id = id,
       hasRunWaiting = () =>
         firstCheck.getAndSet(false) && {
           stateStore.metadataStore.updateState(_.withState(RUNNING))
@@ -251,12 +252,14 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
         }
     )
 
-    manager.registerCleanUpOnStateChange(stateStore)
-    assert(!cleaned.await(3500, TimeUnit.MILLISECONDS), "cleaned up a running workflow")
-    assert(!firstCheck.get, "the clean-up never fired while the run was starting")
+    withInfoLogs(id) { messages =>
+      manager.registerCleanUpOnStateChange(stateStore)
+      awaitMessage(messages, "the workflow is running", seconds = 5)
+      assert(cleaned.getCount == 1, "cleaned up a running workflow")
 
-    stateStore.metadataStore.updateState(_.withState(COMPLETED))
-    assertCleanUpWithin(cleaned, seconds = 5)
+      stateStore.metadataStore.updateState(_.withState(COMPLETED))
+      assertCleanUpWithin(cleaned, seconds = 5)
+    }
   }
 
   it should "cancel cleanup while the workflow is running and resume after completion" in {
