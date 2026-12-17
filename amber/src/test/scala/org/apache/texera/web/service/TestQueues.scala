@@ -21,6 +21,12 @@ package org.apache.texera.web.service
 
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 
+object TestQueues {
+
+  /** A queue of a test's own, with no limit: runs a test never finishes hold none of the global one's slots. */
+  def unlimited(): ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
+}
+
 /** An execution queue whose only slot another workflow's run holds, so the next run waits. */
 final class FullQueue {
   val executor = new ManualExecutor

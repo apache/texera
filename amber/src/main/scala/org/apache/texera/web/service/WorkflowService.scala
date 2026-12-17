@@ -196,10 +196,6 @@ class WorkflowService(
 
   private[service] def hasRunWaiting: Boolean = executionQueue.isWaiting(workflowId)
 
-  // Starts this workflow's runs one at a time. A run that waited starts on the queue's pool while
-  // a newer run, handed its slot, may start on the caller's thread.
-  private val startLock = new Object
-
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
     val subscriptions = stateStore.getAllStores
@@ -242,7 +238,9 @@ class WorkflowService(
     *
     * Admitted at once, the run starts on the calling thread and a failure to start is thrown here,
     * as before the queue existed. Otherwise the run waits, and the returned future completes once
-    * it has started, fails with the reason it could not, or is cancelled if it never starts.
+    * it has started, fails with the reason it could not, or is cancelled if it never starts. A
+    * run admitted at once is cancelled too when a newer run of this workflow replaced it before
+    * the start of an earlier one was over.
     */
   def submitExecution(
       req: WorkflowExecuteRequest,
@@ -250,15 +248,18 @@ class WorkflowService(
       sessionUri: URI
   ): CompletableFuture[Unit] = {
     // Checked before the queue: refused after taking over the slot of this workflow's running run,
-    // the request would free that slot while the run in it goes on.
-    val (user, warehouseName) = checkRequest(req, userOpt)
+    // the request would free that slot while the run in it goes on. uid is NOT NULL in the DB.
+    val user = userOpt.getOrElse(
+      throw new IllegalArgumentException(
+        "Cannot start execution: a user id (uid) is required but none was provided."
+      )
+    )
+    val warehouseName = WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
     // A run that waited starts on another thread; keep it in the caller's trace.
     val callerContext = Context.current()
     executionQueue.submit(workflowId) { release =>
       val scope = callerContext.makeCurrent()
-      try startLock.synchronized(
-        initExecutionService(req, user, warehouseName, sessionUri, release)
-      )
+      try initExecutionService(req, user, warehouseName, sessionUri, release)
       finally scope.close()
     }
   }
@@ -433,20 +434,6 @@ class WorkflowService(
       scope.close()
       span.end()
     }
-  }
-
-  /** The request's user and warehouse name; throws if the request has to be refused. */
-  private def checkRequest(
-      req: WorkflowExecuteRequest,
-      userOpt: Option[User]
-  ): (User, Option[String]) = {
-    // uid is NOT NULL in the DB; fail early here rather than letting the insert fail downstream.
-    val user = userOpt.getOrElse(
-      throw new IllegalArgumentException(
-        "Cannot start execution: a user id (uid) is required but none was provided."
-      )
-    )
-    (user, WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid))
   }
 
   def convertToJson(frontendVersion: String): String = {

@@ -77,8 +77,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.{CompletableFuture, CountDownLatch, TimeUnit}
+import java.util.concurrent.CompletableFuture
 import java.util.UUID
 import scala.collection.mutable.ArrayBuffer
 
@@ -215,8 +214,7 @@ class WorkflowServiceSpec
   private final class TestWorkflowService(
       id: Long,
       cuid: Int = 1,
-      // Its own, unlimited queue: runs that never finish must not hold the process-wide one's slots.
-      queue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
+      queue: ExecutionQueue[WorkflowIdentity] = TestQueues.unlimited()
   ) extends WorkflowService(
         WorkflowIdentity(id),
         computingUnitId = cuid,
@@ -496,6 +494,12 @@ class WorkflowServiceSpec
       computingUnitId = 1,
       warehouseId = None
     )
+
+  private def submit(
+      service: WorkflowService,
+      userOpt: Option[User] = Some(executingUser)
+  ): CompletableFuture[Unit] =
+    service.submitExecution(emptyRequest, userOpt, new URI("vfs:///session"))
 
   private def newExecution(releaseSlot: () => Unit = () => ()): WorkflowExecutionService = {
     new WorkflowExecutionService(
@@ -840,15 +844,10 @@ class WorkflowServiceSpec
     val service = new TestWorkflowService(queueWid.toLong, testCuid, queue)
     val scan = new CSVScanSourceOpDesc()
     scan.setOperatorId("scan-op")
-    val request = WorkflowExecuteRequest(
+    val request = emptyRequest.copy(
       executionName = "queue-spec-run",
-      engineVersion = "test",
       logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(),
-      emailNotificationEnabled = false,
-      computingUnitId = testCuid,
-      warehouseId = None
+      computingUnitId = testCuid
     )
 
     service.submitExecution(request, Some(executingUser), new URI("vfs:///session")).isDone shouldBe
@@ -866,7 +865,7 @@ class WorkflowServiceSpec
     val service = new TestWorkflowService(12L, queue = new FullQueue().queue)
     service.hasRunWaiting shouldBe false
 
-    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    submit(service)
     service.hasRunWaiting shouldBe true
 
     service.cancelQueuedExecution() shouldBe true
@@ -877,10 +876,10 @@ class WorkflowServiceSpec
     // Taken over and then refused, the request would free the slot while the run in it goes on.
     val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, new ManualExecutor)
     val service = new UnfinishedRunWorkflowService(14L, queue)
-    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    submit(service)
 
     val error = intercept[IllegalArgumentException] {
-      service.submitExecution(emptyRequest, None, new URI("vfs:///session"))
+      submit(service, userOpt = None)
     }
     error.getMessage should include("user id")
 
@@ -894,7 +893,7 @@ class WorkflowServiceSpec
     val executor = new ManualExecutor
     val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
     val service = new UnfinishedRunWorkflowService(13L, queue)
-    service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    submit(service)
     var nextStarted = false
     queue.submit(WorkflowIdentity(-3L))(_ => nextStarted = true)
     nextStarted shouldBe false
@@ -925,45 +924,12 @@ class WorkflowServiceSpec
       onStart = () => seen = Option(Context.current().get(probe))
     )
     val scope = Context.current().`with`(probe, "submitter").makeCurrent()
-    try service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    try submit(service)
     finally scope.close()
 
     // Started from the queue on this thread, where the submitter's context is no longer current.
     full.releaseHolder()
     seen shouldBe Some("submitter")
-  }
-
-  it should "start one run of a workflow at a time" in {
-    // A run that waited starts on the queue's pool while a newer run, handed its slot, starts on the
-    // caller's thread. Overlapping, one could publish its execution after the other replaced it.
-    val firstEntered = new CountDownLatch(1)
-    val finishFirst = new CountDownLatch(1)
-    val starts = new AtomicInteger
-    val service = new UnfinishedRunWorkflowService(
-      16L,
-      new ExecutionQueue(0, new ManualExecutor),
-      onStart = () =>
-        if (starts.incrementAndGet() == 1) {
-          firstEntered.countDown()
-          finishFirst.await(10, TimeUnit.SECONDS)
-        }
-    )
-    def submitOnAnotherThread(): CompletableFuture[Unit] =
-      CompletableFuture
-        .supplyAsync(() =>
-          service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
-        )
-        .thenCompose[Unit]((started: CompletableFuture[Unit]) => started)
-
-    val first = submitOnAnotherThread()
-    firstEntered.await(10, TimeUnit.SECONDS) shouldBe true
-    val second = submitOnAnotherThread()
-    Thread.sleep(300)
-    starts.get shouldBe 1
-
-    finishFirst.countDown()
-    CompletableFuture.allOf(first, second).get(10, TimeUnit.SECONDS)
-    starts.get shouldBe 2
   }
 
   it should "record the engine version as a JSON object" in {

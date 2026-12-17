@@ -29,7 +29,8 @@ import scala.collection.mutable
   * A key is a workflow, which has at most one execution in a computing unit, so it holds at most
   * one slot or one place in line. A new run of a workflow takes the place of its previous run:
   * it starts at once in the slot of a running one, which it replaces, and takes the place in line
-  * of a waiting one. Either way the number of running executions does not grow.
+  * of a waiting one. Either way the number of running executions does not grow. A key starts one
+  * run at a time, and a run that a newer one replaced before it could start is cancelled instead.
   *
   * @param limit          the most executions that run at the same time; 0 or less means no limit.
   * @param deferredStarts starts the run at the head of the line once a slot frees. A slot frees
@@ -38,19 +39,17 @@ import scala.collection.mutable
   */
 class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
 
-  /** Identifies one admission, so a replaced run that finishes late cannot free its successor's slot. */
-  private final class Slot
-
   private final case class Waiting(
       start: (() => Unit) => Unit,
       started: CompletableFuture[Unit]
   )
 
-  private val running = mutable.HashMap.empty[K, Slot]
-  // Insertion-ordered; updating an existing key keeps its place. A run stays here until the
-  // moment it starts, so it can be replaced or cancelled until then.
+  // Each admitted run, by the future `submit` returned for it, which tells this run's admission
+  // apart from a newer one: a replaced run that finishes late cannot free its successor's slot.
+  private val running = mutable.HashMap.empty[K, CompletableFuture[Unit]]
+  // Insertion-ordered; updating an existing key keeps its place.
   private val waiting = mutable.LinkedHashMap.empty[K, Waiting]
-  // Runs that left the line for a slot and are being started on `deferredStarts`.
+  // Keys with a start under way.
   private val starting = mutable.HashSet.empty[K]
 
   /**
@@ -60,20 +59,21 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     *
     * Admitted at once, the run starts on the calling thread, and a failure to start is thrown here.
     * Otherwise the returned future completes when the run has started, fails with the reason it
-    * could not, or is cancelled when the run leaves the line without starting.
+    * could not, or is cancelled when the run is cancelled or replaced before it starts.
     */
   def submit(key: K)(start: (() => Unit) => Unit): CompletableFuture[Unit] = {
     val started = new CompletableFuture[Unit]()
     val (admitted, replaced) = synchronized {
       // A free slot goes to the head of the line first, so a newcomer takes it only if none waits.
       if (limit <= 0 || running.contains(key) || (running.size < limit && waiting.isEmpty)) {
-        (Some(admit(key)), None)
+        running(key) = started
+        (true, None)
       } else {
-        (None, waiting.put(key, Waiting(start, started)))
+        (false, waiting.put(key, Waiting(start, started)))
       }
     }
     replaced.foreach(_.started.cancel(false))
-    admitted.foreach(run(key, _, start, started))
+    if (admitted) run(key, start, started)
     started
   }
 
@@ -84,35 +84,50 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     removed.isDefined
   }
 
-  /** Whether `key` has a run in line, or one that left it and has not finished starting yet. */
-  def isWaiting(key: K): Boolean = synchronized(waiting.contains(key) || starting.contains(key))
+  /** Whether `key` has a run in line, or one that was admitted and has not finished starting. */
+  def isWaiting(key: K): Boolean =
+    synchronized(waiting.contains(key) || running.get(key).exists(!_.isDone))
 
-  /** Gives `key` a new slot. Call with the lock held. */
-  private def admit(key: K): Slot = {
-    val slot = new Slot
-    running(key) = slot
-    slot
-  }
-
-  /** Runs `start` in `slot`, and frees the slot again if the run fails to start. */
+  /**
+    * Runs `start` once no other start of `key` is under way, and frees the run's slot again if it
+    * fails to start. A run that a newer run of `key` replaced in the meantime is cancelled instead.
+    */
   private def run(
       key: K,
-      slot: Slot,
       start: (() => Unit) => Unit,
       started: CompletableFuture[Unit]
   ): Unit = {
-    try start(() => release(key, slot))
+    val current =
+      try synchronized {
+        while (starting.contains(key)) wait()
+        val current = running.get(key).contains(started)
+        if (current) starting += key
+        current
+      } catch {
+        case interrupted: InterruptedException =>
+          // The run will not start, so it must not keep the slot it was admitted to.
+          release(key, started)
+          throw interrupted
+      }
+    if (!current) {
+      started.cancel(false)
+      return
+    }
+    try start(() => release(key, started))
     catch {
       case error: Throwable =>
-        release(key, slot)
+        release(key, started)
         throw error
+    } finally synchronized {
+      starting -= key
+      notifyAll()
     }
     started.complete(())
   }
 
-  private def release(key: K, slot: Slot): Unit = {
+  private def release(key: K, started: CompletableFuture[Unit]): Unit = {
     val someoneWaits = synchronized {
-      running.get(key).contains(slot) && {
+      running.get(key).contains(started) && {
         running.remove(key)
         waiting.nonEmpty
       }
@@ -128,15 +143,14 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
         waiting.headOption.map {
           case (key, entry) =>
             waiting.remove(key)
-            starting += key
-            (key, admit(key), entry)
+            running(key) = entry.started
+            (key, entry)
         }
     }
     next.foreach {
-      case (key, slot, entry) =>
-        try run(key, slot, entry.start, entry.started)
+      case (key, entry) =>
+        try run(key, entry.start, entry.started)
         catch { case error: Throwable => entry.started.completeExceptionally(error) }
-        finally synchronized(starting -= key)
     }
   }
 }

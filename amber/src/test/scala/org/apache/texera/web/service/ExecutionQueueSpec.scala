@@ -22,8 +22,16 @@ package org.apache.texera.web.service
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.{CompletableFuture, ExecutionException, Executors, TimeUnit}
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.concurrent.{
+  CompletableFuture,
+  ConcurrentLinkedQueue,
+  CountDownLatch,
+  ExecutionException,
+  Executors,
+  TimeUnit
+}
+import scala.jdk.CollectionConverters._
 import scala.collection.mutable
 
 /**
@@ -52,6 +60,15 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   private def queue(limit: Int): (ExecutionQueue[String], ManualExecutor, Runs) = {
     val executor = new ManualExecutor
     (new ExecutionQueue[String](limit, executor), executor, new Runs)
+  }
+
+  /** Waits until `thread` is parked, as a start that waits for its workflow's other start is. */
+  private def awaitWaiting(thread: Thread): Unit = {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (thread.getState != Thread.State.WAITING && System.nanoTime() < deadline) {
+      Thread.sleep(5)
+    }
+    thread.getState shouldBe Thread.State.WAITING
   }
 
   "ExecutionQueue" should "start runs at once, on the calling thread, while under its limit" in {
@@ -165,6 +182,77 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     runs.started shouldBe Seq("a", "b2")
     b1.isCancelled shouldBe true
     b2.isDone shouldBe true
+  }
+
+  it should "start one run of a workflow at a time, skipping one that a newer run replaced" in {
+    // A run that waited starts on the pool while a newer run of its workflow, handed its slot,
+    // starts on the caller's thread. Overlapping, the older one could publish its execution after
+    // the newer one, or replace it.
+    val q = new ExecutionQueue[String](limit = 0, new ManualExecutor)
+    val firstEntered = new CountDownLatch(1)
+    val finishFirst = new CountDownLatch(1)
+    val started = new ConcurrentLinkedQueue[String]()
+
+    def submitOnNewThread(name: String): (Thread, AtomicReference[CompletableFuture[Unit]]) = {
+      val future = new AtomicReference[CompletableFuture[Unit]]()
+      val thread = new Thread(() =>
+        future.set(q.submit("w") { _ =>
+          started.add(name)
+          if (name == "first") {
+            firstEntered.countDown()
+            finishFirst.await(10, TimeUnit.SECONDS)
+          }
+        })
+      )
+      thread.start()
+      (thread, future)
+    }
+
+    val (first, _) = submitOnNewThread("first")
+    firstEntered.await(10, TimeUnit.SECONDS) shouldBe true
+    val (second, secondFuture) = submitOnNewThread("second")
+    awaitWaiting(second)
+    val (third, thirdFuture) = submitOnNewThread("third")
+    awaitWaiting(third)
+    started.asScala.toSeq shouldBe Seq("first")
+
+    finishFirst.countDown()
+    Seq(first, second, third).foreach(_.join(10000))
+    started.asScala.toSeq shouldBe Seq("first", "third")
+    secondFuture.get.isCancelled shouldBe true
+    thirdFuture.get.isCancelled shouldBe false
+    thirdFuture.get.isDone shouldBe true
+  }
+
+  it should "not keep the slot of a run interrupted while it waits for its workflow's other start" in {
+    val q = new ExecutionQueue[String](limit = 1, new ManualExecutor)
+    val firstEntered = new CountDownLatch(1)
+    val finishFirst = new CountDownLatch(1)
+    val first = new Thread(() =>
+      q.submit("w") { _ =>
+        firstEntered.countDown()
+        finishFirst.await(10, TimeUnit.SECONDS)
+      }
+    )
+    first.start()
+    firstEntered.await(10, TimeUnit.SECONDS) shouldBe true
+    val thrown = new AtomicReference[Throwable]()
+    val second = new Thread(() =>
+      try q.submit("w")(_ => ())
+      catch { case error: Throwable => thrown.set(error) }
+    )
+    second.start()
+    awaitWaiting(second)
+
+    second.interrupt()
+    second.join(10000)
+    thrown.get shouldBe an[InterruptedException]
+    finishFirst.countDown()
+    first.join(10000)
+
+    // The slot is free: the interrupted run gave it up, and the run it replaced no longer holds it.
+    q.isWaiting("w") shouldBe false
+    q.submit("other")(_ => ()).isDone shouldBe true
   }
 
   it should "never run more than its limit at once while many threads submit and finish runs" in {

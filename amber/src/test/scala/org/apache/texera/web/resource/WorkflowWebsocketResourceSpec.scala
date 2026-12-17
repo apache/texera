@@ -49,10 +49,10 @@ import org.apache.texera.web.model.websocket.request.{
 import org.apache.texera.web.model.websocket.response.ModifyLogicResponse
 import org.apache.texera.web.service.{
   ExecutionQueue,
-  FullQueue,
   ExecutionReconfigurationService,
   ExecutionResultService,
-  ManualExecutor,
+  FullQueue,
+  TestQueues,
   WorkflowExecutionService,
   WorkflowService
 }
@@ -234,8 +234,7 @@ class WorkflowWebsocketResourceSpec
     */
   private class TestWorkflowService(
       id: Long,
-      // Its own, unlimited queue: runs that never finish must not hold the process-wide one's slots.
-      queue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
+      queue: ExecutionQueue[WorkflowIdentity] = TestQueues.unlimited()
   ) extends WorkflowService(WorkflowIdentity(id), 1, 10, queue) {
     var initCalls: List[(WorkflowExecuteRequest, User, URI)] = Nil
 
