@@ -500,6 +500,17 @@ class ResultResourceSpec extends DatabaseFlatSpec() {
     narrowed.get("table").get(0) shouldBe mapper.readTree("""{"first_name":"first-0"}""")
   }
 
+  it should "return no columns and the full row count for a zero column limit" in {
+    val eid = executionWithResults()
+
+    val page = getJson(owner, pagesPath(eid), "columnLimit" -> 0)
+
+    columnNames(page) shouldBe empty
+    (0 until page.get("table").size).map(page.get("table").get) shouldBe
+      Seq.fill(10)(mapper.readTree("{}"))
+    page.get("rowCount").asLong shouldBe 25
+  }
+
   it should "search the columns ignoring case, before the offset and limit" in {
     val eid = executionWithResults()
 
