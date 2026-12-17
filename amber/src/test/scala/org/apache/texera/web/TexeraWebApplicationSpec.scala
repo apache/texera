@@ -187,7 +187,7 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     // All three FileAssetsBundle arguments, not just the uriPath. With only the mapping asserted,
     // the source directory and the index file are free -- point the bundle at a directory that
     // does not exist and the servlet is still registered at "/*", it just serves nothing, while
-    // this test's name still claims it serves the frontend from the filesystem.
+    // this test's name still claims it serves the built Angular frontend.
     servlets("/*").getIndexFile shouldBe "index.html"
     resourcePathOf(servlets("/*")) should include("frontend/dist")
   }
