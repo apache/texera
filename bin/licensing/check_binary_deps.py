@@ -17,11 +17,12 @@
 # under the License.
 
 """Diff actually-bundled deps against LICENSE-binary for one ecosystem
-(jar | npm | agent-npm | python). Exits non-zero on drift.
+(jar | npm | react-npm | agent-npm | python). Exits non-zero on drift.
 
 Usage:
   check_binary_deps.py jar       <dist-lib-dir-1> [<dist-lib-dir-2> ...]
   check_binary_deps.py npm       <path-to-frontend-3rdpartylicenses.json>
+  check_binary_deps.py react-npm <path-to-frontend-react-3rdpartylicenses.json>
   check_binary_deps.py agent-npm <path-to-agent-service-3rdpartylicenses.json>
   check_binary_deps.py python    <path-to-pip-licenses.csv>
 
@@ -56,13 +57,23 @@ PER_MODULE_LICENSE_BINARIES: list[str] = [
     "amber/LICENSE-binary-java",
     "amber/LICENSE-binary-python",
     "frontend/LICENSE-binary",
+    "frontend-react/LICENSE-binary",
     "agent-service/LICENSE-binary",
 ]
+
+# Maps each npm bundle kind to its label; matching ECO_HEADERS must appear in
+# concat_license_binary.SUBSECTION_ORDER.
+NPM_BUNDLES = {
+    "npm":       "npm packages",
+    "react-npm": "frontend-react npm packages",
+    "agent-npm": "agent-service npm packages",
+}
 
 # Primary requirement files used to mark deps as "direct" (vs. transitive).
 PRIMARY_REQUIREMENTS = {
     "python":    ["amber/requirements.txt", "amber/operator-requirements.txt"],
     "npm":       ["frontend/package.json"],
+    "react-npm": ["frontend-react/package.json"],
     "agent-npm": ["agent-service/package.json"],
     # All SBT files in the repo are scanned for libraryDependencies entries.
 }
@@ -102,13 +113,15 @@ ECO_HEADERS = {
     "jar":       "Scala/Java jars:",
     "python":    "Python packages:",
     "npm":       "Angular / npm packages",
+    "react-npm": "React / npm packages",
     "agent-npm": "Agent service npm packages",
 }
 
 # Used to point the user at a concrete file in the failure report when --license-binary is
-# not passed (npm / agent-npm / python CI invocations don't pass it).
+# not passed (the npm bundles' and python's CI invocations don't pass it).
 DEFAULT_TARGET_FILE = {
     "npm":       "frontend/LICENSE-binary",
+    "react-npm": "frontend-react/LICENSE-binary",
     "agent-npm": "agent-service/LICENSE-binary",
     "python":    "amber/LICENSE-binary-python",
     "jar":       "amber/LICENSE-binary-java",
@@ -230,7 +243,7 @@ def parse_prose(path: Path, ecosystem: str) -> set[str]:
             m = JAR_BULLET.match(raw)
             if m:
                 claims.add(m.group(1))
-        elif ecosystem in ("npm", "agent-npm"):
+        elif ecosystem in NPM_BUNDLES:
             m = NPM_BULLET.match(raw)
             if m:
                 claims.add(f"{m.group(1)}@{m.group(2)}")
@@ -263,9 +276,11 @@ def collect_jars(lib_dirs) -> set[str]:
 def collect_npm(path: Path) -> tuple[set[str], dict[str, str]]:
     """3rdpartylicenses.json emitted by license-webpack-plugin (configured in
     frontend/custom-webpack.config.js): a JSON array of {name, version, license}
-    entries scoped to the actual webpack bundle. Returns (items, licenses)
-    where items is the set of '<name>@<version>' keys and licenses maps each
-    key to its declared license string (when present)."""
+    entries scoped to the actual webpack bundle. Vite's build.license (configured
+    in frontend-react/vite.config.ts) writes the same shape using 'identifier'
+    instead of 'license'. Returns (items, licenses) where items is the set of
+    '<name>@<version>' keys and licenses maps each key to its declared license
+    string (when present)."""
     data = json.loads(path.read_text())
     items: set[str] = set()
     licenses: dict[str, str] = {}
@@ -276,7 +291,7 @@ def collect_npm(path: Path) -> tuple[set[str], dict[str, str]]:
             continue
         key = f"{name}@{version}"
         items.add(key)
-        lic = e.get('license')
+        lic = e.get('license') or e.get('identifier')
         if isinstance(lic, str) and lic.strip():
             licenses[key] = lic.strip()
     return items, licenses
@@ -563,7 +578,7 @@ def diff_jars(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=["jar", "npm", "agent-npm", "python"])
+    ap.add_argument("kind", choices=["jar", *NPM_BUNDLES, "python"])
     ap.add_argument("inputs", nargs="+")
     ap.add_argument(
         "--license-binary",
@@ -608,26 +623,16 @@ def main() -> int:
             print(f"OK: {len(reality)} JVM jars match LICENSE-binary.")
         return rc
 
-    if args.kind == "npm":
-        claimed = parse_prose(lb, "npm")
+    if args.kind in NPM_BUNDLES:
+        label = NPM_BUNDLES[args.kind]
+        claimed = parse_prose(lb, args.kind)
         reality, lic_map = collect_npm(Path(args.inputs[0]))
-        direct = load_direct_npm("frontend/package.json")
+        direct = load_direct_npm(PRIMARY_REQUIREMENTS[args.kind][0])
         added, stale, dd, dt = diff_simple(_index_npm(claimed), _index_npm(reality), direct, joiner="@")
-        rc = report(added, stale, dd, dt, "npm packages", "npm",
+        rc = report(added, stale, dd, dt, label, args.kind,
                     args.ignore_transitive_version, licenses=lic_map, target_file=target_file)
         if rc == 0:
-            print(f"OK: {len(reality)} npm packages match LICENSE-binary.")
-        return rc
-
-    if args.kind == "agent-npm":
-        claimed = parse_prose(lb, "agent-npm")
-        reality, lic_map = collect_npm(Path(args.inputs[0]))
-        direct = load_direct_npm("agent-service/package.json")
-        added, stale, dd, dt = diff_simple(_index_npm(claimed), _index_npm(reality), direct, joiner="@")
-        rc = report(added, stale, dd, dt, "agent-service npm packages", "agent-npm",
-                    args.ignore_transitive_version, licenses=lic_map, target_file=target_file)
-        if rc == 0:
-            print(f"OK: {len(reality)} agent-service npm packages match LICENSE-binary.")
+            print(f"OK: {len(reality)} {label} match LICENSE-binary.")
         return rc
 
     if args.kind == "python":

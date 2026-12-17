@@ -20,6 +20,7 @@
 package org.apache.texera.web.resource
 
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
+import com.sun.net.httpserver.HttpServer
 import kong.unirest.{
   Client,
   Headers,
@@ -35,7 +36,9 @@ import org.scalatest.BeforeAndAfterEach
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.{ByteArrayInputStream, InputStream, InputStreamReader}
+import java.net.{Inet6Address, InetAddress, InetSocketAddress, UnknownHostException}
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.{Function => JFunction}
 import javax.ws.rs.core.Response
 import scala.collection.mutable
@@ -46,9 +49,12 @@ import scala.jdk.CollectionConverters._
   * caching, and filesystem behavior of the resource.
   *
   * The HF Hub URLs are hard-coded in the resource, so the upstream calls are
-  * exercised by swapping Unirest's global HTTP client for an in-process stub
-  * (`StubClient` below) that serves canned responses and records the outgoing
-  * requests. Nothing in this suite touches the network.
+  * exercised by swapping Unirest's HTTP clients (the global one and the media
+  * proxy's own instance) for an in-process stub (`StubClient` below) that
+  * serves canned responses and records the outgoing requests. Media-host DNS
+  * lookups go through a fake resolver. Nothing in this suite leaves the
+  * machine: the one test that exercises the real HTTP client talks to a
+  * loopback server.
   */
 class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
 
@@ -56,6 +62,7 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
 
   private val mapper = new ObjectMapper()
   private var resource: HuggingFaceModelResource = _
+  private val realMediaHostResolver = resolveMediaHost
 
   override def beforeEach(): Unit = {
     resource = new HuggingFaceModelResource()
@@ -67,9 +74,11 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
   override def afterEach(): Unit = {
     modelCache.invalidateAll()
     taskCache.invalidateAll()
-    // Drop any stub HTTP client this test installed so the global Unirest
-    // config never leaks between tests.
+    // Drop any stub HTTP client or fake resolver this test installed so
+    // neither leaks between tests.
     Unirest.config().reset()
+    mediaProxyHttp.config().reset()
+    resolveMediaHost = realMediaHostResolver
   }
 
   // Helper: read a Response's string entity (assumes the body is a String).
@@ -94,220 +103,188 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
   // sanitizeToken
   // ────────────────────────────────────────────────────────────────────────
 
-  test("sanitizeToken returns empty string when input is null") {
-    assert(sanitizeToken(null) == "")
-  }
-
-  test("sanitizeToken returns empty string when input is empty") {
-    assert(sanitizeToken("") == "")
-  }
-
-  test("sanitizeToken returns empty string when input is whitespace only") {
-    assert(sanitizeToken("   ") == "")
-    assert(sanitizeToken("\t\n") == "")
-  }
-
-  test("sanitizeToken trims surrounding whitespace") {
-    assert(sanitizeToken("  hf_abc123  ") == "hf_abc123")
-  }
-
-  test("sanitizeToken preserves a valid token unchanged") {
-    assert(sanitizeToken("hf_abc123XYZ") == "hf_abc123XYZ")
-  }
-
-  test("sanitizeToken preserves tokens containing special characters") {
-    assert(sanitizeToken("abc-xyz_123.45") == "abc-xyz_123.45")
+  Seq[(String, Seq[(String, String)])](
+    "returns empty string when input is null" -> Seq((null, "")),
+    "returns empty string when input is empty" -> Seq("" -> ""),
+    "returns empty string when input is whitespace only" -> Seq("   " -> "", "\t\n" -> ""),
+    "trims surrounding whitespace" -> Seq("  hf_abc123  " -> "hf_abc123"),
+    "preserves a valid token unchanged" -> Seq("hf_abc123XYZ" -> "hf_abc123XYZ"),
+    "preserves tokens containing special characters" -> Seq("abc-xyz_123.45" -> "abc-xyz_123.45")
+  ).foreach {
+    case (name, cases) =>
+      test(s"sanitizeToken $name") {
+        cases.foreach { case (input, expected) => assert(sanitizeToken(input) == expected) }
+      }
   }
 
   // ────────────────────────────────────────────────────────────────────────
   // isAllowedMediaHost — SSRF allowlist
   // ────────────────────────────────────────────────────────────────────────
 
-  test("isAllowedMediaHost rejects null host") {
-    assert(!isAllowedMediaHost(null))
+  Seq[(String, Boolean, Seq[String])](
+    ("rejects null host", false, Seq(null)),
+    ("rejects empty host", false, Seq("")),
+    ("accepts exact match on huggingface.co", true, Seq("huggingface.co")),
+    (
+      "accepts HF Hub CDN subdomains",
+      true,
+      Seq("cdn-uploads.huggingface.co", "cdn-lfs.huggingface.co")
+    ),
+    ("is case-insensitive", true, Seq("HUGGINGFACE.CO", "Cdn-LFS.HuggingFace.co")),
+    ("accepts fal.media and its subdomains", true, Seq("fal.media", "v3b.fal.media")),
+    (
+      "accepts replicate.delivery and its subdomains",
+      true,
+      Seq("replicate.delivery", "cdn.replicate.delivery")
+    ),
+    ("accepts replicate.com and its subdomains", true, Seq("replicate.com", "api.replicate.com")),
+    // The critical security cases: evilhuggingface.co must NOT match huggingface.co.
+    (
+      "rejects lookalike domains (leading-dot guard)",
+      false,
+      Seq("evilhuggingface.co", "notfal.media", "xreplicate.com")
+    ),
+    ("rejects unrelated public domains", false, Seq("google.com", "example.org")),
+    ("rejects localhost", false, Seq("localhost", "LOCALHOST")),
+    ("rejects loopback IPs", false, Seq("127.0.0.1", "0.0.0.0")),
+    ("rejects private IP ranges", false, Seq("10.0.0.1", "192.168.1.1", "172.16.0.1")),
+    ("rejects cloud metadata IP", false, Seq("169.254.169.254")),
+    (
+      "accepts hf.co and its subdomains (Hub file downloads redirect there)",
+      true,
+      Seq("hf.co", "us.aws.cdn.hf.co", "cas-bridge.xethub.hf.co")
+    ),
+    ("rejects hf.co lookalikes (leading-dot guard)", false, Seq("evilhf.co", "hf.co.evil.com"))
+  ).foreach {
+    case (name, allowed, hosts) =>
+      test(s"isAllowedMediaHost $name") {
+        hosts.foreach(host => assert(isAllowedMediaHost(host) == allowed, s"host $host"))
+      }
   }
 
-  test("isAllowedMediaHost rejects empty host") {
-    assert(!isAllowedMediaHost(""))
+  // ────────────────────────────────────────────────────────────────────────
+  // isPublicAddress — what a media host may resolve to
+  // ────────────────────────────────────────────────────────────────────────
+
+  // Parsing an IP literal never touches DNS.
+  private def ip(literal: String): InetAddress = InetAddress.getByName(literal)
+
+  private def assertAllPublic(literals: String*): Unit =
+    literals.foreach(a => assert(isPublicAddress(ip(a)), s"$a should be public"))
+
+  private def assertNonePublic(literals: String*): Unit =
+    literals.foreach(a => assert(!isPublicAddress(ip(a)), s"$a should not be public"))
+
+  test("isPublicAddress accepts globally routable IPv4 and IPv6 addresses") {
+    assertAllPublic("8.8.8.8", "1.1.1.1", "13.32.0.1", "2606:4700:4700::1111", "2a00:1450:4001::1")
   }
 
-  test("isAllowedMediaHost accepts exact match on huggingface.co") {
-    assert(isAllowedMediaHost("huggingface.co"))
+  test("isPublicAddress accepts addresses just outside the non-public ranges") {
+    assertAllPublic("172.15.255.255", "172.32.0.0", "100.63.255.255", "100.128.0.0", "11.0.0.0")
   }
 
-  test("isAllowedMediaHost accepts HF Hub CDN subdomains") {
-    assert(isAllowedMediaHost("cdn-uploads.huggingface.co"))
-    assert(isAllowedMediaHost("cdn-lfs.huggingface.co"))
+  test("isPublicAddress rejects loopback and unspecified addresses") {
+    assertNonePublic("127.0.0.1", "127.255.255.254", "0.0.0.0", "::1", "::")
   }
 
-  test("isAllowedMediaHost is case-insensitive") {
-    assert(isAllowedMediaHost("HUGGINGFACE.CO"))
-    assert(isAllowedMediaHost("Cdn-LFS.HuggingFace.co"))
+  test("isPublicAddress rejects the RFC 1918 private ranges") {
+    assertNonePublic("10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1")
   }
 
-  test("isAllowedMediaHost accepts fal.media and its subdomains") {
-    assert(isAllowedMediaHost("fal.media"))
-    assert(isAllowedMediaHost("v3b.fal.media"))
+  test("isPublicAddress rejects link-local addresses, including the cloud metadata endpoint") {
+    assertNonePublic("169.254.169.254", "169.254.0.1", "fe80::1")
   }
 
-  test("isAllowedMediaHost accepts replicate.delivery and its subdomains") {
-    assert(isAllowedMediaHost("replicate.delivery"))
-    assert(isAllowedMediaHost("cdn.replicate.delivery"))
+  test("isPublicAddress rejects the shared address space (100.64.0.0/10)") {
+    // 100.100.100.200 is Alibaba Cloud's metadata endpoint.
+    assertNonePublic("100.64.0.1", "100.100.100.200", "100.127.255.255")
   }
 
-  test("isAllowedMediaHost accepts replicate.com and its subdomains") {
-    assert(isAllowedMediaHost("replicate.com"))
-    assert(isAllowedMediaHost("api.replicate.com"))
+  test(
+    "isPublicAddress rejects IPv6 unique-local addresses, including AWS's IPv6 metadata endpoint"
+  ) {
+    assertNonePublic("fc00::1", "fd00::1", "fd00:ec2::254")
   }
 
-  test("isAllowedMediaHost rejects lookalike domains (leading-dot guard)") {
-    // The critical security test: evilhuggingface.co must NOT match huggingface.co.
-    assert(!isAllowedMediaHost("evilhuggingface.co"))
-    assert(!isAllowedMediaHost("notfal.media"))
-    assert(!isAllowedMediaHost("xreplicate.com"))
+  test("isPublicAddress rejects multicast, reserved and documentation ranges") {
+    assertNonePublic(
+      "224.0.0.1",
+      "239.255.255.250",
+      "240.0.0.1",
+      "255.255.255.255",
+      "192.0.2.1",
+      "198.51.100.1",
+      "203.0.113.1",
+      "198.18.0.1",
+      "ff02::1",
+      "2001:db8::1"
+    )
   }
 
-  test("isAllowedMediaHost rejects unrelated public domains") {
-    assert(!isAllowedMediaHost("google.com"))
-    assert(!isAllowedMediaHost("example.org"))
-  }
-
-  test("isAllowedMediaHost rejects localhost") {
-    assert(!isAllowedMediaHost("localhost"))
-    assert(!isAllowedMediaHost("LOCALHOST"))
-  }
-
-  test("isAllowedMediaHost rejects loopback IPs") {
-    assert(!isAllowedMediaHost("127.0.0.1"))
-    assert(!isAllowedMediaHost("0.0.0.0"))
-  }
-
-  test("isAllowedMediaHost rejects private IP ranges") {
-    assert(!isAllowedMediaHost("10.0.0.1"))
-    assert(!isAllowedMediaHost("192.168.1.1"))
-    assert(!isAllowedMediaHost("172.16.0.1"))
-  }
-
-  test("isAllowedMediaHost rejects cloud metadata IP") {
-    assert(!isAllowedMediaHost("169.254.169.254"))
+  test("isPublicAddress judges an IPv4 address embedded in IPv6 by the IPv4 address") {
+    // getByName unwraps ::ffff:a.b.c.d to IPv4, so build the IPv6 form directly.
+    val mappedLoopback =
+      Inet6Address.getByAddress(
+        null,
+        Array[Byte](0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 127, 0, 0, 1),
+        -1
+      )
+    assert(!isPublicAddress(mappedLoopback))
+    assertNonePublic("::7f00:1", "64:ff9b::a00:1") // IPv4-compatible 127.0.0.1; NAT64 to 10.0.0.1
+    assertAllPublic("64:ff9b::808:808") // NAT64 to 8.8.8.8
   }
 
   // ────────────────────────────────────────────────────────────────────────
   // errorJson — JSON escaping
   // ────────────────────────────────────────────────────────────────────────
 
-  test("errorJson produces well-formed JSON for a simple message") {
-    val out = errorJson("Failed to fetch models.")
-    val node = mapper.readTree(out)
-    assert(node.get("error").asText() == "Failed to fetch models.")
-  }
-
-  test("errorJson escapes double quotes in the message") {
-    val out = errorJson("She said \"hi\"")
-    // Must round-trip cleanly back to the original — Jackson handled the escaping.
-    val node = mapper.readTree(out)
-    assert(node.get("error").asText() == "She said \"hi\"")
-  }
-
-  test("errorJson escapes backslashes in the message") {
-    val out = errorJson("path C:\\Users\\evil")
-    val node = mapper.readTree(out)
-    assert(node.get("error").asText() == "path C:\\Users\\evil")
-  }
-
-  test("errorJson escapes newlines and tabs in the message") {
-    val out = errorJson("line1\nline2\tindented")
-    val node = mapper.readTree(out)
-    assert(node.get("error").asText() == "line1\nline2\tindented")
-  }
-
-  test("errorJson handles empty message") {
-    val out = errorJson("")
-    val node = mapper.readTree(out)
-    assert(node.get("error").asText() == "")
+  // Each message must round-trip cleanly back to the original: Jackson handled the escaping.
+  Seq(
+    "produces well-formed JSON for a simple message" -> "Failed to fetch models.",
+    "escapes double quotes in the message" -> "She said \"hi\"",
+    "escapes backslashes in the message" -> "path C:\\Users\\evil",
+    "escapes newlines and tabs in the message" -> "line1\nline2\tindented",
+    "handles empty message" -> ""
+  ).foreach {
+    case (name, message) =>
+      test(s"errorJson $name") {
+        assert(mapper.readTree(errorJson(message)).get("error").asText() == message)
+      }
   }
 
   // ────────────────────────────────────────────────────────────────────────
   // proxyRemoteMedia — input validation & SSRF
   // ────────────────────────────────────────────────────────────────────────
 
-  test("proxyRemoteMedia returns 400 for null URL") {
-    val response = resource.proxyRemoteMedia(null)
-    assert(response.getStatus == 400)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia returns 400 for empty URL") {
-    val response = resource.proxyRemoteMedia("")
-    assert(response.getStatus == 400)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia returns 400 for whitespace URL") {
-    val response = resource.proxyRemoteMedia("   ")
-    assert(response.getStatus == 400)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects file:// URLs") {
-    val response = resource.proxyRemoteMedia("file:///etc/passwd")
-    assert(response.getStatus == 400)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects ftp:// URLs") {
-    val response = resource.proxyRemoteMedia("ftp://example.com/data")
-    assert(response.getStatus == 400)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects javascript: URLs") {
-    val response = resource.proxyRemoteMedia("javascript:alert(1)")
-    assert(response.getStatus == 400)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects localhost via SSRF allowlist (403)") {
-    val response = resource.proxyRemoteMedia("http://localhost:8080/admin")
-    assert(response.getStatus == 403)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects 127.0.0.1 via SSRF allowlist (403)") {
-    val response = resource.proxyRemoteMedia("http://127.0.0.1:9200/_cat/indices")
-    assert(response.getStatus == 403)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects AWS metadata IP via SSRF allowlist (403)") {
-    val response =
-      resource.proxyRemoteMedia("http://169.254.169.254/latest/meta-data/iam/")
-    assert(response.getStatus == 403)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects private IP ranges via SSRF allowlist (403)") {
-    val response = resource.proxyRemoteMedia("http://10.0.0.5/admin")
-    assert(response.getStatus == 403)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects lookalike huggingface domain (leading-dot guard)") {
-    val response = resource.proxyRemoteMedia("https://evilhuggingface.co/payload")
-    assert(response.getStatus == 403)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects arbitrary public domains not on the allowlist") {
-    val response = resource.proxyRemoteMedia("https://example.com/anything")
-    assert(response.getStatus == 403)
-    assertErrorBody(response)
-  }
-
-  test("proxyRemoteMedia rejects URLs with missing host") {
-    val response = resource.proxyRemoteMedia("http:///no-host-here")
-    assert(response.getStatus == 403)
-    assertErrorBody(response)
+  Seq[(String, String, Int)](
+    ("returns 400 for null URL", null, 400),
+    ("returns 400 for empty URL", "", 400),
+    ("returns 400 for whitespace URL", "   ", 400),
+    ("rejects file:// URLs", "file:///etc/passwd", 400),
+    ("rejects ftp:// URLs", "ftp://example.com/data", 400),
+    ("rejects javascript: URLs", "javascript:alert(1)", 400),
+    ("rejects localhost via SSRF allowlist (403)", "http://localhost:8080/admin", 403),
+    ("rejects 127.0.0.1 via SSRF allowlist (403)", "http://127.0.0.1:9200/_cat/indices", 403),
+    (
+      "rejects AWS metadata IP via SSRF allowlist (403)",
+      "http://169.254.169.254/latest/meta-data/iam/",
+      403
+    ),
+    ("rejects private IP ranges via SSRF allowlist (403)", "http://10.0.0.5/admin", 403),
+    (
+      "rejects lookalike huggingface domain (leading-dot guard)",
+      "https://evilhuggingface.co/payload",
+      403
+    ),
+    ("rejects arbitrary public domains not on the allowlist", "https://example.com/anything", 403),
+    ("rejects URLs with missing host", "http:///no-host-here", 403)
+  ).foreach {
+    case (name, url, status) =>
+      test(s"proxyRemoteMedia $name") {
+        val response = resource.proxyRemoteMedia(url)
+        assert(response.getStatus == status)
+        assertErrorBody(response)
+      }
   }
 
   // ────────────────────────────────────────────────────────────────────────
@@ -496,16 +473,37 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
     override def registerShutdownHook(): Unit = ()
   }
 
-  /** Install a stub HTTP client for the duration of `body`. */
+  /** A public address for the fake resolver to hand back by default. */
+  private val publicAddress = InetAddress.getByName("8.8.8.8")
+
+  /**
+    * Install a stub HTTP client, on both the global Unirest config and the
+    * media proxy's own instance, for the duration of `body`. Media hosts
+    * resolve to a public address unless the test sets `resolveMediaHost`.
+    */
   private def withStubClient[A](handler: StubRequest => StubHttpResponse)(
       body: StubClient => A
   ): A = {
     val client = new StubClient(handler)
     Unirest.config().reset()
     Unirest.config().httpClient(client)
+    mediaProxyHttp.config().reset()
+    mediaProxyHttp.config().httpClient(client)
+    resolveMediaHost = _ => Seq(publicAddress)
     try body(client)
-    finally Unirest.config().reset()
+    finally {
+      Unirest.config().reset()
+      mediaProxyHttp.config().reset()
+      resolveMediaHost = realMediaHostResolver
+    }
   }
+
+  /**
+    * Whether `url` has `param` (`name=value`) as a whole query parameter, so that
+    * `limit=1000` does not pass for `limit=1` or `limit=100`.
+    */
+  private def hasQueryParam(url: String, param: String): Boolean =
+    url.split("[?&]").contains(param)
 
   /** A raw HF model payload; omitted fields exercise the defaulting branches. */
   private def hfModel(
@@ -599,7 +597,7 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
     assert(url.contains("filter=image-classification"))
     assert(url.contains("sort=downloads"))
     assert(url.contains("direction=-1"))
-    assert(url.contains("limit=100"))
+    assert(hasQueryParam(url, "limit=100"), url)
     assert(url.contains("inference=warm"))
     // Leading/trailing whitespace is trimmed; the inner space is URL-encoded.
     assert(url.contains("search=res%20net") || url.contains("search=res+net"), url)
@@ -703,7 +701,7 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
 
     assert(client.requests.size == 1)
     val url = client.urls.head
-    assert(url.contains("limit=1000"), s"browse mode uses the page size, got $url")
+    assert(hasQueryParam(url, "limit=1000"), s"browse mode uses the page size, got $url")
     assert(url.contains("inference=warm"))
     assert(!url.contains("search="))
   }
@@ -874,7 +872,7 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
     val probe = client.urls.find(_ != tasksUrl).getOrElse(fail("no model probe was issued"))
     assert(probe.contains("pipeline_tag=summarization"))
     assert(probe.contains("filter=summarization"))
-    assert(probe.contains("limit=1"))
+    assert(hasQueryParam(probe, "limit=1"), probe)
     assert(probe.contains("inference=warm"))
   }
 
@@ -962,80 +960,70 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
 
   private val allowedMediaUrl = "https://cdn-lfs.huggingface.co/generated/image.png"
 
-  test("proxyRemoteMedia returns the upstream bytes and content type for an allowlisted host") {
-    val payload = "PNG-fake-image-bytes".getBytes(StandardCharsets.UTF_8)
-    val client = withStubClient(_ => bytesResponse(payload, "image/png")) { c =>
-      val response = resource.proxyRemoteMedia(allowedMediaUrl)
-      assert(response.getStatus == 200)
-      assert(entityBytes(response).sameElements(payload))
-      assert(response.getMediaType.toString == "image/png")
-      c
+  /**
+    * Proxy `url` through a stub upstream that answers from `handler`, with media hosts resolved by
+    * `resolve`, and return the response together with the stub that recorded the requests.
+    */
+  private def proxyViaStub(
+      handler: StubRequest => StubHttpResponse,
+      url: String = allowedMediaUrl,
+      resolve: String => Seq[InetAddress] = _ => Seq(publicAddress)
+  ): (Response, StubClient) =
+    withStubClient(handler) { client =>
+      resolveMediaHost = resolve
+      (resource.proxyRemoteMedia(url), client)
     }
 
+  test("proxyRemoteMedia returns the upstream bytes and content type for an allowlisted host") {
+    val payload = "PNG-fake-image-bytes".getBytes(StandardCharsets.UTF_8)
+    val (response, client) = proxyViaStub(_ => bytesResponse(payload, "image/png"))
+    assert(response.getStatus == 200)
+    assert(entityBytes(response).sameElements(payload))
+    assert(response.getMediaType.toString == "image/png")
     assert(client.urls == List(allowedMediaUrl))
   }
 
   test("proxyRemoteMedia trims the upstream content type") {
-    val response =
-      withStubClient(_ => bytesResponse("x".getBytes(StandardCharsets.UTF_8), "  audio/wav  ")) {
-        _ =>
-          resource.proxyRemoteMedia(allowedMediaUrl)
-      }
-
+    val (response, _) =
+      proxyViaStub(_ => bytesResponse("x".getBytes(StandardCharsets.UTF_8), "  audio/wav  "))
     assert(response.getMediaType.toString == "audio/wav")
   }
 
   test("proxyRemoteMedia falls back to octet-stream when upstream omits the content type") {
     val payload = "bytes".getBytes(StandardCharsets.UTF_8)
-    val response = withStubClient(_ => bytesResponse(payload, null)) { _ =>
-      resource.proxyRemoteMedia(allowedMediaUrl)
-    }
-
+    val (response, _) = proxyViaStub(_ => bytesResponse(payload, null))
     assert(response.getStatus == 200)
     assert(response.getMediaType.toString == "application/octet-stream")
   }
 
   test("proxyRemoteMedia falls back to octet-stream when the content type is blank") {
-    val response =
-      withStubClient(_ => bytesResponse("bytes".getBytes(StandardCharsets.UTF_8), "   ")) { _ =>
-        resource.proxyRemoteMedia(allowedMediaUrl)
-      }
-
+    val (response, _) =
+      proxyViaStub(_ => bytesResponse("bytes".getBytes(StandardCharsets.UTF_8), "   "))
     assert(response.getMediaType.toString == "application/octet-stream")
   }
 
   test("proxyRemoteMedia propagates a non-200 upstream status") {
-    val response = withStubClient(_ => bytesResponse(Array.emptyByteArray, "text/plain", 404)) {
-      _ => resource.proxyRemoteMedia(allowedMediaUrl)
-    }
-
+    val (response, _) = proxyViaStub(_ => bytesResponse(Array.emptyByteArray, "text/plain", 404))
     assert(response.getStatus == 404)
     assertErrorBody(response)
   }
 
   test("proxyRemoteMedia rejects an upstream declaring a Content-Length above the cap") {
     val declared = Map("Content-Length" -> (MAX_MEDIA_PROXY_BYTES + 1).toString)
-    val client = withStubClient { _ =>
+    val (response, client) = proxyViaStub { _ =>
       // Body is tiny: the declared length alone must trigger the rejection, so
       // the oversized payload is never read into heap.
       bytesResponse("tiny".getBytes(StandardCharsets.UTF_8), "image/png", headers = declared)
-    } { c =>
-      val response = resource.proxyRemoteMedia(allowedMediaUrl)
-      assert(response.getStatus == 413)
-      assertErrorBody(response)
-      c
     }
-
+    assert(response.getStatus == 413)
+    assertErrorBody(response)
     assert(client.requests.size == 1)
   }
 
   test("proxyRemoteMedia serves the body when Content-Length is present but unparsable") {
     val payload = "ok".getBytes(StandardCharsets.UTF_8)
     val headers = Map("Content-Length" -> "not-a-number")
-    val response = withStubClient(_ => bytesResponse(payload, "image/png", headers = headers)) {
-      _ => resource.proxyRemoteMedia(allowedMediaUrl)
-    }
-
+    val (response, _) = proxyViaStub(_ => bytesResponse(payload, "image/png", headers = headers))
     assert(response.getStatus == 200)
     assert(entityBytes(response).sameElements(payload))
   }
@@ -1043,31 +1031,227 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
   test("proxyRemoteMedia serves a body whose declared Content-Length is within the cap") {
     val payload = "small".getBytes(StandardCharsets.UTF_8)
     val headers = Map("Content-Length" -> payload.length.toString)
-    val response = withStubClient(_ => bytesResponse(payload, "image/png", headers = headers)) {
-      _ => resource.proxyRemoteMedia(allowedMediaUrl)
-    }
-
+    val (response, _) = proxyViaStub(_ => bytesResponse(payload, "image/png", headers = headers))
     assert(response.getStatus == 200)
     assert(entityBytes(response).sameElements(payload))
   }
 
   test("proxyRemoteMedia rejects a body that crosses the cap mid-stream") {
     // No Content-Length at all: the cap has to be enforced while reading.
-    val response = withStubClient { _ =>
+    val (response, _) = proxyViaStub { _ =>
       streamResponse(() => new ZeroInputStream(MAX_MEDIA_PROXY_BYTES + 8192), "video/mp4")
-    } { _ => resource.proxyRemoteMedia(allowedMediaUrl) }
-
+    }
     assert(response.getStatus == 413)
     assertErrorBody(response)
   }
 
   test("proxyRemoteMedia returns 500 when the upstream call throws") {
-    val response = withStubClient(_ => throw new RuntimeException("connection reset")) { _ =>
-      resource.proxyRemoteMedia(allowedMediaUrl)
-    }
-
+    val (response, _) = proxyViaStub(_ => throw new RuntimeException("connection reset"))
     assert(response.getStatus == 500)
     val node = mapper.readTree(entityString(response))
     assert(node.get("error").asText() == "Failed to proxy remote media.")
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  // proxyRemoteMedia — scheme, resolved address and redirect re-validation
+  // ────────────────────────────────────────────────────────────────────────
+
+  private val mediaPayload = "PNG-fake-image-bytes".getBytes(StandardCharsets.UTF_8)
+
+  private def mediaOk: StubHttpResponse = bytesResponse(mediaPayload, "image/png")
+
+  private def redirectTo(location: String, status: Int = 302): StubHttpResponse =
+    bytesResponse(Array.emptyByteArray, "text/html", status, Map("Location" -> location))
+
+  test("proxyRemoteMedia refuses plain http even for an allowlisted host") {
+    val (response, client) =
+      proxyViaStub(_ => mediaOk, "http://cdn-lfs.huggingface.co/generated/image.png")
+    assert(response.getStatus == 400)
+    assertErrorBody(response)
+    assert(client.requests.isEmpty)
+  }
+
+  test("proxyRemoteMedia accepts an upper-case https scheme") {
+    val (response, _) =
+      proxyViaStub(_ => mediaOk, "HTTPS://cdn-lfs.huggingface.co/generated/image.png")
+    assert(response.getStatus == 200)
+    assert(entityBytes(response).sameElements(mediaPayload))
+  }
+
+  test("proxyRemoteMedia refuses an allowlisted host that resolves to a private address") {
+    val (response, client) = proxyViaStub(_ => mediaOk, resolve = _ => Seq(ip("10.0.0.7")))
+    assert(response.getStatus == 403)
+    assertErrorBody(response)
+    assert(client.requests.isEmpty)
+  }
+
+  test("proxyRemoteMedia refuses a host when any one of its addresses is not public") {
+    val (response, client) =
+      proxyViaStub(_ => mediaOk, resolve = _ => Seq(publicAddress, ip("127.0.0.1")))
+    assert(response.getStatus == 403)
+    assert(client.requests.isEmpty)
+  }
+
+  test("proxyRemoteMedia refuses a host that resolves to no addresses at all") {
+    val (response, client) = proxyViaStub(_ => mediaOk, resolve = _ => Seq.empty)
+    assert(response.getStatus == 403)
+    assert(client.requests.isEmpty)
+  }
+
+  test("proxyRemoteMedia returns 502 when the media host cannot be resolved") {
+    val (response, client) =
+      proxyViaStub(_ => mediaOk, resolve = host => throw new UnknownHostException(host))
+    assert(response.getStatus == 502)
+    assertErrorBody(response)
+    assert(client.requests.isEmpty)
+  }
+
+  test("proxyRemoteMedia does not follow a redirect to a host off the allowlist") {
+    val (response, client) = proxyViaStub { req =>
+      if (req.url == allowedMediaUrl) redirectTo("https://internal.example/secret")
+      else bytesResponse("SECRET".getBytes(StandardCharsets.UTF_8), "text/plain")
+    }
+    assert(response.getStatus == 403)
+    assertErrorBody(response)
+    assert(client.urls == List(allowedMediaUrl))
+  }
+
+  test("proxyRemoteMedia does not follow a redirect to the cloud metadata address") {
+    val (response, client) = proxyViaStub { req =>
+      if (req.url == allowedMediaUrl) redirectTo("http://169.254.169.254/latest/meta-data/")
+      else bytesResponse("SECRET".getBytes(StandardCharsets.UTF_8), "text/plain")
+    }
+    assert(response.getStatus == 403)
+    assert(client.urls == List(allowedMediaUrl))
+  }
+
+  test("proxyRemoteMedia does not follow a redirect that downgrades to http") {
+    val (response, client) = proxyViaStub { req =>
+      if (req.url == allowedMediaUrl)
+        redirectTo("http://cdn-lfs.huggingface.co/generated/other.png")
+      else mediaOk
+    }
+    assert(response.getStatus == 400)
+    assert(client.urls == List(allowedMediaUrl))
+  }
+
+  test(
+    "proxyRemoteMedia does not follow a redirect to an allowlisted name that resolves privately"
+  ) {
+    val (response, client) = proxyViaStub(
+      req =>
+        if (req.url == allowedMediaUrl) redirectTo("https://internal.huggingface.co/x.png")
+        else mediaOk,
+      resolve = {
+        case "internal.huggingface.co" => Seq(ip("192.168.0.10"))
+        case _                         => Seq(publicAddress)
+      }
+    )
+    assert(response.getStatus == 403)
+    assert(client.urls == List(allowedMediaUrl))
+  }
+
+  test("proxyRemoteMedia follows a Hub file redirect to the hf.co CDN and serves the final body") {
+    val hubFileUrl = "https://huggingface.co/datasets/org/repo/resolve/main/cat.png"
+    val cdnUrl = "https://us.aws.cdn.hf.co/xet-bridge-us/abc?Expires=1&Signature=x%7Ey"
+    val (response, client) =
+      proxyViaStub(req => if (req.url == hubFileUrl) redirectTo(cdnUrl) else mediaOk, hubFileUrl)
+    assert(response.getStatus == 200)
+    assert(entityBytes(response).sameElements(mediaPayload))
+    assert(response.getMediaType.toString == "image/png")
+    assert(client.urls == List(hubFileUrl, cdnUrl))
+  }
+
+  test("proxyRemoteMedia follows every redirect status code") {
+    val finalUrl = "https://cdn-lfs.huggingface.co/generated/final.png"
+    Seq(301, 302, 303, 307, 308).foreach { code =>
+      val (response, _) =
+        proxyViaStub(req => if (req.url == allowedMediaUrl) redirectTo(finalUrl, code) else mediaOk)
+      assert(response.getStatus == 200, s"status $code was not followed")
+    }
+  }
+
+  test("proxyRemoteMedia resolves a relative redirect against the current URL") {
+    val (response, client) = proxyViaStub { req =>
+      if (req.url == allowedMediaUrl) redirectTo("/generated/final.png") else mediaOk
+    }
+    assert(response.getStatus == 200)
+    assert(
+      client.urls == List(allowedMediaUrl, "https://cdn-lfs.huggingface.co/generated/final.png")
+    )
+  }
+
+  private def hopUrl(n: Int): String = s"https://cdn-lfs.huggingface.co/hop/$n.png"
+
+  /** Each hop redirects to the next one until `lastHop`, which serves the media. */
+  private def redirectChain(lastHop: Int)(req: StubRequest): StubHttpResponse = {
+    val n = req.url.stripPrefix("https://cdn-lfs.huggingface.co/hop/").stripSuffix(".png").toInt
+    if (n < lastHop) redirectTo(hopUrl(n + 1)) else mediaOk
+  }
+
+  test("proxyRemoteMedia follows up to MAX_MEDIA_PROXY_REDIRECTS redirects") {
+    val (response, client) = proxyViaStub(redirectChain(MAX_MEDIA_PROXY_REDIRECTS), hopUrl(0))
+    assert(response.getStatus == 200)
+    assert(client.requests.size == MAX_MEDIA_PROXY_REDIRECTS + 1)
+  }
+
+  test("proxyRemoteMedia gives up after MAX_MEDIA_PROXY_REDIRECTS redirects") {
+    val (response, client) = proxyViaStub(redirectChain(Int.MaxValue), hopUrl(0))
+    assert(response.getStatus == 502)
+    assertErrorBody(response)
+    assert(client.requests.size == MAX_MEDIA_PROXY_REDIRECTS + 1)
+  }
+
+  test("proxyRemoteMedia returns 502 for a redirect without a Location header") {
+    val (response, client) =
+      proxyViaStub(_ => bytesResponse(Array.emptyByteArray, "text/html", 302))
+    assert(response.getStatus == 502)
+    assertErrorBody(response)
+    assert(client.requests.size == 1)
+  }
+
+  test("proxyRemoteMedia returns 502 for a redirect whose Location is not a valid URL") {
+    val (response, client) =
+      proxyViaStub(_ => redirectTo("https://cdn-lfs.huggingface.co/a b.png"))
+    assert(response.getStatus == 502)
+    assert(client.requests.size == 1)
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  // The media proxy's own HTTP client (real client, loopback server)
+  // ────────────────────────────────────────────────────────────────────────
+
+  test("the media proxy's HTTP client does not follow redirects on its own") {
+    // Every hop has to come back to proxyRemoteMedia to be re-validated, so the
+    // real client must hand a 302 back instead of following it.
+    val targetHits = new AtomicInteger()
+    val server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
+    server.createContext(
+      "/start",
+      exchange => {
+        exchange.getResponseHeaders.add("Location", "/target")
+        exchange.sendResponseHeaders(302, -1)
+        exchange.close()
+      }
+    )
+    server.createContext(
+      "/target",
+      exchange => {
+        targetHits.incrementAndGet()
+        exchange.sendResponseHeaders(200, -1)
+        exchange.close()
+      }
+    )
+    server.start()
+    try {
+      val port = server.getAddress.getPort
+      val status = mediaProxyHttp.get(s"http://127.0.0.1:$port/start").asEmpty().getStatus
+      assert(status == 302)
+      assert(targetHits.get() == 0)
+    } finally server.stop(0)
+  }
+
+  test("the media proxy's redirect policy leaves the global Unirest config alone") {
+    assert(Unirest.config().getFollowRedirects)
   }
 }

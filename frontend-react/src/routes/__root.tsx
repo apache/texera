@@ -16,3 +16,22 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+
+import { createRootRouteWithContext, Link } from "@tanstack/react-router";
+import type { RouterContext } from "@/app/router";
+
+export const Route = createRootRouteWithContext<RouterContext>()({
+  notFoundComponent: NotFoundPage,
+});
+
+function NotFoundPage() {
+  return (
+    <main>
+      <h1>Texera</h1>
+      <p>This page does not exist.</p>
+      <p>
+        Go to the <Link to="/">start page</Link>.
+      </p>
+    </main>
+  );
+}

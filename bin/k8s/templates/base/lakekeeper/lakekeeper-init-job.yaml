@@ -29,6 +29,11 @@ spec:
   template:
     metadata:
       name: {{ .Release.Name }}-lakekeeper-init
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.lakekeeperInit.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       restartPolicy: Never
 {{- if .Values.lakekeeperInit.createBucket }}

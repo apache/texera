@@ -33,7 +33,6 @@ import { ValueRuleSet } from "../../workspace/types/custom-json-schema.interface
 import { Component } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { AbstractControl, FormGroup, ReactiveFormsModule } from "@angular/forms";
 import { FormlyNgZorroAntdModule } from "@ngx-formly/ng-zorro-antd";
 import { TEXERA_FORMLY_CONFIG } from "./formly-config";
@@ -429,7 +428,7 @@ describe("valueRules", () => {
       setValueRules(valueField, rules);
 
       await TestBed.configureTestingModule({
-        imports: [RowHost, NoopAnimationsModule, FormlyModule.forRoot(TEXERA_FORMLY_CONFIG), FormlyNgZorroAntdModule],
+        imports: [RowHost, FormlyModule.forRoot(TEXERA_FORMLY_CONFIG), FormlyNgZorroAntdModule],
       }).compileComponents();
 
       fixture = TestBed.createComponent(RowHost);

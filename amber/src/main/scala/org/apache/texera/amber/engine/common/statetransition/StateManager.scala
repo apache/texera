@@ -87,8 +87,6 @@ class StateManager[T](
     }
   }
 
-  def confirmState(state: T): Boolean = getCurrentState == state
-
   def getCurrentState: T = currentState
 
   def confirmState(states: T*): Boolean = states.contains(getCurrentState)

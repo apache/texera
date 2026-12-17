@@ -19,40 +19,15 @@
 
 package org.apache.texera.amber.engine.architecture.logreplay
 
-import org.apache.texera.amber.core.virtualidentity.{
-  ActorVirtualIdentity,
-  ChannelIdentity,
-  EmbeddedControlMessageIdentity
-}
+import org.apache.texera.amber.core.virtualidentity.EmbeddedControlMessageIdentity
 import org.apache.texera.amber.engine.architecture.common.ProcessingStepCursor
-import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.MainThreadDelegateMessage
-import org.apache.texera.amber.engine.common.ambermessage.{
-  DataFrame,
-  WorkflowFIFOMessage,
-  WorkflowFIFOMessagePayload
-}
+import org.apache.texera.amber.engine.architecture.logreplay.ReplayLogWriterFixtures.ReplayOutput
 import org.apache.texera.amber.engine.common.storage.EmptyRecordStorage
 import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.collection.mutable
 
-class EmptyReplayLogManagerImplSpec extends AnyFlatSpec {
-
-  private val channel =
-    ChannelIdentity(ActorVirtualIdentity("from"), ActorVirtualIdentity("to"), isControl = false)
-
-  private def fifo(
-      seq: Long,
-      payload: WorkflowFIFOMessagePayload = DataFrame(Array.empty)
-  ): WorkflowFIFOMessage =
-    WorkflowFIFOMessage(channel, seq, payload)
-
-  private class CapturingHandler {
-    val received: mutable.ListBuffer[Either[MainThreadDelegateMessage, WorkflowFIFOMessage]] =
-      mutable.ListBuffer()
-    val handler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit =
-      msg => received += msg
-  }
+class EmptyReplayLogManagerImplSpec extends AnyFlatSpec with ReplayLogWriterFixtures.Messages {
 
   "EmptyReplayLogManagerImpl" should "expose getStep starting at INIT_STEP" in {
     val mgr = new EmptyReplayLogManagerImpl(_ => ())
@@ -72,11 +47,11 @@ class EmptyReplayLogManagerImplSpec extends AnyFlatSpec {
   }
 
   "EmptyReplayLogManagerImpl.sendCommitted" should "forward the message to the configured handler" in {
-    val cap = new CapturingHandler
-    val mgr = new EmptyReplayLogManagerImpl(cap.handler)
-    val msg = Right[MainThreadDelegateMessage, WorkflowFIFOMessage](fifo(1L))
+    val received = mutable.ListBuffer.empty[ReplayOutput]
+    val mgr = new EmptyReplayLogManagerImpl(msg => received += msg)
+    val msg = output(1L)
     mgr.sendCommitted(msg)
-    assert(cap.received.toList == List(msg))
+    assert(received.toList == List(msg))
   }
 
   "ReplayLogManager.withFaultTolerant" should "advance the step counter after the body runs" in {

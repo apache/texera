@@ -22,7 +22,7 @@ import { ActivatedRoute, ActivatedRouteSnapshot, Router } from "@angular/router"
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
 import { EMPTY, Subject, of, throwError } from "rxjs";
 import { SocialAuthService, SocialUser } from "@abacritt/angularx-social-login";
-import { vi } from "vitest";
+import { Mock, vi } from "vitest";
 
 import { TexeraLoginComponent } from "./texera-login.component";
 import { UserService } from "../../../common/service/user/user.service";
@@ -42,7 +42,16 @@ describe("TexeraLoginComponent", () => {
   let component: TexeraLoginComponent;
   let fixture: ComponentFixture<TexeraLoginComponent>;
 
-  let userServiceMock: Partial<UserService>;
+  let userServiceMock: {
+    [Method in
+      | "isLogin"
+      | "getCurrentUser"
+      | "login"
+      | "register"
+      | "registerVerify"
+      | "googleLogin"
+      | "appleLogin"]: Mock<UserService[Method]>;
+  };
   let notificationServiceMock: Partial<NotificationService>;
   let routerMock: Partial<Router>;
   let socialAuthServiceMock: Partial<SocialAuthService>;
@@ -92,12 +101,13 @@ describe("TexeraLoginComponent", () => {
     component = fixture.componentInstance;
   };
 
+  const SIGNIN_FIELDS = { username: "alice", password: "secret1" };
   const SIGNUP_FIELDS = {
-    username: "alice",
+    ...SIGNIN_FIELDS,
     email: "alice@example.com",
-    password: "secret1",
     confirm: "secret1",
   };
+  const UNTRIMMED_SIGNUP_FIELDS = { ...SIGNUP_FIELDS, username: "  alice  ", email: "  alice@example.com  " };
   const setConfig = (cfg: Parameters<MockGuiConfigService["setConfig"]>[0]): void => {
     (TestBed.inject(GuiConfigService) as unknown as MockGuiConfigService).setConfig(cfg);
   };
@@ -141,7 +151,7 @@ describe("TexeraLoginComponent", () => {
     // Nothing on this page is useful to someone already signed in. This replaces the
     // route guard that used to bounce them before the component was ever constructed.
     it("sends an already-signed-in visitor to their workflows", () => {
-      (userServiceMock.isLogin as any).mockReturnValue(true);
+      userServiceMock.isLogin.mockReturnValue(true);
 
       component.ngOnInit();
 
@@ -152,7 +162,7 @@ describe("TexeraLoginComponent", () => {
     // out to still be signed in, honour it rather than dumping them on the default page.
     it("honours a returnUrl when redirecting an already-signed-in visitor", async () => {
       await createComponent({ returnUrl: "/dashboard/user/dataset" });
-      (userServiceMock.isLogin as any).mockReturnValue(true);
+      userServiceMock.isLogin.mockReturnValue(true);
 
       component.ngOnInit();
 
@@ -161,7 +171,7 @@ describe("TexeraLoginComponent", () => {
 
     it("skips the prefill and the Google subscription when already signed in", () => {
       setConfig({ defaultLocalUser: { username: "preset-user", password: "preset-pass" } });
-      (userServiceMock.isLogin as any).mockReturnValue(true);
+      userServiceMock.isLogin.mockReturnValue(true);
 
       component.ngOnInit();
       authState$.next(googleUser("tok"));
@@ -221,9 +231,7 @@ describe("TexeraLoginComponent", () => {
     });
 
     it("surfaces a failed exchange and clears the pending flag", async () => {
-      (userServiceMock.appleLogin as ReturnType<typeof vi.fn>).mockReturnValue(
-        throwError(() => new Error("Apple sign-in failed"))
-      );
+      userServiceMock.appleLogin.mockReturnValue(throwError(() => new Error("Apple sign-in failed")));
 
       await component.signInWithApple();
 
@@ -276,19 +284,19 @@ describe("TexeraLoginComponent", () => {
     beforeEach(() => component.setMode("signin"));
 
     it("short-circuits and sets errorMessage when the username is blank", () => {
-      submitForm({ username: "   ", password: "secret1" });
+      submitForm({ ...SIGNIN_FIELDS, username: "   " });
       expect(userServiceMock.login).not.toHaveBeenCalled();
       expect(component.errorMessage).toBeTruthy();
     });
 
     it("sets errorMessage when the password is shorter than 6 characters", () => {
-      submitForm({ username: "alice", password: "abc" });
+      submitForm({ ...SIGNIN_FIELDS, password: "abc" });
       expect(userServiceMock.login).not.toHaveBeenCalled();
       expect(component.errorMessage).toBe("Password length should be greater than 5.");
     });
 
     it("calls UserService.login with a trimmed username and navigates to USER_WORKFLOW", () => {
-      submitForm({ username: "  alice  ", password: "secret1" });
+      submitForm({ ...SIGNIN_FIELDS, username: "  alice  " });
       expect(userServiceMock.login).toHaveBeenCalledWith("alice", "secret1");
       expect(routerMock.navigateByUrl).toHaveBeenCalledWith(USER_WORKFLOW);
     });
@@ -296,20 +304,20 @@ describe("TexeraLoginComponent", () => {
     it("navigates to queryParams.returnUrl when present", async () => {
       await createComponent({ returnUrl: "/user/dataset" });
       component.setMode("signin");
-      submitForm({ username: "alice", password: "secret1" });
+      submitForm(SIGNIN_FIELDS);
       expect(routerMock.navigateByUrl).toHaveBeenCalledWith("/user/dataset");
     });
 
     it("surfaces the error message on login failure and does not navigate", () => {
-      (userServiceMock.login as any).mockReturnValue(throwError(() => new Error("bad credentials")));
-      submitForm({ username: "alice", password: "secret1" });
+      userServiceMock.login.mockReturnValue(throwError(() => new Error("bad credentials")));
+      submitForm(SIGNIN_FIELDS);
       expect(component.errorMessage).toBe("bad credentials");
       expect(routerMock.navigateByUrl).not.toHaveBeenCalled();
     });
 
     it("falls back to a default message when the login error has no message", () => {
-      (userServiceMock.login as any).mockReturnValue(throwError(() => ({})));
-      submitForm({ username: "alice", password: "secret1" });
+      userServiceMock.login.mockReturnValue(throwError(() => ({})));
+      submitForm(SIGNIN_FIELDS);
       expect(component.errorMessage).toBe("Incorrect username or password");
     });
   });
@@ -331,13 +339,13 @@ describe("TexeraLoginComponent", () => {
     });
 
     it("calls UserService.register with username, email and password, then notifies success", () => {
-      submitForm({ ...SIGNUP_FIELDS, username: "  alice  ", email: "  alice@example.com  " });
+      submitForm(UNTRIMMED_SIGNUP_FIELDS);
       expect(userServiceMock.register).toHaveBeenCalledWith("alice", "alice@example.com", "secret1");
       expect(notificationServiceMock.success).toHaveBeenCalled();
     });
 
     const signedInAs = (role: Role) =>
-      (userServiceMock.getCurrentUser as any).mockReturnValue({ uid: 7, name: "alice", role } as User);
+      userServiceMock.getCurrentUser.mockReturnValue({ uid: 7, name: "alice", role } as User);
     const expectCreated = (redirect: boolean): void => {
       expect(notificationServiceMock.success).toHaveBeenCalledWith(
         redirect
@@ -376,17 +384,12 @@ describe("TexeraLoginComponent", () => {
     describe("with email verification on", () => {
       beforeEach(() => {
         setConfig({ emailVerification: true });
-        (userServiceMock.register as any).mockReturnValue(of({ verificationRequired: true }));
+        userServiceMock.register.mockReturnValue(of({ verificationRequired: true }));
         component.setMode("signup");
       });
 
       const fillForm = (code?: string) =>
-        component.form.patchValue({
-          ...SIGNUP_FIELDS,
-          username: "  alice  ",
-          email: "  alice@example.com  ",
-          ...(code !== undefined ? { code } : {}),
-        });
+        component.form.patchValue(code === undefined ? UNTRIMMED_SIGNUP_FIELDS : { ...UNTRIMMED_SIGNUP_FIELDS, code });
       const submitWithCode = (code: string) => {
         fillForm(code);
         component.submit();
@@ -437,7 +440,7 @@ describe("TexeraLoginComponent", () => {
           },
           message: "Http failure response for http://localhost/api/auth/register: 503 Service Unavailable",
         };
-        (userServiceMock.register as any).mockReturnValue(throwError(() => refusal));
+        userServiceMock.register.mockReturnValue(throwError(() => refusal));
         fillForm();
 
         component.sendCode();
@@ -461,7 +464,7 @@ describe("TexeraLoginComponent", () => {
       // The button only shows where the config says verification is on. A server that disagrees has
       // just created the account outright, and that sign-up ends like any other.
       it("ends the sign-up when the server created the account without a code", () => {
-        (userServiceMock.register as any).mockReturnValue(of({ verificationRequired: false }));
+        userServiceMock.register.mockReturnValue(of({ verificationRequired: false }));
         signedInAs(Role.REGULAR);
         fillForm();
 
@@ -480,7 +483,7 @@ describe("TexeraLoginComponent", () => {
       });
 
       it("reports a refused code", () => {
-        (userServiceMock.registerVerify as any).mockReturnValue(
+        userServiceMock.registerVerify.mockReturnValue(
           throwError(() => new Error("That code is not valid or has expired."))
         );
         submitWithCode("000000");
@@ -498,7 +501,7 @@ describe("TexeraLoginComponent", () => {
     });
 
     it("surfaces the error message on registration failure", () => {
-      (userServiceMock.register as any).mockReturnValue(throwError(() => new Error("username taken")));
+      userServiceMock.register.mockReturnValue(throwError(() => new Error("username taken")));
       submitForm(SIGNUP_FIELDS);
       expect(component.errorMessage).toBe("username taken");
     });
@@ -523,7 +526,7 @@ describe("TexeraLoginComponent", () => {
     });
 
     it("notifies and does not navigate when the google exchange fails", () => {
-      (userServiceMock.googleLogin as any).mockReturnValue(throwError(() => new Error("google boom")));
+      userServiceMock.googleLogin.mockReturnValue(throwError(() => new Error("google boom")));
       authState$.next(googleUser("google-id-token"));
       expect(notificationServiceMock.error).toHaveBeenCalledWith("google boom");
       expect(routerMock.navigateByUrl).not.toHaveBeenCalled();
@@ -566,11 +569,7 @@ describe("TexeraLoginComponent", () => {
     ) => {
       const httpMock = TestBed.inject(HttpTestingController);
       const req = httpMock.expectOne(r => r.url.endsWith("/auth/orcid/config"));
-      if (status) {
-        req.flush(body, status);
-      } else {
-        req.flush(body);
-      }
+      req.flush(body, status);
     };
 
     beforeEach(() => {
@@ -632,18 +631,15 @@ describe("TexeraLoginComponent", () => {
   // ──────────────────────────────────────────────────────────────────────────
   // Template rendering
   //
-  // The suite above drives the class; these render the card. Each test sets every
-  // provider flag explicitly so nothing is inherited from the mock's defaults — which matters
-  // because MockGuiConfigService.setConfig merges over them rather than replacing them.
+  // The suite above drives the class; these render the card. `render` turns off every
+  // provider flag a test does not list, so nothing is inherited from the mock's defaults — which
+  // matters because MockGuiConfigService.setConfig merges over them rather than replacing them.
   // ──────────────────────────────────────────────────────────────────────────
   describe("template", () => {
-    function render(flags: {
-      localLogin: boolean;
-      googleLogin: boolean;
-      orcidLogin: boolean;
-      appleLogin: boolean;
-    }): void {
-      setConfig(flags);
+    const ALL_PROVIDERS = { localLogin: true, googleLogin: true, orcidLogin: true, appleLogin: true };
+
+    function render(flags: Partial<typeof ALL_PROVIDERS>): void {
+      setConfig({ localLogin: false, googleLogin: false, orcidLogin: false, appleLogin: false, ...flags });
       fixture.detectChanges();
     }
 
@@ -671,62 +667,42 @@ describe("TexeraLoginComponent", () => {
         divider: () => host().querySelector("nz-divider"),
       };
 
-      // Renders the card with the given flags, then checks each named node: true expects it
-      // rendered, false expects it absent, and a node left out is not checked.
-      const expectProviderDom = (
+      // Only the listed nodes are checked. Each test keeps its own visibility expectations.
+      function expectProviderDom(
         flags: Parameters<typeof render>[0],
-        expected: Partial<Record<ProviderNode, boolean>>
-      ): void => {
+        visible: ProviderNode[],
+        hidden: ProviderNode[] = []
+      ): void {
         render(flags);
-        for (const node of Object.keys(expected) as ProviderNode[]) {
-          if (expected[node]) expect(providerNodes[node]()).toBeTruthy();
-          else expect(providerNodes[node]()).toBeNull();
-        }
-      };
+        visible.forEach(node => expect(providerNodes[node]()).toBeTruthy());
+        hidden.forEach(node => expect(providerNodes[node]()).toBeNull());
+      }
 
       it("renders the local form and every social button when all are enabled", () => {
-        // The "or continue with" divider only makes sense when the local form has company.
-        expectProviderDom(
-          { localLogin: true, googleLogin: true, orcidLogin: true, appleLogin: true },
-          { tabs: true, form: true, google: true, orcid: true, apple: true, divider: true }
-        );
+        // The divider only makes sense when the local form has company.
+        expectProviderDom(ALL_PROVIDERS, ["tabs", "form", "google", "orcid", "apple", "divider"]);
       });
 
       it("drops every social button but keeps the form when only local login is enabled", () => {
-        expectProviderDom(
-          { localLogin: true, googleLogin: false, orcidLogin: false, appleLogin: false },
-          { tabs: true, form: true, google: false, orcid: false, apple: false, divider: false }
-        );
+        expectProviderDom({ localLogin: true }, ["tabs", "form"], ["google", "orcid", "apple", "divider"]);
       });
 
       it("drops the tabs and the form but keeps the google button when only google is enabled", () => {
-        expectProviderDom(
-          { localLogin: false, googleLogin: true, orcidLogin: false, appleLogin: false },
-          { tabs: false, form: false, google: true, orcid: false, apple: false, divider: false }
-        );
+        expectProviderDom({ googleLogin: true }, ["google"], ["tabs", "form", "orcid", "apple", "divider"]);
       });
 
       // ORCID carries the divider on its own: it is a second way to "continue with"
       // something other than the local form, so the label still reads correctly.
       it("keeps the orcid button and the divider when google is disabled but orcid is not", () => {
-        expectProviderDom(
-          { localLogin: true, googleLogin: false, orcidLogin: true, appleLogin: false },
-          { form: true, google: false, orcid: true, divider: true }
-        );
+        expectProviderDom({ localLogin: true, orcidLogin: true }, ["form", "orcid", "divider"], ["google"]);
       });
 
       it("drops the tabs and the form but keeps the orcid button when only orcid is enabled", () => {
-        expectProviderDom(
-          { localLogin: false, googleLogin: false, orcidLogin: true, appleLogin: false },
-          { tabs: false, form: false, google: false, orcid: true, apple: false, divider: false }
-        );
+        expectProviderDom({ orcidLogin: true }, ["orcid"], ["tabs", "form", "google", "apple", "divider"]);
       });
 
       it("renders no sign-in path when every provider is disabled", () => {
-        expectProviderDom(
-          { localLogin: false, googleLogin: false, orcidLogin: false, appleLogin: false },
-          { tabs: false, form: false, google: false, orcid: false, apple: false, divider: false }
-        );
+        expectProviderDom({}, [], ["tabs", "form", "google", "orcid", "apple", "divider"]);
         // The brand and footer are outside every flag, so the card is never empty.
         expect(host().querySelector(".brand")).toBeTruthy();
         expect(host().querySelector("p.foot")).toBeTruthy();
@@ -735,22 +711,16 @@ describe("TexeraLoginComponent", () => {
       // Apple alone alongside the form still earns the divider. Nothing covered this before,
       // which is what let the divider condition and the render helper drift apart.
       it("keeps the divider when Apple is the only social provider", () => {
-        expectProviderDom(
-          { localLogin: true, googleLogin: false, orcidLogin: false, appleLogin: true },
-          { form: true, google: false, apple: true, divider: true }
-        );
+        expectProviderDom({ localLogin: true, appleLogin: true }, ["form", "apple", "divider"], ["google"]);
       });
 
       it("drops the tabs and the form but keeps Apple's slot when only Apple is enabled", () => {
-        expectProviderDom(
-          { localLogin: false, googleLogin: false, orcidLogin: false, appleLogin: true },
-          { tabs: false, form: false, apple: true, divider: false }
-        );
+        expectProviderDom({ appleLogin: true }, ["apple"], ["tabs", "form", "divider"]);
       });
     });
 
     describe("sign-in / sign-up mode", () => {
-      beforeEach(() => render({ localLogin: true, googleLogin: true, orcidLogin: true, appleLogin: true }));
+      beforeEach(() => render(ALL_PROVIDERS));
 
       it("shows only the sign-in fields by default", () => {
         expect(component.mode).toBe("signin");
@@ -825,16 +795,16 @@ describe("TexeraLoginComponent", () => {
         fixture.detectChanges();
       };
       const clickToggle = () => triggerIcon("click", new MouseEvent("click"));
+      const passwordTypes = () => ["password", "confirm"].map(name => input(name)?.type);
 
       beforeEach(() => {
-        render({ localLogin: true, googleLogin: true, orcidLogin: true, appleLogin: true });
+        render(ALL_PROVIDERS);
         component.setMode("signup");
         fixture.detectChanges();
       });
 
       it("starts hidden on both password fields", () => {
-        expect(input("password")?.type).toBe("password");
-        expect(input("confirm")?.type).toBe("password");
+        expect(passwordTypes()).toEqual(["password", "password"]);
         // The suffix template is reused by both groups, so both icons render.
         expect(passwordIcons().length).toBe(2);
         expect(iconTypes()).toEqual(["eye-invisible", "eye-invisible"]);
@@ -844,8 +814,7 @@ describe("TexeraLoginComponent", () => {
         clickToggle();
 
         expect(component.passwordVisible).toBe(true);
-        expect(input("password")?.type).toBe("text");
-        expect(input("confirm")?.type).toBe("text");
+        expect(passwordTypes()).toEqual(["text", "text"]);
         expect(iconTypes()).toEqual(["eye", "eye"]);
       });
 
@@ -861,8 +830,7 @@ describe("TexeraLoginComponent", () => {
         clickToggle();
 
         expect(component.passwordVisible).toBe(false);
-        expect(input("password")?.type).toBe("password");
-        expect(input("confirm")?.type).toBe("password");
+        expect(passwordTypes()).toEqual(["password", "password"]);
       });
     });
   });

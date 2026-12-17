@@ -26,6 +26,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   JumpToOperatorRegionRequest
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.EmptyReturn
+import org.apache.texera.amber.util.VirtualIdentityUtils
 
 trait JumpToOperatorRegionHandler {
   this: CoordinatorAsyncRPCHandlerInitializer =>
@@ -35,15 +36,17 @@ trait JumpToOperatorRegionHandler {
       ctx: AsyncRPCContext
   ): Future[EmptyReturn] = {
     val manager = cp.workflowExecutionManager
-    manager.schedule.levelSets
-      .collectFirst {
-        case (level, regions)
-            if regions.exists(_.getOperators.exists(_.id.logicalOpId == msg.targetOperatorId)) =>
-          level
-      }
-      .foreach { targetLevel =>
-        manager.schedule = manager.schedule.copy(initialLevelIndex = targetLevel)
-      }
+    if (
+      manager.schedule.getRegions.exists(
+        _.getOperators.exists(_.id.logicalOpId == msg.targetOperatorId)
+      )
+    ) {
+      manager.markLoopContinuation(
+        msg.targetOperatorId,
+        VirtualIdentityUtils.getPhysicalOpId(ctx.sender).logicalOpId
+      )
+      manager.schedule.jumpTo(msg.targetOperatorId)
+    }
     EmptyReturn()
   }
 }

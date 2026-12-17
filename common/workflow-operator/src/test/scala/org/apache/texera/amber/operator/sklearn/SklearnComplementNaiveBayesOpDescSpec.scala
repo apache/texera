@@ -23,10 +23,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnComplementNaiveBayesOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
   sklearnClassifier(
-    new SklearnComplementNaiveBayesOpDesc,
+    SklearnModelCases.complementNaiveBayes.classifier,
     "SklearnComplementNaiveBayes",
-    "Complement Naive Bayes",
-    "from sklearn.naive_bayes import ComplementNB",
     estimatorTestName = "import and instantiate the ComplementNB estimator"
   )
 }

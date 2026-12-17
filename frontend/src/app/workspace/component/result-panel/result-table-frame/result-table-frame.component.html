@@ -18,17 +18,25 @@
 -->
 
 <div
-  *ngIf="(!currentResult || currentResult.length === 0) && !currentColumns?.length"
+  *ngIf="isReadRefused"
+  class="read-refused"
+  style="text-align: center">
+  <h4>Rows not available</h4>
+  <p>
+    You cannot read this run's rows, for example because another user started it on a computing unit you cannot use, or
+    because the run was deleted.
+  </p>
+</div>
+<div
+  *ngIf="!isReadRefused && (!currentResult || currentResult.length === 0) && !currentColumns?.length"
   style="text-align: center">
   <h4>Empty result set</h4>
   <p>Tip: enable the eye icon on the operator and execute the workflow to view its results.</p>
 </div>
 <div
-  [hidden]="!currentColumns"
+  [hidden]="isReadRefused || !currentColumns"
   class="result-table">
-  <div
-    class="column-search"
-    style="margin-bottom: 8px; display: flex; justify-content: flex-end">
+  <div style="margin-bottom: 8px; display: flex; justify-content: flex-end">
     <input
       nz-input
       placeholder="Search Columns"
@@ -36,7 +44,6 @@
       style="width: 200px" />
   </div>
   <div
-    class="column-navigation"
     style="margin-bottom: 8px; display: flex; justify-content: flex-end; gap: 8px"
     [hidden]="currentColumnOffset === 0 && (!currentColumns || currentColumns.length < columnLimit)">
     <button
@@ -78,7 +85,7 @@
       <thead>
         <tr>
           <th
-            *ngFor="let column of currentColumns; let i = index"
+            *ngFor="let column of currentColumns"
             ngClass="header-size"
             style="text-align: center"
             nzWidth="widthPercent">
@@ -159,7 +166,7 @@
             *ngFor="let column of currentColumns; let columnIndex = index"
             class="table-cell"
             nzEllipsis
-            (click)="open(i, row)">
+            (click)="open(i)">
             <span class="cell-content">
               <ng-container [ngSwitch]="getCellMediaType(row, columnIndex)">
                 <ng-container *ngSwitchCase="'video'">
@@ -195,9 +202,11 @@
             <!-- Not rendered when result export is switched off for the deployment: every action
                  behind it returns without sending a request, so the button would be there and do
                  nothing. The top menu and the context menu already honour the same switch.
-                 Nor on a port past the first: a cell export reads the operator's first port. -->
+                 Nor on a port past the first: a cell export reads the operator's first port.
+                 Nor on a restored result: the export reads the computing unit's own latest
+                 execution, which may be another one. -->
             <button
-              *ngIf="guiConfigService.env.exportExecutionResultEnabled && portIndex === 0"
+              *ngIf="guiConfigService.env.exportExecutionResultEnabled && portIndex === 0 && !isRestoredResult"
               (click)="downloadData(currentResult[i][column.columnDef], i, columnIndex, column.columnDef); $event.stopPropagation()"
               nz-button
               nzType="link"

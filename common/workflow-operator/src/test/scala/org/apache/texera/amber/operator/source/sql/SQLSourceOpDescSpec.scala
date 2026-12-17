@@ -20,8 +20,7 @@
 package org.apache.texera.amber.operator.source.sql
 
 import org.apache.texera.amber.core.tuple.AttributeType
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{OutputPort, PhysicalOp}
+import org.apache.texera.amber.core.workflow.OutputPort
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
@@ -33,10 +32,6 @@ class SQLSourceOpDescSpec extends AnyFlatSpec with Matchers with MockFactory {
 
   /** Concrete subclass returning a supplied (mocked) connection. */
   private class TestSQLSourceOpDesc(conn: Connection) extends SQLSourceOpDesc {
-    override def getPhysicalOp(
-        workflowId: WorkflowIdentity,
-        executionId: ExecutionIdentity
-    ): PhysicalOp = ??? // never invoked by these tests
     override def operatorInfo: OperatorInfo =
       OperatorInfo(
         "Test SQL",
@@ -52,10 +47,6 @@ class SQLSourceOpDescSpec extends AnyFlatSpec with Matchers with MockFactory {
 
   /** Subclass that leaves establishConn as the abstract base default (null). */
   private class BaseConnSQLSourceOpDesc extends SQLSourceOpDesc {
-    override def getPhysicalOp(
-        workflowId: WorkflowIdentity,
-        executionId: ExecutionIdentity
-    ): PhysicalOp = ???
     override def operatorInfo: OperatorInfo =
       OperatorInfo("t", "t", OperatorGroupConstants.DATABASE_GROUP, List.empty, List(OutputPort()))
     override protected def updatePort(): Unit = {}

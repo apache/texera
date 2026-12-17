@@ -35,7 +35,6 @@ import { NgIf } from "@angular/common";
 @Component({
   selector: "texera-coeditor-user-icon",
   templateUrl: "coeditor-user-icon.component.html",
-  styleUrls: ["coeditor-user-icon.component.css"],
   imports: [
     UserAvatarComponent,
     ɵNzTransitionPatchDirective,

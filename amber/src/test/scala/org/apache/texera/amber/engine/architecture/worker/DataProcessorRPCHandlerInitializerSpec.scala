@@ -19,22 +19,10 @@
 
 package org.apache.texera.amber.engine.architecture.worker
 
-import org.apache.texera.amber.core.executor.{
-  OpExecInitInfo,
-  OperatorExecutor,
-  OpExecWithClassName,
-  OpExecWithCode
-}
-import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
+import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName, OpExecWithCode}
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
-import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
-  DPInputQueueElement,
-  MainThreadDelegateMessage
-}
-import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
+import org.apache.texera.amber.engine.architecture.RpcHandlerFixture
 import org.scalatest.flatspec.AnyFlatSpec
-
-import java.util.concurrent.LinkedBlockingQueue
 
 /**
   * `DataProcessorRPCHandlerInitializer` is mostly a mixin point — it stacks every worker-side
@@ -53,23 +41,16 @@ import java.util.concurrent.LinkedBlockingQueue
   * "unimplemented" as an intended contract. `noOperation` is additionally dead — no call site
   * exists anywhere in the repository.
   */
-class DataProcessorRPCHandlerInitializerSpec extends AnyFlatSpec {
+class DataProcessorRPCHandlerInitializerSpec extends AnyFlatSpec with RpcHandlerFixture.Worker {
 
   import DataProcessorRPCHandlerInitializerSpec._
 
-  private val workerId = ActorVirtualIdentity("Worker:WF1-dp-rpc-init-main-0")
-
-  private def newInitializer(): DataProcessorRPCHandlerInitializer = {
-    val outputHandler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit = _ => ()
-    val dp =
-      new DataProcessor(workerId, outputHandler, new LinkedBlockingQueue[DPInputQueueElement]())
-    new DataProcessorRPCHandlerInitializer(dp)
-  }
+  protected val workerId = ActorVirtualIdentity("Worker:WF1-dp-rpc-init-main-0")
 
   behavior of "DataProcessorRPCHandlerInitializer.setupExecutor"
 
   it should "build the named class from the descriptor, worker index and worker count" in {
-    val initializer = newInitializer()
+    val initializer = bareHandler()
 
     // Three distinct values, so a swap or a dropped argument cannot pass: the index is not the
     // count, and neither is the descriptor.
@@ -88,7 +69,7 @@ class DataProcessorRPCHandlerInitializerSpec extends AnyFlatSpec {
   it should "replace an executor that was already installed" in {
     // `updateExecutor` reconfigures a running worker through this same method, so the assignment
     // has to overwrite rather than only initialize.
-    val initializer = newInitializer()
+    val initializer = bareHandler()
     initializer.setupExecutor(OpExecWithClassName(classOf[DescribedExec].getName, "first"), 0, 1)
     val first = initializer.dp.executor
 
@@ -104,7 +85,7 @@ class DataProcessorRPCHandlerInitializerSpec extends AnyFlatSpec {
     // (see CoreExecutorReflectionSpec), so a compiling UDF is not expressible in a test; what is
     // observable — and what distinguishes this arm from the class-name arm — is that the code
     // itself reaches the compiler, which is why the assertion is on javac's own diagnostic.
-    val initializer = newInitializer()
+    val initializer = bareHandler()
 
     val failure = intercept[RuntimeException] {
       initializer.setupExecutor(
@@ -122,7 +103,7 @@ class DataProcessorRPCHandlerInitializerSpec extends AnyFlatSpec {
   it should "reject an empty OpExecInitInfo instead of installing a null executor" in {
     // `OpExecInitInfo` is a protobuf sealed oneof, so "no variant set" is a representable value
     // that arrives from the wire; it is rejected loudly rather than left to NPE later.
-    val initializer = newInitializer()
+    val initializer = bareHandler()
 
     val failure = intercept[IllegalArgumentException] {
       initializer.setupExecutor(OpExecInitInfo.Empty, workerIdx = 0, workerCount = 1)
@@ -141,7 +122,5 @@ private object DataProcessorRPCHandlerInitializerSpec {
     * can reach it.
     */
   class DescribedExec(val desc: String, val idx: Int, val workerCount: Int)
-      extends OperatorExecutor {
-    override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
-  }
+      extends RpcHandlerFixture.PlainExecutor
 }

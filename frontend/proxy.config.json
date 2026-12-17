@@ -10,8 +10,18 @@
     "secure": false,
     "changeOrigin": true
   },
+  "/api/operator-recommendations": {
+    "target": "http://localhost:3001",
+    "secure": false,
+    "changeOrigin": true
+  },
   "/api/notebook-migration": {
     "target": "http://localhost:9098",
+    "secure": false,
+    "changeOrigin": true
+  },
+  "/api/results": {
+    "target": "http://localhost:9102",
     "secure": false,
     "changeOrigin": true
   },
@@ -69,6 +79,11 @@
     "target": "http://localhost:8888",
     "secure": false,
     "changeOrigin": true
+  },
+  "/api/pve/db": {
+    "target": "http://localhost:8080",
+    "secure": false,
+    "changeOrigin": false
   },
   "/api/pve": {
     "target": "http://localhost:8085",
