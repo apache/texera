@@ -93,7 +93,7 @@ class TexeraWebApplication(
     // serve static frontend GUI files
     bootstrap.addBundle(new FileAssetsBundle("../../frontend/dist", "/", "index.html"))
     if (experimentalFrontendEnabled) {
-      // Its own servlet name: both bundles would otherwise register as "assets" and clash.
+      // Its own servlet name: both bundles would otherwise register as "file-assets" and clash.
       bootstrap.addBundle(
         new FileAssetsBundle(
           "../../frontend-react/dist",
