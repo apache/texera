@@ -97,9 +97,7 @@ object ImageTaskCodegen extends TaskCodegen {
       |                payload = {
       |                    "inputs": self._image_input_as_base64(current_image_bytes),
       |                    "parameters": {"candidate_labels": labels},
-      |                }
-      |            else:
-      |                payload = {"inputs": prompt_value}""".stripMargin
+      |                }""".stripMargin
 
   override def parsePython(ctx: CodegenContext): String =
     """            if task == "image-to-text":

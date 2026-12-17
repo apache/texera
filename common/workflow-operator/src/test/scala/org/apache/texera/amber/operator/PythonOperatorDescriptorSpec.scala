@@ -76,7 +76,6 @@ class PythonOperatorDescriptorSpec extends AnyFlatSpec with Matchers {
 
   private class SourcePyOp extends PythonOperatorDescriptor {
     override def asSource(): Boolean = true
-    override def parallelizable(): Boolean = true
     override def generatePythonCode(): String = "yield None"
     override def getOutputSchemas(in: Map[PortIdentity, Schema]): Map[PortIdentity, Schema] =
       Map.empty
