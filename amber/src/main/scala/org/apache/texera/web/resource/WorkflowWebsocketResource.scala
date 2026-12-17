@@ -141,8 +141,12 @@ class WorkflowWebsocketResource extends LazyLogging {
       case err: Exception =>
         logger.error("error occurred in websocket", err)
         val errEvt = WorkflowService.requestError(err)
-        // Not into a run that a failed start tore down: its store forwards nothing.
-        val reportTo = executionStateOpt.filterNot(_.isTornDown)
+        // Into the execution there is now, without waiting for a start under way: a frame that
+        // never needed the run's execution, such as a page read, must not land on the run that
+        // starts. Not into one that a failed start tore down, whose store forwards nothing.
+        val reportTo = workflowStateOpt
+          .flatMap(x => Option(x.executionService.getValue))
+          .filterNot(_.isTornDown)
         if (reportTo.isDefined) {
           reportTo.get.executionStateStore.metadataStore.updateState { metadataStore =>
             metadataStore

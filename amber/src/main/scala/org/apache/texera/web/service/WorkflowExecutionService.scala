@@ -153,7 +153,7 @@ class WorkflowExecutionService(
     * would stop the engine of a run that never got going, and until it stops the run keeps its slot
     * in the computing unit's execution queue.
     */
-  private def failToStart(err: Throwable): Unit = {
+  private[service] def failToStart(err: Throwable): Unit = {
     if (client != null) client.shutdown()
     errorHandler(err)
   }

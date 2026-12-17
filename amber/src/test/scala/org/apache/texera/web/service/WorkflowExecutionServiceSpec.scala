@@ -173,7 +173,8 @@ class WorkflowExecutionServiceSpec
       errorHandler: Throwable => Unit = (_: Throwable) => (),
       logicalPlan: LogicalPlanPojo =
         LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      settings: WorkflowSettings = WorkflowSettings()
+      settings: WorkflowSettings = WorkflowSettings(),
+      releaseSlot: () => Unit = () => ()
   ): WorkflowExecutionService = {
     val request = WorkflowExecuteRequest(
       executionName = "test",
@@ -194,7 +195,8 @@ class WorkflowExecutionServiceSpec
       errorHandler,
       Integer.valueOf(1), // uid; these tests never resolve a file
       None,
-      new URI("vfs:///test")
+      new URI("vfs:///test"),
+      releaseSlot
     )
   }
 
@@ -440,6 +442,26 @@ class WorkflowExecutionServiceSpec
     events.clear()
     store.metadataStore.updateState(_.withState(RUNNING))
     events shouldBe empty
+  }
+
+  it should "stop the engine of a run that fails to start before reporting it, freeing its slot" in {
+    // The slot frees on a FAILED only once the engine has stopped. Reported first, the FAILED is
+    // passed over, and the idle engine never emits another state: the run would keep its slot.
+    val store = new ExecutionStateStore()
+    var released = 0
+    val service = buildService(
+      store,
+      errorHandler =
+        (_: Throwable) => store.metadataStore.updateState(updateWorkflowState(FAILED, _)),
+      releaseSlot = () => released += 1
+    )
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+
+    service.failToStart(new IllegalStateException("the first region failed to start"))
+
+    client.shutdownCount shouldBe 1
+    released shouldBe 1
   }
 
   it should "leave a never-started execution alone on teardown" in {

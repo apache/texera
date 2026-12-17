@@ -82,6 +82,7 @@ import scala.jdk.CollectionConverters.{
   MapHasAsJava,
   SeqHasAsJava
 }
+import scala.util.Try
 
 /**
   * Unit tests for the websocket endpoint's message handling.
@@ -259,10 +260,7 @@ class WorkflowWebsocketResourceSpec
     /** When set, `initExecutionService` fails before it publishes any execution. */
     var failToStart = false
 
-    /**
-      * When set, `initExecutionService` publishes this execution and then fails — the shape a real
-      * `executeWorkflow()` failure takes.
-      */
+    /** When set, `initExecutionService` publishes this execution and then fails. */
     var publishThenFail: Option[WorkflowExecutionService] = None
 
     val results = new StubResultService(workflowId, computingUnitId, stateStore)
@@ -851,6 +849,35 @@ class WorkflowWebsocketResourceSpec
     // The offending id has to reach the client: a generic "bad frame" would leave a stale frontend
     // with nothing to debug against.
     fatalErrorMessages(sent).head should include("NoSuchWebSocketRequest")
+  }
+
+  it should "report a failed frame that never needed the execution without waiting for a start" in {
+    // A page read that fails because a starting run is clearing the results it reads would
+    // otherwise wait for that start and land on the new run, which every session then shows Failed.
+    val full = new FullQueue
+    val (session, _) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9121L, full.queue)
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution()))
+    val entered = new CountDownLatch(1)
+    val finish = new CountDownLatch(1)
+    workflow.onStart = () => {
+      entered.countDown()
+      finish.await(10, TimeUnit.SECONDS)
+    }
+    resource.myOnMsg(session, frameOf(executeRequest))
+    val starter = new Thread(() => full.releaseHolder())
+    starter.start()
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+
+    val reporter =
+      new Thread(() => Try(resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")))
+    reporter.start()
+    reporter.join(5000)
+    val reportedDuringStart = !reporter.isAlive
+    finish.countDown()
+    Seq(starter, reporter).foreach(_.join(10000))
+
+    reportedDuringStart shouldBe true
   }
 
   it should "record an unparseable frame in the execution's metadata store when one exists" in {

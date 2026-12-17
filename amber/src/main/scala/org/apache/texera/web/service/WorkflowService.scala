@@ -204,10 +204,7 @@ class WorkflowService(
           clearExecutionResources(eid)
         })
       WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
-      if (executionService.getValue != null) {
-        // shutdown client
-        executionService.getValue.client.shutdown()
-      }
+      // Shuts the execution's engine down too, if it has one.
       unsubscribeAll()
     },
     // In line, or admitted and still starting: either way the run starts in this workflow's state.

@@ -203,7 +203,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     finishFirst.countDown()
     Seq(first, second, third).foreach(_.join(10000))
     started.asScala.toSeq shouldBe Seq("third")
-    secondFuture.get.isCancelled shouldBe true
+    an[ExecutionQueue.Replaced] should be thrownBy secondFuture.get.get()
     thirdFuture.get.isCancelled shouldBe false
     thirdFuture.get.isDone shouldBe true
   }
@@ -424,6 +424,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     full = true
 
     a[RejectedExecutionException] should be thrownBy executor.runAll()
-    intercept[ExecutionException](b.get()).getCause.getMessage shouldBe "no database"
+    intercept[ExecutionException](b.get(10, TimeUnit.SECONDS)).getCause.getMessage shouldBe
+      "no database"
   }
 }

@@ -110,8 +110,8 @@ import scala.collection.mutable.ArrayBuffer
   * establishes) so the method stops inside `executeWorkflow` and never reaches
   * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
   * `AmberRuntime.actorSystem` — null outside a started coordinator. That stopping point is
-  * asserted rather than assumed: it rests entirely on `executeWorkflow`'s early `return`, and
-  * without the assertion, removing that `return` would send this "unit" test into
+  * asserted rather than assumed: it rests on the compilation failing before `createAmberRuntime`,
+  * and without the assertion, a setup that went on past it would send this "unit" test into
   * `createAmberRuntime` on whatever actor system another suite left installed in the shared JVM,
   * still green, because `initExecutionService`'s catch-all absorbs the fallout.
   *
