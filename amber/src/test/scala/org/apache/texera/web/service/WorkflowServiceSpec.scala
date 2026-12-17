@@ -233,6 +233,9 @@ class WorkflowServiceSpec
       queue: ExecutionQueue[WorkflowIdentity],
       onStart: () => Unit = () => ()
   ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeoutSecs, queue) {
+    val lifecycle = new RecordingLifecycleManager
+    override val lifeCycleManager: WorkflowLifecycleManager = lifecycle
+
     override def initExecutionService(
         req: WorkflowExecuteRequest,
         user: User,
@@ -497,9 +500,10 @@ class WorkflowServiceSpec
 
   private def submit(
       service: WorkflowService,
+      req: WorkflowExecuteRequest = emptyRequest,
       userOpt: Option[User] = Some(executingUser)
   ): CompletableFuture[Unit] =
-    service.submitExecution(emptyRequest, userOpt, new URI("vfs:///session"))
+    service.submitExecution(req, userOpt, new URI("vfs:///session"))
 
   private def newExecution(releaseSlot: () => Unit = () => ()): WorkflowExecutionService = {
     new WorkflowExecutionService(
@@ -670,7 +674,7 @@ class WorkflowServiceSpec
     )
 
     val error = intercept[IllegalArgumentException] {
-      service.submitExecution(request, Some(executingUser), new URI("vfs:///session"))
+      submit(service, request)
     }
     error.getMessage should include("warehouse")
 
@@ -696,7 +700,7 @@ class WorkflowServiceSpec
 
     // uid is NOT NULL in the DB, so this has to fail before the execution row is inserted.
     val error = intercept[IllegalArgumentException] {
-      service.submitExecution(request, None, new URI("vfs:///session"))
+      submit(service, request, userOpt = None)
     }
     error.getMessage should include("user id")
 
@@ -738,7 +742,7 @@ class WorkflowServiceSpec
     portRowCount(previousEid) shouldBe 2
     executionsOutsideFixture shouldBe 0
 
-    service.submitExecution(request, Some(executingUser), new URI("vfs:///session"))
+    submit(service, request)
 
     val execution = service.executionService.getValue
     // Stopped exactly where the header says it stops: one fatal error, the compiler's. A second
@@ -821,7 +825,7 @@ class WorkflowServiceSpec
     operatorRowCount(probeEid) shouldBe 1
 
     val error = intercept[IllegalArgumentException] {
-      service.submitExecution(request, Some(executingUser), new URI("vfs:///session"))
+      submit(service, request)
     }
     // From the decoder, not from the uid check the sibling case above exercises.
     error.getMessage should include("Invalid URI scheme")
@@ -850,7 +854,7 @@ class WorkflowServiceSpec
       computingUnitId = testCuid
     )
 
-    service.submitExecution(request, Some(executingUser), new URI("vfs:///session")).isDone shouldBe
+    submit(service, request).isDone shouldBe
       true
     service.executionService.getValue.executionStateStore.metadataStore.getState.state shouldBe
       FAILED
@@ -859,17 +863,34 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
   }
 
-  it should "report a run waiting in the queue, which puts its clean-up off" in {
-    // Cleaning up would drop this service from the registry while the run still waits to start in
-    // it; the run would then execute where no client can reach it.
+  it should "keep its clean-up off while a run waits in the queue, until it will not start" in {
+    // Cleaned up, the service would leave the registry while the run still waits to start in it;
+    // the run would then execute where no client can reach it.
     val service = new TestWorkflowService(12L, queue = new FullQueue().queue)
-    service.hasRunWaiting shouldBe false
 
     submit(service)
-    service.hasRunWaiting shouldBe true
+    service.lifecycle.increaseCount shouldBe 1
+    service.lifecycle.reportedStates shouldBe empty
 
     service.cancelQueuedExecution() shouldBe true
-    service.hasRunWaiting shouldBe false
+    // Let go the way a client that leaves does, with no execution started.
+    service.lifecycle.reportedStates shouldBe Seq(None)
+  }
+
+  it should "keep its clean-up off only until its run has started or failed to start" in {
+    val started = new UnfinishedRunWorkflowService(15L, TestQueues.unlimited())
+    submit(started)
+    started.lifecycle.increaseCount shouldBe 1
+    started.lifecycle.reportedStates should have size 1
+
+    val failed = new UnfinishedRunWorkflowService(
+      16L,
+      TestQueues.unlimited(),
+      onStart = () => throw new IllegalStateException("no database")
+    )
+    an[IllegalStateException] should be thrownBy submit(failed)
+    failed.lifecycle.increaseCount shouldBe 1
+    failed.lifecycle.reportedStates shouldBe Seq(None)
   }
 
   it should "refuse a bad request before it takes over the slot of its running run" in {

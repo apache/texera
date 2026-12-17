@@ -57,9 +57,11 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     * run's slot, to call when the run finishes; calls after the first, and calls from a run that a
     * newer run of `key` replaced, do nothing.
     *
-    * Admitted at once, the run starts on the calling thread, and a failure to start is thrown here.
-    * Otherwise the returned future completes when the run has started, fails with the reason it
-    * could not, or is cancelled when the run is cancelled or replaced before it starts.
+    * Admitted at once, the run starts on the calling thread, after any start of `key` already under
+    * way, and a failure to start is thrown here. Otherwise the run waits in line. Either way the
+    * returned future completes when the run has started, fails with the reason it could not start
+    * after waiting, or is cancelled when the run is cancelled or a newer run of `key` replaced it
+    * before it started.
     */
   def submit(key: K)(start: (() => Unit) => Unit): CompletableFuture[Unit] = {
     val started = new CompletableFuture[Unit]()
@@ -84,10 +86,6 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     removed.isDefined
   }
 
-  /** Whether `key` has a run in line, or one that was admitted and has not finished starting. */
-  def isWaiting(key: K): Boolean =
-    synchronized(waiting.contains(key) || running.get(key).exists(!_.isDone))
-
   /**
     * Runs `start` once no other start of `key` is under way, and frees the run's slot again if it
     * fails to start. A run that a newer run of `key` replaced in the meantime is cancelled instead.
@@ -107,36 +105,38 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
         try wait()
         catch { case _: InterruptedException => interrupted = true }
       }
-      val current = running.get(key).contains(started)
+      val current = isCurrent(key, started)
       if (current) starting += key
       current
     }
     try {
-      if (!current) {
-        started.cancel(false)
-        return
-      }
-      try start(() => release(key, started))
-      catch {
-        case error: Throwable =>
-          release(key, started)
-          throw error
-      } finally synchronized {
-        starting -= key
-        notifyAll()
-      }
-      started.complete(())
+      if (current) {
+        try start(() => release(key, started))
+        catch {
+          case error: Throwable =>
+            release(key, started)
+            throw error
+        } finally synchronized {
+          starting -= key
+          notifyAll()
+        }
+        started.complete(())
+      } else started.cancel(false)
     } finally {
       if (interrupted) Thread.currentThread().interrupt()
     }
   }
 
+  /** Whether the run `started` belongs to still holds `key`'s slot; call holding the lock. */
+  private def isCurrent(key: K, started: CompletableFuture[Unit]): Boolean =
+    running.get(key).contains(started)
+
   private def release(key: K, started: CompletableFuture[Unit]): Unit = {
     val someoneWaits = synchronized {
-      running.get(key).contains(started) && {
+      if (isCurrent(key, started)) {
         running.remove(key)
         waiting.nonEmpty
-      }
+      } else false
     }
     if (someoneWaits) deferredStarts.execute(() => startNext())
   }

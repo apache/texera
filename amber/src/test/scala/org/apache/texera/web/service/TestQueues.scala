@@ -29,7 +29,7 @@ object TestQueues {
 
 /** An execution queue whose only slot another workflow's run holds, so the next run waits. */
 final class FullQueue {
-  val executor = new ManualExecutor
+  private val executor = new ManualExecutor
   val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
   private var holderRelease: () => Unit = () => ()
   queue.submit(WorkflowIdentity(-1L))(release => holderRelease = release)

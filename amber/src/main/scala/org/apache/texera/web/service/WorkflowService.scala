@@ -190,11 +190,8 @@ class WorkflowService(
         executionService.getValue.client.shutdown()
       }
       unsubscribeAll()
-    },
-    hasRunWaiting = () => hasRunWaiting
+    }
   )
-
-  private[service] def hasRunWaiting: Boolean = executionQueue.isWaiting(workflowId)
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -235,12 +232,8 @@ class WorkflowService(
 
   /**
     * Starts a run of this workflow once the computing unit's execution queue admits it (#10065).
-    *
-    * Admitted at once, the run starts on the calling thread and a failure to start is thrown here,
-    * as before the queue existed. Otherwise the run waits, and the returned future completes once
-    * it has started, fails with the reason it could not, or is cancelled if it never starts. A
-    * run admitted at once is cancelled too when a newer run of this workflow replaced it before
-    * the start of an earlier one was over.
+    * The returned future, and when this call throws, are as [[ExecutionQueue.submit]] describes.
+    * A request that is going to be refused is refused here, before it joins the queue.
     */
   def submitExecution(
       req: WorkflowExecuteRequest,
@@ -257,11 +250,21 @@ class WorkflowService(
     val warehouseName = WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
     // A run that waited starts on another thread; keep it in the caller's trace.
     val callerContext = Context.current()
-    executionQueue.submit(workflowId) { release =>
-      val scope = callerContext.makeCurrent()
-      try initExecutionService(req, user, warehouseName, sessionUri, release)
-      finally scope.close()
-    }
+    // The run needs this workflow's state to start in, so until it has started, or will not
+    // start, it keeps the clean-up off the way a connected client does, and lets go the same way.
+    lifeCycleManager.increaseUserCount()
+    val started =
+      try executionQueue.submit(workflowId) { release =>
+        val scope = callerContext.makeCurrent()
+        try initExecutionService(req, user, warehouseName, sessionUri, release)
+        finally scope.close()
+      } catch {
+        case error: Throwable =>
+          disconnect()
+          throw error
+      }
+    started.whenComplete((_: Unit, _: Throwable) => disconnect())
+    started
   }
 
   /** Takes this workflow's waiting run out of the queue. False when none is waiting. */

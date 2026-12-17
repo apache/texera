@@ -19,8 +19,11 @@
 
 package org.apache.texera.web.service
 
+import org.scalatest.concurrent.Eventually.eventually
+import org.scalatest.concurrent.PatienceConfiguration.{Interval, Timeout}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{Millis, Seconds, Span}
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import java.util.concurrent.{
@@ -63,12 +66,27 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   /** Waits until `thread` is parked, as a start that waits for its workflow's other start is. */
-  private def awaitWaiting(thread: Thread): Unit = {
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-    while (thread.getState != Thread.State.WAITING && System.nanoTime() < deadline) {
-      Thread.sleep(5)
+  private def awaitWaiting(thread: Thread): Unit =
+    eventually(Timeout(Span(10, Seconds)), Interval(Span(5, Millis))) {
+      thread.getState shouldBe Thread.State.WAITING
     }
-    thread.getState shouldBe Thread.State.WAITING
+
+  /**
+    * Starts a run of "w" on a thread of its own, and returns once the run is inside its start, which
+    * goes on until the returned latch is counted down.
+    */
+  private def blockFirstStart(q: ExecutionQueue[String]): (Thread, CountDownLatch) = {
+    val entered = new CountDownLatch(1)
+    val finish = new CountDownLatch(1)
+    val thread = new Thread(() =>
+      q.submit("w") { _ =>
+        entered.countDown()
+        finish.await(10, TimeUnit.SECONDS)
+      }
+    )
+    thread.start()
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    (thread, finish)
   }
 
   "ExecutionQueue" should "start runs at once, on the calling thread, while under its limit" in {
@@ -90,7 +108,6 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val b = q.submit("b")(runs.start("b"))
     runs.started shouldBe Seq("a")
     b.isDone shouldBe false
-    q.isWaiting("b") shouldBe true
 
     runs.finish("a")
     // Not on the thread of the run that finished: that thread may be holding its own state store.
@@ -101,7 +118,6 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     runs.started shouldBe Seq("a", "b")
     b.isDone shouldBe true
     b.isCompletedExceptionally shouldBe false
-    q.isWaiting("b") shouldBe false
   }
 
   it should "start waiting runs in the order they were submitted" in {
@@ -139,7 +155,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
     executor.runAll()
     runs.started shouldBe Seq("a", "b")
-    q.isWaiting("c") shouldBe true
+    c.isDone shouldBe false
   }
 
   it should "keep a run in line until it starts, so that a cancel still takes it out" in {
@@ -149,25 +165,11 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val b = q.submit("b")(runs.start("b"))
     runs.finish("a")
 
-    q.isWaiting("b") shouldBe true
     q.cancel("b") shouldBe true
 
     executor.runAll()
     runs.started shouldBe Seq("a")
     b.isCancelled shouldBe true
-  }
-
-  it should "count a run that left the line as waiting until it has started" in {
-    // Its workflow's clean-up must not remove the state the run is being started in.
-    val (q, executor, runs) = queue(limit = 1)
-    q.submit("a")(runs.start("a"))
-    var waitingDuringStart = false
-    q.submit("b")(_ => waitingDuringStart = q.isWaiting("b"))
-    runs.finish("a")
-
-    executor.runAll()
-    waitingDuringStart shouldBe true
-    q.isWaiting("b") shouldBe false
   }
 
   it should "start only the newest run of a workflow resubmitted while its start is pending" in {
@@ -185,40 +187,28 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "start one run of a workflow at a time, skipping one that a newer run replaced" in {
-    // A run that waited starts on the pool while a newer run of its workflow, handed its slot,
-    // starts on the caller's thread. Overlapping, the older one could publish its execution after
-    // the newer one, or replace it.
-    val q = new ExecutionQueue[String](limit = 0, new ManualExecutor)
-    val firstEntered = new CountDownLatch(1)
-    val finishFirst = new CountDownLatch(1)
+    // With no limit every run is admitted at once, each on its own thread, as a re-run is while a
+    // run that waited still starts on the pool. Overlapping, the older run could publish its
+    // execution after the newer one, or replace it.
+    val (q, _, _) = queue(limit = 0)
+    val (first, finishFirst) = blockFirstStart(q)
     val started = new ConcurrentLinkedQueue[String]()
-
     def submitOnNewThread(name: String): (Thread, AtomicReference[CompletableFuture[Unit]]) = {
       val future = new AtomicReference[CompletableFuture[Unit]]()
-      val thread = new Thread(() =>
-        future.set(q.submit("w") { _ =>
-          started.add(name)
-          if (name == "first") {
-            firstEntered.countDown()
-            finishFirst.await(10, TimeUnit.SECONDS)
-          }
-        })
-      )
+      val thread = new Thread(() => future.set(q.submit("w") { _ => started.add(name); () }))
       thread.start()
       (thread, future)
     }
 
-    val (first, _) = submitOnNewThread("first")
-    firstEntered.await(10, TimeUnit.SECONDS) shouldBe true
     val (second, secondFuture) = submitOnNewThread("second")
     awaitWaiting(second)
     val (third, thirdFuture) = submitOnNewThread("third")
     awaitWaiting(third)
-    started.asScala.toSeq shouldBe Seq("first")
+    started shouldBe empty
 
     finishFirst.countDown()
     Seq(first, second, third).foreach(_.join(10000))
-    started.asScala.toSeq shouldBe Seq("first", "third")
+    started.asScala.toSeq shouldBe Seq("third")
     secondFuture.get.isCancelled shouldBe true
     thirdFuture.get.isCancelled shouldBe false
     thirdFuture.get.isDone shouldBe true
@@ -227,17 +217,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   it should "start a run interrupted while it waits for its workflow's other start, keeping the interrupt" in {
     // The run took over the slot of the run whose start it waits for. Giving up on the interrupt
     // would free that slot while the replaced run goes on, one over the limit.
-    val q = new ExecutionQueue[String](limit = 1, new ManualExecutor)
-    val firstEntered = new CountDownLatch(1)
-    val finishFirst = new CountDownLatch(1)
-    val first = new Thread(() =>
-      q.submit("w") { _ =>
-        firstEntered.countDown()
-        finishFirst.await(10, TimeUnit.SECONDS)
-      }
-    )
-    first.start()
-    firstEntered.await(10, TimeUnit.SECONDS) shouldBe true
+    val (q, _, _) = queue(limit = 1)
+    val (first, finishFirst) = blockFirstStart(q)
     val secondStarted = new AtomicBoolean
     val stillInterrupted = new AtomicBoolean
     val second = new Thread(() => {
@@ -294,17 +275,17 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     // it does not queue behind runs that are waiting for a slot of their own.
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a1"))
-    q.submit("b")(runs.start("b"))
+    val b = q.submit("b")(runs.start("b"))
 
     val a2 = q.submit("a")(runs.start("a2"))
     runs.started shouldBe Seq("a1", "a2")
     a2.isDone shouldBe true
-    q.isWaiting("b") shouldBe true
+    b.isDone shouldBe false
 
     // The replaced run finishing late must not free the slot its successor now holds.
     runs.finish("a1")
     executor.pending shouldBe 0
-    q.isWaiting("b") shouldBe true
+    b.isDone shouldBe false
 
     runs.finish("a2")
     executor.runAll()
@@ -315,7 +296,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))
     val b1 = q.submit("b")(runs.start("b1"))
-    q.submit("c")(runs.start("c"))
+    val c = q.submit("c")(runs.start("c"))
 
     val b2 = q.submit("b")(runs.start("b2"))
     b1.isCancelled shouldBe true
@@ -325,7 +306,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     executor.runAll()
     runs.started shouldBe Seq("a", "b2")
     b2.isDone shouldBe true
-    q.isWaiting("c") shouldBe true
+    c.isDone shouldBe false
   }
 
   it should "take a waiting run out of line when it is cancelled" in {
@@ -335,7 +316,6 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
     q.cancel("b") shouldBe true
     b.isCancelled shouldBe true
-    q.isWaiting("b") shouldBe false
 
     runs.finish("a")
     executor.runAll()
@@ -355,14 +335,14 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
   it should "free a slot once, however often its run reports that it finished" in {
     val (q, executor, runs) = queue(limit = 1)
-    Seq("a", "b", "c").foreach(name => q.submit(name)(runs.start(name)))
+    val c = Seq("a", "b", "c").map(name => q.submit(name)(runs.start(name))).last
 
     runs.finish("a")
     runs.finish("a")
     executor.runAll()
 
     runs.started shouldBe Seq("a", "b")
-    q.isWaiting("c") shouldBe true
+    c.isDone shouldBe false
   }
 
   it should "free the slot of a run that fails to start at once, and rethrow the failure" in {

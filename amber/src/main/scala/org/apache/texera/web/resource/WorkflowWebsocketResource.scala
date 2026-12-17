@@ -125,11 +125,11 @@ class WorkflowWebsocketResource extends LazyLogging {
                 workflow
                   .submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
                   .whenComplete { (_: Unit, error: Throwable) =>
-                    // Reached only by a run that waited in the queue: one admitted at once
-                    // throws its failure to start out of `submitExecution`, into the catch below.
                     error match {
                       case null | _: CancellationException =>
-                      case _ =>
+                      case _                               =>
+                        // Only a run that waited fails here: one admitted at once throws its
+                        // failure to start out of `submitExecution`, into the catch below.
                         reportError(sessionState, Option(workflow.executionService.getValue), error)
                     }
                   }
@@ -172,18 +172,15 @@ class WorkflowWebsocketResource extends LazyLogging {
       getStackTraceWithAllCauses(err),
       "unknown operator"
     )
-    if (executionStateOpt.isDefined) {
-      executionStateOpt.get.executionStateStore.metadataStore.updateState { metadataStore =>
-        metadataStore
-          .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
-          .addFatalErrors(errEvt)
-      }
-    } else {
-      sessionState.send(
-        WorkflowErrorEvent(
-          Seq(errEvt)
-        )
-      )
+    executionStateOpt match {
+      case Some(execution) =>
+        execution.executionStateStore.metadataStore.updateState { metadataStore =>
+          metadataStore
+            .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
+            .addFatalErrors(errEvt)
+        }
+      case None =>
+        sessionState.send(WorkflowErrorEvent(Seq(errEvt)))
     }
   }
 }
