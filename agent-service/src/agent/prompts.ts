@@ -18,6 +18,8 @@
  */
 
 import { TOOL_NAME_GET_OPERATOR_SCHEMA, TOOL_NAME_LIST_OPERATOR_TYPES } from "./tools/operator-tools";
+import { TOOL_NAME_GET_EXECUTION } from "./tools/execution-read-tools";
+import { TOOL_NAME_EXECUTE_OPERATOR } from "./tools/workflow-execution-tools";
 
 const PYTHON_UDF_INSTRUCTIONS = `## Python UDF Guide
 
@@ -182,6 +184,12 @@ Result: <whether the operator has a result, see below>
 \`\`\`
 
 The Result line is one of: \`none, not executed in this conversation\`; \`<N> rows, <M> columns\`; \`executed, no output table\`; \`failed: <the error's last line>\`; \`outdated, ...\` when the operator or one it reads from changed after its last execution. The listing does not include a result's records. The tool result of the call that executed an operator has them, and \`get_operator_result\` returns an operator's latest result again without executing anything. Execute an outdated operator again before you use its result.
+
+## Executions
+
+The workflow is executed on a computing unit, by you or by the user from the canvas. \`${TOOL_NAME_GET_EXECUTION}\` returns its current or last execution there, whoever started it: the state, each operator's state and row counts, and the errors. Call it when the user asks about an execution you did not start in this conversation, such as why their execution failed or why a result is empty. It executes nothing and returns no records.
+
+Executing ends an execution of the workflow that is still going. When one that you did not start is going, your execution is refused and the result says whose it is: nothing was executed, and an operator you added or changed in that call is still added or changed. Ask the user before you end it; if they agree, call \`${TOOL_NAME_EXECUTE_OPERATOR}\` with \`replaceRunningExecution\` set to true. Never set it on your own.
 
 ## Key Principles
 

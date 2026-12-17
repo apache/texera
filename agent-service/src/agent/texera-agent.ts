@@ -60,6 +60,7 @@ import {
   TOOL_NAME_GET_OPERATOR_SCHEMA,
   TOOL_NAME_LIST_OPERATOR_TYPES,
 } from "./tools/operator-tools";
+import { createGetExecutionTool, TOOL_NAME_GET_EXECUTION } from "./tools/execution-read-tools";
 import { unexecutedToolCallsMessage } from "./util/context-utils";
 import { compileWorkflowAsync } from "../api/compile-api";
 import { createLogger } from "../logger";
@@ -240,6 +241,7 @@ export class TexeraAgent {
     return {
       userToken: this.delegateConfig.userToken,
       workflowId: this.delegateConfig.workflowId,
+      userId: this.delegateConfig.userInfo?.uid,
       computingUnitId: this.delegateConfig.computingUnitId,
       warehouseId: this.delegateConfig.warehouseId,
       maxOperatorResultCharLimit: this.settings.maxOperatorResultCharLimit,
@@ -318,6 +320,10 @@ export class TexeraAgent {
           this.recordResult(opId, this.head, operatorInfo);
         }
       );
+      tools[TOOL_NAME_GET_EXECUTION] = createGetExecutionTool({
+        getRequest: getExecutionConfig,
+        getUserId: () => this.delegateConfig?.userInfo?.uid,
+      });
     }
 
     return tools;

@@ -24,10 +24,13 @@ import type { WorkflowState } from "../workflow-state";
 import { getBackendConfig } from "../../api/backend-api";
 import { env } from "../../config/env";
 import { adaptLegacySyncExecutionResult, type LogicalPlan, type LogicalLink } from "../../api/execution-api";
+import { parseExecutionSnapshot } from "../../api/execution-snapshot-api";
+import { describeExecutionHeader, TOOL_NAME_GET_EXECUTION } from "./execution-read-tools";
 import {
   OperatorState,
   WorkflowFatalErrorType,
   WorkflowExecutionState,
+  type ExecutionSnapshot,
   type OperatorExecutionSummary,
   type WorkflowFatalError,
   type WorkflowExecutionSummary,
@@ -40,9 +43,22 @@ const log = createLogger("ExecutionTools");
 
 export const TOOL_NAME_EXECUTE_OPERATOR = "executeOperator";
 
+/**
+ * The computing unit refused to execute because that would end the workflow's execution that is
+ * still going. It carries that execution, so the agent can say whose it is and ask first.
+ */
+export class ExecutionInFlightError extends Error {
+  constructor(readonly running: ExecutionSnapshot) {
+    super(`Execution ${running.executionId} of the workflow is still going`);
+    this.name = "ExecutionInFlightError";
+  }
+}
+
 export interface ExecutionConfig {
   userToken: string;
   workflowId: number;
+  // The user the agent works for, to tell their executions from another user's.
+  userId?: number;
   computingUnitId?: number;
   // The warehouse the user picked in the UI; forwarded alongside computingUnitId so
   // the run writes into their own warehouse rather than shared storage (#7751).
@@ -251,7 +267,7 @@ function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string
 async function executeWorkflowHttp(
   config: ExecutionConfig,
   logicalPlan: LogicalPlan,
-  options: { abortSignal?: AbortSignal } = {}
+  options: { abortSignal?: AbortSignal; replaceRunningExecution?: boolean } = {}
 ): Promise<WorkflowExecutionSummary> {
   const backendConfig = getBackendConfig();
 
@@ -283,6 +299,9 @@ async function executeWorkflowHttp(
     maxOperatorResultCellCharLimit:
       config.maxOperatorResultCellCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCellCharLimit,
     ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
+    // Sent only when asked for: without it the computing unit refuses a request that would end
+    // an execution someone else started.
+    ...(options.replaceRunningExecution ? { replaceRunningExecution: true } : {}),
   };
 
   log.debug(
@@ -305,6 +324,18 @@ async function executeWorkflowHttp(
       signal: options.abortSignal,
     });
 
+    if (response.status === 409) {
+      const errorText = await response.text();
+      let running: ExecutionSnapshot;
+      try {
+        running = parseExecutionSnapshot(JSON.parse(errorText));
+      } catch {
+        // Not the refusal this service knows how to read: report it like any failed request.
+        throw new Error(`Execution request failed: ${response.status} ${response.statusText} - ${errorText}`);
+      }
+      throw new ExecutionInFlightError(running);
+    }
+
     if (!response.ok) {
       const errorText = await response.text();
       throw new Error(`Execution request failed: ${response.status} ${response.statusText} - ${errorText}`);
@@ -313,6 +344,9 @@ async function executeWorkflowHttp(
     return adaptLegacySyncExecutionResult(await response.json());
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
+      throw error;
+    }
+    if (error instanceof ExecutionInFlightError) {
       throw error;
     }
     log.error({ err: error }, "execution failed");
@@ -371,12 +405,27 @@ function makeExecutionFailure(message: string, operatorId: string): WorkflowFata
   };
 }
 
+/**
+ * What the model reads when the execution was refused. Nothing ran, so this is not a result of
+ * the operator: it says whose execution is going and how to go on.
+ */
+function describeRefusal(running: ExecutionSnapshot, userId: number | undefined): string {
+  return [
+    "Not executed: an execution of this workflow is still going, and executing now would end it.",
+    ...describeExecutionHeader(running, userId),
+    `Ask the user whether to end it. If they agree, call ${TOOL_NAME_EXECUTE_OPERATOR} with ` +
+      `replaceRunningExecution set to true. Otherwise leave it going; ${TOOL_NAME_GET_EXECUTION} shows how far it is.`,
+  ].join("\n");
+}
+
 export async function executeOperatorAndFormat(
   workflowState: WorkflowState,
   config: ExecutionConfig,
   operatorId: string,
   options: {
     abortSignal?: AbortSignal;
+    // End the workflow's execution that is still going, which the user has agreed to.
+    replaceRunningExecution?: boolean;
     onResult?: (operatorId: string, operatorInfo: OperatorExecutionSummary) => void;
   } = {}
 ): Promise<string> {
@@ -406,6 +455,7 @@ export async function executeOperatorAndFormat(
 
     const result: WorkflowExecutionSummary = await executeWorkflowHttp(config, logicalPlan, {
       abortSignal: options.abortSignal,
+      replaceRunningExecution: options.replaceRunningExecution,
     });
 
     if (result.state !== WorkflowExecutionState.COMPLETED) {
@@ -470,6 +520,10 @@ export async function executeOperatorAndFormat(
     if (error.name === "AbortError") {
       throw error;
     }
+    // The operator did not run, so no result is recorded for it.
+    if (error instanceof ExecutionInFlightError) {
+      return createErrorResult(describeRefusal(error.running, config.userId));
+    }
     return createErrorResult(`Execution failed: ${error.message || String(error)}`);
   } finally {
     release();
@@ -483,13 +537,27 @@ export function createExecuteOperatorTool(
 ) {
   return tool({
     description:
-      "Execute the workflow and get the specified operator's result. The execution result(if succeeded) includes the shape of the output table, and the records in the output table",
+      "Execute the workflow and get the specified operator's result. The execution result(if succeeded) includes the shape of the output table, and the records in the output table. " +
+      "Executing ends an execution of the workflow that is still going, so when one that this conversation did not start is going, nothing is executed and the result says whose it is.",
     inputSchema: z.object({
       operatorId: z.string().describe("The operator ID to view result for."),
+      replaceRunningExecution: z
+        .boolean()
+        .optional()
+        .describe(
+          "End the workflow's execution that is still going and execute. Set it to true only after the user agreed to end that execution."
+        ),
     }),
-    execute: async (args: { operatorId: string }, options: { abortSignal?: AbortSignal }) => {
+    execute: async (
+      args: { operatorId: string; replaceRunningExecution?: boolean },
+      options: { abortSignal?: AbortSignal }
+    ) => {
       const config = getConfig();
-      return await executeOperatorAndFormat(workflowState, config, args.operatorId, { ...options, onResult });
+      return await executeOperatorAndFormat(workflowState, config, args.operatorId, {
+        ...options,
+        replaceRunningExecution: args.replaceRunningExecution === true,
+        onResult,
+      });
     },
   });
 }

@@ -791,6 +791,122 @@ describe("executeOperatorAndFormat - request construction", () => {
   });
 });
 
+describe("executeOperatorAndFormat - an execution that is still going", () => {
+  /** The 409 body: the execution the computing unit would have had to end. */
+  const running = {
+    executionId: 12,
+    executionName: "Untitled Execution",
+    state: "Running",
+    inMemory: true,
+    startedBy: { uid: 7, name: "grace" },
+    startTime: 1700000000000,
+    lastUpdateTime: null,
+    operators: { scan: { state: "Running", inputTuples: 0, outputTuples: 40, consoleErrors: [] } },
+    errors: [],
+  };
+
+  function refusal(body: unknown = running): Response {
+    return new Response(JSON.stringify(body), { status: 409, statusText: "Conflict" });
+  }
+
+  const completed = (target: string): WorkflowExecutionSummary => ({
+    state: WorkflowExecutionState.COMPLETED,
+    operators: {
+      [target]: {
+        state: OperatorState.COMPLETED,
+        errorMessages: [],
+        resultSummary: {
+          resultMode: { type: "PaginationMode" },
+          sampleTuples: [[0, recordToTuple({ col: "v" })]],
+          totalTuplesCount: 1,
+        },
+      },
+    },
+    errors: [],
+  });
+
+  test("says whose execution is going and how to go on, and records no result", async () => {
+    const { state, target } = makeLinearState();
+    setFetchResolving(refusal());
+    const onResult = mock(() => {});
+
+    const out = await executeOperatorAndFormat(state, makeConfig({ userId: 8 }), target, { onResult });
+
+    expect(out).toBe(
+      [
+        "[ERROR] Not executed: an execution of this workflow is still going, and executing now would end it.",
+        'Execution 12 ("Untitled Execution")',
+        "Started by: grace (another user)",
+        "State: Running",
+        "Ask the user whether to end it. If they agree, call executeOperator with replaceRunningExecution set " +
+          "to true. Otherwise leave it going; get_execution shows how far it is.",
+      ].join("\n")
+    );
+    // Nothing ran: filing a failure would make get_workflow report the operator as failed.
+    expect(onResult).not.toHaveBeenCalled();
+  });
+
+  test("names the user's own execution as theirs, and claims neither when it does not know the user", async () => {
+    const { state, target } = makeLinearState();
+
+    setFetchResolving(refusal());
+    expect(await executeOperatorAndFormat(state, makeConfig({ userId: 7 }), target)).toContain(
+      "Started by: grace (the user you work for)"
+    );
+
+    setFetchResolving(refusal());
+    expect(await executeOperatorAndFormat(state, makeConfig(), target)).toContain("Started by: grace\n");
+  });
+
+  test("does not ask to end the execution unless told to", async () => {
+    const { state, target } = makeLinearState();
+    setFetchResolving(jsonResponse(completed(target)));
+
+    await executeOperatorAndFormat(state, makeConfig(), target);
+    expect("replaceRunningExecution" in requestBody()).toBe(false);
+
+    setFetchResolving(jsonResponse(completed(target)));
+    await executeOperatorAndFormat(state, makeConfig(), target, { replaceRunningExecution: false });
+    expect("replaceRunningExecution" in requestBody(1)).toBe(false);
+  });
+
+  test("asks to end it once told to, and returns the result of the execution that replaced it", async () => {
+    const { state, target } = makeLinearState();
+    setFetchResolving(jsonResponse(completed(target)));
+
+    const out = await executeOperatorAndFormat(state, makeConfig(), target, { replaceRunningExecution: true });
+
+    expect(requestBody().replaceRunningExecution).toBe(true);
+    expect(out).toContain(`Executed operator ${target}`);
+  });
+
+  test("lets the next execution through after a refusal", async () => {
+    // The per-workflow lock is released on a refusal like on any other outcome.
+    const { state, target } = makeLinearState();
+    setFetchResolving(refusal());
+    await executeOperatorAndFormat(state, makeConfig(), target);
+
+    setFetchResolving(jsonResponse(completed(target)));
+    const out = await executeOperatorAndFormat(state, makeConfig(), target, { replaceRunningExecution: true });
+
+    expect(out).toContain(`Executed operator ${target}`);
+  });
+
+  test("reports a 409 it cannot read as a failed request", async () => {
+    const { state, target } = makeLinearState();
+
+    setFetchResolving(refusal({ code: 409, message: "conflict" }));
+    const notAnExecution = await executeOperatorAndFormat(state, makeConfig(), target);
+    expect(notAnExecution).toContain("Execution request failed: 409 Conflict");
+    expect(notAnExecution).not.toContain("Not executed");
+
+    setFetchResolving(new Response("<html>conflict</html>", { status: 409, statusText: "Conflict" }));
+    expect(await executeOperatorAndFormat(state, makeConfig(), target)).toContain(
+      "Execution request failed: 409 Conflict - <html>conflict</html>"
+    );
+  });
+});
+
 describe("executeOperatorAndFormat - abort and callback failures", () => {
   test("re-throws AbortError raised by the HTTP layer", async () => {
     const { state, target } = makeLinearState();
@@ -871,5 +987,41 @@ describe("createExecuteOperatorTool", () => {
     expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/execution/43/2/run");
     expect(onResult).toHaveBeenCalledTimes(2);
     expect(onResult).toHaveBeenCalledWith(target, expect.anything());
+  });
+});
+
+describe("createExecuteOperatorTool - replacing an execution that is still going", () => {
+  const completed = (target: string): WorkflowExecutionSummary => ({
+    state: WorkflowExecutionState.COMPLETED,
+    operators: { [target]: { state: OperatorState.COMPLETED, errorMessages: [] } },
+    errors: [],
+  });
+
+  const run = (
+    executeTool: ReturnType<typeof createExecuteOperatorTool>,
+    args: { operatorId: string; replaceRunningExecution?: unknown }
+  ) => (executeTool.execute as (a: object, o: object) => Promise<string>)(args, {});
+
+  test("takes replaceRunningExecution as an optional boolean", () => {
+    const { state } = makeLinearState();
+    const schema = (createExecuteOperatorTool(state, () => makeConfig()) as any).inputSchema;
+
+    expect(schema.safeParse({ operatorId: "tgt" }).success).toBe(true);
+    expect(schema.safeParse({ operatorId: "tgt", replaceRunningExecution: true }).success).toBe(true);
+    expect(schema.safeParse({ operatorId: "tgt", replaceRunningExecution: "yes" }).success).toBe(false);
+  });
+
+  test("ends the execution only when the model sets it to true", async () => {
+    const { state, target } = makeLinearState();
+    const executeTool = createExecuteOperatorTool(state, () => makeConfig());
+
+    setFetchResolving(jsonResponse(completed(target)));
+    await run(executeTool, { operatorId: target });
+    setFetchResolving(jsonResponse(completed(target)));
+    await run(executeTool, { operatorId: target, replaceRunningExecution: false });
+    setFetchResolving(jsonResponse(completed(target)));
+    await run(executeTool, { operatorId: target, replaceRunningExecution: true });
+
+    expect([0, 1, 2].map(i => requestBody(i).replaceRunningExecution)).toEqual([undefined, undefined, true]);
   });
 });
