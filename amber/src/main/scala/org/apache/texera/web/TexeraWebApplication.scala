@@ -204,11 +204,11 @@ class TexeraWebApplication(
       java.util.EnumSet.allOf(classOf[javax.servlet.DispatcherType])
     )
 
-    // Answer a direct load or reload of an Angular route with the index document and a 200, as
-    // a single-page app needs. Only on the request itself: the forward it issues is served by the
-    // asset servlet as any file. The 404-to-index error page this replaces kept the error's
-    // status on the response (#9768). After the request logger, so the access line still names
-    // the route that was loaded rather than the index it was answered with.
+    // Answer a direct load or reload of an app route with its frontend's index document and a
+    // 200, as a single-page app needs. Only on the request itself: the forward it issues is
+    // served by the asset servlet as any file. The 404-to-index error page this replaces kept the
+    // error's status on the response (#9768). After the request logger, so the access line still
+    // names the route that was loaded rather than the index it was answered with.
     environment.getApplicationContext.addFilter(
       new FilterHolder(new SpaFallbackFilter),
       "/*",
