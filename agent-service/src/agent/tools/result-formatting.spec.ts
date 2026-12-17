@@ -19,109 +19,78 @@
 
 import { describe, expect, test } from "bun:test";
 import { formatOperatorOutput } from "./tools-utility";
-import {
-  ConsoleMessageType,
-  OperatorState,
-  type IndexedTuple,
-  type OperatorExecutionSummary,
-  type WebOutputMode,
-  type Tuple,
-} from "../../types/execution";
-
-// Build an engine-style Tuple with an all-STRING schema from a column->value record,
-// matching the adapter's representation of backend-truncated samples.
-function recordToTuple(record: Record<string, any>): Tuple {
-  return {
-    schema: { attributes: Object.keys(record).map(name => ({ attributeName: name, attributeType: "string" })) },
-    fields: Object.values(record),
-  };
-}
-
-function toSampleTuples(records: ReadonlyArray<Record<string, any>>): ReadonlyArray<IndexedTuple> {
-  return records.map((record, rowIndex) => [rowIndex, recordToTuple(record)]);
-}
+import { ConsoleMessageType, OperatorState, type IndexedTuple, type WebOutputMode } from "../../types/execution";
+import { completedResult, recordToTuple, sampleRows } from "../execution-result.test-utils";
 
 interface OpInfoOverrides {
-  readonly state?: OperatorState;
   readonly outputTuples?: number;
   readonly totalTuplesCount?: number;
   readonly warnings?: ReadonlyArray<string>;
-  readonly result?: ReadonlyArray<Record<string, any>>;
+  readonly result?: ReadonlyArray<Record<string, unknown>>;
   readonly sampleTuples?: ReadonlyArray<IndexedTuple>;
   readonly resultMode?: WebOutputMode;
 }
 
-function makeOpInfo(overrides: OpInfoOverrides = {}): OperatorExecutionSummary {
-  const hasResult = overrides.result !== undefined || overrides.sampleTuples !== undefined;
-  const resultSummary = hasResult
-    ? {
-        resultMode: overrides.resultMode ?? ({ type: "PaginationMode" } as const),
-        sampleTuples: overrides.sampleTuples ?? toSampleTuples(overrides.result ?? []),
-        totalTuplesCount: overrides.totalTuplesCount ?? overrides.outputTuples ?? 0,
-      }
-    : undefined;
+function formatResult(overrides: OpInfoOverrides = {}): string {
+  const base =
+    overrides.result !== undefined || overrides.sampleTuples !== undefined
+      ? completedResult(
+          overrides.sampleTuples ?? sampleRows(overrides.result ?? []),
+          overrides.totalTuplesCount ?? overrides.outputTuples,
+          overrides.resultMode
+        )
+      : { state: OperatorState.COMPLETED, errorMessages: [] };
   const consoleMessages = overrides.warnings?.map(warning => ({
     msgType: ConsoleMessageType.PRINT,
     title: warning,
     message: "",
   }));
 
-  return {
-    state: overrides.state ?? OperatorState.COMPLETED,
-    errorMessages: [],
-    ...(resultSummary ? { resultSummary } : {}),
+  return formatOperatorOutput("op1", {
+    ...base,
     // Warnings are derived from console messages whose title is "WARNING: ...".
     ...(consoleMessages ? { consoleMessages } : {}),
-  };
+  });
 }
 
 // formatOperatorOutput is what the execute tool and get_operator_result show the model for a result.
 describe("formatOperatorOutput - early returns", () => {
   test("returns (no result data) when result is undefined", () => {
-    const out = formatOperatorOutput("op1", makeOpInfo());
+    const out = formatResult();
     expect(out).toBe("(no result data)");
   });
 
   test("empty array result emits brief summary plus zero-column shape only", () => {
-    const out = formatOperatorOutput("op1", makeOpInfo({ result: [], outputTuples: 0 }));
+    const out = formatResult({ result: [], outputTuples: 0 });
     expect(out.split("\n")).toEqual(["Executed operator op1", "Output table shape: (0, 0)"]);
   });
 });
 
 describe("formatOperatorOutput - table shape and metadata", () => {
   test("uses outputTuples for row count when totalTuplesCount missing", () => {
-    const out = formatOperatorOutput("op1", makeOpInfo({ outputTuples: 7, result: [{ a: 1, b: 2 }] }));
+    const out = formatResult({ outputTuples: 7, result: [{ a: 1, b: 2 }] });
     expect(out).toContain("Output table shape: (7, 2)");
   });
 
   test("totalTuplesCount overrides outputTuples in output shape", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({ outputTuples: 7, totalTuplesCount: 999, result: [{ a: 1, b: 2 }] })
-    );
+    const out = formatResult({ outputTuples: 7, totalTuplesCount: 999, result: [{ a: 1, b: 2 }] });
     expect(out).toContain("Output table shape: (999, 2)");
   });
 
   test("counts every result tuple key as a column", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({
-        outputTuples: 1,
-        result: [{ "html-content": "<x/>", label: "chart" }],
-      })
-    );
+    const out = formatResult({
+      outputTuples: 1,
+      result: [{ "html-content": "<x/>", label: "chart" }],
+    });
     expect(out).toContain("Output table shape: (1, 2)");
   });
 
   test("appends warnings after metadata lines", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({
-        outputTuples: 1,
-        result: [{ a: 1 }],
-        warnings: ["WARNING: truncated to 1 row", "WARNING: something else"],
-      })
-    );
+    const out = formatResult({
+      outputTuples: 1,
+      result: [{ a: 1 }],
+      warnings: ["WARNING: truncated to 1 row", "WARNING: something else"],
+    });
     const lines = out.split("\n");
     expect(lines[0]).toBe("Executed operator op1");
     expect(lines[1]).toBe("Output table shape: (1, 1)");
@@ -132,20 +101,17 @@ describe("formatOperatorOutput - table shape and metadata", () => {
 
 describe("formatOperatorOutput - visualization rows", () => {
   test("strips html-content and json-content payloads when result mode is visualization", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({
-        outputTuples: 1,
-        resultMode: { type: "SetSnapshotMode" },
-        result: [
-          {
-            "html-content": "<div>hidden</div>",
-            "json-content": '{"big":1}',
-            label: "chart",
-          },
-        ],
-      })
-    );
+    const out = formatResult({
+      outputTuples: 1,
+      resultMode: { type: "SetSnapshotMode" },
+      result: [
+        {
+          "html-content": "<div>hidden</div>",
+          "json-content": '{"big":1}',
+          label: "chart",
+        },
+      ],
+    });
     expect(out).toContain("<skipped: visualization content>");
     expect(out).not.toContain("<div>hidden</div>");
     expect(out).not.toContain('{"big":1}');
@@ -153,26 +119,20 @@ describe("formatOperatorOutput - visualization rows", () => {
   });
 
   test("table result mode leaves visualization payload fields untouched", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({
-        outputTuples: 1,
-        resultMode: { type: "PaginationMode" },
-        result: [{ "html-content": "<keep/>" }],
-      })
-    );
+    const out = formatResult({
+      outputTuples: 1,
+      resultMode: { type: "PaginationMode" },
+      result: [{ "html-content": "<keep/>" }],
+    });
     expect(out).toContain("<keep/>");
     expect(out).not.toContain("<skipped: visualization content>");
   });
 
   test("table rows render all tuple columns and shape agrees", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({
-        outputTuples: 1,
-        result: [{ value: 1 }],
-      })
-    );
+    const out = formatResult({
+      outputTuples: 1,
+      result: [{ value: 1 }],
+    });
     const lines = out.split("\n");
     expect(out).toContain("Output table shape: (1, 1)");
     // Header line is the third line (after brief summary and shape line).
@@ -183,7 +143,7 @@ describe("formatOperatorOutput - visualization rows", () => {
 
 describe("jsonToTableFormat - cell coercion via formatOperatorOutput", () => {
   function tableLines(opInfo: OpInfoOverrides): string[] {
-    const out = formatOperatorOutput("op1", makeOpInfo({ outputTuples: 1, ...opInfo }));
+    const out = formatResult({ outputTuples: 1, ...opInfo });
     // Skip brief summary + shape line.
     return out.split("\n").slice(2);
   }
@@ -217,16 +177,13 @@ describe("jsonToTableFormat - cell coercion via formatOperatorOutput", () => {
 
 describe("jsonToTableFormat - row index gaps", () => {
   test("inserts ... separator when rowIndex skips ahead", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({
-        outputTuples: 2,
-        sampleTuples: [
-          [0, recordToTuple({ v: "a" })],
-          [5, recordToTuple({ v: "b" })],
-        ],
-      })
-    );
+    const out = formatResult({
+      outputTuples: 2,
+      sampleTuples: [
+        [0, recordToTuple({ v: "a" })],
+        [5, recordToTuple({ v: "b" })],
+      ],
+    });
     const lines = out.split("\n");
     // header, row0, gap marker, row5
     expect(lines[lines.length - 4]).toBe("\tv");
@@ -236,24 +193,18 @@ describe("jsonToTableFormat - row index gaps", () => {
   });
 
   test("no separator is emitted between consecutive rowIndex values", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({
-        outputTuples: 2,
-        sampleTuples: [
-          [0, recordToTuple({ v: "a" })],
-          [1, recordToTuple({ v: "b" })],
-        ],
-      })
-    );
+    const out = formatResult({
+      outputTuples: 2,
+      sampleTuples: [
+        [0, recordToTuple({ v: "a" })],
+        [1, recordToTuple({ v: "b" })],
+      ],
+    });
     expect(out).not.toContain("...\t...");
   });
 
   test("non-zero starting rowIndex does not emit a leading gap marker", () => {
-    const out = formatOperatorOutput(
-      "op1",
-      makeOpInfo({ outputTuples: 1, sampleTuples: [[9, recordToTuple({ v: "z" })]] })
-    );
+    const out = formatResult({ outputTuples: 1, sampleTuples: [[9, recordToTuple({ v: "z" })]] });
     expect(out).not.toContain("...\t...");
     expect(out.endsWith("9\tz")).toBe(true);
   });

@@ -40,8 +40,8 @@ Config schema (all paths absolute)::
       "operatorCode": "<verbatim string from generatePythonCode()>",
       "isSource": false,
       "portOrder": [0, 1],                        # input-port dependency order
-      "inputs":  [{"portIndex": 0, "dataPath": "...", "schemaPath": "..."}],
-      "outputs": [{"portIndex": 0, "dataPath": "...", "schema":
+      "inputs":  [{"portIndex": 0, "dataPath": "..."}],
+      "outputs": [{"dataPath": "...", "schema":
                        {"attributes": [{"attributeName": "...",
                                         "attributeType": "..."}]}}]
     }
@@ -474,11 +474,6 @@ def run_config(config: Mapping[str, Any]) -> None:
         schemas_by_port[port] = _read_schema_sidecar(data_path)
         inputs_by_port[port] = _read_tuples(data_path, schemas_by_port[port])
 
-    # Default port order: sorted by index. Matches OpExecHarness's fallback
-    # when getInputPortDependencyPairs is empty.
-    if not port_order:
-        port_order = sorted(inputs_by_port.keys())
-
     namespace = _exec_user_code(operator_code)
     op_class = _discover_operator_class(namespace)
     op_instance = op_class()
@@ -489,17 +484,6 @@ def run_config(config: Mapping[str, Any]) -> None:
             "py_op_driver: multi-output Python operators are not supported "
             "yet (no UDF base class exposes per-port emission)"
         )
-
-    if not outputs:
-        _run_operator(
-            op_instance,
-            is_source,
-            port_order,
-            inputs_by_port,
-            schemas_by_port,
-            lambda _item: None,
-        )
-        return
 
     out_entry = outputs[0]
     out_path = Path(out_entry["dataPath"])

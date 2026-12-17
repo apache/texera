@@ -48,7 +48,7 @@ class StaticAssetCacheFilterSpec extends AnyFlatSpec with Matchers {
     cc("/index.html") shouldBe Some(RevalidateCacheControl)
   }
 
-  it should "force revalidation of Angular route paths (served the index document via the 404 fallback)" in {
+  it should "force revalidation of Angular route paths (served the index document by the SPA fallback)" in {
     cc("/dashboard") shouldBe Some(RevalidateCacheControl)
     cc("/dashboard/workflow/42") shouldBe Some(RevalidateCacheControl)
   }

@@ -164,7 +164,6 @@ object OpExecHarness extends LazyLogging {
         phOp,
         opExec,
         externalInputProvider = portId => inputTuples.get(portId).map(_.apply()),
-        upstreamBuffer = producedBuffer,
         plan = planWithSchemas,
         produced = producedBuffer
       )
@@ -211,10 +210,6 @@ object OpExecHarness extends LazyLogging {
       phOp: PhysicalOp,
       opExec: OperatorExecutor,
       externalInputProvider: PortIdentity => Option[Iterator[Tuple]],
-      upstreamBuffer: mutable.Map[
-        (PhysicalOpIdentity, PortIdentity),
-        mutable.ArrayBuffer[Tuple]
-      ],
       plan: PhysicalPlan,
       produced: mutable.Map[
         (PhysicalOpIdentity, PortIdentity),
@@ -261,9 +256,7 @@ object OpExecHarness extends LazyLogging {
 
       portOrder.foreach { portId =>
         val tuples: Iterator[Tuple] =
-          if (externalInputProvider(portId).isDefined) {
-            externalInputProvider(portId).get
-          } else {
+          externalInputProvider(portId).getOrElse {
             // Internal port: stitch upstream PhysicalLinks' buffers together
             val upstream = plan.links
               .filter(l => l.toOpId == phOp.id && l.toPortId == portId)
@@ -271,7 +264,7 @@ object OpExecHarness extends LazyLogging {
               .sortBy(l => (l.fromOpId.toString, l.fromPortId.id))
             upstream.iterator
               .flatMap(l =>
-                upstreamBuffer
+                produced
                   .getOrElse(
                     (l.fromOpId, l.fromPortId),
                     mutable.ArrayBuffer.empty[Tuple]
@@ -316,7 +309,7 @@ object OpExecHarness extends LazyLogging {
     var acc = PhysicalPlan(operators = Set.empty, links = Set.empty)
     plan.topologicalIterator().map(plan.getOperator).foreach { phOp =>
       val updated = phOp.inputPorts.keys.foldLeft(phOp) { (op, portId) =>
-        if (externalPorts.contains((phOp.id, portId)) && schemas.contains(portId)) {
+        if (externalPorts.contains((phOp.id, portId))) {
           op.propagateSchema(Some((portId, schemas(portId))))
         } else op
       }

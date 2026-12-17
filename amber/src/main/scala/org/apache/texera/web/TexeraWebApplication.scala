@@ -52,8 +52,9 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowResource,
   WorkflowVersionResource
 }
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.eclipse.jetty.server.session.SessionHandler
-import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder}
+import org.eclipse.jetty.servlet.FilterHolder
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 
@@ -109,11 +110,6 @@ class TexeraWebApplication
       StorageConfig.jdbcPassword
     )
 
-    // redirect all 404 to index page, according to Angular routing requirements
-    val eph = new ErrorPageErrorHandler
-    eph.addErrorPage(404, "/")
-    environment.getApplicationContext.setErrorHandler(eph)
-
     val webSocketUpgradeFilter =
       WebSocketUpgradeFilter.configureContext(environment.getApplicationContext)
     webSocketUpgradeFilter.getFactory.getPolicy.setIdleTimeout(Duration.ofHours(1).toMillis)
@@ -156,6 +152,10 @@ class TexeraWebApplication
     environment.jersey.register(classOf[AIAssistantResource])
     environment.jersey.register(classOf[HuggingFaceModelResource])
     environment.jersey.register(classOf[WarehouseResource])
+    // The account's saved Python environments. Served here and not by a computing unit: on
+    // Kubernetes a request routed to a unit has to name one to pass the gateway's authorization,
+    // and the Environments page has no unit to name (#9767).
+    environment.jersey.register(classOf[UserPveResource])
 
     AuthResource.createAdminUser()
 
@@ -190,6 +190,17 @@ class TexeraWebApplication
       }),
       "/*",
       java.util.EnumSet.allOf(classOf[javax.servlet.DispatcherType])
+    )
+
+    // Answer a direct load or reload of an Angular route with the index document and a 200, as
+    // a single-page app needs. Only on the request itself: the forward it issues is served by the
+    // asset servlet as any file. The 404-to-index error page this replaces kept the error's
+    // status on the response (#9768). After the request logger, so the access line still names
+    // the route that was loaded rather than the index it was answered with.
+    environment.getApplicationContext.addFilter(
+      new FilterHolder(new SpaFallbackFilter),
+      "/*",
+      java.util.EnumSet.of(javax.servlet.DispatcherType.REQUEST)
     )
   }
 }
