@@ -24,7 +24,7 @@ import com.typesafe.scalalogging.LazyLogging
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.context.Context
 import io.reactivex.rxjava3.disposables.{CompositeDisposable, Disposable}
-import io.reactivex.rxjava3.subjects.{BehaviorSubject, PublishSubject}
+import io.reactivex.rxjava3.subjects.{BehaviorSubject, PublishSubject, Subject}
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
   DocumentNotFoundException,
@@ -217,7 +217,9 @@ class WorkflowService(
 
   // What becomes of a run before it has an execution whose state stores would tell them, for every
   // session on this workflow: that it waits in the queue, is killed there, or fails to start.
-  private[web] val runStartEvents = PublishSubject.create[TexeraWebSocketEvent]()
+  // Serialized, since runs of this workflow are submitted, killed and started on several threads.
+  private[web] val runStartEvents: Subject[TexeraWebSocketEvent] =
+    PublishSubject.create[TexeraWebSocketEvent]().toSerialized
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -289,7 +291,8 @@ class WorkflowService(
     // they no longer forward anything.
     started.whenComplete { (_: Unit, error: Throwable) =>
       error match {
-        case null =>
+        case null                       =>
+        case _: ExecutionQueue.Replaced => // The run that replaced it tells them about itself.
         case _: CancellationException =>
           runStartEvents.onNext(WorkflowStateEvent(aggregatedStateToString(KILLED)))
         case _ =>

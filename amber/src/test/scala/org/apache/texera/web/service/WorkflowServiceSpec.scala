@@ -854,6 +854,22 @@ class WorkflowServiceSpec
     service.lifeCycleManager.hasRunWaiting() shouldBe false
   }
 
+  it should "tell a connected session about a run that waits in the queue, and its kill" in {
+    // Through `connect` itself: until the run starts it has no execution whose stores would.
+    val service = new UnfinishedRunWorkflowService(15L, new FullQueue().queue)
+    val events = ArrayBuffer.empty[TexeraWebSocketEvent]
+    val connection = service.connect(events += _)
+    try {
+      submit(service)
+      service.cancelQueuedExecution() shouldBe true
+    } finally connection.dispose()
+
+    events.collect { case WorkflowStateEvent(state) => state } shouldBe Seq(
+      "Initializing",
+      "Killed"
+    )
+  }
+
   it should "refuse a bad request before it takes over the slot of its running run" in {
     // Taken over and then refused, the request would free the slot while the run in it goes on.
     val (queue, _) = TestQueues.singleSlot()

@@ -29,6 +29,7 @@ import java.util.concurrent.{
   CountDownLatch,
   ExecutionException,
   Executors,
+  RejectedExecutionException,
   TimeUnit
 }
 import scala.jdk.CollectionConverters._
@@ -291,7 +292,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val c = q.submit("c")(runs.start("c"))
 
     val b2 = q.submit("b")(runs.start("b2"))
-    b1.isCancelled shouldBe true
+    // Replaced, not killed: the newer run is what its sessions hear about.
+    an[ExecutionQueue.Replaced] should be thrownBy b1.get()
     b2.isDone shouldBe false
 
     runs.finish("a")
@@ -308,6 +310,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
     q.cancel("b") shouldBe true
     b.isCancelled shouldBe true
+    b.handle((_: Unit, error: Throwable) => error).get() should not be an[ExecutionQueue.Replaced]
     q.isInLine("b") shouldBe false
 
     runs.finish("a")
@@ -401,5 +404,27 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     error.getCause shouldBe an[IllegalStateException]
     error.getCause.getMessage shouldBe "no database"
     runs.started shouldBe Seq("a", "c")
+  }
+
+  it should "fail the future of a run that fails to start even when freeing its slot fails" in {
+    // Freeing the slot hands the next start to the executor, which can refuse it. The run's future
+    // must still complete, or whoever waits on it waits forever.
+    val tasks = mutable.Queue.empty[Runnable]
+    var offered = 0
+    val q = new ExecutionQueue[String](
+      1,
+      (task: Runnable) => {
+        offered += 1
+        if (offered == 1) tasks.enqueue(task) else throw new RejectedExecutionException("full")
+      }
+    )
+    val runs = new Runs
+    q.submit("a")(runs.start("a"))
+    val b = q.submit("b")(_ => throw new IllegalStateException("no database"))
+    q.submit("c")(runs.start("c"))
+    runs.finish("a")
+
+    a[RejectedExecutionException] should be thrownBy tasks.dequeue().run()
+    intercept[ExecutionException](b.get()).getCause.getMessage shouldBe "no database"
   }
 }

@@ -148,6 +148,18 @@ class WorkflowExecutionService(
       coordinatorConfig,
       errorHandler
     )
+    try startEngine()
+    catch {
+      case err: Throwable =>
+        // Nothing else would stop the engine of a run that never got going, and until it stops the
+        // run keeps its slot in the computing unit's execution queue.
+        client.shutdown()
+        throw err
+    }
+    None
+  }
+
+  private def startEngine(): Unit = {
     executionReconfigurationService =
       new ExecutionReconfigurationService(client, executionStateStore, workflow)
     executionStatsService = new ExecutionStatsService(client, executionStateStore, workflow.context)
@@ -182,6 +194,8 @@ class WorkflowExecutionService(
     client.coordinatorInterface
       .startWorkflow(EmptyRequest(), ())
       .onFailure(err => {
+        // The workflow did not start, and its idle engine would otherwise hold its slot for good.
+        client.shutdown()
         errorHandler(err)
       })
       .onSuccess(resp =>
@@ -193,13 +207,18 @@ class WorkflowExecutionService(
           }
         )
       )
-    None
   }
 
   /** Whether the run's engine has stopped, or never started. */
   private def engineStopped: Boolean = client == null || client.isShutDown
 
+  @volatile private var tornDown = false
+
+  /** Whether the run was torn down, after which its state stores forward nothing to clients. */
+  def isTornDown: Boolean = tornDown
+
   override def unsubscribeAll(): Unit = {
+    tornDown = true
     try {
       // The engine is shut down even if a subscription fails to dispose: its slot is freed below.
       try super.unsubscribeAll()

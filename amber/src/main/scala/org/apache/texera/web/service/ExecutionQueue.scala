@@ -19,8 +19,14 @@
 
 package org.apache.texera.web.service
 
-import java.util.concurrent.{CompletableFuture, Executor}
+import java.util.concurrent.{CancellationException, CompletableFuture, Executor}
 import scala.collection.mutable
+
+object ExecutionQueue {
+
+  /** Cancels a run that a newer run of its key replaced before it could start. */
+  final class Replaced extends CancellationException("a newer run took this run's place")
+}
 
 /**
   * Admits a computing unit's executions: at most `limit` run at the same time, and the rest wait
@@ -59,8 +65,8 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     *
     * Admitted at once, the run starts on the calling thread, after any start of `key` already under
     * way; otherwise it waits in line. Either way the returned future completes when the run has
-    * started, fails with the reason it could not start, or is cancelled when the run is cancelled
-    * or a newer run of `key` replaced it before it started.
+    * started, fails with the reason it could not start, or is cancelled: with
+    * [[ExecutionQueue.Replaced]] when a newer run of `key` replaced it before it started.
     */
   def submit(key: K)(start: (() => Unit) => Unit): CompletableFuture[Unit] = {
     val started = new CompletableFuture[Unit]()
@@ -73,7 +79,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
         (false, waiting.put(key, Waiting(start, started)))
       }
     }
-    replaced.foreach(_.started.cancel(false))
+    replaced.foreach(_.started.completeExceptionally(new ExecutionQueue.Replaced))
     if (admitted) run(key, start, started)
     started
   }
@@ -130,15 +136,18 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
             start(() => release(key, started))
             None
           } catch {
-            case error: Throwable =>
-              release(key, started)
-              Some(error)
+            case error: Throwable => Some(error)
           } finally synchronized {
             starting -= key
             notifyAll()
           }
-        failure.fold(started.complete(()))(started.completeExceptionally)
-      } else started.cancel(false)
+        failure match {
+          case None => started.complete(())
+          case Some(error) =>
+            try release(key, started)
+            finally started.completeExceptionally(error)
+        }
+      } else started.completeExceptionally(new ExecutionQueue.Replaced)
     } finally {
       if (interrupted) Thread.currentThread().interrupt()
     }

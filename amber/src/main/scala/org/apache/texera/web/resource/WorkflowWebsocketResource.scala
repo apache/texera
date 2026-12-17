@@ -84,8 +84,9 @@ class WorkflowWebsocketResource extends LazyLogging {
     val sessionState = SessionState.getState(session.getId)
     val workflowStateOpt = sessionState.getCurrentWorkflowState
     // After any start of the workflow under way on another thread, so a command reaches the run it
-    // starts rather than the run before.
-    val executionStateOpt = workflowStateOpt.flatMap(_.executionAfterStart())
+    // starts rather than the run before. Lazy, so a kill first tries to take a run out of line: one
+    // that leaves the line meanwhile is under way, and its execution is waited for here.
+    lazy val executionStateOpt = workflowStateOpt.flatMap(_.executionAfterStart())
     try {
       // Inside the try on purpose: a frame the mapper cannot bind is an error like any other, and
       // has to travel back to the client through the same reporting path as a handler failure.
@@ -140,8 +141,10 @@ class WorkflowWebsocketResource extends LazyLogging {
       case err: Exception =>
         logger.error("error occurred in websocket", err)
         val errEvt = WorkflowService.requestError(err)
-        if (executionStateOpt.isDefined) {
-          executionStateOpt.get.executionStateStore.metadataStore.updateState { metadataStore =>
+        // Not into a run that a failed start tore down: its store forwards nothing.
+        val reportTo = executionStateOpt.filterNot(_.isTornDown)
+        if (reportTo.isDefined) {
+          reportTo.get.executionStateStore.metadataStore.updateState { metadataStore =>
             metadataStore
               .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
               .addFatalErrors(errEvt)
