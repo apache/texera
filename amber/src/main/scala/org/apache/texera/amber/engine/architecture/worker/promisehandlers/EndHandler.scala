@@ -36,9 +36,10 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
 }
 
 /**
-  * The EndWorker control message is needed to ensure that a worker has processed all the other
-  * control messages and all of its input data before termination: nothing left in its arrival
-  * queue or data channels, and no input batch or output half processed.
+  * The EndWorker control message is needed to ensure that a worker has no work left before
+  * termination: nothing but replies in its arrival queue, nothing in its data channels, and no
+  * input batch or output half processed. Control channels are not checked, nor is a paused
+  * worker's output.
   */
 trait EndHandler {
   this: DataProcessorRPCHandlerInitializer =>

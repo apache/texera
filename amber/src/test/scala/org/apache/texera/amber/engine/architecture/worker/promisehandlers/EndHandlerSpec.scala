@@ -202,7 +202,8 @@ class EndHandlerSpec extends AnyFlatSpec {
     * anything, and it picks a queued control message ahead of the rest of an unfinished batch, so
     * when `EndWorker` runs, data can still sit in a data channel or be half processed while the
     * arrival queue is empty. Control channels are not inspected: a reply to one of this worker's
-    * own requests can legitimately sit behind `EndWorker` there, as the reply tests above show.
+    * own requests can legitimately sit behind `EndWorker` there, as the control-channel reply test
+    * below shows.
     */
   private val upstreamWorkerId = ActorVirtualIdentity("Worker:WF1-test-upstream-main-0")
   private val dataChannelId = ChannelIdentity(upstreamWorkerId, workerId, isControl = false)
