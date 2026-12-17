@@ -362,12 +362,18 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))
     var underWayDuringStart: Option[CompletableFuture[Unit]] = None
-    val b = q.submit("b")(_ => underWayDuringStart = q.startUnderWay("b"))
+    var inLineDuringStart = true
+    val b = q.submit("b") { _ =>
+      underWayDuringStart = q.startUnderWay("b")
+      inLineDuringStart = q.isInLine("b")
+    }
+    q.isInLine("b") shouldBe true
     q.startUnderWay("b") shouldBe None
     runs.finish("a")
 
     executor.runAll()
     underWayDuringStart.exists(_ eq b) shouldBe true
+    inLineDuringStart shouldBe false
     q.startUnderWay("b") shouldBe None
   }
 

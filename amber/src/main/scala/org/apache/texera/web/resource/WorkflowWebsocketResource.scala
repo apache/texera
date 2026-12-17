@@ -19,15 +19,10 @@
 
 package org.apache.texera.web.resource
 
-import com.google.protobuf.timestamp.Timestamp
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
-import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.KILLED
-import org.apache.texera.amber.engine.common.Utils.aggregatedStateToString
-import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
@@ -38,9 +33,6 @@ import org.apache.texera.web.model.websocket.response._
 import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
 import org.apache.texera.web.{ServletAwareConfigurator, SessionState}
 
-import java.time.Instant
-import java.util.concurrent.CancellationException
-import java.util.concurrent.atomic.AtomicLong
 import javax.websocket._
 import javax.websocket.server.ServerEndpoint
 import scala.jdk.CollectionConverters.MapHasAsScala
@@ -50,9 +42,6 @@ import scala.jdk.CollectionConverters.MapHasAsScala
   configurator = classOf[ServletAwareConfigurator]
 )
 class WorkflowWebsocketResource extends LazyLogging {
-
-  // Runs this session has sent; the container makes one endpoint instance per session.
-  private val submissions = new AtomicLong()
 
   @OnOpen
   def myOnOpen(session: Session, config: EndpointConfig): Unit = {
@@ -75,6 +64,8 @@ class WorkflowWebsocketResource extends LazyLogging {
     val workflowState =
       WorkflowService.getOrCreate(WorkflowIdentity(wid), cuid)
     sessionState.subscribe(workflowState)
+    // After the previous run's replayed state, which a run waiting in the queue supersedes.
+    if (workflowState.hasRunInLine) sessionState.send(WorkflowStateEvent("Initializing"))
     sessionState.send(ClusterStatusUpdateEvent(ClusterListener.numWorkerNodesInCluster))
   }
 
@@ -93,6 +84,19 @@ class WorkflowWebsocketResource extends LazyLogging {
     val sessionState = SessionState.getState(session.getId)
     val workflowStateOpt = sessionState.getCurrentWorkflowState
     val executionStateOpt = workflowStateOpt.flatMap(x => Option(x.executionService.getValue))
+    // Where a failure is reported: the execution there was when the frame arrived, unless the
+    // command waited for a newer run to start.
+    var reportTo = executionStateOpt
+
+    // A run that left the queue may still be starting on another thread. Waits for it, as a frame
+    // once waited for a start on its own socket, so the command reaches that run. `Option`, since
+    // `executionService` is a BehaviorSubject with no initial value: Some(null) would NPE later.
+    def executionAfterStart(): Option[WorkflowExecutionService] = {
+      workflowStateOpt.foreach(_.awaitStartUnderWay())
+      reportTo = workflowStateOpt.flatMap(x => Option(x.executionService.getValue))
+      reportTo
+    }
+
     try {
       // Inside the try on purpose: a frame the mapper cannot bind is an error like any other, and
       // has to travel back to the client through the same reporting path as a handler failure.
@@ -109,7 +113,7 @@ class WorkflowWebsocketResource extends LazyLogging {
             // Reconfiguration needs the execution, not merely the workflow. `executionService` is a
             // BehaviorSubject with no initial value, so reading it through a workflow-shaped guard
             // yields null and NPEs one dereference later.
-            val executionService = executionStateOpt.getOrElse(
+            val executionService = executionAfterStart().getOrElse(
               throw new IllegalStateException("workflow execution is not initialized")
             )
             val modifyLogicResponse =
@@ -125,46 +129,25 @@ class WorkflowWebsocketResource extends LazyLogging {
           workflowStateOpt match {
             case Some(workflow) =>
               sessionState.send(WorkflowStateEvent("Initializing"))
-              val submission = submissions.incrementAndGet()
+              // A run that waits in the queue, and what becomes of it, the workflow tells every
+              // session; one admitted at once throws its failure to start into the catch below.
               synchronized {
-                workflow
-                  .submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
-                  .whenComplete { (_: Unit, error: Throwable) =>
-                    error match {
-                      case null                     =>
-                      case _: CancellationException =>
-                        // Killed, or replaced by another session's run, before it started. Unless
-                        // this session has since sent a newer run, its Initializing ends here.
-                        if (submissions.get == submission) {
-                          sessionState.send(WorkflowStateEvent(aggregatedStateToString(KILLED)))
-                        }
-                      case _ =>
-                        // Only a run that waited fails here: one admitted at once throws its
-                        // failure to start out of `submitExecution`, into the catch below. Straight
-                        // to the socket, since the start already tore the previous execution down.
-                        reportError(sessionState, None, error)
-                    }
-                  }
+                workflow.submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
               }
             case None => throw new IllegalStateException("workflow is not initialized")
           }
         case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
-        // The run was still waiting in the queue, so there is no execution to kill; the session
-        // that sent it is told through the run's own callback above.
+        // The run was still waiting in the queue, so there is no execution to kill; the workflow
+        // tells every session that the run is killed.
         case other =>
-          // A run that left the queue may still be starting on another thread. Wait for it, as a
-          // frame once waited for a start on its own socket, so the command reaches that run.
-          workflowStateOpt.foreach(_.awaitStartUnderWay())
-          // `Option(getValue)`, not `map(_.executionService.getValue)`: the latter wraps a null
-          // execution into Some(null), which walks past the None arm below and NPEs.
-          workflowStateOpt.flatMap(workflow => Option(workflow.executionService.getValue)) match {
+          executionAfterStart() match {
             case Some(value) => value.wsInput.onNext(other, uidOpt)
             case None        => throw new IllegalStateException("workflow execution is not initialized")
           }
       }
     } catch {
       case err: Exception =>
-        reportError(sessionState, executionStateOpt, err)
+        reportError(sessionState, reportTo, err)
         throw err
     }
 
@@ -180,13 +163,7 @@ class WorkflowWebsocketResource extends LazyLogging {
       err: Throwable
   ): Unit = {
     logger.error("error occurred in websocket", err)
-    val errEvt = WorkflowFatalError(
-      COMPILATION_ERROR,
-      Timestamp(Instant.now),
-      err.toString,
-      getStackTraceWithAllCauses(err),
-      "unknown operator"
-    )
+    val errEvt = WorkflowService.requestError(err)
     executionStateOpt match {
       case Some(execution) =>
         execution.executionStateStore.metadataStore.updateState { metadataStore =>

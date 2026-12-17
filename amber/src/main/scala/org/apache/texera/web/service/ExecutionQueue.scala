@@ -97,8 +97,10 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     * Whether `key` has a run in line, or one that was admitted and has not finished starting. Its
     * workflow's state must stay until then, since the run starts in it.
     */
-  def isWaiting(key: K): Boolean =
-    synchronized(waiting.contains(key) || startUnderWay(key).isDefined)
+  def isWaiting(key: K): Boolean = synchronized(isInLine(key) || startUnderWay(key).isDefined)
+
+  /** Whether `key` has a run in line. */
+  def isInLine(key: K): Boolean = synchronized(waiting.contains(key))
 
   /** The future of `key`'s run that left the line and has not finished starting, if any. */
   def startUnderWay(key: K): Option[CompletableFuture[Unit]] =

@@ -70,7 +70,13 @@ import io.reactivex.rxjava3.disposables.Disposable
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit, Future => JFuture}
+import java.util.concurrent.{
+  ConcurrentHashMap,
+  ConcurrentLinkedQueue,
+  CountDownLatch,
+  TimeUnit,
+  Future => JFuture
+}
 import javax.websocket.{RemoteEndpoint, Session}
 import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters.{
@@ -262,7 +268,8 @@ class WorkflowWebsocketResourceSpec
     val results = new StubResultService(workflowId, computingUnitId, stateStore)
     override val resultService: ExecutionResultService = results
 
-    override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = Disposable.empty()
+    override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable =
+      queuedRunEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }
     override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable =
       Disposable.empty()
     override def disconnect(): Unit = ()
@@ -563,8 +570,9 @@ class WorkflowWebsocketResourceSpec
     workflow.initCalls shouldBe empty
 
     resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
-    // Killed rather than left at Initializing, so the run button comes back.
-    sentStates(sent) shouldBe Seq("Initializing", "Killed")
+    // Initializing from the request, then from the workflow, which tells every session that a run
+    // waits; and Killed rather than left at Initializing, so the run button comes back.
+    sentStates(sent) shouldBe Seq("Initializing", "Initializing", "Killed")
 
     full.releaseHolder()
     workflow.initCalls shouldBe empty
@@ -582,42 +590,29 @@ class WorkflowWebsocketResourceSpec
     full.releaseHolder()
     workflow.initCalls should have size 1
     workflow.initCalls.head._2.getUid.intValue() shouldBe 42
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent")
+    sentStates(sent) shouldBe Seq("Initializing", "Initializing")
   }
 
   it should "report a run that fails to start after waiting in the queue" in {
-    // The handler returned long before, so the failure cannot travel through its catch arm; it has
-    // to reach the client on its own, or the run button spins at Initializing forever.
+    // The handler returned long before, so the failure cannot travel through its catch arm. Nor
+    // through the previous execution's store: the start tore that down before it failed. It has to
+    // reach the client on its own, or the run button spins at Initializing forever.
     val full = new FullQueue
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9112L, full.queue)
     workflow.failToStart = true
-    attach(session, PrivilegeEnum.WRITE, workflow)
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution()))
 
     noException should be thrownBy resource.myOnMsg(session, frameOf(executeRequest))
     full.releaseHolder()
 
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
 
-  it should "report a run that fails to start after waiting on the socket, past the previous run" in {
-    // The start tore the previous execution down before it failed, so that execution's store
-    // forwards nothing any more; written there, the error would never reach the client.
-    val full = new FullQueue
-    val (session, sent) = mockSession(uid = Some(42))
-    val workflow = new TestWorkflowService(9114L, full.queue)
-    workflow.failToStart = true
-    attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution()))
-
-    resource.myOnMsg(session, frameOf(executeRequest))
-    full.releaseHolder()
-
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
-    fatalErrorMessages(sent).head should include("failed while starting the execution")
-  }
-
-  it should "tell a session that its waiting run was killed from another session" in {
+  it should "tell every session of the workflow about a waiting run and its kill" in {
+    // Not only the one that sent it: any session may be the one to kill it, and the one that sent
+    // it must not spin at Initializing once another killed it.
     val full = new FullQueue
     val workflow = new TestWorkflowService(9115L, full.queue)
     val (submitter, submitterSent) = mockSession(uid = Some(42))
@@ -628,12 +623,11 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(submitter, frameOf(executeRequest))
     new WorkflowWebsocketResource().myOnMsg(killer, frameOf(WorkflowKillRequest()))
 
-    // Otherwise the submitter's run button spins at Initializing for a run that will never start.
-    sentStates(submitterSent) shouldBe Seq("Initializing", "Killed")
-    killerSent shouldBe empty
+    sentStates(submitterSent) shouldBe Seq("Initializing", "Initializing", "Killed")
+    sentStates(killerSent) shouldBe Seq("Initializing", "Killed")
   }
 
-  it should "tell a session that another session's run took its waiting run's place" in {
+  it should "tell every session that a newer run took a waiting run's place" in {
     val full = new FullQueue
     val workflow = new TestWorkflowService(9116L, full.queue)
     val (first, firstSent) = mockSession(uid = Some(42))
@@ -644,21 +638,9 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(first, frameOf(executeRequest))
     new WorkflowWebsocketResource().myOnMsg(second, frameOf(executeRequest))
 
-    sentStates(firstSent) shouldBe Seq("Initializing", "Killed")
-    sentStates(secondSent) shouldBe Seq("Initializing")
-  }
-
-  it should "not report a waiting run as killed when the same session sent a newer one" in {
-    // The newer run is the one its Initializing now stands for.
-    val full = new FullQueue
-    val (session, sent) = mockSession(uid = Some(42))
-    val workflow = new TestWorkflowService(9117L, full.queue)
-    attach(session, PrivilegeEnum.WRITE, workflow)
-
-    resource.myOnMsg(session, frameOf(executeRequest))
-    resource.myOnMsg(session, frameOf(executeRequest))
-
-    sentStates(sent) shouldBe Seq("Initializing", "Initializing")
+    // The first run is killed, and the newer one waits in its place.
+    sentStates(firstSent) shouldBe Seq("Initializing", "Initializing", "Killed", "Initializing")
+    sentStates(secondSent) shouldBe Seq("Initializing", "Initializing", "Killed", "Initializing")
   }
 
   it should "hand a command sent while a run that waited is starting to that run" in {
@@ -1006,6 +988,34 @@ class WorkflowWebsocketResourceSpec
     // described above but NOT asserted -- pinning it would turn a defect into a contract and make
     // this spec an obstacle to fixing it.
     bound should be theSameInstanceAs existing
+  }
+
+  it should "tell a session that opens while a run waits in the queue that it is initializing" in {
+    // A page reloaded, or a collaborator joining, would otherwise see the previous run's state, with
+    // no way to kill a run that is going to start.
+    val wid = 970104L
+    val workflow = new TestWorkflowService(wid, new FullQueue().queue)
+    // The registry `getOrCreate` reads, reached by reflection: its name is mangled, being private
+    // to the companion object, and a test of its own queue is what puts a run in line here.
+    val registry = WorkflowService.getClass.getDeclaredFields
+      .find(_.getName.endsWith("workflowServiceMapping"))
+      .getOrElse(fail("no workflowServiceMapping in WorkflowService"))
+    registry.setAccessible(true)
+    val services =
+      registry.get(WorkflowService).asInstanceOf[ConcurrentHashMap[String, WorkflowService]]
+    val key = WorkflowService.mkWorkflowStateId(WorkflowIdentity(wid))
+    services.put(key, workflow)
+    try {
+      val user = new User
+      user.setUid(42)
+      workflow.submitExecution(executeRequest, Some(user), new URI("vfs:///test"))
+      val (session, sent) = mockSession(wid = wid)
+      registeredSessions += session.getId
+
+      resource.myOnOpen(session, null)
+
+      sentStates(sent) shouldBe Seq("Uninitialized", "Initializing")
+    } finally services.remove(key)
   }
 
   "myOnClose" should "drop the state registered under that session id" in {

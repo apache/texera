@@ -92,14 +92,7 @@ class WorkflowExecutionService(
   )
 
   workflowContext.workflowSettings = request.workflowSettings
-
-  // Reports a failure as `errorHandler` does, and stops the engine too: the run is FAILED from then
-  // on, and that state frees its slot in the queue, so its engine must not run on.
-  private val failRun: Throwable => Unit = { error =>
-    if (client != null) client.shutdown()
-    errorHandler(error)
-  }
-  val wsInput = new WebsocketInput(failRun)
+  val wsInput = new WebsocketInput(errorHandler)
 
   private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent = {
     if (state.isRecovering && state.state != COMPLETED) {
@@ -141,7 +134,7 @@ class WorkflowExecutionService(
       workflow.context,
       workflow.physicalPlan,
       coordinatorConfig,
-      failRun
+      errorHandler
     )
     executionReconfigurationService =
       new ExecutionReconfigurationService(client, executionStateStore, workflow)
@@ -177,7 +170,7 @@ class WorkflowExecutionService(
     client.coordinatorInterface
       .startWorkflow(EmptyRequest(), ())
       .onFailure(err => {
-        failRun(err)
+        errorHandler(err)
       })
       .onSuccess(resp =>
         executionStateStore.metadataStore.updateState(metadataStore =>
@@ -190,6 +183,9 @@ class WorkflowExecutionService(
       )
     None
   }
+
+  /** Whether the run's engine has stopped, or never started. */
+  def engineStopped: Boolean = client == null || client.isShutDown
 
   override def unsubscribeAll(): Unit = {
     try {
