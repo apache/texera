@@ -186,14 +186,17 @@ class WorkflowExecutionService(
 
   override def unsubscribeAll(): Unit = {
     try {
-      super.unsubscribeAll()
-      if (client != null) {
-        // runtime created
-        client.shutdown()
-        executionRuntimeService.unsubscribeAll()
-        executionConsoleService.unsubscribeAll()
-        executionStatsService.unsubscribeAll()
-        executionReconfigurationService.unsubscribeAll()
+      // The engine is shut down even if a subscription fails to dispose: its slot is freed below.
+      try super.unsubscribeAll()
+      finally {
+        if (client != null) {
+          // runtime created
+          client.shutdown()
+          executionRuntimeService.unsubscribeAll()
+          executionConsoleService.unsubscribeAll()
+          executionStatsService.unsubscribeAll()
+          executionReconfigurationService.unsubscribeAll()
+        }
       }
     } finally {
       // Torn down without reaching a final state: a newer run replaced it, or nobody watched it

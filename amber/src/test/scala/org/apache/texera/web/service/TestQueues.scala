@@ -23,7 +23,7 @@ import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 
 object TestQueues {
 
-  /** A queue of a test's own, with no limit: runs a test never finishes hold none of the global one's slots. */
+  /** A queue of a test's own, with no limit, so runs a test never finishes hold no global slot. */
   def unlimited(): ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
 }
 

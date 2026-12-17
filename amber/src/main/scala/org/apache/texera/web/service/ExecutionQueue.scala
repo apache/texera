@@ -91,38 +91,44 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   /**
     * Runs `start` once no other start of `key` is under way, and frees the run's slot again if it
     * fails to start. A run that a newer run of `key` replaced in the meantime is cancelled instead.
+    *
+    * The wait does not end on an interrupt: a run admitted to the slot of a running one is what
+    * tears that one down, so giving up would free the slot while the replaced run goes on. The
+    * interrupt is kept for the caller instead.
     */
   private def run(
       key: K,
       start: (() => Unit) => Unit,
       started: CompletableFuture[Unit]
   ): Unit = {
-    val current =
-      try synchronized {
-        while (starting.contains(key)) wait()
-        val current = running.get(key).contains(started)
-        if (current) starting += key
-        current
-      } catch {
-        case interrupted: InterruptedException =>
-          // The run will not start, so it must not keep the slot it was admitted to.
-          release(key, started)
-          throw interrupted
+    var interrupted = false
+    val current = synchronized {
+      while (starting.contains(key)) {
+        try wait()
+        catch { case _: InterruptedException => interrupted = true }
       }
-    if (!current) {
-      started.cancel(false)
-      return
+      val current = running.get(key).contains(started)
+      if (current) starting += key
+      current
     }
-    try start(() => release(key, started))
-    catch {
-      case error: Throwable =>
-        release(key, started)
-        throw error
-    } finally synchronized {
-      starting -= key
-      notifyAll()
+    try {
+      if (!current) {
+        started.cancel(false)
+        return
+      }
+      try start(() => release(key, started))
+      catch {
+        case error: Throwable =>
+          release(key, started)
+          throw error
+      } finally synchronized {
+        starting -= key
+        notifyAll()
+      }
+      started.complete(())
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt()
     }
-    started.complete(())
   }
 
   private def release(key: K, started: CompletableFuture[Unit]): Unit = {

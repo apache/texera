@@ -22,7 +22,7 @@ package org.apache.texera.web.service
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import java.util.concurrent.{
   CompletableFuture,
   ConcurrentLinkedQueue,
@@ -224,7 +224,9 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     thirdFuture.get.isDone shouldBe true
   }
 
-  it should "not keep the slot of a run interrupted while it waits for its workflow's other start" in {
+  it should "start a run interrupted while it waits for its workflow's other start, keeping the interrupt" in {
+    // The run took over the slot of the run whose start it waits for. Giving up on the interrupt
+    // would free that slot while the replaced run goes on, one over the limit.
     val q = new ExecutionQueue[String](limit = 1, new ManualExecutor)
     val firstEntered = new CountDownLatch(1)
     val finishFirst = new CountDownLatch(1)
@@ -236,23 +238,23 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     )
     first.start()
     firstEntered.await(10, TimeUnit.SECONDS) shouldBe true
-    val thrown = new AtomicReference[Throwable]()
-    val second = new Thread(() =>
-      try q.submit("w")(_ => ())
-      catch { case error: Throwable => thrown.set(error) }
-    )
+    val secondStarted = new AtomicBoolean
+    val stillInterrupted = new AtomicBoolean
+    val second = new Thread(() => {
+      q.submit("w")(_ => secondStarted.set(true))
+      stillInterrupted.set(Thread.currentThread().isInterrupted)
+    })
     second.start()
     awaitWaiting(second)
 
     second.interrupt()
-    second.join(10000)
-    thrown.get shouldBe an[InterruptedException]
     finishFirst.countDown()
-    first.join(10000)
+    Seq(first, second).foreach(_.join(10000))
 
-    // The slot is free: the interrupted run gave it up, and the run it replaced no longer holds it.
-    q.isWaiting("w") shouldBe false
-    q.submit("other")(_ => ()).isDone shouldBe true
+    secondStarted.get shouldBe true
+    stillInterrupted.get shouldBe true
+    // The started run holds the only slot.
+    q.submit("other")(_ => ()).isDone shouldBe false
   }
 
   it should "never run more than its limit at once while many threads submit and finish runs" in {

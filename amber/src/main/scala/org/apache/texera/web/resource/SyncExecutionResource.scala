@@ -446,7 +446,7 @@ class SyncExecutionResource extends LazyLogging {
     } catch {
       case _: CancellationException =>
         throw new IllegalStateException(
-          "The run was replaced or killed while it waited in the computing unit's execution queue"
+          "The run was replaced or killed before it started"
         )
       case e: ExecutionException => throw e.getCause
     }
