@@ -154,7 +154,8 @@ class WorkflowWebsocketResource extends LazyLogging {
             .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
             .addFatalErrors(errEvt)
         })
-        // Also when a start that began meanwhile tore the execution down before it forwarded this.
+        // Also when a start tore the execution down meanwhile, whose store may then have forwarded
+        // nothing: sent twice at worst, just before the new run's state replaces it.
         if (reportTo.forall(_.isTornDown)) sessionState.send(WorkflowErrorEvent(Seq(errEvt)))
         throw err
     }

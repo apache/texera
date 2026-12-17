@@ -25,6 +25,7 @@ import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 import org.apache.texera.amber.core.workflow.WorkflowContext
+import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.{
   COMPILATION_ERROR,
   EXECUTION_FAILURE
@@ -94,9 +95,8 @@ import scala.jdk.CollectionConverters.{
   *     `ServletAwareConfigurator` hard-codes WRITE, but live under Kubernetes where the privilege
   *     comes from the `x-user-computing-unit-access` header.
   *   - the catch-all error mapper, which turns any exception into a `WorkflowFatalError`, routes it
-  *     either to the execution's metadata store or (with no execution, or a torn-down one) straight
-  *     to the socket, and
-  *     then rethrows so the container sees it too. Both halves are asserted: dropping either the
+  *     either to the execution's metadata store or (with no execution, a torn-down one, or a run
+  *     that is starting) straight to the socket, and then rethrows so the container sees it too. Both halves are asserted: dropping either the
   *     send or the rethrow would leave the other silently missing. `objectMapper.readValue` runs
   *     INSIDE the guarded region, so an unparseable frame is reported through that same mapper
   *     rather than escaping un-mapped with the client told nothing; both of the mapper's routing
@@ -881,7 +881,7 @@ class WorkflowWebsocketResourceSpec
       resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
     }
     // Reported while the start is still held, so the report did not wait for it.
-    full.queue.startUnderWay(workflow.workflowId) should not be empty
+    workflow.hasStartUnderWay shouldBe true
     finish.countDown()
     starter.join(10000)
 
@@ -973,6 +973,24 @@ class WorkflowWebsocketResourceSpec
     }
 
     execution.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
+    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+  }
+
+  it should "report a failure on the socket when a start tore the execution down meanwhile" in {
+    // Torn down between the catch's check and its write, the store forwards nothing either.
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9122L)
+    val execution = newExecution()
+    execution.executionStateStore.metadataStore.getStateObservable.subscribe {
+      (state: ExecutionMetadataStore) => if (state.fatalErrors.nonEmpty) execution.unsubscribeAll()
+    }
+    attach(session, PrivilegeEnum.READ, workflow, Some(execution))
+
+    intercept[IllegalStateException] {
+      resource.myOnMsg(session, frameOf(executeRequest))
+    }
+
+    execution.isTornDown shouldBe true
     sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
   }
 
