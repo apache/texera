@@ -97,3 +97,36 @@ function shown(views: Readonly<Record<string, SubFieldView>>, path: string): boo
 
 /** Per field, the array {@link subFieldsInView} last returned, so an unchanged answer keeps its identity. */
 const lastInView = new WeakMap<object, readonly unknown[]>();
+
+/**
+ * One row's override of a repeated section, as the widget that tells the rows apart reads and
+ * writes it (the UDF parameter table, by parameter name). The form's walk cannot decorate such a
+ * row: it keys overrides by sub-field path with the row index dropped, so one entry covers every
+ * row, and the rows exist only once the widget has built them. The form leaves a reader on the
+ * section instead ({@link ROW_OVERRIDE_READER_PROP}), and the row's entry lives under
+ * `<section path>[<row id>]` beside the per-column ones, written through the same writers.
+ *
+ * `rename` and `setHidden` are the form's own writers, present while authoring; a reader gets the
+ * stored name and hidden state and nothing to call. Like every override, a row's outlives the
+ * row: a parameter renamed in the code starts afresh, one declared again under the old name finds
+ * the old entry.
+ */
+export interface FormRowOverride {
+  readonly authoring: boolean;
+  /** The author's title for the row, or "" where they kept the row id (the parameter's name). */
+  name: string;
+  hidden: boolean;
+  readonly rename?: (name: string) => void;
+  readonly setHidden?: (hidden: boolean) => void;
+}
+
+/** Where a host leaves the reader for one row's override, `(rowId) => FormRowOverride`, in the section's `props`. */
+export const ROW_OVERRIDE_READER_PROP = "rowOverrideOf";
+
+/** The host's per-row reader, if the host left one (the operator property panel leaves none). */
+export function rowOverrideReader(field: {
+  props?: Record<string, unknown>;
+}): ((rowId: string) => FormRowOverride) | undefined {
+  const reader = field.props?.[ROW_OVERRIDE_READER_PROP];
+  return typeof reader === "function" ? (reader as (rowId: string) => FormRowOverride) : undefined;
+}

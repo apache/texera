@@ -38,26 +38,64 @@
   display: none;
 }
 
-/* The header's name box and eye: the form's own label controls (editable-label-wrapper), drawn here
-   for a column instead of in its first cell, from the wrapper's own definition so they are the one
-   control an author meets everywhere, not a copy of it. */
-.col-controls {
+/* The header's name box and eye, and a row's over its value: the form's own label controls
+   (editable-label-wrapper), drawn here for a column instead of in its first cell, and for a row
+   over its input, from the wrapper's own definition so they are the one control an author meets
+   everywhere, not a copy of it. */
+.col-controls,
+.row-controls {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.col-title-input {
+.row-controls {
+  margin-bottom: 2px;
+}
+
+.col-title-input,
+.row-title-input {
   @include editable-label-input;
 }
 
-.col-eye {
+.col-eye,
+.row-eye {
   @include editable-label-eye;
+}
+
+/* A reader's title over a row's value, as the form's static labels are drawn. */
+.row-title {
+  @include editable-label-static;
 }
 
 /* A hidden column stays in view for its author, faded, as every hidden field on the form does. */
 .field-cell.dimmed {
   opacity: 0.6;
+}
+
+/* A row the author hid, kept on screen so it can be brought back: its cells fade as a hidden field
+   does (the wrapper's .dimmed, 0.6), while the row's own box and eye stay as they are -- the eye is
+   how it comes back. */
+.ui-udf-parameter-row.row-hidden formly-field {
+  opacity: 0.6;
+}
+
+/* A form's row, titled over its value: the locked name and type beside it line up with the value
+   box, not with the title, and the rows get air between them. */
+.ui-udf-parameter-row.titled {
+  align-items: end;
+
+  /* One height for the row's controls. The cells hold three kinds -- a text box, the resource
+     picker's button, a select -- and the text box is 8px shorter (styles.scss strips .ant-input's
+     vertical padding), which the bottom alignment turned into ragged tops. The panel's table is
+     left as it is: there the cells align at the top, where the difference does not show. */
+  ::ng-deep input.ant-input {
+    height: 32px;
+  }
+}
+
+.ui-udf-parameter-row.titled + .ui-udf-parameter-row.titled {
+  margin-top: 8px;
 }
 
 .ui-udf-parameter-row.draft {

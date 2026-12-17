@@ -52,10 +52,7 @@
 }
 
 .lbl-static {
-  display: block;
-  font-size: 13px;
-  color: rgba(0, 0, 0, 0.85);
-  margin-bottom: 2px;
+  @include editable-label-static;
 }
 
 /* A hidden field stays visible to its author, faded, so they can see what they removed
