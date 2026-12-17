@@ -68,7 +68,9 @@ trait EndHandler {
         s"Received EndHandler before all messages are processed. Unprocessed work: " +
           s"${pendingWork.get}"
       )
-      return Future.exception(new IllegalStateException("worker still has unprocessed messages"))
+      return Future.exception(
+        new IllegalStateException(s"worker still has unprocessed messages: ${pendingWork.get}")
+      )
     }
     // Now we can safely acknowledge that this worker can be terminated.
     EmptyReturn()

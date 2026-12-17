@@ -78,11 +78,21 @@ class EndHandlerSpec extends AnyFlatSpec {
 
   private def await[T](future: Future[T]): T = Await.result(future, awaitTimeout)
 
-  private def assertEndWorkerFails(handler: DataProcessorRPCHandlerInitializer): Unit = {
+  private def assertEndWorkerFails(handler: DataProcessorRPCHandlerInitializer): String = {
     val exception = intercept[IllegalStateException] {
       await(handler.endWorker(EmptyRequest(), rpcContext))
     }
-    assert(exception.getMessage == "worker still has unprocessed messages")
+    val message = exception.getMessage
+    assert(message.startsWith("worker still has unprocessed messages: "))
+    message
+  }
+
+  private def assertEndWorkerFails(
+      handler: DataProcessorRPCHandlerInitializer,
+      reason: String
+  ): Unit = {
+    val message = assertEndWorkerFails(handler)
+    assert(message.contains(reason))
   }
 
   private def queueWithFifoControlMessage(): LinkedBlockingQueue[DPInputQueueElement] = {
@@ -211,7 +221,7 @@ class EndHandlerSpec extends AnyFlatSpec {
     handler.dp.inputGateway.getChannel(dataChannelId).acceptMessage(dataMessage(0))
     assert(handler.dp.inputManager.inputMessageQueue.isEmpty)
 
-    assertEndWorkerFails(handler)
+    assertEndWorkerFails(handler, "queued in data channel")
   }
 
   it should "fail when data is stashed out of order in a data channel" in {
@@ -221,7 +231,7 @@ class EndHandlerSpec extends AnyFlatSpec {
     channel.acceptMessage(dataMessage(1))
     assert(!channel.hasMessage)
 
-    assertEndWorkerFails(handler)
+    assertEndWorkerFails(handler, "stashed out of order")
   }
 
   it should "fail when data is queued in a paused data channel" in {
@@ -231,7 +241,7 @@ class EndHandlerSpec extends AnyFlatSpec {
     handler.dp.pauseManager.pause(UserPause)
     assert(!channel.isEnabled)
 
-    assertEndWorkerFails(handler)
+    assertEndWorkerFails(handler, "(paused)")
   }
 
   it should "fail while an input batch is half consumed" in {
@@ -241,7 +251,7 @@ class EndHandlerSpec extends AnyFlatSpec {
     handler.dp.inputManager.getNextTuple
     assert(handler.dp.inputManager.hasUnfinishedInput)
 
-    assertEndWorkerFails(handler)
+    assertEndWorkerFails(handler, "unfinished input batch")
   }
 
   it should "fail while output is unfinished" in {
@@ -253,7 +263,7 @@ class EndHandlerSpec extends AnyFlatSpec {
     outputIterator.next()
     assert(handler.dp.outputManager.hasUnfinishedOutput)
 
-    assertEndWorkerFails(handler)
+    assertEndWorkerFails(handler, "unfinished output")
   }
 
   it should "reply successfully when a data channel exists but is empty" in {
@@ -286,7 +296,7 @@ class EndHandlerSpec extends AnyFlatSpec {
     val message = dataMessage(0)
     channel.acceptMessage(message)
 
-    assertEndWorkerFails(handler)
+    assertEndWorkerFails(handler, "queued in data channel")
     assert(channel.hasMessage)
     assert(channel.take eq message)
     assert(!channel.hasMessage)
@@ -315,6 +325,6 @@ class EndHandlerSpec extends AnyFlatSpec {
     val dp = handler.dp
     assert(dp.outputManager.hasUnfinishedOutput && !dp.pauseManager.isPaused)
 
-    assertEndWorkerFails(handler)
+    assertEndWorkerFails(handler, "unfinished output")
   }
 }
