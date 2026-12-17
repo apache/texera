@@ -17,15 +17,11 @@
  * under the License.
  */
 
-import { TestBed } from "@angular/core/testing";
-import { Router } from "@angular/router";
-
 import { AdminGuardService } from "./admin-guard.service";
-import { UserService } from "../../../../common/service/user/user.service";
 import { MOCK_USER, StubUserService } from "../../../../common/service/user/stub-user.service";
 import { Role } from "../../../../common/type/user";
 import { USER_WORKFLOW } from "../../../../app-routing.constant";
-import { commonTestProviders } from "../../../../common/testing/test-utils";
+import { setupUserGuardTest } from "../../../../common/service/user/user-access-test-fixtures";
 
 describe("AdminGuardService", () => {
   let guard: AdminGuardService;
@@ -33,17 +29,7 @@ describe("AdminGuardService", () => {
   let routerSpy: { navigate: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
-    routerSpy = { navigate: vi.fn() };
-    TestBed.configureTestingModule({
-      providers: [
-        AdminGuardService,
-        { provide: UserService, useClass: StubUserService },
-        { provide: Router, useValue: routerSpy },
-        ...commonTestProviders,
-      ],
-    });
-    guard = TestBed.inject(AdminGuardService);
-    userService = TestBed.inject(UserService) as unknown as StubUserService;
+    ({ guard, userService, routerSpy } = setupUserGuardTest(AdminGuardService));
   });
 
   it("allows navigation and does not redirect when the user is an admin", () => {
