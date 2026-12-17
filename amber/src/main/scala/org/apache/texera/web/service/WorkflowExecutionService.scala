@@ -185,18 +185,21 @@ class WorkflowExecutionService(
   }
 
   override def unsubscribeAll(): Unit = {
-    super.unsubscribeAll()
-    if (client != null) {
-      // runtime created
-      client.shutdown()
-      executionRuntimeService.unsubscribeAll()
-      executionConsoleService.unsubscribeAll()
-      executionStatsService.unsubscribeAll()
-      executionReconfigurationService.unsubscribeAll()
+    try {
+      super.unsubscribeAll()
+      if (client != null) {
+        // runtime created
+        client.shutdown()
+        executionRuntimeService.unsubscribeAll()
+        executionConsoleService.unsubscribeAll()
+        executionStatsService.unsubscribeAll()
+        executionReconfigurationService.unsubscribeAll()
+      }
+    } finally {
+      // Torn down without reaching a final state: a newer run replaced it, or nobody watched it
+      // while it was paused and its workflow was cleaned up.
+      releaseSlot()
     }
-    // Torn down without reaching a final state: a newer run replaced it, or nobody watched it
-    // while it was paused and its workflow was cleaned up.
-    releaseSlot()
   }
 
 }

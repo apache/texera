@@ -196,6 +196,10 @@ class WorkflowService(
 
   private[service] def hasRunWaiting: Boolean = executionQueue.isWaiting(workflowId)
 
+  // Starts this workflow's runs one at a time. A run that waited starts on the queue's pool while
+  // a newer run, handed its slot, may start on the caller's thread.
+  private val startLock = new Object
+
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
     val subscriptions = stateStore.getAllStores
@@ -252,7 +256,9 @@ class WorkflowService(
     val callerContext = Context.current()
     executionQueue.submit(workflowId) { release =>
       val scope = callerContext.makeCurrent()
-      try initExecutionService(req, user, warehouseName, sessionUri, release)
+      try startLock.synchronized(
+        initExecutionService(req, user, warehouseName, sessionUri, release)
+      )
       finally scope.close()
     }
   }

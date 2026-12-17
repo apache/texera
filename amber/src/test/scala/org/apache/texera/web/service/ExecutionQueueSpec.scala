@@ -140,6 +140,19 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     b.isCancelled shouldBe true
   }
 
+  it should "count a run that left the line as waiting until it has started" in {
+    // Its workflow's clean-up must not remove the state the run is being started in.
+    val (q, executor, runs) = queue(limit = 1)
+    q.submit("a")(runs.start("a"))
+    var waitingDuringStart = false
+    q.submit("b")(_ => waitingDuringStart = q.isWaiting("b"))
+    runs.finish("a")
+
+    executor.runAll()
+    waitingDuringStart shouldBe true
+    q.isWaiting("b") shouldBe false
+  }
+
   it should "start only the newest run of a workflow resubmitted while its start is pending" in {
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))

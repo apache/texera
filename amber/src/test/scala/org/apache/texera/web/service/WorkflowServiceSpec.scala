@@ -19,6 +19,7 @@
 
 package org.apache.texera.web.service
 
+import io.opentelemetry.context.{Context, ContextKey}
 import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.texera.amber.core.storage.VFSURIFactory
 import org.apache.texera.amber.core.storage.result.{OperatorResultMetadata, WorkflowResultStore}
@@ -76,6 +77,8 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import java.sql.Timestamp
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{CompletableFuture, CountDownLatch, TimeUnit}
 import java.util.UUID
 import scala.collection.mutable.ArrayBuffer
 
@@ -229,7 +232,8 @@ class WorkflowServiceSpec
   /** Its runs start and never finish, the way a paused run does. No engine, no database. */
   private final class UnfinishedRunWorkflowService(
       id: Long,
-      queue: ExecutionQueue[WorkflowIdentity]
+      queue: ExecutionQueue[WorkflowIdentity],
+      onStart: () => Unit = () => ()
   ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeoutSecs, queue) {
     override def initExecutionService(
         req: WorkflowExecuteRequest,
@@ -237,7 +241,10 @@ class WorkflowServiceSpec
         warehouseName: Option[String],
         sessionUri: URI,
         releaseSlot: () => Unit
-    ): Unit = executionService.onNext(newExecution(releaseSlot))
+    ): Unit = {
+      onStart()
+      executionService.onNext(newExecution(releaseSlot))
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -897,6 +904,66 @@ class WorkflowServiceSpec
     executor.runAll()
 
     nextStarted shouldBe true
+  }
+
+  it should "free its run's slot even when tearing the run down fails" in {
+    var released = false
+    val execution = newExecution(() => released = true)
+    execution.addSubscription(Disposable.fromAction(() => throw new IllegalStateException("no")))
+
+    an[IllegalStateException] should be thrownBy execution.unsubscribeAll()
+    released shouldBe true
+  }
+
+  it should "start a run that waited in the trace context of whoever submitted it" in {
+    val probe = ContextKey.named[String]("execution-queue-probe")
+    var seen: Option[String] = None
+    val full = new FullQueue
+    val service = new UnfinishedRunWorkflowService(
+      15L,
+      full.queue,
+      onStart = () => seen = Option(Context.current().get(probe))
+    )
+    val scope = Context.current().`with`(probe, "submitter").makeCurrent()
+    try service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+    finally scope.close()
+
+    // Started from the queue on this thread, where the submitter's context is no longer current.
+    full.releaseHolder()
+    seen shouldBe Some("submitter")
+  }
+
+  it should "start one run of a workflow at a time" in {
+    // A run that waited starts on the queue's pool while a newer run, handed its slot, starts on the
+    // caller's thread. Overlapping, one could publish its execution after the other replaced it.
+    val firstEntered = new CountDownLatch(1)
+    val finishFirst = new CountDownLatch(1)
+    val starts = new AtomicInteger
+    val service = new UnfinishedRunWorkflowService(
+      16L,
+      new ExecutionQueue(0, new ManualExecutor),
+      onStart = () =>
+        if (starts.incrementAndGet() == 1) {
+          firstEntered.countDown()
+          finishFirst.await(10, TimeUnit.SECONDS)
+        }
+    )
+    def submitOnAnotherThread(): CompletableFuture[Unit] =
+      CompletableFuture
+        .supplyAsync(() =>
+          service.submitExecution(emptyRequest, Some(executingUser), new URI("vfs:///session"))
+        )
+        .thenCompose[Unit]((started: CompletableFuture[Unit]) => started)
+
+    val first = submitOnAnotherThread()
+    firstEntered.await(10, TimeUnit.SECONDS) shouldBe true
+    val second = submitOnAnotherThread()
+    Thread.sleep(300)
+    starts.get shouldBe 1
+
+    finishFirst.countDown()
+    CompletableFuture.allOf(first, second).get(10, TimeUnit.SECONDS)
+    starts.get shouldBe 2
   }
 
   it should "record the engine version as a JSON object" in {

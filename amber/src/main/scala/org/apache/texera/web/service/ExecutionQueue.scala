@@ -50,6 +50,8 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   // Insertion-ordered; updating an existing key keeps its place. A run stays here until the
   // moment it starts, so it can be replaced or cancelled until then.
   private val waiting = mutable.LinkedHashMap.empty[K, Waiting]
+  // Runs that left the line for a slot and are being started on `deferredStarts`.
+  private val starting = mutable.HashSet.empty[K]
 
   /**
     * Starts a run of `key` now, or once a slot frees. `start` is handed the callback that frees the
@@ -82,7 +84,8 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     removed.isDefined
   }
 
-  def isWaiting(key: K): Boolean = synchronized(waiting.contains(key))
+  /** Whether `key` has a run in line, or one that left it and has not finished starting yet. */
+  def isWaiting(key: K): Boolean = synchronized(waiting.contains(key) || starting.contains(key))
 
   /** Gives `key` a new slot. Call with the lock held. */
   private def admit(key: K): Slot = {
@@ -125,6 +128,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
         waiting.headOption.map {
           case (key, entry) =>
             waiting.remove(key)
+            starting += key
             (key, admit(key), entry)
         }
     }
@@ -132,6 +136,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
       case (key, slot, entry) =>
         try run(key, slot, entry.start, entry.started)
         catch { case error: Throwable => entry.started.completeExceptionally(error) }
+        finally synchronized(starting -= key)
     }
   }
 }
