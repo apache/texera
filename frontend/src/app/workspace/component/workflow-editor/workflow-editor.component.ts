@@ -487,8 +487,9 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
   }
 
   /**
-   * Drives the performance heat-map overlay (Layers > Performance). The overlay colors only the
-   * operator body fill, so it coexists with the execution-status border. Colors are derived from
+   * Drives the performance heat-map overlay (Layers > Performance). The overlay colors only a
+   * strip along the bottom of each operator, so it never touches the body fill, which shows
+   * enabled/disabled state, or the border, which shows execution status. Colors are derived from
    * the WorkflowStatusService performance metrics via the pure heatmap-scoring helpers, so both the
    * main canvas and the mini-map (shared model) update.
    */
@@ -502,9 +503,8 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
         }
       });
 
-    // Restore default fills when the overlay is turned off, and toggle the .heatmap-active
-    // class that scopes the body-fill transition, so the animation only applies while the
-    // overlay is on (not to the disable/enable or validation fill paths).
+    // Hide the strips when the overlay is turned off, and toggle the .heatmap-active class that
+    // scopes the strip's color transition, so it only animates while the overlay is on.
     this.wrapper
       .getHeatmapViewStream()
       .pipe(untilDestroyed(this))
@@ -520,22 +520,6 @@ export class WorkflowEditorComponent implements OnInit, AfterViewInit, OnDestroy
     this.workflowActionService
       .getTexeraGraph()
       .getOperatorAddStream()
-      .pipe(untilDestroyed(this))
-      .subscribe(() => {
-        const view = this.wrapper.getHeatmapView();
-        if (view !== null) {
-          this.repaintHeatmapColors(view);
-        }
-      });
-
-    // Enabling/disabling an operator rewrites its body fill via changeOperatorDisableStatus
-    // (#FFFFFF / #E0E0E0) — colors this overlay owns. Repaint so the heat-map survives a
-    // disable/enable while active, even on an otherwise idle workflow. This subscription is
-    // registered after handleDisableOperator (called earlier in ngAfterViewInit), so the
-    // repaint runs last and wins the fill.
-    this.workflowActionService
-      .getTexeraGraph()
-      .getDisabledOperatorsChangedStream()
       .pipe(untilDestroyed(this))
       .subscribe(() => {
         const view = this.wrapper.getHeatmapView();

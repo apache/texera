@@ -3059,22 +3059,21 @@ describe("WorkflowEditorComponent editor wiring", () => {
       });
     });
 
-    describe("disable/enable repaint", () => {
-      // Regression for the fix in #6213: changeOperatorDisableStatus rewrites the body fill
-      // with colors this overlay owns, so without the repaint the operator goes grey/white
-      // mid-overlay and stays that way on an otherwise idle workflow.
-      it("repaints with heat colors after an operator is disabled", () => {
+    describe("disable/enable", () => {
+      // Disabling or enabling an operator rewrites its body fill, and the heat lives on the
+      // strip, so both show at once without the overlay repainting. While the heat was painted
+      // on the body fill (#6213), the overlay had to repaint after every change.
+      it("keeps the heat strip when an operator is disabled", () => {
         addTwoOperatorsWithSpread();
         wrapper().setHeatmapView(HeatmapView.Runtime);
 
         workflowActionService.disableOperators([mockScanPredicate.operatorID]);
 
-        // The two now live on different attributes, so both survive together.
         expect(fillOf(mockScanPredicate.operatorID)).toEqual(HOT);
         expect(bodyFillOf(mockScanPredicate.operatorID)).toEqual(DISABLED_FILL);
       });
 
-      it("repaints with heat colors after an operator is re-enabled", () => {
+      it("keeps the heat strip when an operator is re-enabled", () => {
         addTwoOperatorsWithSpread();
         workflowActionService.disableOperators([mockScanPredicate.operatorID]);
         wrapper().setHeatmapView(HeatmapView.Runtime);
