@@ -104,8 +104,8 @@ import scala.collection.mutable.ArrayBuffer
   * external work), so the events observed here travel through the production diff handler.
   *
   * Three cases run `initExecutionService` end to end against `MockTexeraDB`: two for the
-  * previous-run clean-up it performs before inserting the new execution row, one for the queue slot
-  * a failed run frees. All are steered into a
+  * previous-run clean-up it performs before inserting the new execution row, and one for the
+  * queue slot that a run which fails to compile frees. All three are steered into a
   * compilation failure (a CSV scan with no file selected, the recipe `SyncExecutionResourceSpec`
   * establishes) so the method stops inside `executeWorkflow` and never reaches
   * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
@@ -261,7 +261,7 @@ class WorkflowServiceSpec
   /** A second workflow that shares `testCuid`, so the WID leg of the predicate is not vacuous. */
   private val otherWid = 9412
 
-  /** A workflow with no executions, for the queue cases: its run has no previous run to clear. */
+  /** A workflow with no executions, for the queue case: its run has no previous run to clear. */
   private val queueWid = 9417
   private val testUid = 9413
 

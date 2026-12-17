@@ -59,7 +59,8 @@ class ExecutionStateStoreSpec extends AnyFlatSpec with Matchers {
   "isTerminal" should "treat exactly the four finished states as terminal" in {
     // Partitioning every declared state, so neither adding nor dropping a case survives. A state
     // wrongly called terminal frees a run's slot in the execution queue while it still runs, and
-    // makes the synchronous endpoint stop waiting for it; one wrongly left out holds its slot forever.
+    // makes the synchronous endpoint stop waiting for it; one wrongly left out holds its slot until
+    // the run is torn down.
     val terminal = List(
       UNINITIALIZED,
       READY,
