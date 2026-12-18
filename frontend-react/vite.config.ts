@@ -21,8 +21,9 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-// Base path the app is served under. Written only here: the app reads it as import.meta.env.BASE_URL,
-// and the dev proxy and the tests below derive from it.
+// Base path the app is served under. Within this folder it is written only here: the app reads it as
+// import.meta.env.BASE_URL, and the dev proxy and the tests below derive from it. The Dashboard Service
+// has its own copy, ExperimentalPath in SpaFallbackFilter.scala, which must match.
 const base = "/experimental/";
 
 // Upstream Texera server (defaults to the Angular dev server, which proxies API calls via frontend/proxy.config.json).

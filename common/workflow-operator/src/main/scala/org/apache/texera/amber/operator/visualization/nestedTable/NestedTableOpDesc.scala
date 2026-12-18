@@ -117,7 +117,6 @@ class NestedTableOpDesc extends PythonVisualizationOpDesc {
       .mkString(", ")
 
     s"""import pandas as pd
-       |import numpy as np
        |
        |${standaloneError("Nested Table is not available.")}
        |
@@ -158,14 +157,6 @@ private object NestedTablePython {
        |    {'selector': 'td', 'props': [('border', '1px solid #ddd'),
        |                                  ('padding', '8px'),
        |                                  ('text-align', 'center')]},
-       |    {'selector': 'caption', 'props': [('caption-side', 'top'),
-       |                                       ('font-size', '16pt'),
-       |                                       ('font-weight', 'bold'),
-       |                                       ('text-align', 'left'),
-       |                                       ('padding', '10px')]},
-       |    {'selector': '.row_heading', 'props': [('text-align', 'left'),
-       |                                            ('font-weight', 'normal')]},
-       |    {'selector': '.blank.level0', 'props': [('display', 'none')]}
        |]
        |
        |styled_table = (

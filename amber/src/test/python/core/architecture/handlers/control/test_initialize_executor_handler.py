@@ -33,11 +33,9 @@ from proto.org.apache.texera.amber.engine.architecture.rpc import (
 
 def _initialize(handler, **kwargs) -> EmptyReturn:
     request = InitializeExecutorRequest(
-        total_worker_count=1,
         op_exec_init_info=OpExecInitInfo(
             op_exec_with_code=OpExecWithCode(code="# code", language="python")
         ),
-        is_source=False,
         **kwargs,
     )
     return asyncio.run(handler.initialize_executor(request))
@@ -45,19 +43,18 @@ def _initialize(handler, **kwargs) -> EmptyReturn:
 
 @pytest.fixture
 def handler() -> InitializeExecutorHandler:
-    context = SimpleNamespace(
-        executor_manager=MagicMock(),
-        loop_start_port_uris={},
-    )
+    context = SimpleNamespace(executor_manager=MagicMock())
     return InitializeExecutorHandler(context)
 
 
 class TestInitializeExecutorHandler:
     def test_returns_empty_return_and_initializes_executor(self, handler):
-        result = _initialize(handler)
+        # is_source is set to the non-default value so the assertion tells
+        # req.is_source apart from a hard-coded False.
+        result = _initialize(handler, is_source=True)
         assert isinstance(result, EmptyReturn)
         handler.context.executor_manager.initialize_executor.assert_called_once_with(
-            "# code", False, "python"
+            "# code", True, "python"
         )
 
     def test_stores_loop_start_port_uris_on_context(self, handler):
