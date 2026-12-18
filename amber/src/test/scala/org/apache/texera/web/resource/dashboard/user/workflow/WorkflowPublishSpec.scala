@@ -21,7 +21,11 @@ package org.apache.texera.web.resource.dashboard.user.workflow
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.Tables.{WORKFLOW, WORKFLOW_USER_ACCESS}
+import org.apache.texera.dao.jooq.generated.Tables.{
+  WORKFLOW,
+  WORKFLOW_USER_ACCESS,
+  WORKFLOW_VERSION
+}
 import org.apache.texera.dao.jooq.generated.enums.{DefaultViewEnum, PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   UserDao,
@@ -37,18 +41,21 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import org.jooq.{ExecuteContext, ExecuteListener}
-import org.jooq.impl.{DefaultConfiguration, DefaultExecuteListenerProvider}
+import org.jooq.{DatePart, ExecuteContext, ExecuteListener}
+import org.jooq.impl.{DSL, DefaultConfiguration, DefaultExecuteListenerProvider}
 import java.lang.reflect.Proxy
 import java.time.OffsetDateTime
 import java.util
 import javax.servlet.http.HttpServletRequest
 import javax.ws.rs.{BadRequestException, ForbiddenException, NotFoundException}
+import scala.jdk.CollectionConverters.CollectionHasAsScala
+import scala.util.control.NonFatal
 
 /**
   * Covers the publish state a workflow can be in -- following the author's latest content, as
   * publishing has always done, or holding a pinned copy of the version the author froze -- and the
-  * read paths that decide which of the two a caller is served, listings and search among them.
+  * read paths that decide which of the two a caller is served, listings and search among them, and
+  * the anchor a pin leaves in the revision history.
   */
 class WorkflowPublishSpec
     extends AnyFlatSpec
@@ -144,14 +151,17 @@ class WorkflowPublishSpec
   private val aWorkflowUpdate =
     """(?is)\s*update\s+(?:\S*\.)?["`\[]?workflow["`\]]?\s+set\b.*""".r
 
-  private def interleaving(interleaved: () => Unit)(act: => Unit): Unit = {
+  private def interleaving(
+      interleaved: () => Unit,
+      at: String => Boolean = aWorkflowUpdate.matches
+  )(act: => Unit): Unit = {
     var pending = true
     val configuration = getDSLContext.configuration().asInstanceOf[DefaultConfiguration]
     val previousListeners = configuration.executeListenerProviders()
     configuration.set(new DefaultExecuteListenerProvider(new ExecuteListener {
       override def executeStart(ctx: ExecuteContext): Unit = {
-        val sql = Option(ctx.sql()).getOrElse("")
-        if (pending && aWorkflowUpdate.matches(sql)) {
+        val sql = Option(ctx.sql()).getOrElse("").toLowerCase
+        if (pending && at(sql)) {
           pending = false
           interleaved()
         }
@@ -160,8 +170,9 @@ class WorkflowPublishSpec
     try act
     finally configuration.set(previousListeners: _*)
     withClue("nothing was interleaved, so this proves nothing: ") { pending shouldBe false }
-  } /** Clone records the caller's IP, and that is the only thing it wants from the request.
-    */
+  }
+
+  /** Clone records the caller's IP, and that is the only thing it wants from the request. */
   private def fakeRequest(): HttpServletRequest =
     Proxy
       .newProxyInstance(
@@ -205,6 +216,85 @@ class WorkflowPublishSpec
 
   /** Nobody: the hub as an unauthenticated visitor reads it. */
   private def anonymous: SessionUser = new SessionUser(new User())
+
+  /** Starts `body` on another thread; the returned join rethrows whatever it threw. */
+  private def onAnotherThread(body: => Unit): () => Unit = {
+    @volatile var failure: Option[Throwable] = None
+    val thread = new Thread(() =>
+      try body
+      catch { case NonFatal(e) => failure = Some(e) }
+    )
+    thread.start()
+    () => {
+      thread.join(30000)
+      withClue("the other thread is still running: ") { thread.isAlive shouldBe false }
+      failure.foreach(throw _)
+    }
+  }
+
+  /** Where a competing writer is let in while a pin or a save holds the row's lock. */
+  private val atTheVersionRowInsert: String => Boolean =
+    sql => sql.contains("insert into") && sql.contains("workflow_version")
+
+  /**
+    * Starts `competitor` on another thread and returns only once it is blocked on a lock -- that is,
+    * once it has met the lock the writer on this thread holds. Returning any earlier would let the
+    * test pass on timing alone: without the lock the competitor would simply run to completion
+    * first or last, whichever the scheduler picked. Without a lock to block on, this times out.
+    */
+  private def letInAndBlock(competitor: => Unit): () => Unit = {
+    val join = onAnotherThread(competitor)
+    val deadline = System.currentTimeMillis() + 10000
+    while (
+      getDSLContext
+        .fetchOne(
+          "select count(*) from pg_stat_activity " +
+            "where wait_event_type = 'Lock' and pid <> pg_backend_pid()"
+        )
+        .get(0, classOf[java.lang.Long]) == 0L
+    ) {
+      withClue("the competing writer never blocked on the row, so no lock was taken: ") {
+        (System.currentTimeMillis() < deadline) shouldBe true
+      }
+      Thread.sleep(20)
+    }
+    join
+  }
+
+  /** The rows a pin leaves (identity patches), oldest first. */
+  private def anchorRowsOf(wid: Integer): List[Integer] =
+    getDSLContext
+      .select(WORKFLOW_VERSION.VID)
+      .from(WORKFLOW_VERSION)
+      .where(
+        WORKFLOW_VERSION.WID
+          .eq(wid)
+          .and(WORKFLOW_VERSION.CONTENT.eq(WorkflowVersionResource.IDENTITY_PATCH))
+      )
+      .orderBy(WORKFLOW_VERSION.VID.asc())
+      .fetchInto(classOf[Integer])
+      .asScala
+      .toList
+
+  /** Moves rows back in time, out of reach of the panel's folding window (an hour). */
+  private def ageVersions(vids: Seq[Integer], days: Int): Unit =
+    getDSLContext
+      .update(WORKFLOW_VERSION)
+      .set(
+        WORKFLOW_VERSION.CREATION_TIME,
+        DSL.timestampSub(WORKFLOW_VERSION.CREATION_TIME, days, DatePart.DAY)
+      )
+      .where(WORKFLOW_VERSION.VID.in(vids: _*))
+      .execute()
+
+  /** The save made just before `anchor`: the newest row below it that is not an anchor. */
+  private def saveBefore(
+      shown: List[WorkflowVersionResource.VersionEntry],
+      anchor: Integer
+  ): WorkflowVersionResource.VersionEntry =
+    shown
+      .filter(e => e.vId < anchor && e.content != WorkflowVersionResource.IDENTITY_PATCH)
+      .maxBy(_.vId)
 
   private def statusOf(wid: Integer): WorkflowPublishService.PublishStatus =
     workflowResource.getPublishStatus(wid, ownerSession)
@@ -330,10 +420,14 @@ class WorkflowPublishSpec
     // A pin that read the row and wrote what it had read would freeze the version before a save
     // landing in that window -- and the author, who had just pinned, would be told they have
     // unpublished changes. Each column is copied from its own row instead, so there is no window.
+    //
+    // Interleaved on the way in rather than mid-transaction: pinning now locks the row first, so a
+    // save arriving after that waits for the pin to finish -- which is the point of the lock. This
+    // is the last moment a save can still get in front of it.
     val wid = createWorkflow("pin_takes_the_row_as_it_stands")
     workflowResource.makePublic(wid, ownerSession)
 
-    interleaving(() => edit(wid, editedContent)) {
+    interleaving(() => edit(wid, editedContent), at = _.contains("for no key update")) {
       workflowResource.pinLatest(wid, ownerSession)
     }
 
@@ -345,11 +439,14 @@ class WorkflowPublishSpec
     // The "is it published?" check and the pin are two statements. An unpublish landing between
     // them used to be undone by the pin's own `is_public = true`, putting a workflow the author had
     // just taken down back on the Hub -- and pinned, so the copy they removed is what the public
-    // reads.
+    // reads. Interleaved on the way in: once the pin has the row's lock, an unpublish waits for it.
     val wid = createWorkflow("pin_cannot_republish")
     publishPinned(wid)
 
-    interleaving(() => workflowResource.makePrivate(wid, ownerSession)) {
+    interleaving(
+      () => workflowResource.makePrivate(wid, ownerSession),
+      at = _.contains("for no key update")
+    ) {
       a[BadRequestException] should be thrownBy workflowResource.pinLatest(wid, ownerSession)
     }
 
@@ -1250,5 +1347,300 @@ class WorkflowPublishSpec
     workflowResource.makePublic(following, ownerSession)
     edit(following, editedContent)
     driftOf(following) shouldBe false
+  }
+
+  behavior of "the revision history"
+
+  it should "leave an anchor in the revision history the author can identify" in {
+    val wid = createWorkflow("publish_leaves_anchor")
+    publishPinned(wid)
+
+    val marked = versionResource
+      .retrieveVersionsOfWorkflow(wid, ownerSession)
+      .filter(_.isCurrentlyPublic)
+    marked should have size 1
+    marked.head.vId shouldBe workflowDao.fetchOneByWid(wid).getPublishedVersionId
+    // Both collapsing rules would otherwise hide it, and a hidden anchor is useless to the author.
+    marked.head.importance shouldBe true
+    // The revision panel prints this row's creation time and the share dialog prints the pinned
+    // version's date. They are one row, so they have to be one value: the same version dated a
+    // second apart in two panels reads as two versions.
+    marked.head.creationTime shouldBe statusOf(wid).pinnedVersionTime.get
+  }
+
+  it should "keep the save a pin was taken from visible in the revision panel" in {
+    // The anchor lands seconds after the save it freezes, and the panel folds versions that land
+    // close together into the newest of them. Letting the anchor be that newest one would hide the
+    // author's own save behind a row they never made.
+    val wid = createWorkflow("pin_does_not_swallow_the_save")
+    edit(wid, editedContent)
+    publishPinned(wid)
+
+    val shown = versionResource
+      .retrieveVersionsOfWorkflow(wid, ownerSession)
+      .filter(_.importance)
+    // The anchor, and the save it was taken from.
+    shown.count(_.isCurrentlyPublic) shouldBe 1
+    shown.size should be >= 2
+  }
+
+  it should "move the mark when the pin moves, and let the superseded anchor fold nothing" in {
+    // Save S, pin (A1); a day later save S2 and pin again (A2). A1 is no longer the live anchor,
+    // but it is still a row the author never made: were it an ordinary row it would open the
+    // folding window at its own time and hide S, seconds older, behind it.
+    val wid = createWorkflow("only_the_live_one_is_marked")
+    edit(wid, editedContent)
+    publishPinned(wid)
+    val first = workflowDao.fetchOneByWid(wid).getPublishedVersionId
+    ageVersions(versionResource.retrieveVersionsOfWorkflow(wid, ownerSession).map(_.vId), days = 2)
+    edit(wid, """{"operators":[],"note":"later_still"}""")
+    workflowResource.pinLatest(wid, ownerSession)
+    val second = workflowDao.fetchOneByWid(wid).getPublishedVersionId
+
+    second should not be first
+    val shown = versionResource.retrieveVersionsOfWorkflow(wid, ownerSession)
+    shown.filter(_.isCurrentlyPublic).map(_.vId) shouldBe List(second)
+    // The superseded anchor is neither marked nor shown; the save it was taken from still is.
+    shown.find(_.vId == first).get.importance shouldBe false
+    saveBefore(shown, first).importance shouldBe true
+    saveBefore(shown, second).importance shouldBe true
+  }
+
+  it should "replay the anchor to exactly what was published, however much is edited after" in {
+    val wid = createWorkflow("anchor_replays_to_published")
+    publishPinned(wid)
+    val anchor = workflowDao.fetchOneByWid(wid).getPublishedVersionId
+
+    edit(wid, editedContent)
+    edit(wid, """{"operators":[],"note":"later_still"}""")
+
+    versionResource
+      .retrieveWorkflowVersion(wid, anchor, ownerSession)
+      .getContent shouldBe publishedContent
+  }
+
+  it should "not record a second anchor when pinning again without having edited" in {
+    // Otherwise a repeated click would litter the author's revision panel with rows that all replay
+    // to the same graph.
+    val wid = createWorkflow("republish_without_edits")
+    val before = versionResource.retrieveVersionsOfWorkflow(wid, ownerSession).size
+    publishPinned(wid)
+    val anchor = workflowDao.fetchOneByWid(wid).getPublishedVersionId
+    workflowResource.pinLatest(wid, ownerSession)
+    workflowResource.pinLatest(wid, ownerSession)
+
+    workflowDao.fetchOneByWid(wid).getPublishedVersionId shouldBe anchor
+    versionResource.retrieveVersionsOfWorkflow(wid, ownerSession) should have size (before + 1)
+  }
+
+  it should "keep the save the pin was taken from visible after the pin is dropped" in {
+    // The anchor outlives the pin as the newest row of the history. It must not open the folding
+    // window there: the save it was taken from is seconds older and would vanish behind a row the
+    // author never made. The same whether the pin is dropped or the workflow taken down.
+    val drops: Seq[(String, Integer => Unit)] = Seq(
+      "unpin" -> (wid => { workflowResource.unpin(wid, ownerSession); () }),
+      "private" -> (wid => workflowResource.makePrivate(wid, ownerSession))
+    )
+    for ((label, drop) <- drops) withClue(s"after $label: ") {
+      val wid = createWorkflow(s"${label}_keeps_the_save")
+      edit(wid, editedContent)
+      publishPinned(wid)
+      val anchor = workflowDao.fetchOneByWid(wid).getPublishedVersionId
+
+      drop(wid)
+
+      workflowDao.fetchOneByWid(wid).getPublishedVersionId shouldBe null
+      val shown = versionResource.retrieveVersionsOfWorkflow(wid, ownerSession)
+      shown.exists(_.isCurrentlyPublic) shouldBe false
+      saveBefore(shown, anchor).importance shouldBe true
+    }
+  }
+
+  it should "date the public view by the version on show" in {
+    // A public viewer is told when what they are looking at was published, not when the author last
+    // touched a copy they cannot see.
+    val wid = createWorkflow("public_view_is_dated_by_the_pin")
+    publishPinned(wid)
+    val pinnedAt = statusOf(wid).pinnedVersionTime.get
+
+    edit(wid, editedContent)
+
+    workflowResource.retrievePublicWorkflow(wid).lastModifiedTime shouldBe pinnedAt
+  }
+
+  it should "reuse the anchor when pinning again after a spell of following" in {
+    // pin -> unpin -> pin, nothing edited in between: the newest row is still the anchor and it
+    // replays to the current content, so it is the anchor again rather than getting a twin. Every
+    // switch between following and pinned would otherwise leave one more permanent row.
+    val wid = createWorkflow("following_in_between")
+    publishPinned(wid)
+    val anchor = workflowDao.fetchOneByWid(wid).getPublishedVersionId
+
+    workflowResource.unpin(wid, ownerSession)
+    workflowResource.pinLatest(wid, ownerSession)
+    anchorRowsOf(wid) shouldBe List(anchor)
+    workflowDao.fetchOneByWid(wid).getPublishedVersionId shouldBe anchor
+
+    workflowResource.makePrivate(wid, ownerSession)
+    publishPinned(wid)
+    anchorRowsOf(wid) shouldBe List(anchor)
+  }
+
+  it should "date a re-pin that freezes a new title by that re-pin, not by the old anchor" in {
+    // Reuse is for a pin that changes nothing. A rename after pinning leaves no version row, so the
+    // newest row is still the old anchor -- but the public is about to see a different title, and
+    // "pinned to <the old date>" would date a copy that did not exist then.
+    val wid = createWorkflow("re_pin_after_rename")
+    publishPinned(wid)
+    val before = statusOf(wid).pinnedVersionTime.get
+
+    relabel(wid, "renamed_after_pinning", "a workflow")
+    workflowResource.pinLatest(wid, ownerSession)
+
+    val after = statusOf(wid).pinnedVersionTime.get
+    after.after(before) shouldBe true
+    anchorRowsOf(wid) should have size 2
+    workflowDao.fetchOneByWid(wid).getPublishedName shouldBe "renamed_after_pinning"
+  }
+
+  it should "report no pinned version while following, nor after the pin is dropped" in {
+    val wid = createWorkflow("no_anchor_while_following")
+    workflowResource.makePublic(wid, ownerSession)
+    statusOf(wid).pinnedVersionTime shouldBe None
+    versionResource
+      .retrieveVersionsOfWorkflow(wid, ownerSession)
+      .exists(_.isCurrentlyPublic) shouldBe false
+    // and the public date falls back to the stored one
+    workflowResource.retrievePublicWorkflow(wid).lastModifiedTime shouldBe
+      workflowDao.fetchOneByWid(wid).getLastModifiedTime
+
+    workflowResource.pinLatest(wid, ownerSession)
+    workflowResource.unpin(wid, ownerSession)
+    statusOf(wid).pinnedVersionTime shouldBe None
+    versionResource
+      .retrieveVersionsOfWorkflow(wid, ownerSession)
+      .exists(_.isCurrentlyPublic) shouldBe false
+
+    workflowResource.makePrivate(wid, ownerSession)
+    statusOf(wid).pinnedVersionTime shouldBe None
+  }
+
+  it should "date every public surface by the version on show" in {
+    // The detail page, a public viewer's workflow read, and the hub listing all name the same date
+    // for a pinned workflow: that of the pinned version. The author, who reaches the working copy,
+    // is dated by it.
+    val wid = createWorkflow("one_public_date")
+    publishPinned(wid)
+    val pinnedAt = statusOf(wid).pinnedVersionTime.get
+    edit(wid, editedContent)
+    relabel(wid, "renamed_after_pinning", "described_after_pinning")
+
+    workflowResource.retrievePublicWorkflow(wid).lastModifiedTime shouldBe pinnedAt
+    workflowResource.retrieveWorkflow(wid, strangerSession).lastModifiedTime shouldBe pinnedAt
+    HubResource
+      .fetchDashboardWorkflowsByWids(Seq(wid), stranger.getUid)
+      .head
+      .workflow
+      .getLastModifiedTime shouldBe pinnedAt
+    listingOf(strangerSession, wid).workflow.getLastModifiedTime shouldBe pinnedAt
+    val stored = workflowDao.fetchOneByWid(wid).getLastModifiedTime
+    workflowResource.retrieveWorkflow(wid, ownerSession).lastModifiedTime shouldBe stored
+    listingOf(ownerSession, wid).workflow.getLastModifiedTime shouldBe stored
+  }
+
+  behavior of "a pin and a save meeting on the row"
+
+  it should "anchor what a concurrent save committed, not the draft it was halfway through" in {
+    // A save is a version row and a content write. A pin reading between the two would freeze the
+    // old content yet mark an anchor that replays to the new one: the row restored as "currently
+    // public" would be the draft. Both take the row's lock now, so the pin waits for the save.
+    // Interleaved at the save's version-row INSERT -- the lock is held by then -- and driven from
+    // another thread, since a same-thread pin would wait on its own lock; the save resumes only once
+    // the pin is seen blocking on it.
+    val wid = createWorkflow("pin_waits_for_the_save")
+    workflowResource.makePublic(wid, ownerSession)
+    var pinned: () => Unit = () => ()
+
+    interleaving(
+      () => pinned = letInAndBlock(workflowResource.pinLatest(wid, ownerSession)),
+      at = atTheVersionRowInsert
+    ) {
+      edit(wid, editedContent)
+    }
+    pinned()
+
+    val stored = workflowDao.fetchOneByWid(wid)
+    stored.getPublishedContent shouldBe editedContent
+    versionResource
+      .retrieveWorkflowVersion(wid, stored.getPublishedVersionId, ownerSession)
+      .getContent shouldBe editedContent
+    statusOf(wid).hasUnpublishedChanges shouldBe false
+  }
+
+  it should "let a save wait for the pin, and still anchor what the pin froze" in {
+    // The other order: the pin holds the lock while a save arrives. The save records its version
+    // row after the anchor, so replaying the anchor folds the save back out and lands on the frozen
+    // content; the draft stays private, as the status says.
+    val wid = createWorkflow("save_waits_for_the_pin")
+    workflowResource.makePublic(wid, ownerSession)
+    var saved: () => Unit = () => ()
+
+    interleaving(
+      () => saved = letInAndBlock(edit(wid, editedContent)),
+      at = atTheVersionRowInsert
+    ) {
+      workflowResource.pinLatest(wid, ownerSession)
+    }
+    saved()
+
+    val stored = workflowDao.fetchOneByWid(wid)
+    stored.getContent shouldBe editedContent
+    stored.getPublishedContent shouldBe publishedContent
+    versionResource
+      .retrieveWorkflowVersion(wid, stored.getPublishedVersionId, ownerSession)
+      .getContent shouldBe publishedContent
+    statusOf(wid).hasUnpublishedChanges shouldBe true
+  }
+
+  it should "leave one anchor when two pins race" in {
+    // The second pin waits on the first one's lock, then finds the anchor already there and reuses
+    // it. Without the lock both would read before either wrote, and both would insert.
+    val wid = createWorkflow("two_pins_one_anchor")
+    workflowResource.makePublic(wid, ownerSession)
+    var second: () => Unit = () => ()
+
+    interleaving(
+      () => second = letInAndBlock(workflowResource.pinLatest(wid, ownerSession)),
+      at = atTheVersionRowInsert
+    ) {
+      workflowResource.pinLatest(wid, ownerSession)
+    }
+    second()
+
+    anchorRowsOf(wid) should have size 1
+    workflowDao.fetchOneByWid(wid).getPublishedVersionId shouldBe anchorRowsOf(wid).head
+  }
+
+  it should "let a take-down wait for the pin, and clear everything the pin wrote" in {
+    // `/private` arriving while the pin holds the lock waits for it, then takes the workflow down
+    // pin and all. Nothing is left half-way: neither a public workflow without its pin nor a pin on
+    // a private one.
+    val wid = createWorkflow("take_down_waits_for_the_pin")
+    workflowResource.makePublic(wid, ownerSession)
+    var takenDown: () => Unit = () => ()
+
+    interleaving(
+      () => takenDown = letInAndBlock(workflowResource.makePrivate(wid, ownerSession)),
+      at = atTheVersionRowInsert
+    ) {
+      workflowResource.pinLatest(wid, ownerSession)
+    }
+    takenDown()
+
+    val stored = workflowDao.fetchOneByWid(wid)
+    stored.getIsPublic shouldBe false
+    stored.getPublishedContent shouldBe null
+    stored.getPublishedVersionId shouldBe null
+    anchorRowsOf(wid) should have size 1
   }
 }
