@@ -61,7 +61,7 @@ The release was signed with GPG key [${GPG_KEY_ID}] (${GPG_EMAIL}).
 
 Full diff: https://github.com/apache/texera/compare/<PREVIOUS_TAG>...${TAG_NAME}
 
-<FILL IN: grouped highlights, verified against the previous release branch, not its tag>
+<FILL IN: grouped highlights, each checked against what the previous release shipped; a backported commit has a new SHA and still shows up in the diff above>
 
 == Vote ==
 

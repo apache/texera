@@ -152,52 +152,22 @@ jobs:
       - name: Generate vote email template
         id: vote_email
         run: |
-          VERSION="${{ steps.vars.outputs.version }}"
-          RC_NUM="${{ steps.vars.outputs.rc_num }}"
-          TAG_NAME="${{ steps.vars.outputs.tag_name }}"
-          RC_DIR="${{ steps.vars.outputs.rc_dir }}"
-          COMMIT_HASH="${{ steps.vars.outputs.commit_hash }}"
-          IMAGE_REGISTRY="${{ steps.vars.outputs.image_registry }}"
-          IMAGE_TAG="${{ steps.vars.outputs.image_tag }}"
+          # The template and its generator come from the ref this workflow runs
+          # from, not from the tag checked out above: a tag cut before they
+          # were added does not carry them.
+          WORKFLOW_SHA="${{ github.sha }}"
+          git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null || git fetch --quiet origin "$WORKFLOW_SHA"
+          git show "${WORKFLOW_SHA}:.github/scripts/generate-vote-email.sh" > "$RUNNER_TEMP/generate-vote-email.sh"
+          git show "${WORKFLOW_SHA}:.github/release/vote-email-template.txt" > "$RUNNER_TEMP/vote-email-template.txt"
 
-          # Artifacts are signed locally by the release manager, who fills these in.
-          GPG_KEY_ID="<FILL IN: signing key fingerprint>"
-          GPG_EMAIL="<FILL IN: signer email>"
-
-          # List every image the tag's build-and-push-images.yml publishes, one
-          # per Dockerfile, under the registry and tag the bundle's .env pins.
-          git show "${TAG_NAME}:.github/workflows/build-and-push-images.yml" \
-            | grep -oE 'image_name="texera-[a-z0-9-]+"' | cut -d'"' -f2 | sort -u > image-names.txt
-          DOCKERFILE_COUNT=$(git ls-tree -r --name-only "$TAG_NAME" bin/ \
-            | grep -E '\.dockerfile$' | grep -vc 'postgres17-pgroonga' || true)
-          if [[ ! -s image-names.txt ]] || [[ "$(wc -l < image-names.txt)" -ne "$DOCKERFILE_COUNT" ]]; then
-            echo "Error: derived $(wc -l < image-names.txt) image names for $DOCKERFILE_COUNT Dockerfiles:"
-            cat image-names.txt
-            exit 1
-          fi
-          sed "s|^|  ${IMAGE_REGISTRY}/|; s|\$|:${IMAGE_TAG}|" image-names.txt > image-list.txt
-          echo "Images listed in the vote email ($(wc -l < image-list.txt)):"
-          cat image-list.txt
-
-          # Drop the template's license header and the blank lines after it.
-          sed -e '/^#/d' -e '/./,$!d' .github/release/vote-email-template.txt > vote-email.txt
-
-          sed -i -e '/\${IMAGE_LIST}/r image-list.txt' -e '/\${IMAGE_LIST}/d' vote-email.txt
-          sed -i "s|\${VERSION}|${VERSION}|g" vote-email.txt
-          sed -i "s|\${RC_NUM}|${RC_NUM}|g" vote-email.txt
-          sed -i "s|\${RC_DIR}|${RC_DIR}|g" vote-email.txt
-          sed -i "s|\${TAG_NAME}|${TAG_NAME}|g" vote-email.txt
-          sed -i "s|\${COMMIT_HASH}|${COMMIT_HASH}|g" vote-email.txt
-          sed -i "s|\${GPG_KEY_ID}|${GPG_KEY_ID}|g" vote-email.txt
-          sed -i "s|\${GPG_EMAIL}|${GPG_EMAIL}|g" vote-email.txt
-          sed -i "s|\${IMAGE_REGISTRY}|${IMAGE_REGISTRY}|g" vote-email.txt
-          sed -i "s|\${IMAGE_TAG}|${IMAGE_TAG}|g" vote-email.txt
-
-          if grep -nE '<[A-Z][^>]*>|\$\{[A-Z_]+\}' vote-email.txt; then
-            echo "Vote email generated; fill in the placeholders above before sending."
-          else
-            echo "Vote email generated; no placeholders left to fill."
-          fi
+          bash "$RUNNER_TEMP/generate-vote-email.sh" \
+            "$RUNNER_TEMP/vote-email-template.txt" \
+            "${{ steps.vars.outputs.tag_name }}" \
+            "${{ steps.vars.outputs.version }}" \
+            "${{ steps.vars.outputs.rc_num }}" \
+            "${{ steps.vars.outputs.image_registry }}" \
+            "${{ steps.vars.outputs.image_tag }}" \
+            vote-email.txt
 
       - name: Upload RC artifacts
         uses: actions/upload-artifact@v7
@@ -221,6 +191,7 @@ jobs:
           SRC_TARBALL="${{ steps.vars.outputs.src_tarball }}"
           COMPOSE_TARBALL="${{ steps.vars.outputs.compose_tarball }}"
           IMAGE_TAG="${{ steps.vars.outputs.image_tag }}"
+          IMAGE_REGISTRY="${{ steps.vars.outputs.image_registry }}"
 
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ## Release Candidate Artifacts Built
@@ -231,7 +202,7 @@ jobs:
           - **Commit:** \`${COMMIT_HASH}\`
           - **Bundled image tag:** \`${IMAGE_TAG}\`
 
-          The bundled .env pins image tag \`${IMAGE_TAG}\`. If those images are not published yet, run the \`Build and push images\` workflow with branch \`${TAG_NAME}\` and image tag \`${IMAGE_TAG}\`.
+          The bundled .env pins image tag \`${IMAGE_TAG}\`. If those images are not published yet, run the \`Build and push images\` workflow with branch \`${TAG_NAME}\`, image tag \`${IMAGE_TAG}\` and docker registry \`${IMAGE_REGISTRY}\`.
 
           The artifacts are unsigned. Sign and stage them on your own machine:
 
