@@ -95,8 +95,10 @@ trait EndHandler {
     * not: a reply to one of this worker's requests can legitimately sit behind `EndWorker` there
     * (see `endWorker`). At termination each of these holds at most a couple of elements.
     *
-    * `DPThread` never continues output while a worker is paused. Once all ports in its region
-    * are complete, only `FinalizeExecutor` can remain in the output iterator.
+    * A paused worker's unfinished output is not counted: `DPThread` never continues output while
+    * a worker is paused, and Resume skips completed regions, so `EndWorker` would fail until the
+    * coordinator gives up. Once all ports in its region are complete, only `FinalizeExecutor` can
+    * remain in the output iterator.
     */
   private def findUnprocessedWork: Option[String] = {
     val iterator = dp.inputManager.inputMessageQueue.iterator()
