@@ -98,12 +98,12 @@ import scala.jdk.CollectionConverters.{
   *     comes from the `x-user-computing-unit-access` header.
   *   - the catch-all error mapper, which turns any exception into a `WorkflowFatalError`, routes it
   *     either to the execution's metadata store or (with no execution, a torn-down one, or a run
-  *     that is starting) straight to the socket, and then rethrows so the container sees it too.
-  *     Both halves are asserted: dropping either the send or the rethrow would leave the other
-  *     silently missing. `objectMapper.readValue` runs INSIDE the guarded region, so an
-  *     unparseable frame is reported through that same mapper rather than escaping un-mapped with
-  *     the client told nothing; both of the mapper's routing arms are asserted for a parse failure
-  *     as well as for a handler failure.
+  *     that is starting) straight to the socket, and
+  *     then rethrows so the container sees it too. Both halves are asserted: dropping either the
+  *     send or the rethrow would leave the other silently missing. `objectMapper.readValue` runs
+  *     INSIDE the guarded region, so an unparseable frame is reported through that same mapper
+  *     rather than escaping un-mapped with the client told nothing; both of the mapper's routing
+  *     arms are asserted for a parse failure as well as for a handler failure.
   *   - the three-state distinction every execution-scoped arm has to make: no workflow, a workflow
   *     with no execution yet, and a live execution. `executionService` is a `BehaviorSubject`
   *     created without an initial value, so `getValue` is null until one is published, and reading
@@ -251,7 +251,7 @@ class WorkflowWebsocketResourceSpec
       id: Long,
       queue: ExecutionQueue[WorkflowIdentity] = TestQueues.unlimited()
   ) extends WorkflowService(WorkflowIdentity(id), 1, 10, queue) {
-    var initCalls: List[(WorkflowExecuteRequest, User, URI)] = Nil
+    var initCalls: List[(WorkflowExecuteRequest, Option[User], URI)] = Nil
 
     /** Runs inside `initExecutionService`, before anything else it does. */
     var onStart: () => Unit = () => ()
@@ -262,7 +262,11 @@ class WorkflowWebsocketResourceSpec
     /** When set, `initExecutionService` fails before it publishes any execution. */
     var failToStart = false
 
-    /** When set, `initExecutionService` publishes this execution and then fails. */
+    /**
+      * When set, `initExecutionService` publishes this execution and then fails — the shape a real
+      * `executeWorkflow()` failure takes, and the only way to reach the endpoint's catch arm with an
+      * execution that did NOT exist when the frame arrived.
+      */
     var publishThenFail: Option[WorkflowExecutionService] = None
 
     /** What a session subscribing to the current execution is replayed, as the real store does. */
@@ -286,11 +290,11 @@ class WorkflowWebsocketResourceSpec
 
     override def initExecutionService(
         req: WorkflowExecuteRequest,
-        user: User,
+        userOpt: Option[User],
         sessionUri: URI,
         releaseSlot: () => Unit
     ): Unit = {
-      initCalls = initCalls :+ ((req, user, sessionUri))
+      initCalls = initCalls :+ ((req, userOpt, sessionUri))
       onStart()
       if (failToStart) throw new IllegalStateException("failed while starting the execution")
       publishThenFail.foreach { execution =>
@@ -530,8 +534,8 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(session, frameOf(request))
 
     // Order matters: the frontend flips its run button on this event, so it has to go out before
-    // the (synchronous, potentially slow) init call rather than after it. The second is the
-    // workflow telling every session that the run starts.
+    // the (synchronous, potentially slow) init call rather than after it.
+    // The second is the workflow telling every session that the run starts.
     sentStates(sent) shouldBe Seq("Initializing", "Initializing")
 
     workflow.initCalls should have size 1
@@ -539,7 +543,7 @@ class WorkflowWebsocketResourceSpec
     forwardedReq.executionName shouldBe request.executionName
     // The uid is read out of the session's user-properties map; a wrong key would silently
     // degrade every execution to anonymous.
-    forwardedUser.getUid.intValue() shouldBe 42
+    forwardedUser.map(_.getUid.intValue()) shouldBe Some(42)
     forwardedUri.toString should endWith("/wsapi/workflow-websocket")
   }
 
@@ -676,7 +680,7 @@ class WorkflowWebsocketResourceSpec
 
     full.releaseHolder()
     workflow.initCalls should have size 1
-    workflow.initCalls.head._2.getUid.intValue() shouldBe 42
+    workflow.initCalls.head._2.map(_.getUid.intValue()) shouldBe Some(42)
     sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Initializing")
   }
 

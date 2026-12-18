@@ -20,12 +20,6 @@
 package org.apache.texera.web.storage
 
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
-  COMPLETED,
-  FAILED,
-  KILLED,
-  TERMINATED
-}
 import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
 import org.apache.texera.amber.engine.common.executionruntimestate.{
   ExecutionBreakpointStore,
@@ -56,13 +50,6 @@ object ExecutionStateStore {
     WorkflowMetricsRecorder.onStateChange(metadataStore.executionId, metadataStore.state, state)
     metadataStore.withState(state)
   }
-
-  /** Whether an execution in `state` has finished, whether it succeeded, failed or was killed. */
-  def isTerminal(state: WorkflowAggregatedState): Boolean =
-    state match {
-      case COMPLETED | FAILED | KILLED | TERMINATED => true
-      case _                                        => false
-    }
 }
 
 // states that within one execution.

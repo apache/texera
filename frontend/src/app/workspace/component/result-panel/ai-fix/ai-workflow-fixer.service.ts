@@ -97,6 +97,17 @@ export interface FixState {
 export const AI_FIXER_TIMEOUT_MS = 120_000;
 export const UNLOCK_TIMEOUT_MS = 15_000;
 
+// A run in one of these is live enough to be worth stopping; a lock coming from anything
+// else is not something killing an execution can clear.
+const LIVE_STATES: ReadonlySet<ExecutionState> = new Set([
+  ExecutionState.Initializing,
+  ExecutionState.Running,
+  ExecutionState.Pausing,
+  ExecutionState.Paused,
+  ExecutionState.Resuming,
+  ExecutionState.Recovering,
+]);
+
 // A run that reached one of these is over, so anything the panel still shows predates it.
 // `Uninitialized` is deliberately absent even though updateWorkflowActionLock treats it as
 // over: a kill lands there, and a kill is how Apply itself clears the lock, so resetting on
@@ -194,10 +205,10 @@ export class AiWorkflowFixerService {
     private executeWorkflowService: ExecuteWorkflowService,
     private workflowConsoleService: WorkflowConsoleService
   ) {
-    // The panel holds whatever it last showed until something clears it, and after Apply that
-    // is the "applied" message. Resetting when the run ends -- rather than when the next one
-    // starts -- ties that message to the run it describes, so a run that fails again does not
-    // reopen the tab on the previous fix's message.
+    // The panel holds whatever it last showed until something clears it, and after Apply
+    // that is the green "re-running..." message. Resetting when the run ends -- rather than
+    // when the next one starts -- keeps that message truthful for exactly as long as the run
+    // it describes, so a run that fails again does not reopen the tab on a finished claim.
     this.executeWorkflowService
       .getExecutionStateStream()
       .pipe(
@@ -330,8 +341,8 @@ export class AiWorkflowFixerService {
       const properties = this.patchedProperties(current, fix);
       this.workflowActionService.setOperatorProperty(current.operatorId, properties);
       // Asked rather than predicted: mirroring ExecuteWorkflowService's refusal conditions
-      // here means every one it gains has to be repeated, and missing one claims a re-run
-      // over a toast saying the opposite. The empty execution name is the one
+      // here means every one it gains has to be repeated, and missing one reports
+      // "re-running" over a toast saying the opposite. The empty execution name is the one
       // the operator menu uses for an ad-hoc run.
       const started = this.executeWorkflowService.executeWorkflow("");
       if (seq !== this.analysisSeq) {
@@ -479,8 +490,8 @@ export class AiWorkflowFixerService {
       throw new Error("a run is waiting in the computing unit's queue; stop it, then apply the fix");
     }
     // The lock has other causes -- loading, a version preview -- and killing then both fails
-    // and reports the wrong reason. Only a run in flight is worth stopping.
-    if (!this.executeWorkflowService.isExecutionInFlight()) {
+    // and reports the wrong reason.
+    if (!LIVE_STATES.has(this.executeWorkflowService.getExecutionState().state)) {
       throw new Error("the workflow is locked by something other than a running execution");
     }
     try {

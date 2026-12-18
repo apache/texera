@@ -127,36 +127,25 @@ class WorkflowExecutionService(
   // mark its still-open setup span; None once the run has started, after which
   // runtime failures arrive asynchronously through errorHandler and belong to later
   // execution work rather than this setup.
-  def executeWorkflow(): Option[Throwable] =
+  def executeWorkflow(): Option[Throwable] = {
     try {
       val compilationResult = new WorkflowCompiler(workflowContext, FileResolver.forUser(uid))
         .compile(request.logicalPlan, CompilationErrorHandling.Strict)
       workflow = Workflow.fromCompilationResult(workflowContext, compilationResult)
-      client = ComputingUnitMaster.createAmberRuntime(
-        workflow.context,
-        workflow.physicalPlan,
-        coordinatorConfig,
-        errorHandler
-      )
-      startEngine()
-      None
     } catch {
       case err: Throwable =>
-        failToStart(err)
-        Some(err)
+        // stop here: `workflow` is still null, so falling through would NPE
+        // below and mask the reported compilation error
+        errorHandler(err)
+        return Some(err)
     }
 
-  /**
-    * Reports that the run failed to start, once its engine, if it has one, is stopped: nothing else
-    * would stop the engine of a run that never got going, and until it stops the run keeps its slot
-    * in the computing unit's execution queue.
-    */
-  private[service] def failToStart(err: Throwable): Unit = {
-    if (client != null) client.shutdown()
-    errorHandler(err)
-  }
-
-  private def startEngine(): Unit = {
+    client = ComputingUnitMaster.createAmberRuntime(
+      workflow.context,
+      workflow.physicalPlan,
+      coordinatorConfig,
+      errorHandler
+    )
     executionReconfigurationService =
       new ExecutionReconfigurationService(client, executionStateStore, workflow)
     executionStatsService = new ExecutionStatsService(client, executionStateStore, workflow.context)
@@ -190,7 +179,9 @@ class WorkflowExecutionService(
     )
     client.coordinatorInterface
       .startWorkflow(EmptyRequest(), ())
-      .onFailure(failToStart)
+      .onFailure(err => {
+        failToStart(err)
+      })
       .onSuccess(resp =>
         executionStateStore.metadataStore.updateState(metadataStore =>
           if (metadataStore.state != FAILED) {
@@ -200,6 +191,17 @@ class WorkflowExecutionService(
           }
         )
       )
+    None
+  }
+
+  /**
+    * Reports that the run failed to start, once its engine is stopped: nothing else would stop the
+    * engine of a run that never got going, and until it stops the run keeps its slot in the
+    * computing unit's execution queue.
+    */
+  private[service] def failToStart(err: Throwable): Unit = {
+    if (client != null) client.shutdown()
+    errorHandler(err)
   }
 
   /** Whether the run's engine has stopped, or never started. */
@@ -212,7 +214,11 @@ class WorkflowExecutionService(
   def hasEnded: Boolean = ends(executionStateStore.metadataStore.getState.state)
 
   private def ends(state: WorkflowAggregatedState): Boolean =
-    ExecutionStateStore.isTerminal(state) && (state != FAILED || engineStopped)
+    state match {
+      case COMPLETED | KILLED | TERMINATED => true
+      case FAILED                          => engineStopped
+      case _                               => false
+    }
 
   @volatile private var tornDown = false
 
@@ -222,19 +228,14 @@ class WorkflowExecutionService(
   override def unsubscribeAll(): Unit = {
     tornDown = true
     try {
-      // The engine is shut down even if a subscription fails to dispose: its slot is freed below.
-      try super.unsubscribeAll()
-      finally {
-        if (client != null) {
-          // runtime created; its services may not be, if executeWorkflow failed in between
-          client.shutdown()
-          Seq(
-            executionRuntimeService,
-            executionConsoleService,
-            executionStatsService,
-            executionReconfigurationService
-          ).filter(_ != null).foreach(_.unsubscribeAll())
-        }
+      super.unsubscribeAll()
+      if (client != null) {
+        // runtime created
+        client.shutdown()
+        executionRuntimeService.unsubscribeAll()
+        executionConsoleService.unsubscribeAll()
+        executionStatsService.unsubscribeAll()
+        executionReconfigurationService.unsubscribeAll()
       }
     } finally {
       // Torn down without reaching a final state: a newer run replaced it, or nobody watched it

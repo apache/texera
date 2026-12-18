@@ -71,8 +71,8 @@ import scala.collection.mutable.ListBuffer
   *     through `errorHandler`) with a CSV scan that has no file selected -- the
   *     recipe `SyncExecutionResourceSpec` establishes and `WorkflowServiceSpec`
   *     reuses. Compilation rejects it inside `LogicalPlan.resolveScanSourceOpFileName`
-  *     before `FileResolver` is reached, so no storage is involved, and the method
-  *     stops there, before `ComputingUnitMaster.createAmberRuntime`,
+  *     before `FileResolver` is reached, so no storage is involved, and the early
+  *     `return` stops the method before `ComputingUnitMaster.createAmberRuntime`,
   *     which would build an `AmberClient` on `AmberRuntime.actorSystem` -- null
   *     outside a started coordinator, and whatever another suite left behind inside
   *     the shared serial JVM.
@@ -89,8 +89,13 @@ import scala.collection.mutable.ListBuffer
   * The runtime half of `executeWorkflow` (everything from `createAmberRuntime` on) is
   * out of reach here for the reason above and is exercised by the integration suites.
   *
-  * Two further gaps are deliberately described and NOT pinned, because a test that
+  * Three further gaps are deliberately described and NOT pinned, because a test that
   * froze the current behaviour would cement it:
+  *
+  *   - Partial construction. `executeWorkflow` assigns `client` first and the four
+  *     services after it, and `WorkflowService` catches whatever they throw while
+  *     leaving the half-built service published. `unsubscribeAll` then passes its
+  *     `client != null` guard and NPEs on the first null service, aborting teardown.
   *
   *   - A recovery that ends in failure. `createStateEvent` carves out COMPLETED only,
   *     while the flag itself is lowered only by a `WorkflowRecoveryStatus(false)` from
@@ -342,10 +347,11 @@ class WorkflowExecutionServiceSpec
       LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty)
     )
 
-    // This is the assertion that pins the catch around the whole setup, and it has to wrap the
-    // call itself: without it the failure escapes `executeWorkflow` instead of being returned. The
-    // compilation failure stops the setup before `createAmberRuntime`, which is also what keeps a
-    // "unit" test out of the live-runtime half on whatever actor system the shared JVM holds.
+    // This is the assertion that pins the early `return`, and it has to wrap the call itself:
+    // without the `return` the run falls through to `createAmberRuntime`, dereferences the still
+    // null `workflow` on the way in, and throws out of `executeWorkflow` -- which is also what
+    // keeps a "unit" test out of the live-runtime half on whatever actor system the shared JVM
+    // holds.
     var setupFailure: Option[Throwable] = None
     noException should be thrownBy { setupFailure = service.executeWorkflow() }
 
@@ -356,9 +362,9 @@ class WorkflowExecutionServiceSpec
     errors should have size 1
     errors.head.getMessage should include("No file selected")
     // Documentation, not a pin: both fields are still at their `_` defaults on this path, because
-    // the only assignments to them sit after the throw. Neither assertion can fail while the two
-    // above hold -- they record the post-condition a compilation failure leaves behind, and they
-    // are the suite's only read of `workflow`.
+    // the only assignments to them sit after the throw and after the `return`. Neither assertion
+    // can fail while the two above hold -- they record the post-condition the early return leaves
+    // behind, and they are the suite's only read of `workflow`.
     service.workflow shouldBe null
     service.client shouldBe null
   }
@@ -489,6 +495,12 @@ class WorkflowExecutionServiceSpec
     // `unsubscribeAll` also runs for an execution that failed to compile, where the client and all
     // four service fields are still null: teardown of that execution must not throw, and its own
     // subscriptions must still be let go.
+    //
+    // Which field the guard reads is NOT observed here, and cannot honestly be. The two states
+    // that would separate the five candidates are (client set, services null) -- whose current
+    // behaviour is an NPE, so pinning it would cement the partial-construction defect noted in the
+    // class header -- and (client null, services set), which the assignment order in
+    // `executeWorkflow` makes unreachable.
     val store = new ExecutionStateStore()
     val service = buildService(store)
     val events = collectEvents(store)

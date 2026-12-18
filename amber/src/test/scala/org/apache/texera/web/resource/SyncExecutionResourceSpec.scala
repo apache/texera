@@ -120,9 +120,11 @@ import org.apache.texera.observability.SpanAttrs
   * per-row size (`rowChars`) rather than round numbers, which land in a neighbouring branch.
   *
   * Deliberately NOT covered, and why:
-  *   - `killExecution`'s `client.shutdown()` line. It needs an `AmberClient` test double; amber's
-  *     test scope has no mocking library, and `AmberClient`'s constructor needs a started
-  *     `AmberRuntime`.
+  *   - `shutdownPreviousExecution` (350-361) and `killExecution`'s `client.shutdown()` line (368).
+  *     Both need an `AmberClient` test double; amber's test scope has no mocking library, and
+  *     `AmberClient`'s constructor needs a started `AmberRuntime`. `shutdownPreviousExecution` is
+  *     additionally unpinnable in principle: its whole body sits inside `catch (Exception) => warn`,
+  *     so removing either null guard turns a no-op into a *swallowed* NPE — no observable change.
   *   - the document-reading half of `collectConsoleLogs`. Reachable by the same fixture technique
   *     (a console-messages document whose single column holds ASCII-serialized `ConsoleMessage`
   *     protos), just not done here; its database half, `getConsoleMessageUri`, is pinned below.
@@ -171,6 +173,7 @@ class SyncExecutionResourceSpec
   }
 
   private val stateToString = PrivateMethod[String](Symbol("stateToString"))
+  private val isTerminalState = PrivateMethod[Boolean](Symbol("isTerminalState"))
   private val awaitStart = PrivateMethod[Boolean](Symbol("awaitStart"))
   private val isCausedByTimeout = PrivateMethod[Boolean](Symbol("isCausedByTimeout"))
   private val hasConsoleError = PrivateMethod[Boolean](Symbol("hasConsoleError"))
@@ -507,6 +510,26 @@ class SyncExecutionResourceSpec
     resource invokePrivate stateToString(
       WorkflowAggregatedState.Unrecognized(99)
     ) shouldBe "Unknown"
+  }
+
+  "isTerminalState" should "treat exactly the four finished states as terminal" in {
+    // Partitioning every declared state, so neither adding nor dropping a case survives: a state
+    // wrongly called terminal makes executeWorkflowSync skip waiting for the run to finish.
+    val terminal = List(
+      UNINITIALIZED,
+      READY,
+      RUNNING,
+      PAUSING,
+      PAUSED,
+      RESUMING,
+      COMPLETED,
+      FAILED,
+      WorkflowAggregatedState.UNKNOWN,
+      KILLED,
+      TERMINATED
+    ).filter(state => resource invokePrivate isTerminalState(state))
+
+    terminal should contain theSameElementsAs List(COMPLETED, FAILED, KILLED, TERMINATED)
   }
 
   // -- waiting in the computing unit's execution queue (#10065) ------------------------------------

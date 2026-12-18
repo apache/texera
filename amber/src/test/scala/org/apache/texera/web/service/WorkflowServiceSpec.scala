@@ -119,8 +119,8 @@ import scala.jdk.CollectionConverters._
   * establishes) so the method stops inside `executeWorkflow` and never reaches
   * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
   * `AmberRuntime.actorSystem` — null outside a started coordinator. That stopping point is
-  * asserted rather than assumed: it rests on the compilation failing before `createAmberRuntime`,
-  * and without the assertion, a setup that went on past it would send this "unit" test into
+  * asserted rather than assumed: it rests entirely on `executeWorkflow`'s early `return`, and
+  * without the assertion, removing that `return` would send this "unit" test into
   * `createAmberRuntime` on whatever actor system another suite left installed in the shared JVM,
   * still green, because `initExecutionService`'s catch-all absorbs the fallout.
   *
@@ -245,7 +245,7 @@ class WorkflowServiceSpec
   ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeoutSecs, queue) {
     override def initExecutionService(
         req: WorkflowExecuteRequest,
-        user: User,
+        userOpt: Option[User],
         sessionUri: URI,
         releaseSlot: () => Unit
     ): Unit = {
@@ -568,11 +568,21 @@ class WorkflowServiceSpec
     }.toSeq
 
   private def newExecution(releaseSlot: () => Unit = () => ()): WorkflowExecutionService = {
+    val request = WorkflowExecuteRequest(
+      executionName = "test",
+      engineVersion = "test",
+      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
+      replayFromExecution = None,
+      workflowSettings = WorkflowSettings(),
+      emailNotificationEnabled = false,
+      computingUnitId = 1,
+      warehouseId = None
+    )
     new WorkflowExecutionService(
       null,
       new WorkflowContext(),
       null,
-      emptyRequest,
+      request,
       new ExecutionStateStore(),
       (_: Throwable) => (),
       Integer.valueOf(1), // uid; these tests never resolve a file
@@ -724,7 +734,16 @@ class WorkflowServiceSpec
     val previous = newExecution()
     service.executionService.onNext(previous)
     val events = collectExecutionEvents(previous)
-    val request = emptyRequest.copy(warehouseId = Some(1))
+    val request = WorkflowExecuteRequest(
+      executionName = "test",
+      engineVersion = "test",
+      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
+      replayFromExecution = None,
+      workflowSettings = WorkflowSettings(),
+      emailNotificationEnabled = false,
+      computingUnitId = 1,
+      warehouseId = Some(1)
+    )
 
     val error = intercept[IllegalArgumentException] {
       submit(service, request)
@@ -740,10 +759,20 @@ class WorkflowServiceSpec
     val previous = newExecution()
     service.executionService.onNext(previous)
     val events = collectExecutionEvents(previous)
+    val request = WorkflowExecuteRequest(
+      executionName = "test",
+      engineVersion = "test",
+      logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
+      replayFromExecution = None,
+      workflowSettings = WorkflowSettings(),
+      emailNotificationEnabled = false,
+      computingUnitId = 1,
+      warehouseId = None
+    )
 
     // uid is NOT NULL in the DB, so this has to fail before the execution row is inserted.
     val error = intercept[IllegalArgumentException] {
-      submit(service, userOpt = None)
+      submit(service, request, userOpt = None)
     }
     error.getMessage should include("user id")
 
@@ -1114,19 +1143,6 @@ class WorkflowServiceSpec
 
     // The running run still holds the only slot.
     queue.submit(WorkflowIdentity(-4L))(_ => ()).isDone shouldBe false
-  }
-
-  it should "clean up a workflow whose last run never got an engine" in {
-    // A run that fails to compile leaves an execution with no engine client. Clean-up used to shut
-    // that client down itself, and threw before it tore anything down.
-    val service = new TestWorkflowService(18L)
-    val execution = newExecution()
-    service.executionService.onNext(execution)
-
-    service.cleanUp()
-
-    execution.isTornDown shouldBe true
-    service.results.unsubscribeCount shouldBe 1
   }
 
   it should "free its run's slot when the run is torn down before it finished" in {

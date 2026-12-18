@@ -57,7 +57,7 @@ import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.web.service.WorkflowService
-import org.apache.texera.web.storage.ExecutionStateStore.{isTerminal, updateWorkflowState}
+import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
 import java.util.concurrent.{
@@ -175,6 +175,15 @@ class SyncExecutionResource extends LazyLogging {
         computingUnitId
       )
 
+      // Same rule as initExecutionService: check the pick before anything
+      // destructive, or an agent request that is going to be refused takes the
+      // execution in flight down with it. Resolved again inside the init call —
+      // one indexed single-row read, against a request that already writes
+      // several rows.
+      WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
+
+      shutdownPreviousExecution(workflowService)
+
       // "Execute To" semantics: when a single target is given, run only its upstream sub-DAG.
       val effectiveLogicalPlan =
         computeSubDAGIfNeeded(request.logicalPlan, request.targetOperatorIds)
@@ -266,7 +275,7 @@ class SyncExecutionResource extends LazyLogging {
       }
 
       val terminationReason: TerminationReason =
-        if (isTerminal(currentState.state)) {
+        if (isTerminalState(currentState.state)) {
           TerminalStateReached(currentState)
         } else if (hasConsoleError(currentConsoleState)) {
           ConsoleErrorDetected(currentConsoleState)
@@ -275,7 +284,7 @@ class SyncExecutionResource extends LazyLogging {
         } else {
           val terminalStateObservable: Observable[TerminationReason] =
             executionService.executionStateStore.metadataStore.getStateObservable
-              .filter((state: ExecutionMetadataStore) => isTerminal(state.state))
+              .filter((state: ExecutionMetadataStore) => isTerminalState(state.state))
               .map[TerminationReason](state => TerminalStateReached(state))
 
           val consoleErrorObservable: Observable[TerminationReason] =
@@ -313,7 +322,9 @@ class SyncExecutionResource extends LazyLogging {
             case e: Exception =>
               logger.error(s"Error waiting for execution: ${e.getMessage}", e)
               // Nobody waits for the run any more, so it must not hold its slot on its own.
-              if (!isTerminal(executionService.executionStateStore.metadataStore.getState.state)) {
+              if (
+                !isTerminalState(executionService.executionStateStore.metadataStore.getState.state)
+              ) {
                 killExecution(executionService)
               }
               return SyncExecutionResult(
@@ -440,11 +451,22 @@ class SyncExecutionResource extends LazyLogging {
       true
     } catch {
       case _: CancellationException =>
-        throw new IllegalStateException(
-          "The run was replaced or killed before it started"
-        )
+        throw new IllegalStateException("The run was replaced or killed before it started")
       case e: ExecutionException => throw e.getCause
     }
+
+  private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
+    try {
+      val previousEs = workflowService.executionService.getValue
+      if (previousEs != null && previousEs.client != null) {
+        logger.info(s"Shutting down previous execution client")
+        previousEs.client.shutdown()
+      }
+    } catch {
+      case e: Exception =>
+        logger.warn(s"Error shutting down previous execution client: ${e.getMessage}")
+    }
+  }
 
   private def killExecution(
       executionService: org.apache.texera.web.service.WorkflowExecutionService
@@ -909,6 +931,13 @@ class SyncExecutionResource extends LazyLogging {
         .fetchOneInto(classOf[String])
     ).filter(uri => uri != null && uri.nonEmpty)
       .map(s => URI.create(s))
+  }
+
+  private def isTerminalState(state: WorkflowAggregatedState): Boolean = {
+    state match {
+      case COMPLETED | FAILED | KILLED | TERMINATED => true
+      case _                                        => false
+    }
   }
 
   private def isCausedByTimeout(error: Throwable): Boolean = {

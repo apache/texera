@@ -88,16 +88,6 @@ import scala.util.control.NonFatal
 
 object WorkflowService {
 
-  /** A failure to handle a client's request, shaped as the workspace shows one. */
-  def requestError(err: Throwable): WorkflowFatalError =
-    WorkflowFatalError(
-      COMPILATION_ERROR,
-      Timestamp(Instant.now),
-      err.toString,
-      getStackTraceWithAllCauses(err),
-      "unknown operator"
-    )
-
   private[web] val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
 
   /**
@@ -199,21 +189,22 @@ class WorkflowService(
   val lifeCycleManager: WorkflowLifecycleManager = new WorkflowLifecycleManager(
     s"workflowId=$workflowId",
     cleanUpTimeout,
-    () => cleanUp(),
+    () => {
+      // clear the storage resources associated with the latest execution
+      WorkflowExecutionService
+        .getLatestExecutionId(workflowId, computingUnitId)
+        .foreach(eid => {
+          clearExecutionResources(eid)
+        })
+      WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
+      if (executionService.getValue != null) {
+        // shutdown client
+        executionService.getValue.client.shutdown()
+      }
+      unsubscribeAll()
+    },
     hasRunWaiting = () => hasRunWaiting
   )
-
-  private[service] def cleanUp(): Unit = {
-    // clear the storage resources associated with the latest execution
-    WorkflowExecutionService
-      .getLatestExecutionId(workflowId, computingUnitId)
-      .foreach(eid => {
-        clearExecutionResources(eid)
-      })
-    WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
-    // Shuts the execution's engine down too, if it has one.
-    unsubscribeAll()
-  }
 
   // Emitted only by `publish`, under `placeInLineLock`, so threads take turns, and an event has been
   // handed to every session subscribed when it was emitted once `onNext` returns. The lock is
@@ -310,13 +301,20 @@ class WorkflowService(
       // read before the run left it, which would show the run as waiting again.
       publish(WorkflowStateEvent(aggregatedStateToString(READY)))
       val scope = callerContext.makeCurrent()
-      try initExecutionService(req, user, sessionUri, release)
+      try initExecutionService(req, userOpt, sessionUri, release)
       catch {
         // Told while this run still holds its start, so that a newer run of this workflow cannot
         // start first; and not into the previous run's state stores, which the start tore down.
         case error: Throwable =>
           logger.error("a run failed to start", error)
-          publish(WorkflowErrorEvent(Seq(WorkflowService.requestError(error))))
+          val fatalError = WorkflowFatalError(
+            COMPILATION_ERROR,
+            Timestamp(Instant.now),
+            error.toString,
+            getStackTraceWithAllCauses(error),
+            "unknown operator"
+          )
+          publish(WorkflowErrorEvent(Seq(fatalError)))
           throw error
       } finally scope.close()
     }
@@ -369,7 +367,7 @@ class WorkflowService(
     */
   protected def initExecutionService(
       req: WorkflowExecuteRequest,
-      user: User,
+      userOpt: Option[User],
       sessionUri: URI,
       releaseSlot: () => Unit
   ): Unit = {
@@ -380,15 +378,24 @@ class WorkflowService(
     val scope = span.makeCurrent()
     try {
 
+      val (uidOpt, userEmailOpt) = userOpt.map(user => (user.getUid, user.getEmail)).unzip
+
+      // Validate before touching the execution already in flight: a request that is
+      // going to be refused must not take the running one's subscriptions with it.
+      // uid is NOT NULL in the DB; fail early here rather than letting the insert fail downstream.
+      val uid = uidOpt.getOrElse(
+        throw new IllegalArgumentException(
+          "Cannot start execution: a user id (uid) is required but none was provided."
+        )
+      )
+      val warehouseName = WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, uid)
+
       if (executionService.hasValue) {
         executionService.getValue.unsubscribeAll()
       }
 
       val workflowContext: WorkflowContext = createWorkflowContext()
-      // Again, since a run that waited starts long after submitExecution checked the pick: after
-      // the previous run is torn down, whose slot a refusal frees, and before its results are lost.
-      workflowContext.warehouse =
-        WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
+      workflowContext.warehouse = warehouseName
       var coordinatorConf = CoordinatorConfig.default
 
       // clean up results from previous run
@@ -400,7 +407,7 @@ class WorkflowService(
 
       workflowContext.executionId = ExecutionsMetadataPersistService.insertNewExecution(
         workflowContext.workflowId,
-        user.getUid,
+        uid,
         req.executionName,
         convertToJson(req.engineVersion),
         req.computingUnitId,
@@ -490,8 +497,8 @@ class WorkflowService(
           req,
           executionStateStore,
           errorHandler,
-          user.getUid,
-          Some(user.getEmail),
+          uid,
+          userEmailOpt,
           sessionUri,
           releaseSlot
         )

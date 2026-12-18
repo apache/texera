@@ -19,10 +19,13 @@
 
 package org.apache.texera.web.resource
 
+import com.google.protobuf.timestamp.Timestamp
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
+import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
@@ -33,6 +36,7 @@ import org.apache.texera.web.model.websocket.response._
 import org.apache.texera.web.service.WorkflowService
 import org.apache.texera.web.{ServletAwareConfigurator, SessionState}
 
+import java.time.Instant
 import javax.websocket._
 import javax.websocket.server.ServerEndpoint
 import scala.jdk.CollectionConverters.MapHasAsScala
@@ -144,7 +148,13 @@ class WorkflowWebsocketResource extends LazyLogging {
     } catch {
       case err: Exception =>
         logger.error("error occurred in websocket", err)
-        val errEvt = WorkflowService.requestError(err)
+        val errEvt = WorkflowFatalError(
+          COMPILATION_ERROR,
+          Timestamp(Instant.now),
+          err.toString,
+          getStackTraceWithAllCauses(err),
+          "unknown operator"
+        )
         // Not into the execution before a run that waits in line or is starting: a frame that never
         // needed it, such as a page read or another session's refused request, may fail meanwhile,
         // and every session would show that run as failed. Not into one that a failed start tore
@@ -154,14 +164,22 @@ class WorkflowWebsocketResource extends LazyLogging {
           execution <- workflow.currentExecution
           if !workflow.hasRunWaiting && !execution.isTornDown
         } yield execution
-        reportTo.foreach(_.executionStateStore.metadataStore.updateState { metadataStore =>
-          metadataStore
-            .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
-            .addFatalErrors(errEvt)
-        })
+        if (reportTo.isDefined) {
+          reportTo.get.executionStateStore.metadataStore.updateState { metadataStore =>
+            metadataStore
+              .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
+              .addFatalErrors(errEvt)
+          }
+        }
         // Also when a start tore the execution down meanwhile, whose store may then have forwarded
         // nothing; sent twice at worst.
-        if (reportTo.forall(_.isTornDown)) sessionState.send(WorkflowErrorEvent(Seq(errEvt)))
+        if (reportTo.forall(_.isTornDown)) {
+          sessionState.send(
+            WorkflowErrorEvent(
+              Seq(errEvt)
+            )
+          )
+        }
         throw err
     }
 
