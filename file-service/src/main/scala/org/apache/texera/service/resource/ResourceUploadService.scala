@@ -617,6 +617,11 @@ object ResourceUploadService {
             new ByteArrayInputStream(buf, 0, buffered),
             buffered.toLong
           )
+          if (etag.isEmpty)
+            throw new WebApplicationException(
+              s"Missing ETag returned from S3 for part $partNumber",
+              Response.Status.INTERNAL_SERVER_ERROR
+            )
           completedParts += ((partNumber, etag))
           partNumber += 1
           buffered = 0

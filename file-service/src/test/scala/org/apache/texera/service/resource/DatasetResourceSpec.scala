@@ -24,6 +24,8 @@ import jakarta.ws.rs._
 import jakarta.ws.rs.core._
 import org.apache.texera.amber.core.storage.util.{
   LakeFSStorageClient,
+  MultipartUpload,
+  VersionedFileStorageClient,
   VersionedFileStorageException
 }
 import org.apache.texera.auth.SessionUser
@@ -51,6 +53,8 @@ import org.apache.texera.service.util.CoverImageUtils
 import org.apache.texera.service.util.S3StorageClient
 import org.jooq.SQLDialect
 import org.jooq.impl.DSL
+import org.mockito.ArgumentMatchers.{any, anyInt, anyLong, eq => eqTo}
+import org.mockito.Mockito.{mock, times, verify, when}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.tagobjects.Slow
@@ -1030,6 +1034,35 @@ class DatasetResourceSpec
     }
     assertStatus(ex, 500)
     ex.getMessage should include("parts the upload was started with")
+  }
+
+  it should "stop at a part the storage returns no ETag for, and abort the upload" in {
+    val storage = mock(classOf[VersionedFileStorageClient])
+    when(storage.initiateMultipartUpload(any(), any(), anyInt()))
+      .thenReturn(MultipartUpload("upload-1", "s3://bucket/key"))
+    when(storage.uploadPart(any(), any(), anyInt(), any(), anyLong())).thenReturn("")
+    // One full part and a byte, so a second part follows if the first is accepted.
+    val payload = new Array[Byte](StorageConfig.s3MultipartUploadPartSize.toInt + 1)
+
+    VersionedFileStorageClient.replaceInstance(storage)
+    val ex =
+      try {
+        intercept[WebApplicationException] {
+          datasetResource.uploadOneFileToDataset(
+            baseDataset.getDid,
+            urlEnc("upload-one-shot/no-etag.bin"),
+            "the storage returns no ETag",
+            new ByteArrayInputStream(payload),
+            mkHeaders(payload.length.toLong),
+            sessionUser
+          )
+        }
+      } finally VersionedFileStorageClient.replaceInstance(LakeFSStorageClient)
+
+    assertStatus(ex, 500)
+    ex.getMessage should include("Missing ETag returned from S3 for part 1")
+    verify(storage, times(1)).uploadPart(any(), any(), anyInt(), any(), anyLong())
+    verify(storage).abortMultipartUpload(any(), any(), eqTo("upload-1"), eqTo("s3://bucket/key"))
   }
 
   it should "rethrow WebApplicationExceptions unchanged when the user has no write access" in {
