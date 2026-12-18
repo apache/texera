@@ -58,8 +58,8 @@ A `schema` contains a list of `attributes`, and each `attribute` has a `name` (n
 
 ```scala
 val schema = tuple.getSchema
-schema.getAttributes(0) // Attribute[name=id, type=INTEGER]
-schema.getAttributes(1) // Attribute[name=tweet, type=STRING]
+schema.getAttributes(0) // Attribute[name=id, type=integer]
+schema.getAttributes(1) // Attribute[name=tweet, type=string]
 ```
 
 
@@ -107,7 +107,7 @@ This operator descriptor also needs to provide information about this operator, 
     )
 ```
 
-Finally, the operator descriptor implements `getPhysicalOp` to specify its corresponding operator executor. An `OperatorExecutor`, or `OpExec` for short, contains the implementation of the processing logic in the operator. For the regular expression operator, it corresponds to `RegexOpExec`. The descriptor supplies an `OpExecWithClassName` holding the executor's fully qualified class name and the JSON-serialized descriptor (`objectMapper.writeValueAsString(this)`). When creating a `PhysicalOp` (e.g., using `oneToOnePhysicalOp`, which is the builder used for most record-by-record operators), it also wires the declared ports with `.withInputPorts(...)` and `.withOutputPorts(...)`.
+Finally, the operator descriptor implements `getPhysicalOp` to specify its corresponding operator executor. An `OperatorExecutor`, or `OpExec` for short, contains the implementation of the processing logic in the operator. For the regular expression operator, it corresponds to `RegexOpExec`. The descriptor supplies an `OpExecWithClassName` holding the executor's fully qualified class name and the JSON-serialized descriptor (`objectMapper.writeValueAsString(this)`). When creating the `PhysicalOp` (e.g., with `oneToOnePhysicalOp`, the factory method used for most record-by-record operators), the descriptor must also declare its ports with `.withInputPorts(...)` and `.withOutputPorts(...)`.
 
 ```scala
   override def getPhysicalOp(
@@ -129,7 +129,7 @@ Finally, the operator descriptor implements `getPhysicalOp` to specify its corre
   }
 ```
 
-The implementation of the regular expression operator executor is rather simple. Since this operator is doing a kind of `filter()` operation, it extends the pre-defined class `FilterOpExec`. Its constructor receives the serialized `descString: String` supplied by `OpExecWithClassName`, deserializes `RegexOpDesc` with `objectMapper.readValue`, and calls `setFilterFunc` to register the `matchRegex` filter function. In `matchRegex`, we safely read the column value (ignoring `null` cells) and test whether it matches the compiled regex pattern.
+The implementation of the regular expression operator executor is rather simple. Since this operator is doing a kind of `filter()` operation, it extends the pre-defined class `FilterOpExec`. Its constructor receives the serialized `descString: String` supplied by `OpExecWithClassName`, deserializes `RegexOpDesc` with `objectMapper.readValue`, and calls `setFilterFunc` to register the `matchRegex` filter function. In `matchRegex`, we safely read the column value (ignoring `null` cells) and test whether it matches the compiled regex pattern. The pattern is a `lazy val` because an executor must read its settings only while processing tuples, never in its constructor or `open()`: inside a loop block, the worker writes each iteration's value into `desc` after the executor is built, so a pattern compiled eagerly would keep the literal `$i`.
 
 ```scala
 class RegexOpExec(descString: String) extends FilterOpExec {
@@ -169,7 +169,7 @@ Summary: we have gone through the steps to implement a simple regular expression
 
 A `map()` operation processes one input tuple and produces exactly one output tuple.  Next, we'll briefly explain the `map()` type of operators using the Sentiment Analysis operator as an example.
 
-The sentiment analysis operator uses the Stanford NLP package to analyze the sentiment of a text.  Given the example dataset above, the output of this operator looks like this:
+The sentiment analysis operator analyzes the sentiment of a text. Given the example dataset above, the output of this operator looks like this:
 ```
 id		tweet					sentiment
 1		"today is a good day"			"positive"
@@ -259,7 +259,7 @@ You'll notice that `getPhysicalOp` configures schema propagation with `.withProp
 
 In Java, the lambda passed to `SchemaPropagationFunc.apply(...)` is cast to `java.util.function.Function<...> & java.io.Serializable` so it is both serializable and unambiguous against the `scala.Function1` overload. Returning a Scala immutable map via `scala.collection.immutable.Map.from(scala.jdk.javaapi.CollectionConverters.asScala(...))` avoids deprecated converter APIs under `-Xlint:deprecation -Werror`. If `resultAttribute` is null or blank, the lambda throws an exception so `PhysicalOp.propagateSchema` records the validation error on the output port rather than failing with a `NullPointerException` on a `null` map.
 
-The corresponding `SentimentAnalysisOpExec` extends `MapOpExec`, accepts the serialized `descString` in its public constructor, and registers its mapping method with `setMapFunc`:
+The corresponding `SentimentAnalysisOpExec` extends `MapOpExec`, accepts the serialized `descString` in its public constructor, and registers its mapping method with `setMapFunc`. Because the engine applies the output port's propagated schema to the returned `TupleLike`, the executor returns only the field values:
 
 ```java
 public class SentimentAnalysisOpExec extends MapOpExec {
@@ -273,11 +273,9 @@ public class SentimentAnalysisOpExec extends MapOpExec {
     private TupleLike analyzeSentiment(Tuple tuple) {
         String text = tuple.getField(desc.attribute);
         String sentiment = text == null ? "" : "positive"; // replace with sentiment analysis logic
-        Schema outputSchema = tuple.getSchema().add(desc.resultAttribute, AttributeType.STRING);
-        return Tuple.builder(outputSchema)
-                .add(tuple, true)
-                .add(desc.resultAttribute, AttributeType.STRING, sentiment)
-                .build();
+        Object[] fields = java.util.Arrays.copyOf(tuple.getFields(), tuple.length() + 1);
+        fields[fields.length - 1] = sentiment;
+        return TupleLike.apply(fields);
     }
 }
 ```
