@@ -51,6 +51,7 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
 }
 import io.reactivex.rxjava3.core.Observable
 import org.apache.texera.auth.SessionUser
+import org.apache.texera.auth.util.WorkflowAccess
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
@@ -955,6 +956,31 @@ class SyncExecutionResource extends LazyLogging {
       opsToViewResult = targetOperatorIds.filter(id => visited.contains(id)),
       opsToReuseResult = logicalPlan.opsToReuseResult.filter(id => visited.contains(id))
     )
+  }
+
+  /**
+    * The workflow's current or last execution on the computing unit, whoever started it: its
+    * state, each operator's state and row counts, its fatal errors and its console errors.
+    * Reading it starts nothing and ends nothing.
+    */
+  @GET
+  @Path("/{wid}/{cuid}")
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  def getExecution(
+      @PathParam("wid") workflowId: Int,
+      @PathParam("cuid") computingUnitId: Int,
+      @Auth user: SessionUser
+  ): ExecutionSnapshot = {
+    if (!WorkflowAccess.hasReadAccess(workflowId, user.getUser.getUid)) {
+      throw new ForbiddenException("No sufficient access privilege.")
+    }
+    ExecutionSnapshotReader
+      .read(workflowId, computingUnitId)
+      .getOrElse(
+        throw new NotFoundException(
+          s"Workflow $workflowId has no execution on computing unit $computingUnitId."
+        )
+      )
   }
 
   @GET
