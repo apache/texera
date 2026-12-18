@@ -30,7 +30,7 @@ import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
 import java.io.{ByteArrayInputStream, IOException, InputStream}
 import java.net.{InetSocketAddress, URI, URLDecoder, URLEncoder}
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Paths}
+import java.nio.file.Files
 import java.util.concurrent.{ConcurrentLinkedQueue, ExecutorService, Executors}
 import scala.jdk.CollectionConverters._
 
@@ -101,13 +101,7 @@ class LakeFSFileDocumentSpec
   private val fileName = "records.csv"
   // Most dataset and model files live under a directory, so the read path is driven over both
   // shapes: `fileName` at the repository root, and this nested path.
-  //
-  // getFileRelativePath() renders a parsed path with the *platform* separator, so every expectation
-  // over a multi-segment path — here and in the URI block above — is derived through Paths.get
-  // exactly as production renders it. Spelling out a literal "nested/dir/records.csv" instead would
-  // assert a normalization the class does not do (it would fail on Windows today), not a choice the
-  // class makes.
-  private val nestedSegments = Seq("nested", "dir", fileName)
+  private val nestedRelativePath = s"nested/dir/$fileName"
 
   private def statPath = s"/api/v1/repositories/$repositoryName/refs/$versionHash/objects/stat"
   private def objectPath = s"/api/v1/repositories/$repositoryName/refs/$versionHash/objects"
@@ -198,11 +192,7 @@ class LakeFSFileDocumentSpec
 
   /** The same file two directories deep — the shape most dataset and model files have. */
   private def nestedDoc(): LakeFSFileDocument =
-    datasetDoc(new URI(s"dataset:///$repositoryName/$versionHash/${nestedSegments.mkString("/")}"))
-
-  /** How the document renders that nested path, derived the same way production renders it. */
-  private def nestedRelativePath: String =
-    Paths.get(nestedSegments.head, nestedSegments.tail: _*).toString
+    datasetDoc(new URI(s"dataset:///$repositoryName/$versionHash/$nestedRelativePath"))
 
   /**
     * Temp files on disk by name prefix: "download-" for the lakeFS SDK's direct downloads,
@@ -229,13 +219,13 @@ class LakeFSFileDocumentSpec
     doc.getFileRelativePath() shouldBe "1.txt"
   }
 
-  it should "join multi-segment relative paths correctly" in {
+  it should "keep forward slashes in nested LakeFS keys on every platform" in {
     val uri = new URI(s"dataset:///my_repo/$versionHash/some/nested/dir/data.csv")
     val doc = datasetDoc(uri)
 
     doc.getRepositoryName() shouldBe "my_repo"
     doc.getVersionHash() shouldBe versionHash
-    doc.getFileRelativePath() shouldBe Paths.get("some", "nested", "dir", "data.csv").toString
+    doc.getFileRelativePath() shouldBe "some/nested/dir/data.csv"
   }
 
   it should "URL-decode the version hash" in {
@@ -254,7 +244,7 @@ class LakeFSFileDocumentSpec
 
     doc.getRepositoryName() shouldBe "repo"
     doc.getVersionHash() shouldBe "hash"
-    doc.getFileRelativePath() shouldBe Paths.get("dir one", "file#two a.csv").toString
+    doc.getFileRelativePath() shouldBe "dir one/file#two a.csv"
   }
 
   it should "return the parsed components and the original URI through its getters" in {
@@ -263,7 +253,7 @@ class LakeFSFileDocumentSpec
 
     doc.getRepositoryName() shouldBe "repo"
     doc.getVersionHash() shouldBe versionHash
-    doc.getFileRelativePath() shouldBe Paths.get("a b", "c.csv").toString
+    doc.getFileRelativePath() shouldBe "a b/c.csv"
     // getURI must hand back the exact URI the document was constructed with.
     doc.getURI shouldBe uri
     doc.getURI.toString shouldBe uri.toString
@@ -291,12 +281,10 @@ class LakeFSFileDocumentSpec
     val uri = new URI("dataset", "", s"/repo/$versionHash/$encodedPath", null)
     val doc = datasetDoc(uri)
 
-    doc.getFileRelativePath() shouldBe Paths.get(rawSegments.head, rawSegments.tail: _*).toString
+    doc.getFileRelativePath() shouldBe rawSegments.mkString("/")
   }
 
   it should "collapse redundant and trailing slashes in the URI path" in {
-    // Paths.get collapses duplicate separators and ignores a trailing slash,
-    // so this still yields exactly the three segments [repo, hash, file.txt].
     val doc = datasetDoc(new URI("dataset:///repo//hash///file.txt/"))
 
     doc.getRepositoryName() shouldBe "repo"
@@ -308,10 +296,10 @@ class LakeFSFileDocumentSpec
     // "." and ".." segments are kept verbatim (current behavior): the relative
     // path is passed downstream un-normalized, with no sanitization applied.
     val parentDoc = datasetDoc(new URI("dataset:///repo/hash/../x.csv"))
-    parentDoc.getFileRelativePath() shouldBe Paths.get("..", "x.csv").toString
+    parentDoc.getFileRelativePath() shouldBe "../x.csv"
 
     val dotDoc = datasetDoc(new URI("dataset:///repo/hash/./sub/../x.csv"))
-    dotDoc.getFileRelativePath() shouldBe Paths.get(".", "sub", "..", "x.csv").toString
+    dotDoc.getFileRelativePath() shouldBe "./sub/../x.csv"
   }
 
   it should "reject URIs with fewer than three path segments" in {
@@ -382,6 +370,13 @@ class LakeFSFileDocumentSpec
     // The lookup must name this document's own repository/commit/file triple. Repository and
     // commit are pinned by the URL path above; the file is a query parameter.
     hits.head.query.get("path") shouldBe Some(fileName)
+  }
+
+  it should "request a timestamped LakeFS key even when it is not a valid Windows path" in {
+    val key = s"runs/12:30:00/$fileName"
+    val doc = datasetDoc(new URI(s"dataset:///$repositoryName/$versionHash/$key"))
+    readFully(doc) shouldBe presignedContent
+    hits.head.query.get("path") shouldBe Some(key)
   }
 
   // Not asserted below: the WARN `fallbackToLakeFS` logs, which is the only trace an operator gets
