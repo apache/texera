@@ -26,6 +26,7 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   copyScriptResource,
   withProbe
 }
+import org.scalatest.OptionValues
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -33,22 +34,27 @@ import java.nio.file.Path
 import scala.jdk.CollectionConverters._
 
 /**
-  * Executes the *generated* provider lookup and request loop to check where each
-  * request goes when the Hub's provider mapping is or is not usable (#9723).
+  * Executes the *generated* provider lookup and request loop to verify provider
+  * routing (#9723) and working-provider caching across rows (#7202).
   *
-  * The Hub can return `"inferenceProviderMapping": {}` for a model that providers
-  * still serve, and hf-inference serves no text-generation or image-text-to-text
-  * models. The expected URL is the router's OpenAI-compatible route named in the
-  * issue, which picks a live provider itself and takes the Hub model ID. The
-  * probe stubs only `requests`, so nothing reaches the network.
+  * The probe stubs only `requests`, so nothing reaches the network.
   */
-class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers {
+class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers with OptionValues {
+
+  private case class RowOutcome(
+      posts: Seq[(String, String)],
+      status: Option[Int],
+      summary: Option[String]
+  )
 
   private val mapper = new ObjectMapper()
 
   private val model = "openai/gpt-oss-20b"
 
   private val routerChat = "https://router.huggingface.co/v1/chat/completions"
+  private val cerebrasChat = "https://router.huggingface.co/cerebras/v1/chat/completions"
+  private val sambanovaChat = "https://router.huggingface.co/sambanova/v1/chat/completions"
+  private val groqChat = "https://router.huggingface.co/groq/openai/v1/chat/completions"
 
   private lazy val probe: Path =
     copyScriptResource(
@@ -56,8 +62,8 @@ class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers {
       "hf_provider_route_probe"
     )
 
-  /** Runs one row for `task` with the given Hub reply; returns the (url, model) posted. */
-  private def posts(task: String, hub: String): Seq[(String, String)] = {
+  /** Runs `rows` sequentially on one operator instance with the given Hub reply. */
+  private def runRows(task: String, hub: String, rows: Seq[String]): Seq[RowOutcome] = {
     val exe =
       configuredPython().getOrElse(cancel("no python interpreter available to run the probe"))
     val request = mapper.createObjectNode()
@@ -69,6 +75,8 @@ class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers {
     val c = request.putArray("cases").addObject()
     c.put("task", task)
     c.set("hub", mapper.readTree(hub))
+    val rowArray = c.putArray("rows")
+    rows.foreach(r => rowArray.add(mapper.readTree(r)))
 
     withProbe(exe, probe, "hf_provider_route_probe", 60, mapper.writeValueAsBytes(request)) {
       (exitCode, out, err) =>
@@ -77,16 +85,41 @@ class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers {
           .readTree(out)
           .get("results")
           .get(0)
-          .get("posts")
+          .get("rows")
           .elements()
           .asScala
-          .map(p => (p.get("url").asText(), p.get("model").asText()))
+          .map { row =>
+            val rowPosts = row
+              .get("posts")
+              .elements()
+              .asScala
+              .map(p => (p.get("url").asText(), p.get("model").asText()))
+              .toSeq
+            val statusNode = row.get("status")
+            val summaryNode = row.get("summary")
+            RowOutcome(
+              posts = rowPosts,
+              status = if (statusNode.isNull) None else Some(statusNode.asInt()),
+              summary = if (summaryNode.isNull) None else Some(summaryNode.asText())
+            )
+          }
           .toSeq
     }
   }
 
+  /** Runs one row for `task` with the given Hub reply; returns the (url, model) posted. */
+  private def posts(task: String, hub: String): Seq[(String, String)] =
+    runRows(task, hub, Seq("{}")).head.posts
+
   // The exact Hub reply quoted in the issue.
   private val emptyMapping = """{"status": 200, "body": {"inferenceProviderMapping": {}}}"""
+
+  private val threeProviders =
+    """{"status": 200, "body": {"inferenceProviderMapping": {
+      |"cerebras": {"status": "live", "providerId": "m-cerebras"},
+      |"sambanova": {"status": "live", "providerId": "m-sambanova"},
+      |"groq": {"status": "live", "providerId": "m-groq"}
+      |}}}""".stripMargin
 
   "The generated request loop" should "send text generation to the router's chat route when the Hub lists no provider" in {
     posts("text-generation", emptyMapping) shouldBe Seq((routerChat, model))
@@ -121,5 +154,103 @@ class HuggingFaceProviderRouteBehaviorSpec extends AnyFlatSpec with Matchers {
     // hf-inference with the model in the path.
     posts("question-answering", emptyMapping) shouldBe
       Seq((s"https://router.huggingface.co/hf-inference/models/$model", ""))
+  }
+
+  it should "remember the working provider instead of re-probing a dead one on subsequent rows" in {
+    val outcomes = runRows(
+      "text-generation",
+      threeProviders,
+      Seq(
+        """{"cerebras": {"status": 503}, "sambanova": {"status": 200}}""",
+        """{"cerebras": {"status": 503}, "sambanova": {"status": 200}}""",
+        """{"cerebras": {"status": 200}, "sambanova": {"status": 200}}"""
+      )
+    )
+    outcomes(0) shouldBe RowOutcome(
+      Seq((cerebrasChat, "m-cerebras"), (sambanovaChat, "m-sambanova")),
+      Some(200),
+      None
+    )
+    outcomes(1) shouldBe RowOutcome(Seq((sambanovaChat, "m-sambanova")), Some(200), None)
+    outcomes(2) shouldBe RowOutcome(Seq((sambanovaChat, "m-sambanova")), Some(200), None)
+  }
+
+  it should "fall back to the remaining providers and cache the new winner when the remembered provider fails" in {
+    val outcomes = runRows(
+      "text-generation",
+      threeProviders,
+      Seq(
+        """{"cerebras": {"raise": true}, "sambanova": {"status": 200}}""",
+        """{"cerebras": {"raise": true}, "sambanova": {"status": 200}}""",
+        """{"sambanova": {"status": 503}, "cerebras": {"status": 503}, "groq": {"status": 200}}""",
+        """{"cerebras": {"status": 503}, "sambanova": {"status": 503}, "groq": {"status": 200}}"""
+      )
+    )
+    outcomes(0) shouldBe RowOutcome(
+      Seq((cerebrasChat, "m-cerebras"), (sambanovaChat, "m-sambanova")),
+      Some(200),
+      None
+    )
+    outcomes(1) shouldBe RowOutcome(Seq((sambanovaChat, "m-sambanova")), Some(200), None)
+    outcomes(2) shouldBe RowOutcome(
+      Seq((sambanovaChat, "m-sambanova"), (cerebrasChat, "m-cerebras"), (groqChat, "m-groq")),
+      Some(200),
+      None
+    )
+    outcomes(3) shouldBe RowOutcome(Seq((groqChat, "m-groq")), Some(200), None)
+  }
+
+  it should "switch back to a cheaper provider when the remembered provider raises and the cheaper one recovers" in {
+    val outcomes = runRows(
+      "text-generation",
+      threeProviders,
+      Seq(
+        """{"cerebras": {"status": 503}, "sambanova": {"status": 200}}""",
+        """{"sambanova": {"raise": true}, "cerebras": {"status": 200}}""",
+        """{"cerebras": {"status": 200}, "sambanova": {"status": 200}}"""
+      )
+    )
+    outcomes(0).posts shouldBe Seq((cerebrasChat, "m-cerebras"), (sambanovaChat, "m-sambanova"))
+    outcomes(1) shouldBe RowOutcome(
+      Seq((sambanovaChat, "m-sambanova"), (cerebrasChat, "m-cerebras")),
+      Some(200),
+      None
+    )
+    outcomes(2) shouldBe RowOutcome(Seq((cerebrasChat, "m-cerebras")), Some(200), None)
+  }
+
+  it should "clear the remembered provider after a non-retryable error or total failure" in {
+    val nonRetryable = runRows(
+      "text-generation",
+      threeProviders,
+      Seq(
+        """{"cerebras": {"status": 503}, "sambanova": {"status": 200}}""",
+        """{"sambanova": {"status": 500}, "cerebras": {"status": 200}}""",
+        """{"cerebras": {"status": 200}, "sambanova": {"status": 500}}"""
+      )
+    )
+    nonRetryable(1).posts shouldBe Seq((sambanovaChat, "m-sambanova"))
+    nonRetryable(1).status shouldBe Some(500)
+    nonRetryable(1).summary.value should include("sambanova: HTTP 500")
+    nonRetryable(2) shouldBe RowOutcome(Seq((cerebrasChat, "m-cerebras")), Some(200), None)
+
+    val allFailed = runRows(
+      "text-generation",
+      threeProviders,
+      Seq(
+        """{"cerebras": {"status": 503}, "sambanova": {"status": 200}}""",
+        """{"sambanova": {"raise": true}, "cerebras": {"status": 503}, "groq": {"status": 503}}""",
+        """{"cerebras": {"status": 200}, "sambanova": {"status": 200}}"""
+      )
+    )
+    allFailed(1).posts shouldBe
+      Seq((sambanovaChat, "m-sambanova"), (cerebrasChat, "m-cerebras"), (groqChat, "m-groq"))
+    allFailed(1).status shouldBe Some(503)
+    allFailed(1).summary.value should (
+      include("sambanova: ConnectionError") and
+        include("cerebras: HTTP 503") and
+        include("groq: HTTP 503")
+    )
+    allFailed(2) shouldBe RowOutcome(Seq((cerebrasChat, "m-cerebras")), Some(200), None)
   }
 }
