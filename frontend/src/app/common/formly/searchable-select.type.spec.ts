@@ -63,20 +63,57 @@ describe("SearchableSelectTypeComponent", () => {
     expect(render([]).nzShowSearch).toBe(true);
   });
 
-  it("preserves grouped and disabled options", async () => {
+  it("materializes the full option list as nz-select data once the dropdown opens", async () => {
+    // Open flattens groups to a groupLabel and keeps disabled.
     const select = render([
       {
         label: "Customer",
         group: [{ label: "customer_id", value: "id", disabled: true }],
       },
     ]);
-
+    fixture.componentInstance.onOpenChange(true);
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(select.listOfContainerItem).toEqual([
-      expect.objectContaining({ type: "group", groupLabel: "Customer" }),
-      expect.objectContaining({ nzLabel: "customer_id", nzValue: "id", nzDisabled: true }),
+
+    expect(select.nzOptions).toEqual([
+      expect.objectContaining({ label: "customer_id", value: "id", disabled: true, groupLabel: "Customer" }),
     ]);
+  });
+
+  it("flattens a plain option list when open", () => {
+    const select = render([
+      { label: "customer_id", value: "id" },
+      { label: "order_total", value: "total" },
+    ]);
+    fixture.componentInstance.onOpenChange(true);
+    fixture.detectChanges();
+
+    expect(select.nzOptions).toEqual([
+      expect.objectContaining({ label: "customer_id", value: "id" }),
+      expect.objectContaining({ label: "order_total", value: "total" }),
+    ]);
+  });
+
+  it("keeps a closed dropdown down to just its selected option", () => {
+    // A closed dropdown holds only its selected option until it opens.
+    const select = render([
+      { label: "customer_id", value: "id" },
+      { label: "order_total", value: "total" },
+    ]);
+    expect(select.nzOptions).toEqual([]);
+
+    fixture.componentInstance.formControl.setValue("total");
+    fixture.detectChanges();
+    expect(select.nzOptions).toEqual([expect.objectContaining({ label: "order_total", value: "total" })]);
+  });
+
+  it("memoizes the mapping while open state, options and value are unchanged", () => {
+    render([{ label: "customer_id", value: "id" }]);
+    const component = fixture.componentInstance;
+    component.onOpenChange(true);
+    const options = [{ label: "customer_id", value: "id" }];
+
+    expect(component.nzOptionsFor(options)).toBe(component.nzOptionsFor(options));
   });
 
   it("keeps the field change callback", () => {
