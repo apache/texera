@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797511857714,
+  "lastUpdate": 1797599008786,
   "repoUrl": "https://github.com/apache/texera",
   "entries": {
     "Arrow Flight E2E Throughput": [
@@ -27582,6 +27582,163 @@ window.BENCHMARK_DATA = {
           {
             "name": "throughput / bs=1000 sw=50 sl=512",
             "value": 729.4296619393772,
+            "unit": "tuples/sec"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Xinyuan Lin",
+            "username": "aglinxinyuan",
+            "email": "xinyual3@uci.edu"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d1b305c64934135978efdca42555b6e8d1e0f32",
+          "message": "refactor(workflow-operator): remove unused code (#10063)\n\n### What changes were proposed in this PR?\n\nRemove unused and redundant code from `common/workflow-operator`\n(**+13/−129 lines in 16 files**). Ten of the sixteen files are\nproduction code; six are tests.\n\n- **Code that repeats what the class inherits, or that every subclass\nreplaces:**\n- `ScanSourceOpDesc.equals` called `EqualsBuilder.reflectionEquals(this,\nthat, \"context\", \"fileHandle\")`. The method it overrides,\n`LogicalOp.equals`, is `reflectionEquals(this, that, \"context\")`, and no\nclass has had a `fileHandle` field since #2972, so both compare the same\nfields.\n- `JSONLScanSourceOpDesc.sourceSchema` computed its sample size with a\ncopy of the inherited `inferSampleSize`, whose Scaladoc keeps the\nexplanation the copy repeated. It now calls the method.\n- `SklearnClassifierOpDesc` and `SklearnTrainingOpDesc` overrode\n`getImportStatements` and `getUserFriendlyModelName` to return `\"\"`, but\nall 25 concrete classifiers and 26 concrete training operators override\nboth again. `SklearnTrainingOpDesc` becomes `abstract`, as\n`SklearnClassifierOpDesc` already is. Only one spec case created it\ndirectly, to check the empty strings, and it is not in `LogicalOp`'s\n`@JsonSubTypes`, so no saved workflow can name it. That case and the\nclassifier spec's case for the same strings go, and the registry spec\ndrops an exclusion that never matched (the classpath scan does not\nreturn the base class itself).\n- **Work done twice:** the object-mapper warm-up thread\n(`ObjectMapperUtils.warmupObjectMapperForOperatorsSerde`) built the\nwhole operator metadata catalogue a second time and dropped it. Reading\n`OperatorMetadataGenerator.allOperatorMetadata`, a strict `val`, builds\nit once.\n- **Generated Python that never runs or never applies.** No chart or\ntable looks different; the Nested Table's HTML only loses three CSS\nrules that match nothing:\n- The `else: payload = {\"inputs\": prompt_value}` after the task chains\nof `ImageTaskCodegen.payloadPython` and\n`QaRankingCodegen.payloadPython`. The chains name every task these\ngenerators handle, so the `else` is never taken. The QA spec case that\nonly checked the fallback's text goes.\n- The Gauge chart's `if hasattr(self, 'step_errors') and\nself.step_errors:` block. Only the Bullet chart sets `step_errors`.\n  - Two commented-out lines in the Bar chart's generated code.\n- The Nested Table's `import numpy as np` in the exported script, where\nnothing uses `np`, and its style rules for `caption`, `.row_heading` and\n`.blank.level0`. The table sets no caption and hides its index, so no\nrendered element matches them.\n- **Test code:** three `FilledAreaPlotOpDescSpec` cases that the cases\nafter them repeat with a check of the message; the `port` parameter of\n`AsterixDBTestServer.forStatements`, which both callers leave at 0; and\na `parallelizable` override in `PythonOperatorDescriptorSpec` that no\nassertion reads.\n\n| Code | Added by | Unused since |\n| --- | --- | --- |\n| Bar chart's commented-out lines | #2082 (2023-08-06) | added as\ncomments |\n| The three older Filled Area Plot cases | #2086 (2023-08-03) | #5640\n(2026-06-13) added the cases that name the field |\n| `ScanSourceOpDesc.equals` | #2154 (2023-09-25) | #2972 (2024-10-30)\nremoved `fileHandle` |\n| The classifier's empty `getImportStatements` and\n`getUserFriendlyModelName` | #2654 (2024-05-11) | never used |\n| `SklearnTrainingOpDesc`'s empty `getImportStatements` and\n`getUserFriendlyModelName` | #6048 (2026-07-09) | never used |\n| Nested Table's three style rules | #3397 (2025-05-07) | never matched\n|\n| Gauge chart's `step_errors` block | #3499 (2025-06-30) | never ran |\n| The warm-up's second metadata build | #3504 (2025-06-29) | never used\n|\n| The concrete `SklearnTrainingOpDesc` | #3535 (2025-07-11) | never\nregistered |\n| HuggingFace image and QA fallbacks | #5320 (2026-06-18), #5574\n(2026-06-23) | never ran |\n| `PythonOperatorDescriptorSpec`'s `parallelizable` override | #6128\n(2026-07-07) | never read |\n| Nested Table's `numpy` import in the exported script | #8366\n(2026-10-24) | never used |\n| JSON Lines' copy of `inferSampleSize` | #8704 (2026-11-05) | a copy\nfrom the start |\n| `AsterixDBTestServer.forStatements`' `port` | #9448 (2026-11-16) |\nnever set |\n\n### Any related issues, documentation, discussions?\n\nCloses #10062.\n\n### How was this PR tested?\n\n- `sbt \"WorkflowOperator/test\"` ran on `main` at `b608158dec` and on\nthis branch. Compared by suite, name and outcome, every case that both\nruns have gives the same outcome. This branch has 3,156 cases in 305\nsuites, six fewer than `main`: the three Filled Area Plot cases, the two\ncases that checked the empty Sklearn strings and the QA case that\nchecked the fallback's text. Two cases have new names: the QA chain's\ncase no longer mentions a fallback, and the Sklearn training case drops\n\"default\" from its subject. On both, 2 pending cases are skipped, one\nLargeBinary case cancels itself because no S3 endpoint is reachable, and\nthe same 15 fail for reasons of this Windows machine: 13 Parquet cases\nneed a Hadoop directory, one UTF-16 case finds its temporary file held\nby another process, and one URL Visualizer case gets CRLF line endings\nfrom the exported script's printed HTML.\n- `sbt \"WorkflowCompilingService/testOnly\norg.apache.texera.amber.translator.verify.*\"`, the harness that runs\neach operator in Texera and as its exported script and compares the\nresults. It covers the Bar, Gauge and Nested Table charts and the\nSklearn operators, but not the HuggingFace inference operator. The same\n276 tests have the same outcomes on both. 268 pass, 2 are ignored, and\nthe same 6 `OperatorBehaviorSpec` cases fail on both: the Arrow and\nParquet sources on Windows, and four extra-trees learners under the\nlocal scikit-learn 1.5.0 (the repository pins 1.7.2).\n- `WorkflowOperator/scalafmtCheckAll` and `WorkflowOperator/scalafixAll\n--check` pass. `WorkflowExecutionService/Test/compile` and\n`OperatorReferenceGenerator/Test/compile`, which use these classes,\nsucceed.\n- To re-check: `git grep -nE\n'\"fileHandle\"|plotly-2\\.3\\.1|blank\\.level0|^class SklearnTrainingOpDesc\nextends|OperatorMetadataGenerator\\.generateAllOperatorMetadata'` finds\nfive lines on `main` and none on this branch.\n\n### Was this PR authored or co-authored using generative AI tooling?\n\nGenerated-by: Claude Code (Claude Opus 5.5)",
+          "timestamp": "2026-12-18T05:42:54Z",
+          "url": "https://github.com/apache/texera/commit/8d1b305c64934135978efdca42555b6e8d1e0f32"
+        },
+        "date": 1797599007917,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "throughput / bs=10 sw=1 sl=8",
+            "value": 607.9992638539474,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=8",
+            "value": 1137.027904927302,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=8",
+            "value": 1227.4567202769458,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=64",
+            "value": 780.9958175893298,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=64",
+            "value": 1152.8896059959593,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=64",
+            "value": 1226.338285626542,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=1 sl=512",
+            "value": 802.9970999518836,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=1 sl=512",
+            "value": 1172.3749803764945,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=1 sl=512",
+            "value": 1231.6745515390833,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=8",
+            "value": 696.1263037225273,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=8",
+            "value": 931.5495895350585,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=8",
+            "value": 985.8387951167323,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=64",
+            "value": 710.1758891310785,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=64",
+            "value": 958.3680657101307,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=64",
+            "value": 978.5977752484704,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=10 sl=512",
+            "value": 743.424645236068,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=10 sl=512",
+            "value": 935.1594922474574,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=10 sl=512",
+            "value": 966.050522388198,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=8",
+            "value": 446.1691332399942,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=8",
+            "value": 526.0802802775266,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=8",
+            "value": 535.3023008949976,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=64",
+            "value": 445.3925227054778,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=64",
+            "value": 524.8840289556235,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=64",
+            "value": 532.4225849831856,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=10 sw=50 sl=512",
+            "value": 420.8522286584968,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=100 sw=50 sl=512",
+            "value": 511.8578636263275,
+            "unit": "tuples/sec"
+          },
+          {
+            "name": "throughput / bs=1000 sw=50 sl=512",
+            "value": 508.24865221458265,
             "unit": "tuples/sec"
           }
         ]
