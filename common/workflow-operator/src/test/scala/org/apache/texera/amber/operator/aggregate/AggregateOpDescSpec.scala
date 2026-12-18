@@ -25,6 +25,7 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   runSource
 }
 
+import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple, TupleLike}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
@@ -71,6 +72,43 @@ class AggregateOpDescSpec extends AnyFlatSpec with Matchers {
       .getPhysicalPlan(workflowId, executionId)
     plan.operators should have size 2
     plan.links should have size 1
+  }
+
+  it should "weight AVERAGE by the number of rows each local worker received" in {
+    val plan = descWith(List.empty, aggOp(AggregationFunction.AVERAGE, "v", "avg"))
+      .getPhysicalPlan(workflowId, executionId)
+    def run(layerName: String, tuples: Seq[Tuple]): List[TupleLike] = {
+      val initInfo = plan.operators
+        .find(_.id.layerName == layerName)
+        .get
+        .opExecInitInfo
+        .asInstanceOf[OpExecWithClassName]
+      val exec = Class
+        .forName(initInfo.className)
+        .getConstructor(classOf[String])
+        .newInstance(initInfo.descString)
+        .asInstanceOf[AggregateOpExec]
+      exec.open()
+      tuples.foreach(exec.processTuple(_, 0))
+      exec.onFinish(0).toList
+    }
+    val input = Schema().add("v", AttributeType.DOUBLE)
+    val partial = Schema().add("avg", AttributeType.BINARY)
+    val cases: Seq[(Seq[Seq[Any]], List[List[Any]])] = Seq(
+      (Seq(Seq(1.0, 2.0, 3.0), Seq(10.0)), List(List(4.0))),
+      (Seq(Seq(1.0, null, null), Seq(9.0, 11.0)), List(List(7.0))),
+      (Seq(Seq(null), Seq(10.0)), List(List(10.0))),
+      (Seq(Seq(null), Seq(null)), List(List(null))),
+      (Seq(Seq.empty, Seq(10.0)), List(List(10.0))),
+      (Seq(Seq.empty, Seq.empty), List.empty)
+    )
+    cases.foreach { case (workers, expected) =>
+      val partials = workers.flatMap(rows =>
+        run("localAgg", rows.map(v => Tuple(input, Array[Any](v))))
+      )
+      val result = run("globalAgg", partials.map(t => Tuple(partial, t.getFields)))
+      result.map(_.getFields.toList) shouldBe expected
+    }
   }
 
   // The export compiles a plan and then reads the same operators.
