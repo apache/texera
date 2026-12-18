@@ -35,13 +35,17 @@ import java.io.{File, InputStream}
 @NonParallelTest
 class VersionedFileStorageClientSpec extends AnyFlatSpec with Matchers {
 
-  /** A storage that is not LakeFS: it only records the repositories it was asked to delete. */
-  private class RecordingStorage(deleteFails: Boolean = false) extends VersionedFileStorageClient {
+  /**
+    * A storage that is not LakeFS: it only records the repositories it was asked to delete, and
+    * fails each delete with `deleteFailure` when one is given.
+    */
+  private class RecordingStorage(deleteFailure: Option[Throwable] = None)
+      extends VersionedFileStorageClient {
     var deleted: List[String] = Nil
 
     override def deleteRepo(repoName: String): Unit = {
       deleted :+= repoName
-      if (deleteFails) throw new VersionedFileStorageException(500, "delete failed")
+      deleteFailure.foreach(failure => throw failure)
     }
 
     override def healthCheck(): Unit = ???
@@ -108,7 +112,8 @@ class VersionedFileStorageClientSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "still rethrow the body's failure when the delete fails too" in {
-    val storage = new RecordingStorage(deleteFails = true)
+    val storage =
+      new RecordingStorage(Some(new VersionedFileStorageException(500, "delete failed")))
 
     val ex = intercept[IllegalStateException] {
       storage.withRepoRollback("dataset-1")(throw new IllegalStateException("insert failed"))
@@ -116,6 +121,26 @@ class VersionedFileStorageClientSpec extends AnyFlatSpec with Matchers {
     // The caller reports why the create failed; a cleanup that failed as well rides along.
     ex.getMessage shouldBe "insert failed"
     ex.getSuppressed should have length 1
+  }
+
+  // A fatal throwable, such as an interrupt, is not a failed create: the thread has to stop.
+
+  it should "let a fatal error through without deleting the repository" in {
+    val storage = new RecordingStorage
+
+    intercept[InterruptedException] {
+      storage.withRepoRollback("dataset-1")(throw new InterruptedException("stopped"))
+    }
+    storage.deleted shouldBe empty
+  }
+
+  it should "let a fatal error of the delete through instead of attaching it" in {
+    val storage = new RecordingStorage(Some(new InterruptedException("stopped")))
+
+    intercept[InterruptedException] {
+      storage.withRepoRollback("dataset-1")(throw new IllegalStateException("insert failed"))
+    }
+    storage.deleted shouldEqual List("dataset-1")
   }
 
   "getInstance" should "hand out LakeFS until another storage replaces it" in {

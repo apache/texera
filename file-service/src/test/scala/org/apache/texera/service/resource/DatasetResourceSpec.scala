@@ -27,6 +27,7 @@ import org.apache.texera.amber.core.storage.util.{
   VersionedFileStorageException
 }
 import org.apache.texera.auth.SessionUser
+import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.AuthProvider.AUTH_PROVIDER
@@ -1010,6 +1011,25 @@ class DatasetResourceSpec
     }
     assertStatus(ex, 500)
     ex.getMessage should include("Failed to upload file to dataset")
+  }
+
+  it should "refuse a body that needs more parts than its upload was started with" in {
+    testDatasetVersion
+    // A declared length of 0 starts the upload with one part; the byte after that first full
+    // part would need a second one.
+    val payload = new Array[Byte](StorageConfig.s3MultipartUploadPartSize.toInt + 1)
+    val ex = intercept[WebApplicationException] {
+      datasetResource.uploadOneFileToDataset(
+        baseDataset.getDid,
+        urlEnc("upload-one-shot/longer-than-declared.bin"),
+        "longer than its declared length",
+        new ByteArrayInputStream(payload),
+        mkHeaders(0L),
+        sessionUser
+      )
+    }
+    assertStatus(ex, 500)
+    ex.getMessage should include("parts the upload was started with")
   }
 
   it should "rethrow WebApplicationExceptions unchanged when the user has no write access" in {

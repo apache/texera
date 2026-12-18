@@ -609,6 +609,20 @@ class LakeFSStorageClientSpec
     ex.status shouldEqual 500
   }
 
+  it should "keep the 404 lakeFS gives for an upload it has no record of" in {
+    val repo = "texera-mpu"
+    stub {
+      case StubRequest("DELETE", p, _, _)
+          if p == s"/api/v1/repositories/$repo/branches/main/staging/pmpu/upload-unknown" =>
+        StubResponse(404, """{"message":"not found"}""")
+    }
+
+    val ex = intercept[VersionedFileStorageException] {
+      LakeFSStorageClient.abortMultipartUpload(repo, "data/big.bin", "upload-unknown", "s3://b/p")
+    }
+    ex.status shouldEqual 404
+  }
+
   // `uploadPart` is the middle step of the multipart lifecycle. It bypasses lakeFS and writes to
   // the object store at the upload's physical address, so the stub stands in for the store.
 
@@ -724,6 +738,27 @@ class LakeFSStorageClientSpec
     bucketRequests.last.body should include(s"<Key>$repo/dummy</Key>")
   }
 
+  it should "delete nothing from the bucket when the repository left no objects there" in {
+    val repo = "texera-empty-repo"
+    val bucket = s"/${StorageConfig.lakefsBucketName}"
+    val emptyListing =
+      s"""<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+         |<Name>${StorageConfig.lakefsBucketName}</Name><Prefix>$repo/</Prefix>
+         |<KeyCount>0</KeyCount><MaxKeys>1</MaxKeys><IsTruncated>false</IsTruncated>
+         |</ListBucketResult>""".stripMargin
+    stub {
+      case StubRequest("DELETE", p, _, _) if p == s"/api/v1/repositories/$repo" => StubResponse(204)
+      case StubRequest("GET", p, q, _) if p.stripSuffix("/") == bucket && q.contains("list-type") =>
+        StubResponse(200, emptyListing)
+    }
+
+    LakeFSStorageClient.deleteRepo(repo)
+
+    recorded.head.method -> recorded.head.path shouldEqual "DELETE" -> s"/api/v1/repositories/$repo"
+    // The bucket is only listed: with no object under the prefix there is no delete to send.
+    recorded.tail.map(_.method).distinct shouldEqual List("GET")
+  }
+
   // `withRepoRollback` is defined on the trait and covered by `VersionedFileStorageClientSpec`.
 
   // Left uncovered on purpose:
@@ -819,5 +854,19 @@ class LakeFSStorageClientSpec
     // The retry wrapper must not re-probe a server that answered; FileService calls this on
     // startup, and an unconditional retry would add seconds to every boot.
     onlyRequest.path shouldEqual "/api/v1/healthcheck"
+  }
+
+  it should "probe again when a probe fails" in {
+    stub {
+      // `recorded` already counts the probe being answered, so the first two fail.
+      case StubRequest("GET", "/api/v1/healthcheck", _, _) if recorded.size <= 2 =>
+        StubResponse(503)
+      case StubRequest("GET", "/api/v1/healthcheck", _, _) => StubResponse(204)
+    }
+
+    LakeFSStorageClient.healthCheck()
+
+    // A lakeFS that is still starting fails its first probes; FileService must wait for it.
+    recorded.map(_.path) shouldEqual List.fill(3)("/api/v1/healthcheck")
   }
 }

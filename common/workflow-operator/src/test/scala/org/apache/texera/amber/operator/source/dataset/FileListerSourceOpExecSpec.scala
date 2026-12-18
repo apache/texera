@@ -19,9 +19,22 @@
 
 package org.apache.texera.amber.operator.source.dataset
 
-import org.scalatest.flatspec.AnyFlatSpec
+import org.apache.texera.amber.core.storage.util.{
+  Diff,
+  LakeFSStorageClient,
+  MultipartUpload,
+  RepositoryFile,
+  VersionedFileStorageClient
+}
+import org.apache.texera.amber.util.JSONUtils.objectMapper
+import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
+import org.apache.texera.dao.jooq.generated.tables.daos.{DatasetDao, DatasetVersionDao, UserDao}
+import org.apache.texera.dao.jooq.generated.tables.pojos.{Dataset, DatasetVersion, User}
 
-class FileListerSourceOpExecSpec extends AnyFlatSpec {
+import java.io.{File, InputStream}
+
+class FileListerSourceOpExecSpec extends DatabaseFlatSpec {
 
   "parseDatasetVersionPath" should "extract components from a dataset-prefixed path" in {
     val (prefix, owner, name, version) =
@@ -107,5 +120,106 @@ class FileListerSourceOpExecSpec extends AnyFlatSpec {
     assertThrows[IllegalArgumentException] {
       FileListerSourceOpExec.parseDatasetVersionPath("/alice/ds")
     }
+  }
+
+  /** A storage that only lists versions: it answers `files` and records what it was asked. */
+  private class ListingStorage(files: List[RepositoryFile]) extends VersionedFileStorageClient {
+    var listed: List[(String, String)] = Nil
+
+    override def retrieveObjectsOfVersion(
+        repoName: String,
+        versionHash: String
+    ): List[RepositoryFile] = {
+      listed :+= (repoName -> versionHash)
+      files
+    }
+
+    override def healthCheck(): Unit = ???
+    override def initRepo(repoName: String): Unit = ???
+    override def deleteRepo(repoName: String): Unit = ???
+    override def retrieveRepositorySize(repoName: String): Long = ???
+    override def retrieveUncommittedObjects(repoName: String): List[Diff] = ???
+    override def deleteObject(repoName: String, filePath: String): Unit = ???
+    override def resetObjectUploadOrDeletion(repoName: String, filePath: String): Unit = ???
+    override def getStagedObjectMtime(repoName: String, filePath: String): Long = ???
+    override def initiateMultipartUpload(
+        repoName: String,
+        filePath: String,
+        numberOfParts: Int
+    ): MultipartUpload = ???
+    override def uploadPart(
+        uploadId: String,
+        physicalAddress: String,
+        partNumber: Int,
+        inputStream: InputStream,
+        contentLength: Long
+    ): String = ???
+    override def completeMultipartUpload(
+        repoName: String,
+        filePath: String,
+        uploadId: String,
+        partsList: List[(Int, String)],
+        physicalAddress: String
+    ): RepositoryFile = ???
+    override def abortMultipartUpload(
+        repoName: String,
+        filePath: String,
+        uploadId: String,
+        physicalAddress: String
+    ): Unit = ???
+    override def createCommit(repoName: String, commitMessage: String): String = ???
+    override def getFileSize(repoName: String, versionHash: String, filePath: String): Long = ???
+    override def getFileFromRepo(repoName: String, versionHash: String, filePath: String): File =
+      ???
+    override def getFilePresignedUrl(
+        repoName: String,
+        versionHash: String,
+        filePath: String
+    ): String = ???
+  }
+
+  "produceTuple" should "emit every file of the version under the version's path" in {
+    val config = getDSLContext.configuration()
+
+    val owner = new User
+    owner.setUid(1)
+    owner.setName("alice")
+    owner.setEmail("alice@texera.com")
+    owner.setRole(UserRoleEnum.REGULAR)
+    new UserDao(config).insert(owner)
+
+    val dataset = new Dataset
+    dataset.setDid(1)
+    dataset.setName("ds")
+    dataset.setDescription("")
+    dataset.setRepositoryName("dataset-1")
+    dataset.setOwnerUid(owner.getUid)
+    dataset.setIsPublic(false)
+    new DatasetDao(config).insert(dataset)
+
+    val version = new DatasetVersion
+    version.setDvid(1)
+    version.setDid(dataset.getDid)
+    version.setName("v1")
+    version.setCreatorUid(owner.getUid)
+    version.setVersionHash("abc123")
+    new DatasetVersionDao(config).insert(version)
+
+    val desc = new FileListerSourceOpDesc
+    desc.datasetVersionPath = "/dataset/alice@texera.com/ds/v1"
+    val storage =
+      new ListingStorage(List(RepositoryFile("a.csv", 1L), RepositoryFile("dir/b.csv", 2L)))
+
+    VersionedFileStorageClient.replaceInstance(storage)
+    try {
+      val exec = new FileListerSourceOpExec(objectMapper.writeValueAsString(desc))
+      exec.produceTuple().map(_.getFields.head).toList shouldEqual List(
+        "/dataset/alice@texera.com/ds/v1/a.csv",
+        "/dataset/alice@texera.com/ds/v1/dir/b.csv"
+      )
+    } finally VersionedFileStorageClient.replaceInstance(LakeFSStorageClient)
+
+    // The path names the version; the storage is asked by the repository and hash stored for it.
+    storage.listed shouldEqual List("dataset-1" -> "abc123")
   }
 }
