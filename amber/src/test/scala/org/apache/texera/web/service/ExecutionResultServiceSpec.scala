@@ -25,11 +25,7 @@ import org.apache.pekko.actor.{ActorSystem, Cancellable}
 import org.apache.texera.amber.core.executor.OpExecInitInfo
 import org.apache.texera.amber.core.storage.model.BufferedItemWriter
 import org.apache.texera.amber.core.storage.result.{OperatorResultMetadata, WorkflowResultStore}
-import org.apache.texera.amber.core.storage.{
-  DocumentFactory,
-  VFSURIFactory,
-  WarehouseUnavailableException
-}
+import org.apache.texera.amber.core.storage.{DocumentFactory, VFSURIFactory}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -61,14 +57,12 @@ import org.apache.texera.dao.jooq.generated.Tables.{
   OPERATOR_PORT_EXECUTIONS,
   USER,
   WORKFLOW,
-  WORKFLOW_COMPUTING_UNIT,
   WORKFLOW_EXECUTIONS,
   WORKFLOW_VERSION
 }
-import org.apache.texera.dao.jooq.generated.enums.{OutputModeEnum, WorkflowComputingUnitTypeEnum}
+import org.apache.texera.dao.jooq.generated.enums.OutputModeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   UserDao,
-  WorkflowComputingUnitDao,
   WorkflowDao,
   WorkflowExecutionsDao,
   WorkflowVersionDao
@@ -76,16 +70,10 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
   User,
   Workflow,
-  WorkflowComputingUnit,
   WorkflowExecutions,
   WorkflowVersion
 }
-import org.apache.texera.web.model.websocket.event.{
-  PaginatedResultEvent,
-  TexeraWebSocketEvent,
-  WebResultUpdateEvent
-}
-import org.apache.texera.web.model.websocket.request.ResultPaginationRequest
+import org.apache.texera.web.model.websocket.event.{TexeraWebSocketEvent, WebResultUpdateEvent}
 import org.apache.texera.web.service.ExecutionResultService.{
   PaginationMode,
   SetDeltaMode,
@@ -121,7 +109,6 @@ class ExecutionResultServiceSpec
   private val testUid: Integer = 9001
   private var executionsDao: WorkflowExecutionsDao = _
   private var testVid: Integer = _
-  private var testCuid: Integer = _
 
   // AmberClient needs an ActorSystem to host its ClientActor. A bare one is enough:
   // the client is constructed over an empty PhysicalPlan, so its InitializeRequest
@@ -148,18 +135,6 @@ class ExecutionResultServiceSpec
     user.setName("execution-result-test-user")
     user.setEmail(s"u$testUid@example.com")
     new UserDao(getDSLContext.configuration()).insert(user)
-
-    // getLatestExecutionId matches on cuid, and a NULL cuid matches no value, so
-    // handleResultPagination can only find an execution that names a real unit.
-    val computingUnit = new WorkflowComputingUnit
-    computingUnit.setUid(testUid)
-    computingUnit.setName("execution-result-test-unit")
-    computingUnit.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    computingUnit.setType(WorkflowComputingUnitTypeEnum.local)
-    computingUnit.setUri("local://execution-result-test")
-    computingUnit.setResource("{}")
-    new WorkflowComputingUnitDao(getDSLContext.configuration()).insert(computingUnit)
-    testCuid = computingUnit.getCuid
 
     val workflow = new Workflow
     workflow.setWid(testWid)
@@ -209,7 +184,6 @@ class ExecutionResultServiceSpec
       .execute()
     ctx.deleteFrom(WORKFLOW_VERSION).where(WORKFLOW_VERSION.WID.eq(testWid)).execute()
     ctx.deleteFrom(WORKFLOW).where(WORKFLOW.WID.eq(testWid)).execute()
-    ctx.deleteFrom(WORKFLOW_COMPUTING_UNIT).where(WORKFLOW_COMPUTING_UNIT.UID.eq(testUid)).execute()
     ctx.deleteFrom(USER).where(USER.UID.eq(testUid)).execute()
   }
 
@@ -298,8 +272,8 @@ class ExecutionResultServiceSpec
   }
 
   // ==========================================================================
-  // The service instance: handleResultPagination, and the callbacks / result
-  // diff handler that attachToExecution wires up.
+  // The service instance: the callbacks / result diff handler that
+  // attachToExecution wires up.
   //
   // Two seams make this reachable without an engine:
   //   * `client` is a parameter of attachToExecution and `registerCallback` is
@@ -318,221 +292,6 @@ class ExecutionResultServiceSpec
   // every logical operator id below carries an `erss-` prefix that is unique in
   // the repository -- sbt runs amber suites in parallel inside one JVM.
   // ==========================================================================
-
-  private val paginationRequest =
-    ResultPaginationRequest(requestID = "req-1", operatorID = "", pageIndex = 1, pageSize = 3)
-
-  "handleResultPagination" should "return the rows of the requested page" in {
-    val executionId = newExecution()
-    val schema = new Schema(
-      List(new Attribute("id", AttributeType.INTEGER), new Attribute("label", AttributeType.STRING))
-    )
-    storeResult(
-      executionId,
-      "erss-page-rows",
-      schema,
-      (0 until 7).map(i =>
-        Tuple
-          .builder(schema)
-          .add("id", AttributeType.INTEGER, i)
-          .add("label", AttributeType.STRING, s"row-$i")
-          .build()
-      )
-    )
-
-    val event = paginate(
-      paginationRequest.copy(operatorID = "erss-page-rows", pageIndex = 2, pageSize = 3)
-    )
-
-    // Page 2 of size 3 is the half-open range [3, 6): both the `pageSize *
-    // (pageIndex - 1)` origin and the `from + pageSize` bound are pinned by the
-    // exact id list, which shifts under an off-by-one on either end.
-    event.table.map(_.get("id").asInt()) shouldBe List(3, 4, 5)
-    event.table.map(_.get("label").asText()) shouldBe List("row-3", "row-4", "row-5")
-    // The request fields are echoed back so the frontend can match the reply to
-    // the outstanding page request.
-    event.requestID shouldBe "req-1"
-    event.operatorID shouldBe "erss-page-rows"
-    event.pageIndex shouldBe 2
-    event.schema.map(_.getName) shouldBe List("id", "label")
-  }
-
-  it should "clamp the last page to the rows that exist" in {
-    val executionId = newExecution()
-    val schema = new Schema(List(new Attribute("id", AttributeType.INTEGER)))
-    storeResult(
-      executionId,
-      "erss-page-rows",
-      schema,
-      (0 until 7).map(i => Tuple.builder(schema).add("id", AttributeType.INTEGER, i).build())
-    )
-
-    val event = paginate(
-      paginationRequest.copy(operatorID = "erss-page-rows", pageIndex = 3, pageSize = 3)
-    )
-
-    event.table.map(_.get("id").asInt()) shouldBe List(6)
-  }
-
-  it should "return an empty page with the stored schema past the end of the result" in {
-    val executionId = newExecution()
-    val schema = new Schema(List(new Attribute("id", AttributeType.INTEGER)))
-    storeResult(
-      executionId,
-      "erss-page-rows",
-      schema,
-      (0 until 7).map(i => Tuple.builder(schema).add("id", AttributeType.INTEGER, i).build())
-    )
-
-    val event = paginate(
-      paginationRequest.copy(operatorID = "erss-page-rows", pageIndex = 4, pageSize = 3)
-    )
-
-    event.table shouldBe empty
-    event.schema.map(_.getName) shouldBe List("id")
-  }
-
-  it should "report the stored columns of a result with no rows" in {
-    val executionId = newExecution()
-    val schema = new Schema(
-      List(new Attribute("id", AttributeType.INTEGER), new Attribute("label", AttributeType.STRING))
-    )
-    storeResult(executionId, "erss-no-rows", schema, List.empty)
-
-    val event = paginate(paginationRequest.copy(operatorID = "erss-no-rows"))
-
-    event.table shouldBe empty
-    event.schema.map(a => (a.getName, a.getType)) shouldBe
-      List(("id", AttributeType.INTEGER), ("label", AttributeType.STRING))
-  }
-
-  it should "match a column search case-insensitively" in {
-    val executionId = newExecution()
-    val schema = new Schema(
-      List(
-        new Attribute("userName", AttributeType.STRING),
-        new Attribute("UserAge", AttributeType.STRING),
-        new Attribute("city", AttributeType.STRING)
-      )
-    )
-    storeResult(
-      executionId,
-      "erss-col-search",
-      schema,
-      List(
-        Tuple
-          .builder(schema)
-          .add("userName", AttributeType.STRING, "ada")
-          .add("UserAge", AttributeType.STRING, "36")
-          .add("city", AttributeType.STRING, "london")
-          .build()
-      )
-    )
-
-    // "eRNa" matches "userName" only when BOTH sides are lower-cased: dropping
-    // the column's `.toLowerCase` leaves "userName".contains("erna") false, and
-    // dropping the search term's leaves "username".contains("eRNa") false.
-    val event = paginate(
-      paginationRequest
-        .copy(operatorID = "erss-col-search", columnSearch = Some("eRNa"))
-    )
-
-    event.table.map(_.fieldNames().asScala.toList) shouldBe List(List("userName"))
-    event.table.head.get("userName").asText() shouldBe "ada"
-    event.schema.map(_.getName) shouldBe List("userName")
-  }
-
-  it should "slice the projected columns by offset and limit" in {
-    val executionId = newExecution()
-    val columnNames = List("c0", "c1", "c2", "c3")
-    val schema = new Schema(columnNames.map(new Attribute(_, AttributeType.STRING)))
-    storeResult(
-      executionId,
-      "erss-col-slice",
-      schema,
-      List(
-        columnNames
-          .foldLeft(Tuple.builder(schema))((b, c) => b.add(c, AttributeType.STRING, s"v-$c"))
-          .build()
-      )
-    )
-
-    // slice's second argument is an end index, not a count: `slice(offset, limit)`
-    // would return only "c1" here.
-    val event = paginate(
-      paginationRequest.copy(operatorID = "erss-col-slice", columnOffset = 1, columnLimit = 2)
-    )
-
-    event.table.map(_.fieldNames().asScala.toList) shouldBe List(List("c1", "c2"))
-    event.schema.map(_.getName) shouldBe List("c1", "c2")
-  }
-
-  it should "read the output port the request names, and count that port's rows" in {
-    val executionId = newExecution()
-    val schema = new Schema(List(new Attribute("id", AttributeType.INTEGER)))
-    val rows = (n: Int, offset: Int) =>
-      (0 until n).map(i =>
-        Tuple.builder(schema).add("id", AttributeType.INTEGER, offset + i).build()
-      )
-    // Two output ports of one operator, as a Split keeps them, with different row counts.
-    storeResult(executionId, "erss-two-ports", schema, rows(2, 0))
-    storeResult(executionId, "erss-two-ports", schema, rows(5, 100), port = PortIdentity(1))
-
-    val first = paginate(paginationRequest.copy(operatorID = "erss-two-ports", pageSize = 10))
-    val second = paginate(
-      paginationRequest.copy(operatorID = "erss-two-ports", pageSize = 3, portIndex = 1)
-    )
-
-    // Without a port, the first one is read, as before.
-    first.table.map(_.get("id").asInt()) shouldBe List(0, 1)
-    first.portIndex shouldBe 0
-    first.totalTuples shouldBe 2
-    // The second port's rows, and its own count, which pages the port past this first page.
-    second.table.map(_.get("id").asInt()) shouldBe List(100, 101, 102)
-    second.portIndex shouldBe 1
-    second.totalTuples shouldBe 5
-  }
-
-  it should "return an empty page when the operator has no stored result" in {
-    newExecution()
-
-    val event = paginate(
-      paginationRequest.copy(operatorID = "erss-never-stored", pageIndex = 2)
-    )
-
-    // The reply still has to identify the request it answers, otherwise the
-    // frontend cannot retire the pending page.
-    event.requestID shouldBe "req-1"
-    event.operatorID shouldBe "erss-never-stored"
-    event.pageIndex shouldBe 2
-    event.table shouldBe empty
-    event.schema shouldBe empty
-  }
-
-  it should "fail loudly when the workflow has never been executed" in {
-    // No execution row at all: distinct from the case above, where an execution
-    // exists but stored no result for the operator.
-    val thrown = the[IllegalStateException] thrownBy paginate(
-      paginationRequest.copy(operatorID = "erss-page-rows")
-    )
-    thrown.getMessage shouldBe "No execution is recorded"
-  }
-
-  it should "refuse to read a result whose warehouse the URI cannot resolve" in {
-    val executionId = newExecution()
-    // Only the URI row is needed: the guard has to reject before the document is
-    // opened, and no table was ever created for this warehouse. An unresolvable
-    // /wh/ prefix is what the guard refuses in *either* flag state, so this pins
-    // the wiring — that paginate consults the guard at all — without depending on
-    // the shipping default. WarehouseReadGuardSpec pins the enabled and disabled
-    // behaviour of the guard itself.
-    val resolvable = resultUriOf(executionId, "erss-warehouse", Some("byo"))
-    insertResultUri(executionId, new URI(resolvable.toString.replace("/wh/byo/", "/wh/a%2Fb/")))
-
-    a[WarehouseUnavailableException] should be thrownBy paginate(
-      paginationRequest.copy(operatorID = "erss-warehouse")
-    )
-  }
 
   // -- attachToExecution: the result-store diff handler -----------------------
 
@@ -1068,33 +827,14 @@ class ExecutionResultServiceSpec
   ): Unit = {
     val client = new RecordingAmberClient
     val workflowStateStore = new WorkflowStateStore
-    val service = new ExecutionResultService(
-      WorkflowIdentity(testWid.longValue()),
-      testCuid,
-      workflowStateStore
-    )
+    val service =
+      new ExecutionResultService(WorkflowIdentity(testWid.longValue()), workflowStateStore)
     try {
       service.attachToExecution(executionId, new ExecutionStateStore, physicalPlan, client)
       body(new Fixture(client, service, workflowStateStore))
     } finally {
       service.unsubscribeAll()
       client.shutdown()
-    }
-  }
-
-  /**
-    * Runs `request` against a service bound to the seeded workflow and computing
-    * unit, so getLatestExecutionId resolves against the rows this spec inserts.
-    */
-  private def paginate(request: ResultPaginationRequest): PaginatedResultEvent = {
-    val service = new ExecutionResultService(
-      WorkflowIdentity(testWid.longValue()),
-      testCuid,
-      new WorkflowStateStore
-    )
-    service.handleResultPagination(request) match {
-      case event: PaginatedResultEvent => event
-      case other                       => fail(s"expected a PaginatedResultEvent, got $other")
     }
   }
 
@@ -1108,7 +848,6 @@ class ExecutionResultServiceSpec
     val execution = new WorkflowExecutions
     execution.setVid(testVid)
     execution.setUid(testUid)
-    execution.setCuid(testCuid)
     execution.setStatus(0.toByte)
     execution.setStartingTime(new Timestamp(System.currentTimeMillis()))
     execution.setBookmarked(false)

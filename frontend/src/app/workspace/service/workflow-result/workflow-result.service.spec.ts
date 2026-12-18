@@ -25,6 +25,7 @@ import {
   OperatorPaginationResultService,
   OperatorResultService,
   ResultChange,
+  ResultPage,
   ResultReadContext,
   WorkflowResultService,
 } from "./workflow-result.service";
@@ -33,7 +34,6 @@ import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websock
 import { firstValueFrom, of, Subject, throwError } from "rxjs";
 import { SchemaAttribute } from "../../types/workflow-compiling.interface";
 import { WebDataUpdate, WebPaginationUpdate } from "../../types/execute-workflow.interface";
-import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import type { Mocked } from "vitest";
 
@@ -191,7 +191,7 @@ describe("WorkflowResultService", () => {
       const paginated = service.getPaginatedResultService("pagOp")!;
       service.clearResults();
 
-      const pages: PaginatedResultEvent[] = [];
+      const pages: ResultPage[] = [];
       paginated.selectPage(1, 10).subscribe(page => pages.push(page));
 
       http.expectNone(() => true);
@@ -524,7 +524,7 @@ describe("WorkflowResultService", () => {
       expect(table.getCurrentTotalNumTuples()).toBe(30);
       expect(table.getStats()).toEqual({ a: { min: 1 } });
 
-      const pages: PaginatedResultEvent[] = [];
+      const pages: ResultPage[] = [];
       table.selectPage(2, 10).subscribe(page => pages.push(page));
       const request = http.expectOne(req => req.url === pageUrl(41, "tblOp"));
       expect(request.request.params.get("pageIndex")).toBe("2");
@@ -587,7 +587,7 @@ describe("WorkflowResultService", () => {
       service.restoreResults(41, { tblOp: paginationUpdate(30) }, {});
       const changes: ResultChange[] = [];
       service.getResultChangedStream().subscribe(change => changes.push(change));
-      const pages: PaginatedResultEvent[] = [];
+      const pages: ResultPage[] = [];
       service
         .getPaginatedResultService("tblOp")!
         .selectPage(1, 10)
@@ -706,7 +706,6 @@ describe("OperatorPaginationResultService", () => {
 
       vi.spyOn(service, "selectPage").mockReturnValue(
         of({
-          requestID: "test",
           operatorID: "testOperator",
           pageIndex: 1,
           table: testTable,
@@ -735,7 +734,6 @@ describe("OperatorPaginationResultService", () => {
 
       vi.spyOn(service, "selectPage").mockReturnValue(
         of({
-          requestID: "test",
           operatorID: "testOperator",
           pageIndex: 1,
           table: testTable,
@@ -757,12 +755,11 @@ describe("OperatorPaginationResultService", () => {
       (service as any).resultCache.set(2, cachedPage);
       service["schema"] = [{ attributeName: "id", attributeType: "integer" }];
 
-      let result: PaginatedResultEvent | undefined;
+      let result: ResultPage | undefined;
       service.selectPage(2, 10).subscribe(e => (result = e));
 
       expect(storedResultService.getPage).not.toHaveBeenCalled();
       expect(result).toEqual({
-        requestID: "",
         operatorID: "testOperator",
         pageIndex: 2,
         table: cachedPage,
@@ -774,7 +771,7 @@ describe("OperatorPaginationResultService", () => {
     });
 
     it("reads the page from result-service, of the execution the latest update named", () => {
-      const received: PaginatedResultEvent[] = [];
+      const received: ResultPage[] = [];
       service.selectPage(3, 10).subscribe(e => received.push(e));
 
       expect(storedResultService.getPage).toHaveBeenCalledWith(41, "testOperator", 0, {
@@ -787,7 +784,6 @@ describe("OperatorPaginationResultService", () => {
       expect(service.getCurrentPageIndex()).toBe(3);
       expect(received).toEqual([
         {
-          requestID: "",
           operatorID: "testOperator",
           pageIndex: 3,
           table: [{ id: 7 }],
@@ -810,7 +806,7 @@ describe("OperatorPaginationResultService", () => {
 
     it("reads nothing while no update names an execution", () => {
       executionId = undefined;
-      const received: PaginatedResultEvent[] = [];
+      const received: ResultPage[] = [];
 
       service.selectPage(1, 10).subscribe(e => received.push(e));
 
@@ -863,13 +859,12 @@ describe("OperatorPaginationResultService", () => {
     // as when a new run on the same computing unit deleted the previous run's results
     it("empties the result once its execution's results are gone", () => {
       failWith(404);
-      const received: PaginatedResultEvent[] = [];
+      const received: ResultPage[] = [];
 
       service.selectPage(2, 10).subscribe(e => received.push(e));
 
       expect(received).toEqual([
         {
-          requestID: "",
           operatorID: "testOperator",
           pageIndex: 2,
           table: [],
@@ -899,7 +894,7 @@ describe("OperatorPaginationResultService", () => {
     // as when another user started the execution on a computing unit this user cannot use
     it("asks no more for an execution result-service refused, until an update names another", () => {
       failWith(403);
-      const received: PaginatedResultEvent[] = [];
+      const received: ResultPage[] = [];
 
       service.selectPage(2, 10).subscribe(e => received.push(e));
       service.peekFirstRows(5).subscribe(e => received.push(e));
@@ -936,7 +931,7 @@ describe("OperatorPaginationResultService", () => {
 
     it("gives an empty page but keeps the row count and schema on any other failure, and reads again", () => {
       failWith(500);
-      const received: PaginatedResultEvent[] = [];
+      const received: ResultPage[] = [];
 
       service.selectPage(2, 10).subscribe(e => received.push(e));
       service.selectPage(2, 10).subscribe(e => received.push(e));
@@ -964,7 +959,7 @@ describe("OperatorPaginationResultService", () => {
     });
 
     it("reads the page of the execution named now, not the one that comes back", () => {
-      const received: PaginatedResultEvent[] = [];
+      const received: ResultPage[] = [];
       service.selectPage(1, 10).subscribe(e => received.push(e));
       executionId = 42;
 
@@ -993,7 +988,7 @@ describe("OperatorPaginationResultService", () => {
     it("fetches the first rows without moving the table's page or reading its cache", () => {
       (service as any).currentPageIndex = 4;
       (service as any).resultCache.set(1, [{ id: "cached" }]);
-      const received: PaginatedResultEvent[] = [];
+      const received: ResultPage[] = [];
 
       service.peekFirstRows(5).subscribe(e => received.push(e));
 

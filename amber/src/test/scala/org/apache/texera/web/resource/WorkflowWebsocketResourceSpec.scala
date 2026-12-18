@@ -22,7 +22,6 @@ package org.apache.texera.web.resource
 import com.fasterxml.jackson.databind.exc.InvalidTypeIdException
 import com.google.protobuf.timestamp.Timestamp
 import org.apache.texera.amber.clustering.ClusterListener
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.{
@@ -36,11 +35,10 @@ import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.SessionState
-import org.apache.texera.web.model.websocket.event.{PaginatedResultEvent, TexeraWebSocketEvent}
+import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.model.websocket.request.{
   HeartBeatRequest,
   ModifyLogicRequest,
-  ResultPaginationRequest,
   RetryRequest,
   TexeraWebSocketRequest,
   WorkflowExecuteRequest
@@ -48,11 +46,10 @@ import org.apache.texera.web.model.websocket.request.{
 import org.apache.texera.web.model.websocket.response.ModifyLogicResponse
 import org.apache.texera.web.service.{
   ExecutionReconfigurationService,
-  ExecutionResultService,
   WorkflowExecutionService,
   WorkflowService
 }
-import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
+import org.apache.texera.web.storage.ExecutionStateStore
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.BeforeAndAfterEach
 import org.scalatest.flatspec.AnyFlatSpec
@@ -100,8 +97,6 @@ import scala.jdk.CollectionConverters.{IteratorHasAsScala, MapHasAsJava, SeqHasA
   *   - `myOnOpen`'s missing-`wid`/`cuid` and bogus-privilege paths, which fail with NPE /
   *     IndexOutOfBounds / IllegalArgumentException. A harmless improvement (a default, or a clear
   *     message) would break such a test.
-  *   - `ResultPaginationRequest`'s real payload, which needs a DB; only the request/response
-  *     pass-through is asserted here, against a stubbed result service.
   *   - what the mapper itself accepts and rejects, already owned by `TexeraWebSocketRequestSpec`;
   *     the malformed-frame cases here are about the endpoint's handling, not the binding rules.
   */
@@ -238,9 +233,6 @@ class WorkflowWebsocketResourceSpec
       */
     var publishThenFail: Option[WorkflowExecutionService] = None
 
-    val results = new StubResultService(workflowId, computingUnitId, stateStore)
-    override val resultService: ExecutionResultService = results
-
     override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = Disposable.empty()
     override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable =
       Disposable.empty()
@@ -256,38 +248,6 @@ class WorkflowWebsocketResourceSpec
         executionService.onNext(execution)
         throw new IllegalStateException("failed while starting the execution")
       }
-    }
-  }
-
-  /**
-    * The real `handleResultPagination` resolves the latest execution out of the database and opens
-    * an Iceberg document; the endpoint's own contribution is only that the request travels in and
-    * the returned event travels back out. The echoed fields make both directions observable.
-    *
-    * The table and schema carry values on purpose. Production ships a companion
-    * `PaginatedResultEvent(req, table, schema)` that rebuilds requestID/operatorID/pageIndex FROM the
-    * request, so an endpoint that called the service and then constructed its own event would match
-    * on those three fields anyway. These two payload fields are the only ones that can only have
-    * come from the returned event.
-    */
-  private class StubResultService(
-      workflowId: WorkflowIdentity,
-      computingUnitId: Int,
-      stateStore: WorkflowStateStore
-  ) extends ExecutionResultService(workflowId, computingUnitId, stateStore) {
-    var captured: Option[ResultPaginationRequest] = None
-
-    override def handleResultPagination(request: ResultPaginationRequest): TexeraWebSocketEvent = {
-      captured = Some(request)
-      PaginatedResultEvent(
-        request.requestID,
-        request.operatorID,
-        request.pageIndex,
-        List(objectMapper.createObjectNode().put("c", 5)),
-        List(new Attribute("c", AttributeType.INTEGER)),
-        request.portIndex,
-        1
-      )
     }
   }
 
@@ -362,10 +322,6 @@ class WorkflowWebsocketResourceSpec
   /** Shared by the "forwarded" and "no workflow attached" halves of each guarded arm. */
   private val modifyLogicFrame =
     """{"type":"ModifyLogicRequest","operator":{"operatorType":"Limit","limit":7}}"""
-
-  private val paginationFrame =
-    """{"type":"ResultPaginationRequest","requestID":"req-77","operatorID":"op-88",
-      |"pageIndex":3,"pageSize":25}""".stripMargin
 
   /** The `type` discriminator of each frame the endpoint wrote back. */
   private def sentTypes(sent: ArrayBuffer[String]): Seq[String] =
@@ -579,49 +535,6 @@ class WorkflowWebsocketResourceSpec
 
     sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("workflow execution is not initialized")
-  }
-
-  // -- pagination ---------------------------------------------------------------
-
-  it should "answer a pagination request with what the result service returns" in {
-    val (session, sent) = mockSession()
-    val workflow = new TestWorkflowService(9104L)
-    attach(session, PrivilegeEnum.WRITE, workflow)
-
-    resource.myOnMsg(session, paginationFrame)
-
-    // Four distinct field values, so the request cannot have been rebuilt from defaults on the way
-    // in; the endpoint has to pass the deserialized one straight through.
-    val captured =
-      workflow.results.captured.getOrElse(fail("no request reached the result service"))
-    captured.requestID shouldBe "req-77"
-    captured.operatorID shouldBe "op-88"
-    captured.pageIndex shouldBe 3
-    captured.pageSize shouldBe 25
-
-    sentTypes(sent) shouldBe Seq("PaginatedResultEvent")
-    val event = objectMapper.readTree(sent.head)
-    event.get("requestID").asText() shouldBe "req-77"
-    event.get("operatorID").asText() shouldBe "op-88"
-    event.get("pageIndex").asInt() shouldBe 3
-    // The other direction, and the half the three fields above cannot see: those are all
-    // reconstructible from the request, and production has a `PaginatedResultEvent(req, ...)`
-    // companion that does exactly that. The table and schema exist only in the event the service
-    // returned, so they are what proves the endpoint forwards the RETURN VALUE.
-    event.get("table").get(0).get("c").asInt() shouldBe 5
-    event.get("schema").get(0).get("attributeName").asText() shouldBe "c"
-  }
-
-  it should "ignore a pagination request that arrives before any workflow is attached" in {
-    // `workflowStateOpt.foreach(...)`, observed empty. Replacing that with
-    // `workflowStateOpt.get.resultService...` throws NoSuchElementException here, which the
-    // catch-all turns into a WorkflowErrorEvent and then rethrows — so both assertions bite.
-    val (session, sent) = mockSession()
-    registerState(session, PrivilegeEnum.WRITE)
-
-    noException should be thrownBy resource.myOnMsg(session, paginationFrame)
-
-    sent shouldBe empty
   }
 
   // -- the error mapper and unparseable frames ----------------------------------

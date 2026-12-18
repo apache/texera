@@ -21,7 +21,6 @@ package org.apache.texera.web.model.websocket.event
 
 import com.fasterxml.jackson.annotation.JsonSubTypes
 import com.google.protobuf.timestamp.Timestamp
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.workflowruntimestate.{FatalErrorType, WorkflowFatalError}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ConsoleMessage,
@@ -72,7 +71,7 @@ import java.time.Instant
   *
   * Its `TexeraWebsocketEventTypeMap` keys include `HeartBeatResponse`,
   * `WorkflowStateEvent`, `OperatorStatisticsUpdateEvent`, `WebResultUpdateEvent`,
-  * `WorkflowErrorEvent`, `ConsoleUpdateEvent`, `PaginatedResultEvent`,
+  * `WorkflowErrorEvent`, `ConsoleUpdateEvent`,
   * `PythonExpressionEvaluateResponse`,
   * `WorkerAssignmentUpdateEvent`, `ModifyLogicResponse`, `ModifyLogicCompletedEvent`,
   * `ExecutionDurationUpdateEvent`, `ClusterStatusUpdateEvent`, `RegionUpdateEvent` and
@@ -129,9 +128,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     reusedFromCache = true
   )
 
-  private val resultRow = objectMapper.createObjectNode().put("city", "Irvine")
-
-  /** The 11 events that ARE in `@JsonSubTypes`, one instance each. */
+  /** The 9 events that ARE in `@JsonSubTypes`, one instance each. */
   private val registeredEvents: List[(String, TexeraWebSocketEvent)] = List(
     "HeartBeatResponse" -> HeartBeatResponse(),
     "WorkflowErrorEvent" -> WorkflowErrorEvent(Seq(fatalError)),
@@ -143,15 +140,6 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
       Map("op-page" -> Map("city" -> Map[String, Any]("distinct" -> 2)))
     ),
     "ConsoleUpdateEvent" -> ConsoleUpdateEvent("op-console", Seq(consoleMessage)),
-    "PaginatedResultEvent" -> PaginatedResultEvent(
-      "req-1",
-      "op-2",
-      3,
-      List(resultRow),
-      List(new Attribute("city", AttributeType.STRING)),
-      1,
-      40
-    ),
     "PythonExpressionEvaluateResponse" -> PythonExpressionEvaluateResponse(
       "len(tuple_)",
       Seq(EvaluatedValue(Some(TypedValue("expr-1", "ref-2", "str-3", "type-4", true)), Seq.empty))
@@ -190,7 +178,6 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     "OperatorStatisticsUpdateEvent",
     "WebResultUpdateEvent",
     "ConsoleUpdateEvent",
-    "PaginatedResultEvent",
     "PythonExpressionEvaluateResponse",
     "WorkerAssignmentUpdateEvent",
     "ModifyLogicResponse"
@@ -248,7 +235,6 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
       "HeartBeatResponse",
       "WorkflowStateEvent",
       "OperatorStatisticsUpdateEvent",
-      "PaginatedResultEvent",
       "PythonExpressionEvaluateResponse",
       "WorkerAssignmentUpdateEvent",
       "ModifyLogicResponse"

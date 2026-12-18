@@ -158,7 +158,7 @@ class WorkflowService(
   var executionService: BehaviorSubject[WorkflowExecutionService] = BehaviorSubject.create()
 
   val resultService: ExecutionResultService =
-    new ExecutionResultService(workflowId, computingUnitId, stateStore)
+    new ExecutionResultService(workflowId, stateStore)
   val lifeCycleManager: WorkflowLifecycleManager = new WorkflowLifecycleManager(
     s"workflowId=$workflowId",
     cleanUpTimeout,
