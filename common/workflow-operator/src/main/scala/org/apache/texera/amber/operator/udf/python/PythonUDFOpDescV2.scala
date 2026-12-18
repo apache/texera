@@ -168,14 +168,14 @@ class PythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParameterSupport {
       }
 
     physicalOp
-      .withDerivePartition(_ => UnknownPartition())
+      .withOutputPartitionRule(PartitionRule.Fixed(UnknownPartition()))
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
       .withPartitionRequirement(partitionRequirement)
       .withIsOneToManyOp(true)
       .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
       .withPveName(pveName)
-      .withExecutionTimeBinding(executionBinding(code))
+      .withRepositoryMounts(repositoryMounts)
   }
 
   override def operatorInfo: OperatorInfo = {

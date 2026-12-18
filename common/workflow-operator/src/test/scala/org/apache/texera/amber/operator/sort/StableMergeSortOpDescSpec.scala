@@ -26,6 +26,7 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   runPassing
 }
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.workflow.{PartitionRule, SinglePartition}
 import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -64,6 +65,9 @@ class StableMergeSortOpDescSpec extends OperatorDescSpec {
       "org.apache.texera.amber.operator.sort.StableMergeSortOpExec"
     ) should not be empty
     assertDeclaredPorts(op, physical)
+    // One worker reads everything, so the output is a single partition.
+    physical.partitionRequirement shouldBe List(Some(SinglePartition()))
+    physical.outputPartitionRule shouldBe PartitionRule.Fixed(SinglePartition())
   }
 
   "StableMergeSortOpDesc" should

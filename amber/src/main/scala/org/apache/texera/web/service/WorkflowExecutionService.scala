@@ -20,15 +20,16 @@
 package org.apache.texera.web.service
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.FileResolver
+import org.apache.texera.amber.core.storage.{FileResolver, RepositoryMountManager}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.WorkflowContext
+import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanSerde, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
+import org.apache.texera.amber.operator.udf.UdfMountPoints
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
@@ -39,9 +40,10 @@ import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutions
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, WebsocketInput}
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 
 import java.net.URI
+import java.nio.file.Path
 import scala.collection.mutable
 
 object WorkflowExecutionService {
@@ -52,6 +54,28 @@ object WorkflowExecutionService {
     WorkflowExecutionsResource
       .getLatestExecutionID(workflowId.id.toInt, computingUnitId)
       .map(eid => new ExecutionIdentity(eid.longValue()))
+  }
+
+  /**
+    * Deserializes a plan for this computing unit to execute. A serialized plan is not made for a
+    * particular unit, so the unit adds its own id, which its Python environments are found by, and
+    * replaces the locators in the code of UDFs by its mount points of their datasets and models.
+    *
+    * @param mountPointOf where this unit mounts the repository of a locator
+    * @throws IllegalArgumentException if `json` is not a plan that this version can execute
+    * @throws IllegalStateException if a UDF reads a dataset or model, and this unit has no
+    *                               directory to mount them in
+    */
+  def deserializePlan(
+      json: String,
+      computingUnitId: Option[Int],
+      mountPointOf: String => Path = RepositoryMountManager.mountPointOf
+  ): ExecutionPlan = {
+    val executionPlan = PhysicalPlanSerde.deserialize(json)
+    executionPlan.context.cuid = computingUnitId
+    val operators =
+      executionPlan.plan.operators.map(UdfMountPoints.replaceLocators(_, mountPointOf))
+    executionPlan.copy(plan = executionPlan.plan.copy(operators = operators))
   }
 }
 
@@ -116,10 +140,17 @@ class WorkflowExecutionService(
   // runtime failures arrive asynchronously through errorHandler and belong to later
   // execution work rather than this setup.
   def executeWorkflow(): Option[Throwable] = {
+    val repositoryVersionResolver = FileResolver.repositoryVersionResolverForUser(uid)
     try {
-      val compilationResult = new WorkflowCompiler(workflowContext, FileResolver.forUser(uid))
-        .compile(request.logicalPlan, CompilationErrorHandling.Strict)
-      workflow = Workflow.fromCompilationResult(workflowContext, compilationResult)
+      val compiled = new WorkflowCompiler(
+        workflowContext,
+        CompilationMode.Execution(FileResolver.forUser(uid), repositoryVersionResolver)
+      ).compile(request.logicalPlan)
+      val planJson = PhysicalPlanSerde.serialize(compiled.executionPlanOrThrow)
+      // The engine executes the deserialized plan, and not the one that was compiled, so that a
+      // service can later compile the plan and send it here (#5012).
+      val executionPlan = WorkflowExecutionService.deserializePlan(planJson, workflowContext.cuid)
+      workflow = Workflow(executionPlan.context, compiled.logicalPlan, executionPlan.plan)
     } catch {
       case err: Throwable =>
         // stop here: `workflow` is still null, so falling through would NPE
@@ -128,14 +159,13 @@ class WorkflowExecutionService(
         return Some(err)
     }
 
-    client = ComputingUnitMaster.createAmberRuntime(
-      workflow.context,
-      workflow.physicalPlan,
-      coordinatorConfig,
-      errorHandler
+    client = createAmberRuntime()
+    executionReconfigurationService = new ExecutionReconfigurationService(
+      client,
+      executionStateStore,
+      workflow,
+      repositoryVersionResolver
     )
-    executionReconfigurationService =
-      new ExecutionReconfigurationService(client, executionStateStore, workflow)
     executionStatsService = new ExecutionStatsService(client, executionStateStore, workflow.context)
     executionRuntimeService = new ExecutionRuntimeService(
       client,
@@ -181,6 +211,15 @@ class WorkflowExecutionService(
       )
     None
   }
+
+  // Seam for unit testing without an engine to start.
+  protected def createAmberRuntime(): AmberClient =
+    ComputingUnitMaster.createAmberRuntime(
+      workflow.context,
+      workflow.physicalPlan,
+      coordinatorConfig,
+      errorHandler
+    )
 
   override def unsubscribeAll(): Unit = {
     super.unsubscribeAll()

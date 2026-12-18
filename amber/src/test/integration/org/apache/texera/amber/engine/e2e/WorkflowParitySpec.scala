@@ -58,7 +58,7 @@ import org.apache.texera.amber.translator.verify.{
   TupleIO
 }
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlan, LogicalPlanPojo}
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
@@ -133,11 +133,11 @@ class WorkflowParitySpec
     val context = TestUtils.workflowContext(specId)
     val workflow = buildWorkflow(ops, links, context)
     // The schemas the export endpoint hands the translator, from the same compile.
-    val schemas = new WorkflowCompiler(context, TestOperators.fixtureFileResolver)
-      .compile(
-        LogicalPlanPojo(ops, links, List.empty, List.empty),
-        CompilationErrorHandling.Lenient
-      )
+    val schemas = new WorkflowCompiler(
+      context,
+      CompilationMode.Editing(TestOperators.fixtureFileResolver)
+    )
+      .compile(LogicalPlanPojo(ops, links, List.empty, List.empty))
       .operatorIdToOutputSchemas
     val leafIds = workflow.logicalPlan.getTerminalOperatorIds.toList
     val engineRows = runWorkflowAndReadTerminalResults(system, workflow, Duration.fromMinutes(2))

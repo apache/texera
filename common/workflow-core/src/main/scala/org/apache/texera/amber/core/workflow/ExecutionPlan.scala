@@ -17,19 +17,10 @@
  * under the License.
  */
 
-package org.apache.texera.common.compiler
+package org.apache.texera.amber.core.workflow
 
 /**
-  * Controls how the compiler reacts to a per-operator compilation error.
-  *
-  *   - [[CompilationErrorHandling.Lenient]] collects every error and returns them in the result,
-  *     with `physicalPlan = None` when any error occurred. Used for editing-time validation.
-  *   - [[CompilationErrorHandling.Strict]] throws on the first error — during file resolution,
-  *     logical-to-physical expansion, and schema propagation. Used before execution.
+  * An execution as the engine gets it: the physical plan, and the workflow, the settings and the
+  * warehouse that it is executed with. [[PhysicalPlanSerde]] serializes and deserializes it.
   */
-sealed trait CompilationErrorHandling
-
-object CompilationErrorHandling {
-  case object Lenient extends CompilationErrorHandling
-  case object Strict extends CompilationErrorHandling
-}
+final case class ExecutionPlan(context: WorkflowContext, plan: PhysicalPlan)

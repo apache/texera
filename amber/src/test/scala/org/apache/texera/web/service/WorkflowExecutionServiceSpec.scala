@@ -23,8 +23,17 @@ import com.google.protobuf.timestamp.Timestamp
 import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
+import org.apache.texera.amber.core.executor.OpExecWithCode
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflow.{
+  ExecutionPlan,
+  PhysicalPlanSerde,
+  PortIdentity,
+  RepositoryMounts,
+  WorkflowContext,
+  WorkflowSettings
+}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
@@ -32,7 +41,12 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
   FAILED,
   RUNNING
 }
+import org.apache.texera.amber.engine.common.client.AmberClient
+import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
+import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
+import org.apache.texera.amber.operator.udf.UiUDFParameter
+import org.apache.texera.amber.operator.udf.python.PythonUDFOpDescV2
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.web.{ExecutionDatabaseTestSupport, WebsocketInput}
 import org.apache.texera.web.model.websocket.event.{
@@ -40,7 +54,8 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.common.compiler.model.LogicalPlanPojo
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
+import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
@@ -49,7 +64,10 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Paths
 import java.time.Instant
+import java.util.Base64
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
@@ -367,7 +385,159 @@ class WorkflowExecutionServiceSpec
     service.client shouldBe null
   }
 
-  it should "shut the client down and unsubscribe every runtime service on teardown" in {
+  it should "report a plan that it cannot deserialize and leave the workflow unset" in {
+    val errors = ListBuffer.empty[Throwable]
+    // A workflow without operators compiles, and the serializer rejects its plan.
+    val service = buildService(
+      new ExecutionStateStore(),
+      errors += _,
+      LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty)
+    )
+
+    val setupFailure = service.executeWorkflow()
+
+    setupFailure.map(_.getMessage) shouldBe Some("The plan has no operators.")
+    errors.map(_.getMessage) shouldBe List("The plan has no operators.")
+    service.workflow shouldBe null
+    service.client shouldBe null
+  }
+
+  it should "execute the plan that it deserializes, on its own computing unit" in {
+    class EngineNotStarted extends RuntimeException
+    val text = new TextInputSourceOpDesc()
+    text.textInput = "a\nb"
+    val limit = new LimitOpDesc()
+    limit.limit = 1
+    val context = new WorkflowContext(
+      WorkflowIdentity(testWid.longValue()),
+      ExecutionIdentity(testEid.longValue()),
+      cuid = Some(testCuid),
+      warehouse = Some("my-warehouse")
+    )
+    val request = WorkflowExecuteRequest(
+      executionName = "test",
+      engineVersion = "test",
+      logicalPlan = LogicalPlanPojo(
+        List(text, limit),
+        List(
+          LogicalLink(
+            text.operatorIdentifier,
+            PortIdentity(),
+            limit.operatorIdentifier,
+            PortIdentity()
+          )
+        ),
+        List.empty,
+        List.empty
+      ),
+      replayFromExecution = None,
+      workflowSettings = WorkflowSettings(dataTransferBatchSize = 137),
+      emailNotificationEnabled = false,
+      computingUnitId = testCuid,
+      warehouseId = None
+    )
+    val service = new WorkflowExecutionService(
+      null,
+      context,
+      null,
+      request,
+      new ExecutionStateStore(),
+      err => fail(err),
+      testUid,
+      None,
+      new URI("vfs:///test")
+    ) {
+      override protected def createAmberRuntime(): AmberClient = throw new EngineNotStarted
+    }
+    an[EngineNotStarted] should be thrownBy service.executeWorkflow()
+
+    val workflow = service.workflow
+    // Only a deserialized operator cannot derive its schemas again.
+    workflow.physicalPlan.operators should have size 2
+    workflow.physicalPlan.operators.foreach { op =>
+      an[UnsupportedOperationException] should be thrownBy op.propagateSchema.func(Map.empty)
+    }
+    workflow.context.workflowId shouldBe context.workflowId
+    workflow.context.executionId shouldBe context.executionId
+    workflow.context.warehouse shouldBe context.warehouse
+    workflow.context.cuid shouldBe context.cuid
+    workflow.context.workflowSettings.dataTransferBatchSize shouldBe 137
+    workflow.context.workflowSettings.outputPortsNeedingStorage
+      .map(_.opId.logicalOpId) shouldBe Set(limit.operatorIdentifier)
+  }
+
+  "WorkflowExecutionService.deserializePlan" should "reject JSON that is not a plan" in {
+    the[IllegalArgumentException] thrownBy
+      WorkflowExecutionService.deserializePlan("{}", None) should have message
+      "The plan does not say which format version it is in."
+    the[IllegalArgumentException] thrownBy
+      WorkflowExecutionService.deserializePlan("""{"formatVersion": 2}""", None) should have message
+      "The plan is in format version 2, but only version 1 is supported."
+  }
+
+  it should "put the directory that the unit mounts a dataset at into the code of a UDF" in {
+    val dataset = new UiUDFParameter
+    dataset.attribute = new Attribute("DATA", AttributeType.STRING)
+    dataset.inputType = "dataset"
+    dataset.value = "/dataset/owner@test.com/sales/v1"
+    val text = new TextInputSourceOpDesc()
+    text.textInput = "a\nb"
+    val udf = new PythonUDFOpDescV2()
+    udf.code = """from pytexera import *
+        |
+        |class ProcessTupleOperator(UDFOperatorV2):
+        |    def process_tuple(self, tuple_, port):
+        |        yield tuple_
+        |""".stripMargin
+    udf.uiParameters = List(dataset)
+    val compiled = new WorkflowCompiler(
+      new WorkflowContext(),
+      CompilationMode.Execution(
+        _ => fail("the workflow has no scan source"),
+        versionPath => {
+          versionPath shouldBe dataset.value
+          ("dataset-1", "d4t4")
+        }
+      )
+    ).compile(
+      LogicalPlanPojo(
+        List(text, udf),
+        List(
+          LogicalLink(
+            text.operatorIdentifier,
+            PortIdentity(),
+            udf.operatorIdentifier,
+            PortIdentity()
+          )
+        ),
+        List.empty,
+        List.empty
+      )
+    ).executionPlanOrThrow
+    // A Python UDF holds the value of a parameter in Base64.
+    def encoded(value: String): String = Base64.getEncoder.encodeToString(value.getBytes(UTF_8))
+    def udfOf(executionPlan: ExecutionPlan) =
+      executionPlan.plan.getPhysicalOpsOfLogicalOp(udf.operatorIdentifier).head
+    def codeOf(executionPlan: ExecutionPlan): String =
+      udfOf(executionPlan).opExecInitInfo.asInstanceOf[OpExecWithCode].code
+
+    // The serialized plan names the repository, because it is not made for a particular unit.
+    codeOf(compiled) should include(encoded("dataset-1:d4t4"))
+
+    val executionPlan = WorkflowExecutionService.deserializePlan(
+      PhysicalPlanSerde.serialize(compiled),
+      Some(testCuid.intValue),
+      locator => Paths.get("/mnt/unit", locator.replace(':', '/'))
+    )
+
+    codeOf(executionPlan) should include(encoded("/mnt/unit/dataset-1/d4t4"))
+    codeOf(executionPlan) should not include encoded("dataset-1:d4t4")
+    // The engine mounts the repository by its locator before the operator runs.
+    udfOf(executionPlan).repositoryMounts shouldBe Some(RepositoryMounts(Set("dataset-1:d4t4")))
+    executionPlan.context.cuid shouldBe Some(testCuid.intValue)
+  }
+
+  "WorkflowExecutionService" should "shut the client down and unsubscribe every runtime service on teardown" in {
     // The end of a websocket session. Everything the execution owns has to be let go here:
     // the engine client, and the four services that hold callbacks on it and diff handlers on
     // the shared state store. A survivor keeps publishing into a store nobody reads.
@@ -384,7 +554,13 @@ class WorkflowExecutionServiceSpec
     val wsInput = new WebsocketInput(_ => ())
     // `workflow` is only dereferenced by the reconfiguration diff handler when a
     // reconfiguration actually completes, which is not what this test drives.
-    val reconfigurationService = new ExecutionReconfigurationService(client, store, workflow = null)
+    val reconfigurationService =
+      new ExecutionReconfigurationService(
+        client,
+        store,
+        workflow = null,
+        repositoryVersionResolver = null
+      )
     val statsService = new ExecutionStatsService(
       client,
       store,

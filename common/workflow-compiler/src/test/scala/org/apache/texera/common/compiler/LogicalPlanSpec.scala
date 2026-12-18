@@ -505,16 +505,10 @@ class LogicalPlanSpec extends AnyFlatSpec {
   // ---------------------------------------------------------------------------
   //
   // How a name becomes a URI is the resolver's business, passed in by the caller;
-  // here it is the fixture resolver, which knows local files. The method has two
-  // failure modes, both used in production:
-  //   1. Some(errorList) — every failing operator is appended to errorList by
-  //      opId and resolution CONTINUES (collect-all). Used by the editing-path
-  //      compiler in workflow-compiling-service so the UI can surface every
-  //      bad operator at once.
-  //   2. None — the first failure rethrows (fail-fast). Used by the amber
-  //      WorkflowCompiler on the execution path, right before a run.
-  // To force a failure deterministically, we point a ScanSource fixture at a
-  // non-existent file and assert the error surfaces both ways.
+  // here it is the fixture resolver, which knows local files. Every failing operator
+  // is appended to errorList by opId and resolution CONTINUES (collect-all), so the
+  // UI can surface every bad operator at once. To force a failure deterministically,
+  // we point a ScanSource fixture at a non-existent file.
 
   private def csvWithMissingFile(): CSVScanSourceOpDesc = {
     val op = TestOperators.headerlessSmallCsvScanOpDesc()
@@ -525,29 +519,20 @@ class LogicalPlanSpec extends AnyFlatSpec {
 
   "LogicalPlan.resolveScanSourceOpFileName" should
     "append a per-operator error for every failing scan source instead of throwing" in {
-    // Two independent broken scans: Some(errorList) must collect BOTH (it does
-    // not stop at the first failure), keyed by their distinct operator ids.
+    // Two independent broken scans: both must be collected, keyed by their distinct
+    // operator ids.
     val brokenA = csvWithMissingFile()
     val brokenB = csvWithMissingFile()
     val plan = LogicalPlan(List(brokenA, brokenB), List.empty)
     val errors = ArrayBuffer.empty[(OperatorIdentity, Throwable)]
-    plan.resolveScanSourceOpFileName(TestOperators.fixtureFileResolver, Some(errors))
-    assert(errors.size == 2, s"expected both failures captured, got: $errors")
-    assert(
-      errors.map(_._1).toSet ==
-        Set(brokenA.operatorIdentifier, brokenB.operatorIdentifier)
-    )
-  }
-
-  it should "rethrow FileNotFoundException when no errorList is provided" in {
+    plan.resolveScanSourceOpFileName(TestOperators.fixtureFileResolver, errors)
     // The resolver raises `org.apache.commons.vfs2.FileNotFoundException` for a
     // name it cannot resolve. Pin the specific type so an unrelated failure
     // mode (e.g. NPE) doesn't silently satisfy this test.
-    val brokenOp = csvWithMissingFile()
-    val plan = LogicalPlan(List(brokenOp), List.empty)
-    intercept[FileNotFoundException] {
-      plan.resolveScanSourceOpFileName(TestOperators.fixtureFileResolver, None)
-    }
+    assert(errors.map(_._2).forall(_.isInstanceOf[FileNotFoundException]))
+    assert(
+      errors.map(_._1).toList == List(brokenA.operatorIdentifier, brokenB.operatorIdentifier)
+    )
   }
 
   it should "set on each scan source the URI the given resolver returns for its file name" in {
@@ -557,11 +542,10 @@ class LogicalPlanSpec extends AnyFlatSpec {
     op.fileName = Some("/dataset/owner@texera.io/sales/v1/data.csv")
     val plan = LogicalPlan(List(op), List.empty)
 
-    plan.resolveScanSourceOpFileName(
-      fileName => { asked += fileName; resolved },
-      None
-    )
+    val errors = ArrayBuffer.empty[(OperatorIdentity, Throwable)]
+    plan.resolveScanSourceOpFileName(fileName => { asked += fileName; resolved }, errors)
 
+    assert(errors.isEmpty)
     assert(asked.toList == List("/dataset/owner@texera.io/sales/v1/data.csv"))
     assert(op.fileName.contains(resolved.toASCIIString))
   }
@@ -572,7 +556,7 @@ class LogicalPlanSpec extends AnyFlatSpec {
     val k = keyword()
     val plan = LogicalPlan(List(k), List.empty)
     val errors = ArrayBuffer.empty[(OperatorIdentity, Throwable)]
-    plan.resolveScanSourceOpFileName(TestOperators.fixtureFileResolver, Some(errors))
+    plan.resolveScanSourceOpFileName(TestOperators.fixtureFileResolver, errors)
     assert(errors.isEmpty)
   }
 }

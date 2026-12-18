@@ -126,13 +126,13 @@ class RUDFOpDesc extends LogicalOp with RUdfUiParameterSupport {
           OpExecWithCode(injectUiParameters(code), uiParameterLanguage)
         )
         .withParallelizable(false)
-    }.withDerivePartition(_ => UnknownPartition())
+    }.withOutputPartitionRule(PartitionRule.Fixed(UnknownPartition()))
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
       .withPartitionRequirement(partitionRequirement)
       .withIsOneToManyOp(true)
       .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
-      .withExecutionTimeBinding(executionBinding(code))
+      .withRepositoryMounts(repositoryMounts)
 
   }
 

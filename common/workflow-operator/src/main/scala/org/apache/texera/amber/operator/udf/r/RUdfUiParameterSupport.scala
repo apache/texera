@@ -31,5 +31,5 @@ trait RUdfUiParameterSupport extends UdfUiParameterSupport {
   ): String =
     RUdfUiParameterInjector.inject(code, parameters)
 
-  override protected def uiParameterLanguage: String = if (useTupleAPI) "r-tuple" else "r-table"
+  protected def uiParameterLanguage: String = if (useTupleAPI) "r-tuple" else "r-table"
 }

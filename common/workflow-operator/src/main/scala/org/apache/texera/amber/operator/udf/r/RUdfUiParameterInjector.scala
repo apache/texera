@@ -29,7 +29,7 @@ object RUdfUiParameterInjector {
   private val byteLiterals = HexFormat.ofDelimiter(",").withPrefix("0x")
 
   // Encode names and values as UTF-8 bytes so user-entered text never becomes executable R syntax.
-  private def rString(value: String): String = {
+  private[udf] def rString(value: String): String = {
     val bytes = Option(value).getOrElse("").getBytes(StandardCharsets.UTF_8)
     s".texera_decode(c(${byteLiterals.formatHex(bytes)}))"
   }
