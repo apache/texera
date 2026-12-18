@@ -25,6 +25,20 @@ import { MockLanguageModelV4 } from "ai/test";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
 import { OperatorState, type OperatorExecutionSummary, type Tuple } from "../types/execution";
 import { getSkills, type Skill } from "./skills";
+import { DocsPages, getDocsPages } from "./docs-pages";
+
+/**
+ * The documentation every agent here reads: one page held in memory, so no test depends on
+ * TEXERA_DOCS_DIR of the machine it runs on, or on the wording of a page of the repository.
+ */
+const docsPages = new DocsPages([
+  {
+    path: "overview",
+    title: "Overview",
+    description: "What Texera is",
+    body: "\nTexera runs workflows of operators.\n\n## Datasets\n\nA dataset holds files.\n",
+  },
+]);
 
 /**
  * These tests cover the agent's bookkeeping — the ReAct step tree, settings, and client set — which
@@ -39,6 +53,7 @@ function makeAgent(): TexeraAgent {
     agentName: "Agent 1",
     userToken: "user-token",
     ownerUid: 1,
+    docsPages,
   });
 }
 
@@ -499,7 +514,7 @@ function compileOk() {
  *  failing assertion would skip an in-test `destroy()`, and a pending auto-persist debounce
  *  could then fire after the fetch spy is restored and issue a real request. */
 const liveAgents: TexeraAgent[] = [];
-function makeAgentWith(model: any, skills?: readonly Skill[]): TexeraAgent {
+function makeAgentWith(model: any, skills?: readonly Skill[], docs: DocsPages | null = docsPages): TexeraAgent {
   const agent = new TexeraAgent({
     model,
     modelType: "test-model",
@@ -509,6 +524,7 @@ function makeAgentWith(model: any, skills?: readonly Skill[]): TexeraAgent {
     userToken: "user-token",
     ownerUid: 1,
     skills,
+    docsPages: docs,
   });
   liveAgents.push(agent);
   return agent;
@@ -574,7 +590,7 @@ describe("initialize", () => {
     await agent.initialize();
     const prompt = agent.getSystemInfo().systemPrompt;
     const names = getSkills().map(skill => skill.name);
-    expect(names).toEqual(["python-udf", "r-udf"]);
+    expect(names.length).toBeGreaterThan(0);
     expect(prompt).toContain("\n## Skills\n");
     for (const name of names) expect(prompt).toContain(`\n- ${name}: `);
     expect(prompt).not.toContain("UDF Guide");
@@ -638,6 +654,7 @@ describe("sendMessage", () => {
       "list_operator_types",
       "get_operator_schema",
       "load_skill",
+      "read_doc",
       "deleteOperator",
       "addOperator",
       "modifyOperator",
@@ -950,6 +967,7 @@ describe("sendMessage", () => {
       "list_operator_types",
       "get_operator_schema",
       "load_skill",
+      "read_doc",
       "deleteOperator",
       "addOperator",
     ]);
@@ -959,6 +977,7 @@ describe("sendMessage", () => {
       ["list_operator_types", true],
       ["get_operator_schema", true],
       ["load_skill", true],
+      ["read_doc", true],
       ["deleteOperator", true],
       ["addOperator", true],
       ["modifyOperator", false],
@@ -1173,6 +1192,7 @@ describe("sendMessage", () => {
       "list_operator_types",
       "get_operator_schema",
       "load_skill",
+      "read_doc",
       "deleteOperator",
       "modifyOperator",
     ]);
@@ -1200,6 +1220,7 @@ describe("sendMessage", () => {
         "list_operator_types",
         "get_operator_schema",
         "load_skill",
+        "read_doc",
         "deleteOperator",
         "addOperator",
       ]);
@@ -1209,6 +1230,7 @@ describe("sendMessage", () => {
         ["list_operator_types", true],
         ["get_operator_schema", true],
         ["load_skill", true],
+        ["read_doc", true],
         ["deleteOperator", true],
         ["addOperator", true],
         ["modifyOperator", false],
@@ -1221,7 +1243,7 @@ describe("sendMessage", () => {
       await agent.sendMessage("go");
       const offered = (model as any).doGenerateCalls[0].tools.find((t: any) => t.name === "load_skill");
       expect(offered.description).toBe("Return the guide of the skill with this name.");
-      expect(offered.inputSchema.properties.name.enum).toEqual(["python-udf", "r-udf"]);
+      expect(offered.inputSchema.properties.name.enum).toEqual(getSkills().map(skill => skill.name));
       expect(offered.inputSchema.required).toEqual(["name"]);
       // The tools tab of the agent panel shows the same description.
       expect(agent.getSystemInfo().tools.find(t => t.name === "load_skill")?.description).toBe(offered.description);
@@ -1315,6 +1337,7 @@ describe("sendMessage", () => {
         "get_operator_result",
         "list_operator_types",
         "get_operator_schema",
+        "read_doc",
         "deleteOperator",
         "addOperator",
         "modifyOperator",
@@ -1323,6 +1346,131 @@ describe("sendMessage", () => {
       expect(agent.getSystemInfo().systemPrompt).toBe(buildSystemPrompt([]));
       expect(agent.getSystemInfo().systemPrompt).not.toContain("## Skills");
       expect(promptOf(call)[0].system).not.toContain("load_skill");
+    });
+  });
+
+  describe("documentation", () => {
+    test("read_doc cannot be switched off", async () => {
+      // The texera-docs skill sends the model to it, and nothing else holds a page.
+      const model = textModel("ok");
+      const agent = makeAgentWith(model);
+      agent.updateSettings({ disabledTools: new Set(["read_doc", "modifyOperator"]) });
+      await agent.sendMessage("go");
+      const call = (model as any).doGenerateCalls[0];
+      const names: string[] = call.tools.map((t: any) => t.name);
+      expect(names).toContain("read_doc");
+      expect(names).not.toContain("modifyOperator");
+      expect(agent.getSystemInfo().tools.filter(t => !t.enabled)).toHaveLength(1);
+      const offered = call.tools.find((t: any) => t.name === "read_doc");
+      expect(offered.description).toStartWith("Read a page of the Texera documentation.");
+      expect(offered.inputSchema.required).toEqual(["path"]);
+      // The tools tab of the agent panel shows the same description.
+      expect(agent.getSystemInfo().tools.find(t => t.name === "read_doc")?.description).toBe(offered.description);
+    });
+
+    test("a page read_doc returns stays in the conversation, where the next model call reads it", async () => {
+      const model = scriptedModel([{ call: "read_doc", input: { path: "overview" } }, "done"]);
+      const agent = makeAgentWith(model);
+      await agent.sendMessage("what is a dataset?");
+      const result = agent.getAllSteps()[1].toolResults?.[0];
+      expect(result?.isError).toBe(false);
+      // The page under its path and its link on the published site.
+      const page =
+        "overview (https://texera.apache.org/docs/latest/overview/)\n\n" +
+        "Texera runs workflows of operators.\n\n## Datasets\n\nA dataset holds files.";
+      expect(result?.output).toBe(page);
+      const calls = (model as any).doGenerateCalls.map(promptOf);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual([
+        { system: "SYS-XYZ" },
+        { user: "what is a dataset?" },
+        { assistant: [{ call: "read_doc", input: { path: "overview" } }] },
+        { tool: [{ result: "read_doc", output: { type: "text", value: page } }] },
+      ]);
+      // Reading a page reads no backend, and changes nothing in the workflow.
+      expect(urls).toEqual([]);
+      expect(agent.getWorkflowState().getAllOperators()).toEqual([]);
+    });
+
+    test("the prompt lists the texera-docs skill, whose guide names read_doc", async () => {
+      const model = scriptedModel([{ call: "load_skill", input: { name: "texera-docs" } }, "done"]);
+      const agent = makeAgentWith(model);
+      await agent.initialize();
+      await agent.sendMessage("how do I upload a file?");
+      const call = (model as any).doGenerateCalls[0];
+      expect(promptOf(call)[0].system).toContain("\n- texera-docs: ");
+      expect(call.tools.find((t: any) => t.name === "load_skill").inputSchema.properties.name.enum).toContain(
+        "texera-docs"
+      );
+      const guide = agent.getAllSteps()[1].toolResults?.[0];
+      expect(guide?.isError).toBe(false);
+      expect(String(guide?.output)).toStartWith("# Texera Documentation\n");
+      expect(String(guide?.output)).toContain("`read_doc` with a page's path returns the page.");
+    });
+
+    test("an agent given no documentation offers no read_doc and no texera-docs skill, and keeps the other skills", async () => {
+      const model = scriptedModel([{ call: "load_skill", input: { name: "texera-docs" } }, "done"]);
+      const agent = makeAgentWith(model, undefined, null);
+      await agent.initialize();
+      await agent.sendMessage("how do I upload a file?");
+      const call = (model as any).doGenerateCalls[0];
+      // The tools: no read_doc, in the model call or in the tools tab.
+      expect(call.tools.map((t: any) => t.name)).toEqual([
+        "get_workflow",
+        "get_operator_result",
+        "list_operator_types",
+        "get_operator_schema",
+        "load_skill",
+        "deleteOperator",
+        "addOperator",
+        "modifyOperator",
+      ]);
+      expect(agent.getSystemInfo().tools.map(t => t.name)).not.toContain("read_doc");
+      // The prompt: no line for the skill, and nothing else that names the tool.
+      const system: string = promptOf(call)[0].system;
+      expect(system).toBe(agent.getSystemInfo().systemPrompt);
+      expect(system).not.toContain("texera-docs");
+      expect(system).not.toContain("read_doc");
+      expect(system).toContain("\n- python-udf: ");
+      expect(system).toContain("\n- r-udf: ");
+      // load_skill: the skill is shipped, and is not among the names it takes.
+      const shipped = getSkills().map(skill => skill.name);
+      expect(shipped).toContain("texera-docs");
+      const offered = call.tools.find((t: any) => t.name === "load_skill").inputSchema.properties.name.enum;
+      expect(offered).toEqual(shipped.filter(name => name !== "texera-docs"));
+      // The model that asks for it anyway is refused, and reads no guide to a tool it does not have.
+      const refused = agent.getAllSteps()[1].toolResults?.[0];
+      expect(refused?.isError).toBe(true);
+      expect(String(refused?.output)).not.toContain("# Texera Documentation");
+      expect(JSON.stringify(promptOf((model as any).doGenerateCalls[1]))).not.toContain("read_doc");
+    });
+
+    test("an agent given no documentation and only the texera-docs skill has no skill left", async () => {
+      const only: Skill[] = [{ name: "texera-docs", description: "Covers the documentation.", body: "GUIDE" }];
+      const model = textModel("ok");
+      const agent = makeAgentWith(model, only, null);
+      await agent.initialize();
+      await agent.sendMessage("go");
+      const names: string[] = (model as any).doGenerateCalls[0].tools.map((t: any) => t.name);
+      expect(names).not.toContain("load_skill");
+      expect(names).not.toContain("read_doc");
+      expect(agent.getSystemInfo().systemPrompt).toBe(buildSystemPrompt([]));
+    });
+
+    test("an agent given no documentation setting reads the service's", async () => {
+      const model = textModel("ok");
+      const agent = new TexeraAgent({
+        model,
+        modelType: "test-model",
+        agentId: "agent-1",
+        agentName: "Agent 1",
+        ownerUid: 1,
+      });
+      liveAgents.push(agent);
+      await agent.sendMessage("go");
+      const names: string[] = (model as any).doGenerateCalls[0].tools.map((t: any) => t.name);
+      // Whether or not this machine has the documentation, the tool is there when the pages are.
+      expect(names.includes("read_doc")).toBe(getDocsPages() !== null);
     });
   });
 

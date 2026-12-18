@@ -21,8 +21,10 @@
 // folder, each split into sections at its headings, with links rewritten to the published site.
 // The `read_doc` tool reads a page from here by its path, and the texera-docs skill lists the paths.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import type { Logger } from "pino";
+import { z } from "zod";
 import { env } from "../config/env";
 import { createLogger } from "../logger";
 
@@ -77,24 +79,34 @@ function stripAsfHeader(markdown: string): string {
   return end === -1 ? markdown : trimmed.slice(end + 3);
 }
 
+/** A value of the front matter as one line of text. YAML reads a title such as 2026 as a number. */
+const OneLine = z.union([z.string(), z.number()]).transform(value => String(value).replace(/\s+/g, " ").trim());
+
+/** The two fields a page is listed with. A page may have neither, and has other keys that are not read. */
+const FrontMatter = z.object({ title: OneLine.nullish(), description: OneLine.nullish() });
+
+/**
+ * A page's title and description from its front matter, and the text after it. Throws when the
+ * front matter is not valid YAML, is not a mapping, or gives one of the two fields as a list or a
+ * mapping.
+ */
 function parseFrontMatter(markdown: string): { title?: string; description?: string; body: string } {
   const trimmed = markdown.trimStart();
   const match = trimmed.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   if (!match) return { body: trimmed };
-  const fields: Record<string, string> = {};
-  const lines = match[1].split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const kv = lines[i].match(/^([A-Za-z_]+):\s*(.*)$/);
-    if (!kv) continue;
-    let value = kv[2].trim();
-    if (/^[>|][-+]?$/.test(value)) {
-      const folded: string[] = [];
-      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) folded.push(lines[++i].trim());
-      value = folded.join(" ");
-    }
-    fields[kv[1]] = value.replace(/^["'](.*)["']$/, "$1");
+  let yaml: unknown;
+  try {
+    yaml = Bun.YAML.parse(match[1]);
+  } catch (cause) {
+    throw new Error("the front matter is not valid YAML", { cause });
   }
-  return { title: fields.title, description: fields.description, body: trimmed.slice(match[0].length) };
+  const fields = FrontMatter.safeParse(yaml);
+  if (!fields.success) {
+    const { path, message } = fields.error.issues[0];
+    throw new Error(`the front matter is not valid: ${[...path, message].join(": ")}`);
+  }
+  const { title, description } = fields.data;
+  return { title: title ?? undefined, description: description ?? undefined, body: trimmed.slice(match[0].length) };
 }
 
 /** Published URL of a page. An _index page is published at its directory. */
@@ -281,9 +293,9 @@ function firstHeading(body: string): string | undefined {
 
 /**
  * The markdown files under root, each with its path from there, in the order of their paths. A file
- * or a directory below root that cannot be read is left out and reported through `warn`.
+ * or a directory below root that cannot be read is left out with a warning.
  */
-function readMarkdownFiles(root: string, warn: (message: string) => void): { rel: string; raw: string }[] {
+function readMarkdownFiles(root: string, log: Pick<Logger, "warn">): { rel: string; raw: string }[] {
   const files: { rel: string; raw: string }[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
@@ -295,9 +307,8 @@ function readMarkdownFiles(root: string, warn: (message: string) => void): { rel
         } else if (entry.endsWith(".md")) {
           files.push({ rel, raw: readFileSync(full, "utf8") });
         }
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        warn(`"${rel}" is left out of the documentation: ${reason}`);
+      } catch (err) {
+        log.warn({ path: rel, err }, "left out of the documentation");
       }
     }
   };
@@ -503,66 +514,55 @@ export class DocsPages {
   }
 }
 
+const serviceLog = createLogger("DocsPages");
+
 /**
- * Reads every markdown page under dir, or returns null when dir is missing or has no page. A page
- * that cannot be read is left out and reported through `warn`, and the others are kept.
+ * Reads every markdown page under dir. A page that cannot be read, or whose front matter is not
+ * valid, is left out with a warning that names it, and the others still load. A directory that is
+ * missing, cannot be read or holds no page gives null and one warning: the service runs without the
+ * documentation rather than not at all.
  */
-export function loadDocsPages(dir: string, warn: (message: string) => void = () => {}): DocsPages | null {
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) return null;
-  const pages = readMarkdownFiles(dir, warn).map(({ rel, raw }) => {
-    const { title, description, body } = parseFrontMatter(stripAsfHeader(raw));
-    const path = rel.slice(0, -".md".length);
-    const cleaned = stripShortcodes(body);
-    return {
-      path,
-      // A heading inside a comment is no title, as it is no section.
-      title: title ?? firstHeading(dropHtmlNoise(cleaned)) ?? path,
-      description: description ?? "",
-      body: cleaned,
-    };
-  });
-  return pages.length === 0 ? null : new DocsPages(pages);
+export function loadDocsPages(dir: string, log: Pick<Logger, "warn"> = serviceLog): DocsPages | null {
+  try {
+    const pages: { path: string; title: string; description: string; body: string }[] = [];
+    for (const { rel, raw } of readMarkdownFiles(dir, log)) {
+      try {
+        const { title, description, body } = parseFrontMatter(stripAsfHeader(raw));
+        const path = rel.slice(0, -".md".length);
+        const cleaned = stripShortcodes(body);
+        // A heading inside a comment is no title, as it is no section.
+        pages.push({
+          path,
+          title: title ?? firstHeading(dropHtmlNoise(cleaned)) ?? path,
+          description: description ?? "",
+          body: cleaned,
+        });
+      } catch (err) {
+        log.warn({ path: rel, err }, "left out of the documentation");
+      }
+    }
+    if (pages.length > 0) return new DocsPages(pages);
+    log.warn({ dir }, "no documentation page found");
+  } catch (err) {
+    log.warn({ dir, err }, "cannot read the documentation directory");
+  }
+  return null;
 }
 
-/** What getDocsPages logs with: the two methods of the service's logger that it calls. */
-interface DocsLog {
-  warn(message: string): void;
-  info(fields: object, message: string): void;
-}
-
-const serviceLog: DocsLog = createLogger("DocsPages");
-
-let docsDir = env.TEXERA_DOCS_DIR;
-let log = serviceLog;
 let sharedPages: DocsPages | null | undefined;
 
 /**
- * The pages under TEXERA_DOCS_DIR, read once per process and shared by every agent. A page that
- * cannot be read is left out with a warning. Null when the directory is missing, holds no page or
- * cannot be read: the service then runs without the documentation rather than not at all, and says
- * so once in its log.
+ * The pages under TEXERA_DOCS_DIR, read once per process. The service reads them when it starts, so
+ * a page that is left out, or documentation that is missing, is in the startup log. The pages do
+ * not change while the service runs, so every agent gets the same ones. Null when there are none:
+ * an agent then has no `read_doc` tool and does not list the texera-docs skill.
  */
 export function getDocsPages(): DocsPages | null {
   if (sharedPages === undefined) {
-    sharedPages = null;
-    try {
-      sharedPages = loadDocsPages(docsDir, message => log.warn(message));
-      if (sharedPages) log.info({ dir: docsDir, pages: sharedPages.pages().length }, "documentation loaded");
-      else log.warn(`No documentation page found in ${docsDir}: the agent cannot read the documentation.`);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      log.warn(`Cannot read the documentation in ${docsDir}: ${reason}`);
+    sharedPages = loadDocsPages(env.TEXERA_DOCS_DIR);
+    if (sharedPages) {
+      serviceLog.info({ dir: env.TEXERA_DOCS_DIR, pages: sharedPages.pages().length }, "documentation loaded");
     }
   }
   return sharedPages;
-}
-
-/**
- * Test-only: forgets the pages read so far, and reads the next ones from `dir`. A test that checks
- * what is logged passes its own `logger`.
- */
-export function _resetDocsPagesForTests(dir: string = env.TEXERA_DOCS_DIR, logger: DocsLog = serviceLog): void {
-  docsDir = dir;
-  log = logger;
-  sharedPages = undefined;
 }

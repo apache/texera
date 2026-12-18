@@ -54,14 +54,13 @@ describe("buildSystemPrompt", () => {
 
   test("ends with the Skills section: how to load a skill, then one line per shipped skill, by name", () => {
     const skills = getSkills();
-    expect(skills.map(skill => skill.name)).toEqual(["python-udf", "r-udf"]);
+    expect(skills.length).toBeGreaterThan(0);
     const section = prompt.slice(prompt.indexOf("## Skills\n"));
     expect(section).toBe(
       "## Skills\n\n" +
         "A skill is a guide for one kind of task. When a task matches a skill's line below, call `load_skill` " +
         "with its name before you act; the guide then stays in the conversation, so load each skill once.\n" +
-        `- python-udf: ${skills[0].description}\n` +
-        `- r-udf: ${skills[1].description}\n`
+        skills.map(skill => `- ${skill.name}: ${skill.description}\n`).join("")
     );
     expect(section).toContain("- python-udf: How to write the code of a Python UDF operator");
     expect(section).toContain("- r-udf: How to write the code of an R UDF operator");
@@ -104,7 +103,7 @@ describe("buildSystemPrompt", () => {
     expect(bare).toEndWith("types you have not used yet.\n");
   });
 
-  test("holds no principle that sends the model to documentation, which no tool loads", () => {
+  test("holds no principle that sends the model to documentation, which the texera-docs skill does", () => {
     expect(prompt).not.toContain("Read documentation first");
     expect(prompt).not.toMatch(/load documentation/i);
     // No principle stands in for it: the Skills section itself says when to load a skill.

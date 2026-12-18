@@ -39,9 +39,12 @@ const QUESTIONS_FILE = "agent-service/src/agent/docs-questions.json";
 
 const OPERATORS_DIR = "reference/operators";
 
-const pages = loadDocsPages(REPO_DOCS_DIR)!;
-const { skills, problems } = loadSkills(SHIPPED_SKILLS_DIR);
-const skill = skills.find(candidate => candidate.name === "texera-docs")!;
+/** What the two loaders warn of: a page or a skill that is left out. */
+const warned: unknown[][] = [];
+const log = { warn: (...line: unknown[]) => void warned.push(line) };
+
+const pages = loadDocsPages(REPO_DOCS_DIR, log)!;
+const skill = loadSkills(SHIPPED_SKILLS_DIR, log).find(candidate => candidate.name === "texera-docs")!;
 
 /** What `read_doc` takes besides a path: the skill may name these in backticks, and nothing else. */
 const readDocArguments = Object.keys((createReadDocTool(pages) as any).inputSchema.shape);
@@ -66,8 +69,8 @@ function failWith(todo: string[]): void {
 }
 
 describe("the texera-docs skill", () => {
-  test("loads as a valid skill, and says when to load it", () => {
-    expect(problems).toEqual([]);
+  test("loads as a valid skill from pages that all load, and says when to load it", () => {
+    expect(warned).toEqual([]);
     expect(skill.description).toContain("Texera documentation");
     expect(skill.description).toContain(
       "Load it before you answer a question about how Texera, one of its features or an operator works or is used"

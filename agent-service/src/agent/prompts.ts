@@ -77,8 +77,9 @@ Operator types are not listed in this prompt; two tools describe them.
 `;
 
 /**
- * The system prompt. It is the same for every agent and every Texera: what an operator type is and
- * takes comes from the operator tools, so the prompt does not grow with the number of types.
+ * The system prompt. Before its Skills section it is the same for every agent and every Texera: what
+ * an operator type is and takes comes from the operator tools, so the prompt does not grow with the
+ * number of types.
  *
  * It ends with one line per skill, the skill's name and description, in the order given. A skill's
  * guide is not in the prompt: the model loads it with `load_skill` when a task needs it. With no

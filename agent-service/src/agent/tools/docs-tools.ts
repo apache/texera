@@ -27,6 +27,9 @@ import { createErrorResult, createToolResult } from "./tools-utility";
 
 export const TOOL_NAME_READ_DOC = "read_doc";
 
+/** The skill that lists the pages and says how to answer from them. It is a guide to `read_doc`. */
+export const DOCS_SKILL_NAME = "texera-docs";
+
 /**
  * Largest text one `read_doc` call returns. The rest is read by calling again with the offset the
  * last line gives. A result stays in the conversation and is sent again with every later model call.

@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -30,16 +30,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EnvSchema } from "../config/env";
-import {
-  DOCS_SITE_BASE,
-  DocsPages,
-  _resetDocsPagesForTests,
-  cutText,
-  getDocsPages,
-  loadDocsPages,
-  resolveDocLinks,
-} from "./docs-pages";
+import { env, EnvSchema } from "../config/env";
+import { DOCS_SITE_BASE, DocsPages, cutText, getDocsPages, loadDocsPages, resolveDocLinks } from "./docs-pages";
 
 const ASF_HEADER = `<!--
   ~ Licensed to the Apache Software Foundation (ASF) under one
@@ -223,18 +215,39 @@ describe("cutText", () => {
   });
 });
 
+/** A logger that keeps what a loader warns with it, as [fields, message]. */
+const recordingLog = () => {
+  const warned: unknown[][] = [];
+  return { warned, warn: (...line: unknown[]) => void warned.push(line) };
+};
+
 describe("loadDocsPages", () => {
-  test("returns null for a missing directory", () => {
-    expect(loadDocsPages(join(docsDir, "does-not-exist"))).toBeNull();
+  test("gives null and one warning with the error for a missing directory", () => {
+    const missing = join(docsDir, "does-not-exist");
+    const log = recordingLog();
+    expect(loadDocsPages(missing, log)).toBeNull();
+    expect(log.warned).toEqual([[{ dir: missing, err: expect.any(Error) }, "cannot read the documentation directory"]]);
+    expect((log.warned[0][0] as { err: NodeJS.ErrnoException }).err.code).toBe("ENOENT");
   });
 
-  test("returns null for a path that is a file and for a folder without markdown pages", () => {
-    expect(loadDocsPages(join(docsDir, "reference", "notes.txt"))).toBeNull();
+  test("answers a path that is a file the same way", () => {
+    const file = join(docsDir, "reference", "notes.txt");
+    const log = recordingLog();
+    expect(loadDocsPages(file, log)).toBeNull();
+    expect(log.warned).toEqual([[{ dir: file, err: expect.any(Error) }, "cannot read the documentation directory"]]);
+  });
+
+  test("gives null and one warning for a folder without a markdown page", () => {
     const empty = mkdtempSync(join(tmpdir(), "texera-docs-empty-"));
     try {
-      expect(loadDocsPages(empty)).toBeNull();
+      const log = recordingLog();
+      expect(loadDocsPages(empty, log)).toBeNull();
       writeFileSync(join(empty, "readme.txt"), "not markdown");
-      expect(loadDocsPages(empty)).toBeNull();
+      expect(loadDocsPages(empty, log)).toBeNull();
+      expect(log.warned).toEqual([
+        [{ dir: empty }, "no documentation page found"],
+        [{ dir: empty }, "no documentation page found"],
+      ]);
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }
@@ -286,12 +299,62 @@ describe("loadDocsPages", () => {
         if ((error as NodeJS.ErrnoException).code === "EPERM") return;
         throw error;
       }
-      const warned: string[] = [];
-      const loaded = loadDocsPages(dir, message => void warned.push(message))!;
+      const log = recordingLog();
+      const loaded = loadDocsPages(dir, log)!;
       expect(loaded.pages().map(p => p.path)).toEqual(["a"]);
-      expect(warned).toHaveLength(1);
-      expect(warned[0]).toStartWith('"dangling.md" is left out of the documentation: ');
-      expect(warned[0]).toContain("ENOENT");
+      expect(log.warned).toEqual([[{ path: "dangling.md", err: expect.any(Error) }, "left out of the documentation"]]);
+      expect((log.warned[0][0] as { err: NodeJS.ErrnoException }).err.code).toBe("ENOENT");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("leaves out a page whose front matter is not valid, says why, and keeps the others", () => {
+    const dir = mkdtempSync(join(tmpdir(), "texera-docs-front-matter-"));
+    try {
+      writeFileSync(join(dir, "good.md"), "---\ntitle: Good\n---\ntext");
+      writeFileSync(join(dir, "not-yaml.md"), '---\ntitle: "unclosed\n---\ntext');
+      writeFileSync(join(dir, "not-a-mapping.md"), "---\n- one\n- two\n---\ntext");
+      writeFileSync(join(dir, "title-list.md"), "---\ntitle: [a, b]\n---\ntext");
+      const log = recordingLog();
+      expect(
+        loadDocsPages(dir, log)!
+          .pages()
+          .map(p => p.path)
+      ).toEqual(["good"]);
+      // In the order of their paths. Why a page is left out is in the error, which the log carries whole.
+      const leftOut = log.warned.map(([fields, message]) => {
+        expect(message).toBe("left out of the documentation");
+        const { path, err } = fields as { path: string; err: Error };
+        expect(err.message).toStartWith("the front matter is not valid");
+        return path;
+      });
+      expect(leftOut).toEqual(["not-a-mapping.md", "not-yaml.md", "title-list.md"]);
+      // A field that is wrong is named.
+      expect((log.warned[2][0] as { err: Error }).err.message).toContain("title");
+      // The YAML parser's own error comes along as the cause.
+      const notYaml = (log.warned[1][0] as { err: Error }).err;
+      expect(notYaml.cause).toBeInstanceOf(Error);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reads the front matter as YAML: any way to write text, a number as text, a key without a value as absent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "texera-docs-yaml-"));
+    try {
+      writeFileSync(join(dir, "a.md"), "---\ntitle: 'It''s here'\ndescription: |\n  line one\n  line two\n---\ntext");
+      writeFileSync(
+        join(dir, "b.md"),
+        "---\ntitle: 2026\ndescription: plain # a comment\nweight: 10\ntags: [x]\n---\ntext"
+      );
+      writeFileSync(join(dir, "c.md"), "---\ntitle:\ndescription:\n---\n# From the heading\ntext");
+      const loaded = loadDocsPages(dir, recordingLog())!;
+      expect(loaded.pages()).toEqual([
+        { path: "a", title: "It's here", description: "line one line two" },
+        { path: "b", title: "2026", description: "plain" },
+        { path: "c", title: "From the heading", description: "" },
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1125,104 +1188,9 @@ describe("DocsPages — links and paths", () => {
   });
 });
 
-describe("getDocsPages", () => {
-  const scratch: string[] = [];
-  const tempDir = (): string => {
-    const dir = mkdtempSync(join(tmpdir(), "texera-docs-shared-"));
-    scratch.push(dir);
-    return dir;
-  };
-
-  afterEach(() => {
-    // Back to TEXERA_DOCS_DIR, which every other spec in the process reads.
-    _resetDocsPagesForTests();
-    for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** A logger that keeps what getDocsPages logs with it. */
-  const recordingLog = () => {
-    const warned: string[] = [];
-    const informed: unknown[][] = [];
-    return {
-      warned,
-      informed,
-      warn: (message: string) => void warned.push(message),
-      info: (...line: unknown[]) => void informed.push(line),
-    };
-  };
-
-  test("reads the repository's docs folder when TEXERA_DOCS_DIR is not set", () => {
-    const dir = EnvSchema.parse({}).TEXERA_DOCS_DIR;
-    // The folder next to agent-service, wherever the service is started from.
-    expect(existsSync(join(dir, "overview.md"))).toBe(true);
-    expect(existsSync(join(dir, "..", "agent-service", "package.json"))).toBe(true);
-    expect(EnvSchema.parse({ TEXERA_DOCS_DIR: "/somewhere/else" }).TEXERA_DOCS_DIR).toBe("/somewhere/else");
-    // An empty value, as `TEXERA_DOCS_DIR=` in a .env file gives, counts as unset.
-    expect(EnvSchema.parse({ TEXERA_DOCS_DIR: "" }).TEXERA_DOCS_DIR).toBe(dir);
-    _resetDocsPagesForTests(dir);
-    expect(getDocsPages()?.resolve("overview")).toBe("overview");
-  });
-
-  test("reads the folder once, so every agent in the process gets the same pages", () => {
-    const dir = tempDir();
-    writeFileSync(join(dir, "a.md"), "# A\ntext");
-    writeFileSync(join(dir, "b.md"), "# B\ntext");
-    const log = recordingLog();
-    _resetDocsPagesForTests(dir, log);
-    const pages = getDocsPages();
-    expect(pages?.pages().map(page => page.path)).toEqual(["a", "b"]);
-    // A page added while the service runs is not read: the skill and the tool keep agreeing.
-    writeFileSync(join(dir, "c.md"), "# C\ntext");
-    expect(getDocsPages()).toBe(pages);
-    expect(log.informed).toEqual([[{ dir, pages: 2 }, "documentation loaded"]]);
-    expect(log.warned).toEqual([]);
-    _resetDocsPagesForTests(dir);
-    expect(getDocsPages()?.pages()).toHaveLength(3);
-  });
-
-  test("gives null and warns once for a folder that is missing", () => {
-    const dir = join(tempDir(), "missing");
-    const log = recordingLog();
-    _resetDocsPagesForTests(dir, log);
-    expect(getDocsPages()).toBeNull();
-    expect(getDocsPages()).toBeNull();
-    expect(log.warned).toEqual([`No documentation page found in ${dir}: the agent cannot read the documentation.`]);
-    expect(log.informed).toEqual([]);
-  });
-
-  test("gives null and warns for a folder without a markdown page", () => {
-    const dir = tempDir();
-    writeFileSync(join(dir, "notes.txt"), "not markdown");
-    const log = recordingLog();
-    _resetDocsPagesForTests(dir, log);
-    expect(getDocsPages()).toBeNull();
-    expect(log.warned).toEqual([`No documentation page found in ${dir}: the agent cannot read the documentation.`]);
-  });
-
-  test("warns of a page that cannot be read and gives the others", () => {
-    const dir = tempDir();
-    writeFileSync(join(dir, "a.md"), "# A\ntext");
-    try {
-      symlinkSync(join(dir, "does-not-exist"), join(dir, "dangling.md"));
-    } catch (error) {
-      // Windows without the privilege to create links: there is nothing to check.
-      if ((error as NodeJS.ErrnoException).code === "EPERM") return;
-      throw error;
-    }
-    const log = recordingLog();
-    _resetDocsPagesForTests(dir, log);
-    expect(
-      getDocsPages()
-        ?.pages()
-        .map(page => page.path)
-    ).toEqual(["a"]);
-    expect(log.warned).toHaveLength(1);
-    expect(log.warned[0]).toStartWith('"dangling.md" is left out of the documentation: ');
-    expect(log.informed).toEqual([[{ dir, pages: 1 }, "documentation loaded"]]);
-  });
-
-  test("gives null, warns once with the error and does not throw, when the folder cannot be read", () => {
-    const dir = tempDir();
+describe("loadDocsPages — a folder that cannot be read", () => {
+  test("gives null, warns once with the error and does not throw", () => {
+    const dir = mkdtempSync(join(tmpdir(), "texera-docs-locked-"));
     writeFileSync(join(dir, "a.md"), "# A\ntext");
     chmodSync(dir, 0o000);
     try {
@@ -1234,17 +1202,32 @@ describe("getDocsPages", () => {
         // Not readable, as the test needs it.
       }
       const log = recordingLog();
-      _resetDocsPagesForTests(dir, log);
-      expect(getDocsPages()).toBeNull();
-      expect(log.warned).toHaveLength(1);
-      expect(log.warned[0]).toStartWith(`Cannot read the documentation in ${dir}: `);
-
-      // The outcome is kept: mending the folder later does not bring the pages back in this process.
-      chmodSync(dir, 0o700);
-      expect(getDocsPages()).toBeNull();
-      expect(log.warned).toHaveLength(1);
+      expect(loadDocsPages(dir, log)).toBeNull();
+      expect(log.warned).toEqual([[{ dir, err: expect.any(Error) }, "cannot read the documentation directory"]]);
     } finally {
       chmodSync(dir, 0o700);
+      rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("getDocsPages", () => {
+  test("reads the repository's docs folder when TEXERA_DOCS_DIR is not set", () => {
+    const dir = EnvSchema.parse({}).TEXERA_DOCS_DIR;
+    // The folder next to agent-service, wherever the service is started from.
+    expect(existsSync(join(dir, "overview.md"))).toBe(true);
+    expect(existsSync(join(dir, "..", "agent-service", "package.json"))).toBe(true);
+    expect(EnvSchema.parse({ TEXERA_DOCS_DIR: "/somewhere/else" }).TEXERA_DOCS_DIR).toBe("/somewhere/else");
+    // An empty value, as `TEXERA_DOCS_DIR=` in a .env file gives, counts as unset.
+    expect(EnvSchema.parse({ TEXERA_DOCS_DIR: "" }).TEXERA_DOCS_DIR).toBe(dir);
+  });
+
+  test("gives the pages of TEXERA_DOCS_DIR, or null when that folder has none", () => {
+    const expected = loadDocsPages(env.TEXERA_DOCS_DIR, recordingLog());
+    expect(getDocsPages()?.pages() ?? null).toEqual(expected?.pages() ?? null);
+  });
+
+  test("reads the folder once, so every agent in the process gets the same pages", () => {
+    expect(getDocsPages()).toBe(getDocsPages());
   });
 });

@@ -47,6 +47,7 @@ The documentation explains Texera to the people who use it. Answer a question ab
 - `getting-started/run-on-kubernetes`: running on a local Kubernetes with Helm: install, verify, open the UI, troubleshooting, non-root containers, encrypting traffic with Linkerd.
 - `getting-started/AccessLogin`: opening Texera in the browser and signing in with the default admin account.
 - `getting-started/ui-overview`: the user dashboard and its navigation bar: Workflows, Datasets, Quota, Admin.
+- `getting-started/view-operator-results`: looking at operators' results on the canvas after a run: the preview card that opens when the mouse rests on an operator, pinning results in windows side by side, operators with several outputs, turning the preview off.
 - `getting-started/export-workflow-to-python`: exporting a workflow as a pandas script with the toolbar's export as Python script button, what the downloaded zip holds, and running the script on your own computer.
 - `tutorials/_index`: what a tutorial is made of. The tutorials themselves are the `tutorials/` pages that follow.
 - `tutorials/guide-for-how-to-use-texera`: first use: signing in, the dashboard, and the workflow workspace (operator menu, canvas, property editor, result panel).
