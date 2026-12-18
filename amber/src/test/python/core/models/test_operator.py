@@ -1092,8 +1092,8 @@ class TestLoopVariableTextParity:
         [("NaN", "NaN"), ("Infinity", "Infinity"), ("-Infinity", "-Infinity")],
     )
     def test_spells_nan_and_infinity_as_java_does(self, json_value, text):
-        # The JVM's State.fromJson rejects such a message (Jackson's default),
-        # so no JVM operator reads one; the text is Double.toString's.
+        # The JVM's State.fromJson reads these bare tokens as Doubles, so the
+        # text is Double.toString's.
         assert _received(json_value).loop_variable_text("v") == text
 
 
@@ -2049,9 +2049,9 @@ _JVM_SAME_VALUE = [
     ("9223372036854775807", "9.223372036854776e18", True),
     ("9223372036854775807", "9223372036854775806", False),
     ("1e400", "1e401", True),
-    # Not generated on the JVM, whose State.fromJson rejects the bare NaN
-    # Python writes: these rows follow State.sameValue, with which
-    # StateReferenceBinding.write takes two NaNs for one value.
+    # The JVM reads the bare NaN Python writes as a Double NaN: these rows
+    # follow State.sameValue, with which StateReferenceBinding.write takes
+    # two NaNs for one value.
     ("NaN", "NaN", True),
     ("NaN", "0.25", False),
     ("0.25", "NaN", False),

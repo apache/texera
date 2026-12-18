@@ -54,7 +54,7 @@ abstract class ScheduleGenerator(
       plan: RegionPlan,
       maxConcurrentRegions: Int = ApplicationConfig.maxConcurrentRegions
   ): Schedule = {
-    val loops = plan.loopIterations
+    val loops = plan.loopIterations(physicalPlan.loops)
     val regionPlan = plan.withLoopBarriers(loops)
     val inDegree = mutable.Map.empty[RegionIdentity, Int]
     regionPlan.topologicalIterator().foreach { rid =>

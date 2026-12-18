@@ -1117,7 +1117,7 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "emit_state",
-            lambda state, loop_counter, *_: [
+            lambda state, loop_counter, *_, content=None: [
                 (mock_data_output_channel.to_worker_id, StateFrame(state))
             ],
         )
@@ -1264,7 +1264,7 @@ class TestMainLoop:
     def _capture_saved_states(self, main_loop, monkeypatch, output_channel=None):
         saved_states: list[State] = []
 
-        def emit_state(state, loop_counter, *_):
+        def emit_state(state, loop_counter, *_, content=None):
             if output_channel is None:
                 return []
             return [(output_channel.to_worker_id, StateFrame(state))]
@@ -1274,7 +1274,7 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "save_state_to_storage_if_needed",
-            lambda state, loop_counter, *_: saved_states.append(state),
+            lambda state, loop_counter, *_, content=None: saved_states.append(state),
         )
         return saved_states
 
@@ -1634,7 +1634,7 @@ class TestMainLoop:
         forwarded: DataElement = output_queue.get()
         assert forwarded.tag == mock_data_output_channel
         assert forwarded.payload == StateFrame(
-            State({"i": 2}), loop_counter=0, loop_start_id="loop-1"
+            State({"i": 2}), loop_counter=0, loop_start_id="loop-1", content='{"i":2}'
         )
         output: DataElement = output_queue.get()
         assert output.tag == mock_data_output_channel
@@ -1708,7 +1708,7 @@ class TestMainLoop:
         forwarded: DataElement = output_queue.get()
         assert forwarded.tag == mock_data_output_channel
         assert forwarded.payload == StateFrame(
-            State({"i": 1}), loop_counter=1, loop_start_id="outer"
+            State({"i": 1}), loop_counter=1, loop_start_id="outer", content='{"i":1}'
         )
         rows = []
         for _ in range(2):
@@ -2286,6 +2286,34 @@ class TestMainLoop:
         assert "not JSON serializable" in error.title
 
     @pytest.mark.timeout(2)
+    def test_emit_and_save_state_reports_a_value_json_cannot_hold_before_sending_it(
+        self, main_loop, monkeypatch, console_msgs, pauses
+    ):
+        # Over a pipelined link the state goes to the network sender's thread,
+        # which serializes it there and would end on a value JSON cannot hold.
+        # The value must be reported on this thread instead, and nothing sent.
+        sent = []
+        monkeypatch.setattr(
+            main_loop.context.output_manager,
+            "emit_state",
+            lambda *a, **k: [("receiver", "state frame")],
+        )
+        monkeypatch.setattr(main_loop, "_emit_batches", sent.extend)
+        monkeypatch.setattr(
+            main_loop.context.output_manager,
+            "save_state_to_storage_if_needed",
+            lambda *a, **k: None,
+        )
+
+        main_loop._emit_and_save_state(State({"weights": object()}), 0, "")
+
+        assert sent == []
+        assert main_loop.context.exception_manager.has_exception()
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
+        error = self._only_error(console_msgs)
+        assert "State value of type object is not JSON serializable" in error.title
+
+    @pytest.mark.timeout(2)
     def test_end_channel_holds_region_when_state_emit_fails(
         self, main_loop, monkeypatch
     ):
@@ -2353,14 +2381,14 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "emit_state",
-            lambda state, loop_counter, loop_start_id="": (
+            lambda state, loop_counter, loop_start_id="", content=None: (
                 emitted.append((state, loop_counter, loop_start_id)) or []
             ),
         )
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "save_state_to_storage_if_needed",
-            lambda state, loop_counter, loop_start_id="": None,
+            lambda state, loop_counter, loop_start_id="", content=None: None,
         )
         if no_output_state:
             monkeypatch.setattr(
@@ -2880,7 +2908,7 @@ class TestMainLoop:
             monkeypatch.setattr(
                 runtime.context.output_manager,
                 "emit_state",
-                lambda state, depth, owner: sent.append(
+                lambda state, depth, owner, content=None: sent.append(
                     self._off_the_wire(StateFrame(state, depth, owner))
                 )
                 or [],
@@ -2888,7 +2916,7 @@ class TestMainLoop:
             monkeypatch.setattr(
                 runtime.context.output_manager,
                 "save_state_to_storage_if_needed",
-                lambda state, depth, owner: None,
+                lambda state, depth, owner, content=None: None,
             )
             self._run_operator_on(runtime, executor, monkeypatch)
             channel = self._register_input_port(
@@ -2943,12 +2971,12 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "emit_state",
-            lambda state, depth, owner: sent.append(dict(state)) or [],
+            lambda state, depth, owner, content=None: sent.append(dict(state)) or [],
         )
         monkeypatch.setattr(
             main_loop.context.output_manager,
             "save_state_to_storage_if_needed",
-            lambda state, depth, owner: None,
+            lambda state, depth, owner, content=None: None,
         )
         self._run_operator_on(main_loop, executor, monkeypatch)
         channel = self._register_input_port(
@@ -3614,11 +3642,11 @@ class TestMainLoop:
         monkeypatch.setattr(
             output_manager,
             "save_state_to_storage_if_needed",
-            lambda state, depth, owner: stored.append(
+            lambda state, depth, owner, content=None: stored.append(
                 self._off_the_wire(StateFrame(state, depth, owner))
             ),
         )
-        monkeypatch.setattr(output_manager, "emit_state", lambda *args: [])
+        monkeypatch.setattr(output_manager, "emit_state", lambda *args, **kwargs: [])
         variables = {"i": 0, "lr": 8, "__loop_variables__": ["i", "lr"]}
         loop_start = StateFrame(State(variables), 1, "loop")
         added = StateFrame(State({**variables, "half": 4}), 1, "loop")
@@ -3990,7 +4018,7 @@ class TestMainLoop:
             monkeypatch.setattr(
                 runtime.context.output_manager,
                 "emit_state",
-                lambda state, depth, owner: sent.append(
+                lambda state, depth, owner, content=None: sent.append(
                     TestMainLoop._off_the_wire(StateFrame(state, depth, owner))
                 )
                 or [],
@@ -3998,7 +4026,7 @@ class TestMainLoop:
             monkeypatch.setattr(
                 runtime.context.output_manager,
                 "save_state_to_storage_if_needed",
-                lambda state, depth, owner: None,
+                lambda state, depth, owner, content=None: None,
             )
             monkeypatch.setattr(runtime, "_switch_context", lambda: None)
             runtime.context.state_processing_manager.current_output_state = (

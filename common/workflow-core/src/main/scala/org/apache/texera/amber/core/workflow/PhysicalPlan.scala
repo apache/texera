@@ -21,6 +21,7 @@ package org.apache.texera.amber.core.workflow
 
 import com.fasterxml.jackson.annotation.JsonIgnore
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.texera.amber.core.executor.OpExecWithCode
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
@@ -34,7 +35,18 @@ import org.jgrapht.graph.DirectedAcyclicGraph
 import org.jgrapht.traverse.TopologicalOrderIterator
 import org.jgrapht.util.SupplierUtil
 
+import scala.collection.mutable
 import scala.jdk.CollectionConverters.{CollectionHasAsScala, IteratorHasAsScala}
+
+/**
+  * One loop of a physical plan: its Loop Start, the Loop Ends that close it, and the operators of
+  * one iteration, the Loop Start and Loop Ends included.
+  */
+case class PhysicalLoop(
+    start: PhysicalOpIdentity,
+    ends: Set[PhysicalOpIdentity],
+    members: Set[PhysicalOpIdentity]
+)
 
 case class PhysicalPlan(
     operators: Set[PhysicalOp],
@@ -264,7 +276,107 @@ case class PhysicalPlan(
                 )
             }
         }
+      } ++ loopBoundaryLinks
+  }
+
+  /**
+    * The loops of this plan, each with the operators of one iteration. Walking the operators in
+    * topological order from a Loop Start, an operator is inside the loop when a path from the Loop
+    * Start reaches it before the matching Loop End, a side branch that never rejoins Loop End
+    * included. A consumer that any path reaches through the Loop End is outside, and an inner loop
+    * keeps only the operators that are also inside every loop around it. A Loop Start that no Loop
+    * End closes has no loop.
+    */
+  @JsonIgnore
+  @transient lazy val loops: List[PhysicalLoop] = {
+    val starts = operators.filter(_.isLoopStart).map(_.id)
+    if (starts.isEmpty) Nil
+    else {
+      val order = topologicalIterator().toVector
+      val parents = links.groupMap(_.toOpId)(_.fromOpId)
+      val ends = operators.filter(_.isLoopEnd).map(_.id)
+      val blocks = starts.toList.flatMap { start =>
+        val depth = mutable.Map(start -> 1)
+        val exits = mutable.Set.empty[PhysicalOpIdentity]
+        order.dropWhile(_ != start).tail.foreach { id =>
+          val incoming = parents.getOrElse(id, Set.empty).flatMap(depth.get)
+          // Once a path has passed the matching end, its consumers stay outside, even if
+          // another path reaches the same consumer directly from a body operator.
+          if (incoming.contains(0)) depth(id) = 0
+          else if (incoming.nonEmpty) {
+            val delta = if (starts(id)) 1 else if (ends(id)) -1 else 0
+            depth(id) = incoming.max + delta
+            if (depth(id) == 0) exits += id
+          }
+        }
+        Option.when(exits.nonEmpty) {
+          val members = depth.collect { case (id, d) if d > 0 => id }.toSet ++ exits
+          PhysicalLoop(start, exits.toSet, members)
+        }
       }
+      // A side path in an inner loop may join a consumer beyond the outer end. That consumer
+      // is outside both iterations, even when it has no input from the inner end.
+      blocks
+        .map { block =>
+          val enclosing =
+            blocks.filter(parent => parent.start != block.start && parent.members(block.start))
+          val members =
+            enclosing.foldLeft(block.members)((inside, parent) => inside.intersect(parent.members))
+          block.copy(members = members, ends = block.ends.intersect(members))
+        }
+        .filter(_.ends.nonEmpty)
+    }
+  }
+
+  /** The Loop Starts of the loops each operator is inside. */
+  @transient private lazy val loopsAround: Map[PhysicalOpIdentity, Set[PhysicalOpIdentity]] =
+    loops
+      .flatMap(loop => loop.members.map(_ -> loop.start))
+      .groupMap(_._1)(_._2)
+      .map { case (op, loopStarts) => op -> loopStarts.toSet }
+      .withDefaultValue(Set.empty)
+
+  /**
+    * The links a loop needs materialized in any execution mode. Loop Start reads its loop's input
+    * table, and finds its checkpoint, through the storage of the link into it. A region holds the
+    * operators of one set of loops, because the schedule re-runs a whole region for each iteration
+    * of its loops: a link between operators inside different loops, such as one from a source
+    * outside the loop to a body operator, or from a side branch to a consumer past the loop, is
+    * materialized, and the operator outside runs once. Three kinds of body operator could send
+    * rows ahead of a loop state their consumers bind at their first row, so their outputs are
+    * materialized too, and the readers replay the state ahead of the rows: one with an input that
+    * carries none of its loop's state; one whose code sends a state when its input ends
+    * (`produce_state_on_finish`), after the rows it has already sent; and one with several input
+    * links that no port dependency orders, which can get one link's rows before a state another
+    * carries. That last kind reads every input through storage as well, as in a materialized run,
+    * where each link's reader replays its states first.
+    */
+  @transient private lazy val loopBoundaryLinks: Set[PhysicalLink] = {
+    val intoLoopStart = links.filter(link => getOperator(link.toOpId).isLoopStart)
+    val betweenLoops = links.filter(link => loopsAround(link.fromOpId) != loopsAround(link.toOpId))
+    val fedFromOutside = links
+      .filter(link => !loopsAround(link.toOpId).subsetOf(loopsAround(link.fromOpId)))
+      .map(_.toOpId)
+      .filterNot(getOperator(_).isLoopStart)
+    val body = loops.flatMap(_.members).toSet.filter { id =>
+      val op = getOperator(id)
+      !op.isLoopStart && !op.isLoopEnd
+    }
+    val stateOnFinish = body.filter { id =>
+      getOperator(id).opExecInitInfo match {
+        case OpExecWithCode(code, _) =>
+          code.contains("produce_state_on_finish") || code.contains("produceStateOnFinish")
+        case _ => false
+      }
+    }
+    val merging = body.filter { id =>
+      val op = getOperator(id)
+      links.count(link => link.toOpId == id && !op.isInputLinkDependee(link)) > 1
+    }
+    intoLoopStart ++ betweenLoops ++ links.filter(link =>
+      fedFromOutside(link.fromOpId) || stateOnFinish(link.fromOpId) || merging(link.fromOpId) ||
+        merging(link.toOpId)
+    )
   }
 
   @JsonIgnore
