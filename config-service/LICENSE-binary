@@ -220,6 +220,7 @@ Dependencies under the Apache License, Version 2.0
 --------------------------------------------------------------------------------
 
 Scala/Java jars:
+  - com.ethlo.time.itu-1.14.0.jar
   - com.fasterxml.classmate-1.7.0.jar
   - com.fasterxml.jackson.core.jackson-annotations-2.18.8.jar
   - com.fasterxml.jackson.core.jackson-core-2.18.8.jar
@@ -242,6 +243,7 @@ Scala/Java jars:
   - com.google.guava.listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar
   - com.google.j2objc.j2objc-annotations-2.8.jar
   - com.helger.profiler-1.1.1.jar
+  - com.networknt.json-schema-validator-2.0.8.jar
   - com.squareup.okhttp3.okhttp-4.12.0.jar
   - com.squareup.okio.okio-3.6.0.jar
   - com.squareup.okio.okio-jvm-3.6.0.jar

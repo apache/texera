@@ -123,6 +123,13 @@ class DefaultsConfigSpec extends AnyFlatSpec with Matchers {
     ) should not contain "csv_parser_max_columns"
   }
 
+  it should "seed the About page as an empty, management-only row" in {
+    // "" means "no admin page", so config-service serves the default page that ships with the
+    // release. The page is read through /config/pages/about, not the anonymous settings payload.
+    DefaultsConfig.allDefaults.get("about_page") shouldBe Some("")
+    DefaultsConfig.keysUnderSections(Set("gui", "dataset", "model")) should not contain "about_page"
+  }
+
   "DefaultsConfig.keysUnderSections" should "collect the short keys of the requested sections only" in {
     val guiKeys = DefaultsConfig.keysUnderSections(Set("gui"))
     guiKeys should contain allOf ("logo", "mini_logo", "favicon", "hub_enabled")

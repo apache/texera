@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "blocks": [
+    {
+      "type": "content",
+      "config": {
+        "markdown": "# About Texera\n\nApache Texera (Incubating) is an open-source platform for human-AI collaborative data science using visual workflows. It enables analysts to construct, execute, and refine data analysis tasks through an intuitive GUI, assisted by AI agents that understand natural-language instructions. Texera is well-suited for a wide range of applications, including “AI for Science,” by making advanced AI and data science capabilities accessible to a broader community. It can run on a laptop for local use or be deployed in the cloud to support scalable processing of large datasets.\n\n## The platform has the following key features:\n\n- Natural-language data science through AI agents\n- Intuitive GUI-based workflows for data science\n- Real-time collaboration for workflow editing and execution\n- Parallel backend engine for scalable big-data processing\n- Language-agnostic workflow runtime, native support for Python and Java\n- Separation of compute and storage for flexible cloud deployment\n- Runtime debugging and interactive workflow execution\n"
+      }
+    },
+    {
+      "type": "image",
+      "config": {
+        "src": "assets/workflow_gui.png",
+        "alt": "workflow gui screenshot"
+      }
+    },
+    {
+      "type": "content",
+      "config": {
+        "markdown": "## Learn More\n\nTo learn more, please visit [https://texera.apache.org/](https://texera.apache.org/). The [source code](https://github.com/apache/texera) of the platform is available on GitHub.\n"
+      },
+      "layout": {
+        "spaceTop": "s"
+      }
+    }
+  ]
+}
