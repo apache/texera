@@ -380,21 +380,21 @@ class WorkflowVersionResourceSpec
     workflowVersionDao.fetchOneByVid(vid) should not be null
   }
 
-  "insertVersion" should "always create a version for a new workflow" in {
-    WorkflowVersionResource.insertVersion(testWorkflow, insertingNewWorkflow = true)
+  "insertFirstVersion" should "always create a version for a new workflow" in {
+    WorkflowVersionResource.insertFirstVersion(testWorkflow)
     versionCount() shouldBe 1
   }
 
-  it should "create a version only when the content actually changed" in {
-    // unchanged: the passed content equals what is already stored -> empty patch -> no version
-    WorkflowVersionResource.insertVersion(testWorkflow, insertingNewWorkflow = false)
+  "insertVersion" should "create a version only when the content actually changed" in {
+    // unchanged: the incoming content equals the stored row -> empty patch -> no version
+    WorkflowVersionResource.insertVersion(testWorkflow, testWorkflow, getDSLContext)
     versionCount() shouldBe 0
 
     // changed: a different content produces a non-empty patch -> one version
     val edited = new Workflow
     edited.setWid(Integer.valueOf(testWorkflowWid))
     edited.setContent(createWorkflowContent("changed"))
-    WorkflowVersionResource.insertVersion(edited, insertingNewWorkflow = false)
+    WorkflowVersionResource.insertVersion(testWorkflow, edited, getDSLContext)
     versionCount() shouldBe 1
   }
 
@@ -551,10 +551,95 @@ class WorkflowVersionResourceSpec
         version(3, 0L, positional), // latest — important regardless of content
         version(2, TimeUnit.SECONDS.toMillis(1), meaningful), // within the aggregate window
         version(1, TimeUnit.DAYS.toMillis(30), meaningful) // outside it, judged on content
-      )
+      ),
+      Option.empty[Integer]
     )
 
     encoded.map(_.vId) shouldBe List(3, 2, 1)
     encoded.map(_.importance) shouldBe List(true, false, true)
+    encoded.map(_.isCurrentlyPublic) shouldBe List(false, false, false)
+  }
+
+  it should "keep the version on public show visible even when the rules would collapse it" in {
+    val base = 1_700_000_000_000L
+    def version(vid: Int, offsetMillis: Long, content: String): WorkflowVersion = {
+      val v = new WorkflowVersion
+      v.setVid(vid)
+      v.setWid(testWorkflowWid)
+      v.setContent(content)
+      v.setCreationTime(new Timestamp(base - offsetMillis))
+      v
+    }
+
+    val positional = """[{"op":"replace","path":"/operatorPositions/op-1/x","value":5}]"""
+
+    // Version 2 lands inside the aggregation window and carries a positional-only
+    // patch, so both collapsing rules would hide it. Being the published one wins.
+    val encoded = WorkflowVersionResource invokePrivate encodeVersionImportance(
+      List(
+        version(3, 0L, positional),
+        version(2, TimeUnit.SECONDS.toMillis(1), positional),
+        version(1, TimeUnit.SECONDS.toMillis(2), positional)
+      ),
+      Option(Integer.valueOf(2))
+    )
+
+    encoded.map(_.importance) shouldBe List(true, true, false)
+    encoded.map(_.isCurrentlyPublic) shouldBe List(false, true, false)
+  }
+
+  it should "not let a superseded anchor at the head fold the save it was taken from" in {
+    // After unpin the anchor is still the newest row. It is shown, as the newest row always is,
+    // but it opens no folding window: the save seconds older stays visible.
+    val base = 1_700_000_000_000L
+    def version(vid: Int, offsetMillis: Long, content: String): WorkflowVersion = {
+      val v = new WorkflowVersion
+      v.setVid(vid)
+      v.setWid(testWorkflowWid)
+      v.setContent(content)
+      v.setCreationTime(new Timestamp(base - offsetMillis))
+      v
+    }
+    val meaningful = """[{"op":"replace","path":"/operators/op-1/type","value":"Filter"}]"""
+
+    val encoded = WorkflowVersionResource invokePrivate encodeVersionImportance(
+      List(
+        version(3, 0L, WorkflowVersionResource.IDENTITY_PATCH),
+        version(2, TimeUnit.SECONDS.toMillis(5), meaningful)
+      ),
+      Option.empty[Integer]
+    )
+
+    encoded.map(_.importance) shouldBe List(true, true)
+    encoded.map(_.isCurrentlyPublic) shouldBe List(false, false)
+  }
+
+  it should "keep a superseded anchor out of the panel without folding the saves around it" in {
+    // The pin moved on: A2 marks the live copy, S2 is the save it was taken from, A1 is a day
+    // older and no longer anything, and S -- seconds older than A1 -- must stay visible.
+    val base = 1_700_000_000_000L
+    def version(vid: Int, offsetMillis: Long, content: String): WorkflowVersion = {
+      val v = new WorkflowVersion
+      v.setVid(vid)
+      v.setWid(testWorkflowWid)
+      v.setContent(content)
+      v.setCreationTime(new Timestamp(base - offsetMillis))
+      v
+    }
+    val meaningful = """[{"op":"replace","path":"/operators/op-1/type","value":"Filter"}]"""
+    val aDay = TimeUnit.DAYS.toMillis(1)
+
+    val encoded = WorkflowVersionResource invokePrivate encodeVersionImportance(
+      List(
+        version(5, 0L, WorkflowVersionResource.IDENTITY_PATCH), // A2, live
+        version(4, TimeUnit.SECONDS.toMillis(5), meaningful), // S2
+        version(3, aDay, WorkflowVersionResource.IDENTITY_PATCH), // A1, superseded
+        version(2, aDay + TimeUnit.SECONDS.toMillis(5), meaningful) // S
+      ),
+      Option(Integer.valueOf(5))
+    )
+
+    encoded.map(_.importance) shouldBe List(true, true, false, true)
+    encoded.map(_.isCurrentlyPublic) shouldBe List(true, false, false, false)
   }
 }
