@@ -357,6 +357,18 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
     assert(!conf.getBoolean("fs.file.impl.disable.cache", false))
   }
 
+  it should "preserve the absolute Postgres warehouse path for Hadoop and PyIceberg" in {
+    val warehouse = java.nio.file.Path.of("warehouse data", "résultats").toAbsolutePath
+    val location = IcebergUtil.postgresWarehouseLocation(warehouse)
+    assert(new org.apache.hadoop.fs.Path(location).toUri.getPath == warehouse.toUri.getPath)
+    assert(!location.contains("%20"))
+  }
+
+  it should "keep the server name in a network warehouse path" in {
+    val warehouse = java.nio.file.Path.of("""\\localhost\share\warehouse""")
+    assert(IcebergUtil.postgresWarehouseLocation(warehouse) == warehouse.toString)
+  }
+
   it should "create and load tables via createHadoopCatalog in a local warehouse on every platform" in {
     withTempHadoopCatalog("iceberg-local-warehouse", "local_test") { (catalog, warehouse) =>
       // On Windows hosts without a winutils.exe installation, this used to fail with
