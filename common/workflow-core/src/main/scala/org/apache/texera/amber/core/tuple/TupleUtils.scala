@@ -40,6 +40,12 @@ object TupleUtils {
   private val binaryPreviewLeadingBits: Int = 10
   private val binaryPreviewTrailingBits: Int = 3
 
+  /** The data URL prefixes the result panel renders as media (see media-type.util.ts). */
+  private val MediaDataUrlPrefixes = Seq("data:image/", "data:audio/", "data:video/")
+
+  private def isMediaDataUrl(value: String): Boolean =
+    MediaDataUrlPrefixes.exists(value.startsWith)
+
   private def bytesToBinaryString(bytes: Array[Byte]): String =
     bytes
       .map(b =>
@@ -58,11 +64,15 @@ object TupleUtils {
     *
     * @param tuples The collection of Tuples to convert
     * @param isVisualization Whether this is for visualization rendering (affects string truncation)
+    * @param keepMediaDataUrls Whether to leave image, audio and video data URLs whole, for a
+    *                          caller that renders them (Row Details); truncated, they no
+    *                          longer decode
     * @return A List of ObjectNodes containing the JSON representation of the tuples
     */
   def convertTuplesToJson(
       tuples: Iterable[Tuple],
-      isVisualization: Boolean = false
+      isVisualization: Boolean = false,
+      keepMediaDataUrls: Boolean = false
   ): List[ObjectNode] = {
     val maxStringLength = 100
 
@@ -106,7 +116,10 @@ object TupleUtils {
                     }
                   case AttributeType.STRING =>
                     val stringValue = value.asInstanceOf[String]
-                    if (stringValue.length > maxStringLength && !isVisualization)
+                    if (
+                      stringValue.length > maxStringLength && !isVisualization &&
+                      !(keepMediaDataUrls && isMediaDataUrl(stringValue))
+                    )
                       stringValue.take(maxStringLength) + "..."
                     else
                       stringValue
