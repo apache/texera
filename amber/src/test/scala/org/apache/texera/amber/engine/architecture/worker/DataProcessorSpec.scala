@@ -1092,12 +1092,13 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
   }
 
-  "data processor" should "not hold the names processState adds before the worker has output ports" in {
+  "data processor" should "hold the names processState adds before the worker has output ports" in {
     // An operator whose port 1 depends on its port 0, as the If's data port depends on its
-    // Condition port, reads port 0 before it has any output port, so what it sends then reaches no
-    // one, and the names processState adds to a loop's state there are not held: on port 1,
-    // processState may give them another value, which goes on. Here processState reports how often
-    // it ran, as one that reports what the worker has seen so far would.
+    // Condition port, reads port 0 before it has any output port. What it sends then goes on once
+    // it has them, so the names processState adds to a loop's state there are held: on port 1,
+    // processState giving one of them another value fails, naming it, and sends nothing. Here
+    // processState reports how often it ran, as one that reports what the worker has seen so far
+    // would.
     val sent = ArrayBuffer[WorkflowFIFOMessage]()
     val dp = twoInputWorker(sent, executor)
     val loopState = State(Map("i" -> 0L))
@@ -1117,9 +1118,52 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     dp.processDataPayload(dataChannel, StateFrame(loopState, 0L, "loop"))
     dp.outputManager.flush()
 
-    assert(consoleTitles(sent).isEmpty)
+    assert(framesSent(sent).isEmpty)
+    assert(
+      consoleTitles(sent) == List(
+        new IllegalStateException(
+          "processState changed loop variable runs from 1 to 2: a loop's variables must not " +
+            "change inside its body; send the new value under a new name"
+        ).toString
+      )
+    )
+    dp.pauseManager.isPaused shouldBe true
+  }
+
+  "data processor" should "send on a loop's state that reached only the If's Condition port, once its data port's channel starts" in {
+    // Loop Start's state reaches only the If's Condition port, and its data port gets rows from
+    // outside the loop, as a join's probe side may. The If reads the Condition port before it has
+    // any output port. Once it has them, its data port's channel starts, and it sends the state
+    // on, with its loop envelope, to each port's receiver, after the marker and ahead of the rows;
+    // a later channel start sends it no more. Without it, Loop End would get the If's rows but no
+    // state of the loop, and the loop would stop after its first iteration.
+    val ifSent = ArrayBuffer[WorkflowFIFOMessage]()
+    val dp = ifWorker(ifSent)
+    val loopState = StateFrame(State(Map("i" -> 1L, "even" -> false)), 0L, "loop")
+    dp.processDataPayload(conditionChannel, loopState)
+    assert(ifSent.isEmpty)
+    addIfOutputPorts(dp)
+    dp.processECM(dataChannel, startChannelPayload, logManager)
+    dp.processDataPayload(dataChannel, DataFrame(tuples.take(2)))
+    drain(dp)
+    dp.processECM(dataChannel, startChannelPayload, logManager)
+    dp.outputManager.flush()
+
+    assert(consoleTitles(ifSent).isEmpty)
     assert(!dp.pauseManager.isPaused)
-    assert(framesSent(sent) == List(StateFrame(State(Map("i" -> 0L, "runs" -> 2L)), 0L, "loop")))
+    assert(
+      statesTo(ifSent).sortBy(_._1.name) == List(falseReceiver, trueReceiver).map(_ -> loopState)
+    )
+    assert(tuplesTo(ifSent) == tuples.take(2).toList.map(falseReceiver -> _))
+    val payloads = ifSent.map(_.payload)
+    assert(
+      payloads.indexWhere(_.isInstanceOf[EmbeddedControlMessage]) <
+        payloads.indexWhere(_.isInstanceOf[StateFrame])
+    )
+    assert(
+      payloads.lastIndexWhere(_.isInstanceOf[StateFrame]) <
+        payloads.indexWhere(_.isInstanceOf[DataFrame])
+    )
   }
 
   "data processor" should "route an If outside a loop by a state that reached only its Condition port" in {
@@ -1137,6 +1181,25 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
 
     assert(consoleTitles(ifSent).isEmpty)
     assert(!dp.pauseManager.isPaused)
+    assert(tuplesTo(ifSent) == tuples.take(3).toList.map(falseReceiver -> _))
+  }
+
+  "data processor" should "not send on a state without a Loop Start stamp that reached only the If's Condition port" in {
+    // Only a loop's states wait for the output ports, so that Loop End gets them. Outside a loop,
+    // the If's condition goes no further than the If: once it has its output ports and its data
+    // port's channel starts, it sends the tuples to the False port and no state, so an If after it
+    // that reads the same condition name keeps its own route.
+    val ifSent = ArrayBuffer[WorkflowFIFOMessage]()
+    val dp = ifWorker(ifSent)
+    dp.processDataPayload(conditionChannel, StateFrame(State(Map("even" -> false))))
+    addIfOutputPorts(dp)
+    dp.processECM(dataChannel, startChannelPayload, logManager)
+    dp.processDataPayload(dataChannel, DataFrame(tuples.take(3)))
+    drain(dp)
+    dp.outputManager.flush()
+
+    assert(consoleTitles(ifSent).isEmpty)
+    assert(statesTo(ifSent).isEmpty)
     assert(tuplesTo(ifSent) == tuples.take(3).toList.map(falseReceiver -> _))
   }
 

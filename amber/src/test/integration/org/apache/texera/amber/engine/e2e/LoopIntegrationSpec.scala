@@ -1104,6 +1104,39 @@ class LoopIntegrationSpec extends RetryingDatabaseE2ESpec("LoopIntegrationSpec",
     )
   }
 
+  it should "run a loop whose Loop Start feeds only a join's build side, with rows from outside on its probe side" in {
+    // TextInput("1","2") -> LoopStart(i = 0 / table.iloc[i]) -> the HashJoin's build port (0);
+    //   TextInput("1","2"), outside the loop -> its probe port (1), joined on line
+    //   -> LoopEnd(i += 1 / i < len(table)).
+    // The probe port depends on the build port, so the engine runs the build side first, before
+    // the join has any output port, and only there does Loop Start's state reach the join. Each
+    // iteration's row meets its match from outside: "1", then "2". A join that drops the state it
+    // got before it had output ports sends Loop End none, and the loop stops after its first
+    // iteration, with "1" only.
+    val src = textInput("1\n2")
+    val start = loopStart("i = 0", "table.iloc[i]")
+    val outside = textInput("1\n2")
+    val join = new HashJoinOpDesc[String]()
+    join.buildAttributeName = "line"
+    join.probeAttributeName = "line"
+    join.joinType = JoinType.INNER
+    val end = loopEnd("i += 1", "i < len(table)")
+    val lines = runAndGetLines(
+      List(src, start, outside, join, end),
+      List(
+        link(src, start),
+        portLink(start, 0, join, 0),
+        portLink(outside, 0, join, 1),
+        link(join, end)
+      ),
+      end
+    )
+    assert(
+      lines == List("1", "2"),
+      s"the join must send on the state Loop Start sent its build side: got $lines"
+    )
+  }
+
   it should "run a side branch of the body in every iteration, before the next and before Loop End's consumer" in {
     // TextInput("1","2") -> LoopStart(i = 0 / table.iloc[i]) -> Limit -> LoopEnd(i += 1 /
     //   i < len(table)) -> reader; the Limit also feeds Limit -> Limit -> writer, a side branch
