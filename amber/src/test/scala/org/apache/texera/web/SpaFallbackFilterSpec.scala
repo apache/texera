@@ -19,7 +19,14 @@
 
 package org.apache.texera.web
 
-import org.apache.texera.web.SpaFallbackFilter.{contextRelativePath, isAppRoute, IndexPath}
+import org.apache.texera.web.SpaFallbackFilter.{
+  contextRelativePath,
+  indexFor,
+  isAppRoute,
+  isExperimental,
+  ExperimentalIndexPath,
+  IndexPath
+}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -75,6 +82,27 @@ class SpaFallbackFilterSpec extends AnyFlatSpec with Matchers {
     // A dot in a directory name is not an extension.
     isAppRoute("GET", "/v1.2/workflow") shouldBe true
     isAppRoute("GET", "/v1.2/report.csv") shouldBe false
+  }
+
+  "isExperimental" should "take /experimental and the paths under it" in {
+    isExperimental("/experimental") shouldBe true
+    isExperimental("/experimental/") shouldBe true
+    isExperimental("/experimental/workflow/42") shouldBe true
+  }
+
+  it should "leave paths merely starting with its letters, or holding it deeper, to Angular" in {
+    isExperimental("/experimental-x") shouldBe false
+    isExperimental("/experimentals/1") shouldBe false
+    isExperimental("/user/experimental") shouldBe false
+    isExperimental("/") shouldBe false
+  }
+
+  "indexFor" should "answer a React route with the React index, and any other with the Angular index" in {
+    ExperimentalIndexPath shouldBe "/experimental/index.html"
+    indexFor("/experimental") shouldBe ExperimentalIndexPath
+    indexFor("/experimental/workflow/42") shouldBe ExperimentalIndexPath
+    indexFor("/") shouldBe IndexPath
+    indexFor("/experimental-x") shouldBe IndexPath
   }
 
   // --- doFilter wiring, exercised via dependency-free dynamic-proxy doubles ---
@@ -227,6 +255,41 @@ class SpaFallbackFilterSpec extends AnyFlatSpec with Matchers {
     dispatchedTo.toSeq shouldBe Seq(IndexPath)
     forwarded.get() shouldBe true
     chained.get() shouldBe false
+  }
+
+  it should "forward a React route under a context path to the React index" in {
+    val dispatchedTo = mutable.ListBuffer.empty[String]
+    val forwarded = new AtomicBoolean(false)
+    val chained = new AtomicBoolean(false)
+
+    new SpaFallbackFilter().doFilter(
+      httpRequest("GET", "/twitter/experimental/workflow/42", dispatchedTo, forwarded, "/twitter"),
+      httpResponse(),
+      recordingChain(chained)
+    )
+
+    dispatchedTo.toSeq shouldBe Seq(ExperimentalIndexPath)
+    forwarded.get() shouldBe true
+    chained.get() shouldBe false
+  }
+
+  it should "continue the chain for a React file" in {
+    val dispatchedTo = mutable.ListBuffer.empty[String]
+    val chained = new AtomicBoolean(false)
+
+    new SpaFallbackFilter().doFilter(
+      httpRequest(
+        "GET",
+        "/experimental/assets/index-KYlWFcDx.js",
+        dispatchedTo,
+        new AtomicBoolean(false)
+      ),
+      httpResponse(),
+      recordingChain(chained)
+    )
+
+    dispatchedTo shouldBe empty
+    chained.get() shouldBe true
   }
 
   it should "continue the chain for a non-HTTP request" in {
