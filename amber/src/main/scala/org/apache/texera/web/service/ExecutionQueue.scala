@@ -22,7 +22,12 @@ package org.apache.texera.web.service
 import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.subjects.{PublishSubject, Subject}
 
-import java.util.concurrent.{CancellationException, CompletableFuture, Executor}
+import java.util.concurrent.{
+  CancellationException,
+  CompletableFuture,
+  CompletionException,
+  Executor
+}
 import scala.collection.mutable
 
 object ExecutionQueue {
@@ -60,7 +65,9 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   private val waiting = mutable.LinkedHashMap.empty[K, Waiting]
   // Keys with a start under way.
   private val starting = mutable.HashSet.empty[K]
-  // Serialized, since runs leave the line on several threads.
+  // Serialized, since runs leave the line on several threads. One thread at a time runs the
+  // subscribers: a thread that emits while another does queues its emission for that one and
+  // returns at once. So threads that emit while holding a workflow's lock cannot deadlock.
   private val placesMovedSubject: Subject[Unit] = PublishSubject.create[Unit]().toSerialized
 
   /**
@@ -77,8 +84,9 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     *
     * Admitted at once, the run starts on the calling thread, after any start of `key` already under
     * way; otherwise it waits in line. Either way the returned future completes when the run has
-    * started, fails with the reason it could not start, or is cancelled: with
-    * [[ExecutionQueue.Replaced]] when a newer run of `key` replaced it before it started.
+    * started, fails with the reason it could not start (a CancellationException comes in a
+    * CompletionException, which `get` unwraps), or is cancelled: with [[ExecutionQueue.Replaced]]
+    * when a newer run of `key` replaced it before it started.
     */
   def submit(key: K)(start: (() => Unit) => Unit): CompletableFuture[Unit] = {
     val started = new CompletableFuture[Unit]()
@@ -99,8 +107,13 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   /**
     * Takes `key`'s waiting run out of line, or, given `run`, only the run `submit` returned `run`
     * for: a newer run of `key` may have taken its place. False when there is no such run waiting.
+    * `onRemoved` is called once the run is out of line and cancelled, before the line hears of it.
     */
-  def cancel(key: K, run: Option[CompletableFuture[Unit]] = None): Boolean = {
+  def cancel(
+      key: K,
+      run: Option[CompletableFuture[Unit]] = None,
+      onRemoved: () => Unit = () => ()
+  ): Boolean = {
     val removed = synchronized {
       val entry = waiting.get(key).filter(entry => run.forall(_ eq entry.started))
       entry.foreach(_ => waiting.remove(key))
@@ -108,6 +121,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     }
     removed.foreach { entry =>
       entry.started.cancel(false)
+      onRemoved()
       placesMovedSubject.onNext(())
     }
     removed.isDefined
@@ -164,10 +178,15 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
             notifyAll()
           }
         failure match {
-          case None => started.complete(())
+          case None        => started.complete(())
           case Some(error) =>
+            // A CancellationException is wrapped, so that it does not read as the run taken out of
+            // line or replaced; `get` still gives it as the cause.
             try release(key, started)
-            finally started.completeExceptionally(error)
+            finally started.completeExceptionally(
+              if (error.isInstanceOf[CancellationException]) new CompletionException(error)
+              else error
+            )
         }
       } else started.completeExceptionally(new ExecutionQueue.Replaced)
     } finally {
@@ -203,8 +222,9 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     }
     next.foreach {
       case (key, entry) =>
-        placesMovedSubject.onNext(())
-        run(key, entry.start, entry.started)
+        // Started even if a fatal error escapes telling the line: the run holds its slot already.
+        try placesMovedSubject.onNext(())
+        finally run(key, entry.start, entry.started)
     }
   }
 }

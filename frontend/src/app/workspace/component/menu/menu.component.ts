@@ -27,7 +27,7 @@ import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-w
 import { UndoRedoService } from "../../service/undo-redo/undo-redo.service";
 import { ValidationWorkflowService } from "../../service/validation/validation-workflow.service";
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
-import { ExecutionState } from "../../types/execute-workflow.interface";
+import { ExecutionState, queuedLabel } from "../../types/execute-workflow.interface";
 import { HeatmapView } from "../../service/heatmap/heatmap-scoring";
 import { loadPersistedHeatmapView, savePersistedHeatmapView } from "../../service/heatmap/heatmap-overlay-persistence";
 import { WorkflowWebsocketService } from "../../service/workflow-websocket/workflow-websocket.service";
@@ -531,16 +531,13 @@ export class MenuComponent implements OnInit, OnDestroy {
           disable: false,
           onClick: () => this.runWorkflow(),
         };
-      case ExecutionState.Queued: {
-        const run = this.executeWorkflowService.getExecutionState();
+      case ExecutionState.Queued:
         return {
-          // With its place in line, #1 for the run that starts next.
-          text: run.state === ExecutionState.Queued ? `Queued #${run.position}` : "Queued",
+          text: queuedLabel(this.executeWorkflowService.getExecutionState()) ?? "Queued",
           icon: "clock-circle",
           disable: true,
           onClick: () => {},
         };
-      }
       case ExecutionState.Initializing:
         return {
           text: "Submitting",

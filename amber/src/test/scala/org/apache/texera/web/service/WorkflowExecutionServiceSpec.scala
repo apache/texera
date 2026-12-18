@@ -459,6 +459,32 @@ class WorkflowExecutionServiceSpec
     released shouldBe 1
   }
 
+  it should "count a failed run as ended only once its engine has stopped" in {
+    // A FAILED that a callback's error reports leaves the engine running: a kill still has to
+    // reach it, and its slot stays held.
+    val store = new ExecutionStateStore()
+    val service = buildService(store)
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+    store.metadataStore.updateState(_.withState(FAILED))
+
+    service.hasEnded shouldBe false
+    client.shutdown()
+    service.hasEnded shouldBe true
+  }
+
+  it should "count a run as ended once it completes, with its engine still up" in {
+    val store = new ExecutionStateStore()
+    val service = buildService(store)
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+
+    service.hasEnded shouldBe false
+    store.metadataStore.updateState(_.withState(COMPLETED))
+    service.hasEnded shouldBe true
+    client.dispose()
+  }
+
   it should "leave a never-started execution alone on teardown" in {
     // `unsubscribeAll` also runs for an execution that failed to compile, where the client and all
     // four service fields are still null: teardown of that execution must not throw, and its own

@@ -66,6 +66,7 @@ import org.apache.texera.web.WorkflowLifecycleManager
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WebResultUpdateEvent,
+  WorkflowErrorEvent,
   WorkflowQueuedEvent,
   WorkflowStateEvent
 }
@@ -78,9 +79,16 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.{CompletableFuture, ExecutionException}
+import java.util.concurrent.{
+  CancellationException,
+  CompletableFuture,
+  ConcurrentLinkedQueue,
+  ExecutionException
+}
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 import scala.collection.mutable.ArrayBuffer
+import scala.jdk.CollectionConverters._
 
 /**
   * Unit tests for the per-workflow service that outlives a single execution: it owns the
@@ -503,11 +511,60 @@ class WorkflowServiceSpec
   ): CompletableFuture[Unit] =
     service.submitExecution(req, userOpt, new URI("vfs:///session"))
 
-  /** The states among `events`, a run waiting in the queue as "Queued #<its place in line>". */
+  /**
+    * Reads `service`'s place in line on a new thread and returns once it is read. It is sent to
+    * `events` when the returned hold is released.
+    */
+  private def holdPlaceInLine(
+      service: WorkflowService,
+      events: ConcurrentLinkedQueue[TexeraWebSocketEvent]
+  ): (TestThread, Hold) = {
+    val send = new Hold
+    val reader = TestQueues.inThread(service.tellPlaceInLine { place =>
+      send.here()
+      events.add(place)
+    })
+    send.awaitHeld()
+    (reader, send)
+  }
+
+  /**
+    * Kills `service`'s run `waiting` on a new thread, and returns once the run is out of line, before
+    * the kill is told. The kill goes on when the returned hold is released.
+    */
+  private def holdKill(
+      service: WorkflowService,
+      waiting: CompletableFuture[Unit]
+  ): (TestThread, Hold) = {
+    val tell = new Hold
+    // Called on the killer's thread as the run is cancelled.
+    waiting.whenComplete((_: Unit, _: Throwable) => tell.here())
+    val killer = TestQueues.inThread(service.cancelQueuedExecution())
+    tell.awaitHeld()
+    (killer, tell)
+  }
+
+  /** A service in `full`'s queue whose run's start is recorded in `events` as "Started". */
+  private def recordingStarts(
+      id: Long,
+      full: FullQueue,
+      events: ConcurrentLinkedQueue[TexeraWebSocketEvent]
+  ): WorkflowService =
+    new UnfinishedRunWorkflowService(
+      id,
+      full.queue,
+      onStart = () => events.add(WorkflowStateEvent("Started"))
+    )
+
+  /**
+    * The states among `events`, a run waiting in the queue as "Queued #<its place in line>" and a
+    * failure as "Failed".
+    */
   private def states(events: Iterable[TexeraWebSocketEvent]): Seq[String] =
     events.collect {
       case WorkflowStateEvent(state)     => state
       case WorkflowQueuedEvent(position) => s"Queued #$position"
+      case _: WorkflowErrorEvent         => "Failed"
     }.toSeq
 
   private def newExecution(releaseSlot: () => Unit = () => ()): WorkflowExecutionService = {
@@ -848,17 +905,26 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
   }
 
-  it should "put its clean-up off while it has a run waiting in the queue" in {
+  it should "put its clean-up off while it has a run waiting in the queue or starting" in {
     // Cleaning up would drop this service from the registry while the run still waits to start in
-    // it; the run would then execute where no client can reach it. Asked of the service's own
-    // lifecycle manager, so the wiring between the two is pinned too.
-    val service = new UnfinishedRunWorkflowService(12L, new FullQueue().queue)
+    // it, or is starting; the run would then execute where no client can reach it. Asked of the
+    // service's own lifecycle manager, so the wiring between the two is pinned too.
+    val full = new FullQueue
+    val start = new Hold
+    val service = new UnfinishedRunWorkflowService(12L, full.queue, onStart = () => start.here())
     service.lifeCycleManager.hasRunWaiting() shouldBe false
 
     submit(service)
     service.lifeCycleManager.hasRunWaiting() shouldBe true
-
     service.cancelQueuedExecution() shouldBe true
+    service.lifeCycleManager.hasRunWaiting() shouldBe false
+
+    submit(service)
+    val starter = TestQueues.inThread(full.releaseHolder())
+    start.awaitHeld()
+    service.lifeCycleManager.hasRunWaiting() shouldBe true
+    start.release()
+    TestQueues.joinAll(starter)
     service.lifeCycleManager.hasRunWaiting() shouldBe false
   }
 
@@ -873,7 +939,7 @@ class WorkflowServiceSpec
     states(events) shouldBe Seq("Queued #1", "Killed")
   }
 
-  it should "tell a session each place its waiting run moves up to, and none once it starts" in {
+  it should "tell a session each place its waiting run moves up to, and that it left the line" in {
     // Moved up by a run ahead that is cancelled, and by one that leaves the line to start.
     val full = new FullQueue
     val ahead = new UnfinishedRunWorkflowService(17L, full.queue)
@@ -888,12 +954,151 @@ class WorkflowServiceSpec
     behind.executionService.getValue shouldBe null
     states(events) shouldBe Seq("Queued #3", "Queued #2", "Queued #1")
 
-    // Started in the slot `next` frees: it has left the line, so no place is sent for it any more.
+    // Started in the slot `next` frees: it has left the line, which every session is told.
     next.executionService.getValue.executionStateStore.metadataStore
       .updateState(_.withState(COMPLETED))
     full.runStarts()
     behind.executionService.getValue should not be null
-    states(events) shouldBe Seq("Queued #3", "Queued #2", "Queued #1")
+    states(events) shouldBe Seq("Queued #3", "Queued #2", "Queued #1", "Initializing")
+  }
+
+  it should "send a place read before its run was killed ahead of the Killed" in {
+    // Read by a session that opens, or as the line moves, just before the kill. Sent after the
+    // Killed, it would show the run waiting again, and nothing would correct that.
+    val service = new UnfinishedRunWorkflowService(20L, new FullQueue().queue)
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    service.connect(events.add(_))
+    submit(service)
+    val (opening, send) = holdPlaceInLine(service, events)
+
+    val killer = TestQueues.inThreadUntilBlocked(service.cancelQueuedExecution())
+    send.release()
+    TestQueues.joinAll(opening, killer)
+    states(events.asScala) shouldBe Seq("Queued #1", "Queued #1", "Killed")
+  }
+
+  it should "start a run that left the line only once a place read for it has been sent" in {
+    // Sent after the run's first state, the place would show the running run as waiting. The line's
+    // own news of the run leaving can come too late to wait for: here another run's cancellation is
+    // still being told, so that news is only queued behind it.
+    val full = new FullQueue
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    val service = recordingStarts(21L, full, events)
+    val behind = new UnfinishedRunWorkflowService(22L, full.queue)
+    service.connect(events.add(_))
+    Seq(service, behind).foreach(submit(_))
+    val (opening, send) = holdPlaceInLine(service, events)
+
+    val canceller = TestQueues.inThreadUntilBlocked(behind.cancelQueuedExecution())
+    val starter = TestQueues.inThreadUntilBlocked(full.releaseHolder())
+    send.release()
+    TestQueues.joinAll(opening, canceller, starter)
+    states(events.asScala) shouldBe Seq("Queued #1", "Queued #1", "Initializing", "Started")
+  }
+
+  it should "send a killed run's Killed before a newer run of its workflow that waited starts" in {
+    // The newer run waits in line behind the killed one, and a freed slot starts it on another
+    // thread while the kill is still being sent. Started first, it would show as killed.
+    val full = new FullQueue
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    val service = recordingStarts(23L, full, events)
+    val deliver = new Hold
+    service.connect { event =>
+      if (event == WorkflowStateEvent("Killed")) deliver.here()
+      events.add(event)
+    }
+    submit(service)
+    val killer = TestQueues.inThread(service.cancelQueuedExecution())
+    deliver.awaitHeld()
+
+    val resubmitter = TestQueues.inThreadUntilBlocked(submit(service))
+    val starter = TestQueues.inThreadUntilBlocked(full.releaseHolder())
+    deliver.release()
+    TestQueues.joinAll(killer, resubmitter, starter)
+    states(events.asScala) shouldBe Seq("Queued #1", "Killed", "Initializing", "Started")
+  }
+
+  it should "send a killed run's Killed before a newer run of its workflow starts" in {
+    // Started first, the newer run would show as killed while it runs, and Run would replace it.
+    val full = new FullQueue
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    val service = recordingStarts(24L, full, events)
+    service.connect(events.add(_))
+    val waiting = submit(service)
+    // The run has yet to leave the line, so once it is killed a newer run takes the slot at once.
+    full.freeSlot()
+    val (killer, tell) = holdKill(service, waiting)
+
+    val resubmitter = TestQueues.inThreadUntilBlocked(submit(service))
+    tell.release()
+    TestQueues.joinAll(killer, resubmitter)
+    states(events.asScala) shouldBe Seq("Queued #1", "Killed", "Initializing", "Started")
+  }
+
+  it should "send a killed run's Killed before the place of a newer run of its workflow" in {
+    // Sent after that place, the Killed would show the newer run as killed while it waits.
+    val full = new FullQueue
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    val service = new UnfinishedRunWorkflowService(27L, full.queue)
+    service.connect(events.add(_))
+    val (killer, tell) = holdKill(service, submit(service))
+
+    val resubmitter = TestQueues.inThreadUntilBlocked(submit(service))
+    tell.release()
+    TestQueues.joinAll(killer, resubmitter)
+    // The second place is the one the line re-reads as the kill moves it.
+    states(events.asScala) shouldBe Seq("Queued #1", "Killed", "Queued #1", "Queued #1")
+  }
+
+  it should "send a run's failure to start before a newer run of its workflow starts" in {
+    // Sent after the newer run started, the failure would show it as failed while it runs.
+    val full = new FullQueue
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    val starts = new AtomicInteger()
+    val fail = new Hold
+    val newerStarted = new Hold
+    val service = new UnfinishedRunWorkflowService(
+      25L,
+      full.queue,
+      onStart = () =>
+        if (starts.getAndIncrement() == 0) {
+          fail.here()
+          throw new IllegalStateException("the picked warehouse is gone")
+        } else {
+          events.add(WorkflowStateEvent("Started"))
+          newerStarted.release()
+        }
+    )
+    service.connect(events.add(_))
+    val first = submit(service)
+    // Holds the failed run's thread, as a slow one would be, until the newer run has started.
+    first.whenComplete((_: Unit, _: Throwable) => newerStarted.here())
+    val starter = TestQueues.inThread(full.releaseHolder())
+    fail.awaitHeld()
+
+    val resubmitter = TestQueues.inThread(submit(service))
+    TestQueues.awaitWaiting(resubmitter)
+    fail.release()
+    TestQueues.joinAll(starter, resubmitter)
+    states(events.asScala) shouldBe Seq(
+      "Queued #1",
+      "Initializing",
+      "Failed",
+      "Initializing",
+      "Started"
+    )
+  }
+
+  it should "tell a start that fails with a CancellationException as a failure, not a kill" in {
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    val service = new UnfinishedRunWorkflowService(
+      26L,
+      TestQueues.unlimited(),
+      onStart = () => throw new CancellationException("a lookup the start waited for was cancelled")
+    )
+    service.connect(events.add(_))
+    submit(service)
+    states(events.asScala) shouldBe Seq("Initializing", "Failed")
   }
 
   it should "refuse a bad request before it takes over the slot of its running run" in {

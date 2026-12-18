@@ -23,8 +23,9 @@ import com.google.protobuf.timestamp.Timestamp
 import com.typesafe.scalalogging.LazyLogging
 import io.opentelemetry.api.trace.StatusCode
 import io.opentelemetry.context.Context
+import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.disposables.{CompositeDisposable, Disposable}
-import io.reactivex.rxjava3.subjects.{BehaviorSubject, PublishSubject, Subject}
+import io.reactivex.rxjava3.subjects.{BehaviorSubject, PublishSubject}
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
   DocumentNotFoundException,
@@ -51,7 +52,8 @@ import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   FAILED,
-  KILLED
+  KILLED,
+  READY
 }
 import org.apache.texera.amber.engine.common.Utils.aggregatedStateToString
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
@@ -80,7 +82,7 @@ import play.api.libs.json.Json
 
 import java.net.URI
 import java.time.Instant
-import java.util.concurrent.{CancellationException, CompletableFuture, ConcurrentHashMap, Executors}
+import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, Executors}
 import scala.jdk.CollectionConverters.IterableHasAsScala
 import scala.util.control.NonFatal
 
@@ -198,9 +200,7 @@ class WorkflowService(
     s"workflowId=$workflowId",
     cleanUpTimeout,
     () => cleanUp(),
-    // In line, or admitted and still starting: either way the run starts in this workflow's state.
-    // In that order, since a run leaves the line and starts in one step under the queue's lock.
-    hasRunWaiting = () => hasRunInLine || hasStartUnderWay
+    hasRunWaiting = () => hasRunWaiting
   )
 
   private[service] def cleanUp(): Unit = {
@@ -215,14 +215,21 @@ class WorkflowService(
     unsubscribeAll()
   }
 
-  // What becomes of a run before it has an execution whose state stores would tell them, for every
-  // session on this workflow: that it waits in the queue, is killed there, or fails to start.
-  // Serialized, since runs of this workflow are submitted, killed and started on several threads.
-  private[web] val runStartEvents: Subject[TexeraWebSocketEvent] =
-    PublishSubject.create[TexeraWebSocketEvent]().toSerialized
+  // Emitted only by `publish`, under `placeInLineLock`, so threads take turns, and an event has been
+  // handed to every session subscribed when it was emitted once `onNext` returns. The lock is
+  // re-entrant, so a subscriber must not cause a publish on the thread that calls it.
+  private val runStartSubject = PublishSubject.create[TexeraWebSocketEvent]()
 
-  // Held while this workflow's place in line is read and sent, so places reach a session in the
-  // order they were read: one read before the line moved cannot arrive after one read since.
+  /**
+    * What becomes of a run before it has an execution whose state stores would tell them, for every
+    * session on this workflow: that it waits in the queue, is killed there, starts, or fails to.
+    */
+  private[web] val runStartEvents: Observable[TexeraWebSocketEvent] = runStartSubject
+
+  // Held while this workflow's place in line is read and sent, from taking a run of it out of line
+  // until its kill is sent, and while a start or its failure is sent. So none of these reaches a
+  // session after something decided later, a newer place, kill, start or failure, which it would
+  // undo. The execution's own states and the websocket resource's replies go out without it.
   private val placeInLineLock = new Object
   addSubscription(executionQueue.placesMoved.subscribe { _: Unit => publishPlaceInLine() })
 
@@ -232,7 +239,10 @@ class WorkflowService(
       executionQueue.placeInLine(workflowId).foreach(place => send(WorkflowQueuedEvent(place)))
     }
 
-  private def publishPlaceInLine(): Unit = tellPlaceInLine(runStartEvents.onNext)
+  private def publishPlaceInLine(): Unit = tellPlaceInLine(publish)
+
+  private def publish(event: TexeraWebSocketEvent): Unit =
+    placeInLineLock.synchronized(runStartSubject.onNext(event))
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -295,42 +305,47 @@ class WorkflowService(
     // A run that waited starts on another thread; keep it in the caller's trace.
     val callerContext = Context.current()
     val started = executionQueue.submit(workflowId) { release =>
-      // Waits out a place in line being sent, read before this run left the line; sent after the
-      // run's first state, it would show the run as waiting again.
-      placeInLineLock.synchronized(())
+      // Tells every session the run left the line, which nothing else does before the execution's
+      // first state, after the slow part of the start. Under the lock, so after any place in line
+      // read before the run left it, which would show the run as waiting again.
+      publish(WorkflowStateEvent(aggregatedStateToString(READY)))
       val scope = callerContext.makeCurrent()
       try initExecutionService(req, user, sessionUri, release)
-      finally scope.close()
+      catch {
+        // Told while this run still holds its start, so that a newer run of this workflow cannot
+        // start first; and not into the previous run's state stores, which the start tore down.
+        case error: Throwable =>
+          logger.error("a run failed to start", error)
+          publish(WorkflowErrorEvent(Seq(WorkflowService.requestError(error))))
+          throw error
+      } finally scope.close()
     }
     publishPlaceInLine()
-    // Not into the previous run's state stores: the start tore that run down before it failed, so
-    // they no longer forward anything.
-    started.whenComplete { (_: Unit, error: Throwable) =>
-      error match {
-        case null                       =>
-        case _: ExecutionQueue.Replaced => // The run that replaced it tells them about itself.
-        case _: CancellationException =>
-          runStartEvents.onNext(WorkflowStateEvent(aggregatedStateToString(KILLED)))
-        case _ =>
-          logger.error("a run failed to start", error)
-          runStartEvents.onNext(WorkflowErrorEvent(Seq(WorkflowService.requestError(error))))
-      }
-    }
     started
   }
 
-  /** Whether this workflow has a run waiting in line in the queue. */
-  def hasRunInLine: Boolean = executionQueue.isInLine(workflowId)
-
-  /** Whether a run of this workflow left the queue and is starting. */
-  def hasStartUnderWay: Boolean = executionQueue.startUnderWay(workflowId).isDefined
+  /**
+    * Whether a run of this workflow waits in line or is starting: either way it starts in this
+    * workflow's state, after the current execution.
+    */
+  def hasRunWaiting: Boolean =
+    // In that order, since a run leaves the line and starts in one step under the queue's lock.
+    executionQueue.isInLine(workflowId) || executionQueue.startUnderWay(workflowId).isDefined
 
   /**
     * Takes this workflow's waiting run out of the queue, or, given `run`, only the run whose
     * `submitExecution` returned `run`. False when there is no such run waiting.
     */
   def cancelQueuedExecution(run: Option[CompletableFuture[Unit]] = None): Boolean =
-    executionQueue.cancel(workflowId, run)
+    // The kill is told before the line hears of the move, which a newer run's place may follow.
+    // The line tells every workflow under this lock, which cannot deadlock: see placesMovedSubject.
+    placeInLineLock.synchronized {
+      executionQueue.cancel(
+        workflowId,
+        run,
+        onRemoved = () => publish(WorkflowStateEvent(aggregatedStateToString(KILLED)))
+      )
+    }
 
   /**
     * This workflow's execution, once a run of it that left the queue has started, or failed to.

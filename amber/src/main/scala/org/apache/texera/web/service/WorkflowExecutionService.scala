@@ -25,6 +25,7 @@ import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, Workflow
 import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
@@ -71,13 +72,10 @@ class WorkflowExecutionService(
 ) extends SubscriptionManager
     with LazyLogging {
 
-  // Free the run's slot once it ends, however it ends. A FAILED that a callback's error reports
-  // while the engine runs on is no end: the engine still holds its resources.
+  // Free the run's slot once it ends, however it ends.
   addSubscription(
     executionStateStore.metadataStore.getStateObservable
-      .filter((state: ExecutionMetadataStore) =>
-        ExecutionStateStore.isTerminal(state.state) && (state.state != FAILED || engineStopped)
-      )
+      .filter((state: ExecutionMetadataStore) => ends(state.state))
       .firstElement()
       .subscribe((_: ExecutionMetadataStore) => releaseSlot())
   )
@@ -206,6 +204,15 @@ class WorkflowExecutionService(
 
   /** Whether the run's engine has stopped, or never started. */
   private def engineStopped: Boolean = client == null || client.isShutDown
+
+  /**
+    * Whether the run has ended, however it ended. A FAILED that a callback's error reports while
+    * the engine runs on is no end: the engine still holds its resources.
+    */
+  def hasEnded: Boolean = ends(executionStateStore.metadataStore.getState.state)
+
+  private def ends(state: WorkflowAggregatedState): Boolean =
+    ExecutionStateStore.isTerminal(state) && (state != FAILED || engineStopped)
 
   @volatile private var tornDown = false
 

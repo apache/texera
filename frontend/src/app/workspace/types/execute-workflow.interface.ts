@@ -198,3 +198,8 @@ export type ExecutionStateInfo = Readonly<
       errorMessages: ReadonlyArray<WorkflowFatalError>;
     }
 >;
+
+/** "Queued #<place in line>" for a run waiting in the computing unit's queue. */
+export function queuedLabel(info: ExecutionStateInfo): string | undefined {
+  return info.state === ExecutionState.Queued ? `Queued #${info.position}` : undefined;
+}

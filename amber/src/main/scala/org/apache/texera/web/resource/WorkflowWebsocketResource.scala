@@ -129,6 +129,10 @@ class WorkflowWebsocketResource extends LazyLogging {
         case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
         // The run was still waiting in the queue, so there is no execution to kill; the workflow
         // tells every session that the run is killed.
+        case _: WorkflowKillRequest
+            if workflowStateOpt.isDefined && executionStateOpt.forall(_.hasEnded) =>
+        // Nothing waits or runs, as on a second Stop: forwarding would mark a run that has ended as
+        // killed, or fail for want of an execution.
         case other =>
           // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
           // wraps a null execution into Some(null), which walks past the None arm below and NPEs.
@@ -141,13 +145,14 @@ class WorkflowWebsocketResource extends LazyLogging {
       case err: Exception =>
         logger.error("error occurred in websocket", err)
         val errEvt = WorkflowService.requestError(err)
-        // Not into a run that is starting: a frame that never needed it, such as a page read or
-        // another session's refused request, may fail meanwhile, and the start resets its errors.
-        // Not into one that a failed start tore down, whose store forwards nothing.
+        // Not into the execution before a run that waits in line or is starting: a frame that never
+        // needed it, such as a page read or another session's refused request, may fail meanwhile,
+        // and every session would show that run as failed. Not into one that a failed start tore
+        // down, whose store forwards nothing.
         val reportTo = for {
           workflow <- workflowStateOpt
           execution <- workflow.currentExecution
-          if !workflow.hasStartUnderWay && !execution.isTornDown
+          if !workflow.hasRunWaiting && !execution.isTornDown
         } yield execution
         reportTo.foreach(_.executionStateStore.metadataStore.updateState { metadataStore =>
           metadataStore

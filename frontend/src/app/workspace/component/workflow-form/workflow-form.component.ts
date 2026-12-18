@@ -64,7 +64,7 @@ import { WorkflowResultService } from "../../service/workflow-result/workflow-re
 import { ResultRestoreService } from "../../service/workflow-result/result-restore.service";
 import { PanelResizeService } from "../../service/workflow-result/panel-resize/panel-resize.service";
 import { WorkflowWebsocketService } from "../../service/workflow-websocket/workflow-websocket.service";
-import { ExecutionState, ExecutionStateInfo } from "../../types/execute-workflow.interface";
+import { ExecutionState, ExecutionStateInfo, queuedLabel } from "../../types/execute-workflow.interface";
 import { OperatorPredicate, Point } from "../../types/workflow-common.interface";
 import { ComputingUnitSelectionComponent } from "../power-button/computing-unit-selection.component";
 import { PropertyEditorComponent } from "../property-editor/property-editor.component";
@@ -2008,11 +2008,10 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
 
   /** The note under the run button while the run waits in the computing unit's queue, with its place in line. */
   public get queuedNote(): string | undefined {
-    const run = this.executeWorkflowService.getExecutionState();
-    if (run.state !== ExecutionState.Queued) {
+    const queued = queuedLabel(this.executeWorkflowService.getExecutionState());
+    if (queued === undefined) {
       return undefined;
     }
-    const queued = `Queued #${run.position}`;
     // A unit that is going away frees no slot, so promise no start on it.
     return unavailableComputingUnitReason(this.computingUnitStatus) === undefined
       ? `${queued} -- this starts on its own when a slot frees up.`

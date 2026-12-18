@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReferenc
 import java.util.concurrent.{
   CancellationException,
   CompletableFuture,
+  CompletionException,
   ConcurrentLinkedQueue,
-  CountDownLatch,
   ExecutionException,
   Executors,
   RejectedExecutionException,
@@ -66,19 +66,13 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
   /**
     * Starts a run of "w" on a thread of its own, and returns once the run is inside its start, which
-    * goes on until the returned latch is counted down.
+    * goes on until the returned hold is released.
     */
-  private def blockFirstStart(q: ExecutionQueue[String]): (Thread, CountDownLatch) = {
-    val entered = new CountDownLatch(1)
-    val finish = new CountDownLatch(1)
-    val thread = new Thread(() =>
-      q.submit("w") { _ =>
-        entered.countDown()
-        finish.await(10, TimeUnit.SECONDS)
-      }
-    )
+  private def blockFirstStart(q: ExecutionQueue[String]): (Thread, Hold) = {
+    val finish = new Hold
+    val thread = new Thread(() => q.submit("w")(_ => finish.here()))
     thread.start()
-    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    finish.awaitHeld()
     (thread, finish)
   }
 
@@ -200,7 +194,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     TestQueues.awaitWaiting(third)
     started shouldBe empty
 
-    finishFirst.countDown()
+    finishFirst.release()
     Seq(first, second, third).foreach(_.join(10000))
     started.asScala.toSeq shouldBe Seq("third")
     an[ExecutionQueue.Replaced] should be thrownBy secondFuture.get.get(10, TimeUnit.SECONDS)
@@ -223,7 +217,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     TestQueues.awaitWaiting(second)
 
     second.interrupt()
-    finishFirst.countDown()
+    finishFirst.release()
     Seq(first, second).foreach(_.join(10000))
 
     secondStarted.get shouldBe true
@@ -377,6 +371,29 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     moves shouldBe 2
   }
 
+  it should "start the run that leaves the line even if telling the line of it fails fatally" in {
+    // The run holds its slot by then, and would hold it for good.
+    val (q, executor, runs) = queue(limit = 1)
+    Seq("a", "b").foreach(name => q.submit(name)(runs.start(name)))
+    q.placesMoved.subscribe { _: Unit => throw new LinkageError("telling the line failed") }
+
+    runs.finish("a")
+    a[LinkageError] should be thrownBy executor.runAll()
+    runs.started shouldBe Seq("a", "b")
+  }
+
+  it should "call back on a run it takes out of line, before the line hears of it" in {
+    val (q, _, runs) = queue(limit = 1)
+    q.submit("a")(runs.start("a"))
+    val b = q.submit("b")(runs.start("b"))
+    val heard = mutable.ArrayBuffer.empty[String]
+    q.placesMoved.subscribe { _: Unit => heard += "moved" }
+
+    q.cancel("b", onRemoved = () => heard += s"removed, cancelled: ${b.isCancelled}") shouldBe true
+    q.cancel("b", onRemoved = () => heard += "removed again") shouldBe false
+    heard shouldBe Seq("removed, cancelled: true", "moved")
+  }
+
   it should "move no place when a run joins the line or a newer run takes its place" in {
     // Neither moves a run already in line, so those runs need not hear about it.
     val (q, _, runs) = queue(limit = 1)
@@ -418,6 +435,23 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
     q.submit("b")(runs.start("b")).isDone shouldBe true
     runs.started shouldBe Seq("b")
+  }
+
+  it should "fail, not cancel, the future of a run whose start throws a CancellationException" in {
+    val (q, _, _) = queue(limit = 1)
+
+    val a = q.submit("a")(_ => throw new CancellationException("a lookup was cancelled"))
+    a.isCancelled shouldBe false
+    intercept[ExecutionException](a.get()).getCause.getMessage shouldBe "a lookup was cancelled"
+  }
+
+  it should "give the cause of a start that throws a CompletionException, not the wrapper" in {
+    val (q, _, _) = queue(limit = 1)
+
+    val a = q.submit("a")(_ =>
+      throw new CompletionException(new IllegalStateException("the warehouse is gone"))
+    )
+    intercept[ExecutionException](a.get()).getCause.getMessage shouldBe "the warehouse is gone"
   }
 
   it should "free the slot of a run that fails to start after waiting, and fail its future" in {

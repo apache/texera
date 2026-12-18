@@ -597,6 +597,11 @@ describe("ExecuteWorkflowService", () => {
     });
   });
 
+  it("handleExecutionEvent ignores a Queued state that comes without a place in line", () => {
+    const result = service.handleExecutionEvent({ type: "WorkflowStateEvent", state: ExecutionState.Queued });
+    expect(result).toBeUndefined();
+  });
+
   it("handleExecutionEvent passes through other workflow states", () => {
     const result = service.handleExecutionEvent({ type: "WorkflowStateEvent", state: ExecutionState.Running });
     expect(result).toEqual({ state: ExecutionState.Running });

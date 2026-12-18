@@ -687,6 +687,16 @@ describe("MenuComponent", () => {
       expect(runSpy).not.toHaveBeenCalled();
     });
 
+    it("shows a run waiting in the queue as 'Queued' once its place in line is gone", () => {
+      connected();
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({ state: ExecutionState.Uninitialized });
+      component.executionState = ExecutionState.Queued;
+
+      const behavior = component.getRunButtonBehavior();
+
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued", "clock-circle", true]);
+    });
+
     it("falls back to 'Run' for a state the switch does not list", () => {
       connected();
       const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
