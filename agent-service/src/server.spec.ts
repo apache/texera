@@ -19,6 +19,7 @@
 
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { buildApp, start, resolveAgentName, _resetAgentStoreForTests, _getAgentForTests } from "./server";
+import * as skillsModule from "./agent/skills";
 import { TexeraAgent } from "./agent/texera-agent";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
 import { mintTestToken } from "./api/test-token";
@@ -525,6 +526,23 @@ describe("start()", () => {
     const booted = await start();
     expect(typeof booted.server?.port).toBe("number");
     await booted.stop();
+  });
+
+  test("reads the skills before it listens, so a skill that is left out is in the startup log", async () => {
+    // No agent is created here, so the call comes from the startup itself.
+    const read = spyOn(skillsModule, "getSkills");
+    // Elysia listens by starting Bun's server.
+    const listen = spyOn(Bun, "serve");
+    try {
+      const booted = await start();
+      await booted.stop();
+      expect(read).toHaveBeenCalled();
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect(read.mock.invocationCallOrder[0]).toBeLessThan(listen.mock.invocationCallOrder[0]);
+    } finally {
+      read.mockRestore();
+      listen.mockRestore();
+    }
   });
 
   test("tolerates a metadata-initialization failure", async () => {

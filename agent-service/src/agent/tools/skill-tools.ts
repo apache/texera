@@ -31,10 +31,8 @@ export const TOOL_NAME_LOAD_SKILL = "load_skill";
 export function createLoadSkillTool(skills: readonly Skill[]) {
   const names = skills.map(skill => skill.name);
   return tool({
-    description:
-      "Load a skill: a guide for one kind of task, listed with its name in the Skills section of the system " +
-      "prompt. When a task matches a skill's line there, load it before you act; the guide then stays in the " +
-      "conversation, so load each skill once.",
+    // When to load a skill is said once, in the Skills section of the system prompt.
+    description: "Return the guide of the skill with this name.",
     inputSchema: z.object({
       // The names are the schema, so the model is offered only skills that exist.
       name: z

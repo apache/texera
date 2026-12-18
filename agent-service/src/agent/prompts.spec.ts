@@ -22,7 +22,7 @@ import { buildSystemPrompt } from "./prompts";
 import { getSkills, type Skill } from "./skills";
 
 describe("buildSystemPrompt", () => {
-  const prompt = buildSystemPrompt();
+  const prompt = buildSystemPrompt(getSkills());
 
   test("sends the model to the two operator tools, and describes no operator type itself", () => {
     expect(prompt).toContain("`list_operator_types` names every operator type");
@@ -70,9 +70,9 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("types you have not used yet.\n\n## Skills\n");
   });
 
-  test("lists the skills it is given, one line each in the order given, with a description on one line", () => {
+  test("lists the skills it is given, one line each in the order given", () => {
     const skills: Skill[] = [
-      { name: "b-skill", description: "Covers b.\n  Load it   before b.", body: "BODY-B" },
+      { name: "b-skill", description: "Covers b. Load it before b.", body: "BODY-B" },
       { name: "a-skill", description: "Covers a.", body: "BODY-A" },
     ];
     const listed = buildSystemPrompt(skills);
@@ -86,12 +86,12 @@ describe("buildSystemPrompt", () => {
     expect(listed.slice(0, listed.indexOf("## Skills"))).toBe(prompt.slice(0, prompt.indexOf("## Skills")));
   });
 
-  test("lists a description without the spaces around it, and with its backticks and markdown as written", () => {
-    // The loader trims a description, but a Skill built in code may have spaces around its own.
+  test("lists a description as the skill holds it, with its backticks, markdown and spaces", () => {
+    // The loader puts a description on one line, so the prompt does not clean it again.
     const listed = buildSystemPrompt([
-      { name: "a-skill", description: "  Covers `yield` and **tables**.\t", body: "BODY-A" },
+      { name: "a-skill", description: "Covers `yield`  and **tables**.", body: "BODY-A" },
     ]);
-    expect(listed).toEndWith("so load each skill once.\n- a-skill: Covers `yield` and **tables**.\n");
+    expect(listed).toEndWith("so load each skill once.\n- a-skill: Covers `yield`  and **tables**.\n");
   });
 
   test("says nothing about skills when there are none: no section, no load_skill, no principle", () => {

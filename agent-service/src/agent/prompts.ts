@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { getSkills, type Skill } from "./skills";
+import type { Skill } from "./skills";
 import { TOOL_NAME_GET_OPERATOR_SCHEMA, TOOL_NAME_LIST_OPERATOR_TYPES } from "./tools/operator-tools";
 import { TOOL_NAME_LOAD_SKILL } from "./tools/skill-tools";
 
@@ -84,9 +84,9 @@ Operator types are not listed in this prompt; two tools describe them.
  * guide is not in the prompt: the model loads it with `load_skill` when a task needs it. With no
  * skills there is no Skills section, and nothing else in the prompt mentions skills.
  */
-export function buildSystemPrompt(skills: readonly Skill[] = getSkills()): string {
+export function buildSystemPrompt(skills: readonly Skill[]): string {
   if (skills.length === 0) return SYSTEM_PROMPT_TEMPLATE;
-  const lines = skills.map(skill => `- ${skill.name}: ${skill.description.replace(/\s+/g, " ").trim()}`);
+  const lines = skills.map(skill => `- ${skill.name}: ${skill.description}`);
   return `${SYSTEM_PROMPT_TEMPLATE}
 ## Skills
 
