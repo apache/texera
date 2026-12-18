@@ -92,8 +92,9 @@ jobs:
             exit 1
           fi
 
-          COMMIT_HASH=$(git rev-parse "$TAG_NAME")
-          COMMIT_SHORT=$(git rev-parse "$TAG_NAME" | cut -c1-9)
+          # Peel annotated tags to the commit they point to.
+          COMMIT_HASH=$(git rev-parse "${TAG_NAME}^{commit}")
+          COMMIT_SHORT=$(echo "$COMMIT_HASH" | cut -c1-9)
           RC_DIR="${VERSION}-RC${RC_NUM}"
           SRC_TARBALL="apache-texera-${VERSION}-src.tar.gz"
           COMPOSE_TARBALL="apache-texera-${VERSION}-docker-compose.tar.gz"
@@ -151,33 +152,22 @@ jobs:
       - name: Generate vote email template
         id: vote_email
         run: |
-          VERSION="${{ steps.vars.outputs.version }}"
-          RC_NUM="${{ steps.vars.outputs.rc_num }}"
-          TAG_NAME="${{ steps.vars.outputs.tag_name }}"
-          RC_DIR="${{ steps.vars.outputs.rc_dir }}"
-          COMMIT_HASH="${{ steps.vars.outputs.commit_hash }}"
-          IMAGE_REGISTRY="${{ steps.vars.outputs.image_registry }}"
-          IMAGE_TAG="${{ steps.vars.outputs.image_tag }}"
+          # The template and its generator come from the ref this workflow runs
+          # from, not from the tag checked out above: a tag cut before they
+          # were added does not carry them.
+          WORKFLOW_SHA="${{ github.sha }}"
+          git cat-file -e "${WORKFLOW_SHA}^{commit}" 2>/dev/null || git fetch --quiet origin "$WORKFLOW_SHA"
+          git show "${WORKFLOW_SHA}:.github/scripts/generate-vote-email.sh" > "$RUNNER_TEMP/generate-vote-email.sh"
+          git show "${WORKFLOW_SHA}:.github/release/vote-email-template.txt" > "$RUNNER_TEMP/vote-email-template.txt"
 
-          # Artifacts are signed locally by the release manager, who fills these in.
-          GPG_KEY_ID="<FILL IN: signing key fingerprint>"
-          GPG_EMAIL="<FILL IN: signer email>"
-
-          # Copy template from repository
-          cp .github/release/vote-email-template.md vote-email.txt
-
-          # Substitute variables in the template
-          sed -i "s|\${VERSION}|${VERSION}|g" vote-email.txt
-          sed -i "s|\${RC_NUM}|${RC_NUM}|g" vote-email.txt
-          sed -i "s|\${RC_DIR}|${RC_DIR}|g" vote-email.txt
-          sed -i "s|\${TAG_NAME}|${TAG_NAME}|g" vote-email.txt
-          sed -i "s|\${COMMIT_HASH}|${COMMIT_HASH}|g" vote-email.txt
-          sed -i "s|\${GPG_KEY_ID}|${GPG_KEY_ID}|g" vote-email.txt
-          sed -i "s|\${GPG_EMAIL}|${GPG_EMAIL}|g" vote-email.txt
-          sed -i "s|\${IMAGE_REGISTRY}|${IMAGE_REGISTRY}|g" vote-email.txt
-          sed -i "s|\${IMAGE_TAG}|${IMAGE_TAG}|g" vote-email.txt
-
-          echo "✓ Vote email template generated!"
+          bash "$RUNNER_TEMP/generate-vote-email.sh" \
+            "$RUNNER_TEMP/vote-email-template.txt" \
+            "${{ steps.vars.outputs.tag_name }}" \
+            "${{ steps.vars.outputs.version }}" \
+            "${{ steps.vars.outputs.rc_num }}" \
+            "${{ steps.vars.outputs.image_registry }}" \
+            "${{ steps.vars.outputs.image_tag }}" \
+            vote-email.txt
 
       - name: Upload RC artifacts
         uses: actions/upload-artifact@v7
@@ -200,6 +190,8 @@ jobs:
           COMMIT_HASH="${{ steps.vars.outputs.commit_hash }}"
           SRC_TARBALL="${{ steps.vars.outputs.src_tarball }}"
           COMPOSE_TARBALL="${{ steps.vars.outputs.compose_tarball }}"
+          IMAGE_TAG="${{ steps.vars.outputs.image_tag }}"
+          IMAGE_REGISTRY="${{ steps.vars.outputs.image_registry }}"
 
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ## Release Candidate Artifacts Built
@@ -208,6 +200,9 @@ jobs:
           - **RC Number:** RC${RC_NUM}
           - **Git Tag:** \`${TAG_NAME}\`
           - **Commit:** \`${COMMIT_HASH}\`
+          - **Bundled image tag:** \`${IMAGE_TAG}\`
+
+          The bundled .env pins image tag \`${IMAGE_TAG}\`. If those images are not published yet, run the \`Build and push images\` workflow with branch \`${TAG_NAME}\`, image tag \`${IMAGE_TAG}\` and docker registry \`${IMAGE_REGISTRY}\`.
 
           The artifacts are unsigned. Sign and stage them on your own machine:
 

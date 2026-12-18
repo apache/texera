@@ -1,0 +1,91 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+# Lines starting with "#" are dropped when the release candidate
+# workflow generates the email.
+
+Subject: [VOTE] Release Apache Texera (incubating) ${VERSION} RC${RC_NUM}
+
+Hi Texera Community,
+
+This is a call for a vote on releasing Apache Texera (incubating) ${VERSION} RC${RC_NUM}.
+
+== Release Candidate Artifacts ==
+
+https://dist.apache.org/repos/dist/dev/incubator/texera/${RC_DIR}/
+
+The staging directory contains the source tarball and the Docker Compose convenience bundle, each with its GPG signature (.asc) and SHA-512 checksum (.sha512).
+
+== Container Images ==
+
+The convenience container images for this release candidate:
+
+${IMAGE_LIST}
+
+== Git Tag and Commit ==
+
+https://github.com/apache/texera/releases/tag/${TAG_NAME}
+
+Commit: ${COMMIT_HASH}
+
+== Reproducing the Artifacts ==
+
+Both tarballs are reproducible. To rebuild them from the tag (needs GNU tar) and compare against the staged checksums:
+
+  git clone https://github.com/apache/texera.git && cd texera
+  git checkout ${TAG_NAME}
+  ./.github/scripts/create-release-tarballs.sh ${TAG_NAME} ${VERSION} ${IMAGE_REGISTRY} ${IMAGE_TAG} /tmp/texera-rc
+  sha512sum /tmp/texera-rc/*.tar.gz
+
+== KEYS ==
+
+https://downloads.apache.org/incubator/texera/KEYS
+
+The release was signed with GPG key [${GPG_KEY_ID}] (${GPG_EMAIL}).
+
+== Major Changes Since <PREVIOUS_RELEASE, e.g. Apache Texera 1.1.0-incubating> ==
+
+Full diff: https://github.com/apache/texera/compare/<PREVIOUS_TAG>...${TAG_NAME}
+
+<FILL IN: grouped highlights, each checked against what the previous release shipped; a backported commit has a new SHA and still shows up in the diff above>
+
+== Vote ==
+
+The vote will remain open for at least 72 hours.
+
+[ ] +1 Approve the release
+[ ]  0 No opinion
+[ ] -1 Do not approve the release because...
+
+== Checklist ==
+
+Please include the checklist below in your reply and mark the checks you performed with an x.
+
+[ ] Checksums and PGP signatures are valid
+[ ] LICENSE and NOTICE files are correct
+[ ] All files have ASF license headers where appropriate
+[ ] No unexpected binary files
+[ ] Source tarball matches the Git tag
+[ ] Rebuilt tarballs match the staged SHA-512 checksums
+[ ] Can compile from source successfully
+[ ] Docker Compose deploys successfully
+
+Thank you for reviewing and voting on this release candidate.
+
+Best,
+<YOUR NAME>
+Release Manager for Apache Texera ${VERSION}
