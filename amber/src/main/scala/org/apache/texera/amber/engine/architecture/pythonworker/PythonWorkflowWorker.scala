@@ -342,20 +342,20 @@ class PythonWorkflowWorker(
       workerConfig.largeBinaryBaseUri
     )
 
+    val encodedConfig = PythonWorkflowWorker.encodeStartupConfig(startupConfig)
+
     // Python writes straight to this JVM's stdout and stderr, with no copying threads in between:
     // its exit is then known when the process ends, even if a child it started (a UDF's
     // subprocess, for example) still holds those streams open.
-    pythonServerProcess = new ProcessBuilder(
-      Seq(
-        pythonBin,
-        "-u",
-        udfEntryScriptPath,
-        PythonWorkflowWorker.encodeStartupConfig(startupConfig)
-      ).asJava
-    ).redirectOutput(ProcessBuilder.Redirect.INHERIT)
-      .redirectError(ProcessBuilder.Redirect.INHERIT)
-      .start()
-    pythonServerProcess.getOutputStream.close() // the worker reads no input
+    pythonServerProcess = PythonForkServer.fork(pythonBin, encodedConfig).getOrElse {
+      val process = new ProcessBuilder(
+        Seq(pythonBin, "-u", udfEntryScriptPath, encodedConfig).asJava
+      ).redirectOutput(ProcessBuilder.Redirect.INHERIT)
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
+        .start()
+      process.getOutputStream.close() // the worker reads no input
+      process
+    }
     watchPythonProcess()
   }
 
