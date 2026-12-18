@@ -19,8 +19,13 @@
 """Run the generated Hugging Face response parser against real response shapes.
 
 Reads {"source": <generated operator Python>, "task": <task tag>,
-"bodies": [<parsed response>, ...]} on stdin and writes
-{"results": [{"value": <cell text>} | {"raised": "<ExcType>"}, ...]} on stdout.
+"bodies": [<parsed response>, ...], "stubFetch": <bool, optional>} on stdin and
+writes {"results": [{"value": <cell text>} | {"raised": "<ExcType>"}, ...]} on
+stdout.
+
+With "stubFetch", the network fetch behind _url_to_data_url is replaced by a
+recorder that returns a fixed PNG, and each result also carries "fetched": the
+URLs the parser asked for, so a test can see what it would have fetched.
 
 The generated module cannot be imported as-is (it depends on the pytexera
 runtime), so the parser and its helpers are lifted out of the source and
@@ -34,6 +39,14 @@ import sys
 # the data-URL helper used by the image-to-image branch. Anything else in the
 # generated class belongs to the request loop, not to parsing.
 WANTED = ("_parse_response", "_chat_message_content", "_url_to_data_url")
+
+# Stands in for _fetch_remote_url, which reaches the network: it records the URL
+# and answers with a fixed PNG body.
+STUB_FETCH = '''
+    def _fetch_remote_url(self, url):
+        self.fetched.append(url)
+        return "image/png", b"png"
+'''
 
 
 def lift(source, name):
@@ -52,8 +65,11 @@ def lift(source, name):
 
 def main():
     request = json.load(sys.stdin)
+    stub_fetch = request.get("stubFetch", False)
     methods = [m for m in (lift(request["source"], n) for n in WANTED) if m.strip()]
-    module = "import json\nclass Parser:\n    TASK = %r\n%s\n" % (
+    if stub_fetch:
+        methods.append(STUB_FETCH)
+    module = "import base64\nimport json\nimport os\nclass Parser:\n    TASK = %r\n%s\n" % (
         request["task"],
         "\n".join(methods),
     )
@@ -63,10 +79,14 @@ def main():
 
     results = []
     for body in request["bodies"]:
+        parser.fetched = []
         try:
-            results.append({"value": parser._parse_response(body)})
+            result = {"value": parser._parse_response(body)}
         except Exception as exc:  # noqa: BLE001 - reporting the type is the assertion
-            results.append({"raised": type(exc).__name__})
+            result = {"raised": type(exc).__name__}
+        if stub_fetch:
+            result["fetched"] = parser.fetched
+        results.append(result)
     json.dump({"results": results}, sys.stdout)
 
 
