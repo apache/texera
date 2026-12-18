@@ -22,8 +22,10 @@ package org.apache.texera.web.service
 import com.google.protobuf.timestamp.Timestamp
 import com.typesafe.scalalogging.LazyLogging
 import io.opentelemetry.api.trace.StatusCode
+import io.opentelemetry.context.Context
+import io.reactivex.rxjava3.core.Observable
 import io.reactivex.rxjava3.disposables.{CompositeDisposable, Disposable}
-import io.reactivex.rxjava3.subjects.BehaviorSubject
+import io.reactivex.rxjava3.subjects.{BehaviorSubject, PublishSubject}
 import org.apache.texera.amber.core.storage.{
   DocumentFactory,
   DocumentNotFoundException,
@@ -42,12 +44,18 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.WorkflowContext
-import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
+import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.{
+  COMPILATION_ERROR,
+  EXECUTION_FAILURE
+}
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
-  FAILED
+  FAILED,
+  KILLED,
+  READY
 }
+import org.apache.texera.amber.engine.common.Utils.aggregatedStateToString
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
   FaultToleranceConfig,
   StateRestoreConfig
@@ -58,7 +66,12 @@ import org.apache.texera.amber.error.ErrorUtils.{
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.service.util.LargeBinaryManager
-import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
+import org.apache.texera.web.model.websocket.event.{
+  TexeraWebSocketEvent,
+  WorkflowErrorEvent,
+  WorkflowQueuedEvent,
+  WorkflowStateEvent
+}
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
@@ -69,12 +82,13 @@ import play.api.libs.json.Json
 
 import java.net.URI
 import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, Executors}
 import scala.jdk.CollectionConverters.IterableHasAsScala
 import scala.util.control.NonFatal
 
 object WorkflowService {
-  private val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
+
+  private[web] val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
 
   /**
     * Maps an execution's chosen warehouse (its user_warehouse row id) to its Lakekeeper
@@ -122,6 +136,18 @@ object WorkflowService {
   }
   val cleanUpDeadlineInSeconds: Int = ApplicationConfig.executionStateCleanUpInSecs
 
+  /** Every execution in this computing unit starts through this queue (#10065). */
+  val executionQueue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(
+    ApplicationConfig.maxConcurrentExecutions,
+    // A pool, not one thread, so one slow start (e.g. clearing a large old result) does not delay
+    // other starts.
+    Executors.newCachedThreadPool { task =>
+      val thread = new Thread(task, "execution-queue")
+      thread.setDaemon(true)
+      thread
+    }
+  )
+
   def getAllWorkflowServices: Iterable[WorkflowService] = workflowServiceMapping.values().asScala
 
   def mkWorkflowStateId(workflowId: WorkflowIdentity): String = {
@@ -149,7 +175,8 @@ object WorkflowService {
 class WorkflowService(
     val workflowId: WorkflowIdentity,
     val computingUnitId: Int,
-    cleanUpTimeout: Int
+    cleanUpTimeout: Int,
+    executionQueue: ExecutionQueue[WorkflowIdentity] = WorkflowService.executionQueue
 ) extends SubscriptionManager
     with LazyLogging {
 
@@ -175,8 +202,37 @@ class WorkflowService(
         executionService.getValue.client.shutdown()
       }
       unsubscribeAll()
-    }
+    },
+    hasRunWaiting = () => hasRunWaiting
   )
+
+  // Emitted only by `publish`, under `placeInLineLock`, so emissions are serialized and delivered
+  // to all subscribers before `onNext` returns. The lock is re-entrant, so a subscriber must not
+  // publish from its callback.
+  private val runStartSubject = PublishSubject.create[TexeraWebSocketEvent]()
+
+  /**
+    * Events for a run that has no execution yet (queued, killed while queued, starting, failed to
+    * start), broadcast to every session on this workflow.
+    */
+  private[web] val runStartEvents: Observable[TexeraWebSocketEvent] = runStartSubject
+
+  // Serializes reading and sending this workflow's queue events (position, kill, start, start
+  // failure), so an older event never reaches a session after a newer one and undoes it. The
+  // execution's own state events and the websocket replies do not take this lock.
+  private val placeInLineLock = new Object
+  addSubscription(executionQueue.placesMoved.subscribe { _: Unit => publishPlaceInLine() })
+
+  /** Sends this workflow's queue position to `send`, if it has a waiting run. */
+  def tellPlaceInLine(send: TexeraWebSocketEvent => Unit): Unit =
+    placeInLineLock.synchronized {
+      executionQueue.placeInLine(workflowId).foreach(place => send(WorkflowQueuedEvent(place)))
+    }
+
+  private def publishPlaceInLine(): Unit = tellPlaceInLine(publish)
+
+  private def publish(event: TexeraWebSocketEvent): Unit =
+    placeInLineLock.synchronized(runStartSubject.onNext(event))
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -186,7 +242,9 @@ class WorkflowService(
         evtPub.subscribe { evts: Iterable[TexeraWebSocketEvent] => evts.foreach(onNext) }
       )
       .toSeq
-    new CompositeDisposable(subscriptions: _*)
+    new CompositeDisposable(
+      subscriptions :+ runStartEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }: _*
+    )
   }
 
   def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable = {
@@ -215,10 +273,96 @@ class WorkflowService(
     new WorkflowContext(workflowId = workflowId, cuid = Some(computingUnitId))
   }
 
-  def initExecutionService(
+  /**
+    * Submits a run of this workflow to the computing unit's execution queue (#10065). Returns the
+    * future of [[ExecutionQueue.submit]]. Queue events are broadcast to every session on this
+    * workflow. Throws on an invalid request, before it is queued.
+    */
+  def submitExecution(
       req: WorkflowExecuteRequest,
       userOpt: Option[User],
       sessionUri: URI
+  ): CompletableFuture[Unit] = {
+    // Validate before queueing: a request rejected after it replaced this workflow's running run
+    // would free that run's slot while the run keeps going. uid is NOT NULL in the DB.
+    val user = userOpt.getOrElse(
+      throw new IllegalArgumentException(
+        "Cannot start execution: a user id (uid) is required but none was provided."
+      )
+    )
+    WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
+    // A queued run starts on another thread; propagate the caller's trace context.
+    val callerContext = Context.current()
+    val started = executionQueue.submit(workflowId) { release =>
+      // Broadcast that the run left the queue; the execution's first state comes only after the
+      // slow part of the start. Under the lock, so a stale queue position cannot follow it.
+      publish(WorkflowStateEvent(aggregatedStateToString(READY)))
+      val scope = callerContext.makeCurrent()
+      try initExecutionService(req, userOpt, sessionUri, release)
+      catch {
+        // Broadcast while this start still blocks newer starts of this workflow, so the error
+        // arrives in order. Not written to the previous execution's stores: they are torn down.
+        case error: Throwable =>
+          logger.error("a run failed to start", error)
+          val fatalError = WorkflowFatalError(
+            COMPILATION_ERROR,
+            Timestamp(Instant.now),
+            error.toString,
+            getStackTraceWithAllCauses(error),
+            "unknown operator"
+          )
+          publish(WorkflowErrorEvent(Seq(fatalError)))
+          throw error
+      } finally scope.close()
+    }
+    publishPlaceInLine()
+    started
+  }
+
+  /** Whether this workflow has a queued or starting run, which will replace the current execution. */
+  def hasRunWaiting: Boolean =
+    // Check the queue first: a run moves from queued to starting atomically under the queue's lock.
+    executionQueue.isInLine(workflowId) || executionQueue.startUnderWay(workflowId).isDefined
+
+  /**
+    * Removes this workflow's waiting run from the queue. With `run`, removes it only if it is that
+    * run. Returns false if no such run is waiting.
+    */
+  def cancelQueuedExecution(run: Option[CompletableFuture[Unit]] = None): Boolean =
+    // Send the kill before `placesMoved` emits, since a newer run's position may follow. Emitting
+    // under this lock cannot deadlock; see `ExecutionQueue.placesMovedSubject`.
+    placeInLineLock.synchronized {
+      executionQueue.cancel(
+        workflowId,
+        run,
+        onRemoved = () => publish(WorkflowStateEvent(aggregatedStateToString(KILLED)))
+      )
+    }
+
+  /**
+    * This workflow's execution, after waiting for any start in progress to finish. The start runs
+    * on another thread; without the wait, a command for the new run could reach the old one.
+    */
+  def executionAfterStart(): Option[WorkflowExecutionService] = {
+    executionQueue.startUnderWay(workflowId).foreach(_.handle((_: Unit, _: Throwable) => ()).join())
+    currentExecution
+  }
+
+  /**
+    * This workflow's execution now, without waiting for a start. `None` until the first one, since
+    * `executionService` is a BehaviorSubject with no initial value.
+    */
+  def currentExecution: Option[WorkflowExecutionService] = Option(executionService.getValue)
+
+  /**
+    * Starts a run admitted by the queue; [[submitExecution]] validated the request. `releaseSlot`
+    * frees the slot when the run finishes or is torn down.
+    */
+  protected def initExecutionService(
+      req: WorkflowExecuteRequest,
+      userOpt: Option[User],
+      sessionUri: URI,
+      releaseSlot: () => Unit
   ): Unit = {
     val span = TexeraTracer.tracer
       .spanBuilder("WorkflowService.initExecutionService")
@@ -348,7 +492,8 @@ class WorkflowService(
           errorHandler,
           uid,
           userEmailOpt,
-          sessionUri
+          sessionUri,
+          releaseSlot
         )
         lifeCycleManager.registerCleanUpOnStateChange(executionStateStore)
         executionService.onNext(execution)

@@ -60,11 +60,18 @@ import org.apache.texera.web.service.WorkflowService
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{
+  CancellationException,
+  CompletableFuture,
+  ExecutionException,
+  TimeUnit,
+  TimeoutException
+}
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.MediaType
 import scala.collection.mutable
+import scala.concurrent.duration.{Deadline, DurationInt}
 import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
@@ -195,11 +202,35 @@ class SyncExecutionResource extends LazyLogging {
         warehouseId = request.warehouseId
       )
 
-      workflowService.initExecutionService(
+      val submitted = Deadline.now
+      val started = workflowService.submitExecution(
         executeRequest,
         Some(user.getUser),
         new URI(s"sync-execution://$workflowId")
       )
+      // A run admitted at once gets the full timeout after it starts, as before the queue. For a
+      // queued run, the timeout also covers the time in the queue.
+      val deadline = (if (started.isDone) Deadline.now else submitted) + timeoutSeconds.seconds
+      if (
+        !awaitStart(
+          started,
+          () => workflowService.cancelQueuedExecution(Some(started)),
+          deadline.timeLeft.toNanos
+        )
+      ) {
+        return SyncExecutionResult(
+          success = false,
+          state = "Error",
+          operators = Map.empty,
+          compilationErrors = None,
+          errors = Some(
+            List(
+              s"Timeout after $timeoutSeconds seconds while waiting for other executions " +
+                "in the computing unit to finish"
+            )
+          )
+        )
+      }
 
       val executionService = workflowService.executionService.getValue
       if (executionService == null) {
@@ -276,7 +307,7 @@ class SyncExecutionResource extends LazyLogging {
                 )
               )
               .firstOrError()
-              .timeout(timeoutSeconds.toLong, TimeUnit.SECONDS)
+              .timeout(math.max(0L, deadline.timeLeft.toNanos), TimeUnit.NANOSECONDS)
               .blockingGet()
           } catch {
             case e: Exception if isCausedByTimeout(e) =>
@@ -290,6 +321,12 @@ class SyncExecutionResource extends LazyLogging {
               )
             case e: Exception =>
               logger.error(s"Error waiting for execution: ${e.getMessage}", e)
+              // No caller is waiting for the run any more; kill it to free its slot.
+              if (
+                !isTerminalState(executionService.executionStateStore.metadataStore.getState.state)
+              ) {
+                killExecution(executionService)
+              }
               return SyncExecutionResult(
                 success = false,
                 state = "Error",
@@ -387,6 +424,36 @@ class SyncExecutionResource extends LazyLogging {
       span.end()
     }
   }
+
+  /**
+    * Waits up to `timeoutNanos` for a queued run to start. On timeout, removes the run from the
+    * queue and returns false.
+    */
+  private def awaitStart(
+      started: CompletableFuture[Unit],
+      cancelIfWaiting: () => Boolean,
+      timeoutNanos: Long
+  ): Boolean =
+    try {
+      try started.get(timeoutNanos, TimeUnit.NANOSECONDS)
+      catch {
+        case _: TimeoutException if cancelIfWaiting() => return false
+        // Dequeued just as the timeout hit: its start is in progress, so let it finish.
+        case _: TimeoutException               => started.get()
+        case interrupted: InterruptedException =>
+          // No caller is waiting any more, so the run must not start later.
+          if (cancelIfWaiting()) throw interrupted
+          // Already dequeued: let the start finish and restore the interrupt flag, so the
+          // caller's wait fails and kills the run.
+          started.get()
+          Thread.currentThread().interrupt()
+      }
+      true
+    } catch {
+      case _: CancellationException =>
+        throw new IllegalStateException("The run was replaced or killed before it started")
+      case e: ExecutionException => throw e.getCause
+    }
 
   private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
     try {

@@ -173,7 +173,8 @@ class WorkflowExecutionServiceSpec
       errorHandler: Throwable => Unit = (_: Throwable) => (),
       logicalPlan: LogicalPlanPojo =
         LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      settings: WorkflowSettings = WorkflowSettings()
+      settings: WorkflowSettings = WorkflowSettings(),
+      releaseSlot: () => Unit = () => ()
   ): WorkflowExecutionService = {
     val request = WorkflowExecuteRequest(
       executionName = "test",
@@ -194,7 +195,8 @@ class WorkflowExecutionServiceSpec
       errorHandler,
       Integer.valueOf(1), // uid; these tests never resolve a file
       None,
-      new URI("vfs:///test")
+      new URI("vfs:///test"),
+      releaseSlot
     )
   }
 
@@ -441,6 +443,52 @@ class WorkflowExecutionServiceSpec
     events.clear()
     store.metadataStore.updateState(_.withState(RUNNING))
     events shouldBe empty
+  }
+
+  it should "stop the engine of a run that fails to start before reporting it, freeing its slot" in {
+    // FAILED frees the slot only once the engine has stopped. If FAILED were reported first, it
+    // would be ignored, and the idle engine never emits another state, so the slot would leak.
+    val store = new ExecutionStateStore()
+    var released = 0
+    val service = buildService(
+      store,
+      errorHandler =
+        (_: Throwable) => store.metadataStore.updateState(updateWorkflowState(FAILED, _)),
+      releaseSlot = () => released += 1
+    )
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+
+    service.failToStart(new IllegalStateException("the first region failed to start"))
+
+    client.shutdownCount shouldBe 1
+    released shouldBe 1
+  }
+
+  it should "count a failed run as ended only once its engine has stopped" in {
+    // FAILED from a callback error leaves the engine running: a kill must still reach it, and
+    // the slot stays held.
+    val store = new ExecutionStateStore()
+    val service = buildService(store)
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+    store.metadataStore.updateState(_.withState(FAILED))
+
+    service.hasEnded shouldBe false
+    client.shutdown()
+    service.hasEnded shouldBe true
+  }
+
+  it should "count a run as ended once it completes, with its engine still up" in {
+    val store = new ExecutionStateStore()
+    val service = buildService(store)
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+
+    service.hasEnded shouldBe false
+    store.metadataStore.updateState(_.withState(COMPLETED))
+    service.hasEnded shouldBe true
+    client.dispose()
   }
 
   it should "leave a never-started execution alone on teardown" in {

@@ -86,7 +86,7 @@ import org.scalatest.{BeforeAndAfterAll, PrivateMethodTester}
 
 import java.net.URI
 import java.sql.Timestamp
-import java.util.concurrent.{FutureTask, TimeUnit}
+import java.util.concurrent.{CompletableFuture, FutureTask, TimeUnit}
 import scala.jdk.CollectionConverters._
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.trace.StatusCode
@@ -174,6 +174,7 @@ class SyncExecutionResourceSpec
 
   private val stateToString = PrivateMethod[String](Symbol("stateToString"))
   private val isTerminalState = PrivateMethod[Boolean](Symbol("isTerminalState"))
+  private val awaitStart = PrivateMethod[Boolean](Symbol("awaitStart"))
   private val isCausedByTimeout = PrivateMethod[Boolean](Symbol("isCausedByTimeout"))
   private val hasConsoleError = PrivateMethod[Boolean](Symbol("hasConsoleError"))
   private val symmetricTruncateCellValue =
@@ -529,6 +530,102 @@ class SyncExecutionResourceSpec
     ).filter(state => resource invokePrivate isTerminalState(state))
 
     terminal should contain theSameElementsAs List(COMPLETED, FAILED, KILLED, TERMINATED)
+  }
+
+  // -- waiting in the computing unit's execution queue (#10065) ------------------------------------
+
+  private val aMillisecond = TimeUnit.MILLISECONDS.toNanos(1)
+
+  "awaitStart" should "report a run that has started" in {
+    var cancelled = false
+    val started = CompletableFuture.completedFuture(())
+
+    resource invokePrivate awaitStart(
+      started,
+      () => { cancelled = true; true },
+      aMillisecond
+    ) shouldBe true
+    cancelled shouldBe false
+  }
+
+  it should "give up when the time runs out first, taking the run out of the queue" in {
+    var cancelled = false
+
+    val result = resource invokePrivate awaitStart(
+      new CompletableFuture[Unit](),
+      () => { cancelled = true; true },
+      aMillisecond
+    )
+
+    result shouldBe false
+    cancelled shouldBe true
+  }
+
+  it should "let a run admitted just as the time ran out start" in {
+    // Too late to cancel: the queue already gave the run its slot, so giving up here would leave
+    // the run going with no caller waiting for it.
+    val started = new CompletableFuture[Unit]()
+
+    val result = resource invokePrivate awaitStart(
+      started,
+      () => { started.complete(()); false },
+      aMillisecond
+    )
+
+    result shouldBe true
+  }
+
+  it should "throw why a run that waited failed to start, not the future's wrapper" in {
+    // Thrown like the error of a run admitted at once, so the caller handles both the same way.
+    val started = new CompletableFuture[Unit]()
+    started.completeExceptionally(new IllegalArgumentException("no warehouse with id 7"))
+
+    val error = intercept[IllegalArgumentException] {
+      resource invokePrivate awaitStart(started, () => false, aMillisecond)
+    }
+    error.getMessage shouldBe "no warehouse with id 7"
+  }
+
+  it should "explain a run that left the queue without starting" in {
+    // A newer run of the workflow replaced it, or a user killed it from the workspace.
+    val started = new CompletableFuture[Unit]()
+    started.cancel(false)
+
+    val error = intercept[IllegalStateException] {
+      resource invokePrivate awaitStart(started, () => false, aMillisecond)
+    }
+    error.getMessage should include("replaced or killed")
+  }
+
+  it should "take a waiting run out of the queue when the request thread is interrupted" in {
+    // Otherwise the run would start later with no caller waiting and no timeout to stop it.
+    var cancelled = false
+    Thread.currentThread().interrupt()
+
+    intercept[InterruptedException] {
+      resource invokePrivate awaitStart(
+        new CompletableFuture[Unit](),
+        () => { cancelled = true; true },
+        TimeUnit.SECONDS.toNanos(10)
+      )
+    }
+    cancelled shouldBe true
+  }
+
+  it should "let a run that left the queue start when the request thread is interrupted" in {
+    // Too late to dequeue. The interrupt flag is restored, so the caller's next wait fails and
+    // kills the run instead of leaving it going with no caller waiting.
+    val started = new CompletableFuture[Unit]()
+    Thread.currentThread().interrupt()
+
+    try {
+      resource invokePrivate awaitStart(
+        started,
+        () => { started.complete(()); false },
+        TimeUnit.SECONDS.toNanos(10)
+      ) shouldBe true
+      Thread.currentThread().isInterrupted shouldBe true
+    } finally Thread.interrupted()
   }
 
   "hasConsoleError" should "find an ERROR anywhere in any operator's console" in {

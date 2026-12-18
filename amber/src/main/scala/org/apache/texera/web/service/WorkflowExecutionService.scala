@@ -25,6 +25,7 @@ import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, Workflow
 import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
@@ -64,9 +65,19 @@ class WorkflowExecutionService(
     errorHandler: Throwable => Unit,
     uid: Integer,
     userEmailOpt: Option[String],
-    sessionUri: URI
+    sessionUri: URI,
+    // Frees the run's slot in the execution queue when the run ends or is torn down. Idempotent.
+    releaseSlot: () => Unit = () => ()
 ) extends SubscriptionManager
     with LazyLogging {
+
+  // Free the slot when the run reaches a final state.
+  addSubscription(
+    executionStateStore.metadataStore.getStateObservable
+      .filter((state: ExecutionMetadataStore) => ends(state.state))
+      .firstElement()
+      .subscribe((_: ExecutionMetadataStore) => releaseSlot())
+  )
 
   // Wire error/state reporting first, before any other construction work, so a
   // fatalErrors update (recorded by errorHandler) always has an emitter.
@@ -168,7 +179,7 @@ class WorkflowExecutionService(
     client.coordinatorInterface
       .startWorkflow(EmptyRequest(), ())
       .onFailure(err => {
-        errorHandler(err)
+        failToStart(err)
       })
       .onSuccess(resp =>
         executionStateStore.metadataStore.updateState(metadataStore =>
@@ -182,17 +193,53 @@ class WorkflowExecutionService(
     None
   }
 
-  override def unsubscribeAll(): Unit = {
-    super.unsubscribeAll()
-    if (client != null) {
-      // runtime created
-      client.shutdown()
-      executionRuntimeService.unsubscribeAll()
-      executionConsoleService.unsubscribeAll()
-      executionStatsService.unsubscribeAll()
-      executionReconfigurationService.unsubscribeAll()
+  /**
+    * Stops the engine, then reports the start failure. Nothing else stops the engine of a run that
+    * never started, and the slot is held until the engine stops.
+    */
+  private[service] def failToStart(err: Throwable): Unit = {
+    if (client != null) client.shutdown()
+    errorHandler(err)
+  }
+
+  /** Whether the engine has stopped or was never created. */
+  private def engineStopped: Boolean = client == null || client.isShutDown
+
+  /**
+    * Whether the run reached a final state. FAILED counts only once the engine has stopped: a
+    * callback error can mark a run FAILED while its engine keeps running and holding resources.
+    */
+  def hasEnded: Boolean = ends(executionStateStore.metadataStore.getState.state)
+
+  private def ends(state: WorkflowAggregatedState): Boolean =
+    state match {
+      case COMPLETED | KILLED | TERMINATED => true
+      case FAILED                          => engineStopped
+      case _                               => false
     }
 
+  @volatile private var tornDown = false
+
+  /** Whether the run was torn down; after that its state stores send nothing to clients. */
+  def isTornDown: Boolean = tornDown
+
+  override def unsubscribeAll(): Unit = {
+    tornDown = true
+    try {
+      super.unsubscribeAll()
+      if (client != null) {
+        // runtime created
+        client.shutdown()
+        executionRuntimeService.unsubscribeAll()
+        executionConsoleService.unsubscribeAll()
+        executionStatsService.unsubscribeAll()
+        executionReconfigurationService.unsubscribeAll()
+      }
+    } finally {
+      // For a run torn down before a final state: replaced by a newer run, or cleaned up while
+      // paused with no session open.
+      releaseSlot()
+    }
   }
 
 }

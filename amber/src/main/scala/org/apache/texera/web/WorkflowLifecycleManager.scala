@@ -30,13 +30,23 @@ import org.apache.texera.web.storage.ExecutionStateStore
 import java.time.{LocalDateTime, Duration => JDuration}
 import scala.concurrent.duration.DurationInt
 
-class WorkflowLifecycleManager(id: String, cleanUpTimeout: Int, cleanUpCallback: () => Unit)
-    extends LazyLogging {
+/**
+  * @param hasRunWaiting whether the workflow has a queued or starting run. That run needs the
+  *                      workflow's state, so clean-up is postponed by another `cleanUpTimeout`.
+  */
+class WorkflowLifecycleManager(
+    id: String,
+    cleanUpTimeout: Int,
+    cleanUpCallback: () => Unit,
+    private[web] val hasRunWaiting: () => Boolean = () => false
+) extends LazyLogging {
   private var userCount = 0
+  private var running = false
   private var cleanUpExecution: Cancellable = Cancellable.alreadyCancelled
 
   private[this] def setCleanUpDeadline(status: WorkflowAggregatedState): Unit = {
     synchronized {
+      running = status == RUNNING
       if (userCount > 0 || status == RUNNING) {
         cleanUpExecution.cancel()
         logger.info(
@@ -64,6 +74,15 @@ class WorkflowLifecycleManager(id: String, cleanUpTimeout: Int, cleanUpCallback:
       if (userCount > 0) {
         // do nothing
         logger.info(s"[$id] workflow state clean up failed. current user count = $userCount")
+      } else if (running) {
+        // The timer fired before RUNNING cancelled it (a queued run just started). The run's
+        // final state re-arms it.
+        logger.info(s"[$id] workflow state clean up postponed: the workflow is running")
+        cleanUpExecution = Cancellable.alreadyCancelled
+      } else if (hasRunWaiting()) {
+        logger.info(s"[$id] workflow state clean up postponed: a run is waiting to start")
+        cleanUpExecution = Cancellable.alreadyCancelled
+        refreshDeadline()
       } else {
         cleanUpExecution.cancel()
         cleanUpCallback()

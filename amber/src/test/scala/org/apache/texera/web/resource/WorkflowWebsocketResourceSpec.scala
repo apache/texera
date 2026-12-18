@@ -30,25 +30,38 @@ import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.{
   EXECUTION_FAILURE
 }
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
+  COMPLETED,
+  FAILED
+}
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.SessionState
-import org.apache.texera.web.model.websocket.event.{PaginatedResultEvent, TexeraWebSocketEvent}
+import org.apache.texera.web.model.websocket.event.{
+  PaginatedResultEvent,
+  TexeraWebSocketEvent,
+  WorkflowStateEvent
+}
 import org.apache.texera.web.model.websocket.request.{
   HeartBeatRequest,
   ModifyLogicRequest,
   ResultPaginationRequest,
   RetryRequest,
   TexeraWebSocketRequest,
-  WorkflowExecuteRequest
+  WorkflowExecuteRequest,
+  WorkflowKillRequest
 }
 import org.apache.texera.web.model.websocket.response.ModifyLogicResponse
 import org.apache.texera.web.service.{
+  ExecutionQueue,
   ExecutionReconfigurationService,
   ExecutionResultService,
+  FullQueue,
+  Hold,
+  TestQueues,
   WorkflowExecutionService,
   WorkflowService
 }
@@ -63,10 +76,15 @@ import io.reactivex.rxjava3.disposables.Disposable
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.{Future => JFuture}
+import java.util.concurrent.{CompletableFuture, ConcurrentLinkedQueue, Future => JFuture}
 import javax.websocket.{RemoteEndpoint, Session}
 import scala.collection.mutable.ArrayBuffer
-import scala.jdk.CollectionConverters.{IteratorHasAsScala, MapHasAsJava, SeqHasAsJava}
+import scala.jdk.CollectionConverters.{
+  CollectionHasAsScala,
+  IteratorHasAsScala,
+  MapHasAsJava,
+  SeqHasAsJava
+}
 
 /**
   * Unit tests for the websocket endpoint's message handling.
@@ -79,7 +97,8 @@ import scala.jdk.CollectionConverters.{IteratorHasAsScala, MapHasAsJava, SeqHasA
   *     `ServletAwareConfigurator` hard-codes WRITE, but live under Kubernetes where the privilege
   *     comes from the `x-user-computing-unit-access` header.
   *   - the catch-all error mapper, which turns any exception into a `WorkflowFatalError`, routes it
-  *     either to the execution's metadata store or (with no execution) straight to the socket, and
+  *     either to the execution's metadata store or (with no execution, a torn-down one, or a run
+  *     that is starting) straight to the socket, and
   *     then rethrows so the container sees it too. Both halves are asserted: dropping either the
   *     send or the rethrow would leave the other silently missing. `objectMapper.readValue` runs
   *     INSIDE the guarded region, so an unparseable frame is reported through that same mapper
@@ -228,8 +247,20 @@ class WorkflowWebsocketResourceSpec
     * lifecycle manager out of it: a real `disconnect()` drops the user count to zero and reaches
     * `AmberRuntime.scheduleCallThroughActorSystem`, whose actor system is null in a unit JVM.
     */
-  private class TestWorkflowService(id: Long) extends WorkflowService(WorkflowIdentity(id), 1, 10) {
+  private class TestWorkflowService(
+      id: Long,
+      queue: ExecutionQueue[WorkflowIdentity] = TestQueues.unlimited()
+  ) extends WorkflowService(WorkflowIdentity(id), 1, 10, queue) {
     var initCalls: List[(WorkflowExecuteRequest, Option[User], URI)] = Nil
+
+    /** Runs inside `initExecutionService`, before anything else it does. */
+    var onStart: () => Unit = () => ()
+
+    /** Runs when a kill tries to remove a queued run, before the removal. */
+    var beforeCancel: () => Unit = () => ()
+
+    /** When set, `initExecutionService` fails before it publishes any execution. */
+    var failToStart = false
 
     /**
       * When set, `initExecutionService` publishes this execution and then fails — the shape a real
@@ -238,20 +269,34 @@ class WorkflowWebsocketResourceSpec
       */
     var publishThenFail: Option[WorkflowExecutionService] = None
 
+    /** Replayed to a session that subscribes to the current execution, as the real store does. */
+    var replayedOnConnect: Seq[TexeraWebSocketEvent] = Seq.empty
+
     val results = new StubResultService(workflowId, computingUnitId, stateStore)
     override val resultService: ExecutionResultService = results
 
-    override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = Disposable.empty()
-    override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable =
+    override def connect(onNext: TexeraWebSocketEvent => Unit): Disposable =
+      runStartEvents.subscribe { evt: TexeraWebSocketEvent => onNext(evt) }
+    override def connectToExecution(onNext: TexeraWebSocketEvent => Unit): Disposable = {
+      replayedOnConnect.foreach(onNext)
       Disposable.empty()
+    }
     override def disconnect(): Unit = ()
+
+    override def cancelQueuedExecution(run: Option[CompletableFuture[Unit]]): Boolean = {
+      beforeCancel()
+      super.cancelQueuedExecution(run)
+    }
 
     override def initExecutionService(
         req: WorkflowExecuteRequest,
         userOpt: Option[User],
-        sessionUri: URI
+        sessionUri: URI,
+        releaseSlot: () => Unit
     ): Unit = {
       initCalls = initCalls :+ ((req, userOpt, sessionUri))
+      onStart()
+      if (failToStart) throw new IllegalStateException("failed while starting the execution")
       publishThenFail.foreach { execution =>
         executionService.onNext(execution)
         throw new IllegalStateException("failed while starting the execution")
@@ -319,8 +364,10 @@ class WorkflowWebsocketResourceSpec
   /**
     * A real execution, built the way `WorkflowExecutionServiceSpec`/`WorkflowServiceSpec` do:
     * construction does no external work, so the coordinator config and result service can be null.
+    * With `engineRunsOn`, it never counts as ended, like a run marked FAILED by a callback error
+    * while its engine keeps running.
     */
-  private def newExecution(): WorkflowExecutionService =
+  private def newExecution(engineRunsOn: Boolean = false): WorkflowExecutionService =
     new WorkflowExecutionService(
       null,
       new WorkflowContext(),
@@ -331,7 +378,43 @@ class WorkflowWebsocketResourceSpec
       Integer.valueOf(1), // uid; these tests never resolve a file
       None,
       new URI("vfs:///test")
+    ) {
+      override def hasEnded: Boolean = !engineRunsOn && super.hasEnded
+    }
+
+  /**
+    * Frees `full`'s slot on a new thread and returns once the queued run is starting and has
+    * published `publishedFirst`, as a real start does before its engine is up. The start continues
+    * when the returned latch is released, and publishes `publishedLast`.
+    */
+  private def holdStart(
+      full: FullQueue,
+      workflow: TestWorkflowService,
+      publishedFirst: Option[WorkflowExecutionService] = None,
+      publishedLast: Option[WorkflowExecutionService] = None
+  ): (Thread, Hold) = {
+    val finish = new Hold
+    workflow.onStart = () => {
+      publishedFirst.foreach(workflow.executionService.onNext)
+      finish.here()
+      publishedLast.foreach(workflow.executionService.onNext)
+    }
+    val starter = new Thread(() => full.releaseHolder())
+    starter.start()
+    finish.awaitHeld()
+    (starter, finish)
+  }
+
+  /** The executions a kill reaches, in order. */
+  private def recordKills(
+      executions: WorkflowExecutionService*
+  ): ConcurrentLinkedQueue[WorkflowExecutionService] = {
+    val killed = new ConcurrentLinkedQueue[WorkflowExecutionService]()
+    executions.foreach(execution =>
+      execution.wsInput.subscribe[WorkflowKillRequest]((_, _) => killed.add(execution))
     )
+    killed
+  }
 
   /** A session state holding `workflow`, with `execution` published into it when given. */
   private def attach(
@@ -377,6 +460,15 @@ class WorkflowWebsocketResourceSpec
       .filter(_.get("type").asText() == "WorkflowErrorEvent")
       .flatMap(_.get("fatalErrors").elements().asScala)
       .map(_.get("message").asText())
+
+  /** The states sent, with a queued run as "Queued #<position>". */
+  private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
+    sent.toSeq.map(objectMapper.readTree).collect {
+      case event if event.get("type").asText() == "WorkflowStateEvent" =>
+        event.get("state").asText()
+      case event if event.get("type").asText() == "WorkflowQueuedEvent" =>
+        s"Queued #${event.get("position").asInt()}"
+    }
 
   // -- heartbeat ----------------------------------------------------------------
 
@@ -443,8 +535,8 @@ class WorkflowWebsocketResourceSpec
 
     // Order matters: the frontend flips its run button on this event, so it has to go out before
     // the (synchronous, potentially slow) init call rather than after it.
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent")
-    objectMapper.readTree(sent.head).get("state").asText() shouldBe "Initializing"
+    // The second is the workflow's broadcast that the run is starting.
+    sentStates(sent) shouldBe Seq("Initializing", "Initializing")
 
     workflow.initCalls should have size 1
     val (forwardedReq, forwardedUser, forwardedUri) = workflow.initCalls.head
@@ -470,6 +562,18 @@ class WorkflowWebsocketResourceSpec
     ex.getMessage should include("workflow execution is not initialized")
 
     sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+    fatalErrorMessages(sent).head should include("workflow execution is not initialized")
+  }
+
+  it should "report a kill request that arrives before any workflow is attached" in {
+    // Reported, not silently dropped like a second Stop: with no workflow, no run ever existed.
+    val (session, sent) = mockSession(uid = Some(42))
+    registerState(session, PrivilegeEnum.WRITE)
+
+    intercept[IllegalStateException] {
+      resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+    }
+
     fatalErrorMessages(sent).head should include("workflow execution is not initialized")
   }
 
@@ -517,6 +621,205 @@ class WorkflowWebsocketResourceSpec
 
     sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("workflow execution is not initialized")
+  }
+
+  // -- the computing unit's execution queue (#10065) -----------------------------
+
+  it should "take a run that waits in the queue out of it on a kill request" in {
+    // A queued run has no execution to kill; without removing it from the queue, it would start
+    // once a slot freed, even though the user stopped it.
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9110L, full.queue)
+    attach(session, PrivilegeEnum.WRITE, workflow)
+
+    resource.myOnMsg(session, frameOf(executeRequest))
+    workflow.initCalls shouldBe empty
+
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+    // Initializing from the request, then Queued from the workflow's broadcast, then Killed, so the
+    // run button is enabled again.
+    sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Killed")
+
+    // A second Stop finds nothing to kill and no execution: it is dropped, not shown as failed.
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+    sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Killed")
+    fatalErrorMessages(sent) shouldBe empty
+
+    full.releaseHolder()
+    workflow.initCalls shouldBe empty
+  }
+
+  it should "leave the finished run before a waiting one alone on a second kill request" in {
+    // A double click on Stop, or two sessions stopping at once: the second kill finds no queued
+    // run, and killing the previous, finished run would overwrite its final state.
+    val full = new FullQueue
+    val (session, _) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9124L, full.queue)
+    val previous = newExecution()
+    previous.executionStateStore.metadataStore.updateState(_.withState(COMPLETED))
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
+    val killed = recordKills(previous)
+    resource.myOnMsg(session, frameOf(executeRequest))
+
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+
+    killed shouldBe empty
+    workflow.hasRunWaiting shouldBe false
+  }
+
+  it should "start a run that waited in the queue once a slot frees" in {
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9111L, full.queue)
+    attach(session, PrivilegeEnum.WRITE, workflow)
+
+    resource.myOnMsg(session, frameOf(executeRequest))
+    workflow.initCalls shouldBe empty
+
+    full.releaseHolder()
+    workflow.initCalls should have size 1
+    workflow.initCalls.head._2.map(_.getUid.intValue()) shouldBe Some(42)
+    sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Initializing")
+  }
+
+  it should "report a run that fails to start after waiting in the queue" in {
+    // The request handler returned long ago, so its catch block cannot report the failure, and the
+    // previous execution's store was torn down by the start. The failure must be sent directly, or
+    // the run stays Queued forever.
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9112L, full.queue)
+    workflow.failToStart = true
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution()))
+
+    noException should be thrownBy resource.myOnMsg(session, frameOf(executeRequest))
+    full.releaseHolder()
+
+    sentTypes(sent) shouldBe
+      Seq("WorkflowStateEvent", "WorkflowQueuedEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
+    fatalErrorMessages(sent).head should include("failed while starting the execution")
+  }
+
+  it should "tell every session of the workflow about a waiting run and its kill" in {
+    // All sessions, not just the sender: any session can kill the run, and the sender must not stay
+    // Queued after another session killed it.
+    val full = new FullQueue
+    val workflow = new TestWorkflowService(9115L, full.queue)
+    val (submitter, submitterSent) = mockSession(uid = Some(42))
+    val (killer, killerSent) = mockSession(uid = Some(43))
+    attach(submitter, PrivilegeEnum.WRITE, workflow)
+    attach(killer, PrivilegeEnum.WRITE, workflow)
+
+    resource.myOnMsg(submitter, frameOf(executeRequest))
+    new WorkflowWebsocketResource().myOnMsg(killer, frameOf(WorkflowKillRequest()))
+
+    sentStates(submitterSent) shouldBe Seq("Initializing", "Queued #1", "Killed")
+    sentStates(killerSent) shouldBe Seq("Queued #1", "Killed")
+  }
+
+  it should "tell every session that a newer run took a waiting run's place" in {
+    val full = new FullQueue
+    val workflow = new TestWorkflowService(9116L, full.queue)
+    val (first, firstSent) = mockSession(uid = Some(42))
+    val (second, secondSent) = mockSession(uid = Some(43))
+    attach(first, PrivilegeEnum.WRITE, workflow)
+    attach(second, PrivilegeEnum.WRITE, workflow)
+
+    resource.myOnMsg(first, frameOf(executeRequest))
+    new WorkflowWebsocketResource().myOnMsg(second, frameOf(executeRequest))
+
+    // The newer run takes the first one's queue position. No Killed for the first run: the newer
+    // run's Queued already replaces it, and a Killed sent from another thread could arrive after.
+    sentStates(firstSent) shouldBe Seq("Initializing", "Queued #1", "Queued #1")
+    sentStates(secondSent) shouldBe Seq("Queued #1", "Initializing", "Queued #1")
+  }
+
+  it should "hand a command sent while a run that waited is starting to that run" in {
+    // The run was dequeued, so the kill cannot remove it. Sent to the execution present when the
+    // frame arrived, it would reach the previous run, and the new run would keep going.
+    val full = new FullQueue
+    val (session, _) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9118L, full.queue)
+    val previous = newExecution()
+    val next = newExecution()
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
+    val killed = recordKills(previous, next)
+    resource.myOnMsg(session, frameOf(executeRequest))
+
+    val (starter, finish) = holdStart(full, workflow, publishedLast = Some(next))
+    val killer = new Thread(() => resource.myOnMsg(session, frameOf(WorkflowKillRequest())))
+    killer.start()
+    TestQueues.awaitWaiting(killer)
+    finish.release()
+    starter.join(10000)
+    killer.join(10000)
+
+    killed.asScala.toSeq shouldBe Seq(next)
+  }
+
+  it should "hand a kill to the run that left the queue just before the kill could take it out" in {
+    // Too late to dequeue, so the kill must reach the starting run, not the previous, finished
+    // one; a kill to a finished run is dropped.
+    val full = new FullQueue
+    val (session, _) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9119L, full.queue)
+    val previous = newExecution()
+    previous.executionStateStore.metadataStore.updateState(_.withState(COMPLETED))
+    val next = newExecution()
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
+    val killed = recordKills(previous, next)
+    workflow.onStart = () => workflow.executionService.onNext(next)
+    resource.myOnMsg(session, frameOf(executeRequest))
+
+    workflow.beforeCancel = () => full.releaseHolder()
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+
+    killed.asScala.toSeq shouldBe Seq(next)
+  }
+
+  it should "hand a kill request to a failed run whose engine runs on" in {
+    // The engine still holds the slot, and only the kill frees it. A kill to an ended run is
+    // dropped instead.
+    val (session, _) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9126L)
+    val execution = newExecution(engineRunsOn = true)
+    execution.executionStateStore.metadataStore.updateState(_.withState(FAILED))
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    val killed = recordKills(execution)
+
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+
+    killed.asScala.toSeq shouldBe Seq(execution)
+  }
+
+  it should "drop a kill request to a failed run whose engine has stopped" in {
+    // Nothing is running; the kill would overwrite the run's Failed with Killed.
+    val (session, _) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9127L)
+    val execution = newExecution()
+    execution.executionStateStore.metadataStore.updateState(_.withState(FAILED))
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    val killed = recordKills(execution)
+
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+
+    killed shouldBe empty
+  }
+
+  it should "hand a kill request to the execution when no run is waiting" in {
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9113L)
+    val execution = newExecution()
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(execution))
+    val received = ArrayBuffer.empty[WorkflowKillRequest]
+    execution.wsInput.subscribe[WorkflowKillRequest]((req, _) => received += req)
+
+    resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
+
+    received should have size 1
+    sent shouldBe empty
   }
 
   // -- reconfiguration ----------------------------------------------------------
@@ -647,6 +950,47 @@ class WorkflowWebsocketResourceSpec
     fatalErrorMessages(sent).head should include("NoSuchWebSocketRequest")
   }
 
+  it should "report a frame that fails while a run starts to its sender, not the starting run" in {
+    // E.g. a page read that fails because the starting run is clearing the results, or another
+    // session's invalid request. Written into the starting run, every session would show it Failed.
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9121L, full.queue)
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution()))
+    resource.myOnMsg(session, frameOf(executeRequest))
+    val next = newExecution()
+    val (starter, finish) = holdStart(full, workflow, publishedFirst = Some(next))
+
+    intercept[InvalidTypeIdException] {
+      resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
+    }
+    // Reported while the start is still blocked, so the report did not wait for the start.
+    workflow.hasRunWaiting shouldBe true
+    finish.release()
+    starter.join(10000)
+
+    fatalErrorMessages(sent).head should include("NoSuchWebSocketRequest")
+    next.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
+  }
+
+  it should "report a frame that fails while a run waits to its sender, not the run before" in {
+    // Written into the previous run, the error would reach every session and show the queued run
+    // as failed, re-enabling Run and disabling Kill while it is still queued.
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9123L, full.queue)
+    val previous = newExecution()
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
+    resource.myOnMsg(session, frameOf(executeRequest))
+
+    intercept[InvalidTypeIdException] {
+      resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
+    }
+
+    fatalErrorMessages(sent).head should include("NoSuchWebSocketRequest")
+    previous.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
+  }
+
   it should "record an unparseable frame in the execution's metadata store when one exists" in {
     // The other half of the mapper, reached by a parse failure rather than a handler failure: with an
     // execution attached the error is written to its metadata store and nothing goes to the socket.
@@ -717,28 +1061,58 @@ class WorkflowWebsocketResourceSpec
     sent shouldBe empty
   }
 
-  it should "route a failure raised while the execution is being created to the socket" in {
-    // `executionStateOpt` is captured BEFORE the try, so it names the execution that existed when
-    // the frame arrived. An execution created DURING the request therefore does not receive the
-    // error — it goes to the socket instead. Recomputing that capture inside the catch (it is used
-    // nowhere else) would reverse the routing, and no other case in this suite can see the
-    // difference, because every other one either has an execution throughout or never gains one.
+  it should "report a failure on the socket when the execution was torn down" in {
+    // A start that tore down the previous execution and then failed leaves that execution current,
+    // but its store sends nothing; an error written there would never reach the client.
     val (session, sent) = mockSession(uid = Some(42))
-    val workflow = new TestWorkflowService(9106L)
+    val workflow = new TestWorkflowService(9120L)
     val execution = newExecution()
-    workflow.publishThenFail = Some(execution)
-    // Attached with NO execution: the capture is None.
-    attach(session, PrivilegeEnum.WRITE, workflow)
+    execution.unsubscribeAll()
+    attach(session, PrivilegeEnum.READ, workflow, Some(execution))
 
     intercept[IllegalStateException] {
       resource.myOnMsg(session, frameOf(executeRequest))
     }
 
-    // The execution exists by the time the handler fails ...
-    workflow.executionService.getValue shouldBe execution
-    // ... and is nonetheless not where the error was recorded.
     execution.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+  }
+
+  it should "report a failure on the socket when a start tore the execution down meanwhile" in {
+    // Torn down after the catch block checked, as it writes the error: the store may send nothing.
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9122L)
+    val execution = newExecution()
+    execution.executionStateStore.metadataStore.getStateObservable
+      .subscribe(state => if (state.fatalErrors.nonEmpty) execution.unsubscribeAll())
+    attach(session, PrivilegeEnum.READ, workflow, Some(execution))
+
+    intercept[IllegalStateException] {
+      resource.myOnMsg(session, frameOf(executeRequest))
+    }
+
+    execution.isTornDown shouldBe true
+    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+    fatalErrorMessages(sent).head should include("write access")
+  }
+
+  it should "report a run that fails to start at once on the socket, not in an execution's store" in {
+    // The start tore down the previous execution, whose store sends nothing now, and the client is
+    // not yet attached to the execution the start published before failing.
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9106L)
+    val previous = newExecution()
+    val published = newExecution()
+    workflow.publishThenFail = Some(published)
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(previous))
+
+    noException should be thrownBy resource.myOnMsg(session, frameOf(executeRequest))
+
+    workflow.executionService.getValue shouldBe published
+    Seq(previous, published).foreach(
+      _.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
+    )
+    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
 
@@ -813,6 +1187,31 @@ class WorkflowWebsocketResourceSpec
     // described above but NOT asserted -- pinning it would turn a defect into a contract and make
     // this spec an obstacle to fixing it.
     bound should be theSameInstanceAs existing
+  }
+
+  it should "tell a session that opens while a run waits in the queue its place in line" in {
+    // Otherwise a reloaded page or a joining collaborator would see the previous run's state, with
+    // no way to kill the queued run.
+    val wid = 970104L
+    val workflow = new TestWorkflowService(wid, new FullQueue().queue)
+    // Registered where `getOrCreate` looks, since only this test's own queue puts the run in the
+    // queue.
+    val services = WorkflowService.workflowServiceMapping
+    val key = WorkflowService.mkWorkflowStateId(WorkflowIdentity(wid))
+    services.put(key, workflow)
+    try {
+      val user = new User
+      user.setUid(42)
+      workflow.submitExecution(executeRequest, Some(user), new URI("vfs:///test"))
+      // The previous run's state, replayed first to a joining session and superseded by Queued.
+      workflow.replayedOnConnect = Seq(WorkflowStateEvent("Completed"))
+      val (session, sent) = mockSession(wid = wid)
+      registeredSessions += session.getId
+
+      resource.myOnOpen(session, null)
+
+      sentStates(sent) shouldBe Seq("Uninitialized", "Completed", "Queued #1")
+    } finally services.remove(key)
   }
 
   "myOnClose" should "drop the state registered under that session id" in {

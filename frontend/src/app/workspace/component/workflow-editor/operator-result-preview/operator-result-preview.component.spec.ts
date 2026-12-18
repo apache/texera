@@ -198,6 +198,13 @@ describe("OperatorResultPreviewComponent", () => {
     expect(component.preview.detail).toContain("Turn on its eye icon");
   });
 
+  it("says nothing of a run waiting in the queue, rather than that it did not keep the result", () => {
+    vi.spyOn(executeService, "getExecutionState").mockReturnValue({ state: ExecutionState.Queued, position: 2 });
+
+    expect([component.preview.kind, component.preview.summary]).toEqual(["none", "no result"]);
+    expect(component.preview.detail).toBeUndefined();
+  });
+
   it("renders the first rows under the first columns, and counts the columns left out", () => {
     withRows(
       2,
