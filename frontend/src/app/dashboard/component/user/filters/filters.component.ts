@@ -49,6 +49,16 @@ import { NgFor } from "@angular/common";
 import { NzMenuDirective, NzMenuItemComponent, NzSubMenuComponent } from "ng-zorro-antd/menu";
 import { NzCheckboxComponent } from "ng-zorro-antd/checkbox";
 
+/**
+ * The local-time Date for a calendar day, or null when the day does not exist
+ * in that month. `new Date` silently rolls an overflowing day into the next
+ * month, so the result is checked against the fields it was built from.
+ */
+function calendarDate(year: number, month: number, day: number): Date | null {
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
+}
+
 const DATE_TAG_PREFIXES = ["ctime: ", "mtime: "] as const;
 
 @UntilDestroy()
@@ -429,8 +439,19 @@ export class FiltersComponent implements OnInit, OnChanges {
       this.notificationService.error("Date format is incorrect");
       return;
     }
-    const n = (idx: number): number => parseInt(searchDate[idx]);
-    targetRange.push(new Date(n(1), n(2) - 1, n(3)), new Date(n(4), n(5) - 1, n(6)));
+    const n = (idx: number): number => parseInt(searchDate[idx], 10);
+    const start = calendarDate(n(1), n(2), n(3));
+    const end = calendarDate(n(4), n(5), n(6));
+    if (!start || !end) {
+      // e.g. 2023-02-29: `new Date` would roll it into March and search a range nobody typed
+      this.notificationService.error("Date format is incorrect");
+      return;
+    }
+    if (start > end) {
+      this.notificationService.error("The start date must not be after the end date");
+      return;
+    }
+    targetRange.push(start, end);
   }
 
   private removeInvalidFilterTag(tag: string): void {
