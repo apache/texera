@@ -203,16 +203,18 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
     }
 
     const state = this.executeWorkflowService.getExecutionState().state;
+    // Nothing to say for a run waiting in the queue: the run button already shows it.
+    if (state === ExecutionState.Queued) {
+      return { ...base, kind: "none", summary: "no result" };
+    }
+    const hasRun = state !== ExecutionState.Uninitialized;
     return {
       ...base,
       kind: "none",
       summary: "no result",
-      detail:
-        state === ExecutionState.Uninitialized
-          ? "Run the workflow to see its result."
-          : state === ExecutionState.Queued
-            ? "This run is waiting for a free slot on the computing unit and has not started."
-            : "This run did not keep this operator's result. Turn on its eye icon to keep it next time.",
+      detail: hasRun
+        ? "This run did not keep this operator's result. Turn on its eye icon to keep it next time."
+        : "Run the workflow to see its result.",
     };
   }
 

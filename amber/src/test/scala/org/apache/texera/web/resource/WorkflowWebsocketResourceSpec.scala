@@ -456,11 +456,14 @@ class WorkflowWebsocketResourceSpec
       .flatMap(_.get("fatalErrors").elements().asScala)
       .map(_.get("message").asText())
 
+  /** The states sent, a run waiting in the queue as "Queued #<its place in line>". */
   private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
-    sent.toSeq
-      .map(objectMapper.readTree)
-      .filter(_.get("type").asText() == "WorkflowStateEvent")
-      .map(_.get("state").asText())
+    sent.toSeq.map(objectMapper.readTree).collect {
+      case event if event.get("type").asText() == "WorkflowStateEvent" =>
+        event.get("state").asText()
+      case event if event.get("type").asText() == "WorkflowQueuedEvent" =>
+        s"Queued #${event.get("position").asInt()}"
+    }
 
   // -- heartbeat ----------------------------------------------------------------
 
@@ -619,7 +622,7 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
     // Initializing from the request, then Queued from the workflow, which tells every session that
     // the run waits; and Killed rather than left Queued, so the run button comes back.
-    sentStates(sent) shouldBe Seq("Initializing", "Queued", "Killed")
+    sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Killed")
 
     full.releaseHolder()
     workflow.initCalls shouldBe empty
@@ -637,7 +640,7 @@ class WorkflowWebsocketResourceSpec
     full.releaseHolder()
     workflow.initCalls should have size 1
     workflow.initCalls.head._2.getUid.intValue() shouldBe 42
-    sentStates(sent) shouldBe Seq("Initializing", "Queued")
+    sentStates(sent) shouldBe Seq("Initializing", "Queued #1")
   }
 
   it should "report a run that fails to start after waiting in the queue" in {
@@ -653,7 +656,7 @@ class WorkflowWebsocketResourceSpec
     noException should be thrownBy resource.myOnMsg(session, frameOf(executeRequest))
     full.releaseHolder()
 
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowQueuedEvent", "WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
 
@@ -670,8 +673,8 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(submitter, frameOf(executeRequest))
     new WorkflowWebsocketResource().myOnMsg(killer, frameOf(WorkflowKillRequest()))
 
-    sentStates(submitterSent) shouldBe Seq("Initializing", "Queued", "Killed")
-    sentStates(killerSent) shouldBe Seq("Queued", "Killed")
+    sentStates(submitterSent) shouldBe Seq("Initializing", "Queued #1", "Killed")
+    sentStates(killerSent) shouldBe Seq("Queued #1", "Killed")
   }
 
   it should "tell every session that a newer run took a waiting run's place" in {
@@ -688,8 +691,8 @@ class WorkflowWebsocketResourceSpec
     // The newer run waits in the first one's place. Not Killed for the first: the newer run's own
     // Queued tells the sessions what became of it, and a Killed sent from another thread could
     // arrive after it.
-    sentStates(firstSent) shouldBe Seq("Initializing", "Queued", "Queued")
-    sentStates(secondSent) shouldBe Seq("Queued", "Initializing", "Queued")
+    sentStates(firstSent) shouldBe Seq("Initializing", "Queued #1", "Queued #1")
+    sentStates(secondSent) shouldBe Seq("Queued #1", "Initializing", "Queued #1")
   }
 
   it should "hand a command sent while a run that waited is starting to that run" in {
@@ -1096,7 +1099,7 @@ class WorkflowWebsocketResourceSpec
     bound should be theSameInstanceAs existing
   }
 
-  it should "tell a session that opens while a run waits in the queue that it is queued" in {
+  it should "tell a session that opens while a run waits in the queue its place in line" in {
     // A page reloaded, or a collaborator joining, would otherwise see the previous run's state, with
     // no way to kill a run that is going to start.
     val wid = 970104L
@@ -1117,7 +1120,7 @@ class WorkflowWebsocketResourceSpec
 
       resource.myOnOpen(session, null)
 
-      sentStates(sent) shouldBe Seq("Uninitialized", "Completed", "Queued")
+      sentStates(sent) shouldBe Seq("Uninitialized", "Completed", "Queued #1")
     } finally services.remove(key)
   }
 

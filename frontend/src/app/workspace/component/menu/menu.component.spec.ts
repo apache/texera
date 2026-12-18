@@ -18,7 +18,6 @@
  */
 
 import { DatePipe, Location } from "@angular/common";
-import { NzPopoverDirective } from "ng-zorro-antd/popover";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
@@ -359,14 +358,6 @@ describe("MenuComponent", () => {
     expect(navigate).toHaveBeenCalledWith(7);
   });
 
-  /** Puts the component into the valid, connected state the run button's state switch needs. */
-  function connected(): void {
-    component.isWorkflowValid = true;
-    component.isWorkflowEmpty = false;
-    component.computingUnitStatus = ComputingUnitState.Running;
-    Object.defineProperty(component.workflowWebsocketService, "isConnected", { get: () => true, configurable: true });
-  }
-
   describe("run button enablement (#8587)", () => {
     const runButton = () => fixture.nativeElement.querySelector("#run-button") as HTMLButtonElement;
 
@@ -608,6 +599,14 @@ describe("MenuComponent", () => {
       }
     });
 
+    /** Puts the component into the valid, connected state the state switch needs. */
+    function connected(): void {
+      component.isWorkflowValid = true;
+      component.isWorkflowEmpty = false;
+      component.computingUnitStatus = ComputingUnitState.Running;
+      Object.defineProperty(component.workflowWebsocketService, "isConnected", { get: () => true, configurable: true });
+    }
+
     it("wires both the 'Connect' and the 'Run' descriptor to runWorkflow", () => {
       const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
 
@@ -672,30 +671,20 @@ describe("MenuComponent", () => {
       expect(runSpy).not.toHaveBeenCalled();
     });
 
-    it("shows a run waiting in the queue as Queued, and does not start another", () => {
+    it("shows a run waiting in the queue with its place in line, and does not start another", () => {
       connected();
       const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({
+        state: ExecutionState.Queued,
+        position: 2,
+      });
       component.executionState = ExecutionState.Queued;
 
       const behavior = component.getRunButtonBehavior();
       behavior.onClick();
 
-      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued", "clock-circle", true]);
-      expect(behavior.title).toBe(
-        "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
-      );
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued #2", "clock-circle", true]);
       expect(runSpy).not.toHaveBeenCalled();
-    });
-
-    it("explains only the label it shows: a queued run on a unit shutting down is not waiting for a slot", () => {
-      connected();
-      component.executionState = ExecutionState.Queued;
-      component.computingUnitStatus = ComputingUnitState.Terminating;
-
-      const behavior = component.getRunButtonBehavior();
-
-      expect(behavior.text).toBe("Shutting Down");
-      expect(behavior.title).toBeUndefined();
     });
 
     it("falls back to 'Run' for a state the switch does not list", () => {
@@ -758,14 +747,12 @@ describe("MenuComponent", () => {
       icon: "custom-icon",
       disable: true,
       onClick: handler,
-      title: "Custom hint",
     });
 
     expect(component.runButtonText).toBe("Custom");
     expect(component.runIcon).toBe("custom-icon");
     expect(component.runDisable).toBe(true);
     expect(component.onClickRunHandler).toBe(handler);
-    expect(component.runButtonTitle).toBe("Custom hint");
   });
 
   it("re-applies run button behavior when the validation stream reports an empty workflow", () => {
@@ -2026,37 +2013,6 @@ describe("MenuComponent", () => {
         expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
           "Stop this run. A stopped run can't be resumed."
         );
-        // Outside the queue the run button has no hover text, only its settings popover.
-        expect(q("#run-button").nativeElement.hasAttribute("title")).toBe(false);
-      });
-
-      it("tells why a queued run waits, and what stopping it does", () => {
-        fixture.detectChanges();
-        const settings = q("#run-button").injector.get(NzPopoverDirective);
-        expect(settings.title).toBe("Execution Settings");
-        // As the state stream does: the state, then the button behavior that follows from it.
-        connected();
-        component.executionState = ExecutionState.Queued;
-        component.applyRunButtonBehavior(component.getRunButtonBehavior());
-        fixture.detectChanges();
-
-        expect(q("#run-button").nativeElement.getAttribute("title")).toBe(
-          "Waiting for a free slot on this computing unit. It starts on its own when another run finishes."
-        );
-        // The settings popover would cover the explanation, so it has nothing to show.
-        expect([settings.title, settings.content]).toEqual([undefined, undefined]);
-        expect(q("button[nzdanger]").nativeElement.getAttribute("title")).toBe(
-          "Stop this run. It leaves the queue and won't start."
-        );
-
-        // The unit starts shutting down: the label changes, its hint goes, and the settings popover returns.
-        component.computingUnitStatus = ComputingUnitState.Terminating;
-        component.applyRunButtonBehavior(component.getRunButtonBehavior());
-        fixture.detectChanges();
-
-        expect(q("#run-button").nativeElement.hasAttribute("title")).toBe(false);
-        expect(settings.title).toBe("Execution Settings");
-        expect(settings.content).toBeTruthy();
       });
     });
 

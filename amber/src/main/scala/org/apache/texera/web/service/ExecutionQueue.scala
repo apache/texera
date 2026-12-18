@@ -19,6 +19,9 @@
 
 package org.apache.texera.web.service
 
+import io.reactivex.rxjava3.core.Observable
+import io.reactivex.rxjava3.subjects.{PublishSubject, Subject}
+
 import java.util.concurrent.{CancellationException, CompletableFuture, Executor}
 import scala.collection.mutable
 
@@ -57,6 +60,15 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   private val waiting = mutable.LinkedHashMap.empty[K, Waiting]
   // Keys with a start under way.
   private val starting = mutable.HashSet.empty[K]
+  // Serialized, since runs leave the line on several threads.
+  private val placesMovedSubject: Subject[Unit] = PublishSubject.create[Unit]().toSerialized
+
+  /**
+    * Emits each time a run leaves the line, to start or cancelled, which moves every run behind it
+    * one place up. It carries no places, which may have moved again by the time a subscriber hears
+    * of it; a subscriber asks for them, which it may, since this emits outside the queue's lock.
+    */
+  val placesMoved: Observable[Unit] = placesMovedSubject
 
   /**
     * Starts a run of `key` now, or once a slot frees. `start` is handed the callback that frees the
@@ -94,12 +106,22 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
       entry.foreach(_ => waiting.remove(key))
       entry
     }
-    removed.foreach(_.started.cancel(false))
+    removed.foreach { entry =>
+      entry.started.cancel(false)
+      placesMovedSubject.onNext(())
+    }
     removed.isDefined
   }
 
   /** Whether `key` has a run in line. */
   def isInLine(key: K): Boolean = synchronized(waiting.contains(key))
+
+  /** The place in line of `key`'s waiting run, 1 for the run that starts next, if it has one. */
+  def placeInLine(key: K): Option[Int] =
+    synchronized {
+      val index = waiting.keysIterator.indexOf(key)
+      if (index < 0) None else Some(index + 1)
+    }
 
   /** The future of `key`'s run that left the line and has not finished starting, if any. */
   def startUnderWay(key: K): Option[CompletableFuture[Unit]] =
@@ -179,6 +201,10 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
             (key, entry)
         }
     }
-    next.foreach { case (key, entry) => run(key, entry.start, entry.started) }
+    next.foreach {
+      case (key, entry) =>
+        placesMovedSubject.onNext(())
+        run(key, entry.start, entry.started)
+    }
   }
 }

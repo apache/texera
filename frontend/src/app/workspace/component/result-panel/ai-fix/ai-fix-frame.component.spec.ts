@@ -346,8 +346,7 @@ describe("AiFixFrameComponent", () => {
   it("reports the applied state and offers a fresh analysis", () => {
     render({ ...READY_CODE_FIX, status: "applied" });
 
-    // Submitted, not "re-running": the re-run may wait in the computing unit's queue.
-    expect(fixture.nativeElement.textContent).toContain("Fix applied — workflow submitted to run again.");
+    expect(fixture.nativeElement.textContent).toContain("Fix applied");
     expect(query(".ai-fix-actions")).toBeNull();
     expect(query(".ai-fix-analyze")).toBeTruthy();
   });

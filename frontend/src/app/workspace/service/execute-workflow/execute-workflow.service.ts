@@ -181,9 +181,14 @@ export class ExecuteWorkflowService {
           case ExecutionState.Failed:
             // for failed state, backend will send an additional message after this status event.
             return undefined;
+          case ExecutionState.Queued:
+            // Sent as a WorkflowQueuedEvent, which carries the run's place in line.
+            return undefined;
           default:
             return { state: newState };
         }
+      case "WorkflowQueuedEvent":
+        return { state: ExecutionState.Queued, position: event.position };
       case "RecoveryStartedEvent":
         return { state: ExecutionState.Recovering };
       case "OperatorCurrentTuplesUpdateEvent":

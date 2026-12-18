@@ -359,6 +359,36 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     q.startUnderWay("b") shouldBe None
   }
 
+  it should "give each waiting run its place in line, and move those behind up as one leaves" in {
+    val (q, executor, runs) = queue(limit = 1)
+    Seq("a", "b", "c", "d").foreach(name => q.submit(name)(runs.start(name)))
+    var moves = 0
+    q.placesMoved.subscribe { _: Unit => moves += 1 }
+    Seq("a", "b", "c", "d", "unknown").map(q.placeInLine) shouldBe
+      Seq(None, Some(1), Some(2), Some(3), None)
+
+    q.cancel("c") shouldBe true
+    Seq("b", "d").map(q.placeInLine) shouldBe Seq(Some(1), Some(2))
+    moves shouldBe 1
+
+    runs.finish("a")
+    executor.runAll()
+    Seq("b", "d").map(q.placeInLine) shouldBe Seq(None, Some(1))
+    moves shouldBe 2
+  }
+
+  it should "move no place when a run joins the line or a newer run takes its place" in {
+    // Neither moves a run already in line, so those runs need not hear about it.
+    val (q, _, runs) = queue(limit = 1)
+    var moves = 0
+    q.placesMoved.subscribe { _: Unit => moves += 1 }
+    Seq("a", "b", "c", "b").foreach(name => q.submit(name)(runs.start(name)))
+
+    Seq("b", "c").map(q.placeInLine) shouldBe Seq(Some(1), Some(2))
+    q.cancel("unknown") shouldBe false
+    moves shouldBe 0
+  }
+
   it should "cancel nothing for a workflow that is running or unknown" in {
     val (q, _, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))

@@ -66,6 +66,7 @@ import org.apache.texera.web.WorkflowLifecycleManager
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WebResultUpdateEvent,
+  WorkflowQueuedEvent,
   WorkflowStateEvent
 }
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
@@ -502,6 +503,13 @@ class WorkflowServiceSpec
   ): CompletableFuture[Unit] =
     service.submitExecution(req, userOpt, new URI("vfs:///session"))
 
+  /** The states among `events`, a run waiting in the queue as "Queued #<its place in line>". */
+  private def states(events: Iterable[TexeraWebSocketEvent]): Seq[String] =
+    events.collect {
+      case WorkflowStateEvent(state)     => state
+      case WorkflowQueuedEvent(position) => s"Queued #$position"
+    }.toSeq
+
   private def newExecution(releaseSlot: () => Unit = () => ()): WorkflowExecutionService = {
     new WorkflowExecutionService(
       null,
@@ -862,7 +870,30 @@ class WorkflowServiceSpec
     submit(service)
     service.cancelQueuedExecution() shouldBe true
 
-    events.collect { case WorkflowStateEvent(state) => state } shouldBe Seq("Queued", "Killed")
+    states(events) shouldBe Seq("Queued #1", "Killed")
+  }
+
+  it should "tell a session each place its waiting run moves up to, and none once it starts" in {
+    // Moved up by a run ahead that is cancelled, and by one that leaves the line to start.
+    val full = new FullQueue
+    val ahead = new UnfinishedRunWorkflowService(17L, full.queue)
+    val next = new UnfinishedRunWorkflowService(18L, full.queue)
+    val behind = new UnfinishedRunWorkflowService(19L, full.queue)
+    val events = ArrayBuffer.empty[TexeraWebSocketEvent]
+    behind.connect(events += _)
+    Seq(ahead, next, behind).foreach(submit(_))
+
+    ahead.cancelQueuedExecution() shouldBe true
+    full.releaseHolder()
+    behind.executionService.getValue shouldBe null
+    states(events) shouldBe Seq("Queued #3", "Queued #2", "Queued #1")
+
+    // Started in the slot `next` frees: it has left the line, so no place is sent for it any more.
+    next.executionService.getValue.executionStateStore.metadataStore
+      .updateState(_.withState(COMPLETED))
+    full.runStarts()
+    behind.executionService.getValue should not be null
+    states(events) shouldBe Seq("Queued #3", "Queued #2", "Queued #1")
   }
 
   it should "refuse a bad request before it takes over the slot of its running run" in {

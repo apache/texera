@@ -67,6 +67,7 @@ import org.apache.texera.service.util.LargeBinaryManager
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
+  WorkflowQueuedEvent,
   WorkflowStateEvent
 }
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
@@ -220,6 +221,19 @@ class WorkflowService(
   private[web] val runStartEvents: Subject[TexeraWebSocketEvent] =
     PublishSubject.create[TexeraWebSocketEvent]().toSerialized
 
+  // Held while this workflow's place in line is read and sent, so places reach a session in the
+  // order they were read: one read before the line moved cannot arrive after one read since.
+  private val placeInLineLock = new Object
+  addSubscription(executionQueue.placesMoved.subscribe { _: Unit => publishPlaceInLine() })
+
+  /** Sends `send` this workflow's place in the queue, if it has a run waiting there. */
+  def tellPlaceInLine(send: TexeraWebSocketEvent => Unit): Unit =
+    placeInLineLock.synchronized {
+      executionQueue.placeInLine(workflowId).foreach(place => send(WorkflowQueuedEvent(place)))
+    }
+
+  private def publishPlaceInLine(): Unit = tellPlaceInLine(runStartEvents.onNext)
+
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
     val subscriptions = stateStore.getAllStores
@@ -281,11 +295,14 @@ class WorkflowService(
     // A run that waited starts on another thread; keep it in the caller's trace.
     val callerContext = Context.current()
     val started = executionQueue.submit(workflowId) { release =>
+      // Waits out a place in line being sent, read before this run left the line; sent after the
+      // run's first state, it would show the run as waiting again.
+      placeInLineLock.synchronized(())
       val scope = callerContext.makeCurrent()
       try initExecutionService(req, user, sessionUri, release)
       finally scope.close()
     }
-    if (!started.isDone) runStartEvents.onNext(WorkflowStateEvent(WorkflowStateEvent.Queued))
+    publishPlaceInLine()
     // Not into the previous run's state stores: the start tore that run down before it failed, so
     // they no longer forward anything.
     started.whenComplete { (_: Unit, error: Throwable) =>

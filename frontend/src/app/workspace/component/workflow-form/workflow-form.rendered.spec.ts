@@ -877,24 +877,27 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".run-note")?.getAttribute("role")).toBe("status");
   });
 
-  it("says a run waiting in the queue waits, rather than that it runs", () => {
+  it("says once that a run waits in the queue, with its place in line, rather than that it runs", () => {
     fixture.detectChanges();
     finishLoad();
     const c = fixture.componentInstance;
 
+    vi.spyOn(TestBed.inject(ExecuteWorkflowService), "getExecutionState").mockReturnValue({
+      state: ExecutionState.Queued,
+      position: 2,
+    });
     c.executionState = ExecutionState.Queued;
     fixture.detectChanges();
 
     expect(el(".run-note")?.getAttribute("role")).toBe("status");
-    expect(el(".run-note")?.textContent?.trim()).toBe(
-      "Queued -- waiting for a free slot on this computing unit. It starts on its own when another run finishes."
-    );
-    expect(el(".results-empty")?.textContent?.trim()).toBe("The run has not started.");
+    expect(el(".run-note")?.textContent?.trim()).toBe("Queued #2 -- this starts on its own when a slot frees up.");
+    // The note says the run has not started, so the results section adds nothing.
+    expect(el(".results-empty")).toBeNull();
 
     // A unit that is going away frees no slot.
     c.computingUnitStatus = ComputingUnitState.Terminating;
     fixture.detectChanges();
-    expect(el(".run-note")?.textContent?.trim()).toBe("Queued -- waiting for a free slot on this computing unit.");
+    expect(el(".run-note")?.textContent?.trim()).toBe("Queued #2");
   });
 
   it("renders the results section: empty state, then a result card for a produced step", () => {

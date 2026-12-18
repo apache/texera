@@ -103,9 +103,6 @@ export const HANDOVER_DRAIN_TIMEOUT_MS = 10_000;
 /** What the bounded wait yields past the bound, in place of the drain. */
 const DRAIN_TIMED_OUT = "drain timed out" as const;
 
-/** What the run button shows and does; `title` is hover text for a label that needs explaining. */
-type RunButtonBehavior = { text: string; icon: string; disable: boolean; onClick: () => void; title?: string };
-
 @UntilDestroy()
 @Component({
   selector: "texera-menu",
@@ -181,14 +178,12 @@ export class MenuComponent implements OnInit, OnDestroy {
   public runButtonText = "Run";
   public runIcon = "play-circle";
   public runDisable = false;
-  public runButtonTitle?: string;
 
   public executionDuration = 0;
 
   // flag to display a particular version in the current canvas
   public displayParticularWorkflowVersion: boolean = false;
-  // Set with the rest of the run button by applyRunButtonBehavior, from the constructor on.
-  public onClickRunHandler: () => void = () => {};
+  public onClickRunHandler: () => void;
 
   // Computing unit status variables
   public selectedComputingUnit: DashboardWorkflowComputingUnit | null = null;
@@ -235,7 +230,11 @@ export class MenuComponent implements OnInit, OnDestroy {
     this.executionState = executeWorkflowService.getExecutionState().state;
     // return the run button after the execution is finished, either
     //  when the value is valid or invalid
-    this.applyRunButtonBehavior(this.getRunButtonBehavior());
+    const initBehavior = this.getRunButtonBehavior();
+    this.runButtonText = initBehavior.text;
+    this.runIcon = initBehavior.icon;
+    this.runDisable = initBehavior.disable;
+    this.onClickRunHandler = initBehavior.onClick;
     this.registerWorkflowModifiableChangedHandler();
     this.registerWorkflowIdUpdateHandler();
 
@@ -417,11 +416,10 @@ export class MenuComponent implements OnInit, OnDestroy {
   }
 
   // apply a behavior to the run button via bound variables
-  public applyRunButtonBehavior(behavior: RunButtonBehavior) {
+  public applyRunButtonBehavior(behavior: { text: string; icon: string; disable: boolean; onClick: () => void }) {
     this.runButtonText = behavior.text;
     this.runIcon = behavior.icon;
     this.runDisable = behavior.disable;
-    this.runButtonTitle = behavior.title;
     this.onClickRunHandler = behavior.onClick;
   }
 
@@ -436,7 +434,12 @@ export class MenuComponent implements OnInit, OnDestroy {
     ].includes(this.executionState);
   }
 
-  public getRunButtonBehavior(): RunButtonBehavior {
+  public getRunButtonBehavior(): {
+    text: string;
+    icon: string;
+    disable: boolean;
+    onClick: () => void;
+  } {
     // If workflow is invalid, always disable and show "Invalid Workflow". A failed compile
     // does the same, but only where the button would start a run: a compile can answer
     // after the run started, and it must not take Pause/Resume away from that run.
@@ -528,14 +531,16 @@ export class MenuComponent implements OnInit, OnDestroy {
           disable: false,
           onClick: () => this.runWorkflow(),
         };
-      case ExecutionState.Queued:
+      case ExecutionState.Queued: {
+        const run = this.executeWorkflowService.getExecutionState();
         return {
-          text: "Queued",
+          // With its place in line, #1 for the run that starts next.
+          text: run.state === ExecutionState.Queued ? `Queued #${run.position}` : "Queued",
           icon: "clock-circle",
           disable: true,
           onClick: () => {},
-          title: "Waiting for a free slot on this computing unit. It starts on its own when another run finishes.",
         };
+      }
       case ExecutionState.Initializing:
         return {
           text: "Submitting",
@@ -590,12 +595,6 @@ export class MenuComponent implements OnInit, OnDestroy {
 
   public onClickAddCommentBox(): void {
     this.workflowActionService.addCommentBox(this.workflowUtilService.getNewCommentBox());
-  }
-
-  public get killButtonTitle(): string {
-    return this.executionState === ExecutionState.Queued
-      ? "Stop this run. It leaves the queue and won't start."
-      : "Stop this run. A stopped run can't be resumed.";
   }
 
   public handleKill(): void {

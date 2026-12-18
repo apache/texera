@@ -53,6 +53,9 @@ final class FullQueue {
   /** Finishes the run that holds the slot, and starts the run that waited for it. */
   def releaseHolder(): Unit = {
     holderRelease()
-    executor.runAll()
+    runStarts()
   }
+
+  /** Starts the runs that slots freed since for. */
+  def runStarts(): Unit = executor.runAll()
 }

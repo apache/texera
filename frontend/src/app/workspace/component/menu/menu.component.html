@@ -446,7 +446,7 @@
         </button>
         <button
           (click)="handleKill()"
-          [title]="killButtonTitle"
+          title="Stop this run. A stopped run can't be resumed."
           [disabled]="
         executionState === ExecutionState.Uninitialized ||
         executionState === ExecutionState.Completed ||
@@ -461,16 +461,13 @@
             nz-icon
             nzType="close-circle"></i>
         </button>
-        <!-- A label that explains itself on hover drops the settings popover, which would cover the
-             explanation, and whose settings are for a run not yet submitted. -->
         <button
           (click)="onClickRunHandler()"
           nz-popover
-          [nzPopoverTitle]="runButtonTitle ? undefined : 'Execution Settings'"
+          nzPopoverTitle="Execution Settings"
           [nzPopoverTrigger]="'hover'"
-          [nzPopoverContent]="runButtonTitle ? undefined : executionSettings"
+          [nzPopoverContent]="executionSettings"
           nzPopoverPlacement="bottom"
-          [attr.title]="runButtonTitle"
           [disabled]="runDisable || (!workflowWebsocketService.isConnected && computingUnitStatus !== ComputingUnitState.NoComputingUnit) || displayParticularWorkflowVersion || (selectedComputingUnit !== null && selectedComputingUnit.accessPrivilege !== Privilege.WRITE)"
           id="run-button"
           nz-button

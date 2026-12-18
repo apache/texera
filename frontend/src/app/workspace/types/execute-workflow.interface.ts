@@ -175,12 +175,16 @@ export type ExecutionStateInfo = Readonly<
   | {
       state:
         | ExecutionState.Uninitialized
-        | ExecutionState.Queued
         | ExecutionState.Initializing
         | ExecutionState.Pausing
         | ExecutionState.Running
         | ExecutionState.Resuming
         | ExecutionState.Recovering;
+    }
+  | {
+      state: ExecutionState.Queued;
+      // Its place in line: 1 for the run that starts next.
+      position: number;
     }
   | {
       state: ExecutionState.Paused;

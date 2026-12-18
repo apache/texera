@@ -2002,34 +2002,21 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   }
 
   /** Waiting for a free slot on the computing unit: running as far as Stop goes, but not computing yet. */
-  private get isQueued(): boolean {
+  public get isQueued(): boolean {
     return this.executionState === ExecutionState.Queued;
   }
 
-  /** The line under the run button while a run is under way or has failed. */
-  public get runNote(): string {
-    if (this.runError) {
-      return this.runError;
+  /** The note under the run button while the run waits in the computing unit's queue, with its place in line. */
+  public get queuedNote(): string | undefined {
+    const run = this.executeWorkflowService.getExecutionState();
+    if (run.state !== ExecutionState.Queued) {
+      return undefined;
     }
-    if (!this.isQueued) {
-      return "Running -- this keeps going if you look away.";
-    }
-    const waiting = "Queued -- waiting for a free slot on this computing unit.";
+    const queued = `Queued #${run.position}`;
     // A unit that is going away frees no slot, so promise no start on it.
     return unavailableComputingUnitReason(this.computingUnitStatus) === undefined
-      ? `${waiting} It starts on its own when another run finishes.`
-      : waiting;
-  }
-
-  /** What the results section says while no step has a result to show. */
-  public get resultsEmptyNote(): string {
-    if (this.isQueued) {
-      return "The run has not started.";
-    }
-    if (this.isRunning) {
-      return "Working…";
-    }
-    return this.hasRunFinished ? "This run produced no results to show." : "Press Run and the results appear here.";
+      ? `${queued} -- this starts on its own when a slot frees up.`
+      : queued;
   }
 
   /**
