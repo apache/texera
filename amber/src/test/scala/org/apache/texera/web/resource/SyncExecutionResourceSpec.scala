@@ -562,8 +562,8 @@ class SyncExecutionResourceSpec
   }
 
   it should "let a run admitted just as the time ran out start" in {
-    // Too late to cancel: the queue has already handed the run its slot, so giving up here would
-    // leave a run going that the caller has stopped waiting for.
+    // Too late to cancel: the queue already gave the run its slot, so giving up here would leave
+    // the run going with no caller waiting for it.
     val started = new CompletableFuture[Unit]()
 
     val result = resource invokePrivate awaitStart(
@@ -576,7 +576,7 @@ class SyncExecutionResourceSpec
   }
 
   it should "throw why a run that waited failed to start, not the future's wrapper" in {
-    // Thrown the way a run admitted at once fails, so the caller maps both the same way.
+    // Thrown like the error of a run admitted at once, so the caller handles both the same way.
     val started = new CompletableFuture[Unit]()
     started.completeExceptionally(new IllegalArgumentException("no warehouse with id 7"))
 
@@ -587,7 +587,7 @@ class SyncExecutionResourceSpec
   }
 
   it should "explain a run that left the queue without starting" in {
-    // A newer run of the workflow took its place, or a user killed it from the workspace.
+    // A newer run of the workflow replaced it, or a user killed it from the workspace.
     val started = new CompletableFuture[Unit]()
     started.cancel(false)
 
@@ -598,7 +598,7 @@ class SyncExecutionResourceSpec
   }
 
   it should "take a waiting run out of the queue when the request thread is interrupted" in {
-    // Otherwise the run would start later with nobody waiting for it and no timeout to stop it.
+    // Otherwise the run would start later with no caller waiting and no timeout to stop it.
     var cancelled = false
     Thread.currentThread().interrupt()
 
@@ -613,8 +613,8 @@ class SyncExecutionResourceSpec
   }
 
   it should "let a run that left the queue start when the request thread is interrupted" in {
-    // Too late to take it out of line. The interrupt is kept, so the wait for the run that follows
-    // gives up and kills it rather than leaving it going with nobody waiting.
+    // Too late to dequeue. The interrupt flag is restored, so the caller's next wait fails and
+    // kills the run instead of leaving it going with no caller waiting.
     val started = new CompletableFuture[Unit]()
     Thread.currentThread().interrupt()
 

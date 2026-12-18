@@ -217,8 +217,8 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
   }
 
   it should "put the clean-up off while the workflow has a run waiting in the queue" in {
-    // The waiting run needs the workflow's state when it starts. Once it no longer waits, because
-    // it started or was cancelled, the clean-up has to come back on its own.
+    // The queued run needs the workflow's state when it starts. Once it is no longer queued
+    // (started or cancelled), the clean-up must be re-armed automatically.
     val id = "run-waiting"
     val waiting = new AtomicBoolean(true)
     val (manager, cleaned) = managerWithCallback(id = id, hasRunWaiting = () => waiting.get)
@@ -237,9 +237,9 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
   }
 
   it should "not clean up a run that started while its clean-up was put off" in {
-    // The clean-up fires as the waited run starts, too late to be cancelled, and is armed again
-    // because the run is still starting. RUNNING then arrives with nothing armed to cancel, so the
-    // next firing finds the run going and no run waiting: it must leave the run alone.
+    // The clean-up timer fires while the queued run is starting, too late to cancel, and is re-armed
+    // because the run is still starting. RUNNING then finds no timer to cancel, so the next firing
+    // sees a running run and nothing queued, and must not clean up.
     val id = "running-after-wait"
     val stateStore = new ExecutionStateStore
     val firstCheck = new AtomicBoolean(true)

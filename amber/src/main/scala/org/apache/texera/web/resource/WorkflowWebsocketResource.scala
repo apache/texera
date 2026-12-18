@@ -68,7 +68,7 @@ class WorkflowWebsocketResource extends LazyLogging {
     val workflowState =
       WorkflowService.getOrCreate(WorkflowIdentity(wid), cuid)
     sessionState.subscribe(workflowState)
-    // After the previous run's replayed state, which a run waiting in the queue supersedes.
+    // Sent after the replayed state of the previous run, which a queued run supersedes.
     workflowState.tellPlaceInLine(sessionState.send)
     sessionState.send(ClusterStatusUpdateEvent(ClusterListener.numWorkerNodesInCluster))
   }
@@ -87,9 +87,9 @@ class WorkflowWebsocketResource extends LazyLogging {
 
     val sessionState = SessionState.getState(session.getId)
     val workflowStateOpt = sessionState.getCurrentWorkflowState
-    // After any start of the workflow under way on another thread, so a command reaches the run it
-    // starts rather than the run before. Lazy, so a kill first tries to take a run out of line: one
-    // that leaves the line meanwhile is under way, and its execution is waited for here.
+    // Waits for any start in progress on another thread, so a command reaches the new run, not the
+    // old one. Lazy, so a kill first tries to remove a queued run; if the run was dequeued
+    // meanwhile, this waits for its execution.
     lazy val executionStateOpt = workflowStateOpt.flatMap(_.executionAfterStart())
     try {
       // Inside the try on purpose: a frame the mapper cannot bind is an error like any other, and
@@ -123,20 +123,19 @@ class WorkflowWebsocketResource extends LazyLogging {
           workflowStateOpt match {
             case Some(workflow) =>
               sessionState.send(WorkflowStateEvent("Initializing"))
-              // What becomes of the run before it has an execution, the workflow tells every
-              // session; a request it refuses throws into the catch below.
+              // The workflow broadcasts the run's queue events to every session; an invalid
+              // request throws into the catch below.
               synchronized {
                 workflow.submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
               }
             case None => throw new IllegalStateException("workflow is not initialized")
           }
         case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
-        // The run was still waiting in the queue, so there is no execution to kill; the workflow
-        // tells every session that the run is killed.
+        // Removed a queued run, which has no execution to kill; the workflow broadcasts Killed.
         case _: WorkflowKillRequest
             if workflowStateOpt.isDefined && executionStateOpt.forall(_.hasEnded) =>
-        // Nothing waits or runs, as on a second Stop: forwarding would mark a run that has ended as
-        // killed, or fail for want of an execution.
+        // Nothing is queued or running (e.g. a second Stop). Forwarding would mark a finished run
+        // as killed, or fail with no execution.
         case other =>
           // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
           // wraps a null execution into Some(null), which walks past the None arm below and NPEs.
@@ -155,10 +154,10 @@ class WorkflowWebsocketResource extends LazyLogging {
           getStackTraceWithAllCauses(err),
           "unknown operator"
         )
-        // Not into the execution before a run that waits in line or is starting: a frame that never
-        // needed it, such as a page read or another session's refused request, may fail meanwhile,
-        // and every session would show that run as failed. Not into one that a failed start tore
-        // down, whose store forwards nothing.
+        // Don't write the error into the current execution while a run is queued or starting: an
+        // unrelated request (a page read, another session's invalid request) would make every
+        // session show the new run as failed. Don't write into a torn-down execution either: its
+        // store sends nothing.
         val reportTo = for {
           workflow <- workflowStateOpt
           execution <- workflow.currentExecution
@@ -171,8 +170,8 @@ class WorkflowWebsocketResource extends LazyLogging {
               .addFatalErrors(errEvt)
           }
         }
-        // Also when a start tore the execution down meanwhile, whose store may then have forwarded
-        // nothing; sent twice at worst.
+        // Also send directly if a start tore the execution down meanwhile, since its store may
+        // have sent nothing. At worst the client gets the error twice.
         if (reportTo.forall(_.isTornDown)) {
           sessionState.send(
             WorkflowErrorEvent(

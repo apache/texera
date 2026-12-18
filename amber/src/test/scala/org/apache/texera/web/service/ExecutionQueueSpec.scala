@@ -37,16 +37,15 @@ import scala.jdk.CollectionConverters._
 import scala.collection.mutable
 
 /**
-  * Unit tests for the queue that admits a computing unit's executions (#10065).
+  * Unit tests for the computing unit's execution queue (#10065).
   *
-  * Starts that happen after a wait go through a [[ManualExecutor]], so every case is
-  * single-threaded and decides exactly when a waiting run starts. That also makes "a finishing run
-  * does not start its successor on its own thread" observable: the successor has not started until
-  * the executor is run.
+  * Deferred starts go through a [[ManualExecutor]], so each case is single-threaded and controls
+  * when a queued run starts. This also shows that a finishing run does not start the next run on
+  * its own thread: the next run starts only when the executor runs.
   */
 class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
 
-  /** Records which runs started, in order, and the callback each one was handed. */
+  /** Records the started runs in order, with the release callback each one got. */
   private final class Runs {
     val started: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
     private val releases = mutable.Map.empty[String, () => Unit]
@@ -65,8 +64,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   /**
-    * Starts a run of "w" on a thread of its own, and returns once the run is inside its start, which
-    * goes on until the returned hold is released.
+    * Starts a run of "w" on a new thread and returns once the run is inside its start. The start
+    * blocks until the returned latch is released.
     */
   private def blockFirstStart(q: ExecutionQueue[String]): (Thread, Hold) = {
     val finish = new Hold
@@ -97,7 +96,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     b.isDone shouldBe false
 
     runs.finish("a")
-    // Not on the thread of the run that finished: that thread may be holding its own state store.
+    // Not on the finishing run's thread, which may hold that run's state store lock.
     runs.started shouldBe Seq("a")
     executor.pending shouldBe 1
 
@@ -146,7 +145,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "keep a run in line until it starts, so that a cancel still takes it out" in {
-    // Its slot has freed, but the executor has not started it yet.
+    // The slot is free, but the executor has not started the next run yet.
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))
     val b = q.submit("b")(runs.start("b"))
@@ -175,9 +174,9 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "start one run of a workflow at a time, skipping one that a newer run replaced" in {
-    // With no limit every run is admitted at once, each on its own thread, as a re-run is while a
-    // run that waited still starts on the pool. Overlapping, the older run could publish its
-    // execution after the newer one, or replace it.
+    // With no limit every run is admitted at once on its own thread, like a re-run while a queued
+    // run is still starting on the pool. If the starts overlapped, the older run could publish its
+    // execution after the newer one.
     val (q, _, _) = queue(limit = 0)
     val (first, finishFirst) = blockFirstStart(q)
     val started = new ConcurrentLinkedQueue[String]()
@@ -203,8 +202,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "start a run interrupted while it waits for its workflow's other start, keeping the interrupt" in {
-    // The run took over the slot of the run whose start it waits for. Giving up on the interrupt
-    // would free that slot while the replaced run goes on, one over the limit.
+    // The run reused the slot of the run whose start it waits for. Giving up on the interrupt
+    // would free that slot while the replaced run keeps going, exceeding the limit.
     val (q, _, _) = queue(limit = 1)
     val (first, finishFirst) = blockFirstStart(q)
     val secondStarted = new AtomicBoolean
@@ -239,7 +238,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
           () =>
             q.submit(key) { release =>
               mostAtOnce.accumulateAndGet(runningNow.incrementAndGet(), (a, b) => math.max(a, b))
-              // Each run finishes on another thread, as an engine reports a final state.
+              // Finish on another thread, as the engine reports a final state.
               threads.execute { () =>
                 runningNow.decrementAndGet()
                 release()
@@ -259,8 +258,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "let a new run of a running workflow take over its slot at once" in {
-    // The new run replaces the old one, so the number of running executions does not grow, and
-    // it does not queue behind runs that are waiting for a slot of their own.
+    // The new run replaces the old one, so the running count does not grow, and it does not queue
+    // behind other waiting runs.
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a1"))
     val b = q.submit("b")(runs.start("b"))
@@ -270,7 +269,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     a2.isDone shouldBe true
     b.isDone shouldBe false
 
-    // The replaced run finishing late must not free the slot its successor now holds.
+    // The replaced run finishing late must not free the slot the new run now holds.
     runs.finish("a1")
     executor.pending shouldBe 0
     b.isDone shouldBe false
@@ -311,12 +310,12 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     executor.runAll()
     runs.started shouldBe Seq("a")
 
-    // The slot the cancelled run would have taken is free.
+    // The cancelled run's slot is free for the next run.
     q.submit("c")(runs.start("c")).isDone shouldBe true
   }
 
   it should "cancel only the run it is given, not a newer run that took its place in line" in {
-    // The caller giving up on its run must not drop someone else's run of the same workflow.
+    // Cancelling one run must not remove a newer run of the same workflow.
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))
     val b1 = q.submit("b")(runs.start("b1"))
@@ -333,8 +332,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "hand out the start of a run that left the line until it has finished starting" in {
-    // A command meant for the run waits on it, or it would reach the run before; and its
-    // workflow's clean-up must not remove the state the run is being started in.
+    // A command for the run must wait for its start, or it would reach the previous run; and
+    // the workflow's clean-up must not remove the state the run starts in.
     val (q, executor, runs) = queue(limit = 1)
     q.submit("a")(runs.start("a"))
     var underWayDuringStart: Option[CompletableFuture[Unit]] = None
@@ -372,7 +371,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "start the run that leaves the line even if telling the line of it fails fatally" in {
-    // The run holds its slot by then, and would hold it for good.
+    // The run already holds its slot, and would hold it forever.
     val (q, executor, runs) = queue(limit = 1)
     Seq("a", "b").foreach(name => q.submit(name)(runs.start(name)))
     q.placesMoved.subscribe { _: Unit => throw new LinkageError("telling the line failed") }
@@ -395,7 +394,7 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "move no place when a run joins the line or a newer run takes its place" in {
-    // Neither moves a run already in line, so those runs need not hear about it.
+    // Neither changes any queue position, so `placesMoved` does not emit.
     val (q, _, runs) = queue(limit = 1)
     var moves = 0
     q.placesMoved.subscribe { _: Unit => moves += 1 }
@@ -471,8 +470,8 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "fail the future of a run that fails to start even when freeing its slot fails" in {
-    // Freeing the slot hands the next start to the executor, which can refuse it. The run's future
-    // must still complete, or whoever waits on it waits forever.
+    // Freeing the slot submits the next start to the executor, which may reject it. The run's
+    // future must still complete, or its waiters block forever.
     val executor = new ManualExecutor
     var full = false
     val q = new ExecutionQueue[String](

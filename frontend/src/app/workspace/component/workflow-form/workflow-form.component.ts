@@ -2001,18 +2001,18 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     );
   }
 
-  /** Waiting for a free slot on the computing unit: running as far as Stop goes, but not computing yet. */
+  /** The run is waiting for a free slot. Stop still applies, but nothing is computing yet. */
   public get isQueued(): boolean {
     return this.executionState === ExecutionState.Queued;
   }
 
-  /** The note under the run button while the run waits in the computing unit's queue, with its place in line. */
+  /** The note under the run button while the run is queued, with its queue position. */
   public get queuedNote(): string | undefined {
     const queued = queuedLabel(this.executeWorkflowService.getExecutionState());
     if (queued === undefined) {
       return undefined;
     }
-    // A unit that is going away frees no slot, so promise no start on it.
+    // A unit that is shutting down frees no slot, so don't promise a start.
     return unavailableComputingUnitReason(this.computingUnitStatus) === undefined
       ? `${queued} -- this starts on its own when a slot frees up.`
       : queued;

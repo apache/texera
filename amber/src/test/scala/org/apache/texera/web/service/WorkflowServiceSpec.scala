@@ -114,7 +114,7 @@ import scala.jdk.CollectionConverters._
   *
   * Three cases run `initExecutionService` end to end against `MockTexeraDB`: two for the
   * previous-run clean-up it performs before inserting the new execution row, and one for the
-  * queue slot that a run which fails to compile frees. All three are steered into a
+  * queue slot freed by a run that fails to compile. All three are steered into a
   * compilation failure (a CSV scan with no file selected, the recipe `SyncExecutionResourceSpec`
   * establishes) so the method stops inside `executeWorkflow` and never reaches
   * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
@@ -237,7 +237,7 @@ class WorkflowServiceSpec
     override val resultService: ExecutionResultService = results
   }
 
-  /** Its runs start and never finish, the way a paused run does. No engine, no database. */
+  /** Its runs start and never finish, like a paused run. No engine, no database. */
   private final class UnfinishedRunWorkflowService(
       id: Long,
       queue: ExecutionQueue[WorkflowIdentity],
@@ -269,7 +269,7 @@ class WorkflowServiceSpec
   /** A second workflow that shares `testCuid`, so the WID leg of the predicate is not vacuous. */
   private val otherWid = 9412
 
-  /** A workflow with no executions, for the queue case: its run has no previous run to clear. */
+  /** A workflow with no executions, for the queue case, so there is no previous run to clear. */
   private val queueWid = 9417
   private val testUid = 9413
 
@@ -512,8 +512,8 @@ class WorkflowServiceSpec
     service.submitExecution(req, userOpt, new URI("vfs:///session"))
 
   /**
-    * Reads `service`'s place in line on a new thread and returns once it is read. It is sent to
-    * `events` when the returned hold is released.
+    * Reads `service`'s queue position on a new thread and returns once it is read. It is added to
+    * `events` when the returned latch is released.
     */
   private def holdPlaceInLine(
       service: WorkflowService,
@@ -529,22 +529,22 @@ class WorkflowServiceSpec
   }
 
   /**
-    * Kills `service`'s run `waiting` on a new thread, and returns once the run is out of line, before
-    * the kill is told. The kill goes on when the returned hold is released.
+    * Kills `service`'s queued run `waiting` on a new thread and returns once the run is removed,
+    * before Killed is sent. Sending continues when the returned latch is released.
     */
   private def holdKill(
       service: WorkflowService,
       waiting: CompletableFuture[Unit]
   ): (TestThread, Hold) = {
     val tell = new Hold
-    // Called on the killer's thread as the run is cancelled.
+    // Runs on the killer's thread when the run is cancelled.
     waiting.whenComplete((_: Unit, _: Throwable) => tell.here())
     val killer = TestQueues.inThread(service.cancelQueuedExecution())
     tell.awaitHeld()
     (killer, tell)
   }
 
-  /** A service in `full`'s queue whose run's start is recorded in `events` as "Started". */
+  /** A service on `full`'s queue that adds "Started" to `events` when its run starts. */
   private def recordingStarts(
       id: Long,
       full: FullQueue,
@@ -556,10 +556,7 @@ class WorkflowServiceSpec
       onStart = () => events.add(WorkflowStateEvent("Started"))
     )
 
-  /**
-    * The states among `events`, a run waiting in the queue as "Queued #<its place in line>" and a
-    * failure as "Failed".
-    */
+  /** The states in `events`, with a queued run as "Queued #<position>" and an error as "Failed". */
   private def states(events: Iterable[TexeraWebSocketEvent]): Seq[String] =
     events.collect {
       case WorkflowStateEvent(state)     => state
@@ -896,7 +893,7 @@ class WorkflowServiceSpec
     portRowCount(probeEid) shouldBe 1
     operatorRowCount(probeEid) shouldBe 1
 
-    // A failure to start fails the run's future, the way a run that waited fails.
+    // A start failure fails the run's future, as it does for a queued run.
     val error = intercept[ExecutionException](submit(service, request).get()).getCause
     error shouldBe an[IllegalArgumentException]
     // From the decoder, not from the uid check the sibling case above exercises.
@@ -910,12 +907,12 @@ class WorkflowServiceSpec
 
   // -- the computing unit's execution queue (#10065) ---------------------------------------------
   //
-  // After the clean-up cases on purpose: the run below inserts an execution row, and those cases
-  // count the rows outside their fixture.
+  // Placed after the clean-up cases on purpose: the run below inserts an execution row, and those
+  // cases count rows outside their fixture.
 
   it should "free its slot in the execution queue once its run finishes" in {
-    // The run fails to compile (the recipe above), which is a finished run like any other. If the
-    // slot were not freed, every later run in the computing unit would wait forever.
+    // The run fails to compile (the recipe above), which is a final state. If the slot were not
+    // freed, every later run in the computing unit would wait forever.
     val (queue, _) = TestQueues.singleSlot()
     val service = new TestWorkflowService(queueWid.toLong, testCuid, queue)
     val scan = new CSVScanSourceOpDesc()
@@ -930,14 +927,14 @@ class WorkflowServiceSpec
     service.executionService.getValue.executionStateStore.metadataStore.getState.state shouldBe
       FAILED
 
-    // With the only slot free again, another workflow's run starts at once instead of waiting.
+    // The only slot is free again, so another workflow's run starts at once.
     queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
   }
 
   it should "put its clean-up off while it has a run waiting in the queue or starting" in {
-    // Cleaning up would drop this service from the registry while the run still waits to start in
-    // it, or is starting; the run would then execute where no client can reach it. Asked of the
-    // service's own lifecycle manager, so the wiring between the two is pinned too.
+    // Clean-up would remove this service from the registry while its run is queued or starting,
+    // and the run would then execute where no client can reach it. Checked through the service's
+    // lifecycle manager, so the wiring is tested too.
     val full = new FullQueue
     val start = new Hold
     val service = new UnfinishedRunWorkflowService(12L, full.queue, onStart = () => start.here())
@@ -958,7 +955,7 @@ class WorkflowServiceSpec
   }
 
   it should "tell a connected session about a run that waits in the queue, and its kill" in {
-    // Through `connect` itself: until the run starts it has no execution whose stores would.
+    // Sent through `connect`: before the run starts, there is no execution to send its state.
     val service = new UnfinishedRunWorkflowService(16L, new FullQueue().queue)
     val events = ArrayBuffer.empty[TexeraWebSocketEvent]
     service.connect(events += _)
@@ -969,7 +966,7 @@ class WorkflowServiceSpec
   }
 
   it should "tell a session each place its waiting run moves up to, and that it left the line" in {
-    // Moved up by a run ahead that is cancelled, and by one that leaves the line to start.
+    // The run moves up when a run ahead is cancelled and when one is dequeued to start.
     val full = new FullQueue
     val ahead = new UnfinishedRunWorkflowService(17L, full.queue)
     val next = new UnfinishedRunWorkflowService(18L, full.queue)
@@ -983,7 +980,7 @@ class WorkflowServiceSpec
     behind.executionService.getValue shouldBe null
     states(events) shouldBe Seq("Queued #3", "Queued #2", "Queued #1")
 
-    // Started in the slot `next` frees: it has left the line, which every session is told.
+    // Starts in the slot `next` frees, and every session gets Initializing.
     next.executionService.getValue.executionStateStore.metadataStore
       .updateState(_.withState(COMPLETED))
     full.runStarts()
@@ -992,8 +989,8 @@ class WorkflowServiceSpec
   }
 
   it should "send a place read before its run was killed ahead of the Killed" in {
-    // Read by a session that opens, or as the line moves, just before the kill. Sent after the
-    // Killed, it would show the run waiting again, and nothing would correct that.
+    // A position read just before the kill (by a new session, or as the queue moves). Sent after
+    // Killed, it would show the run as queued again, and nothing would correct it.
     val service = new UnfinishedRunWorkflowService(20L, new FullQueue().queue)
     val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
     service.connect(events.add(_))
@@ -1007,9 +1004,9 @@ class WorkflowServiceSpec
   }
 
   it should "start a run that left the line only once a place read for it has been sent" in {
-    // Sent after the run's first state, the place would show the running run as waiting. The line's
-    // own news of the run leaving can come too late to wait for: here another run's cancellation is
-    // still being told, so that news is only queued behind it.
+    // Sent after the run's first state, the position would show the running run as queued. The
+    // `placesMoved` emission for the dequeue can arrive too late to rely on: here it is queued
+    // behind the emission for another run's cancel.
     val full = new FullQueue
     val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
     val service = recordingStarts(21L, full, events)
@@ -1026,8 +1023,8 @@ class WorkflowServiceSpec
   }
 
   it should "send a killed run's Killed before a newer run of its workflow that waited starts" in {
-    // The newer run waits in line behind the killed one, and a freed slot starts it on another
-    // thread while the kill is still being sent. Started first, it would show as killed.
+    // The newer run is queued behind the killed one, and a freed slot starts it on another thread
+    // while Killed is still being sent. If it started first, it would show as killed.
     val full = new FullQueue
     val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
     val service = recordingStarts(23L, full, events)
@@ -1048,13 +1045,14 @@ class WorkflowServiceSpec
   }
 
   it should "send a killed run's Killed before a newer run of its workflow starts" in {
-    // Started first, the newer run would show as killed while it runs, and Run would replace it.
+    // If the newer run started first, it would show as killed while running, and Run would
+    // replace it.
     val full = new FullQueue
     val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
     val service = recordingStarts(24L, full, events)
     service.connect(events.add(_))
     val waiting = submit(service)
-    // The run has yet to leave the line, so once it is killed a newer run takes the slot at once.
+    // The run is still queued, so once it is killed a newer run takes the free slot at once.
     full.freeSlot()
     val (killer, tell) = holdKill(service, waiting)
 
@@ -1065,7 +1063,7 @@ class WorkflowServiceSpec
   }
 
   it should "send a killed run's Killed before the place of a newer run of its workflow" in {
-    // Sent after that place, the Killed would show the newer run as killed while it waits.
+    // If Killed were sent after that position, the newer queued run would show as killed.
     val full = new FullQueue
     val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
     val service = new UnfinishedRunWorkflowService(27L, full.queue)
@@ -1075,12 +1073,12 @@ class WorkflowServiceSpec
     val resubmitter = TestQueues.inThreadUntilBlocked(submit(service))
     tell.release()
     TestQueues.joinAll(killer, resubmitter)
-    // The second place is the one the line re-reads as the kill moves it.
+    // The second position is re-sent because the kill emitted `placesMoved`.
     states(events.asScala) shouldBe Seq("Queued #1", "Killed", "Queued #1", "Queued #1")
   }
 
   it should "send a run's failure to start before a newer run of its workflow starts" in {
-    // Sent after the newer run started, the failure would show it as failed while it runs.
+    // If the error were sent after the newer run started, the running run would show as failed.
     val full = new FullQueue
     val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
     val starts = new AtomicInteger()
@@ -1100,7 +1098,7 @@ class WorkflowServiceSpec
     )
     service.connect(events.add(_))
     val first = submit(service)
-    // Holds the failed run's thread, as a slow one would be, until the newer run has started.
+    // Block the failed run's thread, as a slow one would, until the newer run has started.
     first.whenComplete((_: Unit, _: Throwable) => newerStarted.here())
     val starter = TestQueues.inThread(full.releaseHolder())
     fail.awaitHeld()
@@ -1131,7 +1129,8 @@ class WorkflowServiceSpec
   }
 
   it should "refuse a bad request before it takes over the slot of its running run" in {
-    // Taken over and then refused, the request would free the slot while the run in it goes on.
+    // If the request replaced the running run and then failed validation, it would free the slot
+    // while the run keeps going.
     val (queue, _) = TestQueues.singleSlot()
     val service = new UnfinishedRunWorkflowService(14L, queue)
     submit(service)
@@ -1146,8 +1145,8 @@ class WorkflowServiceSpec
   }
 
   it should "free its run's slot when the run is torn down before it finished" in {
-    // A paused run that nobody watches is cleaned up without ever reaching a final state, and a
-    // newer run replaces one in the same way.
+    // A paused run with no session open is cleaned up without reaching a final state; a newer run
+    // replaces a run the same way.
     val (queue, executor) = TestQueues.singleSlot()
     val service = new UnfinishedRunWorkflowService(13L, queue)
     submit(service)
@@ -1155,7 +1154,7 @@ class WorkflowServiceSpec
     queue.submit(WorkflowIdentity(-3L))(_ => nextStarted = true)
     nextStarted shouldBe false
 
-    // What the workflow's clean-up and a replacing run both do to the run in flight.
+    // What both the workflow's clean-up and a replacing run do to the current run.
     service.unsubscribeAll()
     executor.runAll()
 
@@ -1184,7 +1183,7 @@ class WorkflowServiceSpec
     try submit(service)
     finally scope.close()
 
-    // Started from the queue on this thread, where the submitter's context is no longer current.
+    // Started from the queue on this thread, where the submitter's context is not current.
     full.releaseHolder()
     seen shouldBe Some("submitter")
   }

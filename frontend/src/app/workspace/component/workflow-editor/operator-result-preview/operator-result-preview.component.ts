@@ -202,7 +202,7 @@ export class OperatorResultPreviewComponent implements OnInit, OnChanges {
       return { ...base, kind: "chart", summary: "chart" };
     }
 
-    // Nothing to say for a run waiting in the queue: the run button already shows it.
+    // No hint for a queued run: the run button already shows the queue position.
     if (this.executeWorkflowService.getExecutionState().state === ExecutionState.Queued) {
       return { ...base, kind: "none", summary: "no result" };
     }

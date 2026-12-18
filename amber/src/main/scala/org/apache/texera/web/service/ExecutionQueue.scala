@@ -32,24 +32,23 @@ import scala.collection.mutable
 
 object ExecutionQueue {
 
-  /** Cancels a run that a newer run of its key replaced before it could start. */
+  /** Cancels a run that a newer run of the same key replaced before it started. */
   final class Replaced extends CancellationException("a newer run took this run's place")
 }
 
 /**
-  * Admits a computing unit's executions: at most `limit` run at the same time, and the rest wait
-  * in the order they were submitted (#10065).
+  * FIFO admission queue for a computing unit's executions: at most `limit` run concurrently, and
+  * the rest wait in submission order (#10065).
   *
-  * A key is a workflow, which has at most one execution in a computing unit, so it holds at most
-  * one slot or one place in line. A new run of a workflow takes the place of its previous run:
-  * it starts at once in the slot of a running one, which it replaces, and takes the place in line
-  * of a waiting one. Either way the number of running executions does not grow. A key starts one
-  * run at a time, and a run that a newer one replaced before it could start is cancelled instead.
+  * The key is a workflow, which has at most one execution per computing unit, so a key holds at
+  * most one slot or one queue entry. A new run of a key replaces its previous run: it reuses the
+  * running run's slot, or the waiting run's queue position, so the running count does not grow.
+  * Starts of one key are serialized, and a run replaced before it starts is cancelled.
   *
-  * @param limit          the most executions that run at the same time; 0 or less means no limit.
-  * @param deferredStarts starts the run at the head of the line once a slot frees. A slot frees
-  *                       when a run finishes, and the thread reporting that may be holding the
-  *                       finished run's state store, so the next start must not run on it.
+  * @param limit          max concurrent executions; 0 or less means no limit.
+  * @param deferredStarts runs the start of a dequeued run. A slot frees on the thread that reports
+  *                       the finished run, which may hold that run's state store lock, so the next
+  *                       start must run on another thread.
   */
 class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
 
@@ -58,40 +57,38 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
       started: CompletableFuture[Unit]
   )
 
-  // Each admitted run, by the future `submit` returned for it, which tells this run's admission
-  // apart from a newer one: a replaced run that finishes late cannot free its successor's slot.
+  // Admitted runs. The future identifies the admission, so a replaced run that finishes late
+  // cannot free the slot of the run that replaced it.
   private val running = mutable.HashMap.empty[K, CompletableFuture[Unit]]
-  // Insertion-ordered; updating an existing key keeps its place.
+  // FIFO order; replacing an entry keeps its position.
   private val waiting = mutable.LinkedHashMap.empty[K, Waiting]
-  // Keys with a start under way.
+  // Keys whose start is in progress.
   private val starting = mutable.HashSet.empty[K]
-  // Serialized, since runs leave the line on several threads. One thread at a time runs the
-  // subscribers: a thread that emits while another does queues its emission for that one and
-  // returns at once. So threads that emit while holding a workflow's lock cannot deadlock.
+  // Serialized, since runs leave the queue on several threads. A thread that emits while another
+  // is emitting hands its emission over and returns, so emitting under a workflow's lock cannot
+  // deadlock.
   private val placesMovedSubject: Subject[Unit] = PublishSubject.create[Unit]().toSerialized
 
   /**
-    * Emits each time a run leaves the line, to start or cancelled, which moves every run behind it
-    * one place up. It carries no places, which may have moved again by the time a subscriber hears
-    * of it; a subscriber asks for them, which it may, since this emits outside the queue's lock.
+    * Emits each time a run leaves the queue (started or cancelled), which moves every run behind it
+    * up one position. Subscribers read the current positions with `placeInLine`; this emits
+    * outside the queue's lock, so that is safe.
     */
   val placesMoved: Observable[Unit] = placesMovedSubject
 
   /**
-    * Starts a run of `key` now, or once a slot frees. `start` is handed the callback that frees the
-    * run's slot, to call when the run finishes; calls after the first, and calls from a run that a
-    * newer run of `key` replaced, do nothing.
+    * Starts a run of `key` now if a slot is free, else queues it. `start` gets a callback that frees
+    * the slot; it is idempotent, and a no-op for a replaced run.
     *
-    * Admitted at once, the run starts on the calling thread, after any start of `key` already under
-    * way; otherwise it waits in line. Either way the returned future completes when the run has
-    * started, fails with the reason it could not start (a CancellationException comes in a
-    * CompletionException, which `get` unwraps), or is cancelled: with [[ExecutionQueue.Replaced]]
-    * when a newer run of `key` replaced it before it started.
+    * An admitted run starts on the calling thread, after any start of `key` in progress. The
+    * returned future completes once the run has started, fails with the start error (a
+    * CancellationException is wrapped in a CompletionException, which `get` unwraps), or is
+    * cancelled, with [[ExecutionQueue.Replaced]] if a newer run of `key` replaced it.
     */
   def submit(key: K)(start: (() => Unit) => Unit): CompletableFuture[Unit] = {
     val started = new CompletableFuture[Unit]()
     val (admitted, replaced) = synchronized {
-      // A free slot goes to the head of the line first, so a newcomer takes it only if none waits.
+      // FIFO: a new run takes a free slot only if nothing is waiting.
       if (limit <= 0 || running.contains(key) || (running.size < limit && waiting.isEmpty)) {
         running(key) = started
         (true, None)
@@ -105,9 +102,9 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   }
 
   /**
-    * Takes `key`'s waiting run out of line, or, given `run`, only the run `submit` returned `run`
-    * for: a newer run of `key` may have taken its place. False when there is no such run waiting.
-    * `onRemoved` is called once the run is out of line and cancelled, before the line hears of it.
+    * Removes `key`'s waiting run from the queue and cancels it. With `run`, removes it only if it is
+    * that run, not a newer one. Returns false if no such run is waiting. `onRemoved` runs after the
+    * cancel and before `placesMoved` emits.
     */
   def cancel(
       key: K,
@@ -127,28 +124,26 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     removed.isDefined
   }
 
-  /** Whether `key` has a run in line. */
+  /** Whether `key` has a waiting run. */
   def isInLine(key: K): Boolean = synchronized(waiting.contains(key))
 
-  /** The place in line of `key`'s waiting run, 1 for the run that starts next, if it has one. */
+  /** The 1-based queue position of `key`'s waiting run, if any. */
   def placeInLine(key: K): Option[Int] =
     synchronized {
       val index = waiting.keysIterator.indexOf(key)
       if (index < 0) None else Some(index + 1)
     }
 
-  /** The future of `key`'s run that left the line and has not finished starting, if any. */
+  /** The future of `key`'s admitted run whose start has not completed, if any. */
   def startUnderWay(key: K): Option[CompletableFuture[Unit]] =
     synchronized(running.get(key).filterNot(_.isDone))
 
   /**
-    * Runs `start` once no other start of `key` is under way, and frees the run's slot again if it
-    * fails to start, failing `started` with the reason. A run that a newer run of `key` replaced in
-    * the meantime is cancelled instead.
+    * Runs `start` once no other start of `key` is in progress. On failure, frees the slot and fails
+    * `started`. A run replaced while waiting is cancelled instead.
     *
-    * The wait does not end on an interrupt: a run admitted to the slot of a running one is what
-    * tears that one down, so giving up would free the slot while the replaced run goes on. The
-    * interrupt is kept for the caller instead.
+    * The wait ignores interrupts and restores the interrupt flag afterwards: the start is what tears
+    * down the replaced run, so giving up would free the slot while that run keeps going.
     */
   private def run(
       key: K,
@@ -180,8 +175,8 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
         failure match {
           case None        => started.complete(())
           case Some(error) =>
-            // A CancellationException is wrapped, so that it does not read as the run taken out of
-            // line or replaced; `get` still gives it as the cause.
+            // Wrap a CancellationException so it is not mistaken for a cancel or a replacement;
+            // `get` still reports it as the cause.
             try release(key, started)
             finally started.completeExceptionally(
               if (error.isInstanceOf[CancellationException]) new CompletionException(error)
@@ -194,7 +189,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     }
   }
 
-  /** Whether the run `started` belongs to still holds `key`'s slot; call holding the lock. */
+  /** Whether the run of `started` still holds `key`'s slot. Call with the lock held. */
   private def isCurrent(key: K, started: CompletableFuture[Unit]): Boolean =
     running.get(key).contains(started)
 
@@ -208,7 +203,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     if (someoneWaits) deferredStarts.execute(() => startNext())
   }
 
-  /** Starts the run at the head of the line, if a slot is free for it. */
+  /** Starts the run at the head of the queue, if a slot is free. */
   private def startNext(): Unit = {
     val next = synchronized {
       if (running.size >= limit) None
@@ -222,7 +217,7 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
     }
     next.foreach {
       case (key, entry) =>
-        // Started even if a fatal error escapes telling the line: the run holds its slot already.
+        // Start even if a subscriber throws: the run already holds the slot.
         try placesMovedSubject.onNext(())
         finally run(key, entry.start, entry.started)
     }

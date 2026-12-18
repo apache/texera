@@ -157,7 +157,7 @@ export function isNotInExecution(state: ExecutionState) {
 
 export enum ExecutionState {
   Uninitialized = "Uninitialized",
-  // Waiting in the computing unit's queue for a free slot; the run reports Initializing once it starts.
+  // Waiting in the computing unit's queue for a free slot. Becomes Initializing when it starts.
   Queued = "Queued",
   Initializing = "Initializing",
   Running = "Running",
@@ -183,7 +183,7 @@ export type ExecutionStateInfo = Readonly<
     }
   | {
       state: ExecutionState.Queued;
-      // Its place in line: 1 for the run that starts next.
+      // 1-based queue position.
       position: number;
     }
   | {
@@ -199,7 +199,7 @@ export type ExecutionStateInfo = Readonly<
     }
 >;
 
-/** "Queued #<place in line>" for a run waiting in the computing unit's queue. */
+/** "Queued #<position>" for a queued run, else undefined. */
 export function queuedLabel(info: ExecutionStateInfo): string | undefined {
   return info.state === ExecutionState.Queued ? `Queued #${info.position}` : undefined;
 }

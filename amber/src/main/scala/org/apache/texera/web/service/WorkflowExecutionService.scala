@@ -66,13 +66,12 @@ class WorkflowExecutionService(
     uid: Integer,
     userEmailOpt: Option[String],
     sessionUri: URI,
-    // Frees the run's slot in the computing unit's execution queue, once the run ends or is torn
-    // down; calls after the first do nothing.
+    // Frees the run's slot in the execution queue when the run ends or is torn down. Idempotent.
     releaseSlot: () => Unit = () => ()
 ) extends SubscriptionManager
     with LazyLogging {
 
-  // Free the run's slot once it ends, however it ends.
+  // Free the slot when the run reaches a final state.
   addSubscription(
     executionStateStore.metadataStore.getStateObservable
       .filter((state: ExecutionMetadataStore) => ends(state.state))
@@ -195,21 +194,20 @@ class WorkflowExecutionService(
   }
 
   /**
-    * Reports that the run failed to start, once its engine is stopped: nothing else would stop the
-    * engine of a run that never got going, and until it stops the run keeps its slot in the
-    * computing unit's execution queue.
+    * Stops the engine, then reports the start failure. Nothing else stops the engine of a run that
+    * never started, and the slot is held until the engine stops.
     */
   private[service] def failToStart(err: Throwable): Unit = {
     if (client != null) client.shutdown()
     errorHandler(err)
   }
 
-  /** Whether the run's engine has stopped, or never started. */
+  /** Whether the engine has stopped or was never created. */
   private def engineStopped: Boolean = client == null || client.isShutDown
 
   /**
-    * Whether the run has ended, however it ended. A FAILED that a callback's error reports while
-    * the engine runs on is no end: the engine still holds its resources.
+    * Whether the run reached a final state. FAILED counts only once the engine has stopped: a
+    * callback error can mark a run FAILED while its engine keeps running and holding resources.
     */
   def hasEnded: Boolean = ends(executionStateStore.metadataStore.getState.state)
 
@@ -222,7 +220,7 @@ class WorkflowExecutionService(
 
   @volatile private var tornDown = false
 
-  /** Whether the run was torn down, after which its state stores forward nothing to clients. */
+  /** Whether the run was torn down; after that its state stores send nothing to clients. */
   def isTornDown: Boolean = tornDown
 
   override def unsubscribeAll(): Unit = {
@@ -238,8 +236,8 @@ class WorkflowExecutionService(
         executionReconfigurationService.unsubscribeAll()
       }
     } finally {
-      // Torn down without reaching a final state: a newer run replaced it, or nobody watched it
-      // while it was paused and its workflow was cleaned up.
+      // For a run torn down before a final state: replaced by a newer run, or cleaned up while
+      // paused with no session open.
       releaseSlot()
     }
   }

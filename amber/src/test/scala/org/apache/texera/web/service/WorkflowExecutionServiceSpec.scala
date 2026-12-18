@@ -446,8 +446,8 @@ class WorkflowExecutionServiceSpec
   }
 
   it should "stop the engine of a run that fails to start before reporting it, freeing its slot" in {
-    // The slot frees on a FAILED only once the engine has stopped. Reported first, the FAILED is
-    // passed over, and the idle engine never emits another state: the run would keep its slot.
+    // FAILED frees the slot only once the engine has stopped. If FAILED were reported first, it
+    // would be ignored, and the idle engine never emits another state, so the slot would leak.
     val store = new ExecutionStateStore()
     var released = 0
     val service = buildService(
@@ -466,8 +466,8 @@ class WorkflowExecutionServiceSpec
   }
 
   it should "count a failed run as ended only once its engine has stopped" in {
-    // A FAILED that a callback's error reports leaves the engine running: a kill still has to
-    // reach it, and its slot stays held.
+    // FAILED from a callback error leaves the engine running: a kill must still reach it, and
+    // the slot stays held.
     val store = new ExecutionStateStore()
     val service = buildService(store)
     val client = new RecordingExecutionClient(system)

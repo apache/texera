@@ -31,9 +31,8 @@ import java.time.{LocalDateTime, Duration => JDuration}
 import scala.concurrent.duration.DurationInt
 
 /**
-  * @param hasRunWaiting whether the workflow has a run waiting in, or still starting from, the
-  *                      computing unit's execution queue. That run needs the workflow's state to
-  *                      start in, so the clean-up is put off by another `cleanUpTimeout` meanwhile.
+  * @param hasRunWaiting whether the workflow has a queued or starting run. That run needs the
+  *                      workflow's state, so clean-up is postponed by another `cleanUpTimeout`.
   */
 class WorkflowLifecycleManager(
     id: String,
@@ -76,7 +75,8 @@ class WorkflowLifecycleManager(
         // do nothing
         logger.info(s"[$id] workflow state clean up failed. current user count = $userCount")
       } else if (running) {
-        // Fired before RUNNING could cancel it, as a waited run started; the run's end re-arms it.
+        // The timer fired before RUNNING cancelled it (a queued run just started). The run's
+        // final state re-arms it.
         logger.info(s"[$id] workflow state clean up postponed: the workflow is running")
         cleanUpExecution = Cancellable.alreadyCancelled
       } else if (hasRunWaiting()) {

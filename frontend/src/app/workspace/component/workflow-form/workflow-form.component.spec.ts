@@ -2957,7 +2957,7 @@ describe("WorkflowFormComponent", () => {
       expect(h.executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
     });
 
-    // A run waiting in the computing unit's queue is stopped the same way.
+    // A queued run is stopped the same way.
     it("stops a queued workflow instead of starting another", () => {
       build(formViewWorkflow).ngOnInit();
       h.executionStateStream.next({ current: { state: ExecutionState.Queued } });

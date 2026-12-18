@@ -23,8 +23,8 @@ import java.util.concurrent.Executor
 import scala.collection.mutable
 
 /**
-  * Runs nothing until `runAll`. Hands an `ExecutionQueue` to a test so that the test decides when a
-  * run that waited starts, and can see that it did not start on the thread that freed its slot.
+  * An executor that runs nothing until `runAll`. Lets a test control when a queued run starts, and
+  * check that it does not start on the thread that freed the slot.
   */
 final class ManualExecutor extends Executor {
   private val tasks = mutable.Queue[Runnable]()

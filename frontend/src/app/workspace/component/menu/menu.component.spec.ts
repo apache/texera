@@ -414,7 +414,7 @@ describe("MenuComponent", () => {
       [ExecutionState.Running, ComputingUnitState.NoComputingUnit, true, false],
       [ExecutionState.Running, ComputingUnitState.Running, false, true],
       [ExecutionState.Running, ComputingUnitState.Running, true, false],
-      // Kill is the only way to take a run out of the queue.
+      // Kill is the only way to remove a run from the queue.
       [ExecutionState.Queued, ComputingUnitState.Running, true, false],
       [ExecutionState.Completed, ComputingUnitState.Running, false, true],
       [ExecutionState.Completed, ComputingUnitState.Running, true, true],

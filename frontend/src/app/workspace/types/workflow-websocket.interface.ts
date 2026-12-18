@@ -195,7 +195,7 @@ export type TexeraWebsocketRequestTypeMap = {
 export type TexeraWebsocketEventTypeMap = {
   HeartBeatResponse: {};
   WorkflowStateEvent: WorkflowStateInfo;
-  // A run waiting in the computing unit's queue, and its place in line: 1 for the run that starts next.
+  // A run waiting in the computing unit's execution queue, with its 1-based position.
   WorkflowQueuedEvent: Readonly<{ position: number }>;
   OperatorStatisticsUpdateEvent: OperatorStatsUpdate;
   WebResultUpdateEvent: WorkflowResultUpdateEvent;

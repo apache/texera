@@ -208,8 +208,8 @@ class SyncExecutionResource extends LazyLogging {
         Some(user.getUser),
         new URI(s"sync-execution://$workflowId")
       )
-      // A run admitted at once gets the whole timeout once it has started, as before the queue
-      // existed. For one that has to wait, the timeout also covers its wait in the queue.
+      // A run admitted at once gets the full timeout after it starts, as before the queue. For a
+      // queued run, the timeout also covers the time in the queue.
       val deadline = (if (started.isDone) Deadline.now else submitted) + timeoutSeconds.seconds
       if (
         !awaitStart(
@@ -321,7 +321,7 @@ class SyncExecutionResource extends LazyLogging {
               )
             case e: Exception =>
               logger.error(s"Error waiting for execution: ${e.getMessage}", e)
-              // Nobody waits for the run any more, so it must not hold its slot on its own.
+              // No caller is waiting for the run any more; kill it to free its slot.
               if (
                 !isTerminalState(executionService.executionStateStore.metadataStore.getState.state)
               ) {
@@ -426,8 +426,8 @@ class SyncExecutionResource extends LazyLogging {
   }
 
   /**
-    * Waits up to `timeoutNanos` for a run to leave the computing unit's execution queue and start.
-    * Returns false, with the run taken out of the queue, when the time runs out first.
+    * Waits up to `timeoutNanos` for a queued run to start. On timeout, removes the run from the
+    * queue and returns false.
     */
   private def awaitStart(
       started: CompletableFuture[Unit],
@@ -438,13 +438,13 @@ class SyncExecutionResource extends LazyLogging {
       try started.get(timeoutNanos, TimeUnit.NANOSECONDS)
       catch {
         case _: TimeoutException if cancelIfWaiting() => return false
-        // Admitted just as the time ran out: its start is under way, so let it finish.
+        // Dequeued just as the timeout hit: its start is in progress, so let it finish.
         case _: TimeoutException               => started.get()
         case interrupted: InterruptedException =>
-          // Nobody waits for the run any more, so it must not start later on its own.
+          // No caller is waiting any more, so the run must not start later.
           if (cancelIfWaiting()) throw interrupted
-          // It left the line already: let its start finish, and keep the interrupt, so that the
-          // caller's wait for the run gives up and kills it.
+          // Already dequeued: let the start finish and restore the interrupt flag, so the
+          // caller's wait fails and kills the run.
           started.get()
           Thread.currentThread().interrupt()
       }

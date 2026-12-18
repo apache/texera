@@ -30,26 +30,26 @@ import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 object TestQueues {
 
-  /** A queue of a test's own, with no limit, so runs a test never finishes hold no global slot. */
+  /** A per-test queue with no limit, so runs a test never finishes hold no shared slot. */
   def unlimited(): ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(0, new ManualExecutor)
 
-  /** A queue with a single slot, and the executor that starts a run once that slot frees. */
+  /** A queue with one slot, and the executor that starts the next run when the slot frees. */
   def singleSlot(): (ExecutionQueue[WorkflowIdentity], ManualExecutor) = {
     val executor = new ManualExecutor
     (new ExecutionQueue(limit = 1, executor), executor)
   }
 
-  /** Waits until `thread` is parked, as a thread that waits for a workflow's start is. */
+  /** Waits until `thread` is blocked or waiting, e.g. on another start of the same workflow. */
   def awaitWaiting(thread: Thread): Unit = awaitThread(thread)(_.getState == Thread.State.WAITING)
 
-  /** Runs `body` on a thread of its own, for [[joinAll]] to wait for. */
+  /** Runs `body` on a new thread; join it with [[joinAll]]. */
   def inThread(body: => Unit): TestThread = {
     val thread = new TestThread(body)
     thread.start()
     thread
   }
 
-  /** Runs `body` on a thread of its own, until it waits for a lock another thread holds or ends. */
+  /** Runs `body` on a new thread and returns once it blocks on a lock or ends. */
   def inThreadUntilBlocked(body: => Unit): TestThread = {
     val thread = inThread(body)
     awaitThread(thread)(t => t.getState == Thread.State.BLOCKED || !t.isAlive)
@@ -57,8 +57,8 @@ object TestQueues {
   }
 
   /**
-    * Waits for `threads` to end, and fails with what one of them threw. Also fails, rather than
-    * hanging the suite, if one is still going after 10 seconds, as threads that deadlock would be.
+    * Joins `threads` and rethrows the first error. Fails after 10 seconds instead of hanging, which
+    * catches deadlocks.
     */
   def joinAll(threads: TestThread*): Unit =
     threads.foreach { thread =>
@@ -73,16 +73,16 @@ object TestQueues {
     }
 }
 
-/** Holds a thread that calls [[here]] there, until the test calls [[release]]. */
+/** A latch: a thread that calls [[here]] blocks until the test calls [[release]]. */
 final class Hold {
   private val reached = new CountDownLatch(1)
   private val released = new CountDownLatch(1)
-  // Set by whichever comes first: the release, or the held thread giving up.
+  // Set by whichever comes first: the release or the blocked thread timing out.
   private val settled = new AtomicBoolean
 
   /**
-    * Waits here until released, and fails if that takes more than 10 seconds. The held thread may
-    * not report its failure, so [[release]] fails then too.
+    * Blocks until released; fails after 10 seconds. The blocked thread may not report that failure,
+    * so [[release]] fails too in that case.
     */
   def here(): Unit = {
     reached.countDown()
@@ -90,7 +90,7 @@ final class Hold {
       throw new AssertionError("held for more than 10 s")
   }
 
-  /** Returns once a thread is held, and fails if none is within 10 seconds. */
+  /** Returns once a thread is blocked in [[here]]; fails after 10 seconds. */
   def awaitHeld(): Unit = assert(reached.await(10, TimeUnit.SECONDS), "nothing held within 10 s")
 
   def release(): Unit = {
@@ -99,10 +99,10 @@ final class Hold {
   }
 }
 
-/** A thread that keeps what its body throws, for [[TestQueues.joinAll]] to fail the test with. */
+/** A thread that records what its body throws, so [[TestQueues.joinAll]] can rethrow it. */
 final class TestThread(body: => Unit) extends Thread {
   @volatile var failure: Throwable = _
-  // Not to keep the JVM alive if a test fails while the thread is still going.
+  // Daemon, so a thread left running by a failed test does not keep the JVM alive.
   setDaemon(true)
 
   override def run(): Unit =
@@ -110,22 +110,22 @@ final class TestThread(body: => Unit) extends Thread {
     catch { case error: Throwable => failure = error }
 }
 
-/** An execution queue whose only slot another workflow's run holds, so the next run waits. */
+/** A one-slot queue whose slot is taken by another workflow's run, so the next run is queued. */
 final class FullQueue {
   private val executor = new ManualExecutor
   val queue = new ExecutionQueue[WorkflowIdentity](limit = 1, executor)
   private var holderRelease: () => Unit = () => ()
   queue.submit(WorkflowIdentity(-1L))(release => holderRelease = release)
 
-  /** Finishes the run that holds the slot, and starts the run that waited for it. */
+  /** Frees the slot and starts the queued run. */
   def releaseHolder(): Unit = {
     freeSlot()
     runStarts()
   }
 
-  /** Finishes the run that holds the slot, but leaves the run that waited for it to start later. */
+  /** Frees the slot but does not run the deferred start of the queued run yet. */
   def freeSlot(): Unit = holderRelease()
 
-  /** Starts the runs that slots freed since for. */
+  /** Runs the deferred starts. */
   def runStarts(): Unit = executor.runAll()
 }

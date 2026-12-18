@@ -894,7 +894,7 @@ describe("WorkflowFormComponent (rendered template)", () => {
     // The note says the run has not started, so the results section adds nothing.
     expect(el(".results-empty")).toBeNull();
 
-    // A unit that is going away frees no slot.
+    // A unit that is shutting down frees no slot.
     c.computingUnitStatus = ComputingUnitState.Terminating;
     fixture.detectChanges();
     expect(el(".run-note")?.textContent?.trim()).toBe("Queued #2");

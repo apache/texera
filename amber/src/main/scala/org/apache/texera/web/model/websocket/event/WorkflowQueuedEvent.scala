@@ -20,8 +20,7 @@
 package org.apache.texera.web.model.websocket.event
 
 /**
-  * A run that waits in its computing unit's queue (#10065), and its place in line: 1 for the run
-  * that starts next. It has no engine yet, so no engine state; once it leaves the line and starts,
-  * its execution reports its states as any run's does.
+  * A run waiting in its computing unit's execution queue (#10065), with its 1-based queue position.
+  * It has no engine yet, so no engine state; once it starts, its execution reports states as usual.
   */
 case class WorkflowQueuedEvent(position: Int) extends TexeraWebSocketEvent

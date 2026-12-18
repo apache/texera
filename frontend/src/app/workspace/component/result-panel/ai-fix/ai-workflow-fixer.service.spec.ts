@@ -776,7 +776,7 @@ describe("AiWorkflowFixerService", () => {
     });
 
     it("refuses while a run waits in the queue, instead of killing it", async () => {
-      // The waiting run may be a co-editor's, and a kill would also cost it its place in line.
+      // The queued run may belong to a co-editor, and a kill would lose its queue position.
       executionState = ExecutionState.Queued;
       modificationEnabled = false;
       stubModel(suggestion());

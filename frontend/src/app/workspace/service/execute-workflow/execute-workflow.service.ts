@@ -182,7 +182,7 @@ export class ExecuteWorkflowService {
             // for failed state, backend will send an additional message after this status event.
             return undefined;
           case ExecutionState.Queued:
-            // Sent as a WorkflowQueuedEvent, which carries the run's place in line.
+            // Handled as a WorkflowQueuedEvent, which carries the queue position.
             return undefined;
           default:
             return { state: newState };

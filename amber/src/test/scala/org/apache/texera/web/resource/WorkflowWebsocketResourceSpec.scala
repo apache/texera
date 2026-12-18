@@ -256,7 +256,7 @@ class WorkflowWebsocketResourceSpec
     /** Runs inside `initExecutionService`, before anything else it does. */
     var onStart: () => Unit = () => ()
 
-    /** Runs as a kill tries to take a run out of the queue, before it does. */
+    /** Runs when a kill tries to remove a queued run, before the removal. */
     var beforeCancel: () => Unit = () => ()
 
     /** When set, `initExecutionService` fails before it publishes any execution. */
@@ -269,7 +269,7 @@ class WorkflowWebsocketResourceSpec
       */
     var publishThenFail: Option[WorkflowExecutionService] = None
 
-    /** What a session subscribing to the current execution is replayed, as the real store does. */
+    /** Replayed to a session that subscribes to the current execution, as the real store does. */
     var replayedOnConnect: Seq[TexeraWebSocketEvent] = Seq.empty
 
     val results = new StubResultService(workflowId, computingUnitId, stateStore)
@@ -364,8 +364,8 @@ class WorkflowWebsocketResourceSpec
   /**
     * A real execution, built the way `WorkflowExecutionServiceSpec`/`WorkflowServiceSpec` do:
     * construction does no external work, so the coordinator config and result service can be null.
-    * With `engineRunsOn`, it never counts as ended, like a run that a callback's error failed while
-    * its engine runs on.
+    * With `engineRunsOn`, it never counts as ended, like a run marked FAILED by a callback error
+    * while its engine keeps running.
     */
   private def newExecution(engineRunsOn: Boolean = false): WorkflowExecutionService =
     new WorkflowExecutionService(
@@ -383,9 +383,9 @@ class WorkflowWebsocketResourceSpec
     }
 
   /**
-    * Frees `full`'s holder on a new thread and returns once the run behind it is starting, having
-    * published `publishedFirst` as a real start does before its engine is up. The start goes on when
-    * the returned hold is released, publishing `publishedLast`.
+    * Frees `full`'s slot on a new thread and returns once the queued run is starting and has
+    * published `publishedFirst`, as a real start does before its engine is up. The start continues
+    * when the returned latch is released, and publishes `publishedLast`.
     */
   private def holdStart(
       full: FullQueue,
@@ -405,7 +405,7 @@ class WorkflowWebsocketResourceSpec
     (starter, finish)
   }
 
-  /** The executions a kill reaches, in the order it reaches them. */
+  /** The executions a kill reaches, in order. */
   private def recordKills(
       executions: WorkflowExecutionService*
   ): ConcurrentLinkedQueue[WorkflowExecutionService] = {
@@ -461,7 +461,7 @@ class WorkflowWebsocketResourceSpec
       .flatMap(_.get("fatalErrors").elements().asScala)
       .map(_.get("message").asText())
 
-  /** The states sent, a run waiting in the queue as "Queued #<its place in line>". */
+  /** The states sent, with a queued run as "Queued #<position>". */
   private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
     sent.toSeq.map(objectMapper.readTree).collect {
       case event if event.get("type").asText() == "WorkflowStateEvent" =>
@@ -535,7 +535,7 @@ class WorkflowWebsocketResourceSpec
 
     // Order matters: the frontend flips its run button on this event, so it has to go out before
     // the (synchronous, potentially slow) init call rather than after it.
-    // The second is the workflow telling every session that the run starts.
+    // The second is the workflow's broadcast that the run is starting.
     sentStates(sent) shouldBe Seq("Initializing", "Initializing")
 
     workflow.initCalls should have size 1
@@ -566,7 +566,7 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a kill request that arrives before any workflow is attached" in {
-    // Not dropped like a kill that finds nothing left to stop: there is no workflow to have run.
+    // Reported, not silently dropped like a second Stop: with no workflow, no run ever existed.
     val (session, sent) = mockSession(uid = Some(42))
     registerState(session, PrivilegeEnum.WRITE)
 
@@ -626,8 +626,8 @@ class WorkflowWebsocketResourceSpec
   // -- the computing unit's execution queue (#10065) -----------------------------
 
   it should "take a run that waits in the queue out of it on a kill request" in {
-    // A waiting run has no execution yet, so the kill cannot reach one; without this the run
-    // would start anyway once a slot freed, after the user stopped it.
+    // A queued run has no execution to kill; without removing it from the queue, it would start
+    // once a slot freed, even though the user stopped it.
     val full = new FullQueue
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9110L, full.queue)
@@ -637,11 +637,11 @@ class WorkflowWebsocketResourceSpec
     workflow.initCalls shouldBe empty
 
     resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
-    // Initializing from the request, then Queued from the workflow, which tells every session that
-    // the run waits; and Killed rather than left Queued, so the run button comes back.
+    // Initializing from the request, then Queued from the workflow's broadcast, then Killed, so the
+    // run button is enabled again.
     sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Killed")
 
-    // A second Stop finds nothing to kill, with no execution yet: dropped, not shown as failed.
+    // A second Stop finds nothing to kill and no execution: it is dropped, not shown as failed.
     resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
     sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Killed")
     fatalErrorMessages(sent) shouldBe empty
@@ -651,8 +651,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "leave the finished run before a waiting one alone on a second kill request" in {
-    // A double click on Stop, or two sessions stopping the run at once: the second kill finds no run
-    // in line, and killing the finished run before it would rewrite that run's history.
+    // A double click on Stop, or two sessions stopping at once: the second kill finds no queued
+    // run, and killing the previous, finished run would overwrite its final state.
     val full = new FullQueue
     val (session, _) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9124L, full.queue)
@@ -685,9 +685,9 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a run that fails to start after waiting in the queue" in {
-    // The handler returned long before, so the failure cannot travel through its catch arm. Nor
-    // through the previous execution's store: the start tore that down before it failed. It has to
-    // reach the client on its own, or the run stays Queued forever.
+    // The request handler returned long ago, so its catch block cannot report the failure, and the
+    // previous execution's store was torn down by the start. The failure must be sent directly, or
+    // the run stays Queued forever.
     val full = new FullQueue
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9112L, full.queue)
@@ -703,8 +703,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "tell every session of the workflow about a waiting run and its kill" in {
-    // Not only the one that sent it: any session may be the one to kill it, and the one that sent
-    // it must not stay Queued once another killed it.
+    // All sessions, not just the sender: any session can kill the run, and the sender must not stay
+    // Queued after another session killed it.
     val full = new FullQueue
     val workflow = new TestWorkflowService(9115L, full.queue)
     val (submitter, submitterSent) = mockSession(uid = Some(42))
@@ -730,16 +730,15 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(first, frameOf(executeRequest))
     new WorkflowWebsocketResource().myOnMsg(second, frameOf(executeRequest))
 
-    // The newer run waits in the first one's place. Not Killed for the first: the newer run's own
-    // Queued tells the sessions what became of it, and a Killed sent from another thread could
-    // arrive after it.
+    // The newer run takes the first one's queue position. No Killed for the first run: the newer
+    // run's Queued already replaces it, and a Killed sent from another thread could arrive after.
     sentStates(firstSent) shouldBe Seq("Initializing", "Queued #1", "Queued #1")
     sentStates(secondSent) shouldBe Seq("Queued #1", "Initializing", "Queued #1")
   }
 
   it should "hand a command sent while a run that waited is starting to that run" in {
-    // The run left the queue, so the kill cannot take it out of line; sent on to the execution
-    // there was when the frame arrived, it would reach the previous run, and the new one go on.
+    // The run was dequeued, so the kill cannot remove it. Sent to the execution present when the
+    // frame arrived, it would reach the previous run, and the new run would keep going.
     val full = new FullQueue
     val (session, _) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9118L, full.queue)
@@ -761,9 +760,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "hand a kill to the run that left the queue just before the kill could take it out" in {
-    // Too late to cancel, the kill has to reach the run that is starting, not the one before it,
-    // which finished: a run waits in line only behind a finished one, and a kill read as meant for
-    // that one would be dropped.
+    // Too late to dequeue, so the kill must reach the starting run, not the previous, finished
+    // one; a kill to a finished run is dropped.
     val full = new FullQueue
     val (session, _) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9119L, full.queue)
@@ -782,8 +780,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "hand a kill request to a failed run whose engine runs on" in {
-    // Its engine still holds the run's slot, which only the kill frees; a kill to a run that has
-    // ended is dropped instead.
+    // The engine still holds the slot, and only the kill frees it. A kill to an ended run is
+    // dropped instead.
     val (session, _) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9126L)
     val execution = newExecution(engineRunsOn = true)
@@ -797,7 +795,7 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "drop a kill request to a failed run whose engine has stopped" in {
-    // Nothing runs: the kill would rewrite the run's Failed as Killed in its history.
+    // Nothing is running; the kill would overwrite the run's Failed with Killed.
     val (session, _) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9127L)
     val execution = newExecution()
@@ -953,8 +951,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a frame that fails while a run starts to its sender, not the starting run" in {
-    // A page read that fails because a starting run is clearing the results it reads, or another
-    // session's refused request: in the run that is starting, every session would show it Failed.
+    // E.g. a page read that fails because the starting run is clearing the results, or another
+    // session's invalid request. Written into the starting run, every session would show it Failed.
     val full = new FullQueue
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9121L, full.queue)
@@ -966,7 +964,7 @@ class WorkflowWebsocketResourceSpec
     intercept[InvalidTypeIdException] {
       resource.myOnMsg(session, """{"type":"NoSuchWebSocketRequest"}""")
     }
-    // Reported while the start is still held, so the report did not wait for it.
+    // Reported while the start is still blocked, so the report did not wait for the start.
     workflow.hasRunWaiting shouldBe true
     finish.release()
     starter.join(10000)
@@ -976,8 +974,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a frame that fails while a run waits to its sender, not the run before" in {
-    // Recorded in the run before the waiting one, the error would reach every session and show the
-    // waiting run as failed, with Run back and Kill gone while it still waits.
+    // Written into the previous run, the error would reach every session and show the queued run
+    // as failed, re-enabling Run and disabling Kill while it is still queued.
     val full = new FullQueue
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9123L, full.queue)
@@ -1064,8 +1062,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a failure on the socket when the execution was torn down" in {
-    // A start that tore the previous execution down and then failed leaves it published, and its
-    // store no longer forwards anything; written there, the error would never reach the client.
+    // A start that tore down the previous execution and then failed leaves that execution current,
+    // but its store sends nothing; an error written there would never reach the client.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9120L)
     val execution = newExecution()
@@ -1081,7 +1079,7 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a failure on the socket when a start tore the execution down meanwhile" in {
-    // Torn down as the catch writes the error, after it checked: the store may forward nothing.
+    // Torn down after the catch block checked, as it writes the error: the store may send nothing.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9122L)
     val execution = newExecution()
@@ -1099,8 +1097,8 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "report a run that fails to start at once on the socket, not in an execution's store" in {
-    // The start tore the previous execution down, whose store forwards nothing any more, and the
-    // execution it published before failing is not the one the client is attached to yet.
+    // The start tore down the previous execution, whose store sends nothing now, and the client is
+    // not yet attached to the execution the start published before failing.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9106L)
     val previous = newExecution()
@@ -1192,12 +1190,12 @@ class WorkflowWebsocketResourceSpec
   }
 
   it should "tell a session that opens while a run waits in the queue its place in line" in {
-    // A page reloaded, or a collaborator joining, would otherwise see the previous run's state, with
-    // no way to kill a run that is going to start.
+    // Otherwise a reloaded page or a joining collaborator would see the previous run's state, with
+    // no way to kill the queued run.
     val wid = 970104L
     val workflow = new TestWorkflowService(wid, new FullQueue().queue)
-    // Put in the registry `getOrCreate` reads, since a queue of the test's own is what puts a run
-    // in line here.
+    // Registered where `getOrCreate` looks, since only this test's own queue puts the run in the
+    // queue.
     val services = WorkflowService.workflowServiceMapping
     val key = WorkflowService.mkWorkflowStateId(WorkflowIdentity(wid))
     services.put(key, workflow)
@@ -1205,7 +1203,7 @@ class WorkflowWebsocketResourceSpec
       val user = new User
       user.setUid(42)
       workflow.submitExecution(executeRequest, Some(user), new URI("vfs:///test"))
-      // The previous run's state, which a joining session is replayed first and Queued supersedes.
+      // The previous run's state, replayed first to a joining session and superseded by Queued.
       workflow.replayedOnConnect = Seq(WorkflowStateEvent("Completed"))
       val (session, sent) = mockSession(wid = wid)
       registeredSessions += session.getId

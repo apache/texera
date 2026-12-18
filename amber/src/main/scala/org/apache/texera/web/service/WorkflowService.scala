@@ -139,8 +139,8 @@ object WorkflowService {
   /** Every execution in this computing unit starts through this queue (#10065). */
   val executionQueue: ExecutionQueue[WorkflowIdentity] = new ExecutionQueue(
     ApplicationConfig.maxConcurrentExecutions,
-    // Not a single thread: one slow start, such as clearing a large previous result, must not hold
-    // up the starts of runs that take other slots freed at the same time.
+    // A pool, not one thread, so one slow start (e.g. clearing a large old result) does not delay
+    // other starts.
     Executors.newCachedThreadPool { task =>
       val thread = new Thread(task, "execution-queue")
       thread.setDaemon(true)
@@ -206,25 +206,24 @@ class WorkflowService(
     hasRunWaiting = () => hasRunWaiting
   )
 
-  // Emitted only by `publish`, under `placeInLineLock`, so threads take turns, and an event has been
-  // handed to every session subscribed when it was emitted once `onNext` returns. The lock is
-  // re-entrant, so a subscriber must not cause a publish on the thread that calls it.
+  // Emitted only by `publish`, under `placeInLineLock`, so emissions are serialized and delivered
+  // to all subscribers before `onNext` returns. The lock is re-entrant, so a subscriber must not
+  // publish from its callback.
   private val runStartSubject = PublishSubject.create[TexeraWebSocketEvent]()
 
   /**
-    * What becomes of a run before it has an execution whose state stores would tell them, for every
-    * session on this workflow: that it waits in the queue, is killed there, starts, or fails to.
+    * Events for a run that has no execution yet (queued, killed while queued, starting, failed to
+    * start), broadcast to every session on this workflow.
     */
   private[web] val runStartEvents: Observable[TexeraWebSocketEvent] = runStartSubject
 
-  // Held while this workflow's place in line is read and sent, from taking a run of it out of line
-  // until its kill is sent, and while a start or its failure is sent. So none of these reaches a
-  // session after something decided later, a newer place, kill, start or failure, which it would
-  // undo. The execution's own states and the websocket resource's replies go out without it.
+  // Serializes reading and sending this workflow's queue events (position, kill, start, start
+  // failure), so an older event never reaches a session after a newer one and undoes it. The
+  // execution's own state events and the websocket replies do not take this lock.
   private val placeInLineLock = new Object
   addSubscription(executionQueue.placesMoved.subscribe { _: Unit => publishPlaceInLine() })
 
-  /** Sends `send` this workflow's place in the queue, if it has a run waiting there. */
+  /** Sends this workflow's queue position to `send`, if it has a waiting run. */
   def tellPlaceInLine(send: TexeraWebSocketEvent => Unit): Unit =
     placeInLineLock.synchronized {
       executionQueue.placeInLine(workflowId).foreach(place => send(WorkflowQueuedEvent(place)))
@@ -275,36 +274,34 @@ class WorkflowService(
   }
 
   /**
-    * Starts a run of this workflow once the computing unit's execution queue admits it (#10065).
-    * The returned future is as [[ExecutionQueue.submit]] describes, and what becomes of the run
-    * before it has an execution goes to every session on this workflow. A request that is going to
-    * be refused is refused here, by throwing, before it joins the queue.
+    * Submits a run of this workflow to the computing unit's execution queue (#10065). Returns the
+    * future of [[ExecutionQueue.submit]]. Queue events are broadcast to every session on this
+    * workflow. Throws on an invalid request, before it is queued.
     */
   def submitExecution(
       req: WorkflowExecuteRequest,
       userOpt: Option[User],
       sessionUri: URI
   ): CompletableFuture[Unit] = {
-    // Checked before the queue: refused after taking over the slot of this workflow's running run,
-    // the request would free that slot while the run in it goes on. uid is NOT NULL in the DB.
+    // Validate before queueing: a request rejected after it replaced this workflow's running run
+    // would free that run's slot while the run keeps going. uid is NOT NULL in the DB.
     val user = userOpt.getOrElse(
       throw new IllegalArgumentException(
         "Cannot start execution: a user id (uid) is required but none was provided."
       )
     )
     WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, user.getUid)
-    // A run that waited starts on another thread; keep it in the caller's trace.
+    // A queued run starts on another thread; propagate the caller's trace context.
     val callerContext = Context.current()
     val started = executionQueue.submit(workflowId) { release =>
-      // Tells every session the run left the line, which nothing else does before the execution's
-      // first state, after the slow part of the start. Under the lock, so after any place in line
-      // read before the run left it, which would show the run as waiting again.
+      // Broadcast that the run left the queue; the execution's first state comes only after the
+      // slow part of the start. Under the lock, so a stale queue position cannot follow it.
       publish(WorkflowStateEvent(aggregatedStateToString(READY)))
       val scope = callerContext.makeCurrent()
       try initExecutionService(req, userOpt, sessionUri, release)
       catch {
-        // Told while this run still holds its start, so that a newer run of this workflow cannot
-        // start first; and not into the previous run's state stores, which the start tore down.
+        // Broadcast while this start still blocks newer starts of this workflow, so the error
+        // arrives in order. Not written to the previous execution's stores: they are torn down.
         case error: Throwable =>
           logger.error("a run failed to start", error)
           val fatalError = WorkflowFatalError(
@@ -322,21 +319,18 @@ class WorkflowService(
     started
   }
 
-  /**
-    * Whether a run of this workflow waits in line or is starting: either way it starts in this
-    * workflow's state, after the current execution.
-    */
+  /** Whether this workflow has a queued or starting run, which will replace the current execution. */
   def hasRunWaiting: Boolean =
-    // In that order, since a run leaves the line and starts in one step under the queue's lock.
+    // Check the queue first: a run moves from queued to starting atomically under the queue's lock.
     executionQueue.isInLine(workflowId) || executionQueue.startUnderWay(workflowId).isDefined
 
   /**
-    * Takes this workflow's waiting run out of the queue, or, given `run`, only the run whose
-    * `submitExecution` returned `run`. False when there is no such run waiting.
+    * Removes this workflow's waiting run from the queue. With `run`, removes it only if it is that
+    * run. Returns false if no such run is waiting.
     */
   def cancelQueuedExecution(run: Option[CompletableFuture[Unit]] = None): Boolean =
-    // The kill is told before the line hears of the move, which a newer run's place may follow.
-    // The line tells every workflow under this lock, which cannot deadlock: see placesMovedSubject.
+    // Send the kill before `placesMoved` emits, since a newer run's position may follow. Emitting
+    // under this lock cannot deadlock; see `ExecutionQueue.placesMovedSubject`.
     placeInLineLock.synchronized {
       executionQueue.cancel(
         workflowId,
@@ -346,9 +340,8 @@ class WorkflowService(
     }
 
   /**
-    * This workflow's execution, once a run of it that left the queue has started, or failed to.
-    * Such a run starts on another thread, and a command meant for it would otherwise reach the run
-    * before it.
+    * This workflow's execution, after waiting for any start in progress to finish. The start runs
+    * on another thread; without the wait, a command for the new run could reach the old one.
     */
   def executionAfterStart(): Option[WorkflowExecutionService] = {
     executionQueue.startUnderWay(workflowId).foreach(_.handle((_: Unit, _: Throwable) => ()).join())
@@ -356,14 +349,14 @@ class WorkflowService(
   }
 
   /**
-    * This workflow's execution now, without waiting for a start under way. `Option`, since
+    * This workflow's execution now, without waiting for a start. `None` until the first one, since
     * `executionService` is a BehaviorSubject with no initial value.
     */
   def currentExecution: Option[WorkflowExecutionService] = Option(executionService.getValue)
 
   /**
-    * Starts a run of a request that [[submitExecution]] checked, once the queue admits it.
-    * `releaseSlot` frees the run's slot, which happens when the run finishes or is torn down.
+    * Starts a run admitted by the queue; [[submitExecution]] validated the request. `releaseSlot`
+    * frees the slot when the run finishes or is torn down.
     */
   protected def initExecutionService(
       req: WorkflowExecuteRequest,
