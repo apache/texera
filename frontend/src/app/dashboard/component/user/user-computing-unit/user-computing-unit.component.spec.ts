@@ -22,7 +22,6 @@ import { By } from "@angular/platform-browser";
 import { UserComputingUnitComponent } from "./user-computing-unit.component";
 import { ComputingUnitCreateModalComponent } from "../../../../common/component/computing-unit-create-modal/computing-unit-create-modal.component";
 import { DashboardWorkflowComputingUnit } from "../../../../common/type/workflow-computing-unit";
-import { NzCardModule } from "ng-zorro-antd/card";
 import { NzIconModule } from "ng-zorro-antd/icon";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { FileAddOutline } from "@ant-design/icons-angular/icons";
@@ -74,12 +73,7 @@ describe("UserComputingUnitComponent", () => {
         { provide: ComputingUnitStatusService, useClass: MockComputingUnitStatusService },
         ...commonTestProviders,
       ],
-      imports: [
-        UserComputingUnitComponent,
-        HttpClientTestingModule,
-        NzCardModule,
-        NzIconModule.forChild([FileAddOutline]),
-      ],
+      imports: [UserComputingUnitComponent, HttpClientTestingModule, NzIconModule.forChild([FileAddOutline])],
     }).compileComponents();
 
     fixture = TestBed.createComponent(UserComputingUnitComponent);

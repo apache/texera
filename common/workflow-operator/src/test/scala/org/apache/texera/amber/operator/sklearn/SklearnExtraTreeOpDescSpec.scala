@@ -22,10 +22,5 @@ package org.apache.texera.amber.operator.sklearn
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnExtraTreeOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnClassifier(
-    new SklearnExtraTreeOpDesc,
-    "SklearnExtraTree",
-    "Extra Tree",
-    "from sklearn.tree import ExtraTreeClassifier"
-  )
+  sklearnClassifier(SklearnModelCases.extraTree.classifier, "SklearnExtraTree")
 }

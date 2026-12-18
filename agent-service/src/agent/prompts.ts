@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { getOfferedSkills, type Skill } from "./skills";
+import type { Skill } from "./skills";
 import { TOOL_NAME_GET_OPERATOR_SCHEMA, TOOL_NAME_LIST_OPERATOR_TYPES } from "./tools/operator-tools";
 import { TOOL_NAME_LOAD_SKILL } from "./tools/skill-tools";
 
@@ -77,17 +77,16 @@ Operator types are not listed in this prompt; two tools describe them.
 `;
 
 /**
- * The system prompt. Before its Skills section it is the same for every agent and every Texera: what
- * an operator type is and takes comes from the operator tools, so the prompt does not grow with the
- * number of types.
+ * The system prompt. It is the same for every agent and every Texera: what an operator type is and
+ * takes comes from the operator tools, so the prompt does not grow with the number of types.
  *
  * It ends with one line per skill, the skill's name and description, in the order given. A skill's
  * guide is not in the prompt: the model loads it with `load_skill` when a task needs it. With no
  * skills there is no Skills section, and nothing else in the prompt mentions skills.
  */
-export function buildSystemPrompt(skills: readonly Skill[] = getOfferedSkills()): string {
+export function buildSystemPrompt(skills: readonly Skill[]): string {
   if (skills.length === 0) return SYSTEM_PROMPT_TEMPLATE;
-  const lines = skills.map(skill => `- ${skill.name}: ${skill.description.replace(/\s+/g, " ").trim()}`);
+  const lines = skills.map(skill => `- ${skill.name}: ${skill.description}`);
   return `${SYSTEM_PROMPT_TEMPLATE}
 ## Skills
 

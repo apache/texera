@@ -27,7 +27,6 @@ import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.workflow.OutputPort
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.operator.source.SourceOperatorDescriptor
-import org.apache.commons.lang3.builder.EqualsBuilder
 
 import java.net.URI
 
@@ -113,9 +112,6 @@ abstract class ScanSourceOpDesc extends SourceOperatorDescriptor {
   def setResolvedFileName(uri: URI): Unit = {
     fileName = Some(uri.toASCIIString)
   }
-
-  override def equals(that: Any): Boolean =
-    EqualsBuilder.reflectionEquals(this, that, "context", "fileHandle")
 
   def fileResolved(): Boolean = fileName.isDefined && FileResolver.isFileResolved(fileName.get)
 }

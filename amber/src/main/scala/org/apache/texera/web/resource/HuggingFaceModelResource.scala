@@ -22,7 +22,7 @@ package org.apache.texera.web.resource
 import com.fasterxml.jackson.core.`type`.TypeReference
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import com.google.common.cache.{Cache, CacheBuilder}
-import kong.unirest.{RawResponse, Unirest, UnirestInstance}
+import kong.unirest.{GetRequest, RawResponse, Unirest, UnirestInstance}
 import org.slf4j.{Logger, LoggerFactory}
 
 import java.net.{InetAddress, URI}
@@ -254,25 +254,31 @@ class HuggingFaceModelResource {
     MediaProxyOk(buffered.toByteArray, contentType)
   }
 
-  /** Search HF Hub for models matching a query within a task. */
-  private def fetchSearchResults(task: String, query: String, hfToken: String): Response = {
-    var request = Unirest
-      .get("https://huggingface.co/api/models")
+  /** A GET to the HF Hub with the given timeouts, sending the user's token, if any, as a bearer. */
+  private def hubGet(
+      url: String,
+      hfToken: String,
+      connectTimeout: Int = CONNECT_TIMEOUT_MS,
+      socketTimeout: Int = SOCKET_TIMEOUT_MS
+  ): GetRequest = {
+    val request = Unirest.get(url).connectTimeout(connectTimeout).socketTimeout(socketTimeout)
+    if (hfToken.nonEmpty) request.header("Authorization", s"Bearer $hfToken") else request
+  }
+
+  /** The task's warm models sorted by downloads, as browse and search mode request them. */
+  private def sortedModelsRequest(task: String, limit: Int, hfToken: String): GetRequest =
+    hubGet(MODELS_URL, hfToken)
       .queryString("pipeline_tag", task)
       .queryString("sort", "downloads")
       .queryString("direction", "-1")
-      .queryString("limit", SEARCH_LIMIT.toString)
+      .queryString("limit", limit.toString)
       .queryString("filter", task)
       .queryString("inference", "warm")
-      .queryString("search", query)
-      .connectTimeout(CONNECT_TIMEOUT_MS)
-      .socketTimeout(SOCKET_TIMEOUT_MS)
 
-    if (hfToken.nonEmpty) {
-      request = request.header("Authorization", s"Bearer $hfToken")
-    }
-
-    val hfResponse = request.asString()
+  /** Search HF Hub for models matching a query within a task. */
+  private def fetchSearchResults(task: String, query: String, hfToken: String): Response = {
+    val hfResponse =
+      sortedModelsRequest(task, SEARCH_LIMIT, hfToken).queryString("search", query).asString()
 
     if (hfResponse.getStatus != 200) {
       logger.warn(
@@ -305,16 +311,7 @@ class HuggingFaceModelResource {
         }
       }
 
-      var request = Unirest
-        .get("https://huggingface.co/api/tasks")
-        .connectTimeout(CONNECT_TIMEOUT_MS)
-        .socketTimeout(SOCKET_TIMEOUT_MS)
-
-      if (hfToken.nonEmpty) {
-        request = request.header("Authorization", s"Bearer $hfToken")
-      }
-
-      val hfResponse = request.asString()
+      val hfResponse = hubGet(TASKS_URL, hfToken).asString()
 
       if (hfResponse.getStatus != 200) {
         logger.warn(
@@ -374,64 +371,33 @@ class HuggingFaceModelResource {
       hfToken: String
   ): PageResult = {
     val allResults = new java.util.ArrayList[java.util.Map[String, Object]]()
+    var request = sortedModelsRequest(task, PAGE_SIZE, hfToken)
     var nextUrl: String = null
     var pageCount = 0
 
-    var request = Unirest
-      .get("https://huggingface.co/api/models")
-      .queryString("pipeline_tag", task)
-      .queryString("sort", "downloads")
-      .queryString("direction", "-1")
-      .queryString("limit", PAGE_SIZE.toString)
-      .queryString("filter", task)
-      .queryString("inference", "warm")
-      .connectTimeout(CONNECT_TIMEOUT_MS)
-      .socketTimeout(SOCKET_TIMEOUT_MS)
+    while (request != null) {
+      val hfResponse = request.asString()
 
-    if (hfToken.nonEmpty) {
-      request = request.header("Authorization", s"Bearer $hfToken")
-    }
-
-    var hfResponse = request.asString()
-
-    if (hfResponse.getStatus != 200) {
-      throw new RuntimeException(
-        s"HF API returned ${hfResponse.getStatus} for task '$task'"
-      )
-    }
-
-    var rawModels = objectMapper.readValue(hfResponse.getBody, listOfMapsType)
-    allResults.addAll(buildSimplifiedList(rawModels))
-    pageCount += 1
-
-    nextUrl = extractNextLink(hfResponse.getHeaders.getFirst("Link"))
-
-    while (nextUrl != null && pageCount < MAX_PAGES) {
-      var nextRequest = Unirest
-        .get(nextUrl)
-        .connectTimeout(CONNECT_TIMEOUT_MS)
-        .socketTimeout(SOCKET_TIMEOUT_MS)
-      if (hfToken.nonEmpty) {
-        nextRequest = nextRequest.header("Authorization", s"Bearer $hfToken")
-      }
-
-      hfResponse = nextRequest.asString()
-
+      // A failed first page fails the request; a later one cuts the list short.
       if (hfResponse.getStatus != 200) {
+        if (pageCount == 0) {
+          throw new RuntimeException(s"HF API returned ${hfResponse.getStatus} for task '$task'")
+        }
         logger.warn(
           s"HF pagination stopped early at page $pageCount for task '$task' with status ${hfResponse.getStatus}"
         )
         return PageResult(allResults, truncated = true)
       }
 
-      rawModels = objectMapper.readValue(hfResponse.getBody, listOfMapsType)
+      val rawModels = objectMapper.readValue(hfResponse.getBody, listOfMapsType)
       allResults.addAll(buildSimplifiedList(rawModels))
       pageCount += 1
 
       nextUrl = extractNextLink(hfResponse.getHeaders.getFirst("Link"))
+      request = if (nextUrl != null && pageCount < MAX_PAGES) hubGet(nextUrl, hfToken) else null
     }
 
-    val truncated = nextUrl != null && pageCount >= MAX_PAGES
+    val truncated = nextUrl != null
     if (truncated) {
       logger.warn(s"HF pagination stopped at MAX_PAGES=$MAX_PAGES for task '$task'")
     }
@@ -466,20 +432,12 @@ class HuggingFaceModelResource {
     */
   private def hasModelsForTask(task: String, hfToken: String): Boolean = {
     try {
-      var request = Unirest
-        .get("https://huggingface.co/api/models")
+      val response = hubGet(MODELS_URL, hfToken, CONNECT_TIMEOUT_SHORT_MS, SOCKET_TIMEOUT_SHORT_MS)
         .queryString("pipeline_tag", task)
         .queryString("filter", task)
         .queryString("limit", "1")
         .queryString("inference", "warm")
-        .connectTimeout(CONNECT_TIMEOUT_SHORT_MS)
-        .socketTimeout(SOCKET_TIMEOUT_SHORT_MS)
-
-      if (hfToken.nonEmpty) {
-        request = request.header("Authorization", s"Bearer $hfToken")
-      }
-
-      val response = request.asString()
+        .asString()
       response.getStatus match {
         case 200 =>
           val models = objectMapper.readValue(response.getBody, listOfMapsType)
@@ -539,6 +497,9 @@ object HuggingFaceModelResource {
 
   private val listOfMapsType =
     new TypeReference[java.util.List[java.util.Map[String, Object]]]() {}
+
+  private val MODELS_URL = "https://huggingface.co/api/models"
+  private val TASKS_URL = "https://huggingface.co/api/tasks"
 
   // ── Network timeouts (ms) ──
   private val CONNECT_TIMEOUT_MS = 10000

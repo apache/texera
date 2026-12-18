@@ -20,27 +20,36 @@
 // Skills are guides the agent loads only when a task needs them, so the system prompt holds one line
 // per skill and not the guides themselves. They follow the Agent Skills format (agentskills.io): a
 // folder per skill under agent-service/skills, with a SKILL.md that starts with YAML frontmatter
-// (`name`, `description`) and continues with the instructions.
+// (`name`, `description`) and continues with the instructions. The loading is the one the AI SDK's
+// guide to the format describes (ai-sdk.dev/cookbook/guides/agent-skills): the frontmatter is read
+// at startup, the prompt lists each name and description, and a tool returns the instructions.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Logger } from "pino";
+import { z } from "zod";
 import { createLogger } from "../logger";
-import { getDocsPages } from "./docs-pages";
 
 export interface Skill {
   /** What the agent loads the skill by. The same as the name of the skill's folder. */
   name: string;
-  /** What the skill covers and when to load it. The system prompt lists it next to the name. */
+  /** What the skill covers and when to load it, on one line. The system prompt lists it as it is. */
   description: string;
   /** The instructions: SKILL.md without its frontmatter. This is what `load_skill` returns. */
   body: string;
 }
 
-export interface LoadedSkills {
-  skills: Skill[];
-  /** One line for each skill that was left out, or for a directory that could not be read. */
-  problems: string[];
+/** Why a skill's folder gives no skill. `kind` says which rule of the format it breaks. */
+export class SkillError extends Error {
+  constructor(
+    readonly kind: "file-name" | "frontmatter" | "yaml" | "field" | "name-mismatch" | "empty-body",
+    message: string,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.name = "SkillError";
+  }
 }
 
 const SKILL_FILE = "SKILL.md";
@@ -49,53 +58,41 @@ const MAX_NAME_LENGTH = 64;
 const MAX_DESCRIPTION_LENGTH = 1024;
 /** Lowercase letters and digits, in groups joined by single hyphens. */
 const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-/** The frontmatter fields the loader reads. A skill may have others, which it ignores. */
-const FIELDS = ["name", "description"] as const;
 
 /**
- * Reads what is written after a key's colon, already trimmed. Gives the value and whether it was in
- * quotes, or why it cannot be read: the reason goes after the key's name in a problem line.
+ * The two frontmatter fields the loader reads. A skill may have other keys, which are dropped.
+ *
+ * YAML reads some plain values as something other than text, such as `123`, `true` and `null`. The
+ * schema refuses those and does not turn them into text, which could differ from what the file
+ * says: `1e3` would become "1000".
  */
-function readValue(written: string): { value: string; quoted: boolean } | { problem: string } {
-  const quote = written[0];
-  if (quote === '"' || quote === "'") {
-    const close = written.indexOf(quote, 1);
-    if (close < 0) return { problem: "opens a quote it does not close on the same line" };
-    // Only a comment may follow the closing quote. Anything else is a value YAML reads another way,
-    // such as one with an escaped quote in it.
-    if (!/^(\s+#.*)?$/.test(written.slice(close + 1))) return { problem: "has text after its closing quote" };
-    return { value: written.slice(1, close), quoted: true };
-  }
-  if (quote === "|" || quote === ">") return { problem: "is a YAML block scalar, write its value on one line" };
-  // Without quotes, a # at the start or after white space begins a comment. The pattern takes one
-  // white space character and trimEnd the others: with \s+ a long run of spaces is tried from each
-  // of its spaces, which takes seconds.
-  return { value: written.replace(/(^|\s)#.*$/, "").trimEnd(), quoted: false };
-}
+const Frontmatter = z.object({
+  // The name is not trimmed: it has to be its directory's name as it is written.
+  name: z
+    .string()
+    .max(MAX_NAME_LENGTH)
+    .regex(NAME_PATTERN, "has to be lowercase letters and digits, in groups joined by single hyphens"),
+  description: z
+    .string()
+    // A description in a block (`>` or `|`) comes with the line break that ends the block.
+    .trim()
+    .min(1, "has to say what the skill covers")
+    // The limit is in characters, so code points are counted: .length gives 2 for most emoji.
+    .refine(text => [...text].length <= MAX_DESCRIPTION_LENGTH, {
+      message: `has to be at most ${MAX_DESCRIPTION_LENGTH} characters`,
+    })
+    // A description may be written over several lines. It is put on one line here, once, so that
+    // whatever lists it can print it as it is.
+    .transform(text => text.replace(/\s+/g, " ")),
+});
 
 /**
- * Parses one SKILL.md. Returns the skill, or a one-line reason it is not valid.
+ * Parses one SKILL.md, and throws a SkillError when it is not a valid skill.
  *
- * The frontmatter is not read as full YAML, which would take a dependency for two fields. It is read
- * as a small subset of YAML, top-level `key: value` lines, and the common ways a line could be
- * misread are refused:
- * - A value is on its key's line. It is plain text, or text in one pair of quotes, which is taken as
- *   written between them: no escape is processed, and a quote of the same kind inside is refused.
- *   A `#` after white space starts a comment, which is left out.
- * - A block scalar (`|` or `>`), a value that continues on an indented line, and a quote that does
- *   not close on its line are refused.
- * - A key with nothing after its colon opens a block, such as `metadata:` with its entries or a key
- *   with a list. The indented lines under it are skipped, so a nested `name` is not the skill's
- *   name. `name` and `description` themselves need a value on their own line.
- * - Blank lines and comment lines are skipped, and every key but `name` and `description` is ignored.
- *
- * Some lines are still read differently from YAML and taken as written here, such as a plain value
- * that starts with `!`, `&` or `*` (a tag, an anchor or an alias in YAML), a plain `null` or `~`, a
- * backslash escape inside double quotes, and a plain value containing `: `, which YAML rejects. A
- * test in skills.spec.ts also reads every shipped SKILL.md with a full YAML parser, so the shipped
- * files cannot depend on these differences.
+ * Bun's YAML parser reads the frontmatter, so a value may be written in any way YAML has for text:
+ * plain, in quotes, or over several lines. Of a key written twice, the parser keeps the last.
  */
-export function parseSkill(dirName: string, text: string): Skill | string {
+export function parseSkill(dirName: string, text: string): Skill {
   // The body's line endings must not depend on how the file was checked out: the model reads it,
   // and a provider's prompt cache compares bytes.
   const lines = text
@@ -103,65 +100,47 @@ export function parseSkill(dirName: string, text: string): Skill | string {
     .replace(/\r\n/g, "\n")
     .split("\n");
   if (lines[0].trimEnd() !== FRONTMATTER_DELIMITER) {
-    return `${SKILL_FILE} does not start with a "${FRONTMATTER_DELIMITER}" line`;
+    throw new SkillError("frontmatter", `${SKILL_FILE} does not start with a "${FRONTMATTER_DELIMITER}" line`);
   }
   const end = lines.findIndex((line, index) => index > 0 && line.trimEnd() === FRONTMATTER_DELIMITER);
-  if (end < 0) return `the frontmatter has no closing "${FRONTMATTER_DELIMITER}" line`;
-
-  const fields = new Map<string, string>();
-  // The top-level key read last, and whether it opened a block: nothing was written after its colon.
-  let lastKey: string | undefined;
-  let lastKeyOpensBlock = false;
-  for (const line of lines.slice(1, end)) {
-    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
-    if (/^\s/.test(line)) {
-      if (lastKey === undefined) return `frontmatter line "${line}" is indented under no key`;
-      // Under a key that has a value, an indented line is the rest of that value.
-      if (!lastKeyOpensBlock) return `${lastKey} continues on the next line, write its value on one line`;
-      continue;
-    }
-    const colon = line.indexOf(":");
-    if (colon < 0) return `frontmatter line "${line}" is not "key: value"`;
-    const key = line.slice(0, colon).trim();
-    const read = readValue(line.slice(colon + 1).trim());
-    if ("problem" in read) return `${key} ${read.problem}`;
-    if (fields.has(key)) return `the frontmatter has ${key} twice`;
-    fields.set(key, read.value);
-    lastKey = key;
-    lastKeyOpensBlock = !read.quoted && read.value === "";
-  }
-  for (const field of FIELDS) {
-    if (!fields.get(field)?.trim()) return `the frontmatter has no ${field}`;
+  if (end < 0) {
+    throw new SkillError("frontmatter", `the frontmatter has no closing "${FRONTMATTER_DELIMITER}" line`);
   }
 
-  const name = fields.get("name")!;
-  if (name.length > MAX_NAME_LENGTH || !NAME_PATTERN.test(name)) {
-    return `name "${name}" must be 1 to ${MAX_NAME_LENGTH} lowercase letters and digits, in groups joined by single hyphens`;
+  let yaml: unknown;
+  try {
+    yaml = Bun.YAML.parse(lines.slice(1, end).join("\n"));
+  } catch (cause) {
+    throw new SkillError("yaml", "the frontmatter is not valid YAML", { cause });
   }
-  if (name !== dirName) return `name "${name}" is not the name of its directory, "${dirName}"`;
-
-  const description = fields.get("description")!;
-  // The limit is in characters, so code points are counted: .length gives 2 for most emoji.
-  const descriptionLength = [...description].length;
-  if (descriptionLength > MAX_DESCRIPTION_LENGTH) {
-    return `the description has ${descriptionLength} characters, and at most ${MAX_DESCRIPTION_LENGTH} are allowed`;
+  const frontmatter = Frontmatter.safeParse(yaml);
+  if (!frontmatter.success) {
+    // An issue with no path is about the frontmatter as a whole: it is empty, or not a mapping.
+    const { path, message } = frontmatter.error.issues[0];
+    throw path.length === 0
+      ? new SkillError("frontmatter", `the frontmatter has to be a mapping of keys to values (${message})`)
+      : new SkillError("field", `${path.join(".")}: ${message}`);
+  }
+  const { name, description } = frontmatter.data;
+  if (name !== dirName) {
+    throw new SkillError("name-mismatch", `name "${name}" is not the name of its directory, "${dirName}"`);
   }
 
   const body = lines
     .slice(end + 1)
     .join("\n")
     .trim();
-  if (body === "") return `${SKILL_FILE} has no instructions after the frontmatter`;
+  if (body === "") throw new SkillError("empty-body", `${SKILL_FILE} has no instructions after the frontmatter`);
 
   return { name, description, body };
 }
 
-const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+const serviceLog = createLogger("Skills");
 
 /**
- * Reads every `<dir>/<sub>/SKILL.md`. An invalid skill is left out, with a problem line that names
- * its directory, and the others still load. A directory that cannot be read gives no skills and one
- * problem line: the service runs without skills rather than not at all.
+ * Reads every `<dir>/<sub>/SKILL.md`. A skill that is not valid or cannot be read is left out with
+ * a warning that names its directory, and the others still load. A directory that cannot be read
+ * gives no skills and one warning: the service runs without skills rather than not at all.
  *
  * A skill's directory may be a link to one. Its file has to be named exactly `SKILL.md`: the name
  * is looked up in the directory's listing and not opened by path, since a file system that ignores
@@ -170,95 +149,50 @@ const errorMessage = (error: unknown): string => (error instanceof Error ? error
  * The skills come sorted by name, whatever order the file system lists them in. The system prompt
  * lists them in this order, and a provider's prompt cache needs the same bytes from every process.
  */
-export function loadSkills(dir: string): LoadedSkills {
+export function loadSkills(dir: string, log: Pick<Logger, "warn"> = serviceLog): Skill[] {
   let entries: string[];
   try {
     entries = readdirSync(dir).sort();
-  } catch (error) {
-    return { skills: [], problems: [`Cannot read the skills directory ${dir}: ${errorMessage(error)}`] };
+  } catch (err) {
+    log.warn({ dir, err }, "cannot read the skills directory");
+    return [];
   }
 
   const skills: Skill[] = [];
-  const problems: string[] = [];
-  const leaveOut = (sub: string, reason: string) => problems.push(`Skill "${sub}" is left out: ${reason}.`);
   for (const sub of entries) {
-    let files: string[];
     try {
       // statSync follows a link, so a link to a directory counts as one. A plain file is not a skill.
       if (!statSync(join(dir, sub)).isDirectory()) continue;
-      files = readdirSync(join(dir, sub));
-    } catch (error) {
-      leaveOut(sub, `its directory cannot be read (${errorMessage(error)})`);
-      continue;
+      const files = readdirSync(join(dir, sub));
+      if (!files.includes(SKILL_FILE)) {
+        const misnamed = files.find(file => file.toLowerCase() === SKILL_FILE.toLowerCase());
+        // A directory with no SKILL.md at all is not a skill.
+        if (misnamed === undefined) continue;
+        throw new SkillError("file-name", `its file is named ${misnamed}, and has to be named ${SKILL_FILE}`);
+      }
+      skills.push(parseSkill(sub, readFileSync(join(dir, sub, SKILL_FILE), "utf8")));
+    } catch (err) {
+      log.warn({ skill: sub, err }, "skill left out");
     }
-    if (!files.includes(SKILL_FILE)) {
-      const misnamed = files.find(file => file.toLowerCase() === SKILL_FILE.toLowerCase());
-      if (misnamed) leaveOut(sub, `its file is named ${misnamed}, and has to be named ${SKILL_FILE}`);
-      // A directory with no SKILL.md at all is not a skill.
-      continue;
-    }
-    let parsed: Skill | string;
-    try {
-      parsed = parseSkill(sub, readFileSync(join(dir, sub, SKILL_FILE), "utf8"));
-    } catch (error) {
-      parsed = `${SKILL_FILE} cannot be read (${errorMessage(error)})`;
-    }
-    if (typeof parsed === "string") leaveOut(sub, parsed);
-    else skills.push(parsed);
   }
   // A valid skill has its directory's name, so the skills are already in name order.
-  return { skills, problems };
+  return skills;
 }
 
 /** agent-service/skills, next to src. The Docker image copies it to the same place. */
 const SHIPPED_SKILLS_DIR = fileURLToPath(new URL("../../skills", import.meta.url));
 
-/** What getSkills logs with: the two methods of the service's logger that it calls. */
-interface SkillsLog {
-  warn(message: string): void;
-  info(fields: object, message: string): void;
-}
-
-const serviceLog: SkillsLog = createLogger("Skills");
-
-let skillsDir = SHIPPED_SKILLS_DIR;
-let log = serviceLog;
 let shippedSkills: readonly Skill[] | undefined;
 
 /**
- * The skills shipped in agent-service/skills, read once per process and shared by every agent. A
- * skill does not change while the service runs, so the system prompt and the `load_skill` tool of
- * every agent agree on the list.
+ * The skills shipped in agent-service/skills, read once per process. The service reads them when it
+ * starts, so a skill that is left out is in the startup log. A skill does not change while the
+ * service runs, so every agent gets the same list.
  */
 export function getSkills(): readonly Skill[] {
   if (shippedSkills === undefined) {
-    const { skills, problems } = loadSkills(skillsDir);
-    for (const problem of problems) log.warn(problem);
-    log.info({ skills: skills.map(skill => skill.name) }, "skills loaded");
-    shippedSkills = skills;
+    shippedSkills = loadSkills(SHIPPED_SKILLS_DIR);
+    serviceLog.info({ skills: shippedSkills.map(skill => skill.name) }, "skills loaded");
   }
   return shippedSkills;
-}
-
-/** The skill that sends the model to the `read_doc` tool. */
-const DOCS_SKILL_NAME = "texera-docs";
-
-/**
- * The skills an agent offers: the shipped ones, without texera-docs when the documentation could
- * not be loaded. The agent then has no `read_doc` tool, and that skill is a guide to it. The system
- * prompt and `load_skill` both take their skills from here, so they name the same ones.
- */
-export function getOfferedSkills(): readonly Skill[] {
-  const skills = getSkills();
-  return getDocsPages() ? skills : skills.filter(skill => skill.name !== DOCS_SKILL_NAME);
-}
-
-/**
- * Test-only: forgets the skills read so far, and reads the next ones from `dir`. A test that checks
- * what is logged passes its own `logger`.
- */
-export function _resetSkillsForTests(dir: string = SHIPPED_SKILLS_DIR, logger: SkillsLog = serviceLog): void {
-  skillsDir = dir;
-  log = logger;
-  shippedSkills = undefined;
 }

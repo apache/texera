@@ -32,7 +32,7 @@
 // shim is wired as the first setupFile in vitest.browser.config.ts — see
 // src/browser-buffer-polyfill.ts).
 
-import { ComponentFixture, TestBed } from "@angular/core/testing";
+import { TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { FormControl } from "@angular/forms";
 import { BehaviorSubject, of } from "rxjs";

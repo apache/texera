@@ -88,10 +88,6 @@ class LargeBinaryInputStream(IOBase):
         """Return True if the stream can be read from."""
         return not self.closed
 
-    def seekable(self) -> bool:
-        """Return False - this stream does not support seeking."""
-        return False
-
     def close(self) -> None:
         """Close the stream and release resources.
 

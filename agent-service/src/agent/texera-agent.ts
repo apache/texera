@@ -32,8 +32,7 @@ import {
   INITIAL_STEP_ID,
 } from "../types/agent";
 import { buildSystemPrompt } from "./prompts";
-import { getOfferedSkills } from "./skills";
-import { getDocsPages } from "./docs-pages";
+import { getSkills, type Skill } from "./skills";
 import {
   createAddOperatorTool,
   createModifyOperatorTool,
@@ -63,7 +62,6 @@ import {
   TOOL_NAME_LIST_OPERATOR_TYPES,
 } from "./tools/operator-tools";
 import { createLoadSkillTool, TOOL_NAME_LOAD_SKILL } from "./tools/skill-tools";
-import { createReadDocTool, TOOL_NAME_READ_DOC } from "./tools/docs-tools";
 import { unexecutedToolCallsMessage } from "./util/context-utils";
 import { compileWorkflowAsync } from "../api/compile-api";
 import { createLogger } from "../logger";
@@ -79,7 +77,6 @@ const ALWAYS_ENABLED_TOOLS: ReadonlySet<string> = new Set([
   TOOL_NAME_LIST_OPERATOR_TYPES,
   TOOL_NAME_GET_OPERATOR_SCHEMA,
   TOOL_NAME_LOAD_SKILL,
-  TOOL_NAME_READ_DOC,
 ]);
 
 export interface TexeraAgentConfig {
@@ -92,6 +89,8 @@ export interface TexeraAgentConfig {
   userToken?: string;
   /** uid of the user who created the agent, the only one it is listed for and answers to. */
   ownerUid: number;
+  /** The skills the agent lists in its prompt and loads with `load_skill`. The shipped ones by default. */
+  skills?: readonly Skill[];
 }
 
 export interface AgentMessageResult {
@@ -146,6 +145,8 @@ export class TexeraAgent {
   private model: LanguageModel;
   private readonly userToken?: string;
   private systemPrompt: string;
+  /** Read once, so the prompt and `load_skill` hold the same skills. */
+  private readonly skills: readonly Skill[];
   private settings: AgentSettings;
 
   private reActStepsByMessageId: Map<string, ReActStep[]> = new Map();
@@ -197,6 +198,7 @@ export class TexeraAgent {
     this.model = config.model;
     this.userToken = config.userToken;
     this.systemPrompt = config.systemPrompt || "";
+    this.skills = config.skills ?? getSkills();
     this.log = createLogger("TexeraAgent", { agentId: this.agentId });
 
     this.workflowState = new WorkflowState();
@@ -226,7 +228,7 @@ export class TexeraAgent {
 
   async initialize(): Promise<void> {
     // The prompt names no operator type, so it is set before the metadata fetch, which can fail.
-    this.systemPrompt = buildSystemPrompt();
+    this.systemPrompt = buildSystemPrompt(this.skills);
     this.settings.systemPrompt = this.systemPrompt;
 
     try {
@@ -306,18 +308,13 @@ export class TexeraAgent {
       getResultCharLimit: () => this.settings.maxOperatorResultCharLimit,
     };
 
-    // The system prompt lists the same skills, so it names load_skill only when the tool exists.
-    const skills = getOfferedSkills();
-    // Without the documentation there is no read_doc, and the skills above leave texera-docs out.
-    const docsPages = getDocsPages();
-
     const tools: Record<string, any> = {
       [TOOL_NAME_GET_WORKFLOW]: createGetWorkflowTool(readContext),
       [TOOL_NAME_GET_OPERATOR_RESULT]: createGetOperatorResultTool(readContext),
       [TOOL_NAME_LIST_OPERATOR_TYPES]: createListOperatorTypesTool(this.metadataStore),
       [TOOL_NAME_GET_OPERATOR_SCHEMA]: createGetOperatorSchemaTool(this.metadataStore),
-      ...(skills.length > 0 ? { [TOOL_NAME_LOAD_SKILL]: createLoadSkillTool(skills) } : {}),
-      ...(docsPages ? { [TOOL_NAME_READ_DOC]: createReadDocTool(docsPages) } : {}),
+      // The system prompt lists the same skills, so it names load_skill only when the tool exists.
+      ...(this.skills.length > 0 ? { [TOOL_NAME_LOAD_SKILL]: createLoadSkillTool(this.skills) } : {}),
       [TOOL_NAME_DELETE_OPERATOR]: createDeleteOperatorTool(this.workflowState, context),
       [TOOL_NAME_ADD_OPERATOR]: createAddOperatorTool(this.workflowState, operatorSchemas, context),
       [TOOL_NAME_MODIFY_OPERATOR]: createModifyOperatorTool(this.workflowState, context),
@@ -344,8 +341,8 @@ export class TexeraAgent {
 
   /**
    * Whether the model may call a tool: every tool except those in `settings.disabledTools`. The four
-   * read tools, `load_skill` and `read_doc` cannot be switched off, since nothing else shows the
-   * model the workflow, a result, an operator type, a skill's guide or a page of the documentation.
+   * read tools and `load_skill` cannot be switched off, since nothing else shows the model the
+   * workflow, a result, an operator type or a skill's guide.
    */
   private isToolEnabled(name: string): boolean {
     return ALWAYS_ENABLED_TOOLS.has(name) || !this.settings.disabledTools.has(name);

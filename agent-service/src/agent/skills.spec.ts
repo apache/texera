@@ -18,18 +18,28 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { _resetDocsPagesForTests } from "./docs-pages";
-import { _resetSkillsForTests, getOfferedSkills, getSkills, loadSkills, parseSkill } from "./skills";
+import { getSkills, loadSkills, parseSkill, SkillError } from "./skills";
 
 /** A SKILL.md with the given frontmatter lines and body. */
 const skillFile = (frontmatter: string[], body = "# Guide\n\nDo it this way.\n"): string =>
   ["---", ...frontmatter, "---", "", body].join("\n");
 
 const VALID = skillFile(["name: my-skill", "description: What it covers. Load it before you do that."]);
+
+/** The SkillError that parsing the file throws. Another error, or none, fails the test. */
+const refusal = (dirName: string, text: string): SkillError => {
+  try {
+    parseSkill(dirName, text);
+  } catch (error) {
+    if (error instanceof SkillError) return error;
+    throw error;
+  }
+  throw new Error("parseSkill took a file it has to refuse");
+};
 
 describe("parseSkill", () => {
   test("reads the name, the description and the body after the frontmatter", () => {
@@ -56,57 +66,41 @@ describe("parseSkill", () => {
   });
 
   test.each([
-    ["double quotes", 'description: "Covers a: b. It\'s quoted."', "Covers a: b. It's quoted."],
-    ["single quotes", "description: 'Says \"load it\" first.'", 'Says "load it" first.'],
-    ["no quotes, split at the first colon only", "description: Covers a: b.", "Covers a: b."],
-    ["quotes, with the spaces inside them as written", 'description: "  Covers it.  "', "  Covers it.  "],
-    ["quotes, with a quote of the other kind at its end", "description: \"Covers 'it'\"", "Covers 'it'"],
-    ["space around the colon and after the value", "description   :    Covers it.   ", "Covers it."],
-    ["no quotes, with an apostrophe and a quoted word inside", 'description: It\'s "the" guide.', 'It\'s "the" guide.'],
-  ])("reads a description in %s", (_, line, description) => {
-    expect(parseSkill("my-skill", skillFile(["name: my-skill", line]))).toMatchObject({ description });
-  });
-
-  test.each([
-    ["after a value without quotes", "description: Covers it. # TODO reword", "Covers it."],
-    ["after a value without quotes, with a tab before it", "description: Covers it.\t# TODO", "Covers it."],
-    ["after a value without quotes, with several spaces before it", "description: Covers it. \t  # TODO", "Covers it."],
-    ["after a value in quotes", 'description: "Covers it."   # TODO reword', "Covers it."],
-    ["with a second # in it", "description: Covers it. # one # two", "Covers it."],
-  ])("leaves out a comment %s", (_, line, description) => {
-    expect(parseSkill("my-skill", skillFile(["name: my-skill # the folder's name", line]))).toEqual({
+    [
+      "folded over several lines",
+      ["description: >", "  What it covers.", "  Load it before you do that."],
+      "What it covers. Load it before you do that.",
+    ],
+    [
+      "in a literal block, whose line breaks become spaces",
+      ["description: |", "  What it covers.", "  Load it before you do that."],
+      "What it covers. Load it before you do that.",
+    ],
+    [
+      "in double quotes, with an escaped quote and a colon inside",
+      ['description: "Says \\"load it\\" first: a guide."'],
+      'Says "load it" first: a guide.',
+    ],
+    ["in single quotes, with a doubled quote inside", ["description: 'It''s the guide.'"], "It's the guide."],
+    ["without quotes, continued on an indented line", ["description: What it", "  covers."], "What it covers."],
+    ["in quotes, with white space around the text", ['description: "  Covers it.  "'], "Covers it."],
+    [
+      "in quotes, with a tab and several spaces between its words",
+      ['description: "Covers   it,\\tand that."'],
+      "Covers it, and that.",
+    ],
+    ["without quotes, with a comment after it", ["description: Covers C# and F#. # comment"], "Covers C# and F#."],
+  ])("reads a description written %s, on one line", (_, lines, description) => {
+    expect(parseSkill("my-skill", skillFile(["name: my-skill", ...lines]))).toEqual({
       name: "my-skill",
       description,
       body: "# Guide\n\nDo it this way.",
     });
   });
 
-  test.each([
-    ["no space comes before", "description: Covers C# and F#.", "Covers C# and F#."],
-    ["is inside quotes", 'description: "Covers it. # not a comment"', "Covers it. # not a comment"],
-    ["is inside single quotes", "description: 'Step #1 # and #2'", "Step #1 # and #2"],
-  ])("keeps a # that %s: it starts no comment", (_, line, description) => {
-    expect(parseSkill("my-skill", skillFile(["name: my-skill", line]))).toMatchObject({ description });
-  });
-
-  test("reads a line with a very long run of spaces in good time", () => {
-    // A comment pattern that tries every space of the run as the start of a comment takes seconds here.
-    const line = `compatibility: Needs${" ".repeat(100_000)}a computing unit`;
-    const started = performance.now();
-    expect(parseSkill("my-skill", skillFile(["name: my-skill", "description: d", line]))).toMatchObject({
-      name: "my-skill",
-      description: "d",
-    });
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
-
-  test("takes a quoted name", () => {
-    expect(parseSkill("my-skill", skillFile(['name: "my-skill"', "description: d"]))).toMatchObject({
-      name: "my-skill",
-    });
-    expect(parseSkill("my-skill", skillFile(["name: 'my-skill'", "description: d"]))).toMatchObject({
-      name: "my-skill",
-    });
+  test("keeps the last value of a key that is written twice, as the parser does", () => {
+    const text = skillFile(["name: other-skill", "description: first", "name: my-skill", "description: second"]);
+    expect(parseSkill("my-skill", text)).toMatchObject({ name: "my-skill", description: "second" });
   });
 
   test("ignores the keys it does not use, comment lines and blank lines", () => {
@@ -128,7 +122,7 @@ describe("parseSkill", () => {
     });
   });
 
-  test("ignores the indented lines under a key that has no value of its own, whatever they hold", () => {
+  test("ignores what the other keys hold, such as a name and a description nested under metadata", () => {
     const text = skillFile([
       "metadata:",
       "  author: texera",
@@ -144,7 +138,6 @@ describe("parseSkill", () => {
       "allowed-tools:   # a list, as some skills write it",
       "  - get_workflow",
       "  - get_operator_result",
-      "\t- tab: indented",
       "description: d",
     ]);
     expect(parseSkill("my-skill", text)).toEqual({
@@ -157,7 +150,7 @@ describe("parseSkill", () => {
   test("reads a file with Windows line endings, and gives the body with plain ones", () => {
     // A checkout that converts line endings must not change what the model reads.
     expect(parseSkill("my-skill", VALID.replace(/\n/g, "\r\n"))).toEqual(parseSkill("my-skill", VALID));
-    expect((parseSkill("my-skill", VALID.replace(/\n/g, "\r\n")) as any).body).not.toContain("\r");
+    expect(parseSkill("my-skill", VALID.replace(/\n/g, "\r\n")).body).not.toContain("\r");
   });
 
   test("reads a file that starts with a byte order mark", () => {
@@ -165,155 +158,67 @@ describe("parseSkill", () => {
   });
 
   test.each([
-    ["no frontmatter", "# Guide\n\nDo it this way.\n", 'SKILL.md does not start with a "---" line'],
-    ["an empty file", "", 'SKILL.md does not start with a "---" line'],
-    ["text before the frontmatter", "<!-- header -->\n" + VALID, 'SKILL.md does not start with a "---" line'],
-    ["a blank line before the frontmatter", "\n" + VALID, 'SKILL.md does not start with a "---" line'],
+    ["no frontmatter", "# Guide\n\nDo it this way.\n", "frontmatter"],
+    ["an empty file", "", "frontmatter"],
+    ["text before the frontmatter", "<!-- header -->\n" + VALID, "frontmatter"],
+    ["a blank line before the frontmatter", "\n" + VALID, "frontmatter"],
+    ["frontmatter that is never closed", "---\nname: my-skill\ndescription: d\n\n# Guide\n", "frontmatter"],
+    ["frontmatter with nothing in it", skillFile([]), "frontmatter"],
+    ["frontmatter of comments only", skillFile(["# name: my-skill", ""]), "frontmatter"],
+    ["frontmatter that is a list", skillFile(["- name: my-skill", "- description: d"]), "frontmatter"],
+    ["frontmatter that is one line of text", skillFile(["my-skill"]), "frontmatter"],
+    ["no name", skillFile(["description: d"]), "field"],
+    ["an empty name", skillFile(["name:", "description: d"]), "field"],
+    ["a whitespace-only name", skillFile(["name: ' '", "description: d"]), "field"],
+    ["no description", skillFile(["name: my-skill"]), "field"],
+    ["an empty description", skillFile(["name: my-skill", "description:"]), "field"],
+    ["an empty quoted description", skillFile(["name: my-skill", 'description: ""']), "field"],
+    ["a whitespace-only description", skillFile(["name: my-skill", 'description: "   "']), "field"],
+    ["a description that is the YAML null", skillFile(["name: my-skill", "description: null"]), "field"],
+    ["a name that YAML reads as a number", skillFile(["name: 123", "description: d"]), "field"],
+    ["a name that YAML reads as a boolean", skillFile(["name: true", "description: d"]), "field"],
+    ["a description that YAML reads as a number", skillFile(["name: my-skill", "description: 1e3"]), "field"],
     [
-      "frontmatter that is never closed",
-      "---\nname: my-skill\ndescription: d\n\n# Guide\n",
-      'the frontmatter has no closing "---" line',
-    ],
-    ["no name", skillFile(["description: d"]), "the frontmatter has no name"],
-    ["an empty name", skillFile(["name:", "description: d"]), "the frontmatter has no name"],
-    ["no description", skillFile(["name: my-skill"]), "the frontmatter has no description"],
-    ["an empty description", skillFile(["name: my-skill", "description:"]), "the frontmatter has no description"],
-    [
-      "an empty quoted description",
-      skillFile(["name: my-skill", 'description: ""']),
-      "the frontmatter has no description",
-    ],
-    [
-      "a description in a literal block",
-      skillFile(["name: my-skill", "description: |", "  What it covers."]),
-      "description is a YAML block scalar, write its value on one line",
-    ],
-    [
-      "a description in a folded block",
-      skillFile(["name: my-skill", "description: >-", "  What it covers."]),
-      "description is a YAML block scalar, write its value on one line",
+      "a description that is a list",
+      skillFile(["name: my-skill", "description:", "  - What it covers.", "  - When to load it."]),
+      "field",
     ],
     [
-      "a whitespace-only description",
-      skillFile(["name: my-skill", 'description: "   "']),
-      "the frontmatter has no description",
+      "a description that is a mapping",
+      skillFile(["name: my-skill", "description:", "  what: It covers this.", "  when: Before you do that."]),
+      "field",
     ],
-    [
-      "a description that is only a comment",
-      skillFile(["name: my-skill", "description: # to be written"]),
-      "the frontmatter has no description",
-    ],
-    [
-      // In YAML this is the value; here a value has to be on its key's line.
-      "a description that starts on the line after its key",
-      skillFile(["name: my-skill", "description:", "  What it covers."]),
-      "the frontmatter has no description",
-    ],
-    ["a whitespace-only name", skillFile(["name: ' '", "description: d"]), "the frontmatter has no name"],
-    [
-      "a name on the line after its key",
-      skillFile(["name:", "  my-skill", "description: d"]),
-      "the frontmatter has no name",
-    ],
-    [
-      "a description that runs on to a second line",
-      skillFile(["name: my-skill", "description: What it", "  covers."]),
-      "description continues on the next line, write its value on one line",
-    ],
-    [
-      // The second line looks like a nested key, and must not be skipped as one.
-      "a description that runs on to a second line with a colon in it",
-      skillFile([
-        "name: my-skill",
-        "description: How to write the code of a Python UDF operator, such as",
-        "  PythonUDFV2: the tuple and table APIs.",
-      ]),
-      "description continues on the next line, write its value on one line",
-    ],
-    [
-      "a quoted description that runs on to a second line",
-      skillFile([
-        "name: my-skill",
-        'description: "How to write the code of a Python UDF operator, such as',
-        '  PythonUDFV2: the tuple and table APIs."',
-      ]),
-      "description opens a quote it does not close on the same line",
-    ],
-    [
-      "a description that runs on to a line that is not indented",
-      skillFile(["name: my-skill", "description: What it", "covers."]),
-      'frontmatter line "covers." is not "key: value"',
-    ],
-    [
-      "a name that runs on to a second line",
-      skillFile(["name: my-", "  skill", "description: d"]),
-      "name continues on the next line, write its value on one line",
-    ],
-    [
-      "a list under a key that has a value",
-      skillFile(["name: my-skill", "description: d", "allowed-tools: get_workflow", "  - get_operator_result"]),
-      "allowed-tools continues on the next line, write its value on one line",
-    ],
-    [
-      "an indented line under a quoted empty value",
-      skillFile(["name: my-skill", "description: d", 'license: ""', "  Apache-2.0"]),
-      "license continues on the next line, write its value on one line",
-    ],
-    [
-      "an indented line with no key above it",
-      skillFile(["  name: my-skill", "description: d"]),
-      'frontmatter line "  name: my-skill" is indented under no key',
-    ],
-    [
-      "a description with quotes that do not match",
-      skillFile(["name: my-skill", "description: \"Covers it.'"]),
-      "description opens a quote it does not close on the same line",
-    ],
-    [
-      "a description with a quote at its start only",
-      skillFile(["name: my-skill", "description: 'Covers it."]),
-      "description opens a quote it does not close on the same line",
-    ],
-    [
-      "a description that is one quote",
-      skillFile(["name: my-skill", 'description: "']),
-      "description opens a quote it does not close on the same line",
-    ],
-    [
-      "a description with text after its closing quote",
-      skillFile(["name: my-skill", 'description: "Covers it." and more']),
-      "description has text after its closing quote",
-    ],
-    [
-      // YAML writes a quote inside single quotes as two; no escape is processed here, so it is refused.
-      "a description with an escaped quote in it",
-      skillFile(["name: my-skill", "description: 'It''s the guide.'"]),
-      "description has text after its closing quote",
-    ],
-    [
-      "a quoted description with a # right after its closing quote",
-      skillFile(["name: my-skill", 'description: "Covers it."# TODO']),
-      "description has text after its closing quote",
-    ],
-    [
-      "a name that opens a quote and does not close it",
-      skillFile(['name: "my-skill', "description: d"]),
-      "name opens a quote it does not close on the same line",
-    ],
-    ["two names", skillFile(["name: my-skill", "name: my-skill", "description: d"]), "the frontmatter has name twice"],
-    [
-      "two descriptions",
-      skillFile(["name: my-skill", "description: d", "description: e"]),
-      "the frontmatter has description twice",
-    ],
-    ["no body", "---\nname: my-skill\ndescription: d\n---\n", "SKILL.md has no instructions after the frontmatter"],
-    [
-      "a body of blank lines",
-      "---\nname: my-skill\ndescription: d\n---\n\n  \n\t\n",
-      "SKILL.md has no instructions after the frontmatter",
-    ],
-  ])("refuses %s", (_, text, reason) => {
-    expect(parseSkill("my-skill", text)).toBe(reason);
+    ["a name that is a list", skillFile(["name:", "  - my-skill", "description: d"]), "field"],
+    ["no body", "---\nname: my-skill\ndescription: d\n---\n", "empty-body"],
+    ["a body of blank lines", "---\nname: my-skill\ndescription: d\n---\n\n  \n\t\n", "empty-body"],
+  ] as const)("refuses %s", (_, text, kind) => {
+    expect(refusal("my-skill", text).kind).toBe(kind);
+  });
+
+  test("names the field in the message of a field it refuses, and the first one when both are wrong", () => {
+    expect(refusal("my-skill", skillFile(["name: 123", "description: d"])).message).toStartWith("name: ");
+    expect(refusal("my-skill", skillFile(["name: my-skill"])).message).toStartWith("description: ");
+    expect(refusal("my-skill", skillFile(["name: 123", "description: 456"])).message).toStartWith("name: ");
+  });
+
+  test("says which of the two frontmatter lines is missing", () => {
+    expect(refusal("my-skill", "# Guide\n").message).toBe('SKILL.md does not start with a "---" line');
+    expect(refusal("my-skill", "---\nname: my-skill\ndescription: d\n\n# Guide\n").message).toBe(
+      'the frontmatter has no closing "---" line'
+    );
+  });
+
+  test.each([
+    ["a description without quotes that has a colon and a space in it", ["description: Covers a: b."]],
+    ["a quote that is never closed", ['description: "Covers it.']],
+    ["text after a closing quote", ['description: "Covers it." and more']],
+    ["a tab as indentation", ["description: d", "metadata:", "\tauthor: texera"]],
+  ])("refuses frontmatter that is not YAML, such as %s, and keeps the parser's error as the cause", (_, lines) => {
+    const error = refusal("my-skill", skillFile(["name: my-skill", ...lines]));
+    expect(error.kind).toBe("yaml");
+    // The parser's own words differ between versions of Bun, so they are not spelled out here.
+    expect(error.cause).toBeInstanceOf(Error);
+    expect((error.cause as Error).message).not.toBe("");
   });
 
   test.each([
@@ -328,48 +233,71 @@ describe("parseSkill", () => {
     ["65 characters", "a".repeat(65)],
   ])("refuses a name with %s", (_, name) => {
     // The directory has the same name, so the name itself is what is refused.
-    expect(parseSkill(name, skillFile([`name: ${name}`, "description: d"]))).toBe(
-      `name "${name}" must be 1 to 64 lowercase letters and digits, in groups joined by single hyphens`
-    );
+    const error = refusal(name, skillFile([`name: ${name}`, "description: d"]));
+    expect(error.kind).toBe("field");
+    expect(error.message).toStartWith("name: ");
   });
 
-  test.each([["a"], ["7"], ["skill2"], ["a-b-c"], ["2-fast"], ["a".repeat(64)]])("takes the name %s", name => {
+  test.each([["a"], ["skill2"], ["a-b-c"], ["2-fast"], ["a".repeat(64)]])("takes the name %s", name => {
     expect(parseSkill(name, skillFile([`name: ${name}`, "description: d"]))).toMatchObject({ name });
   });
 
+  test("takes a name of digits only in quotes: without them YAML reads a number", () => {
+    expect(parseSkill("7", skillFile(['name: "7"', "description: d"]))).toMatchObject({ name: "7" });
+    expect(refusal("7", skillFile(["name: 7", "description: d"])).kind).toBe("field");
+  });
+
+  test("does not trim the name", () => {
+    expect(refusal("my-skill", skillFile(['name: " my-skill"', "description: d"])).kind).toBe("field");
+    // A name in a block ends with a line break.
+    expect(refusal("my-skill", skillFile(["name: |", "  my-skill", "description: d"])).kind).toBe("field");
+  });
+
   test("refuses a name that is not its directory's name", () => {
-    expect(parseSkill("other-skill", VALID)).toBe('name "my-skill" is not the name of its directory, "other-skill"');
+    const error = refusal("other-skill", VALID);
+    expect(error.kind).toBe("name-mismatch");
+    expect(error.message).toBe('name "my-skill" is not the name of its directory, "other-skill"');
     // A file system that ignores case must not let a differently cased directory through.
-    expect(parseSkill("My-Skill", VALID)).toBe('name "my-skill" is not the name of its directory, "My-Skill"');
+    expect(refusal("My-Skill", VALID).kind).toBe("name-mismatch");
   });
 
   test("takes a description of 1024 characters and refuses one of 1025", () => {
-    const withDescription = (length: number) =>
-      parseSkill("my-skill", skillFile(["name: my-skill", `description: ${"d".repeat(length)}`]));
-    expect(withDescription(1)).toMatchObject({ description: "d" });
-    expect(withDescription(1024)).toMatchObject({ description: "d".repeat(1024) });
-    expect(withDescription(1025)).toBe("the description has 1025 characters, and at most 1024 are allowed");
+    const text = (length: number) => skillFile(["name: my-skill", `description: ${"d".repeat(length)}`]);
+    expect(parseSkill("my-skill", text(1))).toMatchObject({ description: "d" });
+    expect(parseSkill("my-skill", text(1024))).toMatchObject({ description: "d".repeat(1024) });
+    const error = refusal("my-skill", text(1025));
+    expect(error.kind).toBe("field");
+    expect(error.message).toBe("description: has to be at most 1024 characters");
+  });
+
+  test("counts the description's limit after the trim, without the line break that ends a block", () => {
+    const folded = (length: number) => skillFile(["name: my-skill", "description: >", `  ${"d".repeat(length)}`]);
+    expect(parseSkill("my-skill", folded(1024))).toMatchObject({ description: "d".repeat(1024) });
+    expect(refusal("my-skill", folded(1025)).kind).toBe("field");
+  });
+
+  test("counts the description's limit on the text as written, before the white space inside it becomes one space", () => {
+    // 1,023 characters once its 600 spaces are one, and 1,622 as written.
+    const spaced = `"${"d".repeat(511)}${" ".repeat(600)}${"d".repeat(511)}"`;
+    expect(refusal("my-skill", skillFile(["name: my-skill", `description: ${spaced}`])).kind).toBe("field");
   });
 
   test("counts the description's limit in characters, not in bytes", () => {
     // "é" is one character and two bytes in UTF-8.
-    const withDescription = (length: number) =>
-      parseSkill("my-skill", skillFile(["name: my-skill", `description: ${"é".repeat(length)}`]));
-    expect(withDescription(1024)).toMatchObject({ description: "é".repeat(1024) });
-    expect(withDescription(1025)).toBe("the description has 1025 characters, and at most 1024 are allowed");
+    const text = (length: number) => skillFile(["name: my-skill", `description: ${"é".repeat(length)}`]);
+    expect(parseSkill("my-skill", text(1024))).toMatchObject({ description: "é".repeat(1024) });
+    expect(refusal("my-skill", text(1025)).kind).toBe("field");
   });
 
   test("counts an emoji in the description as one character, though it is two UTF-16 units", () => {
-    const withDescription = (description: string) =>
-      parseSkill("my-skill", skillFile(["name: my-skill", `description: ${description}`]));
+    const text = (description: string) => skillFile(["name: my-skill", `description: ${description}`]);
     // 1024 characters, and 2048 in .length.
-    expect(withDescription("😀".repeat(1024))).toMatchObject({ description: "😀".repeat(1024) });
+    expect(parseSkill("my-skill", text("😀".repeat(1024)))).toMatchObject({ description: "😀".repeat(1024) });
     // 1024 characters, and 1025 in .length: the emoji alone must not put it over the limit.
-    expect(withDescription("d".repeat(1023) + "😀")).toMatchObject({ description: "d".repeat(1023) + "😀" });
-    // The message gives the count the limit is in, not 2050.
-    expect(withDescription("😀".repeat(1025))).toBe(
-      "the description has 1025 characters, and at most 1024 are allowed"
-    );
+    expect(parseSkill("my-skill", text("d".repeat(1023) + "😀"))).toMatchObject({
+      description: "d".repeat(1023) + "😀",
+    });
+    expect(refusal("my-skill", text("😀".repeat(1025))).kind).toBe("field");
   });
 });
 
@@ -389,42 +317,65 @@ describe("loadSkills", () => {
     writeFileSync(join(dir, name, "SKILL.md"), text, "utf8");
   };
 
+  const skillNamed = (name: string) => ({ name, description: `About ${name}.`, body: "# Guide\n\nDo it this way." });
+
+  /** A logger that keeps what the loader warns with it. */
+  const recordingLog = () => {
+    const warned: unknown[][] = [];
+    return { warned, warn: (...line: unknown[]) => void warned.push(line) };
+  };
+
+  /**
+   * The skills the loader left out: for each, its directory and the kind of its SkillError, or
+   * "unreadable" when the error came from reading the directory or the file.
+   */
+  const leftOut = (warned: unknown[][]): [string, string][] =>
+    warned.map(([fields, message]) => {
+      expect(message).toBe("skill left out");
+      const { skill, err } = fields as { skill: string; err: unknown };
+      expect(err).toBeInstanceOf(Error);
+      return [skill, err instanceof SkillError ? err.kind : "unreadable"];
+    });
+
   test("loads every skill, ordered by name whatever order they were created in", () => {
     for (const name of ["r-udf", "docs", "python-udf", "a2"]) addSkill(name);
-    expect(loadSkills(dir)).toEqual({
-      skills: ["a2", "docs", "python-udf", "r-udf"].map(name => ({
-        name,
-        description: `About ${name}.`,
-        body: "# Guide\n\nDo it this way.",
-      })),
-      problems: [],
-    });
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual(["a2", "docs", "python-udf", "r-udf"].map(skillNamed));
+    expect(log.warned).toEqual([]);
   });
 
-  test("leaves an invalid skill out with a problem that names its directory, and still loads the others", () => {
+  test("leaves an invalid skill out with a warning that names its directory, and still loads the others", () => {
     addSkill("good");
     addSkill("no-name", skillFile(["description: d"]));
     addSkill("wrong-name", skillFile(["name: good", "description: d"]));
     addSkill("bare", "# Just a guide\n");
-    const loaded = loadSkills(dir);
-    expect(loaded.skills.map(skill => skill.name)).toEqual(["good"]);
-    expect(loaded.problems).toEqual([
-      'Skill "bare" is left out: SKILL.md does not start with a "---" line.',
-      'Skill "no-name" is left out: the frontmatter has no name.',
-      'Skill "wrong-name" is left out: name "good" is not the name of its directory, "wrong-name".',
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
+    // Nothing else says why a skill the service ships is missing from the prompt.
+    expect(leftOut(log.warned)).toEqual([
+      ["bare", "frontmatter"],
+      ["no-name", "field"],
+      ["wrong-name", "name-mismatch"],
     ]);
   });
 
-  test("skips a directory with no SKILL.md, and a plain file, without a problem", () => {
+  test("leaves a skill whose frontmatter is not YAML out, and still loads the others", () => {
+    addSkill("good");
+    addSkill("not-yaml", skillFile(["name: not-yaml", "description: Covers a: b."]));
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
+    expect(leftOut(log.warned)).toEqual([["not-yaml", "yaml"]]);
+  });
+
+  test("skips a directory with no SKILL.md, and a plain file, without a warning", () => {
     addSkill("good");
     mkdirSync(join(dir, "notes", "references"), { recursive: true });
     writeFileSync(join(dir, "notes", "references", "page.md"), "# A page\n", "utf8");
     writeFileSync(join(dir, "README.md"), VALID, "utf8");
     writeFileSync(join(dir, "SKILL.md"), VALID, "utf8");
-    expect(loadSkills(dir)).toEqual({
-      skills: [{ name: "good", description: "About good.", body: "# Guide\n\nDo it this way." }],
-      problems: [],
-    });
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
+    expect(log.warned).toEqual([]);
   });
 
   test("looks one level down only: a SKILL.md deeper than that is not a skill", () => {
@@ -438,10 +389,9 @@ describe("loadSkills", () => {
       skillFile(["name: references", "description: d"]),
       "utf8"
     );
-    expect(loadSkills(dir)).toEqual({
-      skills: [{ name: "good", description: "About good.", body: "# Guide\n\nDo it this way." }],
-      problems: [],
-    });
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
+    expect(log.warned).toEqual([]);
   });
 
   test("takes only a file named exactly SKILL.md, and says so when the name differs in case", () => {
@@ -456,13 +406,16 @@ describe("loadSkills", () => {
       mkdirSync(join(dir, sub));
       writeFileSync(join(dir, sub, file), skillFile([`name: ${sub}`, "description: d"]), "utf8");
     }
-    expect(loadSkills(dir)).toEqual({
-      skills: [{ name: "good", description: "About good.", body: "# Guide\n\nDo it this way." }],
-      problems: [
-        'Skill "lower" is left out: its file is named skill.md, and has to be named SKILL.md.',
-        'Skill "mixed" is left out: its file is named Skill.MD, and has to be named SKILL.md.',
-      ],
-    });
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
+    expect(leftOut(log.warned)).toEqual([
+      ["lower", "file-name"],
+      ["mixed", "file-name"],
+    ]);
+    expect(log.warned.map(([fields]) => (fields as { err: Error }).err.message)).toEqual([
+      "its file is named skill.md, and has to be named SKILL.md",
+      "its file is named Skill.MD, and has to be named SKILL.md",
+    ]);
   });
 
   describe("with a link to a skill's folder", () => {
@@ -498,56 +451,49 @@ describe("loadSkills", () => {
     test("loads the skill behind the link, under the link's name", () => {
       addSkill("good");
       if (linkSkill("linked") === undefined) return;
-      expect(loadSkills(dir)).toEqual({
-        skills: ["good", "linked"].map(name => ({
-          name,
-          description: `About ${name}.`,
-          body: "# Guide\n\nDo it this way.",
-        })),
-        problems: [],
-      });
+      const log = recordingLog();
+      expect(loadSkills(dir, log)).toEqual(["good", "linked"].map(skillNamed));
+      expect(log.warned).toEqual([]);
     });
 
-    test("reports a link whose folder is gone, and still loads the others", () => {
+    test("warns of a link whose folder is gone, and still loads the others", () => {
       addSkill("good");
       const target = linkSkill("dangling");
       if (target === undefined) return;
       rmSync(target, { recursive: true, force: true });
-      const loaded = loadSkills(dir);
-      expect(loaded.skills.map(skill => skill.name)).toEqual(["good"]);
-      expect(loaded.problems).toHaveLength(1);
-      expect(loaded.problems[0]).toStartWith('Skill "dangling" is left out: its directory cannot be read (');
+      const log = recordingLog();
+      expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
+      expect(leftOut(log.warned)).toEqual([["dangling", "unreadable"]]);
     });
   });
 
-  test("reports a SKILL.md that cannot be read as a file, and still loads the others", () => {
+  test("warns of a SKILL.md that cannot be read as a file, and still loads the others", () => {
     addSkill("good");
     mkdirSync(join(dir, "odd", "SKILL.md"), { recursive: true });
-    const loaded = loadSkills(dir);
-    expect(loaded.skills.map(skill => skill.name)).toEqual(["good"]);
-    expect(loaded.problems).toHaveLength(1);
-    expect(loaded.problems[0]).toStartWith('Skill "odd" is left out: SKILL.md cannot be read (');
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
+    expect(leftOut(log.warned)).toEqual([["odd", "unreadable"]]);
   });
 
   test("finds nothing in an empty directory", () => {
-    expect(loadSkills(dir)).toEqual({ skills: [], problems: [] });
+    const log = recordingLog();
+    expect(loadSkills(dir, log)).toEqual([]);
+    expect(log.warned).toEqual([]);
   });
 
-  test("answers a directory that does not exist with no skills and one problem, not an error", () => {
+  test("answers a directory that does not exist with no skills and one warning, not an error", () => {
     const missing = join(dir, "missing");
-    const loaded = loadSkills(missing);
-    expect(loaded.skills).toEqual([]);
-    expect(loaded.problems).toHaveLength(1);
-    expect(loaded.problems[0]).toStartWith(`Cannot read the skills directory ${missing}: `);
+    const log = recordingLog();
+    expect(loadSkills(missing, log)).toEqual([]);
+    expect(log.warned).toEqual([[{ dir: missing, err: expect.any(Error) }, "cannot read the skills directory"]]);
   });
 
   test("answers a path that is a file the same way", () => {
     const file = join(dir, "skills.txt");
     writeFileSync(file, "not a directory", "utf8");
-    const loaded = loadSkills(file);
-    expect(loaded.skills).toEqual([]);
-    expect(loaded.problems).toHaveLength(1);
-    expect(loaded.problems[0]).toStartWith(`Cannot read the skills directory ${file}: `);
+    const log = recordingLog();
+    expect(loadSkills(file, log)).toEqual([]);
+    expect(log.warned).toEqual([[{ dir: file, err: expect.any(Error) }, "cannot read the skills directory"]]);
   });
 });
 
@@ -555,7 +501,8 @@ describe("loadSkills", () => {
 const SHIPPED_SKILLS_DIR = fileURLToPath(new URL("../../skills", import.meta.url));
 
 describe("the shipped skills", () => {
-  const { skills, problems } = loadSkills(SHIPPED_SKILLS_DIR);
+  const warned: unknown[][] = [];
+  const skills = loadSkills(SHIPPED_SKILLS_DIR, { warn: (...line: unknown[]) => void warned.push(line) });
   const bodyOf = (name: string): string => skills.find(skill => skill.name === name)?.body ?? "";
   const headingsOf = (body: string): string[] => body.split("\n").filter(line => line.startsWith("#"));
   const rulesOf = (body: string): string[] => {
@@ -563,34 +510,16 @@ describe("the shipped skills", () => {
     return lines.slice(lines.indexOf("### Important Rules") + 1).filter(line => line !== "");
   };
 
-  test("are the Python and R UDF guides and the guide to the documentation, all valid", () => {
-    // The one test that names every shipped skill: a new skill is added here.
-    expect(problems).toEqual([]);
-    expect(skills.map(skill => skill.name)).toEqual(["python-udf", "r-udf", "texera-docs"]);
+  test("are the Python and R UDF guides, all valid", () => {
+    expect(warned).toEqual([]);
+    expect(skills.map(skill => skill.name)).toEqual(["python-udf", "r-udf"]);
   });
 
   test("each say in one line what they cover and when to load them", () => {
     for (const skill of skills) {
       expect(skill.description).not.toContain("\n");
-      // What it covers, then a last sentence that says when to load it.
-      expect(skill.description).toMatch(/^[A-Z].+\. Load it (before|when) [^.]+\.$/);
-    }
-    for (const name of ["python-udf", "r-udf"]) {
-      const description = skills.find(skill => skill.name === name)!.description;
-      expect(description).toMatch(/^How to write the code of an? (Python|R) UDF operator/);
-      expect(description).toMatch(/ Load it before you write or change an? (Python|R) UDF's code\.$/);
-    }
-  });
-
-  test("have frontmatter that a full YAML parser reads the same way, as any other Agent Skills client would", () => {
-    // The loader reads only a subset of YAML. A shipped file must stay inside it, so that, for
-    // example, an unquoted description with ": " in it fails here and not in another client. The
-    // frontmatter holds these two keys only: a description wrapped onto an unindented line reads as
-    // a third key in YAML. A skill that adds an optional field, such as license, adds it here too.
-    for (const skill of skills) {
-      const text = readFileSync(join(SHIPPED_SKILLS_DIR, skill.name, "SKILL.md"), "utf8").replace(/\r\n/g, "\n");
-      const frontmatter = text.slice("---\n".length, text.indexOf("\n---\n"));
-      expect(Bun.YAML.parse(frontmatter)).toEqual({ name: skill.name, description: skill.description });
+      expect(skill.description).toMatch(/^How to write the code of an? (Python|R) UDF operator/);
+      expect(skill.description).toMatch(/ Load it before you write or change an? (Python|R) UDF's code\.$/);
     }
   });
 
@@ -708,146 +637,12 @@ describe("the shipped skills", () => {
 });
 
 describe("getSkills", () => {
-  let dir: string;
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "texera-skills-"));
-  });
-
-  afterEach(() => {
-    // Back to the shipped skills, which every other spec in the process reads.
-    _resetSkillsForTests();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  const addSkill = (name: string) => {
-    mkdirSync(join(dir, name), { recursive: true });
-    writeFileSync(join(dir, name, "SKILL.md"), skillFile([`name: ${name}`, "description: d"]), "utf8");
-  };
-
-  /** A logger that keeps what getSkills logs with it. */
-  const recordingLog = () => {
-    const warned: string[] = [];
-    const informed: unknown[][] = [];
-    return {
-      warned,
-      informed,
-      warn: (message: string) => void warned.push(message),
-      info: (...line: unknown[]) => void informed.push(line),
-    };
-  };
-
   test("gives the shipped skills", () => {
-    expect(getSkills()).toEqual(loadSkills(SHIPPED_SKILLS_DIR).skills);
-    expect(getSkills().length).toBeGreaterThan(0);
+    expect(getSkills()).toEqual(loadSkills(SHIPPED_SKILLS_DIR));
+    expect(getSkills().map(skill => skill.name)).toEqual(["python-udf", "r-udf"]);
   });
 
   test("reads the folder once, so every agent in the process gets the same list", () => {
-    addSkill("first");
-    _resetSkillsForTests(dir);
-    const skills = getSkills();
-    expect(skills.map(skill => skill.name)).toEqual(["first"]);
-    // A skill added while the service runs does not change a prompt that is already cached.
-    addSkill("added-later");
-    expect(getSkills()).toBe(skills);
-    _resetSkillsForTests(dir);
-    expect(getSkills().map(skill => skill.name)).toEqual(["added-later", "first"]);
-  });
-
-  test("leaves an invalid skill out and keeps the valid ones", () => {
-    addSkill("good");
-    mkdirSync(join(dir, "bad"), { recursive: true });
-    writeFileSync(join(dir, "bad", "SKILL.md"), "# No frontmatter\n", "utf8");
-    _resetSkillsForTests(dir);
-    expect(getSkills().map(skill => skill.name)).toEqual(["good"]);
-  });
-
-  test("logs a warning for each skill it leaves out, once and not on every call", () => {
-    addSkill("good");
-    for (const [name, text] of [
-      ["bad", "# No frontmatter\n"],
-      ["worse", skillFile(["name: worse"])],
-    ]) {
-      mkdirSync(join(dir, name), { recursive: true });
-      writeFileSync(join(dir, name, "SKILL.md"), text, "utf8");
-    }
-    const log = recordingLog();
-    _resetSkillsForTests(dir, log);
-    expect(getSkills().map(skill => skill.name)).toEqual(["good"]);
-    // Nothing else says why a skill the service ships is missing from the prompt.
-    const warnings = [
-      'Skill "bad" is left out: SKILL.md does not start with a "---" line.',
-      'Skill "worse" is left out: the frontmatter has no description.',
-    ];
-    expect(log.warned).toEqual(warnings);
-    expect(log.informed).toEqual([[{ skills: ["good"] }, "skills loaded"]]);
-    getSkills();
-    expect(log.warned).toEqual(warnings);
-  });
-
-  test("logs no warning when every skill is valid", () => {
-    addSkill("first");
-    addSkill("second");
-    const log = recordingLog();
-    _resetSkillsForTests(dir, log);
-    getSkills();
-    expect(log.warned).toEqual([]);
-    // The same logger got the line that names the skills, so a warning would have reached it too.
-    expect(log.informed).toEqual([[{ skills: ["first", "second"] }, "skills loaded"]]);
-  });
-
-  test("gives no skills, logs a warning, and does not throw, when the folder is missing", () => {
-    const log = recordingLog();
-    _resetSkillsForTests(join(dir, "missing"), log);
-    expect(getSkills()).toEqual([]);
-    expect(log.warned).toHaveLength(1);
-    expect(log.warned[0]).toStartWith(`Cannot read the skills directory ${join(dir, "missing")}: `);
-  });
-});
-
-describe("getOfferedSkills", () => {
-  let dir: string;
-
-  const quietLog = { warn: () => {}, info: () => {} };
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "texera-skills-"));
-    // A documentation of one page, so the tests do not depend on TEXERA_DOCS_DIR of the machine.
-    mkdirSync(join(dir, "docs"));
-    writeFileSync(join(dir, "docs", "overview.md"), "# Overview\nWhat Texera is.", "utf8");
-    _resetDocsPagesForTests(join(dir, "docs"), quietLog);
-  });
-
-  afterEach(() => {
-    // Back to the shipped skills and to the documentation of TEXERA_DOCS_DIR.
-    _resetSkillsForTests();
-    _resetDocsPagesForTests();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** Makes the documentation fail to load, as when its folder is not there. */
-  const loseDocumentation = () => _resetDocsPagesForTests(join(dir, "no-docs"), quietLog);
-
-  test("gives every shipped skill when the documentation is loaded", () => {
-    expect(getOfferedSkills()).toEqual([...getSkills()]);
-    expect(getOfferedSkills().map(skill => skill.name)).toContain("texera-docs");
-  });
-
-  test("leaves texera-docs out, and nothing else, when the documentation cannot be loaded", () => {
-    // That skill is a guide to read_doc, a tool the agent then does not have.
-    loseDocumentation();
-    expect(getSkills().map(skill => skill.name)).toContain("texera-docs");
-    expect(getOfferedSkills()).toEqual(getSkills().filter(skill => skill.name !== "texera-docs"));
-    expect(getOfferedSkills().length).toBe(getSkills().length - 1);
-  });
-
-  test("gives no skill when texera-docs is the only one and the documentation cannot be loaded", () => {
-    mkdirSync(join(dir, "texera-docs"));
-    writeFileSync(join(dir, "texera-docs", "SKILL.md"), skillFile(["name: texera-docs", "description: d"]), "utf8");
-    _resetSkillsForTests(dir, quietLog);
-    expect(getOfferedSkills().map(skill => skill.name)).toEqual(["texera-docs"]);
-    loseDocumentation();
-    // With none left the agent has no load_skill tool and its prompt no Skills section.
-    expect(getOfferedSkills()).toEqual([]);
+    expect(getSkills()).toBe(getSkills());
   });
 });

@@ -20,13 +20,9 @@
 import { describe, expect, test } from "bun:test";
 import { WorkflowState } from "../workflow-state";
 import type { OperatorLink, OperatorPredicate } from "../../types/workflow";
-import type { WorkflowCompilationResponse, WorkflowFatalError } from "../../api/compile-api";
-import {
-  OperatorState,
-  WorkflowFatalErrorType,
-  type OperatorExecutionSummary,
-  type Tuple,
-} from "../../types/execution";
+import type { WorkflowCompilationResponse } from "../../api/compile-api";
+import { OperatorState, WorkflowFatalErrorType, type OperatorExecutionSummary } from "../../types/execution";
+import { completedResult, executionError, sampleRows } from "../execution-result.test-utils";
 import {
   createGetOperatorResultTool,
   createGetWorkflowTool,
@@ -49,6 +45,12 @@ function makeOperator(id: string, overrides: Partial<OperatorPredicate> = {}): O
   };
 }
 
+function workflowWithOperators(...ids: string[]): WorkflowState {
+  const workflow = new WorkflowState();
+  for (const id of ids) workflow.addOperator(makeOperator(id));
+  return workflow;
+}
+
 function makeLink(source: string, sourcePort: string, target: string, targetPort: string): OperatorLink {
   return {
     linkID: `${source}.${sourcePort}->${target}.${targetPort}`,
@@ -57,38 +59,12 @@ function makeLink(source: string, sourcePort: string, target: string, targetPort
   };
 }
 
-function fatalError(message: string, operatorId = "op1"): WorkflowFatalError {
-  return {
-    type: { name: WorkflowFatalErrorType.EXECUTION_FAILURE },
-    timestamp: { seconds: 0, nanos: 0 },
-    message,
-    details: "",
-    operatorId,
-    workerId: "",
-  };
-}
-
-function tuple(row: Record<string, unknown>): Tuple {
-  return {
-    schema: { attributes: Object.keys(row).map(name => ({ attributeName: name, attributeType: "string" })) },
-    fields: Object.values(row),
-  };
-}
-
 function completed(rows: Record<string, unknown>[], total = rows.length): OperatorExecutionSummary {
-  return {
-    state: OperatorState.COMPLETED,
-    errorMessages: [],
-    resultSummary: {
-      resultMode: { type: "PaginationMode" },
-      sampleTuples: rows.map((row, i) => [i, tuple(row)] as const),
-      totalTuplesCount: total,
-    },
-  };
+  return completedResult(sampleRows(rows), total);
 }
 
 function failed(message: string): OperatorExecutionSummary {
-  return { state: OperatorState.FAILED, errorMessages: [fatalError(message)] };
+  return { state: OperatorState.FAILED, errorMessages: [executionError(message, "op1")] };
 }
 
 /** A failure as the execute tool stores it: a fixed header, a section label, then the traceback. */
@@ -139,18 +115,14 @@ describe("get_workflow", () => {
   });
 
   test("lists every operator under its id and type, then the links", async () => {
-    const workflowState = new WorkflowState();
-    workflowState.addOperator(makeOperator("op1"));
+    const workflowState = workflowWithOperators("op1");
     const listing = await describeWorkflow(contextOf(workflowState));
     expect(listing).toStartWith("## Operators\n\n### Operator `op1` (TestOp)\nSummary: op1\n");
   });
 
   test("orders operators and links topologically rather than by insertion order", async () => {
-    const workflowState = new WorkflowState();
     // Inserted leaf-first, so insertion order is the reverse of the dataflow order.
-    workflowState.addOperator(makeOperator("c"));
-    workflowState.addOperator(makeOperator("b"));
-    workflowState.addOperator(makeOperator("a"));
+    const workflowState = workflowWithOperators("c", "b", "a");
     workflowState.addLink(makeLink("b", "output-0", "c", "input-0"));
     workflowState.addLink(makeLink("a", "output-0", "c", "input-1"));
     workflowState.addLink(makeLink("a", "output-0", "b", "input-0"));
@@ -214,12 +186,14 @@ describe("get_workflow", () => {
   });
 
   test("surfaces a per-operator compilation error", async () => {
-    const workflowState = new WorkflowState();
-    workflowState.addOperator(makeOperator("op1"));
+    const workflowState = workflowWithOperators("op1");
     const compilation: WorkflowCompilationResponse = {
       operatorOutputSchemas: {},
       operatorErrors: {
-        op1: { ...fatalError("attribute x not found"), type: { name: WorkflowFatalErrorType.COMPILATION_ERROR } },
+        op1: {
+          ...executionError("attribute x not found", "op1"),
+          type: { name: WorkflowFatalErrorType.COMPILATION_ERROR },
+        },
       },
     };
 
@@ -229,8 +203,7 @@ describe("get_workflow", () => {
   });
 
   test("says why schemas are missing when compiling fails or gets no answer", async () => {
-    const workflowState = new WorkflowState();
-    workflowState.addOperator(makeOperator("op1"));
+    const workflowState = workflowWithOperators("op1");
 
     const thrown = await describeWorkflow(contextOf(workflowState, { compileError: new Error("plan is broken") }));
     expect(thrown).toContain("### Operator `op1` (TestOp)");
@@ -241,10 +214,7 @@ describe("get_workflow", () => {
   });
 
   test("tells for each operator whether it has a result, how big it is, or why it failed", async () => {
-    const workflowState = new WorkflowState();
-    for (const id of ["none", "table", "single", "zero", "bad", "empty", "stale"]) {
-      workflowState.addOperator(makeOperator(id));
-    }
+    const workflowState = workflowWithOperators("none", "table", "single", "zero", "bad", "empty", "stale");
 
     const listing = await describeWorkflow(
       contextOf(workflowState, {
@@ -282,8 +252,7 @@ describe("get_workflow", () => {
   });
 
   test("is a tool that takes no input and returns the listing", async () => {
-    const workflowState = new WorkflowState();
-    workflowState.addOperator(makeOperator("op1"));
+    const workflowState = workflowWithOperators("op1");
     const tool = createGetWorkflowTool(contextOf(workflowState));
     expect(tool.description).toContain("get_operator_result");
     expect(await (tool as any).execute({}, {})).toStartWith("## Operators");
@@ -291,8 +260,7 @@ describe("get_workflow", () => {
 });
 
 describe("get_operator_result", () => {
-  const workflowState = new WorkflowState();
-  for (const id of ["op1", "op2", "op3", "op4", "op5"]) workflowState.addOperator(makeOperator(id));
+  const workflowState = workflowWithOperators("op1", "op2", "op3", "op4", "op5");
   const rows = Array.from({ length: 30 }, (_, i) => ({ id: i, name: `row-${i}-${"x".repeat(40)}` }));
   const context = contextOf(workflowState, {
     results: {

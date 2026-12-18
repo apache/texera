@@ -55,7 +55,7 @@ describe("load_skill", () => {
       "Yield tuples.",
       "",
     ].join("\n");
-    const skill = parseSkill("python-udf", file) as Skill;
+    const skill = parseSkill("python-udf", file);
     expect(await run(createLoadSkillTool([skill]), { name: "python-udf" })).toBe("# Python UDF Guide\n\nYield tuples.");
   });
 
@@ -97,13 +97,9 @@ describe("load_skill", () => {
     );
   });
 
-  test("says where the skills are listed, when to load one, and to load each one once", () => {
-    // The same instruction as the Skills section of the system prompt gives, in the same words.
-    expect(loadSkill.description).toBe(
-      "Load a skill: a guide for one kind of task, listed with its name in the Skills section of the system " +
-        "prompt. When a task matches a skill's line there, load it before you act; the guide then stays in the " +
-        "conversation, so load each skill once."
-    );
+  test("says what it returns, and leaves when to load a skill to the system prompt", () => {
+    // The rule is written once, in the Skills section of the system prompt, and not again here.
+    expect(loadSkill.description).toBe("Return the guide of the skill with this name.");
     expect(inputSchema.shape.name.description).toContain("Skills section of the system prompt");
   });
 
