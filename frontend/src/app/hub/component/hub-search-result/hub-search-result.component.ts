@@ -19,7 +19,6 @@
 
 import { AfterViewInit, Component, OnInit, ViewChild } from "@angular/core";
 import { ActivatedRoute } from "@angular/router";
-import { NgIf } from "@angular/common";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 import {
@@ -46,7 +45,6 @@ const HUB_VIEW_MODE_STORAGE_KEY = "texera.hub.dataset.viewMode";
   templateUrl: "./hub-search-result.component.html",
   styleUrls: ["./hub-search-result.component.scss"],
   imports: [
-    NgIf,
     NzButtonComponent,
     NzIconDirective,
     SortButtonComponent,
@@ -66,7 +64,7 @@ export class HubSearchResultComponent implements OnInit, AfterViewInit {
 
   /**
    * Datasets and models are the versioned resources: neither carries a modified or execution time,
-   * and both are worth browsing as cards because both have a cover image.
+   * so they sort differently from workflows (see the sort button and ngOnInit).
    */
   public get isVersionedResource(): boolean {
     return this.entityType === EntityType.Dataset || this.entityType === EntityType.Model;

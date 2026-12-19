@@ -19,28 +19,24 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingGaussianNaiveBayesOpDescSpec
     extends AnyFlatSpec
     with SklearnModelOpDescBehaviors {
 
-  sklearnTrainer(
-    new SklearnTrainingGaussianNaiveBayesOpDesc,
-    "SklearnTrainingGaussianNaiveBayes",
-    "Training: Gaussian Naive Bayes",
-    "from sklearn.naive_bayes import GaussianNB"
-  )
+  sklearnTrainer(SklearnModelCases.gaussianNaiveBayes.trainer, "SklearnTrainingGaussianNaiveBayes")
 
   "SklearnTrainingGaussianNaiveBayesOpDesc.getOutputSchemas" should
     "reject Count Vectorizer the same way its classifier counterpart does" in {
-    val d = new SklearnTrainingGaussianNaiveBayesOpDesc
+    val trainer = SklearnModelCases.gaussianNaiveBayes.trainer
+    val d = trainer.create()
     d.target = "y"
     d.text = List("note")
     d.countVectorizer = true
     val thrown = intercept[RuntimeException](d.getOutputSchemas(Map.empty))
-    thrown.getMessage should include("Training: Gaussian Naive Bayes")
+    thrown.getMessage should include(trainer.name)
     thrown.getMessage should include("Multinomial, Bernoulli or Complement Naive Bayes")
   }
 }

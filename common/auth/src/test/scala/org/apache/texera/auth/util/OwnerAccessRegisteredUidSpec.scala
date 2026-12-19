@@ -17,21 +17,14 @@
 
 package org.apache.texera.auth.util
 
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
-import org.scalatest.BeforeAndAfterAll
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.util.Locale
 
-class OwnerAccessRegisteredUidSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+class OwnerAccessRegisteredUidSpec extends DatabaseFlatSpec() {
 
   private def insertUser(uid: Int, email: String, placeholder: Boolean = false): Unit = {
     val u = new User
@@ -43,8 +36,7 @@ class OwnerAccessRegisteredUidSpec
     new UserDao(getDSLContext.configuration()).insert(u)
   }
 
-  override def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
+  override protected def onBeforeAll(): Unit = {
     insertUser(1, "alice@example.com")
     insertUser(2, "Bob.Smith@example.com")
     insertUser(3, "carol@example.com", placeholder = true)
@@ -52,8 +44,6 @@ class OwnerAccessRegisteredUidSpec
     insertUser(4, "dave@example.com")
     insertUser(5, "Dave@example.com")
   }
-
-  override def afterAll(): Unit = closeConnectionPool()
 
   private def uidOf(email: String): Option[Int] =
     OwnerAccess.registeredUid(getDSLContext, email).map(_.intValue())

@@ -53,10 +53,8 @@ object StandaloneRunner extends LazyLogging {
     * @param outputs paths to the per-port output JSONL files. Empty map iff
     *                the operator's `producesDataFrame()` returned false
     *                (visualizations, etc.) — caller handles those separately.
-    * @param stdout  raw subprocess stdout (useful for failure diagnostics)
-    * @param stderr  raw subprocess stderr
     */
-  final case class Result(outputs: Map[Int, Path], stdout: String, stderr: String)
+  final case class Result(outputs: Map[Int, Path])
 
   /**
     * Generate, write, and execute the standalone Python script for `opDesc`.
@@ -69,17 +67,12 @@ object StandaloneRunner extends LazyLogging {
     *                Caller derives this from the OpDesc's output ports.
     * @param workDir directory used for the generated `script.py` and output
     *                JSONL files. Created if missing.
-    * @param pythonExe path to the Python 3.12 interpreter. Defaults to
-    *                  the env var `UDF_PYTHON_PATH`, then `python3.12`.
-    *                  The same fallback chain used by the rest of
-    *                  the Texera test suite for Python-backed operators.
     */
   def run(
       opDesc: LogicalOp,
       inputs: Map[Int, Path],
       outputPortCount: Int,
       workDir: Path,
-      pythonExe: String = resolvePython(),
       outputSchemas: Map[PortIdentity, Schema] = Map.empty
   ): Result = {
     val gen = opDesc match {
@@ -115,11 +108,11 @@ object StandaloneRunner extends LazyLogging {
       )
     Files.write(scriptPath, source.getBytes(StandardCharsets.UTF_8))
 
-    val (exit, stdout, stderr) = execute(scriptPath, workDir, pythonExe)
+    val (exit, stdout, stderr) = execute(scriptPath, workDir, resolvePython())
     if (exit != 0) {
-      throw new StandaloneExecutionException(exit, scriptPath, source, stdout, stderr)
+      throw new StandaloneExecutionException(exit, scriptPath, stdout, stderr)
     }
-    Result(outputPaths, stdout, stderr)
+    Result(outputPaths)
   }
 
   /** Runs a whole translated script and writes the frames named in `leaves` out
@@ -133,8 +126,7 @@ object StandaloneRunner extends LazyLogging {
       script: String,
       leaves: Seq[String],
       leafSchemas: Seq[Schema],
-      workDir: Path,
-      pythonExe: String = resolvePython()
+      workDir: Path
   ): Result = {
     Files.createDirectories(workDir)
     val scriptPath = workDir.resolve("script.py")
@@ -159,11 +151,11 @@ object StandaloneRunner extends LazyLogging {
     Files.write(scriptPath, source.getBytes(StandardCharsets.UTF_8))
     writeHelpersModule(workDir)
 
-    val (exit, stdout, stderr) = execute(scriptPath, workDir, pythonExe)
+    val (exit, stdout, stderr) = execute(scriptPath, workDir, resolvePython())
     if (exit != 0) {
-      throw new StandaloneExecutionException(exit, scriptPath, source, stdout, stderr)
+      throw new StandaloneExecutionException(exit, scriptPath, stdout, stderr)
     }
-    Result(outputPaths, stdout, stderr)
+    Result(outputPaths)
   }
 
   /** Save `texera_helpers.py` beside a translated script, as the export hands the two
@@ -809,10 +801,9 @@ object StandaloneRunner extends LazyLogging {
 }
 
 final class StandaloneExecutionException(
-    val exitCode: Int,
-    val scriptPath: Path,
-    val source: String,
-    val stdout: String,
+    exitCode: Int,
+    scriptPath: Path,
+    stdout: String,
     val stderr: String
 ) extends RuntimeException(
       // The script path goes first in the message so a failing CI log makes it

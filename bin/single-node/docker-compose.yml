@@ -78,7 +78,10 @@ services:
     env_file:
       - .env
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "texera", "-d", "texera_db"]
+      # Check over TCP. On first start the image runs the init scripts on a
+      # temporary server that listens only on the Unix socket, so a socket
+      # check would pass before the databases exist.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "texera", "-d", "texera_db"]
       interval: 10s
       retries: 5
       start_period: 5s
@@ -89,7 +92,7 @@ services:
 
   # lakeFS is the underlying storage of Texera's dataset service
   lakefs:
-    image: treeverse/lakefs:1.51
+    image: treeverse/lakefs:1.80
     container_name: texera-lakefs
     restart: unless-stopped
     depends_on:
@@ -337,6 +340,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # ConfigService provides endpoints for configuration management
   config-service:
@@ -353,6 +357,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # AccessControlService handles user permissions and proxies LLM API traffic
   access-control-service:
@@ -369,6 +374,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # WorkflowComputingUnitManagingService provides endpoints for managing computing units
   workflow-computing-unit-managing-service:
@@ -385,6 +391,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # WorkflowCompilingService provides endpoints for sanity check and schema propagation while workflows are being edited
   workflow-compiling-service:
@@ -401,6 +408,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # WorkflowRuntimeCoordinatorService provides endpoints for executing workflows and interactions during executions.
   workflow-runtime-coordinator-service:
@@ -440,6 +448,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # LLM API proxy for different providers
   litellm:
@@ -501,6 +510,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # JupyterLab instance that the notebook migration tool embeds in an iframe.
   # Its port is published because the browser loads it directly, not through nginx
@@ -550,6 +560,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # Part 3: reverse proxy service for Texera's micro services
   nginx:

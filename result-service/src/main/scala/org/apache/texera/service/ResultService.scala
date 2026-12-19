@@ -61,7 +61,6 @@ class ResultService extends Application[ResultServiceConfiguration] with LazyLog
       StorageConfig.jdbcPassword
     )
 
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[HealthCheckResource])

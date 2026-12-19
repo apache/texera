@@ -278,7 +278,7 @@ class Tuple:
         return value
 
     def get_field_names(self) -> typing.Tuple[str]:
-        return tuple(map(str, self._field_data.keys()))
+        return tuple(map(str, self._field_data))
 
     def get_fields(self, output_field_names=None) -> typing.Tuple[Field, ...]:
         """
@@ -422,9 +422,7 @@ class Tuple:
         """
         assert self._schema is not None
         schema = self._schema.get_partial_schema(attribute_names)
-        new_raw_tuple = OrderedDict()
-        for name in attribute_names:
-            new_raw_tuple[name] = self[name]
+        new_raw_tuple = {name: self[name] for name in attribute_names}
         return Tuple(new_raw_tuple, schema=schema)
 
     def __iter__(self) -> Iterator[Field]:

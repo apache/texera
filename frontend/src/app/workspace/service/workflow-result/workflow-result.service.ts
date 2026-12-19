@@ -79,6 +79,11 @@ export class WorkflowResultService {
   private resultClearedStream = new Subject<void>();
   // emits when the rows a table shows may be out of date, so the table reads its page again
   private resultChangedStream = new Subject<ResultChange>();
+  // whether the results on hand were restored from result-service rather than pushed
+  private restored = false;
+  // whether the computing unit has pushed a result since the results were last cleared
+  private resultPushed = false;
+  private resultPushStream = new Subject<void>();
   // the execution the latest pushed update belongs to, whose pages are read from result-service
   private executionId: number | undefined;
   // an execution whose pages result-service refused this user. The refusal is the execution's, so
@@ -100,6 +105,15 @@ export class WorkflowResultService {
     private storedResultService: StoredResultService
   ) {
     this.wsService.subscribeToEvent("WebResultUpdateEvent").subscribe(event => {
+      const pushed = Object.keys(event.updates).length > 0;
+      // Restored results stay until the computing unit pushes a result of its own. An update with
+      // none, as on connecting to a unit that holds no results, has nothing to show instead.
+      if (this.restored && !pushed) {
+        return;
+      }
+      if (pushed) {
+        this.handleResultPushed(event.executionId);
+      }
       const executionChanged = event.executionId !== this.executionId;
       this.executionId = event.executionId;
       if (executionChanged) {
@@ -114,6 +128,40 @@ export class WorkflowResultService {
       if (executionChanged) this.resultChangedStream.next({});
     });
     this.resultTableStats.next({});
+  }
+
+  /**
+   * Shows the results of an execution read from result-service, as if the computing unit had
+   * pushed them: `updates` and `tableStats` carry what its push carries, and each table pages the
+   * execution from result-service, as a pushed one does. Results the computing unit pushes always
+   * win: this does nothing once it has pushed one, and the first one it pushes later replaces all
+   * of these, unless it is of the same execution.
+   */
+  public restoreResults(
+    executionId: number,
+    updates: WorkflowResultUpdate,
+    tableStats: WorkflowResultTableStats
+  ): void {
+    if (this.resultPushed) {
+      return;
+    }
+    this.clearResults();
+    this.restored = true;
+    this.executionId = executionId;
+    this.handleResultUpdate(updates);
+    this.handleTableStatsUpdate(tableStats);
+    // as for an update that names another execution, a table shown reads its page again
+    this.resultChangedStream.next({});
+  }
+
+  /** Whether the results on hand were restored from result-service rather than pushed. */
+  public hasRestoredResults(): boolean {
+    return this.restored;
+  }
+
+  /** Emits each time the computing unit pushes a result. */
+  public getResultPushStream(): Observable<void> {
+    return this.resultPushStream.asObservable();
   }
 
   public hasAnyResult(operatorID: string): boolean {
@@ -212,8 +260,21 @@ export class WorkflowResultService {
     this.otherPortResultServices.clear();
     this.executionId = undefined;
     this.refusedExecutionId = undefined;
+    this.restored = false;
+    this.resultPushed = false;
     this.resultTableStats.next({});
     this.resultClearedStream.next();
+  }
+
+  private handleResultPushed(executionId: number): void {
+    // Restored results of another execution are replaced, since a push names only the operators
+    // whose results changed. A push of the restored execution itself carries the same rows.
+    if (this.restored && executionId !== this.executionId) {
+      this.clearResults();
+    }
+    this.restored = false;
+    this.resultPushed = true;
+    this.resultPushStream.next();
   }
 
   private handleResultUpdate(event: WorkflowResultUpdate): void {
@@ -379,16 +440,28 @@ export class OperatorPaginationResultService {
     return executionId !== undefined && executionId === this.context.refusedExecutionId();
   }
 
+  /**
+   * The row Row Details shows. It renders the row's image, audio and video data URLs, which decode
+   * only whole, while a page cuts them to a preview like any long value. So the row is read alone,
+   * with its media whole, rather than picked out of the table's page. The page the row is on, with
+   * the table's `pageSize`, becomes the current one.
+   */
   public selectTuple(
     tupleIndex: number,
     pageSize: number
   ): Observable<{ tuple: IndexableObject; schema: ReadonlyArray<SchemaAttribute> }> {
-    // calculate the page index
     // remember that page index starts from 1
-    const pageIndex = Math.floor(tupleIndex / pageSize) + 1;
-    return this.selectPage(pageIndex, pageSize).pipe(
+    this.currentPageIndex = Math.floor(tupleIndex / pageSize) + 1;
+    return this.readPage({
+      pageIndex: tupleIndex + 1,
+      pageSize: 1,
+      columnOffset: 0,
+      columnLimit: ALL_COLUMNS,
+      columnSearch: "",
+      wholeMedia: true,
+    }).pipe(
       map(p => ({
-        tuple: p.table[tupleIndex % pageSize],
+        tuple: p.table[0],
         schema: this.schema,
       }))
     );
