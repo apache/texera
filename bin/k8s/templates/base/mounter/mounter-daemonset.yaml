@@ -47,7 +47,7 @@ spec:
         - operator: "Exists"
       containers:
         - name: mounter
-          image: {{ .Values.texera.imageRegistry }}/{{ .Values.mounter.imageName }}:{{ .Values.texera.imageTag }}
+          image: {{ include "texera.image" (dict "root" $ "name" .Values.mounter.imageName) }}
           imagePullPolicy: {{ .Values.mounter.imagePullPolicy }}
           securityContext:
             privileged: true
