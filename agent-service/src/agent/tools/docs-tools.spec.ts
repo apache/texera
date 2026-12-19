@@ -641,13 +641,6 @@ describe("read_doc", () => {
     );
   });
 
-  test("rejects an offset that is negative or not a whole number", async () => {
-    for (const offset of [-5, -1, 1.5, Number.NaN]) {
-      const out = await run(createReadDocTool(docs), { path: "long", section: "Big section", offset });
-      expect(out).toBe("[ERROR] offset must be a whole number of characters, 0 or more.");
-    }
-  });
-
   test("does not split an emoji at the clip limit and continues after it", async () => {
     const body = `${"x".repeat(DOC_RESULT_CHAR_LIMIT - 1)}📚tail`;
     const emoji = new DocsPages([{ path: "e", title: "E", description: "", body: `## S\n${body}` }]);
@@ -691,9 +684,10 @@ describe("read_doc", () => {
 describe("read_doc input schema", () => {
   const accepts = (toolDef: any, input: unknown): boolean => toolDef.inputSchema.safeParse(input).success;
 
-  test("accepts any number as the offset, so a bad one comes back as tool output", () => {
+  test("takes a whole number of characters, 0 or more, as the offset, and refuses any other", () => {
     const read = createReadDocTool(docs);
-    for (const offset of [0, 4000, -1, 1.5]) expect(accepts(read, { path: "p", offset })).toBe(true);
+    for (const offset of [0, 1, 4000]) expect(accepts(read, { path: "p", offset })).toBe(true);
+    for (const offset of [-5, -1, 1.5, Number.NaN]) expect(accepts(read, { path: "p", offset })).toBe(false);
     expect(accepts(read, { path: "p", section: "S" })).toBe(true);
   });
 

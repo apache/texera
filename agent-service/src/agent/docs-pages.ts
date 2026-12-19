@@ -79,31 +79,37 @@ function stripAsfHeader(markdown: string): string {
   return end === -1 ? markdown : trimmed.slice(end + 3);
 }
 
-/** A value of the front matter as one line of text. YAML reads a title such as 2026 as a number. */
-const OneLine = z.union([z.string(), z.number()]).transform(value => String(value).replace(/\s+/g, " ").trim());
+/**
+ * A value of the frontmatter as one line of text, absent when it is empty. As for a skill, a value
+ * that YAML reads as something other than text, such as `2026` or `true`, is refused and not turned
+ * into text.
+ */
+const OneLine = z.string().transform(text => text.replace(/\s+/g, " ").trim() || undefined);
 
 /** The two fields a page is listed with. A page may have neither, and has other keys that are not read. */
-const FrontMatter = z.object({ title: OneLine.nullish(), description: OneLine.nullish() });
+const Frontmatter = z.object({ title: OneLine.nullish(), description: OneLine.nullish() });
 
 /**
- * A page's title and description from its front matter, and the text after it. Throws when the
- * front matter is not valid YAML, is not a mapping, or gives one of the two fields as a list or a
- * mapping.
+ * A page's title and description from its frontmatter, and the text after it. Throws when the
+ * frontmatter is not valid YAML, is not a mapping, or gives one of the two fields as something
+ * other than text; the parser's or the schema's error is the cause.
  */
-function parseFrontMatter(markdown: string): { title?: string; description?: string; body: string } {
+function parseFrontmatter(markdown: string): { title?: string; description?: string; body: string } {
   const trimmed = markdown.trimStart();
-  const match = trimmed.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  // A line of three hyphens opens and closes it; spaces after them do not count.
+  const match = trimmed.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!match) return { body: trimmed };
   let yaml: unknown;
   try {
     yaml = Bun.YAML.parse(match[1]);
   } catch (cause) {
-    throw new Error("the front matter is not valid YAML", { cause });
+    throw new Error("the frontmatter is not valid YAML", { cause });
   }
-  const fields = FrontMatter.safeParse(yaml);
+  // Frontmatter that holds only comments is read as null, and gives neither field.
+  const fields = Frontmatter.safeParse(yaml ?? {});
   if (!fields.success) {
     const { path, message } = fields.error.issues[0];
-    throw new Error(`the front matter is not valid: ${[...path, message].join(": ")}`);
+    throw new Error(`the frontmatter is not valid: ${[...path, message].join(": ")}`, { cause: fields.error });
   }
   const { title, description } = fields.data;
   return { title: title ?? undefined, description: description ?? undefined, body: trimmed.slice(match[0].length) };
@@ -286,7 +292,7 @@ function splitSections(pageTitle: string, body: string): { headingChain: string[
   return all;
 }
 
-/** Title of the first heading section on a page without front matter, if the page has one. */
+/** Title of the first heading section on a page without frontmatter, if the page has one. */
 function firstHeading(body: string): string | undefined {
   return splitSections("", body).find(s => s.headingChain.length > 1)?.headingChain[1];
 }
@@ -324,9 +330,17 @@ export class DocsPages {
   private readonly directoryByKey = new Map<string, string>([["", ""]]);
   private readonly sectionsByPath = new Map<string, Section[]>();
 
-  constructor(pages: { path: string; title: string; description: string; body: string }[]) {
+  /**
+   * A page comes with the text after its frontmatter, as its file has it. Without a title it is
+   * titled by its first heading, or by its path.
+   */
+  constructor(pages: { path: string; title?: string; description: string; body: string }[]) {
     for (const page of pages) {
-      const entry = { path: page.path, title: page.title, description: page.description };
+      // Cleaned once, here. Comments go before the page is split, so a heading inside one starts no
+      // section and is no title.
+      const body = dropHtmlNoise(stripShortcodes(page.body));
+      const title = page.title ?? firstHeading(body) ?? page.path;
+      const entry = { path: page.path, title, description: page.description };
       this.pageList.push(entry);
       this.pageByPath.set(page.path, entry);
       if (!this.pathByKey.has(page.path.toLowerCase())) this.pathByKey.set(page.path.toLowerCase(), page.path);
@@ -335,8 +349,7 @@ export class DocsPages {
         const dir = segments.slice(0, depth).join("/");
         this.directoryByKey.set(dir.toLowerCase(), dir);
       }
-      // Comments go before the page is split, so a heading inside one starts no section.
-      const prepared = splitSections(page.title, dropHtmlNoise(page.body)).map(({ headingChain, text: source }) => {
+      const prepared = splitSections(title, body).map(({ headingChain, text: source }) => {
         const isIntroduction = headingChain.length === 1;
         let text = resolveDocLinks(dropBreadcrumbs(source), page.path).trim();
         if (text.length === 0 && isIntroduction) text = page.description;
@@ -356,7 +369,7 @@ export class DocsPages {
         .map(({ headingChain, text }) => ({ headingChain, text, ownName: headingChain[headingChain.length - 1] }));
       // A page with nothing before its first heading is introduced by its description.
       if (sections[0]?.headingChain.length !== 1 && (page.description || sections.length === 0)) {
-        sections.unshift({ headingChain: [page.title], text: page.description, ownName: page.title });
+        sections.unshift({ headingChain: [title], text: page.description, ownName: title });
       }
       // A later section with a name already used on the page gets a number, so each can be read.
       const used = new Set<string>();
@@ -517,26 +530,18 @@ export class DocsPages {
 const serviceLog = createLogger("DocsPages");
 
 /**
- * Reads every markdown page under dir. A page that cannot be read, or whose front matter is not
+ * Reads every markdown page under dir. A page that cannot be read, or whose frontmatter is not
  * valid, is left out with a warning that names it, and the others still load. A directory that is
  * missing, cannot be read or holds no page gives null and one warning: the service runs without the
  * documentation rather than not at all.
  */
 export function loadDocsPages(dir: string, log: Pick<Logger, "warn"> = serviceLog): DocsPages | null {
   try {
-    const pages: { path: string; title: string; description: string; body: string }[] = [];
+    const pages: { path: string; title?: string; description: string; body: string }[] = [];
     for (const { rel, raw } of readMarkdownFiles(dir, log)) {
       try {
-        const { title, description, body } = parseFrontMatter(stripAsfHeader(raw));
-        const path = rel.slice(0, -".md".length);
-        const cleaned = stripShortcodes(body);
-        // A heading inside a comment is no title, as it is no section.
-        pages.push({
-          path,
-          title: title ?? firstHeading(dropHtmlNoise(cleaned)) ?? path,
-          description: description ?? "",
-          body: cleaned,
-        });
+        const { title, description, body } = parseFrontmatter(stripAsfHeader(raw));
+        pages.push({ path: rel.slice(0, -".md".length), title, description: description ?? "", body });
       } catch (err) {
         log.warn({ path: rel, err }, "left out of the documentation");
       }

@@ -35,7 +35,7 @@ export const DOCS_SKILL_NAME = "texera-docs";
  * last line gives. A result stays in the conversation and is sent again with every later model call.
  */
 export const DOC_RESULT_CHAR_LIMIT = 4000;
-/** Most characters of a path repeated back in an "unknown page" message. */
+/** Most characters of a path or a section name repeated back in a message that it is unknown. */
 const ECHO_CHAR_LIMIT = 80;
 /** A clip ends at the last line break when one lies this close to the limit, so no line is cut in two. */
 const LINE_CUT_WINDOW = 500;
@@ -93,7 +93,7 @@ export function createReadDocTool(pages: DocsPages) {
     description:
       "Read a page of the Texera documentation. Without a section name it returns the whole page when it is " +
       "short, otherwise its section list and the start of the page, and for a directory also the pages under it. With " +
-      "a section name it returns that section and the sections under it. A result starts with the page's path " +
+      "a section name it returns that section and the sections under it. A page's result starts with its path " +
       "and its link on the published site. Output is clipped; its last line then gives the offset to continue from.",
     inputSchema: z.object({
       path: z
@@ -106,18 +106,17 @@ export function createReadDocTool(pages: DocsPages) {
         .string()
         .nullish()
         .describe(`Section name to read, as listed by ${TOOL_NAME_READ_DOC} without a section`),
-      // Any number is accepted and checked in the tool, so a bad one comes back as tool output. Null counts as absent.
+      // Null counts as absent: some models send it instead of leaving an optional argument out.
       offset: z
         .number()
+        .int()
+        .nonnegative()
         .nullish()
         .describe("Character offset to continue a clipped result from, as given in its last line"),
     }),
     execute: async (args: { path: string; section?: string | null; offset?: number | null }) => {
       try {
         const offset = args.offset ?? 0;
-        if (!Number.isInteger(offset) || offset < 0) {
-          return createErrorResult("offset must be a whole number of characters, 0 or more.");
-        }
         const section = typeof args.section === "string" && args.section.trim() !== "" ? args.section : undefined;
         const path = pages.resolve(args.path);
         // What comes before the text: the page's path and link. A directory without a page has none.

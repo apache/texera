@@ -30,6 +30,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ZodError } from "zod";
 import { env, EnvSchema } from "../config/env";
 import { DOCS_SITE_BASE, DocsPages, cutText, getDocsPages, loadDocsPages, resolveDocLinks } from "./docs-pages";
 
@@ -149,7 +150,7 @@ Body text.
 const NO_FRONT_MATTER_PAGE = `${ASF_HEADER}
 # Plain page
 
-Content without front matter.
+Content without frontmatter.
 `;
 
 const COMMENTED_HEADING_PAGE = `Text before.
@@ -309,52 +310,66 @@ describe("loadDocsPages", () => {
     }
   });
 
-  test("leaves out a page whose front matter is not valid, says why, and keeps the others", () => {
-    const dir = mkdtempSync(join(tmpdir(), "texera-docs-front-matter-"));
+  test("leaves out a page whose frontmatter is not valid, with the error that says why, and keeps the others", () => {
+    const dir = mkdtempSync(join(tmpdir(), "texera-docs-frontmatter-"));
     try {
       writeFileSync(join(dir, "good.md"), "---\ntitle: Good\n---\ntext");
       writeFileSync(join(dir, "not-yaml.md"), '---\ntitle: "unclosed\n---\ntext');
       writeFileSync(join(dir, "not-a-mapping.md"), "---\n- one\n- two\n---\ntext");
       writeFileSync(join(dir, "title-list.md"), "---\ntitle: [a, b]\n---\ntext");
+      // As for a skill, a value YAML reads as a number or a boolean is not turned into text.
+      writeFileSync(join(dir, "title-number.md"), "---\ntitle: 2026\n---\ntext");
+      writeFileSync(join(dir, "description-boolean.md"), "---\ntitle: T\ndescription: true\n---\ntext");
       const log = recordingLog();
       expect(
         loadDocsPages(dir, log)!
           .pages()
           .map(p => p.path)
       ).toEqual(["good"]);
-      // In the order of their paths. Why a page is left out is in the error, which the log carries whole.
+      // In the order of their paths. Why a page is left out is the cause of its error, which the log
+      // carries whole: the YAML parser's error, or the schema's, which names the field.
       const leftOut = log.warned.map(([fields, message]) => {
         expect(message).toBe("left out of the documentation");
         const { path, err } = fields as { path: string; err: Error };
-        expect(err.message).toStartWith("the front matter is not valid");
-        return path;
+        const field = err.cause instanceof ZodError ? err.cause.issues[0].path : "yaml";
+        expect(err.cause).toBeInstanceOf(Error);
+        return [path, field];
       });
-      expect(leftOut).toEqual(["not-a-mapping.md", "not-yaml.md", "title-list.md"]);
-      // A field that is wrong is named.
-      expect((log.warned[2][0] as { err: Error }).err.message).toContain("title");
-      // The YAML parser's own error comes along as the cause.
-      const notYaml = (log.warned[1][0] as { err: Error }).err;
-      expect(notYaml.cause).toBeInstanceOf(Error);
+      expect(leftOut).toEqual([
+        ["description-boolean.md", ["description"]],
+        ["not-a-mapping.md", []],
+        ["not-yaml.md", "yaml"],
+        ["title-list.md", ["title"]],
+        ["title-number.md", ["title"]],
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("reads the front matter as YAML: any way to write text, a number as text, a key without a value as absent", () => {
+  test("reads the frontmatter as YAML: any way to write text, and an empty value or none as absent", () => {
     const dir = mkdtempSync(join(tmpdir(), "texera-docs-yaml-"));
     try {
       writeFileSync(join(dir, "a.md"), "---\ntitle: 'It''s here'\ndescription: |\n  line one\n  line two\n---\ntext");
       writeFileSync(
         join(dir, "b.md"),
-        "---\ntitle: 2026\ndescription: plain # a comment\nweight: 10\ntags: [x]\n---\ntext"
+        '---\ntitle: "2026"\ndescription: plain # a comment\nweight: 10\ntags: [x]\n---\ntext'
       );
       writeFileSync(join(dir, "c.md"), "---\ntitle:\ndescription:\n---\n# From the heading\ntext");
+      writeFileSync(join(dir, "d.md"), '---\ntitle: ""\ndescription: " "\n---\n# Also from the heading\ntext');
+      // Frontmatter of comments only, and fences with spaces after them.
+      writeFileSync(join(dir, "e.md"), "---\n# nothing yet\n---\n# Third heading\ntext");
+      writeFileSync(join(dir, "f.md"), "---  \ntitle: Spaced\n--- \ntext");
       const loaded = loadDocsPages(dir, recordingLog())!;
       expect(loaded.pages()).toEqual([
         { path: "a", title: "It's here", description: "line one line two" },
         { path: "b", title: "2026", description: "plain" },
         { path: "c", title: "From the heading", description: "" },
+        { path: "d", title: "Also from the heading", description: "" },
+        { path: "e", title: "Third heading", description: "" },
+        { path: "f", title: "Spaced", description: "" },
       ]);
+      expect(loaded.page("f")).toBe("text");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -403,7 +418,7 @@ describe("loadDocsPages", () => {
     }
   });
 
-  test("reads title and description from front matter and strips the ASF header", () => {
+  test("reads title and description from frontmatter and strips the ASF header", () => {
     const page = docs.pages().find(p => p.path === "getting-started/datasets")!;
     expect(page.title).toBe("Datasets");
     expect(page.description).toBe("Upload and manage datasets");
@@ -416,7 +431,7 @@ describe("loadDocsPages", () => {
     expect(page.description).toBe("Explore the User Dashboard and its components.");
   });
 
-  test("falls back to the first heading or path as the title without front matter", () => {
+  test("falls back to the first heading or path as the title without frontmatter", () => {
     const page = docs.pages().find(p => p.path === "reference/plain")!;
     expect(page.title).toBe("Plain page");
     expect(page.description).toBe("");

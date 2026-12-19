@@ -1368,6 +1368,19 @@ describe("sendMessage", () => {
       expect(agent.getSystemInfo().tools.find(t => t.name === "read_doc")?.description).toBe(offered.description);
     });
 
+    test("an offset the schema refuses comes back to the model as an error, and the conversation goes on", async () => {
+      const model = scriptedModel([{ call: "read_doc", input: { path: "overview", offset: -1 } }, "done"]);
+      const agent = makeAgentWith(model);
+      const result = await agent.sendMessage("read on");
+      expect(result.response).toBe("done");
+      const refused = agent.getAllSteps()[1].toolResults?.[0];
+      expect(refused?.isError).toBe(true);
+      // The error names the argument, and the next model call reads it.
+      expect(String(refused?.output)).toContain("offset");
+      const next = promptOf((model as any).doGenerateCalls[1]);
+      expect(JSON.stringify(next[next.length - 1])).toContain("offset");
+    });
+
     test("a page read_doc returns stays in the conversation, where the next model call reads it", async () => {
       const model = scriptedModel([{ call: "read_doc", input: { path: "overview" } }, "done"]);
       const agent = makeAgentWith(model);
@@ -1405,7 +1418,7 @@ describe("sendMessage", () => {
       const guide = agent.getAllSteps()[1].toolResults?.[0];
       expect(guide?.isError).toBe(false);
       expect(String(guide?.output)).toStartWith("# Texera Documentation\n");
-      expect(String(guide?.output)).toContain("`read_doc` with a page's path returns the page.");
+      expect(String(guide?.output)).toContain("read them with `read_doc`");
     });
 
     test("an agent given no documentation offers no read_doc and no texera-docs skill, and keeps the other skills", async () => {

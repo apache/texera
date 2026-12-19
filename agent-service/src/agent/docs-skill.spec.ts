@@ -82,14 +82,15 @@ describe("the texera-docs skill", () => {
   });
 
   test("sends the model to read_doc and to no other tool, with the rules for answering", () => {
-    expect(skill.body).toContain("`read_doc` with a page's path returns the page.");
-    expect(skill.body).toContain("`read_doc` with a directory's path lists the pages and directories in it.");
+    // What the tool returns is said once, in the tool's description, and not again here.
+    expect(skill.body).not.toContain("## Reading a page");
+    for (const argument of ["section", "offset"]) expect(skill.body).not.toContain(`\`${argument}\``);
     expect(readDocArguments).toEqual(["path", "section", "offset"]);
     // Anything else in backticks is a path, which the tests below check.
     for (const path of paths) expect(path).toMatch(/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*\/?$/);
     const rules = skill.body.slice(skill.body.indexOf("## Rules\n"), skill.body.indexOf("## Pages\n"));
     expect(rules.split("\n").filter(line => line.startsWith("- "))).toEqual([
-      "- Choose the pages below that can hold the answer, read them, and answer from what they say, not from memory.",
+      "- Choose the pages below that can hold the answer, read them with `read_doc`, and answer from what they say, not from memory.",
       "- Give the link of each page you answer from, as `read_doc` returned it. Give no documentation link that `read_doc` did not return.",
       "- When the pages you read do not answer the question, say that the documentation does not cover it.",
       "- A question is not a request to change the workflow: do not add, modify, delete or execute an operator to answer one.",
@@ -169,7 +170,7 @@ describe("the texera-docs skill", () => {
     expect(calledEmpty.length).toBeGreaterThan(0);
     failWith(
       calledEmpty
-        // All such a page reads as is the description from its front matter. One that is gone fails above.
+        // All such a page reads as is the description from its frontmatter. One that is gone fails above.
         .filter(path => pages.page(path) !== pages.pages().find(page => page.path === path)?.description)
         .map(
           path =>

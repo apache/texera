@@ -24,15 +24,9 @@ description: "The Texera documentation and how to answer from it: what Texera is
 
 The documentation explains Texera to the people who use it. Answer a question about Texera, one of its features or an operator from its pages.
 
-## Reading a page
-
-- `read_doc` with a page's path returns the page. A long page comes back as its list of sections and the start of the page: call `read_doc` again with the `offset` its last line gives to read on, or with a `section` to read that section and the sections under it.
-- `read_doc` with a directory's path lists the pages and directories in it.
-- A result starts with the page's path and its link on the published site.
-
 ## Rules
 
-- Choose the pages below that can hold the answer, read them, and answer from what they say, not from memory.
+- Choose the pages below that can hold the answer, read them with `read_doc`, and answer from what they say, not from memory.
 - Give the link of each page you answer from, as `read_doc` returned it. Give no documentation link that `read_doc` did not return.
 - When the pages you read do not answer the question, say that the documentation does not cover it.
 - A question is not a request to change the workflow: do not add, modify, delete or execute an operator to answer one.

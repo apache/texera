@@ -94,7 +94,11 @@ export interface TexeraAgentConfig {
   ownerUid: number;
   /** The skills the agent lists in its prompt and loads with `load_skill`. The shipped ones by default. */
   skills?: readonly Skill[];
-  /** The documentation the agent reads with `read_doc`, or null for none. The service's own by default. */
+  /**
+   * The documentation the agent reads with `read_doc`, or null for none. The service's own by default.
+   * Without it the agent leaves the texera-docs skill out. `read_doc` does not need that skill: its
+   * description says what it returns, so an agent given no such skill still reads the documentation.
+   */
   docsPages?: DocsPages | null;
 }
 
