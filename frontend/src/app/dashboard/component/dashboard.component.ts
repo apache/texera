@@ -211,11 +211,49 @@ export class DashboardComponent implements OnInit {
       .subscribe({
         next: dataUri => {
           if (dataUri) {
-            document.querySelectorAll("link[rel*='icon']").forEach(el => ((el as HTMLLinkElement).href = dataUri));
+            this.applyFavicon(dataUri);
           }
         },
         error: () => {},
       });
+  }
+
+  // Rewrite only `rel="icon"` links so `apple-touch-icon` stays intact. Skip
+  // the rewrite when an existing icon link already targets the same resource,
+  // preserving the `?v=` query string and paired icon sizes shipped in
+  // `index.html` when the setting is still at its default.
+  private applyFavicon(faviconUrl: string): void {
+    const iconLinks = Array.from(document.querySelectorAll<HTMLLinkElement>("link[rel='icon']"));
+    if (iconLinks.some(link => this.matchesExistingIcon(link, faviconUrl))) {
+      return;
+    }
+    iconLinks.forEach(link => {
+      link.href = faviconUrl;
+    });
+  }
+
+  private matchesExistingIcon(link: HTMLLinkElement, candidate: string): boolean {
+    const existingHref = link.getAttribute("href");
+    if (!existingHref) {
+      return false;
+    }
+    try {
+      const existing = new URL(existingHref, document.baseURI);
+      const incoming = new URL(candidate, document.baseURI);
+      if (existing.href === incoming.href) {
+        return true;
+      }
+      const isHttp = incoming.protocol === "http:" || incoming.protocol === "https:";
+      return (
+        isHttp &&
+        !incoming.search &&
+        !incoming.hash &&
+        existing.origin === incoming.origin &&
+        existing.pathname === incoming.pathname
+      );
+    } catch {
+      return false;
+    }
   }
 
   loadTabs(): void {
