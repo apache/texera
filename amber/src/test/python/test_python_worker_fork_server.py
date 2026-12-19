@@ -105,6 +105,20 @@ def test_closing_the_connection_terminates_the_child(server):
     assert gone(pid)
 
 
+def test_a_client_leaving_before_its_pid_does_not_stop_the_server(server):
+    process, socket_path = server
+    first_conn, _, first = request(socket_path, "sleep")
+    leaving = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    leaving.connect(socket_path)
+    leaving.sendall(b"sleep\n")
+    leaving.close()
+    _, reader, _ = request(socket_path, "0")
+    assert reader.readline() == "0\n"
+    assert process.poll() is None
+    assert not gone(first, timeout=1)
+    first_conn.close()
+
+
 def test_exits_and_terminates_children_when_its_input_closes(server):
     process, socket_path = server
     _, _, pid = request(socket_path, "sleep")

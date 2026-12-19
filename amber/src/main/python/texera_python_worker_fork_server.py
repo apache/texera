@@ -140,7 +140,13 @@ class ForkServer:
             sys.stderr.flush()
             os._exit(code)
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
-        conn.sendall(f"{pid}\n".encode())
+        try:
+            conn.sendall(f"{pid}\n".encode())
+        except OSError:
+            # The client left before reading the pid, so nobody owns this child.
+            self.terminate(pid)
+            conn.close()
+            return
         self.children[pid] = conn
         self.selector.register(conn, selectors.EVENT_READ, self.release)
 
