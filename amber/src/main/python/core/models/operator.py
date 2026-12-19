@@ -15,9 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import ast
 import inspect
 import math
 import overrides
+import textwrap
+import types
 import pandas
 import re
 import unicodedata
@@ -904,12 +907,16 @@ class TableOperator(TupleOperatorV2):
         yield
 
     def on_finish(self, port: int) -> Iterator[Optional[TableLike]]:
+        table = self._collected_table(port)
+        yield from require_yielded(self.process_table(table, port), "process_table")
+
+    def _collected_table(self, port: int) -> Table:
+        """The table collected on ``port`` so far."""
         rows = self._get_table_data()[port]
         schema = self.input_schemas.get(port)
         # A port that carried no rows has no tuples to read column names off,
         # and a table of no columns fails every operator that names one.
-        table = Table(rows) if rows or schema is None else Table.empty_of(schema)
-        yield from require_yielded(self.process_table(table, port), "process_table")
+        return Table(rows) if rows or schema is None else Table.empty_of(schema)
 
     @abstractmethod
     def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
@@ -937,7 +944,9 @@ class TableOperator(TupleOperatorV2):
 # base URI is setup config, not state (see ``loopStartPortUris`` on the
 # ``InitializeExecutorRequest`` proto).
 _TABLE_KEY = "table"
-_RESERVED_STATE_KEYS: frozenset = frozenset({_TABLE_KEY})
+# The paper calls the loop's input data D; the primitives may use either name.
+_D_KEY = "D"
+_RESERVED_STATE_KEYS: frozenset = frozenset({_TABLE_KEY, _D_KEY})
 
 # The name under which a Loop Start's state lists the loop's own variables, the
 # names it sends. Body operators may add names to the loop's state, so the Loop
@@ -961,13 +970,70 @@ def _strip_reserved(state: State) -> State:
     )
 
 
+# What a cell may define besides its variables: helpers, which no State could
+# serialize and no later primitive needs as a value.
+_HELPER_TYPES = (
+    types.ModuleType,
+    types.FunctionType,
+    types.BuiltinFunctionType,
+    types.MethodType,
+    type,
+)
+
+
+def _user_variables(namespace: dict) -> State:
+    """The control variables a primitive's namespace holds: every name it bound,
+    without the reserved ``table`` / ``D``, Python's own ``__dunder__`` names
+    (``__builtins__``, ``__annotations__``) and helpers such as an ``import``ed
+    module, a ``def`` or a ``class``."""
+    return _strip_reserved(
+        State(
+            {
+                key: value
+                for key, value in namespace.items()
+                if not (key.startswith("__") and key.endswith("__"))
+                and not isinstance(value, _HELPER_TYPES)
+            }
+        )
+    )
+
+
+def _check_reserved_kept(namespace: dict, table: Optional[Table]) -> None:
+    """Raise if user code rebound (or deleted) ``table`` or ``D`` in ``namespace``.
+
+    Both are the runtime's input table; stripping a rebound one would silently
+    drop the user's value, so flag the collision instead.
+    """
+    for key in _RESERVED_STATE_KEYS:
+        if namespace.get(key) is not table:
+            raise _reserved_name_error(key)
+
+
+def _compile_cell(code: str, filename: str):
+    """Compile a cell into its statements and its trailing expression.
+
+    As in a notebook cell, a last line that is a bare expression is the cell's
+    value. Returns ``(statements, expression)``; ``expression`` is ``None`` when
+    the cell ends in a statement or is empty. A single expression, such as
+    ``table.iloc[[i]]`` or ``None``, is a cell with no statements before it.
+    """
+    # eval() ignored the leading whitespace of the one-line Outputs written
+    # before Output was a cell; dedent keeps those valid.
+    module = ast.parse(textwrap.dedent(code), filename, "exec")
+    expression = None
+    if module.body and isinstance(module.body[-1], ast.Expr):
+        last = module.body.pop()
+        expression = compile(ast.Expression(body=last.value), filename, "eval")
+    return compile(module, filename, "exec"), expression
+
+
 def _eval_loop_expr(expr: str, state: State, table: Optional[Table]):
     """Evaluate ``expr`` directly against the loop variables plus ``table``.
 
     Runs in a throwaway namespace seeded with the loop variables and ``table``
     so the seeded ``table`` neither leaks into nor is clobbered out of the
-    persistent loop ``state``. Shared by LoopStart's ``output`` expression and
-    LoopEnd's ``condition``.
+    persistent loop ``state``. Used by LoopEnd's ``condition``; LoopStart's
+    ``output`` is a cell (see ``LoopStartOperator._run_output_cell``).
 
     The namespace is passed as ``eval`` globals (not a locals-only mapping):
     a generator expression / comprehension / lambda in the user's expression
@@ -976,7 +1042,7 @@ def _eval_loop_expr(expr: str, state: State, table: Optional[Table]):
     ``all(x > threshold for x in items)``. The namespace is discarded, so the
     ``__builtins__`` that ``eval`` injects into it does not matter here.
     """
-    namespace = {**state, _TABLE_KEY: table}
+    namespace = {**state, _TABLE_KEY: table, _D_KEY: table}
     return eval(expr, namespace)
 
 
@@ -1026,15 +1092,18 @@ class LoopStartOperator(TableOperator):
     """Base class for the runtime side of a Loop Start operator.
 
     The generator in ``LoopStartOpDesc.scala`` emits a thin
-    ``ProcessLoopStartOperator(LoopStartOperator)`` subclass that wires the
-    user-supplied ``initialization`` and ``output`` expressions into
-    ``open()`` and ``process_table()``; all substantive logic lives here.
+    ``ProcessLoopStartOperator(LoopStartOperator)`` subclass that hands the
+    user-supplied ``initialization`` and ``output`` cells over in ``open()``
+    and yields the output cell's data in ``process_table()``; all substantive
+    logic lives here.
 
-    ``open()`` seeds ``self.state`` with the user's loop variables;
-    ``process_state`` merges upstream state in; ``produce_state_on_finish``
-    emits those variables to the matching LoopEnd. The input table does NOT
-    ride the state: the LoopEnd runtime reads it from this operator's
-    input-port materialization at consume time (``loopStartPortUris``).
+    Once the input data D is complete, ``initialization`` seeds
+    ``self.state``, the values ``process_state`` merged in (the back edge)
+    replace them, and the ``output`` cell sets this iteration's own;
+    ``produce_state_on_finish`` emits those variables to the matching LoopEnd.
+    The input table does NOT ride the state: the LoopEnd runtime reads it from
+    this operator's input-port materialization at consume time
+    (``loopStartPortUris``).
     ``loop_counter`` and the nested pass-through are owned by
     ``MainLoop._process_state_frame``, not this operator.
 
@@ -1044,6 +1113,18 @@ class LoopStartOperator(TableOperator):
     not the reserved ``table``; see the ``_RESERVED_STATE_KEYS`` module comment
     for the ``table`` vs envelope-borne counter/id split.
     """
+
+    # The output cell handed over in open() and the data it left for the body.
+    # Class-level defaults: a subclass that never calls run_output has an
+    # empty cell, which sets nothing and sends no data.
+    _output_code: str = ""
+    _output_data: Optional[TableLike] = None
+    # The same for the initialization cell: an empty one sets nothing.
+    _initialization_code: str = ""
+    _initialized: bool = False
+    # The variables a continued loop resumes with (continue_from); None on a
+    # loop's first iteration.
+    _continuation: Optional[State] = None
 
     @overrides.final
     def process_state(self, state: State, port: int) -> Optional[State]:
@@ -1057,6 +1138,34 @@ class LoopStartOperator(TableOperator):
 
     @overrides.final
     def run_initialization(self, initialization_code: str) -> None:
+        # init() reads the input data D, which has not arrived when open() runs, so it is
+        # kept and run once D is complete (see _initialize).
+        self._initialization_code = initialization_code
+        self._initialized = False
+        self.state = State()
+
+    @overrides.final
+    def continue_from(self, variables: State) -> None:
+        # A continuation resumes the loop with the variables its checkpoint
+        # saved. They replace, rather than merge with, the ones Initialization
+        # sets once D is complete (_initialize), so a name the previous Update
+        # deleted stays deleted. What Initialization defines for the output
+        # cell (a module, a function, a class) is never saved, so it stays.
+        self._continuation = State(variables)
+        self.state = State(variables)
+
+    @overrides.final
+    def run_output(self, output_code: str) -> None:
+        # The output cell reads D too, so it is kept and run once D is complete,
+        # right after init() and the back-edge values (see _initialize). It is
+        # handed over here rather than in process_table: what it assigns are
+        # control variables, and the runtime produces the state BEFORE it
+        # drains on_finish, so the cell must be known by then.
+        self._output_code = output_code
+
+    def _initialize(self, table: Table) -> None:
+        # Runs once, whichever of produce_state_on_finish / eval_output comes
+        # first: init(), then the back-edge values, then the output cell.
         # Run the user's `initialization` to seed the loop variables, then keep
         # them as self.state. The namespace is passed as exec globals (not a
         # locals-only mapping) so a comprehension / generator expression /
@@ -1067,14 +1176,72 @@ class LoopStartOperator(TableOperator):
         # State materialization on the back-edge). A user variable named
         # `table` is left in place so produce_state_on_finish flags the
         # collision rather than silently dropping it.
-        namespace: dict = {}
-        exec(initialization_code, namespace)
-        namespace.pop("__builtins__", None)
-        self.state = State(namespace)
+        if self._initialized:
+            return
+        self._initialized = True
+        namespace: dict = {_TABLE_KEY: table, _D_KEY: table}
+        exec(self._initialization_code, namespace)
+        _check_reserved_kept(namespace, table)
+        # A module, a function or a class init() defines stays, for the output
+        # cell, but is not sent (produce_state_on_finish).
+        variables = _strip_reserved(
+            State(
+                {
+                    name: value
+                    for name, value in namespace.items()
+                    if not (name.startswith("__") and name.endswith("__"))
+                }
+            )
+        )
+        if self._continuation is not None:
+            # Of what init() set, only its definitions stay (continue_from).
+            sent = without_definitions(variables)
+            variables = State(
+                {
+                    **{name: v for name, v in variables.items() if name not in sent},
+                    **self._continuation,
+                }
+            )
+        else:
+            # A value that arrived before, in an upstream state that seeds the
+            # first iteration (process_state), replaces the one init() set.
+            variables.update(getattr(self, "state", None) or {})
+        self.state = State(variables)
+        self._output_data = self._run_output_cell(table)
+
+    def _run_output_cell(self, table: Table) -> Optional[TableLike]:
+        # Every name the output cell assigns becomes a control variable of this
+        # iteration, replacing one from init() or the back edge; the value of a
+        # trailing bare expression is the data sent to the body, and without
+        # one the body gets no data, only the state. Statements and expression
+        # run against one namespace, passed as globals (as in _initialize) so a
+        # lambda / generator expression resolves its free names.
+        statements, expression = _compile_cell(self._output_code, "<output>")
+        namespace: dict = {**self.state, _TABLE_KEY: table, _D_KEY: table}
+        exec(statements, namespace)
+        # Checked before the expression runs, so a rebound D is reported as
+        # such rather than as whatever the expression then does with it...
+        _check_reserved_kept(namespace, table)
+        data = None
+        if expression is not None:
+            # The trailing expression runs on a copy: as when Output was a
+            # single eval()ed expression, a walrus in it binds no variable.
+            scope = dict(namespace)
+            data = eval(expression, scope)
+            # ...and after, for a `(D := ...)` in the expression itself.
+            _check_reserved_kept(scope, table)
+        # Merged rather than replaced, so a `table` that arrived on the back
+        # edge is still there for produce_state_on_finish to flag.
+        self.state.update(_user_variables(namespace))
+        return data
 
     @overrides.final
-    def eval_output(self, output_expr: str, table: Table) -> TableLike:
-        return _eval_loop_expr(output_expr, self.state, table)
+    def eval_output(self, table: Table) -> Optional[TableLike]:
+        # The data the output cell left. The cell normally ran already, when
+        # the state was produced; if on_finish comes first it runs here, once.
+        # The data may be None: then the body gets no data, only the state.
+        self._initialize(table)
+        return self._output_data
 
     @overrides.final
     def produce_state_on_finish(self, port: int) -> State:
@@ -1083,14 +1250,19 @@ class LoopStartOperator(TableOperator):
         # this operator's input-port materialization at consume time
         # (loopStartPortUris). A user loop variable named `table` would be
         # silently shadowed by that injected table in the LoopEnd's
-        # update/condition namespaces, so flag the collision here. A module, a
-        # function or a class the initialization defined stays in self.state,
-        # for the output expression, but is not sent, and neither is a name
-        # that starts and ends with two underscores (without_definitions). The
-        # state lists the names it sends under LOOP_VARIABLES, so the Loop End
-        # can tell them from the names a body operator adds.
-        if _TABLE_KEY in self.state:
-            raise _reserved_name_error(_TABLE_KEY)
+        # update/condition namespaces, so flag the collision here, and the
+        # same for D. _initialize also runs the output cell, so what it
+        # assigns is in the state; on_finish, which drains its data, runs after
+        # this. A module, a function or a class the initialization defined
+        # stays in self.state, for the output cell, but is not sent, and
+        # neither is a name that starts and ends with two underscores
+        # (without_definitions). The state lists the names it sends under
+        # LOOP_VARIABLES, so the Loop End can tell them from the names a body
+        # operator adds.
+        self._initialize(self._collected_table(port))
+        for key in _RESERVED_STATE_KEYS:
+            if key in self.state:
+                raise _reserved_name_error(key)
         variables = without_definitions(self.state)
         variables[LOOP_VARIABLES] = sorted(variables)
         return variables
@@ -1177,7 +1349,9 @@ class LoopEndOperator(TableOperator):
         # Take it: a later iteration that never got a table must raise above
         # rather than silently run the update against the previous one.
         self._attached_table = None
-        namespace = _RecordingNamespace({**state, _TABLE_KEY: input_table})
+        namespace = _RecordingNamespace(
+            {**state, _TABLE_KEY: input_table, _D_KEY: input_table}
+        )
         before = dict(namespace)
         # Pass the namespace as exec globals (not a locals-only mapping) so a
         # comprehension / generator expression / lambda in the user's `update`
@@ -1189,8 +1363,9 @@ class LoopEndOperator(TableOperator):
         # `table` is runtime-owned; a user `update` that rebinds (or deletes)
         # it (a loop variable named `table`) would be silently dropped by the
         # strip below, so flag the collision instead.
-        if namespace.get(_TABLE_KEY) is not input_table:
-            raise _reserved_name_error(_TABLE_KEY)
+        for key in _RESERVED_STATE_KEYS:
+            if namespace.get(key) is not input_table:
+                raise _reserved_name_error(key)
         self._loop_table = input_table
         # The names the update bound at top level as it ran: each name a
         # top-level statement stored to, also when it stored the object the
