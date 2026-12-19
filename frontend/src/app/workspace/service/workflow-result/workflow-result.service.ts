@@ -29,7 +29,6 @@ import {
   WorkflowResultUpdate,
 } from "../../types/execute-workflow.interface";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
-import { PaginatedResultEvent } from "../../types/workflow-websocket.interface";
 import { catchError, map, Observable, of, pairwise, ReplaySubject, Subject, switchMap } from "rxjs";
 import { IndexableObject } from "../../types/result-table.interface";
 import { isDefined } from "../../../common/util/predicate";
@@ -57,6 +56,17 @@ export interface ResultReadContext {
   refuse(executionId: number): void;
   // a read found an operator port's result gone while it was shown
   resultGone(operatorID: string, portIndex: number): void;
+}
+
+/** One page of an operator port's result, as read from result-service. */
+export interface ResultPage {
+  readonly operatorID: string;
+  readonly pageIndex: number;
+  readonly table: ReadonlyArray<IndexableObject>;
+  readonly schema: ReadonlyArray<SchemaAttribute>;
+  readonly portIndex: number;
+  // the port's whole row count, for a port the running execution does not report on
+  readonly totalTuples: number;
 }
 
 /**
@@ -461,15 +471,14 @@ export class OperatorPaginationResultService {
     columnOffset: number = 0,
     columnLimit: number = ALL_COLUMNS,
     columnSearch: string = ""
-  ): Observable<PaginatedResultEvent> {
+  ): Observable<ResultPage> {
     // update currently selected page
     this.currentPageIndex = pageIndex;
     // first fetch from frontend result cache
     const useCache = this.portIndex === 0 && columnOffset === 0 && columnLimit === ALL_COLUMNS && columnSearch === "";
     const pageCache = useCache ? this.resultCache.get(pageIndex) : undefined;
     if (pageCache) {
-      return of(<PaginatedResultEvent>{
-        requestID: "",
+      return of(<ResultPage>{
         operatorID: this.operatorID,
         pageIndex: pageIndex,
         table: pageCache,
@@ -489,7 +498,7 @@ export class OperatorPaginationResultService {
    * Every column is asked for, so the schema the page carries is the whole one, as a table
    * page's would be.
    */
-  public peekFirstRows(rowCount: number): Observable<PaginatedResultEvent> {
+  public peekFirstRows(rowCount: number): Observable<ResultPage> {
     return this.readPage({
       pageIndex: 1,
       pageSize: rowCount,
@@ -518,7 +527,7 @@ export class OperatorPaginationResultService {
   }
 
   /** Reads a page from result-service, of the execution the latest pushed update named. */
-  private readPage(request: StoredResultPageRequest): Observable<PaginatedResultEvent> {
+  private readPage(request: StoredResultPageRequest): Observable<ResultPage> {
     const executionId = this.context.executionId();
     // No update names an execution, as once the results are cleared, so there is nothing to read;
     // or result-service refused this execution's pages, and asking again would be refused again.
@@ -542,13 +551,12 @@ export class OperatorPaginationResultService {
     );
   }
 
-  private takePage(request: StoredResultPageRequest, page: StoredResultPage): PaginatedResultEvent {
+  private takePage(request: StoredResultPageRequest, page: StoredResultPage): ResultPage {
     this.schema = page.schema;
     if (this.portIndex !== 0) {
       this.currentTotalNumTuples = page.rowCount;
     }
     return {
-      requestID: "",
       operatorID: this.operatorID,
       pageIndex: request.pageIndex,
       table: page.table,
@@ -565,7 +573,7 @@ export class OperatorPaginationResultService {
    * execution is not asked for again. Any other failure gives an empty page and leaves the result
    * as it was.
    */
-  private takeFailure(request: StoredResultPageRequest, executionId: number, error: unknown): PaginatedResultEvent {
+  private takeFailure(request: StoredResultPageRequest, executionId: number, error: unknown): ResultPage {
     if (error instanceof HttpErrorResponse && error.status === 404) {
       const shown = this.currentTotalNumTuples > 0 || this.schema.length > 0;
       this.currentTotalNumTuples = 0;
@@ -578,9 +586,8 @@ export class OperatorPaginationResultService {
     return this.emptyPage(request.pageIndex);
   }
 
-  private emptyPage(pageIndex: number): PaginatedResultEvent {
+  private emptyPage(pageIndex: number): ResultPage {
     return {
-      requestID: "",
       operatorID: this.operatorID,
       pageIndex,
       table: [],
