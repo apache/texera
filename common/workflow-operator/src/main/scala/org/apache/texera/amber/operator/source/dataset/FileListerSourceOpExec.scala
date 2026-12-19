@@ -21,7 +21,7 @@ package org.apache.texera.amber.operator.source.dataset
 
 import org.apache.texera.amber.core.executor.SourceOperatorExecutor
 import org.apache.texera.amber.core.storage.ResourceType
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.VersionedFileStorageClient
 import org.apache.texera.amber.core.tuple.TupleLike
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.dao.SqlServer
@@ -91,9 +91,10 @@ class FileListerSourceOpExec private[dataset] (descString: String) extends Sourc
         .and(DATASET_VERSION.NAME.eq(versionName))
         .fetchOne(r => (r.value1(), r.value2()))
 
-    LakeFSStorageClient
+    VersionedFileStorageClient
+      .getInstance()
       .retrieveObjectsOfVersion(repositoryName, versionHash)
-      .map(obj => TupleLike("filename" -> s"$versionPath/${obj.getPath}"))
+      .map(obj => TupleLike("filename" -> s"$versionPath/${obj.path}"))
       .iterator
   }
 }
