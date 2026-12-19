@@ -19,8 +19,8 @@
 
 package org.apache.texera.service.`type`
 
-import io.lakefs.clients.sdk.model.ObjectStats
 import org.apache.texera.amber.core.storage.ResourceType
+import org.apache.texera.amber.core.storage.util.RepositoryFile
 
 import scala.collection.mutable
 
@@ -84,7 +84,7 @@ object LakeFSFileNode {
     */
   def fromLakeFSRepositoryCommittedObjects(
       resourceType: ResourceType.Value,
-      map: Map[(String, String, String), List[ObjectStats]]
+      map: Map[(String, String, String), List[RepositoryFile]]
   ): List[LakeFSFileNode] = {
     val rootNode = new LakeFSFileNode("/", "directory", null, "")
 
@@ -125,7 +125,7 @@ object LakeFSFileNode {
 
         // Process each object (file or directory) from LakeFS
         objects.foreach { obj =>
-          val pathParts = obj.getPath.split("/").toList
+          val pathParts = obj.path.split("/").toList
           var currentPath = ""
           var parentNode: LakeFSFileNode = versionNode
           //TODO: To check the logic of promoting the leaf vs duplicating the leaf
@@ -137,7 +137,7 @@ object LakeFSFileNode {
               // the leaf.
               val isFile = idx == pathParts.length - 1
               val nodeType = if (isFile) "file" else "directory"
-              val fileSize = if (isFile) Some(obj.getSizeBytes.longValue()) else None
+              val fileSize = if (isFile) Some(obj.sizeBytes) else None
 
               val node = directoryMap.getOrElse(
                 currentPath, {

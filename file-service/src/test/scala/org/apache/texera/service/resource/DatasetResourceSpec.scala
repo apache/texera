@@ -20,11 +20,16 @@
 package org.apache.texera.service.resource
 
 import ch.qos.logback.classic.{Level, Logger}
-import io.lakefs.clients.sdk.ApiException
 import jakarta.ws.rs._
 import jakarta.ws.rs.core._
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{
+  LakeFSStorageClient,
+  MultipartUpload,
+  VersionedFileStorageClient,
+  VersionedFileStorageException
+}
 import org.apache.texera.auth.SessionUser
+import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.AuthProvider.AUTH_PROVIDER
@@ -48,6 +53,8 @@ import org.apache.texera.service.util.CoverImageUtils
 import org.apache.texera.service.util.S3StorageClient
 import org.jooq.SQLDialect
 import org.jooq.impl.DSL
+import org.mockito.ArgumentMatchers.{any, anyInt, anyLong, eq => eqTo}
+import org.mockito.Mockito.{mock, times, verify, when}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.tagobjects.Slow
@@ -196,7 +203,7 @@ class DatasetResourceSpec
     try {
       LakeFSStorageClient.initRepo(baseDataset.getRepositoryName)
     } catch {
-      case e: ApiException if e.getCode == 409 =>
+      case e: VersionedFileStorageException if e.status == 409 =>
     }
 
     LakeFSStorageClient.writeFileToRepo(
@@ -262,7 +269,7 @@ class DatasetResourceSpec
     // If it already exists, ignore 409.
     try LakeFSStorageClient.initRepo(multipartDataset.getRepositoryName)
     catch {
-      case e: ApiException if e.getCode == 409 => // ok
+      case e: VersionedFileStorageException if e.status == 409 => // ok
     }
     // Ensure max upload size setting does not leak between tests
     clearMaxUploadMiB()
@@ -765,10 +772,10 @@ class DatasetResourceSpec
     }
 
     nextDid() shouldBe didBefore
-    val notFound = intercept[ApiException] {
+    val notFound = intercept[VersionedFileStorageException] {
       LakeFSStorageClient.retrieveUncommittedObjects(s"dataset-$didBefore")
     }
-    notFound.getCode shouldEqual 404
+    notFound.status shouldEqual 404
   }
 
   it should "reject two contributors sharing the same email, case-insensitively" in {
@@ -811,12 +818,12 @@ class DatasetResourceSpec
       "committed.csv",
       new ByteArrayInputStream(committed)
     )
-    val commit = LakeFSStorageClient.createCommit(repoName, "main", "commit existing file")
+    val commit = LakeFSStorageClient.createCommit(repoName, "commit existing file")
     val version = new DatasetVersion()
     version.setDid(dataset.getDid)
     version.setCreatorUid(ownerUser.getUid)
     version.setName("v1")
-    version.setVersionHash(commit.getId)
+    version.setVersionHash(commit)
     new DatasetVersionDao(getDSLContext.configuration()).insert(version)
 
     val staged = "staged".getBytes(StandardCharsets.UTF_8)
@@ -860,12 +867,12 @@ class DatasetResourceSpec
       "committed.csv",
       new ByteArrayInputStream(committed)
     )
-    val commit = LakeFSStorageClient.createCommit(repoName, "main", "commit normalized file")
+    val commit = LakeFSStorageClient.createCommit(repoName, "commit normalized file")
     val version = new DatasetVersion()
     version.setDid(dataset.getDid)
     version.setCreatorUid(ownerUser.getUid)
     version.setName("v1")
-    version.setVersionHash(commit.getId)
+    version.setVersionHash(commit)
     new DatasetVersionDao(getDSLContext.configuration()).insert(version)
 
     val requestPath = "folder/../committed.csv"
@@ -1008,6 +1015,54 @@ class DatasetResourceSpec
     }
     assertStatus(ex, 500)
     ex.getMessage should include("Failed to upload file to dataset")
+  }
+
+  it should "refuse a body that needs more parts than its upload was started with" in {
+    testDatasetVersion
+    // A declared length of 0 starts the upload with one part; the byte after that first full
+    // part would need a second one.
+    val payload = new Array[Byte](StorageConfig.s3MultipartUploadPartSize.toInt + 1)
+    val ex = intercept[WebApplicationException] {
+      datasetResource.uploadOneFileToDataset(
+        baseDataset.getDid,
+        urlEnc("upload-one-shot/longer-than-declared.bin"),
+        "longer than its declared length",
+        new ByteArrayInputStream(payload),
+        mkHeaders(0L),
+        sessionUser
+      )
+    }
+    assertStatus(ex, 500)
+    ex.getMessage should include("parts the upload was started with")
+  }
+
+  it should "stop at a part the storage returns no ETag for, and abort the upload" in {
+    val storage = mock(classOf[VersionedFileStorageClient])
+    when(storage.initiateMultipartUpload(any(), any(), anyInt()))
+      .thenReturn(MultipartUpload("upload-1", "s3://bucket/key"))
+    when(storage.uploadPart(any(), any(), anyInt(), any(), anyLong())).thenReturn("")
+    // One full part and a byte, so a second part follows if the first is accepted.
+    val payload = new Array[Byte](StorageConfig.s3MultipartUploadPartSize.toInt + 1)
+
+    VersionedFileStorageClient.replaceInstance(storage)
+    val ex =
+      try {
+        intercept[WebApplicationException] {
+          datasetResource.uploadOneFileToDataset(
+            baseDataset.getDid,
+            urlEnc("upload-one-shot/no-etag.bin"),
+            "the storage returns no ETag",
+            new ByteArrayInputStream(payload),
+            mkHeaders(payload.length.toLong),
+            sessionUser
+          )
+        }
+      } finally VersionedFileStorageClient.replaceInstance(LakeFSStorageClient)
+
+    assertStatus(ex, 500)
+    ex.getMessage should include("Missing ETag returned from S3 for part 1")
+    verify(storage, times(1)).uploadPart(any(), any(), anyInt(), any(), anyLong())
+    verify(storage).abortMultipartUpload(any(), any(), eqTo("upload-1"), eqTo("s3://bucket/key"))
   }
 
   it should "rethrow WebApplicationExceptions unchanged when the user has no write access" in {
@@ -2973,10 +3028,10 @@ class DatasetResourceSpec
 
     // Oversized objects must not remain accessible after finish (rollback happened).
     val repoName = multipartDataset.getRepositoryName
-    val notFound = intercept[ApiException] {
+    val notFound = intercept[VersionedFileStorageException] {
       LakeFSStorageClient.getFileFromRepo(repoName, "main", filePath)
     }
-    notFound.getCode shouldEqual 404
+    notFound.status shouldEqual 404
 
     // Session still available.
     fetchSession(filePath) should not be null
@@ -3742,8 +3797,8 @@ class DatasetResourceSpec
     LakeFSStorageClient.retrieveUncommittedObjects(repoName).size shouldEqual totalFiles
 
     // after commit: 110 files should appear as committed objects
-    val commit = LakeFSStorageClient.createCommit(repoName, "main", "commit all files")
-    LakeFSStorageClient.retrieveObjectsOfVersion(repoName, commit.getId).size shouldEqual totalFiles
+    val commit = LakeFSStorageClient.createCommit(repoName, "commit all files")
+    LakeFSStorageClient.retrieveObjectsOfVersion(repoName, commit).size shouldEqual totalFiles
   }
 
   // ===========================================================================
@@ -3782,13 +3837,13 @@ class DatasetResourceSpec
         )
     }
     // The file-node reads list COMMITTED objects, so commit before pinning the hash.
-    val commit = LakeFSStorageClient.createCommit(repositoryName, "main", s"seed $prefix")
+    val commit = LakeFSStorageClient.createCommit(repositoryName, s"seed $prefix")
 
     val version = new DatasetVersion
     version.setDid(dataset.getDid)
     version.setCreatorUid(ownerUser.getUid)
     version.setName("v1")
-    version.setVersionHash(commit.getId)
+    version.setVersionHash(commit)
     new DatasetVersionDao(getDSLContext.configuration()).insert(version)
 
     (dataset, version)
@@ -4040,7 +4095,7 @@ class DatasetResourceSpec
     // as a pending change.
     LakeFSStorageClient
       .retrieveUncommittedObjects(dataset.getRepositoryName)
-      .map(_.getPath) shouldBe List("staged.txt")
+      .map(_.path) shouldBe List("staged.txt")
 
     // The user can fix the description and retry; no version row was created, so it is still v1.
     createVersion(dataset, "shorter").datasetVersion.getName shouldBe "v1 - shorter"
@@ -4084,7 +4139,7 @@ class DatasetResourceSpec
     // with a usable description succeeds as the first version.
     LakeFSStorageClient
       .retrieveUncommittedObjects(dataset.getRepositoryName)
-      .map(_.getPath) shouldBe List("staged.txt")
+      .map(_.path) shouldBe List("staged.txt")
     val retried = createVersion(dataset, "2024-01 snapshot")
     retried.datasetVersion.getName shouldBe "v1 - 2024-01 snapshot"
   }

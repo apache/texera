@@ -25,7 +25,6 @@ import com.dimafeng.testcontainers.{
   MultipleContainers,
   PostgreSQLContainer
 }
-import io.lakefs.clients.sdk.ApiException
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.tags.NonParallelTest
 import org.apache.texera.service.util.RustFSContainer
@@ -186,13 +185,13 @@ class LakeFSStorageClientMtimeSpec extends AnyFlatSpec with Matchers with ForAll
     mtime should be >= before
   }
 
-  it should "throw a 404 ApiException for an object that does not exist" in {
+  it should "report an object that does not exist with status 404" in {
     val repoName = uniqueRepo()
     LakeFSStorageClient.initRepo(repoName)
 
-    val ex = intercept[ApiException] {
+    val ex = intercept[VersionedFileStorageException] {
       LakeFSStorageClient.getStagedObjectMtime(repoName, "data/missing.bin")
     }
-    ex.getCode shouldEqual 404
+    ex.status shouldEqual 404
   }
 }

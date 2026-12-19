@@ -19,14 +19,27 @@
 {{- if not (has .Values.lakekeeperInit.warehouse.flavor (list "s3-compat" "aws")) }}
 {{- fail (printf "lakekeeperInit.warehouse.flavor must be \"s3-compat\" or \"aws\", got %q" .Values.lakekeeperInit.warehouse.flavor) }}
 {{- end }}
+{{- /*
+The Job name ends in a hash of its Pod template. A Job's Pod template cannot be
+changed after creation, so a plain `helm upgrade` that changes it (a new image,
+say) would be rejected. With the hash in the name, a changed template gives a new
+name: Helm deletes the old Job and creates a new one, which runs again.
+Rerunning is safe: existing buckets, projects and warehouses count as success.
+*/}}
+{{- $podTemplate := include "texera.lakekeeperInit.podTemplate" . }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-lakekeeper-init
+  name: {{ .Release.Name }}-lakekeeper-init-{{ $podTemplate | sha256sum | trunc 8 }}
   namespace: {{ .Release.Namespace }}
 spec:
   backoffLimit: 3
   template:
+{{- $podTemplate }}
+{{- end }}
+
+
+{{- define "texera.lakekeeperInit.podTemplate" }}
     metadata:
       name: {{ .Release.Name }}-lakekeeper-init
       {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.lakekeeperInit.podAnnotations) }}
@@ -80,7 +93,7 @@ spec:
 {{- end }}
       containers:
         - name: lakekeeper-init
-          image: alpine:3.19
+          image: alpine:3.19.9@sha256:6baf43584bcb78f2e5847d1de515f23499913ac9f12bdf834811a3145eb11ca1
           env:
             - name: STORAGE_S3_ENDPOINT
               value: {{ include "texera.s3.endpoint" . }}
@@ -149,6 +162,16 @@ spec:
               check_status "${PROJECT_CODE}" "Default Project"
 
               echo "Step 3: Initializing warehouse '${STORAGE_ICEBERG_CATALOG_REST_WAREHOUSE_NAME}'..."
+              # This Job runs again whenever its Pod template changes (see the Job name).
+              # Creating a warehouse that exists returns 400 (storage profile overlap), not
+              # 409, so look for it first.
+              LIST_CODE=$(curl -s -o /tmp/warehouses.txt -w "%{http_code}" \
+                "${LAKEKEEPER_BASE_URI}/management/v1/warehouse?project-id=${LAKEKEEPER_PROJECT_ID}" || echo "000")
+              if [ "${LIST_CODE}" = "200" ] && grep -qF "\"name\":\"${STORAGE_ICEBERG_CATALOG_REST_WAREHOUSE_NAME}\"" /tmp/warehouses.txt; then
+                echo "Lakekeeper Warehouse already exists. Treating as success."
+                echo "Lakekeeper initialization sequence completed successfully!"
+                exit 0
+              fi
               CREATE_PAYLOAD=$(cat <<EOF
               {
                 "warehouse-name": "${STORAGE_ICEBERG_CATALOG_REST_WAREHOUSE_NAME}",

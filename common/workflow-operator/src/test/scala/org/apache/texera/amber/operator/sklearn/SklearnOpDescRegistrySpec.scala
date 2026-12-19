@@ -64,24 +64,10 @@ class SklearnOpDescRegistrySpec extends AnyFlatSpec {
     // Classifier OpDescs emit a UDFTableOperator pipeline.
     assert(code.contains("ProcessTableOperator"))
   }
-  // NOTE: the abstract base class's empty-string defaults are NOT tested here.
-  // Instantiating `SklearnClassifierOpDesc` from this spec (e.g. via
-  // `new SklearnClassifierOpDesc {}`) creates an anonymous test-package class
-  // under `org.apache.texera.amber.operator.sklearn`, which the
-  // PythonCodeRawInvalidTextSpec classpath scan then picks up as a descriptor
-  // candidate and fails on (anonymous classes have no accessible no-arg
-  // constructor). Every concrete subclass below overrides both methods, so
-  // the base default is never observable in production anyway.
 
   registerWiringSpecs(trainingEntries)(_.getImportStatements, _.getUserFriendlyModelName)
 
-  "SklearnTrainingOpDesc default" should "use empty defaults until a subclass overrides" in {
-    val base = new SklearnTrainingOpDesc()
-    assert(base.getImportStatements == "")
-    assert(base.getUserFriendlyModelName == "")
-  }
-
-  it should "embed the import statement into generatePythonCode for a concrete subclass" in {
+  "SklearnTrainingOpDesc" should "embed the import statement into generatePythonCode for a concrete subclass" in {
     val desc = new SklearnTrainingLogisticRegressionOpDesc()
     desc.target = "y"
     desc.countVectorizer = false
@@ -111,10 +97,9 @@ class SklearnOpDescRegistrySpec extends AnyFlatSpec {
       entryName: String,
       base: Class[T],
       pkg: String,
-      entries: Seq[(T, String, String)],
-      excluded: Set[Class[_]] = Set.empty
+      entries: Seq[(T, String, String)]
   ): Unit = {
-    val scanned = scanConcrete(base, pkg) -- excluded
+    val scanned = scanConcrete(base, pkg)
     val tested = entries.map(_._1.getClass).toSet[Class[_]]
     val missing = scanned.diff(tested)
     val extra = tested.diff(scanned)
@@ -137,16 +122,11 @@ class SklearnOpDescRegistrySpec extends AnyFlatSpec {
 
   "trainingEntries" should
     "cover every concrete SklearnTrainingOpDesc subclass on the classpath" in {
-    // SklearnTrainingOpDesc is itself concrete (used as a default fallback),
-    // so the scan picks it up alongside the real subclasses. Exclude it from
-    // the "concrete subclasses" comparison since it is not part of the
-    // registry being pinned.
     assertRegistryCoversConcrete(
       "trainingEntries",
       classOf[SklearnTrainingOpDesc],
       "org.apache.texera.amber.operator.sklearn.training",
-      trainingEntries,
-      excluded = Set(classOf[SklearnTrainingOpDesc])
+      trainingEntries
     )
   }
 }

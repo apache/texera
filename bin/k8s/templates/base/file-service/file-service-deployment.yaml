@@ -42,7 +42,7 @@ spec:
       {{- end }}      
       containers:
         - name: {{ .Values.fileService.name }}
-          image: {{ .Values.texera.imageRegistry }}/{{ .Values.fileService.imageName }}:{{ .Values.texera.imageTag }}
+          image: {{ include "texera.image" (dict "root" $ "name" .Values.fileService.imageName) }}
           imagePullPolicy: {{ .Values.texeraImages.pullPolicy }}
           ports:
             - containerPort: {{ .Values.fileService.service.port }}

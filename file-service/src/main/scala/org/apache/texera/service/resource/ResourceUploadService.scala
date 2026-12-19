@@ -23,7 +23,7 @@ import jakarta.ws.rs._
 import jakarta.ws.rs.core.{HttpHeaders, Response, StreamingOutput}
 import org.apache.texera.amber.core.storage.ResourceType
 import org.apache.texera.amber.core.storage.model.OnVersionedFileResource
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{Diff, VersionedFileStorageClient}
 import org.apache.texera.amber.core.storage.{DocumentFactory, FileResolver}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.SqlServer
@@ -46,7 +46,6 @@ import org.apache.texera.dao.jooq.generated.tables.records.{
 }
 import org.apache.texera.service.`type`.LakeFSFileNode
 import org.apache.texera.service.util.LakeFSExceptionHandler.withLakeFSErrorHandling
-import org.apache.texera.service.util.S3StorageClient
 import org.apache.texera.service.util.S3StorageClient.{
   MAXIMUM_NUM_OF_MULTIPART_S3_PARTS,
   MINIMUM_NUM_OF_MULTIPART_S3_PART,
@@ -56,9 +55,8 @@ import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
 import org.jooq.impl.DSL.{inline => inl}
 import org.jooq.{DSLContext, Record, Record2, Result, Table, TableField}
-import software.amazon.awssdk.services.s3.model.UploadPartResponse
 
-import java.io.{InputStream, OutputStream}
+import java.io.{ByteArrayInputStream, InputStream, OutputStream}
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -74,7 +72,7 @@ import scala.util.Try
   * Describes where a resource's files live and how its in-progress uploads are tracked.
   *
   * [[ResourceTables]] names the columns that carry identity, ownership and grants; this adds
-  * the storage side — the LakeFS repository column, the [[UploadLimits]] this type is held to,
+  * the storage side — the repository column, the [[UploadLimits]] this type is held to,
   * and the `*_upload_session` and `*_upload_session_part` tables that back resumable multipart
   * uploads. Naming them keeps one implementation of the upload engine serving every resource
   * type, so adding the next one costs a descriptor rather than another copy of the locking,
@@ -188,6 +186,8 @@ object ResourceUploadService {
       .getInstance()
       .createDSLContext()
 
+  private def storage: VersionedFileStorageClient = VersionedFileStorageClient.getInstance()
+
   /**
     * Builds the file nodes of one committed version, plus the version's total size.
     *
@@ -206,7 +206,7 @@ object ResourceUploadService {
       .fromLakeFSRepositoryCommittedObjects(
         resourceType,
         Map(
-          (ownerEmail, resourceName, versionName) -> LakeFSStorageClient
+          (ownerEmail, resourceName, versionName) -> storage
             .retrieveObjectsOfVersion(repositoryName, versionHash)
         )
       )
@@ -235,7 +235,7 @@ object ResourceUploadService {
       s: ResourceStorage[R, A, S, P]
   ): String = s"User has no access to this ${s.resource.label}"
 
-  /** Reads the LakeFS repository backing a resource, or 404s if the resource is gone. */
+  /** Reads the repository backing a resource, or 404s if the resource is gone. */
   private def repositoryNameOf[R <: Record, A <: Record, S <: Record, P <: Record](
       ctx: DSLContext,
       s: ResourceStorage[R, A, S, P],
@@ -332,7 +332,7 @@ object ResourceUploadService {
       case _ => None
     }
 
-  /** Wrap a LakeFS presigned URL in the response shape the frontend expects. */
+  /** Wrap a presigned URL in the response shape the frontend expects. */
   private def presignedResponse(
       repositoryName: String,
       commitHash: String,
@@ -341,7 +341,7 @@ object ResourceUploadService {
     val url = withLakeFSErrorHandling(
       s"generating a presigned URL for file '$filePath'"
     ) {
-      LakeFSStorageClient.getFilePresignedUrl(repositoryName, commitHash, filePath)
+      storage.getFilePresignedUrl(repositoryName, commitHash, filePath)
     }
 
     Response.ok(Map("presignedUrl" -> url)).build()
@@ -381,7 +381,7 @@ object ResourceUploadService {
     val objects = withLakeFSErrorHandling(
       s"listing files of version '$versionHash' of '$displayName'"
     ) {
-      LakeFSStorageClient.retrieveObjectsOfVersion(repositoryName, versionHash)
+      storage.retrieveObjectsOfVersion(repositoryName, versionHash)
     }
 
     if (objects.isEmpty) {
@@ -395,11 +395,11 @@ object ResourceUploadService {
           val zipOut = new ZipOutputStream(outputStream)
           try {
             objects.foreach { obj =>
-              val filePath = obj.getPath
+              val filePath = obj.path
               val file = withLakeFSErrorHandling(s"downloading file '$filePath' for the zip") {
-                LakeFSStorageClient.getFileFromRepo(repositoryName, versionHash, filePath)
+                storage.getFileFromRepo(repositoryName, versionHash, filePath)
               }
-              // The SDK saves each object to a temp file; drop it once it is in the zip.
+              // The storage saves each file to a temp file; drop it once it is in the zip.
               try {
                 zipOut.putNextEntry(new ZipEntry(filePath))
                 Files.copy(file.toPath, zipOut)
@@ -426,22 +426,15 @@ object ResourceUploadService {
       s: ResourceStorage[R, A, S, P],
       resourceId: Integer,
       uid: Integer
-  ): List[org.apache.texera.service.`type`.Diff] =
+  ): List[Diff] =
     withTransaction(context) { ctx =>
       if (!ResourceAccess.userHasReadAccess(ctx, s.resource, resourceId, uid)) {
         throw new ForbiddenException(noAccessMessage(s))
       }
       val repositoryName = repositoryNameOf(ctx, s, resourceId)
       withLakeFSErrorHandling {
-        LakeFSStorageClient.retrieveUncommittedObjects(repositoryName)
-      }.map(d =>
-        org.apache.texera.service.`type`.Diff(
-          d.getPath,
-          d.getPathType.getValue,
-          d.getType.getValue,
-          Option(d.getSizeBytes).map(_.longValue())
-        )
-      )
+        storage.retrieveUncommittedObjects(repositoryName)
+      }
     }
 
   /** Discards one staged change, restoring the file to its last committed state. */
@@ -458,7 +451,7 @@ object ResourceUploadService {
       val repositoryName = repositoryNameOf(ctx, s, resourceId)
       val filePath = URLDecoder.decode(encodedFilePath, StandardCharsets.UTF_8.name())
       withLakeFSErrorHandling(s"resetting uncommitted changes of file '$filePath'") {
-        LakeFSStorageClient.resetObjectUploadOrDeletion(repositoryName, filePath)
+        storage.resetObjectUploadOrDeletion(repositoryName, filePath)
       }
       Response.ok().build()
     }
@@ -501,9 +494,9 @@ object ResourceUploadService {
           withLakeFSErrorHandling(
             s"retrieving committed files of ${s.resource.label} $resourceId"
           ) {
-            LakeFSStorageClient
+            storage
               .retrieveObjectsOfVersion(repositoryName, hash)
-              .map(obj => obj.getPath -> obj.getSizeBytes.longValue())
+              .map(obj => obj.path -> obj.sizeBytes)
           }
         }
         .getOrElse(List.empty)
@@ -511,10 +504,10 @@ object ResourceUploadService {
       val staged = withLakeFSErrorHandling(
         s"retrieving staged files of ${s.resource.label} $resourceId"
       ) {
-        LakeFSStorageClient.retrieveUncommittedObjects(repositoryName)
+        storage.retrieveUncommittedObjects(repositoryName)
       }
-        .filterNot(diff => Option(diff.getType).exists(_.getValue.equalsIgnoreCase("removed")))
-        .flatMap(diff => Option(diff.getSizeBytes).map(size => diff.getPath -> size.longValue()))
+        .filterNot(diff => Diff.Removed.equalsIgnoreCase(diff.diffType))
+        .flatMap(diff => diff.sizeBytes.map(size => diff.path -> size))
 
       val existing = (committed ++ staged).toMap
       val matches = requested
@@ -545,7 +538,7 @@ object ResourceUploadService {
       withLakeFSErrorHandling(
         s"deleting file '$filePath' from the ${s.resource.label} repository"
       ) {
-        LakeFSStorageClient.deleteObject(repositoryName, filePath)
+        storage.deleteObject(repositoryName, filePath)
       }
 
       Response.ok().build()
@@ -593,18 +586,16 @@ object ResourceUploadService {
           ) // “+1” for the last (possibly small) part
           .getOrElse(MAXIMUM_NUM_OF_MULTIPART_S3_PARTS)
 
-        // ---------- ask LakeFS for presigned URLs ----------
-        val presign = LakeFSStorageClient
-          .initiatePresignedMultipartUploads(repoName, filePath, expectedParts)
-        uploadId = presign.getUploadId
-        val presignedUrls = presign.getPresignedUrls.asScala.iterator
-        physicalAddress = presign.getPhysicalAddress
+        // ---------- start the multipart upload ----------
+        val upload = storage.initiateMultipartUpload(repoName, filePath, expectedParts)
+        uploadId = upload.uploadId
+        physicalAddress = upload.physicalAddress
 
         // ---------- stream & upload parts ----------
         /*
         1. Reads the input stream in chunks of 'partSize' bytes by stacking them in a buffer
-        2. Uploads each chunk (part) using a presigned URL
-        3. Tracks each part number and ETag returned from S3
+        2. Uploads each chunk (part) to the storage
+        3. Tracks each part number and the ETag the storage returned for it
         4. After all parts are uploaded, completes the multipart upload
          */
         val buf = new Array[Byte](partSize.toInt)
@@ -614,10 +605,23 @@ object ResourceUploadService {
 
         @inline def flush(): Unit = {
           if (buffered == 0) return
-          if (!presignedUrls.hasNext)
-            throw new WebApplicationException("Ran out of presigned part URLs – ask for more parts")
+          if (partNumber > expectedParts)
+            throw new WebApplicationException(
+              s"The file needs more than the $expectedParts parts the upload was started with"
+            )
 
-          val etag = LakeFSStorageClient.put(buf, buffered, presignedUrls.next(), partNumber)
+          val etag = storage.uploadPart(
+            uploadId,
+            physicalAddress,
+            partNumber,
+            new ByteArrayInputStream(buf, 0, buffered),
+            buffered.toLong
+          )
+          if (etag.isEmpty)
+            throw new WebApplicationException(
+              s"Missing ETag returned from S3 for part $partNumber",
+              Response.Status.INTERNAL_SERVER_ERROR
+            )
           completedParts += ((partNumber, etag))
           partNumber += 1
           buffered = 0
@@ -634,7 +638,7 @@ object ResourceUploadService {
 
         // ---------- complete upload ----------
         withLakeFSErrorHandling(s"completing the multipart upload of file '$filePath'") {
-          LakeFSStorageClient.completePresignedMultipartUploads(
+          storage.completeMultipartUpload(
             repoName,
             filePath,
             uploadId,
@@ -650,7 +654,7 @@ object ResourceUploadService {
         if (repoName != null && filePath != null && uploadId != null && physicalAddress != null) {
           // best-effort cleanup; never let an abort failure mask the original error
           try {
-            LakeFSStorageClient.abortPresignedMultipartUploads(
+            storage.abortMultipartUpload(
               repoName,
               filePath,
               uploadId,
@@ -815,7 +819,7 @@ object ResourceUploadService {
               .execute()
 
             try {
-              LakeFSStorageClient.abortPresignedMultipartUploads(
+              storage.abortMultipartUpload(
                 repositoryName,
                 filePath,
                 session.get(s.sessionUploadId),
@@ -838,16 +842,16 @@ object ResourceUploadService {
       }
 
       if (session == null) {
-        val presign = withLakeFSErrorHandling {
-          LakeFSStorageClient.initiatePresignedMultipartUploads(
+        val upload = withLakeFSErrorHandling {
+          storage.initiateMultipartUpload(
             repositoryName,
             filePath,
             computedNumParts
           )
         }
 
-        val uploadIdStr = presign.getUploadId
-        val physicalAddr = presign.getPhysicalAddress
+        val uploadIdStr = upload.uploadId
+        val physicalAddr = upload.physicalAddress
 
         try {
           val rowsInserted = ctx
@@ -897,7 +901,7 @@ object ResourceUploadService {
               .fetchOne()
           } else {
             try {
-              LakeFSStorageClient.abortPresignedMultipartUploads(
+              storage.abortMultipartUpload(
                 repositoryName,
                 filePath,
                 uploadIdStr,
@@ -918,7 +922,7 @@ object ResourceUploadService {
         } catch {
           case e: Exception =>
             try {
-              LakeFSStorageClient.abortPresignedMultipartUploads(
+              storage.abortMultipartUpload(
                 repositoryName,
                 filePath,
                 uploadIdStr,
@@ -1102,8 +1106,8 @@ object ResourceUploadService {
           )
           .toList
 
-      val objectStats = withLakeFSErrorHandling {
-        LakeFSStorageClient.completePresignedMultipartUploads(
+      val uploadedFile = withLakeFSErrorHandling {
+        storage.completeMultipartUpload(
           repositoryName,
           filePath,
           uploadId,
@@ -1113,8 +1117,7 @@ object ResourceUploadService {
       }
 
       // FINAL SERVER-SIDE SIZE CHECK (do not rely on init)
-      val actualSizeBytes =
-        Option(objectStats.getSizeBytes).map(_.longValue()).getOrElse(-1L)
+      val actualSizeBytes = uploadedFile.sizeBytes
 
       if (actualSizeBytes <= 0L) {
         throw new WebApplicationException(
@@ -1128,7 +1131,7 @@ object ResourceUploadService {
 
       if (tooLarge) {
         try {
-          LakeFSStorageClient.resetObjectUploadOrDeletion(repositoryName, filePath)
+          storage.resetObjectUploadOrDeletion(repositoryName, filePath)
         } catch {
           case _: Throwable => ()
         }
@@ -1156,7 +1159,7 @@ object ResourceUploadService {
         .ok(
           Map(
             "message" -> "Multipart upload completed successfully",
-            "filePath" -> objectStats.getPath
+            "filePath" -> uploadedFile.path
           )
         )
         .build()
@@ -1226,7 +1229,7 @@ object ResourceUploadService {
     }
 
     withLakeFSErrorHandling {
-      LakeFSStorageClient.abortPresignedMultipartUploads(repoName, filePath, uploadId, physicalAddr)
+      storage.abortMultipartUpload(repoName, filePath, uploadId, physicalAddr)
     }
 
     Response.ok(Map("message" -> "Multipart upload aborted successfully")).build()
@@ -1354,15 +1357,6 @@ object ResourceUploadService {
       }
 
       val uploadId = session.get(s.sessionUploadId)
-      val (bucket, key) =
-        try LakeFSStorageClient.parsePhysicalAddress(physicalAddr)
-        catch {
-          case e: IllegalArgumentException =>
-            throw new WebApplicationException(
-              s"Upload session has invalid physicalAddress. Restart the upload. (${e.getMessage})",
-              Response.Status.INTERNAL_SERVER_ERROR
-            )
-        }
 
       // Per-part lock: if another request is streaming the same part, fail fast.
       val partRow =
@@ -1399,18 +1393,17 @@ object ResourceUploadService {
       // Idempotency: if ETag already set, accept the retry quickly.
       val existing = Option(partRow.get(s.partEtag)).map(_.trim).getOrElse("")
       if (existing.isEmpty) {
-        // Stream to S3 while holding the part lock (prevents concurrent streams for same part)
-        val response: UploadPartResponse =
-          S3StorageClient.uploadPartWithRequest(
-            bucket = bucket,
-            key = key,
-            uploadId = uploadId,
-            partNumber = partNumber,
-            inputStream = partStream,
-            contentLength = Some(contentLength)
-          )
-
-        val etagClean = Option(response.eTag()).map(_.replace("\"", "")).map(_.trim).getOrElse("")
+        // Stream to the storage while holding the part lock (prevents concurrent streams for
+        // the same part)
+        val etagClean =
+          try storage.uploadPart(uploadId, physicalAddr, partNumber, partStream, contentLength)
+          catch {
+            case e: IllegalArgumentException =>
+              throw new WebApplicationException(
+                s"Upload session has invalid physicalAddress. Restart the upload. (${e.getMessage})",
+                Response.Status.INTERNAL_SERVER_ERROR
+              )
+          }
         if (etagClean.isEmpty) {
           throw new WebApplicationException(
             s"Missing ETag returned from S3 for part $partNumber",

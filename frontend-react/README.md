@@ -71,6 +71,12 @@ If Texera runs at another address, pass it as `TEXERA_URL`:
 TEXERA_URL=http://localhost:8080 yarn dev
 ```
 
+## In a deployment
+
+A deployed Texera can serve the built React pages itself, at `/experimental` on the same address as the Angular frontend. This is off by default, and `/experimental` then answers 404.
+
+To turn it on, set `WEB_SERVER_EXPERIMENTAL_FRONTEND_ENABLED=true` for the Dashboard Service (`TexeraWebApplication`) and restart it. The service reads the build from `../../frontend-react/dist`, relative to the folder it runs in.
+
 ## Add a page
 
 Create a file in `src/routes/`. Its name is the page's address: `src/routes/datasets.tsx` is the page at `/experimental/datasets`.
