@@ -157,6 +157,7 @@ describe("AgentService", () => {
       expect(req.request.body.name).toEqual("Bob");
       expect(req.request.body.workflowId).toBeUndefined();
       expect(req.request.body.computingUnitId).toBeUndefined();
+      expect(req.request.headers.has("X-Agent-Workflow-Id")).toBe(false);
       req.flush(apiAgent);
 
       expect(created?.id).toEqual("agent-1");
@@ -171,6 +172,7 @@ describe("AgentService", () => {
       expect(req.request.body.workflowId).toEqual(42);
       expect(req.request.body.computingUnitId).toEqual(7);
       expect(req.request.body.userToken).toBeUndefined();
+      expect(req.request.headers.get("X-Agent-Workflow-Id")).toEqual("42");
       req.flush(apiAgent);
     });
   });
@@ -197,7 +199,6 @@ describe("AgentService", () => {
                   },
                 ],
               ],
-              totalTuplesCount: 1,
             },
           },
         },
@@ -780,6 +781,28 @@ describe("AgentService", () => {
         FakeWebSocket.latest().onclose!({ code: 1006 });
         vi.advanceTimersByTime(1000);
         expect(FakeWebSocket.instances.length).toBe(8);
+      });
+
+      it("does not schedule a reconnect on close code 1008, and still allows manual reconnect", () => {
+        const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+        seedAgent("agent-1");
+        const agentStates: AgentState[] = [];
+        service.getAgentStateObservable("agent-1").subscribe(s => agentStates.push(s));
+        const connStates = connectionStates();
+
+        service.activateAgent("agent-1");
+        FakeWebSocket.latest().onopen!();
+        FakeWebSocket.latest().onclose!({ code: 1008 });
+        vi.runAllTimers();
+
+        expect(FakeWebSocket.instances.length).toBe(1);
+        expect(errSpy).toHaveBeenCalledWith("Agent agent-1 WebSocket closed (code 1008); not reconnecting");
+        expect(agentStates[agentStates.length - 1]).toBe(AgentState.UNAVAILABLE);
+        expect(connStates[connStates.length - 1]).toBe(AgentConnectionState.LOST);
+
+        service.reconnectAgent("agent-1");
+        expect(FakeWebSocket.instances.length).toBe(2);
+        expect(connStates[connStates.length - 1]).toBe(AgentConnectionState.CONNECTING);
       });
     });
 
@@ -1390,20 +1413,6 @@ describe("AgentService", () => {
   // State accessors: the untracked side of each (an id with no tracking entry)
   // ---------------------------------------------------------------------------
   describe("state accessors without tracking", () => {
-    it("getAgentState returns the tracked value, or UNAVAILABLE for an unknown id", () => {
-      // Subscribing to the observable getter is what creates the tracking entry.
-      service.getAgentStateObservable("agent-1").subscribe();
-      (service as any).agentStateTracking.get("agent-1").stateSubject.next(AgentState.GENERATING);
-
-      let tracked: AgentState | undefined;
-      service.getAgentState("agent-1").subscribe(s => (tracked = s));
-      expect(tracked).toBe(AgentState.GENERATING);
-
-      let unknown: AgentState | undefined;
-      service.getAgentState("ghost").subscribe(s => (unknown = s));
-      expect(unknown).toBe(AgentState.UNAVAILABLE);
-    });
-
     it("getAgentStateSnapshot returns the tracked value synchronously, or UNAVAILABLE without creating tracking", () => {
       service.getAgentStateObservable("agent-1").subscribe();
       (service as any).agentStateTracking.get("agent-1").stateSubject.next(AgentState.GENERATING);

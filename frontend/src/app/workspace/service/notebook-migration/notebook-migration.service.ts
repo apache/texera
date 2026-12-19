@@ -47,14 +47,10 @@ import { v4 as uuidv4 } from "uuid";
 
 interface LiteLLMModel {
   id: string;
-  object: string;
-  created: number;
-  owned_by: string;
 }
 
 interface LiteLLMModelsResponse {
   data: LiteLLMModel[];
-  object: string;
 }
 
 export interface MappingContent {

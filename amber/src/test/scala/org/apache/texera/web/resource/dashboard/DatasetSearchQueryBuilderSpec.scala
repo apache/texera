@@ -546,7 +546,7 @@ class DatasetSearchQueryBuilderSpec
 
   it should "drop the row entirely when lakeFS rejects the repository" in {
     // No `requireStub()`: a 404 from the stub, a 404 from a real lakeFS and a refused connection all
-    // arrive as io.lakefs.clients.sdk.ApiException, so this holds however the port is occupied.
+    // arrive as VersionedFileStorageException, so this holds however the port is occupied.
     //
     // The null is load-bearing. DashboardResource filters these rows out and raises `hasMismatch`
     // from them; without it a dataset whose repository is gone is shown to the user as 0 bytes.

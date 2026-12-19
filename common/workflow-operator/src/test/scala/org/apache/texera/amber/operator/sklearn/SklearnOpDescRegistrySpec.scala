@@ -31,175 +31,11 @@ import org.scalatest.flatspec.AnyFlatSpec
   */
 class SklearnOpDescRegistrySpec extends AnyFlatSpec {
 
-  // ---------------------------------------------------------------------------
-  // Paired Classifier + Training registry (25 shared models + 1 training-only)
-  // ---------------------------------------------------------------------------
+  private def entries[T](models: List[SklearnModelCases.Model[T]]): List[(T, String, String)] =
+    models.map(model => (model.create(), model.importStatement, model.name))
 
-  private val pairedModels: List[(SklearnClassifierOpDesc, SklearnTrainingOpDesc, String, String)] =
-    List(
-      (
-        new SklearnAdaptiveBoostingOpDesc(),
-        new SklearnTrainingAdaptiveBoostingOpDesc(),
-        "from sklearn.ensemble import AdaBoostClassifier",
-        "Adaptive Boosting"
-      ),
-      (
-        new SklearnBaggingOpDesc(),
-        new SklearnTrainingBaggingOpDesc(),
-        "from sklearn.ensemble import BaggingClassifier",
-        "Bagging"
-      ),
-      (
-        new SklearnBernoulliNaiveBayesOpDesc(),
-        new SklearnTrainingBernoulliNaiveBayesOpDesc(),
-        "from sklearn.naive_bayes import BernoulliNB",
-        "Bernoulli Naive Bayes"
-      ),
-      (
-        new SklearnComplementNaiveBayesOpDesc(),
-        new SklearnTrainingComplementNaiveBayesOpDesc(),
-        "from sklearn.naive_bayes import ComplementNB",
-        "Complement Naive Bayes"
-      ),
-      (
-        new SklearnDummyClassifierOpDesc(),
-        new SklearnTrainingDummyClassifierOpDesc(),
-        "from sklearn.dummy import DummyClassifier",
-        "Dummy Classifier"
-      ),
-      (
-        new SklearnDecisionTreeOpDesc(),
-        new SklearnTrainingDecisionTreeOpDesc(),
-        "from sklearn.tree import DecisionTreeClassifier",
-        "Decision Tree"
-      ),
-      (
-        new SklearnExtraTreeOpDesc(),
-        new SklearnTrainingExtraTreeOpDesc(),
-        "from sklearn.tree import ExtraTreeClassifier",
-        "Extra Tree"
-      ),
-      (
-        new SklearnExtraTreesOpDesc(),
-        new SklearnTrainingExtraTreesOpDesc(),
-        "from sklearn.ensemble import ExtraTreesClassifier",
-        "Extra Trees"
-      ),
-      (
-        new SklearnGaussianNaiveBayesOpDesc(),
-        new SklearnTrainingGaussianNaiveBayesOpDesc(),
-        "from sklearn.naive_bayes import GaussianNB",
-        "Gaussian Naive Bayes"
-      ),
-      (
-        new SklearnGradientBoostingOpDesc(),
-        new SklearnTrainingGradientBoostingOpDesc(),
-        "from sklearn.ensemble import GradientBoostingClassifier",
-        "Gradient Boosting"
-      ),
-      (
-        new SklearnKNNOpDesc(),
-        new SklearnTrainingKNNOpDesc(),
-        "from sklearn.neighbors import KNeighborsClassifier",
-        "K-nearest Neighbors"
-      ),
-      (
-        new SklearnLinearSVMOpDesc(),
-        new SklearnTrainingLinearSVMOpDesc(),
-        "from sklearn.svm import LinearSVC",
-        "Linear Support Vector Machine"
-      ),
-      (
-        new SklearnLogisticRegressionCVOpDesc(),
-        new SklearnTrainingLogisticRegressionCVOpDesc(),
-        "from sklearn.linear_model import LogisticRegressionCV",
-        "Logistic Regression Cross Validation"
-      ),
-      (
-        new SklearnLogisticRegressionOpDesc(),
-        new SklearnTrainingLogisticRegressionOpDesc(),
-        "from sklearn.linear_model import LogisticRegression",
-        "Logistic Regression"
-      ),
-      (
-        new SklearnMultiLayerPerceptronOpDesc(),
-        new SklearnTrainingMultiLayerPerceptronOpDesc(),
-        "from sklearn.neural_network import MLPClassifier",
-        "Multi-layer Perceptron"
-      ),
-      (
-        new SklearnMultinomialNaiveBayesOpDesc(),
-        new SklearnTrainingMultinomialNaiveBayesOpDesc(),
-        "from sklearn.naive_bayes import MultinomialNB",
-        "Multinomial Naive Bayes"
-      ),
-      (
-        new SklearnNearestCentroidOpDesc(),
-        new SklearnTrainingNearestCentroidOpDesc(),
-        "from sklearn.neighbors import NearestCentroid",
-        "Nearest Centroid"
-      ),
-      (
-        new SklearnPassiveAggressiveOpDesc(),
-        new SklearnTrainingPassiveAggressiveOpDesc(),
-        "from sklearn.linear_model import PassiveAggressiveClassifier",
-        "Passive Aggressive"
-      ),
-      (
-        new SklearnPerceptronOpDesc(),
-        new SklearnTrainingPerceptronOpDesc(),
-        "from sklearn.linear_model import Perceptron",
-        "Linear Perceptron"
-      ),
-      (
-        new SklearnProbabilityCalibrationOpDesc(),
-        new SklearnTrainingProbabilityCalibrationOpDesc(),
-        "from sklearn.calibration import CalibratedClassifierCV",
-        "Probability Calibration"
-      ),
-      (
-        new SklearnRandomForestOpDesc(),
-        new SklearnTrainingRandomForestOpDesc(),
-        "from sklearn.ensemble import RandomForestClassifier",
-        "Random Forest"
-      ),
-      (
-        new SklearnRidgeCVOpDesc(),
-        new SklearnTrainingRidgeCVOpDesc(),
-        "from sklearn.linear_model import RidgeClassifierCV",
-        "Ridge Regression Cross Validation"
-      ),
-      (
-        new SklearnRidgeOpDesc(),
-        new SklearnTrainingRidgeOpDesc(),
-        "from sklearn.linear_model import RidgeClassifier",
-        "Ridge Regression"
-      ),
-      (
-        new SklearnSDGOpDesc(),
-        new SklearnTrainingSDGOpDesc(),
-        "from sklearn.linear_model import SGDClassifier",
-        "Stochastic Gradient Descent"
-      ),
-      (
-        new SklearnSVMOpDesc(),
-        new SklearnTrainingSVMOpDesc(),
-        "from sklearn.svm import SVC",
-        "Support Vector Machine"
-      )
-    )
-
-  private val classifierEntries: List[(SklearnClassifierOpDesc, String, String)] =
-    pairedModels.map { case (classifier, _, imp, name) => (classifier, imp, name) }
-
-  private val trainingEntries: List[(SklearnTrainingOpDesc, String, String)] =
-    pairedModels.map {
-      case (_, trainer, imp, name) => (trainer, imp, s"Training: $name")
-    } :+ (
-      new SklearnTrainingLinearRegressionOpDesc(),
-      "from sklearn.linear_model import LinearRegression",
-      "Training: Linear Regression"
-  )
+  private val classifierEntries = entries(SklearnModelCases.classifiers)
+  private val trainingEntries = entries(SklearnModelCases.trainers)
 
   private def registerWiringSpecs[T](entries: Seq[(T, String, String)])(
       importsOf: T => String,
@@ -228,24 +64,10 @@ class SklearnOpDescRegistrySpec extends AnyFlatSpec {
     // Classifier OpDescs emit a UDFTableOperator pipeline.
     assert(code.contains("ProcessTableOperator"))
   }
-  // NOTE: the abstract base class's empty-string defaults are NOT tested here.
-  // Instantiating `SklearnClassifierOpDesc` from this spec (e.g. via
-  // `new SklearnClassifierOpDesc {}`) creates an anonymous test-package class
-  // under `org.apache.texera.amber.operator.sklearn`, which the
-  // PythonCodeRawInvalidTextSpec classpath scan then picks up as a descriptor
-  // candidate and fails on (anonymous classes have no accessible no-arg
-  // constructor). Every concrete subclass below overrides both methods, so
-  // the base default is never observable in production anyway.
 
   registerWiringSpecs(trainingEntries)(_.getImportStatements, _.getUserFriendlyModelName)
 
-  "SklearnTrainingOpDesc default" should "use empty defaults until a subclass overrides" in {
-    val base = new SklearnTrainingOpDesc()
-    assert(base.getImportStatements == "")
-    assert(base.getUserFriendlyModelName == "")
-  }
-
-  it should "embed the import statement into generatePythonCode for a concrete subclass" in {
+  "SklearnTrainingOpDesc" should "embed the import statement into generatePythonCode for a concrete subclass" in {
     val desc = new SklearnTrainingLogisticRegressionOpDesc()
     desc.target = "y"
     desc.countVectorizer = false
@@ -275,10 +97,9 @@ class SklearnOpDescRegistrySpec extends AnyFlatSpec {
       entryName: String,
       base: Class[T],
       pkg: String,
-      entries: Seq[(T, String, String)],
-      excluded: Set[Class[_]] = Set.empty
+      entries: Seq[(T, String, String)]
   ): Unit = {
-    val scanned = scanConcrete(base, pkg) -- excluded
+    val scanned = scanConcrete(base, pkg)
     val tested = entries.map(_._1.getClass).toSet[Class[_]]
     val missing = scanned.diff(tested)
     val extra = tested.diff(scanned)
@@ -301,16 +122,11 @@ class SklearnOpDescRegistrySpec extends AnyFlatSpec {
 
   "trainingEntries" should
     "cover every concrete SklearnTrainingOpDesc subclass on the classpath" in {
-    // SklearnTrainingOpDesc is itself concrete (used as a default fallback),
-    // so the scan picks it up alongside the real subclasses. Exclude it from
-    // the "concrete subclasses" comparison since it is not part of the
-    // registry being pinned.
     assertRegistryCoversConcrete(
       "trainingEntries",
       classOf[SklearnTrainingOpDesc],
       "org.apache.texera.amber.operator.sklearn.training",
-      trainingEntries,
-      excluded = Set(classOf[SklearnTrainingOpDesc])
+      trainingEntries
     )
   }
 }

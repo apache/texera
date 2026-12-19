@@ -62,6 +62,18 @@ NO_REPLY_COMMAND_ID = -1
 STATE_VERSION = 17
 
 
+def _handler_with(is_source, state_manager, input_manager, queue):
+    context = SimpleNamespace(
+        executor_manager=SimpleNamespace(executor=SimpleNamespace(is_source=is_source)),
+        state_manager=state_manager,
+        input_manager=input_manager,
+        input_queue=queue,
+        worker_id=WORKER_ID,
+        current_input_channel_id=None,
+    )
+    return StartWorkerHandler(context)
+
+
 def _build_handler(
     is_source: bool, mat_reader_threads: Optional[dict] = None
 ) -> StartWorkerHandler:
@@ -77,15 +89,7 @@ def _build_handler(
     input_manager.get_input_port_mat_reader_threads.return_value = (
         {} if mat_reader_threads is None else mat_reader_threads
     )
-    context = SimpleNamespace(
-        executor_manager=SimpleNamespace(executor=SimpleNamespace(is_source=is_source)),
-        state_manager=state_manager,
-        input_manager=input_manager,
-        input_queue=InternalQueue(),
-        worker_id=WORKER_ID,
-        current_input_channel_id=None,
-    )
-    return StartWorkerHandler(context)
+    return _handler_with(is_source, state_manager, input_manager, InternalQueue())
 
 
 def _build_real_handler(
@@ -97,17 +101,18 @@ def _build_real_handler(
     constructs them. The non-source branches pass an InputManager double, since
     there is no public way to make a real one report reader threads."""
     queue = InternalQueue()
-    context = SimpleNamespace(
-        executor_manager=SimpleNamespace(executor=SimpleNamespace(is_source=is_source)),
-        state_manager=StateManager(WORKER_STATE_TRANSITIONS, initial_state),
-        input_manager=(
-            InputManager(WORKER_ID, queue) if input_manager is None else input_manager
-        ),
-        input_queue=queue,
-        worker_id=WORKER_ID,
-        current_input_channel_id=None,
+    return _handler_with(
+        is_source,
+        StateManager(WORKER_STATE_TRANSITIONS, initial_state),
+        InputManager(WORKER_ID, queue) if input_manager is None else input_manager,
+        queue,
     )
-    return StartWorkerHandler(context)
+
+
+def _ready_non_source(reader_threads):
+    input_manager = MagicMock(spec=InputManager)
+    input_manager.get_input_port_mat_reader_threads.return_value = reader_threads
+    return _build_real_handler(False, WorkerState.READY, input_manager)
 
 
 def _drain(queue: InternalQueue) -> list:
@@ -134,6 +139,11 @@ class TestStartWorkerHandler:
         return _build_handler(is_source=True)
 
     @pytest.fixture
+    def started_source(self, source_handler):
+        asyncio.run(source_handler.start_worker(EmptyRequest()))
+        return source_handler
+
+    @pytest.fixture
     def mat_reader_handler(self):
         return _build_handler(
             is_source=False,
@@ -146,49 +156,43 @@ class TestStartWorkerHandler:
 
     # --- source branch ---------------------------------------------------
 
-    def test_source_transits_to_running(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
-        source_handler.context.state_manager.transit_to.assert_called_once_with(
+    def test_source_transits_to_running(self, started_source):
+        started_source.context.state_manager.transit_to.assert_called_once_with(
             WorkerState.RUNNING
         )
 
-    def test_source_adds_the_synthetic_input_port(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
+    def test_source_adds_the_synthetic_input_port(self, started_source):
         # A source has no declared input port, so port 0 is created empty just
         # to give the starter channel somewhere to attach.
-        source_handler.context.input_manager.add_input_port.assert_called_once_with(
+        started_source.context.input_manager.add_input_port.assert_called_once_with(
             port_id=PortIdentity(0, False),
             schema=Schema(),
             storage_uris=[],
             partitionings=[],
         )
 
-    def test_source_registers_the_starter_channel_on_port_zero(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
-        source_handler.context.input_manager.register_input.assert_called_once_with(
+    def test_source_registers_the_starter_channel_on_port_zero(self, started_source):
+        started_source.context.input_manager.register_input.assert_called_once_with(
             SOURCE_STARTER_CHANNEL, PortIdentity(0, False)
         )
 
     def test_source_creates_the_port_before_registering_the_channel(
-        self, source_handler
+        self, started_source
     ):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
         # register_input ends with `self._ports[port_id].add_channel(...)`, so
         # the port has to exist first; doing these two in the other order
         # raises KeyError on a real InputManager.
-        calls = [name for name, _, _ in source_handler.context.input_manager.mock_calls]
+        calls = [name for name, _, _ in started_source.context.input_manager.mock_calls]
         assert calls.index("add_input_port") < calls.index("register_input")
 
-    def test_source_sets_current_input_channel_id(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
+    def test_source_sets_current_input_channel_id(self, started_source):
         # The main loop reads current_input_channel_id while processing the
         # markers below, so it must already point at the starter channel.
-        assert source_handler.context.current_input_channel_id == SOURCE_STARTER_CHANNEL
+        assert started_source.context.current_input_channel_id == SOURCE_STARTER_CHANNEL
 
     @pytest.mark.timeout(2)
-    def test_source_enqueues_start_channel_then_end_channel(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
-        elements = _drain(source_handler.context.input_queue)
+    def test_source_enqueues_start_channel_then_end_channel(self, started_source):
+        elements = _drain(started_source.context.input_queue)
 
         # The whole point of the source branch: a StartChannel marker that is
         # not alignment-gated, immediately followed by a port-aligned
@@ -215,30 +219,27 @@ class TestStartWorkerHandler:
         ]
 
     @pytest.mark.timeout(2)
-    def test_source_markers_carry_an_empty_scope(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
+    def test_source_markers_carry_an_empty_scope(self, started_source):
         # A self-addressed marker propagates nowhere, so the scope stays empty.
         assert [
-            e.payload.scope for e in _drain(source_handler.context.input_queue)
+            e.payload.scope for e in _drain(started_source.context.input_queue)
         ] == [
             [],
             [],
         ]
 
     @pytest.mark.timeout(2)
-    def test_source_markers_carry_an_unwrappable_empty_request(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
+    def test_source_markers_carry_an_unwrappable_empty_request(self, started_source):
         # AsyncRpcServer unwraps the payload with get_one_of before dispatching.
         # Leaving the oneof unset delivers None to the StartChannel/EndChannel
         # handlers, and betterproto's __eq__ cannot see the difference — so the
         # request has to be checked through the same unwrapping the server does.
-        for element in _drain(source_handler.context.input_queue):
+        for element in _drain(started_source.context.input_queue):
             (command,) = element.payload.command_mapping.values()
             assert get_one_of(command.command) == EmptyRequest()
 
-    def test_source_does_not_start_mat_reader_threads(self, source_handler):
-        asyncio.run(source_handler.start_worker(EmptyRequest()))
-        input_manager = source_handler.context.input_manager
+    def test_source_does_not_start_mat_reader_threads(self, started_source):
+        input_manager = started_source.context.input_manager
         input_manager.start_input_port_mat_reader_threads.assert_not_called()
 
     def test_source_branch_is_checked_before_the_mat_reader_branch(self):
@@ -404,19 +405,11 @@ class TestStartWorkerHandler:
         # outside, as a worker still READY at version 0. Reading a materialized
         # port does not start the worker -- the main loop transitions on the
         # first arriving tuple instead.
-        input_manager = MagicMock(spec=InputManager)
-        input_manager.get_input_port_mat_reader_threads.return_value = {
-            PortIdentity(0, False): [MagicMock()]
-        }
-        handler = _build_real_handler(
-            is_source=False,
-            initial_state=WorkerState.READY,
-            input_manager=input_manager,
-        )
+        handler = _ready_non_source({PortIdentity(0, False): [MagicMock()]})
 
         result = asyncio.run(handler.start_worker(EmptyRequest()))
 
-        input_manager.start_input_port_mat_reader_threads.assert_called_once_with()
+        handler.context.input_manager.start_input_port_mat_reader_threads.assert_called_once_with()
         assert result == WorkerStateResponse(WorkerState.READY, state_version=0)
         assert handler.context.input_queue.size() == 0
         assert handler.context.current_input_channel_id is None
@@ -427,13 +420,7 @@ class TestStartWorkerHandler:
         # it. A real StateManager -- unlike a mock returning a constant -- makes
         # a hoisted or stale read observable, since PAUSED at version 1 can only
         # come from the live clock.
-        input_manager = MagicMock(spec=InputManager)
-        input_manager.get_input_port_mat_reader_threads.return_value = {}
-        handler = _build_real_handler(
-            is_source=False,
-            initial_state=WorkerState.READY,
-            input_manager=input_manager,
-        )
+        handler = _ready_non_source({})
         handler.context.state_manager.transit_to(WorkerState.PAUSED)
 
         result = asyncio.run(handler.start_worker(EmptyRequest()))

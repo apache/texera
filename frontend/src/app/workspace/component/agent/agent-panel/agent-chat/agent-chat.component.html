@@ -290,110 +290,28 @@
       <!-- Parameters Tab -->
       <nz-tab nzTitle="Parameters">
         <div class="settings-section">
+          @for (setting of numericSettings; track setting.key) {
           <div class="settings-param-item">
-            <label class="settings-param-label">Max Operator Result Character Limit</label>
+            <label class="settings-param-label">{{ setting.label }}</label>
             <div class="settings-param-input">
               <nz-input-number
-                [(ngModel)]="settingsMaxCharLimit"
-                [nzMin]="1000"
-                [nzMax]="100000"
-                [nzStep]="1000"
+                [(ngModel)]="setting.value"
+                [nzMin]="setting.min"
+                [nzMax]="setting.max"
+                [nzStep]="setting.step"
                 nzSize="small"
                 style="width: 120px"></nz-input-number>
               <button
                 nz-button
                 nzType="primary"
                 nzSize="small"
-                (click)="saveMaxCharLimit()">
+                (click)="saveNumericSetting(setting)">
                 Save
               </button>
-              <span class="settings-param-hint">Max characters for operator results (uses symmetric truncation)</span>
+              <span class="settings-param-hint">{{ setting.hint }}</span>
             </div>
           </div>
-
-          <div class="settings-param-item">
-            <label class="settings-param-label">Max Cell Character Limit</label>
-            <div class="settings-param-input">
-              <nz-input-number
-                [(ngModel)]="settingsMaxCellCharLimit"
-                [nzMin]="100"
-                [nzMax]="20000"
-                [nzStep]="100"
-                nzSize="small"
-                style="width: 120px"></nz-input-number>
-              <button
-                nz-button
-                nzType="primary"
-                nzSize="small"
-                (click)="saveMaxCellCharLimit()">
-                Save
-              </button>
-              <span class="settings-param-hint">Max characters per cell - truncates large cell values</span>
-            </div>
-          </div>
-
-          <div class="settings-param-item">
-            <label class="settings-param-label">Tool Execution Timeout (seconds)</label>
-            <div class="settings-param-input">
-              <nz-input-number
-                [(ngModel)]="settingsToolTimeoutSeconds"
-                [nzMin]="1"
-                [nzMax]="600"
-                [nzStep]="10"
-                nzSize="small"
-                style="width: 120px"></nz-input-number>
-              <button
-                nz-button
-                nzType="primary"
-                nzSize="small"
-                (click)="saveToolTimeout()">
-                Save
-              </button>
-              <span class="settings-param-hint">Max time for individual tool execution (1-600 seconds)</span>
-            </div>
-          </div>
-
-          <div class="settings-param-item">
-            <label class="settings-param-label">Workflow Execution Timeout (minutes)</label>
-            <div class="settings-param-input">
-              <nz-input-number
-                [(ngModel)]="settingsExecutionTimeoutMinutes"
-                [nzMin]="1"
-                [nzMax]="60"
-                [nzStep]="1"
-                nzSize="small"
-                style="width: 120px"></nz-input-number>
-              <button
-                nz-button
-                nzType="primary"
-                nzSize="small"
-                (click)="saveExecutionTimeout()">
-                Save
-              </button>
-              <span class="settings-param-hint">Max time for workflow execution (1-60 minutes)</span>
-            </div>
-          </div>
-
-          <div class="settings-param-item">
-            <label class="settings-param-label">Max Steps per Message</label>
-            <div class="settings-param-input">
-              <nz-input-number
-                [(ngModel)]="settingsMaxSteps"
-                [nzMin]="1"
-                [nzMax]="50"
-                [nzStep]="1"
-                nzSize="small"
-                style="width: 120px"></nz-input-number>
-              <button
-                nz-button
-                nzType="primary"
-                nzSize="small"
-                (click)="saveMaxSteps()">
-                Save
-              </button>
-              <span class="settings-param-hint">Maximum reasoning/tool steps per message (1-50)</span>
-            </div>
-          </div>
+          }
         </div>
       </nz-tab>
     </nz-tabs>

@@ -89,7 +89,7 @@ function distanceBetween(a: joint.g.Rect, b: joint.g.Rect): number {
 /**
  *
  * WorkflowActionService exposes functions (actions) to modify the workflow graph model of Texera,
- *  such as addOperator, deleteOperator, addLink, deleteLink, etc.
+ *  such as addOperator, deleteOperator, addLink, deleteLinkWithID, etc.
  *
  * WorkflowActionService bundles a series of steps into atomic actions, like adding an operator and its outgoing link.
  *  It also checks the validity of these actions, for example, throws an error if deleting a nonsexist operator.
@@ -739,16 +739,6 @@ export class WorkflowActionService implements OnDestroy {
     this.texeraGraph.assertLinkWithIDExists(linkID);
     this.unhighlightLinks(linkID);
     this.texeraGraph.deleteLinkWithID(linkID);
-  }
-
-  /**
-   * Deletes a link based on the source and target port.
-   * @param source
-   * @param target
-   */
-  public deleteLink(source: LogicalPort, target: LogicalPort): void {
-    const link = this.getTexeraGraph().getLink(source, target);
-    this.deleteLinkWithID(link.linkID);
   }
 
   /**

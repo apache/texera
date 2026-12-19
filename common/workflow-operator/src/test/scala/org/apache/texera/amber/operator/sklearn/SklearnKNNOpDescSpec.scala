@@ -22,10 +22,5 @@ package org.apache.texera.amber.operator.sklearn
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnKNNOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnClassifier(
-    new SklearnKNNOpDesc,
-    "SklearnKNN",
-    "K-nearest Neighbors",
-    "from sklearn.neighbors import KNeighborsClassifier"
-  )
+  sklearnClassifier(SklearnModelCases.knn.classifier, "SklearnKNN")
 }

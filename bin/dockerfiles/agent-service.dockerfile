@@ -36,6 +36,8 @@ RUN bun install --frozen-lockfile --production \
  && rm -rf /root/.bun/install/cache
 
 COPY agent-service/src ./src
+# The agent's skills are read at run time from the folder next to src.
+COPY agent-service/skills ./skills
 COPY agent-service/tsconfig.json ./
 
 COPY agent-service/LICENSE-binary ./LICENSE

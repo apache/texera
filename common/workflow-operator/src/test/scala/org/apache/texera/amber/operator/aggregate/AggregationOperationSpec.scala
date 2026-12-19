@@ -316,6 +316,21 @@ class AggregationOperationSpec extends AnyFlatSpec {
     )
   }
 
+  "MAX over a TIMESTAMP column" should "return the latest value when every value is before 1970" in {
+    val birthdays =
+      Seq(Timestamp.valueOf("1950-03-01 00:00:00"), Timestamp.valueOf("1965-07-12 00:00:00"))
+    assert(
+      runSingleAttrAgg(AggregationFunction.MAX, "v", AttributeType.TIMESTAMP, birthdays) ==
+        Timestamp.valueOf("1965-07-12 00:00:00")
+    )
+  }
+
+  it should "return null when every value is null" in {
+    assert(
+      runSingleAttrAgg(AggregationFunction.MAX, "v", AttributeType.TIMESTAMP, Seq(null)) == null
+    )
+  }
+
   "SUM aggregation merge" should "add two partials, matching a single-pass SUM" in {
     val agg = op(AggregationFunction.SUM).getAggFunc(AttributeType.LONG)
     val left = Seq[AnyRef](Long.box(1L), Long.box(2L))

@@ -22,7 +22,7 @@ package org.apache.texera.amber.translator.verify
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{LogicalOp, StandaloneCodeGenerator}
+import org.apache.texera.amber.operator.{LogicalOp, StandaloneCodeGenerator, StandaloneHelpers}
 import org.apache.texera.amber.util.python.PythonWorkerPool
 
 import java.nio.charset.StandardCharsets
@@ -53,10 +53,8 @@ object StandaloneRunner extends LazyLogging {
     * @param outputs paths to the per-port output JSONL files. Empty map iff
     *                the operator's `producesDataFrame()` returned false
     *                (visualizations, etc.) — caller handles those separately.
-    * @param stdout  raw subprocess stdout (useful for failure diagnostics)
-    * @param stderr  raw subprocess stderr
     */
-  final case class Result(outputs: Map[Int, Path], stdout: String, stderr: String)
+  final case class Result(outputs: Map[Int, Path])
 
   /**
     * Generate, write, and execute the standalone Python script for `opDesc`.
@@ -69,18 +67,12 @@ object StandaloneRunner extends LazyLogging {
     *                Caller derives this from the OpDesc's output ports.
     * @param workDir directory used for the generated `script.py` and output
     *                JSONL files. Created if missing.
-    * @param pythonExe path to the Python 3.12 interpreter. Defaults to
-    *                  the env var `UDF_PYTHON_PATH`, then `python3.12`.
-    *                  The same fallback chain used by the rest of
-    *                  the Texera test suite for Python-backed operators.
     */
   def run(
       opDesc: LogicalOp,
       inputs: Map[Int, Path],
       outputPortCount: Int,
       workDir: Path,
-      pythonExe: String = resolvePython(),
-      exactIntegers: Boolean = false,
       outputSchemas: Map[PortIdentity, Schema] = Map.empty
   ): Result = {
     val gen = opDesc match {
@@ -110,18 +102,17 @@ object StandaloneRunner extends LazyLogging {
         gen.standaloneHelpers() ++ gen.standaloneInputAdapter().map(_.definition),
         gen.standaloneInputAdapter().map(_.name),
         gen.standaloneImports(),
-        exactIntegers,
         declaredOutputColumns(outputSchemas, outputPaths.keys.toSeq, IntegralTypes),
         declaredOutputColumns(outputSchemas, outputPaths.keys.toSeq, Set(AttributeType.DOUBLE)),
         gen.standaloneSourceName()
       )
     Files.write(scriptPath, source.getBytes(StandardCharsets.UTF_8))
 
-    val (exit, stdout, stderr) = execute(scriptPath, workDir, pythonExe)
+    val (exit, stdout, stderr) = execute(scriptPath, workDir, resolvePython())
     if (exit != 0) {
-      throw new StandaloneExecutionException(exit, scriptPath, source, stdout, stderr)
+      throw new StandaloneExecutionException(exit, scriptPath, stdout, stderr)
     }
-    Result(outputPaths, stdout, stderr)
+    Result(outputPaths)
   }
 
   /** Runs a whole translated script and writes the frames named in `leaves` out
@@ -135,8 +126,7 @@ object StandaloneRunner extends LazyLogging {
       script: String,
       leaves: Seq[String],
       leafSchemas: Seq[Schema],
-      workDir: Path,
-      pythonExe: String = resolvePython()
+      workDir: Path
   ): Result = {
     Files.createDirectories(workDir)
     val scriptPath = workDir.resolve("script.py")
@@ -154,19 +144,28 @@ object StandaloneRunner extends LazyLogging {
         Seq.empty,
         None,
         Seq.empty,
-        exactIntegers = false,
         declaredOutputColumns(schemas, outputPaths.keys.toSeq, IntegralTypes),
         declaredOutputColumns(schemas, outputPaths.keys.toSeq, Set(AttributeType.DOUBLE)),
         None
       )
     Files.write(scriptPath, source.getBytes(StandardCharsets.UTF_8))
+    writeHelpersModule(workDir)
 
-    val (exit, stdout, stderr) = execute(scriptPath, workDir, pythonExe)
+    val (exit, stdout, stderr) = execute(scriptPath, workDir, resolvePython())
     if (exit != 0) {
-      throw new StandaloneExecutionException(exit, scriptPath, source, stdout, stderr)
+      throw new StandaloneExecutionException(exit, scriptPath, stdout, stderr)
     }
-    Result(outputPaths, stdout, stderr)
+    Result(outputPaths)
   }
+
+  /** Save `texera_helpers.py` beside a translated script, as the export hands the two
+    * out together. A script that imports nothing from it never sees it.
+    */
+  def writeHelpersModule(workDir: Path): Unit =
+    Files.write(
+      workDir.resolve("texera_helpers.py"),
+      StandaloneHelpers.helpersModule.getBytes(StandardCharsets.UTF_8)
+    )
 
   private val WorkerResourcePath = "/python/standalone_worker.py"
 
@@ -226,7 +225,6 @@ object StandaloneRunner extends LazyLogging {
       helpers: Seq[String],
       inputAdapter: Option[String],
       imports: Seq[String],
-      exactIntegers: Boolean,
       integralOutputs: Map[Int, Seq[String]],
       doubleOutputs: Map[Int, Seq[String]],
       sourceFileName: Option[String]
@@ -324,9 +322,8 @@ object StandaloneRunner extends LazyLogging {
     // Both paths have to be handed the same numbers. `read_json` parses a column
     // holding a null through float64, so a LONG of 9007199254740993 arrives as
     // 9007199254740992 while the engine still has the tuple. Python's json reads
-    // it exactly. Only for a JVM Path A: a Python operator's own table goes
-    // through pandas too, so there the float is what BOTH sides see.
-    if (exactIntegers) {
+    // it exactly. A Python operator's own table keeps such a column as Int64 too.
+    if (inputs.nonEmpty) {
       sb.append("def _texera_exact_ints(_path, _columns):\n")
       sb.append("    _values = {_c: [] for _c in _columns}\n")
       sb.append("    with open(_path, 'r', encoding='utf-8') as _f:\n")
@@ -563,7 +560,7 @@ object StandaloneRunner extends LazyLogging {
         // Only where the reader lost the value: a column with no holes already
         // came back exact, and replacing it would hand the operator a nullable
         // dtype the run never had.
-        if (exactIntegers) integerColumns(path) match {
+        integerColumns(path) match {
           case Seq() => ()
           case cols =>
             val names = cols.map(py).mkString(", ")
@@ -617,10 +614,33 @@ object StandaloneRunner extends LazyLogging {
       sb.append("\n")
     }
 
+    // An exported script hands every operator drawn from one port the same
+    // frame, so a body that writes to its input changes what the others read.
+    // The check compares values rather than reading the body, so it also sees a
+    // write through an alias or an augmented assignment. A list or model in a
+    // cell is compared by its pickle: `copy(deep=True)` shares the object, and a
+    // model unpickled into a new object never equals the one it came from.
+    val inputNames = inputs.keys.toSeq.sorted.map(n => s"in${n}df")
+    if (inputNames.nonEmpty) {
+      sb.append("def _texera_snapshot(df):\n")
+      sb.append("    _s = df.copy(deep=True)\n")
+      sb.append("    for _i in range(_s.shape[1]):\n")
+      sb.append("        if _s.dtypes.iloc[_i] == object:\n")
+      sb.append("            _s.isetitem(_i, df.iloc[:, _i].map(pickle.dumps))\n")
+      sb.append("    return _s\n")
+    }
+    inputNames.foreach(v => sb.append(s"_texera_${v}_before = _texera_snapshot($v)\n"))
+
     sb.append("# ── operator body ──\n")
     sb.append(body)
     if (!body.endsWith("\n")) sb.append('\n')
     sb.append("\n")
+
+    inputNames.foreach { v =>
+      val message = py(s"the operator changed $v, which other branches also read")
+      sb.append(s"if not _texera_snapshot($v).equals(_texera_${v}_before):\n")
+      sb.append(s"    raise RuntimeError($message)\n")
+    }
 
     // Epilogue: dump each out{N}df to JSONL. When producesDataFrame() is false
     // (visualization ops), `outputs` is empty and this block is a no-op — the
@@ -781,10 +801,9 @@ object StandaloneRunner extends LazyLogging {
 }
 
 final class StandaloneExecutionException(
-    val exitCode: Int,
-    val scriptPath: Path,
-    val source: String,
-    val stdout: String,
+    exitCode: Int,
+    scriptPath: Path,
+    stdout: String,
     val stderr: String
 ) extends RuntimeException(
       // The script path goes first in the message so a failing CI log makes it

@@ -21,13 +21,31 @@ package org.apache.texera.amber.operator.sklearn
 
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
+class SklearnPredictionOpDescSpec extends OperatorDescSpec {
+
+  private def prediction(
+      model: Option[String] = Some("model"),
+      result: String = "prediction",
+      groundTruth: Option[String] = None
+  ): SklearnPredictionOpDesc = {
+    val d = new SklearnPredictionOpDesc
+    model.foreach(d.model = _)
+    d.resultAttribute = result
+    groundTruth.foreach(d.groundTruthAttribute = _)
+    d
+  }
+
+  private def dataSchema(withLabel: Boolean = false): Schema = {
+    val features = Schema().add("feature", AttributeType.STRING)
+    if (withLabel) features.add("label", AttributeType.INTEGER) else features
+  }
+
+  private def outputSchema(d: SklearnPredictionOpDesc, input: Schema): Schema =
+    d.getOutputSchemas(Map(PortIdentity(1) -> input))(d.operatorInfo.outputPorts.head.id)
 
   "SklearnPredictionOpDesc.operatorInfo" should
     "advertise the name, Sklearn group, and a model/data 2-in 1-out shape" in {
@@ -49,57 +67,33 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
 
   "SklearnPredictionOpDesc.getOutputSchemas" should
     "append the result attribute to the data (port 1) schema" in {
-    val d = new SklearnPredictionOpDesc
-    d.resultAttribute = "prediction"
-    val data = Schema().add("feature", AttributeType.STRING)
-    val out = d.getOutputSchemas(Map(PortIdentity(1) -> data))
-    val schema = out(d.operatorInfo.outputPorts.head.id)
+    val schema = outputSchema(prediction(model = None), dataSchema())
     schema.getAttribute("feature").getType shouldBe AttributeType.STRING
     schema.getAttribute("prediction").getType shouldBe AttributeType.STRING
   }
 
   it should "derive the result column type from the configured ground-truth column" in {
-    val d = new SklearnPredictionOpDesc
-    d.resultAttribute = "prediction"
-    d.groundTruthAttribute = "label"
-    val data = Schema()
-      .add("feature", AttributeType.STRING)
-      .add("label", AttributeType.INTEGER)
-    val out = d.getOutputSchemas(Map(PortIdentity(1) -> data))
-    out(d.operatorInfo.outputPorts.head.id)
-      .getAttribute("prediction")
-      .getType shouldBe AttributeType.INTEGER
+    val d = prediction(model = None, groundTruth = Some("label"))
+    val schema = outputSchema(d, dataSchema(withLabel = true))
+    schema.getAttribute("prediction").getType shouldBe AttributeType.INTEGER
   }
 
   it should "name the configured ground-truth attribute when it is absent from the input schema" in {
-    val d = new SklearnPredictionOpDesc
-    d.resultAttribute = "prediction"
-    d.groundTruthAttribute = "missing"
-    val data = Schema().add("feature", AttributeType.STRING)
-    val e = intercept[RuntimeException] {
-      d.getOutputSchemas(Map(PortIdentity(1) -> data))
-    }
+    val d = prediction(model = None, groundTruth = Some("missing"))
+    val e = intercept[RuntimeException](d.getOutputSchemas(Map(PortIdentity(1) -> dataSchema())))
     e.getMessage shouldBe "Ground Truth column 'missing' is not in the input table"
   }
 
   it should "reject a ground-truth attribute that matches an input column only by case" in {
-    val d = new SklearnPredictionOpDesc
-    d.resultAttribute = "prediction"
-    d.groundTruthAttribute = "Label"
-    val data = Schema()
-      .add("feature", AttributeType.STRING)
-      .add("label", AttributeType.INTEGER)
+    val d = prediction(model = None, groundTruth = Some("Label"))
     val e = intercept[RuntimeException] {
-      d.getOutputSchemas(Map(PortIdentity(1) -> data))
+      d.getOutputSchemas(Map(PortIdentity(1) -> dataSchema(withLabel = true)))
     }
     e.getMessage shouldBe "Ground Truth column 'Label' is not in the input table"
   }
 
   "SklearnPredictionOpDesc.generatePythonCode" should "emit the model-applying tuple operator" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
-    val code = d.generatePythonCode()
+    val code = prediction().generatePythonCode()
     code should include("class ProcessTupleOperator(UDFOperatorV2)")
     code should include("from sklearn.pipeline import Pipeline")
     code should include(".predict(")
@@ -109,10 +103,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // This operator adds a column to the user's rows, so a row it cannot predict
   // on keeps its place with an empty result rather than disappearing.
   it should "keep a row with a missing value and leave its result empty" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
-    val code = d.generatePythonCode()
+    val code = prediction().generatePythonCode()
     code should include("isna().any(axis=None)")
     code should include("] = None")
   }
@@ -120,11 +111,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // The ignored column is not read by the model, so a blank there must not cost the
   // row its prediction: the emptiness test reads the features it actually predicts on.
   it should "test the features for emptiness rather than the whole row" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
-    d.groundTruthAttribute = "y"
-    val code = d.generatePythonCode()
+    val code = prediction(groundTruth = Some("y")).generatePythonCode()
     code should include("Table.from_tuple_likes([input_features]).isna()")
     code should not include "Table.from_tuple_likes([tuple_]).isna()"
   }
@@ -133,11 +120,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // so a per-row cast could only disagree with it on the row where the ignored column
   // is itself blank and has no type to read off.
   it should "not read the result's type off the ignored column" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
-    d.groundTruthAttribute = "y"
-    val code = d.generatePythonCode()
+    val code = prediction(groundTruth = Some("y")).generatePythonCode()
     code should include("] = prediction if")
     code should not include "type(tuple_"
   }
@@ -145,10 +128,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // Without an ignored column the schema declares the result a string, so this is the
   // one case where the generated code converts.
   it should "write the prediction as text when no ignored column is configured" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
-    val code = d.generatePythonCode()
+    val code = prediction().generatePythonCode()
     code should include("str(prediction)")
   }
 
@@ -158,10 +138,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // fitted on, rather than re-deriving a rule that could drift from theirs: this
   // path holds one Tuple rather than a frame, where select_dtypes does not apply.
   it should "narrow the input features to the ones the model was fitted on" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
-    d.groundTruthAttribute = "y"
+    val d = prediction(groundTruth = Some("y"))
     Seq(d.generatePythonCode(), d.generateStandaloneCode()).foreach { code =>
       code should include(""""feature_names_in_", None)""")
       code should include("if _fitted is not None:")
@@ -174,11 +151,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // The branch that names no ground truth predicts on the whole frame, so it needs
   // the same narrowing as the one that drops a column first.
   it should "narrow the features with no ground-truth column configured too" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
-    d.groundTruthAttribute = ""
-    val code = d.generateStandaloneCode()
+    val code = prediction(groundTruth = Some("")).generateStandaloneCode()
     code should include(""""feature_names_in_", None)""")
     code should include("X = X[list(_fitted)]")
   }
@@ -188,9 +161,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // run on the first missing value, so the exported script would lose every row's
   // prediction over one blank cell. Both branches predict on the complete rows.
   it should "predict on the complete rows and leave the rest empty" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
+    val d = prediction()
     Seq("y", "").foreach { groundTruth =>
       d.groundTruthAttribute = groundTruth
       val code = d.generateStandaloneCode()
@@ -207,9 +178,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // port carrying more than one row is where reading the first row instead would
   // answer with a different model than the run did.
   it should "predict with the last model the model port carries, as the executor does" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
+    val d = prediction()
     // The executor's own line, which holds one model rather than collecting them.
     d.generatePythonCode() should include("self.model = tuple_[")
     Seq("y", "").foreach { groundTruth =>
@@ -221,9 +190,7 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
   // The executor predicts once per data row, so with none it never reads the model
   // and an empty model port is not an error.
   it should "not read the model when there are no data rows" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "model"
-    d.resultAttribute = "prediction"
+    val d = prediction()
     Seq("y", "").foreach { groundTruth =>
       d.groundTruthAttribute = groundTruth
       d.generateStandaloneCode() should include("iloc[-1] if len(in2df) else None")
@@ -232,14 +199,10 @@ class SklearnPredictionOpDescSpec extends AnyFlatSpec with Matchers {
 
   "SklearnPredictionOpDesc" should
     "round-trip its config fields through the polymorphic base" in {
-    val d = new SklearnPredictionOpDesc
-    d.model = "m"
-    d.resultAttribute = "p"
+    val d = prediction(model = Some("m"), result = "p")
     val json = objectMapper.writeValueAsString(d)
     json should include("\"operatorType\":\"SklearnPrediction\"")
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[SklearnPredictionOpDesc]
-    val r = restored.asInstanceOf[SklearnPredictionOpDesc]
+    val r = restore[SklearnPredictionOpDesc](json)
     r.model shouldBe "m"
     r.resultAttribute shouldBe "p"
   }

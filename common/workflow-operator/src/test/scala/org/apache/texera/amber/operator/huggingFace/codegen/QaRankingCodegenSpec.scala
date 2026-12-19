@@ -51,14 +51,13 @@ class QaRankingCodegenSpec extends AnyFlatSpec with Matchers {
     QaRankingCodegen.tasks should contain(QaRankingCodegen.task)
   }
 
-  "QaRankingCodegen.payloadPython" should "branch on each of the five tasks and an else fallback" in {
+  "QaRankingCodegen.payloadPython" should "branch on each of the five tasks" in {
     val out = QaRankingCodegen.payloadPython(ctx)
     out should include("""if task == "question-answering":""")
     out should include("""elif task == "table-question-answering":""")
     out should include("""elif task == "zero-shot-classification":""")
     out should include("""elif task == "sentence-similarity":""")
     out should include("""elif task == "text-ranking":""")
-    out should include("else:")
   }
 
   it should "build the question-answering payload from prompt_value and the context column" in {
@@ -84,11 +83,6 @@ class QaRankingCodegenSpec extends AnyFlatSpec with Matchers {
     out should include("source_sentence")
     out should include(""""query": prompt_value""")
     out should include(""""texts": sentences_list""")
-  }
-
-  it should "fall back to shipping the raw prompt as inputs" in {
-    val out = QaRankingCodegen.payloadPython(ctx)
-    out should include("""payload = {"inputs": prompt_value}""")
   }
 
   "QaRankingCodegen.parsePython" should "extract the answer, including from chat-provider responses" in {

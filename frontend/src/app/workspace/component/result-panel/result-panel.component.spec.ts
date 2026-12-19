@@ -32,7 +32,6 @@ import { OperatorMetadataService } from "../../service/operator-metadata/operato
 import { StubOperatorMetadataService } from "../../service/operator-metadata/stub-operator-metadata.service";
 import { By } from "@angular/platform-browser";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { NzModalModule } from "ng-zorro-antd/modal";
 import {
   mockPoint,
   mockResultPredicate,
@@ -57,7 +56,7 @@ describe("ResultPanelComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [ResultPanelComponent, HttpClientTestingModule, NzModalModule],
+      imports: [ResultPanelComponent, HttpClientTestingModule],
       providers: [
         WorkflowActionService,
         ExecuteWorkflowService,
@@ -88,7 +87,6 @@ describe("ResultPanelComponent", () => {
     // fixture.destroy() runs ngOnDestroy, which persists the panel dimensions/style
     // into localStorage; those keys are read back in the constructor/ngOnInit and would
     // otherwise leak across specs. Remove only the keys this component writes.
-    localStorage.removeItem("result-panel-width");
     localStorage.removeItem("result-panel-height");
     localStorage.removeItem("result-panel-style");
   });
@@ -470,12 +468,11 @@ describe("ResultPanelComponent", () => {
 
       window.dispatchEvent(new Event("beforeunload"));
 
-      expect(setItemSpy).toHaveBeenCalledWith("result-panel-width", "640");
       expect(setItemSpy).toHaveBeenCalledWith("result-panel-height", "480");
     });
 
     it("persists dimensions but skips the style entry when the result container is gone", () => {
-      // If the container element has already been torn down, only the width/height are saved.
+      // If the container element has already been torn down, only the height is saved.
       vi.spyOn(document, "getElementById").mockReturnValue(null);
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
       component.width = 640;
@@ -483,7 +480,6 @@ describe("ResultPanelComponent", () => {
 
       component.ngOnDestroy();
 
-      expect(setItemSpy).toHaveBeenCalledWith("result-panel-width", "640");
       expect(setItemSpy).toHaveBeenCalledWith("result-panel-height", "480");
       expect(setItemSpy).not.toHaveBeenCalledWith("result-panel-style", expect.anything());
     });

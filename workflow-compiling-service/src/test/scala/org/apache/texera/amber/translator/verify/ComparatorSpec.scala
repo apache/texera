@@ -351,7 +351,8 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
 
   /** A model column holds a pickled estimator, which only Python can fit. Writes
     * the two one-row frames the comparison reads and the probe it predicts on,
-    * each side's model fitted on its own targets and its own feature column.
+    * each side's model fitted on its own targets: the actual side's on
+    * `petal_length`, the expected side's on `expectedFeature`.
     * The probe carries both columns, with the same values.
     */
   private def writeFittedModels(
@@ -359,7 +360,6 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
       estimator: String,
       actualTargets: String,
       expectedTargets: String,
-      actualFeature: String = "petal_length",
       expectedFeature: String = "petal_length"
   ): (Path, Path, Path) = {
     val program =
@@ -370,7 +370,7 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
          |x = pd.DataFrame({"petal_length": [1.0, 2.0, 3.0], "petal_width": [1.0, 2.0, 3.0]})
          |x.to_json(r"$dir/probe.jsonl", orient="records", lines=True)
          |for name, y, feature in (
-         |    ("actual.jsonl", $actualTargets, "$actualFeature"),
+         |    ("actual.jsonl", $actualTargets, "petal_length"),
          |    ("expected.jsonl", $expectedTargets, "$expectedFeature"),
          |):
          |    model = base64.b64encode(pickle.dumps(Estimator().fit(x[[feature]], y))).decode()

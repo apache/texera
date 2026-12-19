@@ -749,6 +749,9 @@ jobs:
           # so the JVM knob can stay WARN here.
           TEXERA_SERVICE_LOG_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARN' }}
           UDF_PYTHON_LOG_STREAMHANDLER_LEVEL: ${{ runner.debug == '1' && 'DEBUG' || 'WARNING' }}
+          # The provisioned interpreter, as the compiling-service job sets it.
+          # Without it WorkflowParitySpec's script runner looks for python3.12.
+          UDF_PYTHON_PATH: python
         run: |
           sbt scalafmtCheckAll \
               "scalafixAll --check" \
@@ -1158,7 +1161,7 @@ jobs:
             -e LAKEFS_BLOCKSTORE_S3_CREDENTIALS_SECRET_ACCESS_KEY=password \
             -e LAKEFS_AUTH_ENCRYPT_SECRET_KEY=random_string_for_lakefs \
             --entrypoint /bin/sh \
-            treeverse/lakefs:1.51 \
+            treeverse/lakefs:1.80 \
             -c "lakefs setup --user-name texera-admin --access-key-id AKIAIOSFOLKFSSAMPLES --secret-access-key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY || true; lakefs run"
           for i in $(seq 1 20); do
             curl -sf http://localhost:8000/api/v1/healthcheck && break

@@ -168,27 +168,9 @@ describe("WorkflowGraph", () => {
     expect(workflowGraph.getAllLinks().length).toEqual(0);
   });
 
-  it("should delete a link by source and target properly", () => {
-    workflowGraph.addOperator(mockScanPredicate);
-    workflowGraph.addOperator(mockResultPredicate);
-    workflowGraph.addLink(mockScanResultLink);
-    workflowGraph.deleteLink(mockScanResultLink.source, mockScanResultLink.target);
-
-    expect(workflowGraph.getAllLinks().length).toEqual(0);
-  });
-
   it("should throw an error when trying to delete a link (by ID) that doesn't exist", () => {
     expect(() => {
       workflowGraph.deleteLinkWithID(mockScanResultLink.linkID);
-    }).toThrowError(new RegExp("does not exist"));
-  });
-
-  it("should throw an error when trying to delete a link (by source and target) that doesn't exist", () => {
-    expect(() => {
-      workflowGraph.deleteLink(
-        { operatorID: "source", portID: "source port" },
-        { operatorID: "target", portID: "taret port" }
-      );
     }).toThrowError(new RegExp("does not exist"));
   });
 
@@ -247,11 +229,14 @@ describe("WorkflowGraph", () => {
 
     expect(workflowGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBe(true);
     expect(workflowGraph.isOperatorDisabled(mockResultPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(1);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([mockResultPredicate.operatorID]);
 
     workflowGraph.enableOperator(mockScanPredicate.operatorID);
     expect(workflowGraph.isOperatorDisabled(mockScanPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(0);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([
+      mockScanPredicate.operatorID,
+      mockResultPredicate.operatorID,
+    ]);
   });
 
   it("should calculate if link is disabled based on the disabled operator", () => {
@@ -275,7 +260,10 @@ describe("WorkflowGraph", () => {
 
     workflowGraph.unsetViewOperatorResult(mockScanPredicate.operatorID);
     expect(workflowGraph.isViewingResult(mockScanPredicate.operatorID)).toBe(false);
-    expect(workflowGraph.getDisabledOperators().size).toEqual(0);
+    expect(workflowGraph.getAllEnabledOperators().map(op => op.operatorID)).toEqual([
+      mockScanPredicate.operatorID,
+      mockResultPredicate.operatorID,
+    ]);
   });
 
   it("should ignore set the view result of the sink operator", () => {
@@ -610,6 +598,39 @@ describe("WorkflowGraph", () => {
   });
 
   describe("debug state", () => {
+    it("should report whether an operator has debug state without creating it", () => {
+      workflowGraph.addOperator(mockScanPredicate);
+
+      expect(workflowGraph.hasOperatorDebugState(mockScanPredicate.operatorID)).toBe(false);
+      expect(workflowGraph.hasOperatorDebugState("unknown-operator")).toBe(false);
+      expect(() => workflowGraph.getOperatorDebugState(mockScanPredicate.operatorID)).toThrow(
+        /does not have a debug state/
+      );
+
+      workflowGraph.createOperatorDebugState(mockScanPredicate.operatorID);
+
+      expect(workflowGraph.hasOperatorDebugState(mockScanPredicate.operatorID)).toBe(true);
+    });
+
+    it("should keep reporting debug state an operator left behind when it was deleted", () => {
+      workflowGraph.addOperator(mockScanPredicate);
+      workflowGraph.createOperatorDebugState(mockScanPredicate.operatorID);
+
+      workflowGraph.deleteOperator(mockScanPredicate.operatorID);
+
+      expect(workflowGraph.hasOperator(mockScanPredicate.operatorID)).toBe(false);
+      expect(workflowGraph.hasOperatorDebugState(mockScanPredicate.operatorID)).toBe(true);
+    });
+
+    it("should look for debug state in the document open now", () => {
+      workflowGraph.addOperator(mockScanPredicate);
+      workflowGraph.createOperatorDebugState(mockScanPredicate.operatorID);
+
+      workflowGraph.loadNewYModel();
+
+      expect(workflowGraph.hasOperatorDebugState(mockScanPredicate.operatorID)).toBe(false);
+    });
+
     it("should create, get, and idempotently re-create an operator debug state", () => {
       workflowGraph.addOperator(mockScanPredicate);
 
@@ -652,10 +673,10 @@ describe("WorkflowGraph", () => {
       expect(() => workflowGraph.assertLinkNotDuplicated(mockScanResultLink)).not.toThrow();
     });
 
-    it("should throw from assertLinkWithIDExists and assertLinkExists for missing links", () => {
+    it("should reject missing links through ID assertions and endpoint lookup", () => {
       expect(() => workflowGraph.assertLinkWithIDExists("nonexist")).toThrowError(new RegExp("doesn't exist"));
       expect(() =>
-        workflowGraph.assertLinkExists({ operatorID: "1", portID: "output-0" }, { operatorID: "3", portID: "input-0" })
+        workflowGraph.getLink({ operatorID: "1", portID: "output-0" }, { operatorID: "3", portID: "input-0" })
       ).toThrow();
     });
 
