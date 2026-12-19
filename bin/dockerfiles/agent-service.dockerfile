@@ -51,6 +51,9 @@ RUN addgroup -S -g 1001 texera \
  && adduser -S -u 1001 -G texera -h /app texera \
  && sed -i 's/^texera:!:[0-9]*:/texera:!::/' /etc/shadow \
  && chown -R texera:texera /app
+# The documentation the agent's read_doc tool reads. The service looks for it next to its own
+# folder, where the repository has it, so here it goes next to /app.
+COPY --chown=texera:texera docs /docs
 USER texera
 
 EXPOSE 3001

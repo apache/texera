@@ -21,6 +21,7 @@ import { Elysia, t } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { createOpenAI } from "@ai-sdk/openai";
 import { getSkills } from "./agent/skills";
+import { getDocsPages } from "./agent/docs-pages";
 import { TexeraAgent } from "./agent/texera-agent";
 import { getBackendConfig } from "./api/backend-api";
 import { extractBearerToken, verifyToken } from "./api/auth-api";
@@ -780,8 +781,10 @@ async function initializeServices() {
   } catch (error) {
     log.warn({ err: error }, "failed to initialize global metadata; agents will initialize individually");
   }
-  // Reads the skills before the first request, so a skill that is left out is in the startup log.
+  // Reads the skills and the documentation before the first request, so a skill or a page that is
+  // left out is in the startup log.
   getSkills();
+  getDocsPages();
 }
 
 export async function start() {
