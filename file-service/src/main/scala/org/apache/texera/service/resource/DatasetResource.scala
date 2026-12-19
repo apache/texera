@@ -24,9 +24,12 @@ import io.dropwizard.auth.Auth
 import jakarta.annotation.security.{PermitAll, RolesAllowed}
 import jakarta.ws.rs._
 import jakarta.ws.rs.core._
-import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.util.EmailUtil
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{
+  Diff,
+  VersionedFileStorageClient,
+  VersionedFileStorageException
+}
 import org.apache.texera.amber.core.storage.ResourceType
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.SqlServer
@@ -42,13 +45,12 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   DatasetUserAccess,
   DatasetVersion
 }
-import org.apache.texera.service.`type`.{Diff, ExistingUploadFilesRequest, LakeFSFileNode}
+import org.apache.texera.service.`type`.{ExistingUploadFilesRequest, LakeFSFileNode}
 import org.apache.texera.service.resource.DatasetAccessResource._
 import org.apache.texera.service.resource.ResourceTables.{Dataset => DATASET_RESOURCE}
 import org.apache.texera.service.resource.DatasetResource.{context, _}
 import org.apache.texera.service.util.CoverImageUtils
 import org.apache.texera.service.util.CoverImageUtils.CoverImageRequest
-import org.apache.texera.service.util.S3StorageClient
 import org.jooq.impl.DSL
 import org.jooq.{DSLContext, EnumType}
 
@@ -319,7 +321,9 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
       userAccessPrivilege,
       isOwner,
       withLakeFSErrorHandling(s"retrieving the size of dataset '${targetDataset.getName}'") {
-        LakeFSStorageClient.retrieveRepositorySize(targetDataset.getRepositoryName)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveRepositorySize(targetDataset.getRepositoryName)
       },
       contributors = DatasetResource.getContributorsByDid(ctx, did)
     )
@@ -366,15 +370,15 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
           .fetchOne()
       }
 
-      // Initialize the repository in LakeFS
+      // Initialize the repository in the versioned file storage
       val repositoryName = s"dataset-${createdDataset.getDid}"
       try {
         withLakeFSErrorHandling(s"creating the repository of dataset '${dataset.getName}'") {
-          LakeFSStorageClient.initRepo(repositoryName)
+          VersionedFileStorageClient.getInstance().initRepo(repositoryName)
         }
       } catch {
         case e: Exception =>
-          // roll back the dataset record so a failed LakeFS init leaves no orphan row
+          // roll back the dataset record so a failed repository init leaves no orphan row
           ctx
             .deleteFrom(DATASET)
             .where(DATASET.DID.eq(createdDataset.getDid))
@@ -388,7 +392,7 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
           }
       }
 
-      LakeFSStorageClient.withRepoRollback(repositoryName) {
+      VersionedFileStorageClient.getInstance().withRepoRollback(repositoryName) {
         // After the LakeFS call so placeholder inserts don't hold user-table locks across it.
         DatasetResource.insertContributors(ctx, createdDataset.getDid, savedContributors)
 
@@ -436,9 +440,11 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
       val datasetName = dataset.getName
       val repositoryName = dataset.getRepositoryName
 
-      // Check if there are any changes in LakeFS before creating a new version
+      // Check if there are any staged changes before creating a new version
       val diffs = withLakeFSErrorHandling {
-        LakeFSStorageClient.retrieveUncommittedObjects(repoName = repositoryName)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveUncommittedObjects(repoName = repositoryName)
       }
 
       if (diffs.isEmpty) {
@@ -473,28 +479,23 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
         )
       }
 
-      // Create a commit in LakeFS
-      val commit = withLakeFSErrorHandling {
-        LakeFSStorageClient.createCommit(
-          repoName = repositoryName,
-          branch = "main",
-          commitMessage = s"Created dataset version: $newVersionName"
-        )
-      }
-
-      if (commit == null || commit.getId == null) {
-        throw new WebApplicationException(
-          "Failed to create commit in LakeFS. Version creation aborted.",
-          Response.Status.INTERNAL_SERVER_ERROR
-        )
-      }
+      // Commit the staged changes. `call =` names the overload that takes no operation label:
+      // the block is a String, which would otherwise be read as that label.
+      val versionHash = withLakeFSErrorHandling(call =
+        VersionedFileStorageClient
+          .getInstance()
+          .createCommit(
+            repoName = repositoryName,
+            commitMessage = s"Created dataset version: $newVersionName"
+          )
+      )
 
       // Create a new dataset version entry in the database
       val datasetVersion = new DatasetVersion()
       datasetVersion.setDid(did)
       datasetVersion.setCreatorUid(uid)
       datasetVersion.setName(newVersionName)
-      datasetVersion.setVersionHash(commit.getId) // Store LakeFS version hash
+      datasetVersion.setVersionHash(versionHash)
 
       val insertedVersion = ctx
         .insertInto(DATASET_VERSION)
@@ -505,7 +506,9 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
 
       // Retrieve committed file structure
       val fileNodes = withLakeFSErrorHandling {
-        LakeFSStorageClient.retrieveObjectsOfVersion(repositoryName, commit.getId)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveObjectsOfVersion(repositoryName, versionHash)
       }
 
       DashboardDatasetVersion(
@@ -532,13 +535,7 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
         throw new ForbiddenException(ERR_USER_HAS_NO_ACCESS_TO_DATASET_MESSAGE)
       }
       withLakeFSErrorHandling(s"deleting the repository of dataset '${dataset.getName}'") {
-        LakeFSStorageClient.deleteRepo(dataset.getRepositoryName)
-      }
-      // delete the directory on S3
-      if (
-        S3StorageClient.directoryExists(StorageConfig.lakefsBucketName, dataset.getRepositoryName)
-      ) {
-        S3StorageClient.deleteDirectory(StorageConfig.lakefsBucketName, dataset.getRepositoryName)
+        VersionedFileStorageClient.getInstance().deleteRepo(dataset.getRepositoryName)
       }
 
       // delete the dataset from the DB
@@ -906,13 +903,15 @@ class DatasetResource extends LazyLogging with ResourceUploadSupport {
                 dataset = dataset,
                 accessPrivilege = PrivilegeEnum.READ,
                 ownerEmail = ownerEmail,
-                size = LakeFSStorageClient.retrieveRepositorySize(dataset.getRepositoryName)
+                size = VersionedFileStorageClient
+                  .getInstance()
+                  .retrieveRepositorySize(dataset.getRepositoryName)
               )
             )
           } catch {
-            case e: io.lakefs.clients.sdk.ApiException =>
+            case e: VersionedFileStorageException =>
               logger.error(
-                s"LakeFS ApiException for dataset repository '${dataset.getRepositoryName}': ${e.getMessage}",
+                s"Storage error for dataset repository '${dataset.getRepositoryName}': ${e.getMessage}",
                 e
               )
               None

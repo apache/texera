@@ -26,7 +26,7 @@ import io.dropwizard.auth.AuthValueFactoryProvider
 import io.dropwizard.configuration.{EnvironmentVariableSubstitutor, SubstitutingSourceProvider}
 import io.dropwizard.setup.{Bootstrap, Environment}
 import io.dropwizard.websockets.WebsocketBundle
-import org.apache.texera.common.config.StorageConfig
+import org.apache.texera.common.config.{ApplicationConfig, StorageConfig}
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.util.ObjectMapperUtils
 import org.apache.texera.auth.SessionUser
@@ -54,7 +54,7 @@ import org.apache.texera.web.resource.dashboard.user.workflow.{
 }
 import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.eclipse.jetty.server.session.SessionHandler
-import org.eclipse.jetty.servlet.{ErrorPageErrorHandler, FilterHolder}
+import org.eclipse.jetty.servlet.FilterHolder
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 
@@ -77,8 +77,9 @@ object TexeraWebApplication {
   }
 }
 
-class TexeraWebApplication
-    extends io.dropwizard.Application[TexeraWebConfiguration]
+class TexeraWebApplication(
+    experimentalFrontendEnabled: Boolean = ApplicationConfig.experimentalFrontendEnabled
+) extends io.dropwizard.Application[TexeraWebConfiguration]
     with LazyLogging {
 
   override def initialize(bootstrap: Bootstrap[TexeraWebConfiguration]): Unit = {
@@ -91,6 +92,17 @@ class TexeraWebApplication
     )
     // serve static frontend GUI files
     bootstrap.addBundle(new FileAssetsBundle("../../frontend/dist", "/", "index.html"))
+    if (experimentalFrontendEnabled) {
+      // Its own servlet name: both bundles would otherwise register as "file-assets" and clash.
+      bootstrap.addBundle(
+        new FileAssetsBundle(
+          "../../frontend-react/dist",
+          SpaFallbackFilter.ExperimentalPath,
+          "index.html",
+          "experimental-assets"
+        )
+      )
+    }
     // add websocket bundle
     bootstrap.addBundle(new WebsocketBundle(classOf[CollaborationResource]))
     // register scala module to dropwizard default object mapper
@@ -109,11 +121,6 @@ class TexeraWebApplication
       StorageConfig.jdbcUsername,
       StorageConfig.jdbcPassword
     )
-
-    // redirect all 404 to index page, according to Angular routing requirements
-    val eph = new ErrorPageErrorHandler
-    eph.addErrorPage(404, "/")
-    environment.getApplicationContext.setErrorHandler(eph)
 
     val webSocketUpgradeFilter =
       WebSocketUpgradeFilter.configureContext(environment.getApplicationContext)
@@ -195,6 +202,17 @@ class TexeraWebApplication
       }),
       "/*",
       java.util.EnumSet.allOf(classOf[javax.servlet.DispatcherType])
+    )
+
+    // Answer a direct load or reload of an app route with its frontend's index document and a
+    // 200, as a single-page app needs. Only on the request itself: the forward it issues is
+    // served by the asset servlet as any file. The 404-to-index error page this replaces kept the
+    // error's status on the response (#9768). After the request logger, so the access line still
+    // names the route that was loaded rather than the index it was answered with.
+    environment.getApplicationContext.addFilter(
+      new FilterHolder(new SpaFallbackFilter),
+      "/*",
+      java.util.EnumSet.of(javax.servlet.DispatcherType.REQUEST)
     )
   }
 }

@@ -20,8 +20,7 @@
 Compare the two paths' outputs for one operator: JSONL DataFrames, or the Plotly
 figure a visualization operator renders.
 
-Usage: compare.py [--unordered] [--ignore-cols c1,c2]
-                  [--model-cols c1,c2 --probe features.jsonl]
+Usage: compare.py [--unordered] [--model-cols c1,c2 --probe features.jsonl]
                   <actual.jsonl> <expected.jsonl>
        compare.py --plotly <actual.jsonl> <expected.json>
 
@@ -34,9 +33,6 @@ Usage: compare.py [--unordered] [--ignore-cols c1,c2]
                 Without this flag the comparator matches rows positionally
                 (after reset_index(drop=True)) — used only for the sort family,
                 whose output order IS meaningful.
-
-  --ignore-cols Comma-separated column names to drop from both frames before
-                comparing. For opaque columns whose value isn't compared.
 
   --model-cols  Comma-separated columns holding a base64(pickle) sklearn model.
                 Rather than byte-compare them (two independently-trained models
@@ -72,8 +68,7 @@ pandas import on every comparison (the comparison itself is ~ms). It reuses the
 exact same functions the CLI calls, so behavior is identical.
 
   request   {"kind": "dataframe", "actual": "<abs>", "expected": "<abs>",
-             "unordered": false, "ignoreCols": [], "modelCols": [],
-             "probe": null}\n
+             "unordered": false, "modelCols": [], "probe": null}\n
             {"kind": "plotly", "actual": "<abs>", "expected": "<abs>"}\n
   response  {"exit": 0|1, "stdout": "", "stderr": "<diff on mismatch>"}\n
 
@@ -458,7 +453,6 @@ def _run_comparison(
     actual_path: str,
     expected_path: str,
     unordered: bool,
-    ignore_cols: list,
     model_cols: list,
     probe_path,
 ) -> "str | None":
@@ -566,11 +560,10 @@ def _run_comparison(
     # Rows are paired before anything compares them. The models below are
     # compared row by row, so a model has to stay beside the row it belongs to.
     if unordered:
-        unsorted = model_cols + ignore_cols
-        actual, double_kinds_a = _sorted_rows(actual, double_kinds_a, unsorted)
-        expected, double_kinds_e = _sorted_rows(expected, double_kinds_e, unsorted)
+        actual, double_kinds_a = _sorted_rows(actual, double_kinds_a, model_cols)
+        expected, double_kinds_e = _sorted_rows(expected, double_kinds_e, model_cols)
         expected, double_kinds_e = _paired_rows(
-            actual, expected, double_kinds_a, double_kinds_e, unsorted, model_cols, probe
+            actual, expected, double_kinds_a, double_kinds_e, model_cols, probe
         )
 
     # Model columns: compare behavior (predictions) rather than bytes, then drop
@@ -583,10 +576,6 @@ def _run_comparison(
                 return str(exc)
         actual = actual.drop(columns=model_cols, errors="ignore")
         expected = expected.drop(columns=model_cols, errors="ignore")
-
-    if ignore_cols:
-        actual = actual.drop(columns=ignore_cols, errors="ignore")
-        expected = expected.drop(columns=ignore_cols, errors="ignore")
 
     # The column list is part of the answer, and neither half of it was being
     # checked. The comparison took its columns from `actual` and selected those
@@ -686,7 +675,7 @@ def _sorted_rows(frame, kinds: dict, unsorted: list) -> tuple:
     )
 
 
-def _paired_rows(actual, expected, kinds_a, kinds_e, unsorted, model_cols, probe) -> tuple:
+def _paired_rows(actual, expected, kinds_a, kinds_e, model_cols, probe) -> tuple:
     """`expected`'s rows reordered so each sits beside an `actual` row it
     matches, with its kinds put in the same order. Sorting alone cannot pair
     rows that tie on every exact column, or whose floats differ within the
@@ -701,14 +690,14 @@ def _paired_rows(actual, expected, kinds_a, kinds_e, unsorted, model_cols, probe
 
     if len(actual) != len(expected) or not len(actual):
         return expected, kinds_e
-    keyed = [c for c in actual.columns if c not in unsorted and c in expected.columns]
+    keyed = [c for c in actual.columns if c not in model_cols and c in expected.columns]
     floats = [
         c
         for c in keyed
         if pd.api.types.is_float_dtype(actual[c]) and pd.api.types.is_float_dtype(expected[c])
     ]
     exact = [c for c in keyed if c not in floats]
-    kind_cols = [c for c in kinds_a if c not in unsorted and c in kinds_e]
+    kind_cols = [c for c in kinds_a if c not in model_cols and c in kinds_e]
 
     def groups(frame, kinds) -> dict:
         cells = [frame[c].tolist() for c in exact] + [kinds[c] for c in kind_cols]
@@ -974,7 +963,6 @@ def _run_plotly_comparison(actual_path, expected_path) -> "str | None":
 def main() -> None:
     args = sys.argv[1:]
     unordered = False
-    ignore_cols: list = []
     model_cols: list = []
     probe_path = None
 
@@ -995,12 +983,6 @@ def main() -> None:
         if args[0] == "--unordered":
             unordered = True
             args = args[1:]
-        elif args[0] == "--ignore-cols":
-            if len(args) < 2:
-                print("--ignore-cols requires an argument", file=sys.stderr)
-                sys.exit(2)
-            ignore_cols = [c for c in args[1].split(",") if c]
-            args = args[2:]
         elif args[0] == "--model-cols":
             if len(args) < 2:
                 print("--model-cols requires an argument", file=sys.stderr)
@@ -1018,16 +1000,14 @@ def main() -> None:
             sys.exit(2)
     if len(args) != 2:
         print(
-            f"usage: {sys.argv[0]} [--unordered] [--ignore-cols c1,c2] "
+            f"usage: {sys.argv[0]} [--unordered] "
             f"[--model-cols c1,c2 --probe features.jsonl] "
             f"<actual.jsonl> <expected.jsonl>",
             file=sys.stderr,
         )
         sys.exit(2)
 
-    msg = _run_comparison(
-        args[0], args[1], unordered, ignore_cols, model_cols, probe_path
-    )
+    msg = _run_comparison(args[0], args[1], unordered, model_cols, probe_path)
     if msg is not None:
         print(msg, file=sys.stderr)
         sys.exit(1)
@@ -1068,7 +1048,6 @@ def serve() -> None:
                         job["actual"],
                         job["expected"],
                         job.get("unordered", False),
-                        job.get("ignoreCols", []),
                         job.get("modelCols", []),
                         job.get("probe"),
                     )

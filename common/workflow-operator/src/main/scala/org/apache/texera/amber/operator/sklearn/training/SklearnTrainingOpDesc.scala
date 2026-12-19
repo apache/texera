@@ -26,11 +26,7 @@ import org.apache.texera.amber.core.workflow.{InputPort, OutputPort, PortIdentit
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.operator.sklearn.SklearnModelOpDesc
 
-class SklearnTrainingOpDesc extends SklearnModelOpDesc with StandaloneCodeGenerator {
-
-  override def getImportStatements = ""
-
-  override def getUserFriendlyModelName = ""
+abstract class SklearnTrainingOpDesc extends SklearnModelOpDesc with StandaloneCodeGenerator {
 
   override def generatePythonCode(): String =
     pyb"""$getImportStatements

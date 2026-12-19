@@ -20,7 +20,10 @@
 package org.apache.texera.web.resource.dashboard
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{
+  VersionedFileStorageClient,
+  VersionedFileStorageException
+}
 import org.apache.texera.dao.jooq.generated.Tables.{DATASET, MODEL}
 import org.apache.texera.auth.util.OwnerAccess
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
@@ -119,11 +122,11 @@ trait VersionedResourceTables[Rec <: Record, P] extends BaseEntityTable with Laz
   final def repositorySize(resource: P): Option[Long] = {
     val repositoryName = repositoryNameOf(resource)
     try {
-      Some(LakeFSStorageClient.retrieveRepositorySize(repositoryName))
+      Some(VersionedFileStorageClient.getInstance().retrieveRepositorySize(repositoryName))
     } catch {
-      case e: io.lakefs.clients.sdk.ApiException =>
+      case e: VersionedFileStorageException =>
         logger.error(
-          s"LakeFS ApiException for $resourceType repository '$repositoryName': ${e.getMessage}",
+          s"Storage error for $resourceType repository '$repositoryName': ${e.getMessage}",
           e
         )
         None
