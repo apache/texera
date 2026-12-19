@@ -42,6 +42,10 @@ export interface StoredResultPageRequest {
   readonly columnOffset: number;
   readonly columnLimit: number;
   readonly columnSearch: string;
+  // whether to send the page's image, audio and video data URLs whole, as Row Details asks for the
+  // one row it shows; left out, they are cut to a preview like any long value. Only a page of one
+  // row can ask.
+  readonly wholeMedia?: boolean;
 }
 
 export interface StoredResultPage {
@@ -80,13 +84,16 @@ export class StoredResultService {
     portIndex: number,
     request: StoredResultPageRequest
   ): Observable<StoredResultPage> {
-    const params = new HttpParams()
+    let params = new HttpParams()
       .set("port", portIndex)
       .set("pageIndex", request.pageIndex)
       .set("pageSize", request.pageSize)
       .set("columnOffset", request.columnOffset)
       .set("columnLimit", request.columnLimit)
       .set("columnSearch", request.columnSearch);
+    if (request.wholeMedia) {
+      params = params.set("wholeMedia", true);
+    }
     return this.http.get<StoredResultPage>(`${this.operatorUrl(eid, operatorId)}/pages`, { params });
   }
 
