@@ -162,6 +162,7 @@ object HuggingFaceCodegenBase {
        |        self.CONTEXT_COLUMN = $contextColumn
        |        self.CANDIDATE_LABELS = $candidateLabels
        |        self.SENTENCES_COLUMN = $sentencesColumn
+       |        self._preferred_provider = None
        |
        |    def _resolve_providers(self, token):
        |        '''Query the HF Hub API for inference providers serving this model.
@@ -210,17 +211,27 @@ object HuggingFaceCodegenBase {
        |
        |    def _post_with_fallback(self, providers, json_headers, raw_binary_headers, pipeline_payload, use_raw_binary_body, prompt_value):
        |        '''Try providers in order, using the correct API route for each.
+       |        Tries the last-working provider first and falls back to the
+       |        remaining providers in original order if it fails.
        |        Returns (response, provider_summary). provider_summary is None on
        |        success or a string describing what failed.
        |        '''
        |        RETRYABLE = (400, 401, 404, 422, 429, 502, 503)
+       |        preferred = getattr(self, "_preferred_provider", None)
+       |        if preferred is not None:
+       |            ordered_providers = [p for p in providers if p["name"] == preferred]
+       |            ordered_providers.extend(p for p in providers if p["name"] != preferred)
+       |        else:
+       |            ordered_providers = providers
        |        last_resp = None
        |        errors = []
-       |        for prov in providers:
+       |        for prov in ordered_providers:
        |            provider_name = prov["name"]
        |            provider_id = prov["providerId"]
        |            is_model_author = prov.get("isModelAuthor", False)
        |            prov_task = prov.get("task", "")
+       |            if provider_name == preferred:
+       |                self._preferred_provider = None
        |            try:
        |                if self.TASK in self.CHAT_TASKS:
        |                    if provider_name == "auto":
@@ -258,6 +269,7 @@ object HuggingFaceCodegenBase {
        |                errors.append(f"{provider_name}: {type(e).__name__}")
        |                continue
        |            if resp.status_code in (200, 201):
+       |                self._preferred_provider = provider_name
        |                return resp, None
        |            try:
        |                detail = resp.json().get("error", resp.text[:200])
