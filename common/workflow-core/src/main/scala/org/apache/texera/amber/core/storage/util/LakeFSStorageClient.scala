@@ -22,21 +22,22 @@ package org.apache.texera.amber.core.storage.util
 import com.typesafe.scalalogging.LazyLogging
 import io.lakefs.clients.sdk._
 import io.lakefs.clients.sdk.model.ResetCreation.TypeEnum
-import io.lakefs.clients.sdk.model._
+import io.lakefs.clients.sdk.model.{Diff => LakeFSDiff, _}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.util.RetryUtil
+import org.apache.texera.service.util.S3StorageClient
 
 import java.io.{File, FileOutputStream, InputStream}
-import java.net.{HttpURLConnection, URI, URL}
+import java.net.URI
 import java.nio.file.Files
 import scala.jdk.CollectionConverters._
-import scala.util.control.NonFatal
 
 /**
-  * LakeFSFileStorage provides high-level file storage operations using LakeFS,
-  * similar to Git operations for version control and file management.
+  * The [[VersionedFileStorageClient]] backed by LakeFS: a repository is a LakeFS repository on
+  * its `main` branch, and a version hash is a LakeFS commit id. LakeFS keeps the bytes in an S3
+  * bucket, which this client also reaches directly where LakeFS leaves the work to its caller.
   */
-object LakeFSStorageClient extends LazyLogging {
+object LakeFSStorageClient extends VersionedFileStorageClient with LazyLogging {
 
   // Maximum number of results per LakeFS API request (pagination page size)
   private val PageSize = 1000
@@ -75,25 +76,40 @@ object LakeFSStorageClient extends LazyLogging {
 
   private val branchName: String = "main"
 
-  def healthCheck(): Unit = {
-    RetryUtil.withBackoff(
-      description = "connect to lake fs server",
-      maxAttempts = HealthCheckMaxAttempts,
-      initialDelayMillis = HealthCheckInitialDelayMillis,
-      onRetry = attempt => logger.warn(attempt.message)
-    ) {
-      this.healthCheckApi.healthCheck().execute()
+  /**
+    * Runs a LakeFS request, rethrowing the SDK's failure as the storage's own exception. The
+    * status is LakeFS's; a request that got no answer has status 0, as in the SDK.
+    */
+  private def execute[T](request: => T): T =
+    try request
+    catch {
+      case e: ApiException => throw new VersionedFileStorageException(e.getCode, e.getMessage, e)
     }
-  }
+
+  private def toRepositoryFile(stats: ObjectStats): RepositoryFile =
+    // A size LakeFS did not report reads as 0, which no uploaded file has.
+    RepositoryFile(stats.getPath, Option(stats.getSizeBytes).map(_.longValue()).getOrElse(0L))
+
+  override def healthCheck(): Unit =
+    execute {
+      RetryUtil.withBackoff(
+        description = "connect to lake fs server",
+        maxAttempts = HealthCheckMaxAttempts,
+        initialDelayMillis = HealthCheckInitialDelayMillis,
+        onRetry = attempt => logger.warn(attempt.message)
+      ) {
+        this.healthCheckApi.healthCheck().execute()
+      }
+    }
 
   /**
     * Initializes a new repository in LakeFS.
     *
     * @param repoName         Name of the repository.
     */
-  def initRepo(
+  override def initRepo(
       repoName: String
-  ): Repository = {
+  ): Unit = {
     // validate repoName, see https://docs.lakefs.io/latest/understand/model/#repository
     val repoNamePattern = "^[a-z0-9][a-z0-9-]{2,62}$".r
     if (!repoNamePattern.matches(repoName)) {
@@ -113,7 +129,7 @@ object LakeFSStorageClient extends LazyLogging {
       .defaultBranch(branchName)
       .sampleData(false)
 
-    repoApi.createRepository(repo).execute()
+    execute(repoApi.createRepository(repo).execute())
   }
 
   /**
@@ -143,7 +159,9 @@ object LakeFSStorageClient extends LazyLogging {
     tempFileStream.close()
 
     // Upload the temporary file to LakeFS
-    objectsApi.uploadObject(repoName, branchName, filePath).content(tempFilePath.toFile).execute()
+    execute(
+      objectsApi.uploadObject(repoName, branchName, filePath).content(tempFilePath.toFile).execute()
+    )
   }
 
   /**
@@ -154,22 +172,30 @@ object LakeFSStorageClient extends LazyLogging {
     * @param filePath     Path to the file in the repository.
     * @return             The file retrieved from LakeFS.
     */
-  def getFileFromRepo(repoName: String, versionHash: String, filePath: String): File = {
-    objectsApi.getObject(repoName, versionHash, filePath).execute()
-  }
+  override def getFileFromRepo(repoName: String, versionHash: String, filePath: String): File =
+    execute(objectsApi.getObject(repoName, versionHash, filePath).execute())
 
   /**
     * Generates a presigned URL for downloading a file directly from the underlying object store,
     * bypassing the LakeFS server.
     *
     * @param repoName     Repository name.
-    * @param commitHash   Commit hash of the version.
+    * @param versionHash  Commit hash of the version.
     * @param filePath     Path to the file in the repository.
     * @return             A time-limited presigned URL pointing at the object's physical address.
     */
-  def getFilePresignedUrl(repoName: String, commitHash: String, filePath: String): String = {
-    objectsApi.statObject(repoName, commitHash, filePath).presign(true).execute().getPhysicalAddress
-  }
+  override def getFilePresignedUrl(
+      repoName: String,
+      versionHash: String,
+      filePath: String
+  ): String =
+    execute(
+      objectsApi
+        .statObject(repoName, versionHash, filePath)
+        .presign(true)
+        .execute()
+        .getPhysicalAddress
+    )
 
   /**
     * Initiates a presigned multipart upload for a file in LakeFS.
@@ -179,48 +205,49 @@ object LakeFSStorageClient extends LazyLogging {
     * @param numberOfParts Number of parts to upload.
     * @return              Multipart upload information.
     */
-  def initiatePresignedMultipartUploads(
+  override def initiateMultipartUpload(
       repoName: String,
       filePath: String,
       numberOfParts: Int
-  ): PresignMultipartUpload = {
-    experimentalApi
-      .createPresignMultipartUpload(repoName, branchName, filePath)
-      .parts(numberOfParts)
-      .execute()
-
+  ): MultipartUpload = {
+    val presign = execute(
+      experimentalApi
+        .createPresignMultipartUpload(repoName, branchName, filePath)
+        .parts(numberOfParts)
+        .execute()
+    )
+    MultipartUpload(presign.getUploadId, presign.getPhysicalAddress)
   }
 
   /**
-    * Uploads one part of a presigned multipart upload: PUTs exactly `len` bytes from `buf` to
-    * the presigned URL and returns the part's ETag.
+    * Uploads one part of a multipart upload straight to the object store. LakeFS started the
+    * upload at `physicalAddress`, so a part written there is a part LakeFS assembles when
+    * [[completeMultipartUpload]] is called.
     *
-    * This is the middle step of the presigned lifecycle — [[initiatePresignedMultipartUploads]]
-    * hands out the URLs, this uploads each part, and the returned ETag is the second half of the
-    * `(partNumber, eTag)` pairs [[completePresignedMultipartUploads]] consumes.
-    *
-    * @param buf     Buffer holding the part's bytes.
-    * @param len     Number of bytes from `buf` to send.
-    * @param url     Presigned URL for this part.
-    * @param partNum Part number, used only for the error message.
-    * @return        The ETag returned by the object store, quotes stripped.
+    * @param uploadId        Multipart upload ID.
+    * @param physicalAddress Physical location of the file in storage, "<scheme>://<bucket>/<key>".
+    * @param partNumber      1-based part number.
+    * @param inputStream     Stream holding the part's bytes; the caller closes it.
+    * @param contentLength   Number of bytes to read from `inputStream`.
+    * @return                The ETag returned by the object store, quotes stripped; empty if none.
     */
-  def put(buf: Array[Byte], len: Int, url: String, partNum: Int): String = {
-    val conn = new URL(url).openConnection().asInstanceOf[HttpURLConnection]
-    conn.setDoOutput(true)
-    conn.setRequestMethod("PUT")
-    conn.setFixedLengthStreamingMode(len)
-    val out = conn.getOutputStream
-    out.write(buf, 0, len)
-    out.close()
-
-    val code = conn.getResponseCode
-    if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_CREATED)
-      throw new RuntimeException(s"Part $partNum upload failed (HTTP $code)")
-
-    val etag = conn.getHeaderField("ETag").replace("\"", "")
-    conn.disconnect()
-    etag
+  override def uploadPart(
+      uploadId: String,
+      physicalAddress: String,
+      partNumber: Int,
+      inputStream: InputStream,
+      contentLength: Long
+  ): String = {
+    val (bucket, key) = parsePhysicalAddress(physicalAddress)
+    val response = S3StorageClient.uploadPartWithRequest(
+      bucket = bucket,
+      key = key,
+      uploadId = uploadId,
+      partNumber = partNumber,
+      inputStream = inputStream,
+      contentLength = Some(contentLength)
+    )
+    Option(response.eTag()).map(_.replace("\"", "")).map(_.trim).getOrElse("")
   }
 
   /**
@@ -233,13 +260,13 @@ object LakeFSStorageClient extends LazyLogging {
     * @param physicalAddress Physical location of the file in storage.
     * @return                Object metadata after completion.
     */
-  def completePresignedMultipartUploads(
+  override def completeMultipartUpload(
       repoName: String,
       filePath: String,
       uploadId: String,
       partsList: List[(Int, String)],
       physicalAddress: String
-  ): ObjectStats = {
+  ): RepositoryFile = {
     val completePresignMultipartUpload: CompletePresignMultipartUpload =
       new CompletePresignMultipartUpload()
 
@@ -259,21 +286,38 @@ object LakeFSStorageClient extends LazyLogging {
 
     completePresignMultipartUpload.setPhysicalAddress(physicalAddress)
 
-    experimentalApi
-      .completePresignMultipartUpload(repoName, branchName, uploadId, filePath)
-      .completePresignMultipartUpload(completePresignMultipartUpload)
-      .execute()
+    toRepositoryFile(
+      execute(
+        experimentalApi
+          .completePresignMultipartUpload(repoName, branchName, uploadId, filePath)
+          .completePresignMultipartUpload(completePresignMultipartUpload)
+          .execute()
+      )
+    )
   }
 
   /**
     * Aborts a multipart upload operation for a given file.
+    *
+    * An upload that is already gone is reported with status 404 in both shapes LakeFS gives it,
+    * because LakeFS does not normalise its object store's answer:
+    *
+    *   - `404` — LakeFS itself has no record of the upload.
+    *   - `500` whose body carries the object store's `NoSuchUpload` — LakeFS forwarded the abort
+    *     and the store reported the upload gone. LakeFS wraps that backend status in a 500
+    *     rather than passing the 404 through.
+    *
+    * The second case is what a spec-conforming store returns: `AbortMultipartUpload` on an
+    * unknown upload id is a `NoSuchUpload` error in the S3 API. (MinIO, the store Texera used
+    * before RustFS, answered such an abort with success instead.) Matching on the `NoSuchUpload`
+    * code rather than on the bare 500 keeps every other server error an error.
     *
     * @param repoName        Repository name.
     * @param filePath        File path within the repository.
     * @param uploadId        Multipart upload ID.
     * @param physicalAddress Physical address of the file.
     */
-  def abortPresignedMultipartUploads(
+  override def abortMultipartUpload(
       repoName: String,
       filePath: String,
       uploadId: String,
@@ -282,41 +326,38 @@ object LakeFSStorageClient extends LazyLogging {
     val abortPresignMultipartUpload: AbortPresignMultipartUpload = new AbortPresignMultipartUpload
     abortPresignMultipartUpload.setPhysicalAddress(physicalAddress)
 
-    experimentalApi
-      .abortPresignMultipartUpload(repoName, branchName, uploadId, filePath)
-      .abortPresignMultipartUpload(abortPresignMultipartUpload)
-      .execute()
+    try {
+      experimentalApi
+        .abortPresignMultipartUpload(repoName, branchName, uploadId, filePath)
+        .abortPresignMultipartUpload(abortPresignMultipartUpload)
+        .execute()
+    } catch {
+      case e: ApiException =>
+        val uploadIsGone =
+          e.getCode == 500 && Option(e.getResponseBody).exists(_.contains("NoSuchUpload"))
+        throw new VersionedFileStorageException(
+          if (uploadIsGone) 404 else e.getCode,
+          e.getMessage,
+          e
+        )
+    }
   }
 
   /**
-    * Deletes an entire repository.
+    * Deletes an entire repository, then the objects it kept in the bucket: LakeFS drops its
+    * record of a deleted repository and leaves the storage namespace as it was.
     *
     * @param repoName Name of the repository to delete.
     */
-  def deleteRepo(repoName: String): Unit = {
-    repoApi.deleteRepository(repoName).execute()
+  override def deleteRepo(repoName: String): Unit = {
+    execute(repoApi.deleteRepository(repoName).execute())
+    if (S3StorageClient.directoryExists(StorageConfig.lakefsBucketName, repoName)) {
+      S3StorageClient.deleteDirectory(StorageConfig.lakefsBucketName, repoName)
+    }
   }
 
-  /**
-    * Runs `body`, the steps that follow creating `repoName`, and deletes the repository if they fail,
-    * so a failed create leaves no repository behind. The original failure is rethrown.
-    */
-  def withRepoRollback[T](repoName: String)(body: => T): T =
-    try body
-    catch {
-      case NonFatal(e) =>
-        try deleteRepo(repoName)
-        catch { case NonFatal(cleanup) => e.addSuppressed(cleanup) }
-        throw e
-    }
-
   private def retrieveVersionsOfRepository(repoName: String): List[Commit] = {
-    refsApi
-      .logCommits(repoName, branchName)
-      .execute()
-      .getResults
-      .asScala
-      .toList
+    execute(refsApi.logCommits(repoName, branchName).execute()).getResults.asScala.toList
       .sortBy(_.getCreationDate)(Ordering[java.lang.Long].reverse) // Sort in descending order
   }
 
@@ -343,53 +384,66 @@ object LakeFSStorageClient extends LazyLogging {
     allResults.toList
   }
 
-  def retrieveObjectsOfVersion(repoName: String, commitHash: String): List[ObjectStats] = {
+  override def retrieveObjectsOfVersion(
+      repoName: String,
+      versionHash: String
+  ): List[RepositoryFile] =
     fetchAllPages[ObjectStats] { after =>
-      val request = objectsApi.listObjects(repoName, commitHash).amount(PageSize)
+      val request = objectsApi.listObjects(repoName, versionHash).amount(PageSize)
       if (after.nonEmpty) request.after(after)
-      val response = request.execute()
+      val response = execute(request.execute())
       (response.getResults, response.getPagination)
-    }
-  }
+    }.map(toRepositoryFile)
 
-  def retrieveRepositorySize(repoName: String): Long =
+  override def retrieveRepositorySize(repoName: String): Long =
     retrieveVersionsOfRepository(repoName).headOption match {
-      case None => 0L
-      case Some(newest) =>
-        retrieveObjectsOfVersion(repoName, newest.getId).map(_.getSizeBytes.longValue()).sum
+      case None         => 0L
+      case Some(newest) => retrieveObjectsOfVersion(repoName, newest.getId).map(_.sizeBytes).sum
     }
 
   /**
     * Retrieves a list of uncommitted (staged) objects in a repository branch.
     *
     * @param repoName Repository name.
-    * @return List of uncommitted object stats.
+    * @return List of uncommitted changes.
     */
-  def retrieveUncommittedObjects(repoName: String): List[Diff] = {
-    fetchAllPages[Diff] { after =>
+  override def retrieveUncommittedObjects(repoName: String): List[Diff] =
+    fetchAllPages[LakeFSDiff] { after =>
       val request = branchesApi.diffBranch(repoName, branchName).amount(PageSize)
       if (after.nonEmpty) request.after(after)
-      val response = request.execute()
+      val response = execute(request.execute())
       (response.getResults, response.getPagination)
-    }
-  }
+    }.map(d =>
+      Diff(
+        d.getPath,
+        d.getPathType.getValue,
+        d.getType.getValue,
+        Option(d.getSizeBytes).map(_.longValue())
+      )
+    )
 
-  def createCommit(repoName: String, branch: String, commitMessage: String): Commit = {
+  override def createCommit(repoName: String, commitMessage: String): String = {
     val commit = new CommitCreation()
       .message(commitMessage)
-    commitsApi.commit(repoName, branch, commit).execute()
+    Option(execute(commitsApi.commit(repoName, branchName, commit).execute()))
+      .flatMap(created => Option(created.getId))
+      .getOrElse(
+        throw new VersionedFileStorageException(
+          500,
+          s"LakeFS returned no commit id for repository '$repoName'"
+        )
+      )
   }
 
-  def deleteObject(repoName: String, filePath: String): Unit = {
-    objectsApi.deleteObject(repoName, branchName, filePath).execute()
-  }
+  override def deleteObject(repoName: String, filePath: String): Unit =
+    execute(objectsApi.deleteObject(repoName, branchName, filePath).execute())
 
-  def resetObjectUploadOrDeletion(repoName: String, filePath: String): Unit = {
+  override def resetObjectUploadOrDeletion(repoName: String, filePath: String): Unit = {
     val resetCreation: ResetCreation = new ResetCreation
     resetCreation.setType(TypeEnum.OBJECT)
     resetCreation.setPath(filePath)
 
-    branchesApi.resetBranch(repoName, branchName, resetCreation).execute()
+    execute(branchesApi.resetBranch(repoName, branchName, resetCreation).execute())
   }
 
   /**
@@ -438,21 +492,17 @@ object LakeFSStorageClient extends LazyLogging {
     * Get file size.
     *
     * @param repoName     Repository name.
-    * @param commitHash   Commit hash of the version.
+    * @param versionHash  Commit hash of the version.
     * @param filePath     Path to the file in the repository.
     * @return File size in bytes
     */
-  def getFileSize(
+  override def getFileSize(
       repoName: String,
-      commitHash: String,
+      versionHash: String,
       filePath: String
-  ): Long = {
-    objectsApi
-      .statObject(repoName, commitHash, filePath)
-      .execute()
-      .getSizeBytes
+  ): Long =
+    execute(objectsApi.statObject(repoName, versionHash, filePath).execute()).getSizeBytes
       .longValue()
-  }
 
   /**
     * Gets the last-modified time of a staged (uncommitted) object on the main branch.
@@ -461,11 +511,6 @@ object LakeFSStorageClient extends LazyLogging {
     * @param filePath Path to the staged object in the repository.
     * @return Last-modified time as Unix epoch seconds.
     */
-  def getStagedObjectMtime(repoName: String, filePath: String): Long = {
-    objectsApi
-      .statObject(repoName, branchName, filePath)
-      .execute()
-      .getMtime
-      .longValue()
-  }
+  override def getStagedObjectMtime(repoName: String, filePath: String): Long =
+    execute(objectsApi.statObject(repoName, branchName, filePath).execute()).getMtime.longValue()
 }

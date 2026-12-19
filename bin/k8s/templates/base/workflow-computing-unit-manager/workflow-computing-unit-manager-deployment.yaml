@@ -62,7 +62,7 @@ spec:
               echo "Lakekeeper warehouse is ready."
       containers:
         - name: {{ .Values.workflowComputingUnitManager.name }}
-          image: {{ .Values.texera.imageRegistry }}/{{ .Values.workflowComputingUnitManager.imageName }}:{{ .Values.texera.imageTag }}
+          image: {{ include "texera.image" (dict "root" $ "name" .Values.workflowComputingUnitManager.imageName) }}
           imagePullPolicy: {{ .Values.texeraImages.pullPolicy }}
           ports:
             - containerPort: {{ .Values.workflowComputingUnitManager.service.port }}
@@ -85,7 +85,7 @@ spec:
             - name: TEXERA_CURATED_IMAGE_PREPULL_NAMESPACE
               value: {{ .Values.workflowComputingUnitPool.namespace }}
             - name: KUBERNETES_IMAGE_NAME
-              value: {{ .Values.texera.imageRegistry }}/{{ .Values.workflowComputingUnitPool.imageName }}:{{ .Values.texera.imageTag }}
+              value: {{ include "texera.image" (dict "root" $ "name" .Values.workflowComputingUnitPool.imageName) }}
             - name: KUBERNETES_MOUNTER_ENABLED
               value: "{{ .Values.mounter.enabled }}"
             {{- if .Values.mounter.enabled }}

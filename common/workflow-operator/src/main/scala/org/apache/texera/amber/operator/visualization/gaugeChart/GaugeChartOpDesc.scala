@@ -140,11 +140,6 @@ class GaugeChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
          |                try:
          |${GaugeChartPython.body(20)}
          |                    html_chunk = pio.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-         |
-         |                    if hasattr(self, 'step_errors') and self.step_errors:
-         |                        error_notes = "<br><b>Step Errors:</b><ul>" + "".join([f"<li>{msg}</li>" for msg in self.step_errors]) + "</ul>"
-         |                        html_chunk += error_notes
-         |
          |                    html_chunks.append(html_chunk)
          |                except Exception as e:
          |                    html_chunks.append(self.render_error(f"Error generating chart: {str(e)}"))

@@ -362,3 +362,44 @@ Usage: include "texera.annotations" (dict "root" $ "annotations" .Values.webserv
 {{- toYaml $result -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Full image reference for a Texera service image.
+Usage: {{ include "texera.image" (dict "root" $ "name" .Values.webserver.imageName) }}
+Renders <registry>/<name>:<tag>, plus @<digest> when texera.imageDigests has one for
+<name>, so a deployment can pin each image to exact bytes instead of a tag that can move.
+*/}}
+{{- define "texera.image" -}}
+{{- $texera := .root.Values.texera -}}
+{{- $digests := $texera.imageDigests | default dict -}}
+{{- include "texera.validateImageDigests" .root -}}
+{{- $ref := printf "%s/%s:%s" $texera.imageRegistry .name $texera.imageTag -}}
+{{- $digest := get $digests .name -}}
+{{- if $digest -}}
+{{- $ref = printf "%s@%s" $ref $digest -}}
+{{- end -}}
+{{- $ref -}}
+{{- end -}}
+
+{{/*
+Fails the render when texera.imageDigests has a mistake, so a typo in a production
+pin stops `helm install` / `helm upgrade` instead of silently pulling a moving tag:
+- every value must be a full digest: sha256: followed by 64 lowercase hex characters;
+- every key must be the imageName of an image this chart deploys.
+*/}}
+{{- define "texera.validateImageDigests" -}}
+{{- $known := list -}}
+{{- range $_, $section := .Values -}}
+{{- if and (kindIs "map" $section) (hasKey $section "imageName") -}}
+{{- $known = append $known $section.imageName -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $digest := (.Values.texera.imageDigests | default dict) -}}
+{{- if not (has $name $known) -}}
+{{- fail (printf "texera.imageDigests has %q, which is not an imageName in this chart. Known names: %s" $name (join ", " (sortAlpha $known))) -}}
+{{- end -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" (toString $digest)) -}}
+{{- fail (printf "texera.imageDigests.%s must be sha256: followed by 64 lowercase hex characters, got %q" $name (toString $digest)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

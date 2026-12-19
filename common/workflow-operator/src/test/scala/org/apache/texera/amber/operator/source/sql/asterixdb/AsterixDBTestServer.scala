@@ -35,10 +35,10 @@ private[asterixdb] object AsterixDBTestServer {
     s"""{"results":[{"Fields":[$entries]}]}"""
   }
 
-  def forStatements(recorded: mutable.Buffer[String], port: Int = 0)(
+  def forStatements(recorded: mutable.Buffer[String])(
       response: String => String
   ): HttpServer =
-    bind(port) { form =>
+    bind() { form =>
       val statement = form.getOrElse("statement", "")
       recorded.synchronized { recorded += statement }
       (200, response(statement))
