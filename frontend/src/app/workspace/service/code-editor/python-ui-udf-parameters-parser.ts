@@ -244,8 +244,7 @@ function readCall(call: ParserSyntaxNode, code: string): UiUdfParameter | undefi
     else return undefined;
   }
 
-  // What a resource parameter receives is a directory path, so it has to be a string.
-  return createUiParameter(attributeName, attributeType, inputType);
+  return createUiParameter("python", attributeName, attributeType, inputType);
 }
 
 function readUiParameterArguments(argumentList: ParserSyntaxNode, code: string): UiParameterArgument[] | undefined {

@@ -30,3 +30,12 @@
 .access-level {
   color: grey;
 }
+
+/* The line saying what Select will hand back: secondary text, sitting under the tree
+   where the eye lands after picking a row, not a heading or a panel of its own. 65% black
+   rather than ant's 45% secondary tone: this is normal-sized text, and 45% reads at 3.35:1 on
+   white, under the 4.5:1 it needs (WCAG 1.4.3); 65% reads at about 7:1. */
+.selection-summary {
+  margin: 0 0 8px;
+  color: rgba(0, 0, 0, 0.65);
+}

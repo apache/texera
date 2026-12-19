@@ -163,15 +163,22 @@ class PythonUdfUiParameterSupportSpec
     udf
   }
 
+  // The version the user browsed to, and a file inside it: what each dataset kind carries.
+  private val datasetVersionPath = "/dataset/owner@test.com/sales/v1"
+  private val datasetFile = s"$datasetVersionPath/reads.csv"
+
   "A Python UDF's execution-time binding" should
-    "hand workers the mount directory of every resource it names" in {
+    "hand workers the mount directory of every version it names, and a dataset file's path as chosen" in {
     val count = parameter("count", AttributeType.INTEGER, "", "7")
     val op = udfWith(
-      parameter("DATA", AttributeType.STRING, "dataset", "/dataset/owner@test.com/sales/v1"),
+      parameter("DATA", AttributeType.STRING, "dataset", datasetVersionPath),
+      parameter("READS", AttributeType.STRING, "dataset_file", datasetFile),
       parameter("MODEL", AttributeType.STRING, "model", "/model/owner@test.com/iris/v2"),
       count
     ).getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
 
+    // The dataset version and the model are mounted; the file is not, though it sits in the
+    // same version the DATA parameter mounts.
     op.mountLocators shouldBe Set("dataset-1:d4t4", "model-1:m0d3l")
     val bound = PythonUdfUiParameterInjector.inject(
       code,
@@ -182,6 +189,7 @@ class PythonUdfUiParameterSupportSpec
           "dataset",
           Paths.get("/mnt/texera-mounts/dataset-1/d4t4").toString
         ),
+        parameter("READS", AttributeType.STRING, "dataset_file", datasetFile),
         parameter(
           "MODEL",
           AttributeType.STRING,
@@ -194,6 +202,17 @@ class PythonUdfUiParameterSupportSpec
     op.executableOpExecInitInfo shouldBe OpExecWithCode(bound, "python")
     // The compile-time view still names the versions; only the run sees the mounts.
     op.opExecInitInfo should not be op.executableOpExecInitInfo
+  }
+
+  it should "leave a UDF that names only dataset files with nothing to bind" in {
+    // The kind never mounts, so a workflow built from it runs on a local deployment too.
+    val op = udfWith(
+      parameter("READS", AttributeType.STRING, "dataset_file", datasetFile)
+    ).getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
+
+    op.executionTimeBinding shouldBe None
+    op.mountLocators shouldBe empty
+    op.executableOpExecInitInfo shouldBe op.opExecInitInfo
   }
 
   it should "report a version that no longer exists when the run starts, not while editing" in {

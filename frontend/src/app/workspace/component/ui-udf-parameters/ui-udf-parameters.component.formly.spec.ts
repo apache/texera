@@ -22,10 +22,12 @@ import { TestBed } from "@angular/core/testing";
 import { ReactiveFormsModule, UntypedFormGroup } from "@angular/forms";
 import { FieldType, FieldTypeConfig, FormlyFieldConfig, FormlyForm, FormlyModule } from "@ngx-formly/core";
 import { NzInputModule } from "ng-zorro-antd/input";
+import { NzModalService } from "ng-zorro-antd/modal";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { UiUdfParametersSyncService } from "../../service/code-editor/ui-udf-parameters-sync.service";
 import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
+import { ResourceValueSelectorComponent } from "../resource-value-selector/resource-value-selector.component";
 import { UiUdfParametersComponent } from "./ui-udf-parameters.component";
 
 /**
@@ -98,10 +100,14 @@ describe("UiUdfParametersComponent under real formly", () => {
           types: [
             { name: "ui-udf-parameters", component: UiUdfParametersComponent },
             { name: "plain", component: InputCellType },
+            // The editor the widget swaps into a resource row's value cell, under the name the
+            // app registers it by (formly-config.ts).
+            { name: "resourcevalue", component: ResourceValueSelectorComponent },
           ],
         }),
       ],
       providers: [
+        { provide: NzModalService, useValue: { create: vi.fn() } },
         {
           provide: WorkflowActionService,
           useValue: {
@@ -217,5 +223,18 @@ describe("UiUdfParametersComponent under real formly", () => {
     await settled(fixture);
     expect(locks()).toEqual([false, true, true, true]);
     expect(inputsDisabled(fixture)).toEqual([false, true, true]);
+  });
+
+  // The widget sets a value cell's type after super.onPopulate has cloned the row from the
+  // template; its own spec pins what it sets, this pins that formly builds the cell from it.
+  it("edits a row that names a file in a dataset with that resource's browser", () => {
+    const { fixture } = render(undefined, [
+      { value: "", inputType: "dataset_file", attribute: { attributeName: "reads", attributeType: "string" } },
+    ]);
+
+    const button = fixture.nativeElement.querySelector(
+      ".ui-udf-parameter-row:not(.header) button.resource-value-select"
+    ) as HTMLButtonElement | null;
+    expect(button?.textContent?.trim()).toBe("Select dataset file");
   });
 });

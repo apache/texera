@@ -67,6 +67,8 @@ describe("Java UI parameter declarations", () => {
     "@UiParameter(value=dynamic) int x;",
     '@UiParameter(value="x", resource="unknown") String x;',
     '@UiParameter(value="x", resource="dataset") int x;',
+    // A file in a dataset can only be named from Python; a Java UDF receives a mounted version directory.
+    '@UiParameter(value="x", resource="dataset_file") String x;',
     '@other.UiParameter("x") int x;',
   ])("ignores unsupported declarations: %s", declaration => {
     expect(parser.parse(udf(declaration), language)).toEqual([]);

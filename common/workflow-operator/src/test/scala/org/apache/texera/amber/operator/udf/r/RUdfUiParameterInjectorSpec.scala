@@ -89,5 +89,7 @@ class RUdfUiParameterInjectorSpec extends AnyFlatSpec with Matchers {
     typesSection.indexOf("BOOL=") should be < typesSection.indexOf("TIMESTAMP=")
     resourcesSection should include("DATASET=")
     resourcesSection.indexOf("DATASET=") should be < resourcesSection.indexOf("MODEL=")
+    // The R plugin must not learn a kind R cannot take.
+    resourcesSection should not include "DATASET_FILE="
   }
 }

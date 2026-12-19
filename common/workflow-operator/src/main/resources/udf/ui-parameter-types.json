@@ -33,5 +33,5 @@
     "boolean": ["boolean", "Boolean", "java.lang.Boolean"],
     "timestamp": ["java.sql.Timestamp", "Timestamp"]
   },
-  "resources": {"MODEL": "model", "DATASET": "dataset"}
+  "resources": {"MODEL": "model", "DATASET": "dataset", "DATASET_FILE": "dataset_file"}
 }

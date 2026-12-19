@@ -43,12 +43,25 @@ object UiUdfParameterContract {
   val javaTypes: Map[AttributeType, List[String]] = manifest.javaTypes
   val resourceInputTypes: Map[String, String] = manifest.resources
 
-  private lazy val resourceInputTypeNames = resourceInputTypes.values.toSet
+  // Every kind a parameter can name; also what a UDF mounts unless its language narrows that.
+  private[udf] lazy val resourceInputTypeNames: Set[String] = resourceInputTypes.values.toSet
+
+  // pytexera reads a dataset_file through the dataset API; R and Java have no such reader and
+  // mount what they name, and a mount takes a version path only.
+  private val pythonOnlyInputTypes: Set[String] = Set(resourceInputTypes("DATASET_FILE"))
 
   private[udf] def isResourceInputType(inputType: String): Boolean =
     resourceInputTypeNames.contains(inputType)
 
-  def validate(uiParameters: List[UiUDFParameter]): Unit = {
+  /**
+    * The kinds a UDF of `language` may name, by manifest token. `language` is the family token
+    * ("python", "r" or "java") the frontend and the contract fixture use, not a runtime variant.
+    */
+  def resourceInputTypesFor(language: String): Map[String, String] =
+    if (language == "python") resourceInputTypes
+    else resourceInputTypes.filterNot { case (_, kind) => pythonOnlyInputTypes(kind) }
+
+  def validate(uiParameters: List[UiUDFParameter], language: String): Unit = {
     val names = Option(uiParameters).getOrElse(Nil).map { parameter =>
       val attribute = Option(parameter)
         .flatMap(p => Option(p.attribute))
@@ -71,6 +84,10 @@ object UiUdfParameterContract {
       val resource = Option(parameter.inputType).getOrElse("")
       if (resource.nonEmpty && !isResourceInputType(resource))
         throw new RuntimeException(s"Unknown UiParameter resource '$resource'.")
+      if (resource.nonEmpty && !resourceInputTypesFor(language).values.exists(_ == resource))
+        throw new RuntimeException(
+          s"UiParameter '${attribute.getName}' names a $resource, which only a Python UDF can take."
+        )
       if (resource.nonEmpty && attribute.getType != AttributeType.STRING)
         throw new RuntimeException("Resource UiParameters must have type STRING.")
       attribute.getName
