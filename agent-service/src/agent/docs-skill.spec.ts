@@ -46,7 +46,7 @@ const log = { warn: (...line: unknown[]) => void warned.push(line) };
 const pages = loadDocsPages(REPO_DOCS_DIR, log)!;
 const skill = loadSkills(SHIPPED_SKILLS_DIR, log).find(candidate => candidate.name === "texera-docs")!;
 
-/** What `read_doc` takes besides a path: the skill may name these in backticks, and nothing else. */
+/** The names of `read_doc`'s arguments: a word in backticks that is one of them is not a path. */
 const readDocArguments = Object.keys((createReadDocTool(pages) as any).inputSchema.shape);
 /** Everything the skill writes in backticks that is not the tool or one of its arguments: paths. */
 const paths = [...new Set([...skill.body.matchAll(/`([^`\n]+)`/g)].map(match => match[1]))].filter(

@@ -30,7 +30,8 @@ import { createLogger } from "../logger";
 
 /**
  * Base of the page links handed to the model. Each page under it is a stub on the published
- * site that forwards to the same page of the current release.
+ * site that forwards to the same page of the current release. A page added since that release
+ * has no stub, so its link gives a 404 until a release that has the page is the current one.
  */
 export const DOCS_SITE_BASE = "https://texera.apache.org/docs/latest";
 
