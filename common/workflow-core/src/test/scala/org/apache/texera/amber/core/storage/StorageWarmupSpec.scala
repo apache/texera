@@ -19,15 +19,14 @@
 
 package org.apache.texera.amber.core.storage
 
-import org.apache.iceberg.catalog.Namespace
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.tags.NonParallelTest
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
-import scala.jdk.CollectionConverters._
 
 /**
   * Runs in its own JVM: the warmup writes through the shared IcebergCatalogInstance,
@@ -42,12 +41,12 @@ class StorageWarmupSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll
   }
 
   "StorageWarmup.warmupIceberg" should "drop the table it creates" in {
-    StorageWarmup.warmupIceberg()
-    val tables = IcebergCatalogInstance
-      .getInstance()
-      .listTables(Namespace.of(StorageConfig.icebergTableResultNamespace))
-      .asScala
-    tables.map(_.name()).filter(_.startsWith("warmup_")) shouldBe empty
+    val tableName = StorageWarmup.warmupIceberg()
+    // Checked on disk: listing the namespace needs native Hadoop on Windows.
+    val tableDir = LocalHadoopIcebergCatalog.warehouse
+      .resolve(StorageConfig.icebergTableResultNamespace)
+      .resolve(tableName)
+    Files.exists(tableDir) shouldBe false
   }
 
   "StorageWarmup.warmupInBackground" should "keep going on a daemon thread when a step fails" in {

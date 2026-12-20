@@ -57,7 +57,8 @@ object StorageWarmup extends LazyLogging {
     logger.info(s"Storage warmup took ${(System.nanoTime() - start) / 1000000} ms")
   }
 
-  private[storage] def warmupIceberg(): Unit = {
+  /** Returns the name of the temporary table it creates and drops. */
+  private[storage] def warmupIceberg(): String = {
     val schema = Schema().add("warmup", AttributeType.INTEGER)
     val icebergSchema = IcebergUtil.toIcebergSchema(schema)
     val namespace = StorageConfig.icebergTableResultNamespace
@@ -80,5 +81,6 @@ object StorageWarmup extends LazyLogging {
     } finally {
       catalog.dropTable(TableIdentifier.of(namespace, tableName), true)
     }
+    tableName
   }
 }
