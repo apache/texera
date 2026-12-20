@@ -57,7 +57,7 @@ needs the `texera-rudf` package installed.
 2. Click the robot button in the toolbar, next to the upload button. Hovering it shows
    "AI generate a workflow from source code".
 
-![The AI generate button in the workflow dashboard toolbar](llm-migration/toolbar-button.png)
+![The AI generate button in the workflow dashboard toolbar](/docs/tutorials/llm-migration/toolbar-button.png)
 
 The dialog **AI Generate Workflow from Source Code** opens. If you do not see the button, the tool
 is not enabled on your deployment.
@@ -67,7 +67,7 @@ is not enabled on your deployment.
 The dialog has one tab per kind of input. Each tab shows a diagram and a short description of what
 that input becomes.
 
-![The dialog on the Jupyter Notebook tab](llm-migration/dialog.png)
+![The dialog on the Jupyter Notebook tab](/docs/tutorials/llm-migration/dialog.png)
 
 | Tab | Accepts | What the LLM does |
 |---|---|---|
@@ -107,7 +107,7 @@ check the LLM service.
 Conversion runs in the dialog, which shows a spinner and the elapsed time. Expect one to five
 minutes depending on how much code you sent.
 
-![The dialog while a conversion is running](llm-migration/converting.png)
+![The dialog while a conversion is running](/docs/tutorials/llm-migration/converting.png)
 
 While it runs the dialog locks itself: you cannot close it, click outside it, or press Escape. Leave
 the tab open. If the conversion fails, the dialog unlocks with your file and model still selected,
@@ -129,7 +129,7 @@ point the workflow's source operator at them.
 script it is shown divided into the cells the LLM chose. For a folder it shows the one file that
 runs your project.
 
-![A generated workflow beside the Uploaded Source Code panel](llm-migration/workspace.png)
+![A generated workflow beside the Uploaded Source Code panel](/docs/tutorials/llm-migration/workspace.png)
 
 The panel opens over the canvas. Drag it by its header to put it somewhere that suits you.
 
@@ -141,7 +141,7 @@ The panel and the canvas are linked in both directions:
   canvas, along with the links between those operators.
 - Click an operator on the canvas, and the panel scrolls to the cell it came from and flashes it.
 
-![A cell selected in the panel, with the operator it produced highlighted on the canvas](llm-migration/mapping.png)
+![A cell selected in the panel, with the operator it produced highlighted on the canvas](/docs/tutorials/llm-migration/mapping.png)
 
 Highlighting an operator also opens its property editor, so you can read the code the LLM wrote for
 it next to the code it came from.
