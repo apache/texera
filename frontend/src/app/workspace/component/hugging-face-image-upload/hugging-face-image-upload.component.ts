@@ -91,7 +91,6 @@ export class HuggingFaceImageUploadComponent extends HuggingFaceMediaUploadBase 
 
   private renderCompressedDataUrl(image: HTMLImageElement): string {
     let maxDimension = INITIAL_MAX_DIMENSION;
-    let quality = INITIAL_JPEG_QUALITY;
     let bestDataUrl = "";
 
     while (maxDimension >= MIN_MAX_DIMENSION) {
@@ -108,7 +107,7 @@ export class HuggingFaceImageUploadComponent extends HuggingFaceMediaUploadBase 
       }
 
       ctx.drawImage(image, 0, 0, width, height);
-      quality = INITIAL_JPEG_QUALITY;
+      let quality = INITIAL_JPEG_QUALITY;
 
       while (quality >= MIN_JPEG_QUALITY) {
         const dataUrl = canvas.toDataURL("image/jpeg", quality);

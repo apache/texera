@@ -208,17 +208,15 @@ export class CoeditorPresenceService {
     const userColor = coeditorState.user.color;
     if (existingPointer) {
       if (coeditorState.isActive) {
-        if (coeditorState.userCursor !== existingPointer.position()) {
-          existingPointer.remove();
-          if (userColor) {
-            const newPoint = JointUIService.getJointUserPointerCell(
-              coeditorState.user,
-              coeditorState.userCursor,
-              userColor
-            );
-            this.jointGraph.addCell(newPoint);
-            this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
-          }
+        existingPointer.remove();
+        if (userColor) {
+          const newPoint = JointUIService.getJointUserPointerCell(
+            coeditorState.user,
+            coeditorState.userCursor,
+            userColor
+          );
+          this.jointGraph.addCell(newPoint);
+          this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
         }
       } else existingPointer.remove();
     } else {

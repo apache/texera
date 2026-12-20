@@ -58,8 +58,6 @@ describe("FormlyRepeatDndComponent", () => {
   });
 
   it("should create", () => {
-    setComponentState();
-
     expect(component).toBeTruthy();
   });
 

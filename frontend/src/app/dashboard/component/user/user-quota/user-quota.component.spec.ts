@@ -183,7 +183,7 @@ describe("UserQuotaComponent", () => {
         [isoDaysAgo(20), 2],
         [isoDaysAgo(30), 3],
       ];
-      expect(component.aggregateData(data, 5)).toEqual(data);
+      expect(component.aggregateData(data)).toEqual(data);
     });
 
     it("aggregates by month when the data spans at least three months", () => {
@@ -197,14 +197,14 @@ describe("UserQuotaComponent", () => {
         [isoInMonthsAgo(0, 6), 1],
         [isoInMonthsAgo(0, 9), 1],
       ];
-      const result = component.aggregateData(data, 5) as Array<[string, number]>;
+      const result = component.aggregateData(data) as Array<[string, number]>;
       expect(result.length).toBe(3); // one bucket per month
       expect(sumValues(result)).toBe(sumValues(data)); // aggregation preserves the total
     });
 
     it("aggregates by day-group when there are 8+ points within fewer than three months", () => {
       const data: Array<[string, number]> = Array.from({ length: 8 }, (_, i) => [isoInMonthsAgo(0, i + 1), i + 1]);
-      const result = component.aggregateData(data, 5) as Array<[string, number]>;
+      const result = component.aggregateData(data) as Array<[string, number]>;
       expect(result.length).toBeGreaterThan(0);
       expect(result.length).toBeLessThan(data.length); // grouping collapses points
       expect(sumValues(result)).toBe(sumValues(data)); // total preserved
