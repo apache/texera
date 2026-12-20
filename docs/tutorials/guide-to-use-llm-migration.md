@@ -46,7 +46,7 @@ environment variables:
 |---|---|---|
 | `python-notebook-migration-enabled` | `GUI_WORKFLOW_WORKSPACE_PYTHON_NOTEBOOK_MIGRATION_ENABLED` | The whole tool, including the dashboard button |
 | `r-notebook-migration-enabled` | `GUI_WORKFLOW_WORKSPACE_R_NOTEBOOK_MIGRATION_ENABLED` | Whether R input is accepted as well as Python |
-| `python-notebook-migration-timeout-minutes` | `GUI_WORKFLOW_WORKSPACE_PYTHON_NOTEBOOK_MIGRATION_TIMEOUT_MINUTES` | How long one conversion may run before it is cancelled. The default is 10 |
+| `python-notebook-migration-timeout-minutes` | `GUI_WORKFLOW_WORKSPACE_PYTHON_NOTEBOOK_MIGRATION_TIMEOUT_MINUTES` | How long each LLM request may run before it is cancelled. A conversion makes two requests, so it can take up to twice this long. The default is 10 |
 
 R workflows are built entirely from R UDF operators, so the computing unit that runs them also
 needs the `texera-rudf` package installed.
