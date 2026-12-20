@@ -21,6 +21,7 @@ package org.apache.texera.service.util
 
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.tags.NonParallelTest
+import org.scalactic.source.Position
 import org.scalatest.funsuite.AnyFunSuite
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 import software.amazon.awssdk.regions.Region
@@ -68,6 +69,14 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
       .build()
   }
 
+  private def objectTest(name: String, key: String)(
+      body: String => Any
+  )(implicit pos: Position): Unit =
+    test(name) {
+      try body(key)
+      finally S3StorageClient.deleteObject(testBucketName, key)
+    }(pos)
+
   private def startMultipartUpload(objectKey: String): String =
     rawClient
       .createMultipartUpload(
@@ -88,6 +97,22 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
         .uploadId(uploadId)
         .multipartUpload(CompletedMultipartUpload.builder().parts(parts.asJava).build())
         .build()
+    )
+
+  private def uploadPart(
+      key: String,
+      uploadId: String,
+      partNumber: Int,
+      data: Array[Byte],
+      contentLength: Option[Long]
+  ): UploadPartResponse =
+    S3StorageClient.uploadPartWithRequest(
+      testBucketName,
+      key,
+      uploadId,
+      partNumber,
+      createInputStream(data),
+      contentLength
     )
 
   /** Upload ids still pending (i.e. neither completed nor aborted) for the given key. */
@@ -119,34 +144,29 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
   // uploadObject Tests
   // ========================================
 
-  test("uploadObject should upload a small object successfully") {
-    val testData = "Hello, World! This is a small test object."
-    val objectKey = "test/small-object.txt"
+  objectTest("uploadObject should upload a small object successfully", "test/small-object.txt") {
+    objectKey =>
+      val testData = "Hello, World! This is a small test object."
 
-    val eTag = S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(testData))
+      val eTag =
+        S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(testData))
 
-    assert(eTag != null)
-    assert(eTag.nonEmpty)
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
+      assert(eTag != null)
+      assert(eTag.nonEmpty)
   }
 
-  test("uploadObject should upload an empty object") {
-    val objectKey = "test/empty-object.txt"
-
+  objectTest("uploadObject should upload an empty object", "test/empty-object.txt") { objectKey =>
     val eTag = S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(""))
 
     assert(eTag != null)
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
-  test("uploadObject should upload a large object using multipart upload") {
+  objectTest(
+    "uploadObject should upload a large object using multipart upload",
+    "test/large-object.bin"
+  ) { objectKey =>
     // Create data larger than MINIMUM_NUM_OF_MULTIPART_S3_PART (5MB)
     val largeData = Array.fill[Byte](6 * 1024 * 1024)((Random.nextInt(256) - 128).toByte)
-    val objectKey = "test/large-object.bin"
 
     val eTag = S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(largeData))
 
@@ -158,62 +178,54 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
 
     assert(downloadedData.length == largeData.length)
     assert(downloadedData.sameElements(largeData))
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
-  test("uploadObject should handle objects with special characters in key") {
+  objectTest(
+    "uploadObject should handle objects with special characters in key",
+    "test/special-chars/file with spaces & symbols!@#.txt"
+  ) { objectKey =>
     val testData = "Testing special characters"
-    val objectKey = "test/special-chars/file with spaces & symbols!@#.txt"
 
     val eTag = S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(testData))
 
     assert(eTag != null)
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
-  test("uploadObject should overwrite existing object") {
-    val objectKey = "test/overwrite-test.txt"
-    val data1 = "Original data"
-    val data2 = "Updated data"
+  objectTest("uploadObject should overwrite existing object", "test/overwrite-test.txt") {
+    objectKey =>
+      val data1 = "Original data"
+      val data2 = "Updated data"
 
-    S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(data1))
-    val eTag2 = S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(data2))
+      S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(data1))
+      val eTag2 = S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(data2))
 
-    assert(eTag2 != null)
+      assert(eTag2 != null)
 
-    val downloadedData = new String(downloadBytes(objectKey))
+      val downloadedData = new String(downloadBytes(objectKey))
 
-    assert(downloadedData == data2)
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
+      assert(downloadedData == data2)
   }
 
   // ========================================
   // downloadObject Tests
   // ========================================
 
-  test("downloadObject should download an object successfully") {
-    val testData = "This is test data for download."
-    val objectKey = "test/download-test.txt"
+  objectTest("downloadObject should download an object successfully", "test/download-test.txt") {
+    objectKey =>
+      val testData = "This is test data for download."
 
-    S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(testData))
+      S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(testData))
 
-    val downloadedData = new String(downloadBytes(objectKey))
+      val downloadedData = new String(downloadBytes(objectKey))
 
-    assert(downloadedData == testData)
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
+      assert(downloadedData == testData)
   }
 
-  test("downloadObject should download large objects correctly") {
+  objectTest(
+    "downloadObject should download large objects correctly",
+    "test/large-download-test.bin"
+  ) { objectKey =>
     val largeData = Array.fill[Byte](10 * 1024 * 1024)((Random.nextInt(256) - 128).toByte)
-    val objectKey = "test/large-download-test.bin"
 
     S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(largeData))
 
@@ -221,22 +233,15 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
 
     assert(downloadedData.length == largeData.length)
     assert(downloadedData.sameElements(largeData))
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
-  test("downloadObject should download empty objects") {
-    val objectKey = "test/empty-download-test.txt"
+  objectTest("downloadObject should download empty objects", "test/empty-download-test.txt") {
+    objectKey =>
+      S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(""))
 
-    S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(""))
+      val downloadedData = downloadBytes(objectKey)
 
-    val downloadedData = downloadBytes(objectKey)
-
-    assert(downloadedData.isEmpty)
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
+      assert(downloadedData.isEmpty)
   }
 
   test("downloadObject should throw exception for non-existent object") {
@@ -247,18 +252,15 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
     }
   }
 
-  test("downloadObject should handle binary data correctly") {
-    val binaryData = Array[Byte](0, 1, 2, 127, -128, -1, 64, 32, 16, 8, 4, 2, 1)
-    val objectKey = "test/binary-data.bin"
+  objectTest("downloadObject should handle binary data correctly", "test/binary-data.bin") {
+    objectKey =>
+      val binaryData = Array[Byte](0, 1, 2, 127, -128, -1, 64, 32, 16, 8, 4, 2, 1)
 
-    S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(binaryData))
+      S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(binaryData))
 
-    val downloadedData = downloadBytes(objectKey)
+      val downloadedData = downloadBytes(objectKey)
 
-    assert(downloadedData.sameElements(binaryData))
-
-    // Clean up
-    S3StorageClient.deleteObject(testBucketName, objectKey)
+      assert(downloadedData.sameElements(binaryData))
   }
 
   // ========================================
@@ -353,16 +355,16 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
     S3StorageClient.deleteObject(testBucketName, "test/object3.txt")
   }
 
-  test("objects with nested paths should be handled correctly") {
-    val objectKey = "test/deeply/nested/path/to/object.txt"
+  objectTest(
+    "objects with nested paths should be handled correctly",
+    "test/deeply/nested/path/to/object.txt"
+  ) { objectKey =>
     val testData = "Nested path test"
 
     S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(testData))
 
     val downloadedData = new String(downloadBytes(objectKey))
     assert(downloadedData == testData)
-
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
   // ========================================
@@ -383,19 +385,20 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
     assert(!S3StorageClient.directoryExists(testBucketName, prefix))
   }
 
-  test("deleteDirectory should not delete siblings that merely share the prefix string") {
+  objectTest(
+    "deleteDirectory should not delete siblings that merely share the prefix string",
+    "delete-dir/small-sibling.txt"
+  ) { sibling =>
     // The trailing-slash guard: deleting "delete-dir/small" (→ "delete-dir/small/") must leave the
     // sibling "delete-dir/small-sibling.txt" untouched.
     val prefix = "delete-dir/small"
     S3StorageClient.uploadObject(testBucketName, s"$prefix/object.txt", createInputStream("data"))
-    val sibling = "delete-dir/small-sibling.txt"
     S3StorageClient.uploadObject(testBucketName, sibling, createInputStream("keep me"))
 
     S3StorageClient.deleteDirectory(testBucketName, prefix)
 
     assert(!S3StorageClient.directoryExists(testBucketName, prefix))
     assert(new String(downloadBytes(sibling)) == "keep me")
-    S3StorageClient.deleteObject(testBucketName, sibling)
   }
 
   test("deleteDirectory should delete more than 1000 objects under a prefix") {
@@ -464,8 +467,10 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
     assert(thrown.getMessage.contains(s"and ${errorCount - cap} more"))
   }
 
-  test("deleteDirectory should reject an empty prefix instead of wiping the bucket") {
-    val guard = "delete-dir/guarded-object.txt"
+  objectTest(
+    "deleteDirectory should reject an empty prefix instead of wiping the bucket",
+    "delete-dir/guarded-object.txt"
+  ) { guard =>
     S3StorageClient.uploadObject(testBucketName, guard, createInputStream("keep me"))
 
     val thrown = intercept[IllegalArgumentException] {
@@ -475,36 +480,32 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
 
     // The bucket is untouched.
     assert(new String(downloadBytes(guard)) == "keep me")
-    S3StorageClient.deleteObject(testBucketName, guard)
   }
 
   // ========================================
   // directoryExists Tests
   // ========================================
 
-  test("directoryExists should treat a prefix with and without a trailing slash the same") {
-    val prefix = "test/exists-dir"
-    S3StorageClient.uploadObject(
-      testBucketName,
-      s"$prefix/object.txt",
-      createInputStream("data")
-    )
+  objectTest(
+    "directoryExists should treat a prefix with and without a trailing slash the same",
+    "test/exists-dir/object.txt"
+  ) { objectKey =>
+    val prefix = objectKey.stripSuffix("/object.txt")
+    S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream("data"))
 
     assert(S3StorageClient.directoryExists(testBucketName, prefix))
     assert(S3StorageClient.directoryExists(testBucketName, s"$prefix/"))
-
-    S3StorageClient.deleteObject(testBucketName, s"$prefix/object.txt")
   }
 
-  test("directoryExists should be false for a prefix that only matches an object name") {
+  objectTest(
+    "directoryExists should be false for a prefix that only matches an object name",
+    "test/exists-file"
+  ) { objectKey =>
     // "test/exists-file" names an object, not a directory, so no key starts with
     // "test/exists-file/".
-    val objectKey = "test/exists-file"
     S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream("data"))
 
     assert(!S3StorageClient.directoryExists(testBucketName, objectKey))
-
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
   test("directoryExists should be false for an unused prefix") {
@@ -515,33 +516,35 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
   // createBucketIfNotExist Tests
   // ========================================
 
-  test("createBucketIfNotExist should be idempotent for an existing bucket") {
+  objectTest(
+    "createBucketIfNotExist should be idempotent for an existing bucket",
+    "test/after-recreate.txt"
+  ) { objectKey =>
     // beforeAll already created it; a second call takes the headBucket-succeeds path.
     S3StorageClient.createBucketIfNotExist(testBucketName)
     S3StorageClient.createBucketIfNotExist(testBucketName)
 
     // The bucket is still usable afterwards.
-    val objectKey = "test/after-recreate.txt"
     S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream("still here"))
     assert(new String(downloadBytes(objectKey)) == "still here")
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
   // ========================================
   // uploadPartWithRequest Tests
   // ========================================
 
-  test("uploadPartWithRequest should stream a part when the content length is known") {
-    val objectKey = "multipart/known-length.bin"
+  objectTest(
+    "uploadPartWithRequest should stream a part when the content length is known",
+    "multipart/known-length.bin"
+  ) { objectKey =>
     val partData = "part payload with a known length".getBytes
     val uploadId = startMultipartUpload(objectKey)
 
-    val response = S3StorageClient.uploadPartWithRequest(
-      testBucketName,
+    val response = uploadPart(
       objectKey,
       uploadId,
       partNumber = 1,
-      createInputStream(partData),
+      partData,
       contentLength = Some(partData.length.toLong)
     )
 
@@ -553,22 +556,17 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
     )
 
     assert(downloadBytes(objectKey).sameElements(partData))
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
-  test("uploadPartWithRequest should buffer the whole stream when no content length is given") {
-    val objectKey = "multipart/unknown-length.bin"
+  objectTest(
+    "uploadPartWithRequest should buffer the whole stream when no content length is given",
+    "multipart/unknown-length.bin"
+  ) { objectKey =>
     val partData = "part payload with no declared length".getBytes
     val uploadId = startMultipartUpload(objectKey)
 
-    val response = S3StorageClient.uploadPartWithRequest(
-      testBucketName,
-      objectKey,
-      uploadId,
-      partNumber = 1,
-      createInputStream(partData),
-      contentLength = None
-    )
+    val response =
+      uploadPart(objectKey, uploadId, partNumber = 1, partData, contentLength = None)
 
     completeMultipartUpload(
       objectKey,
@@ -577,37 +575,27 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
     )
 
     assert(downloadBytes(objectKey).sameElements(partData))
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
-  test("uploadPartWithRequest should assemble parts in part-number order") {
+  objectTest(
+    "uploadPartWithRequest should assemble parts in part-number order",
+    "multipart/ordered-parts.bin"
+  ) { objectKey =>
     // Two parts: every part but the last must be at least 5 MiB, so the head is sized exactly
     // at the multipart minimum and the tail is short.
-    val objectKey = "multipart/ordered-parts.bin"
     val head = Array.fill[Byte](S3StorageClient.MINIMUM_NUM_OF_MULTIPART_S3_PART.toInt)(1.toByte)
     val tail = Array.fill[Byte](1024)(2.toByte)
     val uploadId = startMultipartUpload(objectKey)
 
-    val firstETag = S3StorageClient
-      .uploadPartWithRequest(
-        testBucketName,
-        objectKey,
-        uploadId,
-        partNumber = 1,
-        createInputStream(head),
-        contentLength = Some(head.length.toLong)
-      )
-      .eTag()
-    val secondETag = S3StorageClient
-      .uploadPartWithRequest(
-        testBucketName,
-        objectKey,
-        uploadId,
-        partNumber = 2,
-        createInputStream(tail),
-        contentLength = None
-      )
-      .eTag()
+    val firstETag = uploadPart(
+      objectKey,
+      uploadId,
+      partNumber = 1,
+      head,
+      contentLength = Some(head.length.toLong)
+    ).eTag()
+    val secondETag =
+      uploadPart(objectKey, uploadId, partNumber = 2, tail, contentLength = None).eTag()
 
     completeMultipartUpload(
       objectKey,
@@ -623,19 +611,16 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
     assert(downloaded.length == head.length + tail.length)
     assert(downloaded.take(head.length).sameElements(head))
     assert(downloaded.drop(head.length).sameElements(tail))
-
-    S3StorageClient.deleteObject(testBucketName, objectKey)
   }
 
   test("uploadPartWithRequest should fail for an unknown upload id") {
     val objectKey = "multipart/no-such-upload.bin"
     val thrown = intercept[S3Exception] {
-      S3StorageClient.uploadPartWithRequest(
-        testBucketName,
+      uploadPart(
         objectKey,
         uploadId = "not-a-real-upload-id",
         partNumber = 1,
-        createInputStream("payload"),
+        "payload".getBytes,
         contentLength = None
       )
     }
