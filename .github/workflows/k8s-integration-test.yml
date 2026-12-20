@@ -1,0 +1,209 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Deploys the Helm chart into a k3d cluster with published images and drives one user
+# flow through the gateway: upload a dataset, create a workflow, run it on a Kubernetes
+# computing unit, and check its result.
+#
+# Runs nightly as part of build-and-push-images.yml, on the images it has just built. When
+# the test fails, one further job rebuilds commits since the last nightly pass to find the
+# one that broke it, and an issue tells its author. It does not run on pull requests:
+# building the images for each would cost about 40 runner-minutes a push.
+name: K8s integration test
+
+on:
+  workflow_call:
+    inputs:
+      images_built:
+        description: 'Whether the images to test were built. If not, only report that.'
+        required: true
+        type: boolean
+      image_registry:
+        required: true
+        type: string
+      image_tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      image_registry:
+        description: 'Registry prefix of the Texera images (e.g., ghcr.io/apache, docker.io/apache)'
+        required: false
+        default: 'ghcr.io/apache'
+        type: string
+      image_tag:
+        description: 'Tag of the Texera images'
+        required: false
+        default: 'latest'
+        type: string
+      last_good:
+        description: 'If the test fails, bisect from this commit to the one this runs on. Empty: do not bisect.'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # findBaseline in k8s-integration-report.js looks this job up by name.
+  k3d:
+    if: github.event_name == 'workflow_dispatch' || inputs.images_built
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    outputs:
+      outcome: ${{ steps.test.outcome }}
+    env:
+      DIAGNOSTICS_DIR: ${{ github.workspace }}/k8s-integration-diagnostics
+    steps:
+      - name: Checkout Texera
+        uses: actions/checkout@v7
+
+      - name: Set up the test
+        uses: ./.github/actions/setup-k8s-integration-test
+
+      - name: Deploy to k3d and run the integration test
+        id: test
+        # Below the job's limit, so that a hang counts as a failed test.
+        timeout-minutes: 90
+        env:
+          IMAGE_REGISTRY: ${{ inputs.image_registry }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          test=bin/k8s/tests/integration/run_k3d_integration_test.sh
+          DIAGNOSTICS_DIR="$DIAGNOSTICS_DIR/attempt-1" "$test" && exit 0
+          echo "::warning::The integration test failed; trying once more on a new cluster."
+          DIAGNOSTICS_DIR="$DIAGNOSTICS_DIR/attempt-2" "$test"
+
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: k8s-integration-diagnostics
+          path: ${{ env.DIAGNOSTICS_DIR }}
+          retention-days: 7
+
+  bisect:
+    needs: k3d
+    if: >-
+      !cancelled() && needs.k3d.outputs.outcome == 'failure' &&
+      (github.event_name == 'schedule' || inputs.last_good != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read # find the last nightly run that passed
+      issues: read # skip a failure that is already tracked
+    outputs:
+      status: ${{ steps.bisect.outputs.status }}
+      good: ${{ steps.bisect.outputs.good }}
+      bad: ${{ steps.bisect.outputs.bad }}
+    env:
+      DIAGNOSTICS_DIR: ${{ github.workspace }}/k8s-integration-diagnostics
+    steps:
+      - name: Checkout Texera
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Find the last commit that passed
+        id: baseline
+        uses: actions/github-script@v9
+        env:
+          LAST_GOOD: ${{ inputs.last_good }}
+        with:
+          result-encoding: string
+          script: |
+            const { findBaseline } = require('./.github/scripts/k8s-integration-report.js');
+            return process.env.LAST_GOOD || await findBaseline({ github, ...context.repo, log: core });
+
+      - name: Set up the test
+        if: steps.baseline.outputs.result != ''
+        uses: ./.github/actions/setup-k8s-integration-test
+
+      - name: Setup JDK
+        if: steps.baseline.outputs.result != ''
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: 17
+
+      - name: Setup sbt launcher
+        if: steps.baseline.outputs.result != ''
+        uses: sbt/setup-sbt@67d461eba2c4753196c230e02da850757ba4775e # v1.5.14
+
+      # Leaves room for the test, which needs about 18 GB. On a nearly full disk kubelet
+      # deletes imported images, which it cannot pull again, and a good commit fails.
+      - name: Set up Docker Buildx
+        if: steps.baseline.outputs.result != ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.33.1
+          buildkitd-config-inline: |
+            [worker.oci]
+              gc = true
+              maxUsedSpace = "10GB"
+
+      - name: Bisect
+        id: bisect
+        if: steps.baseline.outputs.result != ''
+        # The script starts its last step within 240 minutes. Below the job's limit, so
+        # that the range found so far is still reported if that step hangs.
+        timeout-minutes: 335
+        env:
+          GOOD: ${{ steps.baseline.outputs.result }}
+        run: bin/k8s/tests/integration/bisect_failure.sh "$GOOD" "$GITHUB_SHA"
+
+      - name: Upload diagnostics
+        if: always() && steps.baseline.outputs.result != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: k8s-integration-bisect-diagnostics
+          path: ${{ env.DIAGNOSTICS_DIR }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    needs: [k3d, bisect]
+    if: "!cancelled() && github.event_name == 'schedule'"
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout Texera
+        uses: actions/checkout@v7
+
+      - name: File, or close, the tracking issue
+        uses: actions/github-script@v9
+        env:
+          OUTCOME: ${{ needs.k3d.outputs.outcome }}
+          STATUS: ${{ needs.bisect.outputs.status }}
+          GOOD: ${{ needs.bisect.outputs.good }}
+          BAD: ${{ needs.bisect.outputs.bad }}
+        with:
+          script: |
+            const { report } = require('./.github/scripts/k8s-integration-report.js');
+            const { owner, repo } = context.repo;
+            const { OUTCOME, STATUS, GOOD, BAD } = process.env;
+            await report(
+              {
+                github, owner, repo, log: core, sha: context.sha,
+                runUrl: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
+              },
+              { outcome: OUTCOME, bisect: { status: STATUS, good: GOOD, bad: BAD } },
+            );
