@@ -691,63 +691,46 @@ describe("OperatorPaginationResultService", () => {
   });
 
   describe("selectTuple", () => {
-    it("should return the correct tuple and schema", async () => {
-      const testSchema: SchemaAttribute[] = [
-        { attributeName: "id", attributeType: "integer" },
-        { attributeName: "name", attributeType: "string" },
-      ];
-      service["schema"] = testSchema;
+    const testSchema: SchemaAttribute[] = [
+      { attributeName: "id", attributeType: "integer" },
+      { attributeName: "image", attributeType: "string" },
+    ];
 
-      const testTable = [
-        { id: 1, name: "Alice" },
-        { id: 2, name: "Bob" },
-        { id: 3, name: "Charlie" },
-      ];
-
-      vi.spyOn(service, "selectPage").mockReturnValue(
-        of({
-          requestID: "test",
-          operatorID: "testOperator",
-          pageIndex: 1,
-          table: testTable,
-          schema: testSchema,
-          portIndex: 0,
-          totalTuples: testTable.length,
-        })
-      );
+    // Row Details renders the row's image, audio and video data URLs, which decode only whole, and
+    // a page cuts them to a preview like any long value. So the row is read alone, with its media
+    // whole, rather than picked out of the table's page.
+    it("reads the one row with its media whole", async () => {
+      const row = { id: 2, image: "data:image/png;base64,AAAA" };
+      storedResultService.getPage.mockReturnValue(of({ table: [row], schema: testSchema, rowCount: 3 }));
 
       const result = await firstValueFrom(service.selectTuple(1, 3));
-      expect(result.tuple).toEqual({ id: 2, name: "Bob" });
+
+      expect(storedResultService.getPage).toHaveBeenCalledWith(41, "testOperator", 0, {
+        pageIndex: 2,
+        pageSize: 1,
+        columnOffset: 0,
+        columnLimit: ALL_COLUMNS,
+        columnSearch: "",
+        wholeMedia: true,
+      });
+      expect(result.tuple).toEqual(row);
       expect(result.schema).toEqual(testSchema);
     });
 
-    it("should handle out-of-bounds tuple index", async () => {
-      const testSchema: SchemaAttribute[] = [
-        { attributeName: "id", attributeType: "integer" },
-        { attributeName: "name", attributeType: "string" },
-      ];
-      service["schema"] = testSchema;
-
-      const testTable = [
-        { id: 1, name: "Alice" },
-        { id: 2, name: "Bob" },
-      ];
-
-      vi.spyOn(service, "selectPage").mockReturnValue(
-        of({
-          requestID: "test",
-          operatorID: "testOperator",
-          pageIndex: 1,
-          table: testTable,
-          schema: testSchema,
-          portIndex: 0,
-          totalTuples: testTable.length,
-        })
-      );
+    it("gives no row past the end of the result", async () => {
+      storedResultService.getPage.mockReturnValue(of({ table: [], schema: testSchema, rowCount: 2 }));
 
       const result = await firstValueFrom(service.selectTuple(2, 3));
+
       expect(result.tuple).toBeUndefined();
       expect(result.schema).toEqual(testSchema);
+    });
+
+    // The table opens on this page when it is shown again, as on the page Row Details paged to.
+    it("makes the page the row is on the current one", () => {
+      service.selectTuple(12, 5).subscribe();
+
+      expect(service.getCurrentPageIndex()).toBe(3);
     });
   });
 
