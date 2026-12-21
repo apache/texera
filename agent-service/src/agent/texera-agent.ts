@@ -578,9 +578,22 @@ export class TexeraAgent {
   }
 
   /**
-   * Point the delegate at the warehouse the workspace has selected now. The rest
-   * of the config is fixed at creation; this one travels per prompt because the
-   * user can pick (or first load) a warehouse after the agent exists (#7751).
+   * Point the delegate at the computing unit the workspace has selected now, so
+   * the agent executes on, and reads executions from, the unit the user is on.
+   * It travels per prompt like the warehouse, because the user can switch units
+   * after the agent exists.
+   */
+  setDelegateComputingUnit(computingUnitId: number): void {
+    if (!this.delegateConfig || this.delegateConfig.computingUnitId === computingUnitId) {
+      return;
+    }
+    this.delegateConfig = { ...this.delegateConfig, computingUnitId };
+  }
+
+  /**
+   * Point the delegate at the warehouse the workspace has selected now. It
+   * travels per prompt because the user can pick (or first load) a warehouse
+   * after the agent exists (#7751).
    */
   setDelegateWarehouse(warehouseId: number | undefined): void {
     if (!this.delegateConfig || this.delegateConfig.warehouseId === warehouseId) {

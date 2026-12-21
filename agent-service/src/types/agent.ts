@@ -107,11 +107,11 @@ export interface AgentDelegateConfig {
   userInfo?: UserInfo;
   workflowId?: number;
   workflowName?: string;
+  // The computing unit and the warehouse the delegating user has selected in
+  // the workspace. Unlike the rest of this config they are not fixed at
+  // creation: each prompt carries the current selection, so the agent works on
+  // the unit, and writes into the warehouse, the user has selected now (#7751).
   computingUnitId?: number;
-  // The warehouse the delegating user has picked in the workspace. Unlike the
-  // rest of this config it is not fixed at creation: each prompt carries the
-  // current pick, so a run always writes into what the user has selected now
-  // (#7751).
   warehouseId?: number;
 }
 

@@ -18,7 +18,8 @@
  */
 
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { fetchOperatorMetadata, getBackendConfig, type OperatorMetadata } from "./backend-api";
+import { executionUrlFor, fetchOperatorMetadata, getBackendConfig, type OperatorMetadata } from "./backend-api";
+import { env } from "../config/env";
 
 const metadata: OperatorMetadata = { operators: [], groups: [] };
 
@@ -41,6 +42,32 @@ describe("getBackendConfig", () => {
     first.apiEndpoint = "http://evil.example.com";
 
     expect(getBackendConfig().apiEndpoint).not.toBe("http://evil.example.com");
+  });
+});
+
+describe("executionUrlFor", () => {
+  const template = env.EXECUTION_ENDPOINT_TEMPLATE;
+
+  afterEach(() => {
+    env.EXECUTION_ENDPOINT_TEMPLATE = template;
+  });
+
+  test("uses the one execution endpoint when units share it", () => {
+    env.EXECUTION_ENDPOINT_TEMPLATE = undefined;
+
+    expect(executionUrlFor(42, 3)).toBe(`${getBackendConfig().executionEndpoint}/api/execution/42/3`);
+  });
+
+  test("fills the unit into the template when each unit has an address of its own", () => {
+    env.EXECUTION_ENDPOINT_TEMPLATE = "http://computing-unit-{cuid}.pool.svc:8085";
+
+    expect(executionUrlFor(42, 3)).toBe("http://computing-unit-3.pool.svc:8085/api/execution/42/3");
+  });
+
+  test("uses unit 0 for an agent without a computing unit, in the address and in the path", () => {
+    env.EXECUTION_ENDPOINT_TEMPLATE = "http://computing-unit-{cuid}.pool.svc:8085";
+
+    expect(executionUrlFor(42, undefined)).toBe("http://computing-unit-0.pool.svc:8085/api/execution/42/0");
   });
 });
 

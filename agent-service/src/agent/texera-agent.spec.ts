@@ -2319,6 +2319,20 @@ describe("delegate mode", () => {
     expect((agent as any).buildExecutionConfig().warehouseId).toBeUndefined();
   });
 
+  test("setDelegateComputingUnit moves an existing delegate to the unit selected now", async () => {
+    const agent = makeAgentWith(textModel("x"));
+    agent.setDelegateComputingUnit(4);
+    expect((agent as any).delegateConfig).toBeUndefined();
+
+    agent.setDelegateConfig({ userToken: "tok", workflowId: 7, computingUnitId: 3 });
+    expect((agent as any).buildExecutionConfig().computingUnitId).toBe(3);
+
+    // The run and get_execution both read this config each call, so both follow.
+    agent.setDelegateComputingUnit(4);
+    expect((agent as any).buildExecutionConfig().computingUnitId).toBe(4);
+    expect((agent as any).buildExecutionConfig().workflowId).toBe(7);
+  });
+
   test("buildExecutionConfig projects the delegate config and live settings", async () => {
     const agent = makeAgentWith(textModel("x"));
     expect((agent as any).buildExecutionConfig()).toBeUndefined();

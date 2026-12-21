@@ -20,6 +20,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { ExecutionSnapshot } from "../../types/execution";
 import { createGetExecutionTool, describeExecution, TOOL_NAME_GET_EXECUTION } from "./execution-read-tools";
+import { AGENT_EXECUTION_NAME } from "./workflow-execution-tools";
 
 function snapshot(overrides: Partial<ExecutionSnapshot> = {}): ExecutionSnapshot {
   return {
@@ -28,7 +29,6 @@ function snapshot(overrides: Partial<ExecutionSnapshot> = {}): ExecutionSnapshot
     state: "Running",
     inMemory: true,
     startedBy: { uid: 7, name: "grace" },
-    startTime: 1700000000000,
     operators: {},
     errors: [],
     ...overrides,
@@ -50,7 +50,7 @@ describe("describeExecution", () => {
         },
         errors: [
           { type: "EXECUTION_FAILURE", message: "worker lost", operatorId: "udf" },
-          { type: "COMPILATION_ERROR", message: "no file selected", operatorId: "unknown operator" },
+          { type: "COMPILATION_ERROR", message: "no file selected", operatorId: "" },
           { type: "EXECUTION_FAILURE", message: "node lost", operatorId: "" },
         ],
       }),
@@ -83,10 +83,10 @@ describe("describeExecution", () => {
     expect(starter(snapshot(), 8)).toBe("Started by: grace (another user)");
     // Without knowing who the agent works for, it claims neither.
     expect(starter(snapshot())).toBe("Started by: grace");
-    expect(starter(snapshot({ executionName: "agent-execution" }), 7)).toBe(
+    expect(starter(snapshot({ executionName: AGENT_EXECUTION_NAME }), 7)).toBe(
       "Started by: grace (the user you work for), through an agent"
     );
-    expect(starter(snapshot({ executionName: "agent-execution" }), 8)).toBe(
+    expect(starter(snapshot({ executionName: AGENT_EXECUTION_NAME }), 8)).toBe(
       "Started by: grace (another user), through an agent"
     );
   });
@@ -114,7 +114,7 @@ describe("describeExecution", () => {
     expect(text).not.toContain("## Errors");
   });
 
-  test("shows an operator's newest console errors and counts the earlier ones", () => {
+  test("shows an operator's newest console errors and says that earlier ones are left out, without a count", () => {
     const errors = ["first", "second", "third", "fourth", "fifth"];
     const text = describeExecution(
       snapshot({ operators: { udf: { state: "Running", inputTuples: 9, outputTuples: 4, consoleErrors: errors } } }),
@@ -124,7 +124,7 @@ describe("describeExecution", () => {
     expect(text).toContain(
       [
         "- `udf`: Running, 9 rows in, 4 rows out",
-        "  (2 earlier console errors not shown)",
+        "  (earlier console errors not shown)",
         "  Console error: third",
         "  Console error: fourth",
         "  Console error: fifth",
@@ -132,13 +132,13 @@ describe("describeExecution", () => {
     );
     expect(text).not.toContain("second");
 
-    const four = describeExecution(
+    const three = describeExecution(
       snapshot({
-        operators: { udf: { state: "Running", inputTuples: 9, outputTuples: 4, consoleErrors: errors.slice(1) } },
+        operators: { udf: { state: "Running", inputTuples: 9, outputTuples: 4, consoleErrors: errors.slice(2) } },
       }),
       7
     );
-    expect(four).toContain("  (1 earlier console error not shown)");
+    expect(three).not.toContain("not shown");
   });
 
   test("keeps a multi-line error inside its list item", () => {
@@ -168,7 +168,7 @@ describe("describeExecution", () => {
     );
 
     expect(text).toContain(`  Console error: ${atLimit}\n`);
-    expect(text).toContain(`${"H".repeat(1500)}\n  ... (6 characters omitted) ...\n  ${"T".repeat(500)}`);
+    expect(text).toContain(`${"H".repeat(1500)}\n  ... (middle omitted) ...\n  ${"T".repeat(500)}`);
     expect(text).not.toContain("MIDDLE");
   });
 });
@@ -184,8 +184,6 @@ describe("get_execution tool", () => {
     state: "Completed",
     inMemory: true,
     startedBy: { uid: 7, name: "grace" },
-    startTime: 1700000000000,
-    lastUpdateTime: null,
     operators: { scan: { state: "Completed", inputTuples: 0, outputTuples: 3, consoleErrors: [] } },
     errors: [],
   };
@@ -215,7 +213,7 @@ describe("get_execution tool", () => {
     expect(text).toContain("- `scan`: Completed, 0 rows in, 3 rows out");
   });
 
-  test("reads the request each call, so a changed computing unit is followed", async () => {
+  test("reads the request each call, so the computing unit a later prompt carries is followed", async () => {
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
       (async () => new Response(JSON.stringify(wire), { status: 200 })) as any
     );
@@ -233,9 +231,23 @@ describe("get_execution tool", () => {
   });
 
   test("reports a workflow never executed as a plain answer, not an error", async () => {
-    spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 404 }));
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
 
     expect(await call(makeTool())).toBe("The workflow has not been executed on this computing unit.");
+  });
+
+  test("does not take a computing unit without the route for a workflow never executed", async () => {
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 404, statusText: "Not Found" }));
+
+    expect(await call(makeTool())).toBe(
+      "[ERROR] Could not read the execution: Reading the execution failed: 404 Not Found"
+    );
+  });
+
+  test("says when to call it in its own description, which the model gets only with the tool", () => {
+    expect((makeTool() as any).description).toContain(
+      "Call it when the user asks about an execution you did not start in this conversation"
+    );
   });
 
   test("reports a failed read as a tool error the model can read", async () => {

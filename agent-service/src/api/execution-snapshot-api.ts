@@ -18,8 +18,7 @@
  */
 
 import { z } from "zod";
-import { getBackendConfig } from "./backend-api";
-import { env } from "../config/env";
+import { executionUrlFor } from "./backend-api";
 import type { ExecutionSnapshot } from "../types/execution";
 
 /** Whose execution to read: the workflow, the computing unit, and the user asking. */
@@ -44,18 +43,9 @@ const executionSnapshotSchema = z.object({
   state: z.string(),
   inMemory: z.boolean(),
   startedBy: z.object({ uid: z.number().int(), name: z.string() }),
-  startTime: z.number(),
-  lastUpdateTime: z.number().nullish(),
   operators: z.record(operatorSnapshotSchema),
   errors: z.array(z.object({ type: z.string(), message: z.string(), operatorId: z.string() })),
 });
-
-/** The computing unit's address. In Kubernetes each unit is a pod of its own. */
-function executionEndpointFor(computingUnitId: number): string {
-  return env.EXECUTION_ENDPOINT_TEMPLATE
-    ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(computingUnitId))
-    : getBackendConfig().executionEndpoint;
-}
 
 /**
  * The workflow's current or last execution on the computing unit, whoever started it, or null when
@@ -66,20 +56,18 @@ export async function fetchExecutionSnapshot(
   request: ExecutionSnapshotRequest,
   options: { abortSignal?: AbortSignal } = {}
 ): Promise<ExecutionSnapshot | null> {
-  const computingUnitId = request.computingUnitId ?? 0;
-  const url = `${executionEndpointFor(computingUnitId)}/api/execution/${request.workflowId}/${computingUnitId}`;
-
-  const response = await fetch(url, {
+  const response = await fetch(executionUrlFor(request.workflowId, request.computingUnitId), {
     method: "GET",
     headers: { Authorization: `Bearer ${request.userToken}` },
     signal: options.abortSignal,
   });
 
-  if (response.status === 404) return null;
+  // Only 204 means "never executed". A 404 is a computing unit that does not serve this route, such
+  // as one started before the route existed, and is an error like any other.
+  if (response.status === 204) return null;
   if (!response.ok) {
     throw new Error(`Reading the execution failed: ${response.status} ${response.statusText}`);
   }
 
-  const snapshot = executionSnapshotSchema.parse(await response.json());
-  return { ...snapshot, lastUpdateTime: snapshot.lastUpdateTime ?? undefined };
+  return executionSnapshotSchema.parse(await response.json());
 }

@@ -892,6 +892,30 @@ describe("AgentService", () => {
         expect(JSON.parse(ws.send.mock.calls[0][0]).warehouseId).toBe(42);
       });
 
+      it("carries the computing unit selected right now, not the one fixed at agent creation", () => {
+        // The agent is created with no unit selected; the user selects one afterwards.
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const ws = FakeWebSocket.latest();
+        ws.readyState = FakeWebSocket.OPEN;
+        selectedUnit = { computingUnit: { cuid: 9 } } as unknown as DashboardWorkflowComputingUnit;
+
+        service.sendMessage("agent-1", "why did my run fail?");
+
+        expect(JSON.parse(ws.send.mock.calls[0][0]).computingUnitId).toBe(9);
+      });
+
+      it("leaves the computing unit out when none is selected", () => {
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
+        const ws = FakeWebSocket.latest();
+        ws.readyState = FakeWebSocket.OPEN;
+
+        service.sendMessage("agent-1", "hi");
+
+        expect("computingUnitId" in JSON.parse(ws.send.mock.calls[0][0])).toBe(false);
+      });
+
       it("sends a WsClientPromptCommand carrying the message source over an open socket", () => {
         seedAgent("agent-1");
         service.activateAgent("agent-1");

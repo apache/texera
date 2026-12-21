@@ -152,9 +152,6 @@ export interface ExecutionSnapshot {
   state: string;
   inMemory: boolean;
   startedBy: { uid: number; name: string };
-  /** Epoch milliseconds. */
-  startTime: number;
-  lastUpdateTime?: number;
   operators: Record<string, OperatorExecutionSnapshot>;
   errors: { type: string; message: string; operatorId: string }[];
 }

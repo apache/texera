@@ -27,8 +27,6 @@ const wire = {
   state: "Failed",
   inMemory: true,
   startedBy: { uid: 7, name: "grace" },
-  startTime: 1700000000000,
-  lastUpdateTime: null,
   operators: {
     scan: { state: "Completed", inputTuples: 0, outputTuples: 5000, consoleErrors: [] },
     udf: { state: "Failed", inputTuples: 5000, outputTuples: 0, consoleErrors: ["ValueError: bad row"] },
@@ -58,13 +56,7 @@ describe("fetchExecutionSnapshot", () => {
     expect(init.method).toBe("GET");
     expect(init.headers).toEqual({ Authorization: "Bearer user-jwt" });
     expect(init.body).toBeUndefined();
-    expect(snapshot).toEqual({ ...wire, lastUpdateTime: undefined });
-  });
-
-  test("keeps the last update time when the execution has one", async () => {
-    respond({ ...wire, lastUpdateTime: 1700000005000 });
-
-    expect((await fetchExecutionSnapshot(request))?.lastUpdateTime).toBe(1700000005000);
+    expect(snapshot).toEqual(wire);
   });
 
   test("reads computing unit 0 when the agent has none", async () => {
@@ -84,10 +76,16 @@ describe("fetchExecutionSnapshot", () => {
     expect((fetchSpy.mock.calls[0] as [string, RequestInit])[1].signal).toBe(controller.signal);
   });
 
-  test("returns null when the workflow has never been executed there", async () => {
-    respond({ code: 404, message: "Workflow 42 has no execution on computing unit 3." }, 404);
+  test("returns null when the computing unit answers 204: the workflow was never executed there", async () => {
+    spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
 
     expect(await fetchExecutionSnapshot(request)).toBeNull();
+  });
+
+  test("throws on a 404, which is a computing unit without this route and not a missing execution", async () => {
+    respond({ code: 404, message: "HTTP 404 Not Found" }, 404);
+
+    await expect(fetchExecutionSnapshot(request)).rejects.toThrow("Reading the execution failed: 404");
   });
 
   test("throws, with the status, when the computing unit refuses or fails", async () => {
@@ -121,11 +119,16 @@ describe("fetchExecutionSnapshot", () => {
     await expect(fetchExecutionSnapshot(request)).rejects.toThrow();
   });
 
-  test("drops fields it does not read, so the backend can add to the response", async () => {
-    respond({ ...wire, addedLater: true, startedBy: { ...wire.startedBy, avatar: "a.png" } });
+  test("drops fields it does not read, so the backend can add to or change them", async () => {
+    respond({
+      ...wire,
+      startTime: "not a number",
+      lastUpdateTime: null,
+      startedBy: { ...wire.startedBy, avatar: "a.png" },
+    });
 
     const snapshot = await fetchExecutionSnapshot(request);
 
-    expect(snapshot).toEqual({ ...wire, lastUpdateTime: undefined });
+    expect(snapshot).toEqual(wire);
   });
 });

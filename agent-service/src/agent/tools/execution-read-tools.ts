@@ -22,12 +22,11 @@ import { tool } from "ai";
 import { fetchExecutionSnapshot, type ExecutionSnapshotRequest } from "../../api/execution-snapshot-api";
 import type { ExecutionSnapshot } from "../../types/execution";
 import { createErrorResult } from "./tools-utility";
+import { AGENT_EXECUTION_NAME } from "./workflow-execution-tools";
 
 export const TOOL_NAME_GET_EXECUTION = "get_execution";
 
 /** The name the agent service gives every execution it starts. */
-const AGENT_EXECUTION_NAME = "agent-execution";
-
 /** An operator can log an error per tuple; the newest ones are the ones to act on. */
 const MAX_CONSOLE_ERRORS_PER_OPERATOR = 3;
 
@@ -36,10 +35,8 @@ const ERROR_HEAD_CHARS = 1500;
 const ERROR_TAIL_CHARS = 500;
 
 /** The engine files an error it cannot place under this name. */
-const UNKNOWN_OPERATOR = "unknown operator";
-
 export interface ExecutionReadContext {
-  /** Read each call: the workflow's computing unit can change between prompts. */
+  /** Read each call: every prompt carries the computing unit the user has selected then. */
   getRequest: () => ExecutionSnapshotRequest;
   /** The user the agent works for, to tell their executions from another user's. */
   getUserId: () => number | undefined;
@@ -50,7 +47,8 @@ export function createGetExecutionTool(context: ExecutionReadContext) {
     description:
       "Get the workflow's current or last execution on the computing unit, whoever started it (the user " +
       "from the canvas, another user, or an agent): its state, each operator's state and row counts, and " +
-      "its errors. It executes nothing and returns no records.",
+      "its errors. Call it when the user asks about an execution you did not start in this conversation, " +
+      "such as why their execution failed or why a result is empty. It executes nothing and returns no records.",
     inputSchema: z.object({}),
     execute: async (_args: Record<string, never>, options: { abortSignal?: AbortSignal }) => {
       try {
@@ -91,17 +89,18 @@ export function describeExecution(snapshot: ExecutionSnapshot | null, userId?: n
     lines.push(
       `- \`${operatorId}\`: ${operator.state}, ${operator.inputTuples} rows in, ${operator.outputTuples} rows out`
     );
+    // No counts: the computing unit keeps only an operator's newest console errors, so a number
+    // here would not be the operator's total.
     const shown = operator.consoleErrors.slice(-MAX_CONSOLE_ERRORS_PER_OPERATOR);
-    const earlier = operator.consoleErrors.length - shown.length;
-    if (earlier > 0) lines.push(`  (${earlier} earlier console ${earlier === 1 ? "error" : "errors"} not shown)`);
+    if (shown.length < operator.consoleErrors.length) lines.push("  (earlier console errors not shown)");
     for (const error of shown) lines.push(indent(`Console error: ${shorten(error)}`));
   }
 
   if (snapshot.errors.length > 0) {
     lines.push("", "## Errors");
     for (const error of snapshot.errors) {
-      const placed = error.operatorId !== "" && error.operatorId !== UNKNOWN_OPERATOR;
-      const where = placed ? ` (operator \`${error.operatorId}\`)` : "";
+      // The computing unit sends an empty operatorId for an error it could not place on an operator.
+      const where = error.operatorId !== "" ? ` (operator \`${error.operatorId}\`)` : "";
       lines.push(indent(`${error.type}${where}: ${shorten(error.message)}`, "- "));
     }
   }
@@ -118,8 +117,8 @@ function describeStarter(snapshot: ExecutionSnapshot, userId?: number): string {
 
 function shorten(text: string): string {
   if (text.length <= ERROR_HEAD_CHARS + ERROR_TAIL_CHARS) return text;
-  const omitted = text.length - ERROR_HEAD_CHARS - ERROR_TAIL_CHARS;
-  return `${text.slice(0, ERROR_HEAD_CHARS)}\n... (${omitted} characters omitted) ...\n${text.slice(-ERROR_TAIL_CHARS)}`;
+  // No count: the computing unit cuts a long error first, so the length here is not the error's.
+  return `${text.slice(0, ERROR_HEAD_CHARS)}\n... (middle omitted) ...\n${text.slice(-ERROR_TAIL_CHARS)}`;
 }
 
 /** Keeps a multi-line text inside its list item. */
