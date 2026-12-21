@@ -104,8 +104,25 @@ export default defineConfig([
       reactRefresh.configs.vite({ extraHOCs: ["createFileRoute", "createRootRouteWithContext"] }),
     ],
     plugins: { "better-tailwindcss": tailwind },
-    // The stylesheet that defines the theme, so the plugin knows which classes exist.
-    settings: { "better-tailwindcss": { entryPoint: "src/styles/globals.css" } },
+    settings: {
+      "better-tailwindcss": {
+        // The stylesheet that defines the theme, so the plugin knows which classes exist.
+        entryPoint: "src/styles/globals.css",
+        // Where the plugin looks for classes. By default: the className attribute, calls such as cn() and cva(),
+        // and variables such as className, classes and styles. This adds a variable whose name ends in Class or
+        // Classes, such as buttonClass, and the values of an object in it. A variable with another name is not
+        // checked.
+        selectors: {
+          extends: [
+            {
+              kind: "variable",
+              name: "^.*[cC]lass(?:es|Names?)?$",
+              match: [{ type: "strings" }, { type: "objectValues" }],
+            },
+          ],
+        },
+      },
+    },
     rules: {
       // A class must exist in the theme. This rejects a misspelled class and, because globals.css removes
       // Tailwind's built-in colors, a color that is not a token, such as bg-blue-500.

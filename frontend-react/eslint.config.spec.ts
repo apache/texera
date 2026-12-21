@@ -133,6 +133,19 @@ describe("eslint.config", () => {
       expect(await errorsIn("src/lib/example.ts", text)).toEqual([restricted, restricted]);
     });
 
+    it.each<[string, string[]]>([
+      ['const buttonClass = "bg-[#1890ff]";', [restricted]],
+      ['const rowClasses = { on: "bg-blue-500", off: "rounded-[7px]" };', [unknown, restricted]],
+      ['const className = "w-[137px]";', [restricted]],
+      ['const styles = "bg-[#1890ff]";', [restricted]],
+    ])("checks the classes held in %s", async (line, errors) => {
+      expect(await errorsIn("src/lib/example.ts", `export ${line}\n`)).toEqual(errors);
+    });
+
+    it("does not check a variable with another name", async () => {
+      expect(await errorsIn("src/lib/example.ts", 'export const tone = "bg-[#1890ff]";\n')).toEqual([]);
+    });
+
     it.each([
       'import "./example.css";',
       'import "../styles/example.scss";',

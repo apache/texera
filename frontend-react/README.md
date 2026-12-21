@@ -160,7 +160,7 @@ Then:
 2. **Format.** Run `yarn format:fix`.
 3. **License header.** Put the header of `src/components/ui/button.tsx` at the top of the new file, with the component's name. The file is shadcn/ui's code under the MIT License, so it does not get the Apache header.
 4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, and note the change in the header. If no class fits, the theme needs a new token first, in a PR of its own. For example, a dialog dims the page with `bg-black/10`, and the theme has no color for that yet.
-5. **Licenses.** In `LICENSE-binary`, add the file under "Source files derived from third-party MIT-licensed projects" and add the packages that `check_binary_deps.py` reports.
+5. **Licenses.** In `LICENSE-binary`, add the file under "Source files derived from third-party MIT-licensed projects" and add the packages that `check_binary_deps.py` reports. A package whose CSS `globals.css` imports, such as `tw-animate-css`, goes under "Third-party assets": its rules are compiled into the stylesheet, and the check reads only the JavaScript.
 
 ### What `yarn lint` rejects
 
@@ -174,6 +174,8 @@ Then:
 | Another stylesheet              | `src/routes/datasets.css`                           | Tailwind classes in `className`       |
 
 Square brackets in a variant, as in `data-[size=sm]:flex`, select an element and are allowed. In `src/components/ui/`, a layout value in square brackets such as `grid-cols-[1fr_auto]`, or a layout variable such as `p-(--card-spacing)`, is allowed too, because shadcn/ui generates them. A color or a radius in square brackets is rejected there as well. A `style` prop that sets neither a color nor a radius, such as the position of a dragged panel, is allowed everywhere.
+
+Lint reads the classes in `className`, in calls such as `cn()` and `cva()`, and in a variable named `className`, `classes` or `styles` or whose name ends in `Class` or `Classes`, such as `buttonClass`. It does not see a variable with another name, so name a variable that holds classes this way.
 
 `eslint.config.spec.ts` tests these rules.
 

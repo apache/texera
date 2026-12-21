@@ -23,8 +23,12 @@
  * checks both.
  */
 
-/* Tailwind CSS: its base styles (Preflight) and a utility class for each class name the source files use. */
-@import "tailwindcss";
+/*
+ * Tailwind CSS: its base styles (Preflight) and a utility class for each class name the files in src/ use.
+ * source("..") limits the scan to src/. Without it Tailwind also reads README.md and the lint config, and
+ * the build ships the example classes written there.
+ */
+@import "tailwindcss" source("..");
 /* The enter and exit animations that shadcn/ui components use, such as animate-in and fade-in-0. */
 @import "tw-animate-css";
 /* The variants and utilities that shadcn/ui components use, such as data-open: and no-scrollbar. */

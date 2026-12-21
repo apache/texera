@@ -243,3 +243,5 @@ Third-party assets:
     https://github.com/tailwindlabs/tailwindcss
   - shadcn/ui style rules, compiled into the stylesheet from the shadcn package
     https://github.com/shadcn-ui/ui
+  - tw-animate-css animation rules, compiled into the stylesheet from the tw-animate-css package
+    https://github.com/Wombosvideo/tw-animate-css
