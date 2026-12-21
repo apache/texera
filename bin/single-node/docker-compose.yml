@@ -483,6 +483,8 @@ services:
         condition: service_healthy
       workflow-runtime-coordinator-service:
         condition: service_started
+      result-service:
+        condition: service_started
     env_file:
       - .env
     healthcheck:

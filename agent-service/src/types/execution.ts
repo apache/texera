@@ -52,8 +52,7 @@ export enum OperatorState {
   UNKNOWN = "Unknown",
 }
 
-// Aggregated state of a whole workflow execution: the OperatorState values the
-// engine reports, plus agent-service execution outcomes.
+// Aggregated state of a whole workflow execution, as the engine reports it.
 export enum WorkflowExecutionState {
   UNINITIALIZED = "Uninitialized",
   READY = "Ready",
@@ -66,8 +65,6 @@ export enum WorkflowExecutionState {
   KILLED = "Killed",
   TERMINATED = "Terminated",
   UNKNOWN = "Unknown",
-  ERROR = "Error",
-  COMPILATION_FAILED = "CompilationFailed",
 }
 
 export enum ConsoleMessageType {

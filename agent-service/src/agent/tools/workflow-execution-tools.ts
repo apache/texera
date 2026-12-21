@@ -23,7 +23,7 @@ import { createErrorResult, formatOperatorOutput, getOperatorErrorText } from ".
 import type { WorkflowState } from "../workflow-state";
 import { getBackendConfig } from "../../api/backend-api";
 import { env } from "../../config/env";
-import { adaptLegacySyncExecutionResult, type LogicalPlan, type LogicalLink } from "../../api/execution-api";
+import { executeWorkflow, makeExecutionFailure } from "../../api/workflow-execution";
 import {
   OperatorState,
   WorkflowFatalErrorType,
@@ -32,6 +32,7 @@ import {
   type WorkflowFatalError,
   type WorkflowExecutionSummary,
 } from "../../types/execution";
+import type { LogicalLink, LogicalPlan } from "../../types/workflow";
 import { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
 import { DEFAULT_AGENT_SETTINGS } from "../../types/agent";
 import { createLogger } from "../../logger";
@@ -267,80 +268,47 @@ function buildLogicalPlan(
   };
 }
 
-async function executeWorkflowHttp(
+// Executes the plan on the computing unit as the canvas does, and reports on the operators in `opsToViewResult`.
+function executeLogicalPlan(
+  workflowState: WorkflowState,
   config: ExecutionConfig,
   logicalPlan: LogicalPlan,
   options: { abortSignal?: AbortSignal } = {}
 ): Promise<WorkflowExecutionSummary> {
-  const backendConfig = getBackendConfig();
-
   const workflowId = config.workflowId;
   const computingUnitId = config.computingUnitId ?? 0;
 
   // In k8s each computing unit is a separate pod, so the endpoint varies per cuid.
   const executionEndpoint = env.EXECUTION_ENDPOINT_TEMPLATE
     ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(computingUnitId))
-    : backendConfig.executionEndpoint;
+    : getBackendConfig().executionEndpoint;
 
-  const url = `${executionEndpoint}/api/execution/${workflowId}/${computingUnitId}/run`;
-
-  const timeoutSeconds = config.executionTimeoutMs
-    ? Math.ceil(config.executionTimeoutMs / 1000)
-    : Math.ceil(DEFAULT_AGENT_SETTINGS.executionTimeoutMs / 1000);
-
-  const request = {
-    executionName: "agent-execution",
-    logicalPlan: {
-      operators: logicalPlan.operators,
-      links: logicalPlan.links,
-      opsToViewResult: logicalPlan.opsToViewResult || [],
-      opsToReuseResult: [],
-    },
-    targetOperatorIds: logicalPlan.opsToViewResult || [],
-    timeoutSeconds,
+  const limits = {
     maxOperatorResultCharLimit: config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,
     maxOperatorResultCellCharLimit:
       config.maxOperatorResultCellCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCellCharLimit,
-    ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
   };
 
-  log.debug(
+  log.debug({ executionEndpoint, workflowId, computingUnitId, ...limits }, "executing workflow");
+
+  return executeWorkflow(
+    { executionEndpoint, workflowId, computingUnitId, userToken: config.userToken },
     {
-      url,
-      maxOperatorResultCharLimit: request.maxOperatorResultCharLimit,
-      maxOperatorResultCellCharLimit: request.maxOperatorResultCellCharLimit,
+      executionName: "agent-execution",
+      engineVersion: "1.0",
+      logicalPlan: { ...logicalPlan, opsToReuseResult: [] },
+      // The workflow's own settings, which the canvas sends with every execution.
+      workflowSettings: workflowState.getWorkflowContent().settings,
+      emailNotificationEnabled: false,
+      computingUnitId,
+      ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
     },
-    "executing workflow"
+    {
+      timeoutMs: config.executionTimeoutMs ?? DEFAULT_AGENT_SETTINGS.executionTimeoutMs,
+      abortSignal: options.abortSignal,
+      ...limits,
+    }
   );
-
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${config.userToken}`,
-      },
-      body: JSON.stringify(request),
-      signal: options.abortSignal,
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Execution request failed: ${response.status} ${response.statusText} - ${errorText}`);
-    }
-
-    return adaptLegacySyncExecutionResult(await response.json());
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw error;
-    }
-    log.error({ err: error }, "execution failed");
-    return {
-      state: WorkflowExecutionState.ERROR,
-      operators: {},
-      errors: [makeExecutionFailure(error instanceof Error ? error.message : "Unknown error", "")],
-    };
-  }
 }
 
 function formatExecutionError(
@@ -378,18 +346,6 @@ function formatExecutionError(
   return lines.join("\n");
 }
 
-function makeExecutionFailure(message: string, operatorId: string): WorkflowFatalError {
-  const now = Date.now();
-  return {
-    type: { name: WorkflowFatalErrorType.EXECUTION_FAILURE },
-    timestamp: { seconds: Math.floor(now / 1000), nanos: (now % 1000) * 1_000_000 },
-    message,
-    details: "",
-    operatorId,
-    workerId: "",
-  };
-}
-
 export async function executeOperatorAndFormat(
   workflowState: WorkflowState,
   config: ExecutionConfig,
@@ -422,9 +378,26 @@ export async function executeOperatorAndFormat(
       return createErrorResult("Cannot execute: workflow has no operators.");
     }
 
-    const result: WorkflowExecutionSummary = await executeWorkflowHttp(config, logicalPlan, {
-      abortSignal: options.abortSignal,
-    });
+    // An execution that fails is the operator's result as well: a failure in place of rows.
+    const failWith = (errorText: string): string => {
+      options.onResult?.(operatorId, {
+        state: OperatorState.FAILED,
+        errorMessages: [makeExecutionFailure(errorText, operatorId)],
+      });
+      return createErrorResult(errorText);
+    };
+
+    let result: WorkflowExecutionSummary;
+    try {
+      result = await executeLogicalPlan(workflowState, config, logicalPlan, { abortSignal: options.abortSignal });
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") {
+        throw error;
+      }
+      log.error({ err: error }, "execution failed");
+      const message = error instanceof Error ? error.message : "Unknown error";
+      return failWith(formatExecutionError(undefined, [makeExecutionFailure(message, "")]));
+    }
 
     if (result.state !== WorkflowExecutionState.COMPLETED) {
       const operatorErrors =
@@ -439,17 +412,7 @@ export async function executeOperatorAndFormat(
           ? [makeExecutionFailure("Workflow execution was killed (timeout).", "")]
           : result.errors;
 
-      const errorText = formatExecutionError(operatorErrors, generalErrors);
-
-      if (options.onResult) {
-        const errorInfo: OperatorExecutionSummary = {
-          state: OperatorState.FAILED,
-          errorMessages: [makeExecutionFailure(errorText, operatorId)],
-        };
-        options.onResult(operatorId, errorInfo);
-      }
-
-      return createErrorResult(errorText);
+      return failWith(formatExecutionError(operatorErrors, generalErrors));
     }
 
     const opInfo = result.operators[operatorId];
@@ -481,7 +444,7 @@ export async function executeOperatorAndFormat(
       }
     }
 
-    // Safety-net: TSV serialization may add padding beyond backend's raw-record budget.
+    // Safety-net: TSV serialization may add padding beyond the sample's raw-record budget.
     const charLimit = config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit;
     return formatOperatorOutput(operatorId, opInfo, charLimit);
   } catch (error: any) {
