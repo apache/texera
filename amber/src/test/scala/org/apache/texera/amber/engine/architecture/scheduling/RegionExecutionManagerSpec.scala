@@ -21,6 +21,7 @@ package org.apache.texera.amber.engine.architecture.scheduling
 
 import com.twitter.util.{Future, JavaTimer, Time, Timer}
 import org.apache.pekko.actor.{ActorSystem, Props}
+import org.apache.pekko.pattern.AskTimeoutException
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName}
 import org.apache.texera.amber.core.storage.VFSURIFactory
@@ -36,8 +37,11 @@ import org.apache.texera.amber.core.workflow.WorkflowContext.{
   DEFAULT_EXECUTION_ID,
   DEFAULT_WORKFLOW_ID
 }
-import org.apache.texera.amber.engine.architecture.common.PekkoActorRefMappingService
-import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
+import org.apache.texera.amber.engine.architecture.common.{
+  PekkoActorRefMappingService,
+  PekkoActorService
+}
+import org.apache.texera.amber.engine.architecture.coordinator.{Coordinator, CoordinatorConfig}
 import org.apache.texera.amber.engine.architecture.coordinator.execution.WorkflowExecution
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns._
 import org.apache.texera.amber.engine.architecture.scheduling.RegionExecutionManagerTestSupport._
@@ -158,10 +162,10 @@ class RegionExecutionManagerSpec
 
   it should "retry EndWorker failures and delay gracefulStop until a retry succeeds" in {
     val attempts = new atomic.AtomicInteger(0)
-    // The first EndWorker is sent on the test thread; the retry is sent later from the manager's
-    // kill-retry timer thread. Block on this latch — counted down from the probe callback once the
-    // retry's call has been recorded — instead of polling `endWorkerCalls` from the test thread, so
-    // the test never iterates the call buffer while the timer thread is appending to it.
+    // The first EndWorker is sent on the test thread; the retry is sent later from the coordinator
+    // actor thread. Block on this latch — counted down from the probe callback once the retry's
+    // call has been recorded — instead of polling `endWorkerCalls` from the test thread, so the
+    // test never iterates the call buffer while the coordinator thread is appending to it.
     val retryAttempted = new CountDownLatch(1)
     val fixture = createSingleRegionFixture(endWorkerResponse =
       _ =>
@@ -191,6 +195,121 @@ class RegionExecutionManagerSpec
     assert(fixture.rpcProbe.endWorkerCalls.size == 2)
     assert(!fixture.actorRefService.hasActorRef(fixture.workerId))
     assert(workerState(fixture) == WorkerState.TERMINATED)
+  }
+
+  it should "run EndWorker retries on the coordinator actor thread and wait for an in-progress coordinator turn" in {
+    val attempts = new atomic.AtomicInteger(0)
+    val retryAttempted = new CountDownLatch(1)
+    val retryRanOnCoordinator = new atomic.AtomicBoolean(false)
+    val coordinatorBusy = new CountDownLatch(1)
+    val coordinatorGate = new CountDownLatch(1)
+    val isOnCoordinatorThreadRef = new atomic.AtomicReference[() => Boolean](() => false)
+
+    val fixture = createSingleRegionFixture(
+      endWorkerResponse = _ =>
+        if (attempts.incrementAndGet() == 1) {
+          Some(transientEndWorkerFailure)
+        } else {
+          retryRanOnCoordinator.set(isOnCoordinatorThreadRef.get()())
+          retryAttempted.countDown()
+          Some(EmptyReturn())
+        },
+      maxTerminationAttempts = 2,
+      killRetryBaseBackoffMs = fastRetryBackoffMs
+    )
+    isOnCoordinatorThreadRef.set(fixture.isOnCoordinatorThread)
+
+    launchRegion(fixture.manager)
+
+    // Hold the coordinator actor mid-turn so a retry running directly on the timer thread would
+    // race with it, while a properly serialized retry must wait in the coordinator mailbox.
+    fixture.actorService.self ! Coordinator.RunOnCoordinatorThread(() => {
+      coordinatorBusy.countDown()
+      coordinatorGate.await()
+    })
+    assert(
+      coordinatorBusy.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
+      "coordinator actor never entered its blocking turn"
+    )
+
+    try {
+      val completion = requestRegionCompletion(fixture.manager)
+      assert(
+        !retryAttempted.await(50L, TimeUnit.MILLISECONDS),
+        "EndWorker retry executed concurrently while the coordinator actor was busy"
+      )
+
+      coordinatorGate.countDown()
+      await(completion)
+
+      assert(fixture.manager.isCompleted)
+      assert(fixture.rpcProbe.endWorkerCalls.size == 2)
+      assert(retryRanOnCoordinator.get(), "EndWorker retry did not run on the coordinator thread")
+    } finally {
+      coordinatorGate.countDown()
+    }
+  }
+
+  it should "run timeout retries and exhaustion callbacks on the coordinator actor thread" in {
+    val attempts = new atomic.AtomicInteger(0)
+    val retryRanOnCoordinator = new atomic.AtomicBoolean(false)
+    val failureCallbackOnCoordinator = new atomic.AtomicBoolean(false)
+    val failureObserved = new CountDownLatch(1)
+    val coordinatorBusy = new CountDownLatch(1)
+    val coordinatorGate = new CountDownLatch(1)
+    val isOnCoordinatorThreadRef = new atomic.AtomicReference[() => Boolean](() => false)
+
+    val fixture = createSingleRegionFixture(
+      endWorkerResponse = _ => {
+        if (attempts.incrementAndGet() == 2) {
+          retryRanOnCoordinator.set(isOnCoordinatorThreadRef.get()())
+        }
+        None
+      },
+      maxTerminationAttempts = 2,
+      killRetryBaseBackoffMs = fastRetryBackoffMs,
+      terminationTimeoutMs = 20L
+    )
+    isOnCoordinatorThreadRef.set(fixture.isOnCoordinatorThread)
+
+    launchRegion(fixture.manager)
+
+    // Hold the coordinator mailbox until `onFailure` is attached so the termination future cannot
+    // already be satisfied before the callback is registered.
+    fixture.actorService.self ! Coordinator.RunOnCoordinatorThread(() => {
+      coordinatorBusy.countDown()
+      coordinatorGate.await()
+    })
+    assert(
+      coordinatorBusy.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
+      "coordinator actor never entered its blocking turn"
+    )
+
+    try {
+      val completion = requestRegionCompletion(fixture.manager)
+      completion.onFailure { _ =>
+        failureCallbackOnCoordinator.set(fixture.isOnCoordinatorThread())
+        failureObserved.countDown()
+      }
+      coordinatorGate.countDown()
+
+      intercept[IllegalStateException](await(completion))
+      assert(
+        failureObserved.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
+        "failure callback never fired"
+      )
+      assert(fixture.rpcProbe.endWorkerCalls.size == 2)
+      assert(
+        retryRanOnCoordinator.get(),
+        "timeout-triggered retry did not run on the coordinator thread"
+      )
+      assert(
+        failureCallbackOnCoordinator.get(),
+        "timeout exhaustion callback did not run on the coordinator thread"
+      )
+    } finally {
+      coordinatorGate.countDown()
+    }
   }
 
   it should "retry EndWorker when the termination timeout expires" in {
@@ -281,6 +400,95 @@ class RegionExecutionManagerSpec
       assert(coordinator.actorRefService.hasActorRef(workerId))
       assert(rpcProbe.inputGateway.getAllControlChannels.exists(_.channelId == controlChannelId))
     } finally {
+      blockGate.countDown()
+    }
+  }
+
+  it should "run gracefulStop timeout retries and exhaustion callbacks on the coordinator actor thread" in {
+    val blockGate = new CountDownLatch(1)
+    val attempts = new atomic.AtomicInteger(0)
+    val retryRanOnCoordinator = new atomic.AtomicBoolean(false)
+    val failureCallbackOnCoordinator = new atomic.AtomicBoolean(false)
+    val failureObserved = new CountDownLatch(1)
+    val coordinatorBusy = new CountDownLatch(1)
+    val coordinatorGate = new CountDownLatch(1)
+    val isOnCoordinatorThreadRef = new atomic.AtomicReference[() => Boolean](() => false)
+
+    val physicalOp = createSourceOp("test-op")
+    val workerId = createWorkerId(physicalOp)
+    val region = createSingleWorkerRegion(1, physicalOp, workerId)
+
+    val workflowExecution = WorkflowExecution()
+    seedReusableWorkerExecution(workflowExecution, seedRegionId = 0, physicalOp, workerId)
+    workflowExecution.initRegionExecution(region)
+
+    val rpcProbe = new CoordinatorRpcProbe(_ => {
+      if (attempts.incrementAndGet() == 2) {
+        retryRanOnCoordinator.set(isOnCoordinatorThreadRef.get()())
+      }
+      Some(EmptyReturn())
+    })
+    val coordinator = createCoordinatorHarness(rpcProbe)
+    isOnCoordinatorThreadRef.set(coordinator.isOnCoordinatorThread)
+
+    val workerRef = system.actorOf(Props(new BlockingActor(blockGate)))
+    coordinator.actorRefService.registerActorRef(workerId, workerRef)
+    workerRef ! BlockingActor.Block
+
+    val manager = new RegionExecutionManager(
+      region,
+      isRestart = false,
+      workflowExecution,
+      rpcProbe.asyncRPCClient,
+      CoordinatorConfig(None, None, None, None),
+      coordinator.actorService,
+      coordinator.actorRefService,
+      maxTerminationAttempts = 2,
+      killRetryBaseBackoffMs = fastRetryBackoffMs,
+      killRetryTimer = new JavaTimer(true),
+      // Disable `.within` so failure comes from `gracefulStop`'s own timeout, not the attempt timer.
+      terminationTimeoutMs = Long.MaxValue,
+      gracefulStopTimeoutMs = 20L
+    )
+
+    try {
+      launchRegion(manager)
+
+      // Hold the coordinator mailbox until `onFailure` is attached so the termination future cannot
+      // already be satisfied before the callback is registered.
+      coordinator.actorService.self ! Coordinator.RunOnCoordinatorThread(() => {
+        coordinatorBusy.countDown()
+        coordinatorGate.await()
+      })
+      assert(
+        coordinatorBusy.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
+        "coordinator actor never entered its blocking turn"
+      )
+
+      val completion = requestRegionCompletion(manager)
+      completion.onFailure { _ =>
+        failureCallbackOnCoordinator.set(coordinator.isOnCoordinatorThread())
+        failureObserved.countDown()
+      }
+      coordinatorGate.countDown()
+
+      val failure = intercept[IllegalStateException](await(completion))
+      assert(failure.getCause.isInstanceOf[AskTimeoutException])
+      assert(
+        failureObserved.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
+        "failure callback never fired"
+      )
+      assert(rpcProbe.endWorkerCalls.size == 2)
+      assert(
+        retryRanOnCoordinator.get(),
+        "gracefulStop-timeout retry did not run on the coordinator thread"
+      )
+      assert(
+        failureCallbackOnCoordinator.get(),
+        "gracefulStop exhaustion callback did not run on the coordinator thread"
+      )
+    } finally {
+      coordinatorGate.countDown()
       blockGate.countDown()
     }
   }
@@ -552,7 +760,9 @@ class RegionExecutionManagerSpec
       region: Region,
       physicalOp: PhysicalOp,
       workerId: ActorVirtualIdentity,
-      actorRefService: PekkoActorRefMappingService
+      actorService: PekkoActorService,
+      actorRefService: PekkoActorRefMappingService,
+      isOnCoordinatorThread: () => Boolean
   )
 
   private def createSingleRegionFixture(
@@ -604,7 +814,9 @@ class RegionExecutionManagerSpec
       region = region,
       physicalOp = physicalOp,
       workerId = workerId,
-      actorRefService = coordinator.actorRefService
+      actorService = coordinator.actorService,
+      actorRefService = coordinator.actorRefService,
+      isOnCoordinatorThread = coordinator.isOnCoordinatorThread
     )
   }
 

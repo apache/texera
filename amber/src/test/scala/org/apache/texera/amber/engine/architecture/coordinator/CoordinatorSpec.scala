@@ -46,6 +46,8 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 
 import java.net.URI
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration._
 
 /**
@@ -335,6 +337,30 @@ class CoordinatorSpec
     val child = coordinator.underlyingActor.context.actorOf(Props(new ExplodingChild))
 
     assert(fatalErrorWorker(parent, child).isEmpty)
+  }
+
+  it should "execute RunOnCoordinatorThread callbacks on the coordinator actor" in {
+    val parent = TestProbe()
+    val (context, plan) = newPhysicalPlan()
+    val coordinator = parent.childActorOf(
+      Coordinator.props(context, plan, CoordinatorConfig.default),
+      "coordinator-run-on-thread"
+    )
+    parent.expectMsgType[RegisterActorRef]
+
+    val executed = new CountDownLatch(1)
+    val executedOn = new AtomicReference[Thread](null)
+    val callerThread = Thread.currentThread()
+
+    coordinator ! Coordinator.RunOnCoordinatorThread(() => {
+      executedOn.set(Thread.currentThread())
+      executed.countDown()
+    })
+
+    assert(executed.await(5, TimeUnit.SECONDS))
+    assert(executedOn.get() ne null)
+    assert(executedOn.get() ne callerThread)
+    system.stop(coordinator)
   }
 
 }

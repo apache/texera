@@ -83,6 +83,11 @@ object Coordinator {
       completionPromise: Promise[Unit]
   )
 
+  // Runs a callback on the coordinator actor's serialized thread so off-thread continuations
+  // (such as region-termination retries, timeouts, and gracefulStop completions) do not touch
+  // coordinator RPC or execution state concurrently with the actor thread.
+  private[architecture] final case class RunOnCoordinatorThread(action: () => Unit)
+
   def cleanupWorkerChannels(
       workerIds: Seq[ActorVirtualIdentity],
       asyncRPCClient: AsyncRPCClient,
@@ -228,8 +233,14 @@ class Coordinator(
       completionPromise.setDone()
   }
 
+  private def handleRunOnCoordinatorThread: Receive = {
+    case Coordinator.RunOnCoordinatorThread(action) =>
+      action()
+  }
+
   override def receive: Receive =
     handleCleanupWorkerChannels orElse
+      handleRunOnCoordinatorThread orElse
       super.receive orElse
       handleDirectInvocation orElse
       handleReplayMessages

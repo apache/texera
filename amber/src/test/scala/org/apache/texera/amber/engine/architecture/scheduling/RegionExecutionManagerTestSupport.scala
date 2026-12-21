@@ -60,6 +60,7 @@ import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.util.VirtualIdentityUtils
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
 
 object RegionExecutionManagerTestSupport {
@@ -81,7 +82,8 @@ object RegionExecutionManagerTestSupport {
 
   case class CoordinatorHarnessFixture(
       actorService: PekkoActorService,
-      actorRefService: PekkoActorRefMappingService
+      actorRefService: PekkoActorRefMappingService,
+      isOnCoordinatorThread: () => Boolean
   )
 
   /**
@@ -182,9 +184,12 @@ object RegionExecutionManagerTestSupport {
   class CoordinatorHarness(
       rpcProbe: CoordinatorRpcProbe,
       beforeCleanup: () => Unit,
-      servicesPromise: Promise[(PekkoActorService, PekkoActorRefMappingService)]
+      servicesPromise: Promise[(PekkoActorService, PekkoActorRefMappingService, () => Boolean)]
   ) extends WorkflowActor(None, COORDINATOR) {
-    servicesPromise.setValue((actorService, actorRefMappingService))
+    private val activeThread = new AtomicReference[Thread](null)
+    servicesPromise.setValue(
+      (actorService, actorRefMappingService, () => activeThread.get() eq Thread.currentThread())
+    )
 
     override def handleInputMessage(id: Long, workflowMsg: WorkflowFIFOMessage): Unit = ()
 
@@ -197,18 +202,38 @@ object RegionExecutionManagerTestSupport {
     override def loadFromCheckpoint(chkpt: CheckpointState): Unit = ()
 
     override def receive: Receive =
-      handleCleanupWorkerChannels orElse super.receive
+      handleCleanupWorkerChannels orElse
+        handleRunOnCoordinatorThread orElse
+        super.receive
+
+    private def runAsCoordinatorTurn(body: => Unit): Unit = {
+      activeThread.set(Thread.currentThread())
+      try {
+        body
+      } finally {
+        activeThread.set(null)
+      }
+    }
 
     private def handleCleanupWorkerChannels: Receive = {
       case Coordinator.CleanupWorkerChannels(workerIds, forceTerminateWorkers, completionPromise) =>
-        beforeCleanup()
-        forceTerminateWorkers()
-        Coordinator.cleanupWorkerChannels(
-          workerIds,
-          rpcProbe.asyncRPCClient,
-          actorRefMappingService
-        )
-        completionPromise.setDone()
+        runAsCoordinatorTurn {
+          beforeCleanup()
+          forceTerminateWorkers()
+          Coordinator.cleanupWorkerChannels(
+            workerIds,
+            rpcProbe.asyncRPCClient,
+            actorRefMappingService
+          )
+          completionPromise.setDone()
+        }
+    }
+
+    private def handleRunOnCoordinatorThread: Receive = {
+      case Coordinator.RunOnCoordinatorThread(action) =>
+        runAsCoordinatorTurn {
+          action()
+        }
     }
   }
 
@@ -292,14 +317,17 @@ trait RegionExecutionManagerTestSupport { self: TestKit =>
       rpcProbe: CoordinatorRpcProbe = new CoordinatorRpcProbe(_ => None),
       beforeCleanup: () => Unit = () => ()
   ): CoordinatorHarnessFixture = {
-    val servicesPromise = Promise[(PekkoActorService, PekkoActorRefMappingService)]()
+    val servicesPromise =
+      Promise[(PekkoActorService, PekkoActorRefMappingService, () => Boolean)]()
     val coordinatorRef =
       system.actorOf(Props(new CoordinatorHarness(rpcProbe, beforeCleanup, servicesPromise)))
-    val (harnessActorService, harnessActorRefService) = Await.result(servicesPromise, testTimeout)
+    val (harnessActorService, harnessActorRefService, isOnCoordinatorThread) =
+      Await.result(servicesPromise, testTimeout)
     harnessActorService.getAvailableNodeAddressesFunc = () => Array(coordinatorRef.path.address)
     CoordinatorHarnessFixture(
       actorService = harnessActorService,
-      actorRefService = harnessActorRefService
+      actorRefService = harnessActorRefService,
+      isOnCoordinatorThread = isOnCoordinatorThread
     )
   }
 

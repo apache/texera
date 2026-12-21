@@ -19,7 +19,18 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
-import com.twitter.util.{Future, JavaTimer, Promise, Return, Throw, Timer}
+import com.twitter.util.{
+  Duration,
+  Future,
+  JavaTimer,
+  Local,
+  Promise,
+  Return,
+  Throw,
+  Time,
+  Timer,
+  TimerTask
+}
 import org.apache.pekko.pattern.gracefulStop
 import org.apache.texera.amber.core.WorkflowRuntimeException
 import org.apache.texera.amber.core.state.State
@@ -54,15 +65,16 @@ import org.apache.texera.amber.engine.architecture.scheduling.config.{
 }
 import org.apache.texera.amber.engine.architecture.sendsemantics.partitionings.Partitioning
 import org.apache.texera.amber.engine.common.{AmberLogging, Utils}
-import org.apache.texera.amber.engine.common.FutureBijection._
 import org.apache.texera.amber.engine.common.rpc.AsyncRPCClient
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.web.SessionState
 import org.apache.texera.web.model.websocket.event.RegionStateEvent
 
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.concurrent.{Future => ScalaFuture}
 import scala.concurrent.duration.{Duration => ScalaDuration}
+import scala.util.{Failure, Success}
 
 object RegionExecutionManager {
 
@@ -123,6 +135,7 @@ class RegionExecutionManager(
     killRetryBaseBackoffMs: Long = RegionExecutionManager.DefaultKillRetryBaseBackoffMs,
     killRetryTimer: Timer = new JavaTimer(true),
     terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
+    gracefulStopTimeoutMs: Long = RegionExecutionManager.DefaultGracefulStopTimeoutMs,
     // Loop bookkeeping addresses (Loop Start logical op id -> its input
     // port's BASE materialization URI), shipped to every worker in
     // InitializeExecutorRequest. See WorkflowExecutionManager.loopStartPortUris.
@@ -149,6 +162,53 @@ class RegionExecutionManager(
   // Both launch phases pass through launchPhaseExecutionInternal; the second must await the
   // first's mount rather than repeat it or race past it, hence a shared future, not a flag.
   private val mountFutureRef: AtomicReference[Future[Unit]] = new AtomicReference(null)
+
+  // Wraps `killRetryTimer` so scheduled callbacks (retry sleeps and per-attempt timeouts) run on
+  // the coordinator actor thread rather than the underlying `JavaTimer` thread.
+  private val coordinatorTimer: Timer = new Timer {
+    private def wrap(schedule: (() => Unit) => TimerTask)(f: => Unit): TimerTask = {
+      val cancelled = new AtomicBoolean(false)
+      val underlying = schedule(() =>
+        if (!cancelled.get()) {
+          actorService.self ! Coordinator.RunOnCoordinatorThread(() =>
+            if (!cancelled.get()) {
+              f
+            }
+          )
+        }
+      )
+      new TimerTask {
+        override def cancel(): Unit = {
+          cancelled.set(true)
+          underlying.cancel()
+        }
+      }
+    }
+
+    override def scheduleOnce(when: Time)(f: => Unit): TimerTask =
+      wrap(task => killRetryTimer.schedule(when)(task()))(f)
+
+    override def schedulePeriodically(when: Time, period: Duration)(f: => Unit): TimerTask =
+      wrap(task => killRetryTimer.schedule(when, period)(task()))(f)
+
+    override def stop(): Unit = killRetryTimer.stop()
+  }
+
+  private def asTwitterOnCoordinatorThread[T](sf: ScalaFuture[T]): Future[T] = {
+    val promise = Promise[T]()
+    val savedLocals = Local.save()
+    sf.onComplete { result =>
+      actorService.self ! Coordinator.RunOnCoordinatorThread(() =>
+        Local.let(savedLocals) {
+          result match {
+            case Success(value)     => promise.setValue(value)
+            case Failure(exception) => promise.setException(exception)
+          }
+        }
+      )
+    }(actorService.ec)
+    promise
+  }
 
   /**
     * Sync the status of `RegionExecution` and transition this manager's phase to `Completed` only when the
@@ -203,8 +263,8 @@ class RegionExecutionManager(
   }
 
   private def terminateWorkers(regionExecution: RegionExecution) = {
-    implicit val timer: Timer = killRetryTimer
-    val killTimeout = com.twitter.util.Duration.fromMilliseconds(terminationTimeoutMs)
+    implicit val timer: Timer = coordinatorTimer
+    val killTimeout = Duration.fromMilliseconds(terminationTimeoutMs)
     // 1. Send EndWorkers to every worker.
     val endWorkerRequests =
       regionExecution.getAllOperatorExecutions.flatMap {
@@ -226,13 +286,15 @@ class RegionExecutionManager(
               case (_, opExec) =>
                 opExec.getWorkerIds.map { workerId =>
                   val actorRef = actorRefService.getActorRef(workerId)
-                  gracefulStop(
-                    actorRef,
-                    ScalaDuration(
-                      RegionExecutionManager.DefaultGracefulStopTimeoutMs,
-                      TimeUnit.MILLISECONDS
+                  asTwitterOnCoordinatorThread(
+                    gracefulStop(
+                      actorRef,
+                      ScalaDuration(
+                        gracefulStopTimeoutMs,
+                        TimeUnit.MILLISECONDS
+                      )
                     )
-                  ).asTwitter()
+                  )
                 }
             }.toSeq
 
@@ -272,7 +334,7 @@ class RegionExecutionManager(
       .retry(
         attempts = maxTerminationAttempts,
         baseBackoffTimeInMS = killRetryBaseBackoffMs,
-        timer = killRetryTimer,
+        timer = coordinatorTimer,
         onRetry = (err, attempt, backoffTimeInMS) =>
           logger.warn(
             s"Failed to terminate region ${region.id.id} on attempt $attempt of " +
