@@ -388,8 +388,9 @@ object DistinctTransformHandler extends TransformHandler {
   * Curated handler for [[RegexOpDesc]]. The auto tier only ever feeds it the
   * pattern `"1"`, which asks nothing of either regex engine. Three real ones do:
   *
-  *   - `[a-z]+` over a mixed-case column, with `caseInsensitive` swept. The two
-  *     branches keep DIFFERENT rows, so the flag is shown to reach both paths.
+  *   - `[a-z]+` over a mixed-case column, with `caseInsensitive` swept by the
+  *     derived variants. The two branches keep DIFFERENT rows, so the flag is
+  *     shown to reach both paths.
   *   - `\d+`, a backslash class, which checks the escape survives
   *     `toPyDoubleQuotedLiteral` into Python's engine.
   *   - `\.`, an escaped metachar: an escaping bug turns it into "match any char"
@@ -401,11 +402,10 @@ object DistinctTransformHandler extends TransformHandler {
 object RegexTransformHandler extends TransformHandler {
   override val opDescClass: Class[_ <: LogicalOp] = classOf[RegexOpDesc]
 
-  private def regexOp(attribute: String, regex: String, caseInsensitive: Boolean): RegexOpDesc = {
+  private def regexOp(attribute: String, regex: String): RegexOpDesc = {
     val op = new RegexOpDesc()
     op.attribute = attribute
     op.regex = regex
-    op.caseInsensitive = caseInsensitive
     op
   }
 
@@ -418,7 +418,7 @@ object RegexTransformHandler extends TransformHandler {
   override def fixture(testRoot: Path): (LogicalOp, Map[PortIdentity, Path]) = {
     val inputPath =
       CuratedHandlers.writeFixture(testRoot.resolve("input_port_0.jsonl"), textColumn, caseRows)
-    (regexOp("a\"b\\c_text", "[a-z]+", caseInsensitive = false), Map(PortIdentity(0) -> inputPath))
+    (regexOp("a\"b\\c_text", "[a-z]+"), Map(PortIdentity(0) -> inputPath))
   }
 
   override def extraScenarios(
@@ -464,8 +464,8 @@ object RegexTransformHandler extends TransformHandler {
     )
 
     // The shared table's boolean column, holed. The engine matches "true", where
-    // the hole leaves pandas holding 1.0. Case-sensitive on purpose, since case
-    // is half the difference.
+    // the hole leaves pandas holding 1.0. Case-sensitive on purpose (the descriptor's
+    // default), since case is half the difference.
     val boolInput = CanonicalFixture.write(
       Files.createDirectories(testRoot.resolve("booleans")),
       1,
@@ -475,22 +475,22 @@ object RegexTransformHandler extends TransformHandler {
     Seq(
       (
         "regex=\\d+",
-        regexOp("a\"b\\c_text", "\\d+", caseInsensitive = false),
+        regexOp("a\"b\\c_text", "\\d+"),
         Map(PortIdentity(0) -> digitInput)
       ),
       (
         "regex=\\.",
-        regexOp("a\"b\\c_text", "\\.", caseInsensitive = false),
+        regexOp("a\"b\\c_text", "\\."),
         Map(PortIdentity(0) -> dotInput)
       ),
       (
         "regex=^6$ on an integer column",
-        regexOp("a\"b\\c_n", "^6$", caseInsensitive = false),
+        regexOp("a\"b\\c_n", "^6$"),
         Map(PortIdentity(0) -> numberInput)
       ),
       (
         "regex=^true$ on a boolean column",
-        regexOp("a\"b\\c_high_score", "^true$", caseInsensitive = false),
+        regexOp("a\"b\\c_high_score", "^true$"),
         boolInput
       )
     )

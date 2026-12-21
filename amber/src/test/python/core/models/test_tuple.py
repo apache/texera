@@ -847,3 +847,13 @@ class TestTuple:
         # Only the null field short-circuits; the other is hashed normally
         # (java_hash_bytes("a") == 97, so 31*31 + 97 == 1058).
         assert hash(Tuple({"a": None, "b": "a"}, schema)) == 1058
+
+    def test_partial_tuple_keeps_the_order_of_the_requested_names(self):
+        # The partial schema keeps the requested order (see test_schema), so the
+        # partial tuple's values must follow the same order or the two disagree.
+        full = Tuple(
+            {"a": 1, "b": "x", "c": True},
+            schema=Schema(raw_schema={"a": "INTEGER", "b": "STRING", "c": "BOOLEAN"}),
+        )
+        partial = full.get_partial_tuple(["c", "a"])
+        assert partial.as_key_value_pairs() == [("c", True), ("a", 1)]

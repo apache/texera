@@ -21,9 +21,11 @@ package org.apache.texera.service.util
 
 import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.lifecycle.Managed
-import io.lakefs.clients.sdk.ApiException
-import io.lakefs.clients.sdk.model.Diff
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{
+  Diff,
+  VersionedFileStorageClient,
+  VersionedFileStorageException
+}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.tables.Dataset.DATASET
 import org.apache.texera.dao.jooq.generated.tables.DatasetUploadSession.DATASET_UPLOAD_SESSION
@@ -37,42 +39,19 @@ import scala.jdk.CollectionConverters._
   * Summary of one cleanup round.
   *
   * @param sessionsDeleted Number of abandoned upload session rows deleted.
-  * @param objectsReset    Number of staged (uncommitted) objects reset in LakeFS.
+  * @param objectsReset    Number of staged (uncommitted) objects reset in the storage.
   * @param errors          Number of failures encountered (each is retried next round).
   */
 case class CleanupReport(sessionsDeleted: Int, objectsReset: Int, errors: Int)
 
 object StagedFileCleanupJob {
   private[util] val DefaultSessionCleanupBatchSize = 500
-
-  /**
-    * Whether a failed LakeFS multipart abort means "this upload is already gone", which the
-    * cleanup job treats as success rather than as an error to retry.
-    *
-    * Two shapes have to be recognised because LakeFS does not normalise its object store's
-    * answer:
-    *
-    *   - `404` — LakeFS itself has no record of the upload.
-    *   - `500` whose body carries the object store's `NoSuchUpload` — LakeFS forwarded the
-    *     abort and the store reported the upload gone. LakeFS wraps that backend status in a
-    *     500 rather than passing the 404 through.
-    *
-    * The second case is what a spec-conforming store returns: `AbortMultipartUpload` on an
-    * unknown upload id is a `NoSuchUpload` error in the S3 API. (MinIO, the store Texera used
-    * before RustFS, answered such an abort with success instead, so this path never ran.)
-    * Matching on the `NoSuchUpload` code rather than on the bare 500 keeps every other server
-    * error an error, so a store that is merely unreachable still rolls the transaction back
-    * and is retried next round.
-    */
-  private[util] def isAlreadyAborted(e: ApiException): Boolean =
-    e.getCode == 404 ||
-      (e.getCode == 500 && Option(e.getResponseBody).exists(_.contains("NoSuchUpload")))
 }
 
 /**
   * Periodically cleans up uploaded but uncommitted dataset files:
   *   1. Aborts and deletes abandoned multipart upload sessions older than the retention window.
-  *   2. Resets staged (uncommitted) LakeFS objects older than the retention window, skipping
+  *   2. Resets staged (uncommitted) objects older than the retention window, skipping
   *      objects that belong to still-active upload sessions.
   *
   * @param retentionHours  Age (in hours) after which uncommitted uploads are cleaned up.
@@ -137,8 +116,10 @@ class StagedFileCleanupJob(
     */
   private[util] def runCleanupOnce(
       now: OffsetDateTime = OffsetDateTime.now(),
-      mtimeOf: (String, String) => Long = LakeFSStorageClient.getStagedObjectMtime
+      mtimeOf: (String, String) => Long =
+        VersionedFileStorageClient.getInstance().getStagedObjectMtime
   ): CleanupReport = {
+    val storage = VersionedFileStorageClient.getInstance()
     val cutoff = now.minusHours(retentionHours.toLong)
     val cutoffEpochSecond = cutoff.toEpochSecond
     var sessionsDeleted = 0
@@ -147,7 +128,7 @@ class StagedFileCleanupJob(
 
     val ctx = SqlServer.getInstance().createDSLContext()
 
-    // Map each dataset id to its LakeFS repository name (same mapping DatasetResource uses
+    // Map each dataset id to its repository name (same mapping DatasetResource uses
     // via dataset.getRepositoryName).
     val repoNameByDid: Map[Integer, String] = ctx
       .select(DATASET.DID, DATASET.REPOSITORY_NAME)
@@ -170,10 +151,11 @@ class StagedFileCleanupJob(
 
     expiredSessions.foreach { session =>
       try {
-        // Delete the row and abort the multipart in one transaction, deleting FIRST. LakeFS is
-        // external and cannot truly enroll in a DB transaction, but the abort is idempotent
-        // (re-aborting an already-aborted upload is treated as success below, see
-        // `isAlreadyAborted`), so the only risk is the abort failing AFTER the delete is staged.
+        // Delete the row and abort the multipart in one transaction, deleting FIRST. The
+        // storage is external and cannot truly enroll in a DB transaction, but the abort is
+        // idempotent (re-aborting an already-aborted upload is reported with status 404 and
+        // treated as success below), so the only risk is the abort failing AFTER the delete is
+        // staged.
         // By staging the delete first and letting a genuine abort failure roll the whole
         // transaction back, the session row survives and the next round retries — never leaving
         // an orphaned multipart behind.
@@ -185,7 +167,7 @@ class StagedFileCleanupJob(
           repoNameByDid.get(session.getDid) match {
             case Some(repoName) =>
               try {
-                LakeFSStorageClient.abortPresignedMultipartUploads(
+                storage.abortMultipartUpload(
                   repoName,
                   session.getFilePath,
                   session.getUploadId,
@@ -193,9 +175,9 @@ class StagedFileCleanupJob(
                 )
               } catch {
                 // Already aborted (or never materialized): safe to delete the session row.
-                case e: ApiException if StagedFileCleanupJob.isAlreadyAborted(e) =>
+                case e: VersionedFileStorageException if e.status == 404 =>
                   logger.debug(
-                    s"Multipart upload ${session.getUploadId} not found in LakeFS; " +
+                    s"Multipart upload ${session.getUploadId} not found in the storage; " +
                       "treating as already aborted"
                   )
               }
@@ -224,18 +206,17 @@ class StagedFileCleanupJob(
     repoNameByDid.foreach {
       case (did, repoName) =>
         try {
-          val stagedObjects = LakeFSStorageClient.retrieveUncommittedObjects(repoName)
-          // diffBranch carries no mtime, so old write candidates need statObject calls.
+          val stagedObjects = storage.retrieveUncommittedObjects(repoName)
+          // A staged change carries no mtime, so old write candidates need a lookup each.
           // Re-check immediately before reset so a new upload to the same path is not judged
           // by stale session/mtime reads from earlier in the cleanup round.
           stagedObjects.foreach { diff =>
-            val path = diff.getPath
-            val isObjectWrite =
-              diff.getType == Diff.TypeEnum.ADDED || diff.getType == Diff.TypeEnum.CHANGED
+            val path = diff.path
+            val isObjectWrite = diff.diffType == Diff.Added || diff.diffType == Diff.Changed
             if (!isObjectWrite) {
               // E.g. a staged deletion of a committed file: there is no object behind it and
               // it consumes no storage, so leaving it is correct and cheap.
-              logger.debug(s"Skipping staged ${diff.getType} entry '$path' in '$repoName'")
+              logger.debug(s"Skipping staged ${diff.diffType} entry '$path' in '$repoName'")
             } else {
               try {
                 val mtime = mtimeOf(repoName, path)
@@ -245,14 +226,14 @@ class StagedFileCleanupJob(
                 ) {
                   val latestMtime = mtimeOf(repoName, path)
                   if (latestMtime < cutoffEpochSecond) {
-                    LakeFSStorageClient.resetObjectUploadOrDeletion(repoName, path)
+                    storage.resetObjectUploadOrDeletion(repoName, path)
                     objectsReset += 1
                   }
                 }
               } catch {
                 // Concurrently committed/reset, or already cleaned by another round: the
                 // object is gone, which is the desired end state for an idempotent job.
-                case e: ApiException if e.getCode == 404 =>
+                case e: VersionedFileStorageException if e.status == 404 =>
                   logger.debug(
                     s"Staged object '$path' not found in repo '$repoName'; " +
                       "treating as already cleaned"
@@ -267,10 +248,10 @@ class StagedFileCleanupJob(
             }
           }
         } catch {
-          // The dataset's LakeFS repository was deleted out-of-band (a supported state):
+          // The dataset's repository was deleted out-of-band (a supported state):
           // nothing staged to clean up there.
-          case e: ApiException if e.getCode == 404 =>
-            logger.debug(s"Repository '$repoName' not found in LakeFS; skipping")
+          case e: VersionedFileStorageException if e.status == 404 =>
+            logger.debug(s"Repository '$repoName' not found in the storage; skipping")
           case t: Throwable =>
             logger.warn(s"Failed to clean up staged objects in repo '$repoName'", t)
             errors += 1

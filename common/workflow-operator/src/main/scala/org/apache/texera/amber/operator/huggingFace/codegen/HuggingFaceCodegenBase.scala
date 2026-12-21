@@ -118,6 +118,15 @@ object HuggingFaceCodegenBase {
        |        "deepinfra": "v1/openai/chat/completions",
        |    }
        |
+       |    # Tasks that build OpenAI chat-completions payloads. Single source of
+       |    # truth for _resolve_providers (router "auto" fallback) and
+       |    # _post_with_fallback (chat-completions branch) so both stay in sync
+       |    # when chat tasks are added.
+       |    CHAT_TASKS = [
+       |        "text-generation",
+       |        "image-text-to-text",
+       |    ]
+       |
        |    # Third-party providers that speak the OpenAI chat-completions
        |    # protocol. Used by _call_provider's OpenAI-compatible branch.
        |    OPENAI_COMPATIBLE_PROVIDERS = (
@@ -157,7 +166,9 @@ object HuggingFaceCodegenBase {
        |    def _resolve_providers(self, token):
        |        '''Query the HF Hub API for inference providers serving this model.
        |        Returns a list of dicts with 'name' and 'providerId' sorted
-       |        cheapest-first. Falls back to hf-inference if anything goes wrong.
+       |        cheapest-first. When the lookup fails or lists no live provider,
+       |        text-generation and image-text-to-text fall back to the router's own
+       |        chat route ("auto") and every other task falls back to hf-inference.
        |        '''
        |        try:
        |            resp = requests.get(
@@ -190,6 +201,11 @@ object HuggingFaceCodegenBase {
        |                        return live
        |        except Exception:
        |            pass
+       |        # The Hub can return an empty mapping for a model that providers still
+       |        # serve, and hf-inference no longer serves text-generation or
+       |        # image-text-to-text models.
+       |        if self.TASK in self.CHAT_TASKS:
+       |            return [{"name": "auto", "providerId": self.MODEL_ID}]
        |        return [{"name": "hf-inference", "providerId": self.MODEL_ID}]
        |
        |    def _post_with_fallback(self, providers, json_headers, raw_binary_headers, pipeline_payload, use_raw_binary_body, prompt_value):
@@ -206,8 +222,12 @@ object HuggingFaceCodegenBase {
        |            is_model_author = prov.get("isModelAuthor", False)
        |            prov_task = prov.get("task", "")
        |            try:
-       |                if self.TASK in ("text-generation", "image-text-to-text"):
-       |                    if provider_name == "hf-inference":
+       |                if self.TASK in self.CHAT_TASKS:
+       |                    if provider_name == "auto":
+       |                        # The router's OpenAI-compatible route picks a live
+       |                        # provider for the Hub model ID itself.
+       |                        url = "https://router.huggingface.co/v1/chat/completions"
+       |                    elif provider_name == "hf-inference":
        |                        # hf-inference expects the model in the URL path, like the
        |                        # pipeline route below.
        |                        url = f"https://router.huggingface.co/hf-inference/models/{self.MODEL_ID}/v1/chat/completions"

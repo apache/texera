@@ -19,16 +19,14 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingMultiLayerPerceptronOpDescSpec
     extends AnyFlatSpec
     with SklearnModelOpDescBehaviors {
   sklearnTrainer(
-    new SklearnTrainingMultiLayerPerceptronOpDesc,
-    "SklearnTrainingMultiLayerPerceptron",
-    "Training: Multi-layer Perceptron",
-    "from sklearn.neural_network import MLPClassifier"
+    SklearnModelCases.multiLayerPerceptron.trainer,
+    "SklearnTrainingMultiLayerPerceptron"
   )
 }

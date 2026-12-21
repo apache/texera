@@ -18,7 +18,6 @@
  */
 
 import { TestBed } from "@angular/core/testing";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { HttpErrorResponse } from "@angular/common/http";
 import { of, throwError } from "rxjs";
 import { ComputingUnitStatusService } from "./computing-unit-status.service";
@@ -69,7 +68,6 @@ describe("ComputingUnitStatusService", () => {
     };
 
     TestBed.configureTestingModule({
-      imports: [HttpClientTestingModule],
       providers: [
         { provide: WorkflowComputingUnitManagingService, useValue: managingStub },
         { provide: UserService, useClass: StubUserService },
@@ -123,47 +121,35 @@ describe("ComputingUnitStatusService", () => {
     expect(latest).toBeNull();
   });
 
-  it("emits a connection-reset signal when switching to a different computing unit (issue #3120)", () => {
-    let connected = false;
-    vi.spyOn(websocketService, "openWebsocket").mockImplementation(() => {
-      connected = true;
+  // In the second case the socket reports disconnected throughout, e.g. the previous unit was
+  // terminated: unit 7's stale state must still be cleared.
+  for (const [title, connects] of [
+    ["emits a connection-reset signal when switching to a different computing unit (issue #3120)", true],
+    ["emits a connection-reset signal when switching units even if the socket already dropped (issue #3120)", false],
+  ] as const) {
+    it(title, () => {
+      let connected = false;
+      vi.spyOn(websocketService, "openWebsocket").mockImplementation(() => {
+        connected = connects;
+      });
+      vi.spyOn(websocketService, "closeWebsocket").mockImplementation(() => {
+        connected = false;
+      });
+      vi.spyOn(websocketService, "isConnected", "get").mockImplementation(() => connected);
+      (service as any).allComputingUnitsSubject.next([mockUnit(7), mockUnit(8)]);
+
+      let resetCount = 0;
+      service.getConnectionResetStream().subscribe(() => resetCount++);
+
+      // First connection on unit 7: nothing to tear down yet, so no signal.
+      service.selectComputingUnit(5, 7);
+      expect(resetCount).toBe(0);
+
+      // Switching to a different unit fires the tear-down signal once.
+      service.selectComputingUnit(5, 8);
+      expect(resetCount).toBe(1);
     });
-    vi.spyOn(websocketService, "closeWebsocket").mockImplementation(() => {
-      connected = false;
-    });
-    vi.spyOn(websocketService, "isConnected", "get").mockImplementation(() => connected);
-    (service as any).allComputingUnitsSubject.next([mockUnit(7), mockUnit(8)]);
-
-    let resetCount = 0;
-    service.getConnectionResetStream().subscribe(() => resetCount++);
-
-    // First connection on unit 7: nothing to tear down yet → no signal.
-    service.selectComputingUnit(5, 7);
-    expect(resetCount).toBe(0);
-
-    // Switch to a different unit while connected → tear-down signal fires once.
-    service.selectComputingUnit(5, 8);
-    expect(resetCount).toBe(1);
-  });
-
-  it("emits a connection-reset signal when switching units even if the socket already dropped (issue #3120)", () => {
-    vi.spyOn(websocketService, "openWebsocket").mockImplementation(() => {});
-    vi.spyOn(websocketService, "closeWebsocket").mockImplementation(() => {});
-    // socket reports disconnected throughout, e.g. the previous unit was terminated
-    vi.spyOn(websocketService, "isConnected", "get").mockReturnValue(false);
-    (service as any).allComputingUnitsSubject.next([mockUnit(7), mockUnit(8)]);
-
-    let resetCount = 0;
-    service.getConnectionResetStream().subscribe(() => resetCount++);
-
-    // First connection on unit 7: nothing to tear down yet → no signal.
-    service.selectComputingUnit(5, 7);
-    expect(resetCount).toBe(0);
-
-    // Switch units while disconnected: unit 7's stale state must still be cleared.
-    service.selectComputingUnit(5, 8);
-    expect(resetCount).toBe(1);
-  });
+  }
 
   it("getAllComputingUnits() replays the current list and forwards later updates", () => {
     const emissions: DashboardWorkflowComputingUnit[][] = [];

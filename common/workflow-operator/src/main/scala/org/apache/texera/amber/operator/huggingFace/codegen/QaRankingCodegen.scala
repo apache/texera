@@ -54,9 +54,7 @@ object QaRankingCodegen extends TaskCodegen {
       |            elif task == "sentence-similarity":
       |${TextResponsePython.rankingPayload("source_sentence", "sentences")}
       |            elif task == "text-ranking":
-      |${TextResponsePython.rankingPayload("query", "texts")}
-      |            else:
-      |                payload = {"inputs": prompt_value}""".stripMargin
+      |${TextResponsePython.rankingPayload("query", "texts")}""".stripMargin
 
   override def parsePython(ctx: CodegenContext): String =
     s"""            if task == "question-answering":

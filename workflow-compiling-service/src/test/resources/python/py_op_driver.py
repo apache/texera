@@ -40,8 +40,8 @@ Config schema (all paths absolute)::
       "operatorCode": "<verbatim string from generatePythonCode()>",
       "isSource": false,
       "portOrder": [0, 1],                        # input-port dependency order
-      "inputs":  [{"portIndex": 0, "dataPath": "...", "schemaPath": "..."}],
-      "outputs": [{"portIndex": 0, "dataPath": "...", "schema":
+      "inputs":  [{"portIndex": 0, "dataPath": "..."}],
+      "outputs": [{"dataPath": "...", "schema":
                        {"attributes": [{"attributeName": "...",
                                         "attributeType": "..."}]}}]
     }
@@ -237,9 +237,7 @@ def _read_tuples(data_path: Path, schema: TexeraSchema) -> List[Tuple]:
     return rows
 
 
-def _emit_as_dicts(
-    emitted: Iterable[Any], schema: TexeraSchema
-) -> Iterator[dict[str, Any]]:
+def _emit_as_dicts(item: Any, schema: TexeraSchema) -> Iterator[dict[str, Any]]:
     """
     Flatten whatever the operator yields into per-row dicts keyed by the
     output schema's attribute names.
@@ -253,12 +251,11 @@ def _emit_as_dicts(
     to its declared type all raise here exactly as they would in the worker,
     rather than being projected or coerced away.
     """
-    for item in emitted:
-        for tup in all_output_to_tuple(item):
-            if tup is None:
-                continue
-            tup.finalize(schema)
-            yield dict(tup.as_key_value_pairs())
+    for tup in all_output_to_tuple(item):
+        if tup is None:
+            continue
+        tup.finalize(schema)
+        yield dict(tup.as_key_value_pairs())
 
 
 def _jsonify(value: Any, attr_type: AttributeType) -> Any:
@@ -378,7 +375,7 @@ def _discover_operator_class(namespace: Mapping[str, Any]) -> type:
             continue
         if obj in _OPERATOR_BASES:
             continue  # the base classes themselves come in via the import
-        if any(issubclass(obj, base) for base in _OPERATOR_BASES):
+        if issubclass(obj, _OPERATOR_BASES):
             candidates.append(obj)
     if not candidates:
         raise RuntimeError(
@@ -477,11 +474,6 @@ def run_config(config: Mapping[str, Any]) -> None:
         schemas_by_port[port] = _read_schema_sidecar(data_path)
         inputs_by_port[port] = _read_tuples(data_path, schemas_by_port[port])
 
-    # Default port order: sorted by index. Matches OpExecHarness's fallback
-    # when getInputPortDependencyPairs is empty.
-    if not port_order:
-        port_order = sorted(inputs_by_port.keys())
-
     namespace = _exec_user_code(operator_code)
     op_class = _discover_operator_class(namespace)
     op_instance = op_class()
@@ -493,17 +485,6 @@ def run_config(config: Mapping[str, Any]) -> None:
             "yet (no UDF base class exposes per-port emission)"
         )
 
-    if not outputs:
-        _run_operator(
-            op_instance,
-            is_source,
-            port_order,
-            inputs_by_port,
-            schemas_by_port,
-            lambda _item: None,
-        )
-        return
-
     out_entry = outputs[0]
     out_path = Path(out_entry["dataPath"])
     out_schema = _schema_from_dict(out_entry["schema"])
@@ -514,7 +495,7 @@ def run_config(config: Mapping[str, Any]) -> None:
         port_order,
         inputs_by_port,
         schemas_by_port,
-        lambda item: rows.extend(_emit_as_dicts([item], out_schema)),
+        lambda item: rows.extend(_emit_as_dicts(item, out_schema)),
     )
     _write_tuples(out_path, rows, out_schema)
 

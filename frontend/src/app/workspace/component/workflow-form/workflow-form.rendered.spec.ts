@@ -70,6 +70,7 @@ import { PropertyEditorComponent } from "../property-editor/property-editor.comp
 import { ResultTableFrameComponent } from "../result-panel/result-table-frame/result-table-frame.component";
 import { VisualizationFrameContentComponent } from "../visualization-panel-content/visualization-frame-content.component";
 import { PanelResizeService } from "../../service/workflow-result/panel-resize/panel-resize.service";
+import { ResultRestoreService } from "../../service/workflow-result/result-restore.service";
 import { WorkflowComputingUnitManagingService } from "../../../common/service/computing-unit/workflow-computing-unit/workflow-computing-unit-managing.service";
 import { WorkflowExecutionsService } from "../../../dashboard/service/user/workflow-executions/workflow-executions.service";
 import { ComputingUnitActionsService } from "../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
@@ -248,6 +249,8 @@ describe("WorkflowFormComponent (rendered template)", () => {
             getResultService: () => undefined,
           },
         },
+        // Opening a workflow restores its latest results, which these tests do not read.
+        { provide: ResultRestoreService, useValue: { restoreLatestResults: vi.fn() } },
         { provide: PanelResizeService, useValue: { changePanelSize: vi.fn() } },
         { provide: NotificationService, useValue: { error: vi.fn() } },
         { provide: UserService, useValue: { getCurrentUser: () => undefined, isLogin: () => false } },
