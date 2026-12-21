@@ -20,21 +20,21 @@
 package org.apache.texera.web.resource
 
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
-import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
-  ConsoleMessage,
-  ConsoleMessageType
-}
+import org.apache.texera.amber.engine.architecture.rpc.controlcommands.ConsoleMessageType
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
-import org.apache.texera.amber.engine.common.Utils.aggregatedStateToString
+import org.apache.texera.amber.engine.common.Utils.{aggregatedStateToString, statusCodeToState}
 import org.apache.texera.amber.engine.common.executionruntimestate.{
   ExecutionConsoleStore,
-  ExecutionMetadataStore,
   ExecutionStatsStore
 }
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.{USER, WORKFLOW_EXECUTIONS, WORKFLOW_VERSION}
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
-import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
+import org.apache.texera.web.service.{
+  ConsoleMessageProcessor,
+  WorkflowExecutionService,
+  WorkflowService
+}
 
 /** The user an execution was started by. */
 case class ExecutionStarter(uid: Int, name: String)
@@ -85,6 +85,8 @@ object ExecutionSnapshotReader {
       executionId: Long,
       executionName: String,
       status: Short,
+      // The computing unit the execution was started on.
+      computingUnitId: Option[Int],
       startedBy: ExecutionStarter,
       startTime: Long,
       lastUpdateTime: Option[Long]
@@ -95,21 +97,16 @@ object ExecutionSnapshotReader {
     * never been executed there. Reading starts no execution and keeps no workflow state alive: a
     * workflow nobody has open is looked up, not created.
     */
-  def read(wid: Int, cuid: Int): Option[ExecutionSnapshot] = {
-    val live = liveExecution(wid, cuid)
-    val executionId = live
-      .map(_.executionStateStore.metadataStore.getState.executionId.id)
-      .orElse(WorkflowExecutionsResource.getLatestExecutionID(wid, cuid).map(_.longValue()))
-
-    executionId.flatMap(eid => fetchRow(wid, eid)).map { row =>
-      live match {
-        case Some(execution) =>
+  def read(wid: Int, cuid: Int): Option[ExecutionSnapshot] =
+    heldExecution(wid, cuid)
+      .map {
+        case (execution, row) =>
           val stores = execution.executionStateStore
           val metadata = stores.metadataStore.getState
           ExecutionSnapshot(
             executionId = row.executionId,
             executionName = row.executionName,
-            state = liveState(metadata),
+            state = WorkflowExecutionService.stateName(metadata),
             inMemory = true,
             startedBy = row.startedBy,
             startTime = row.startTime,
@@ -121,32 +118,40 @@ object ExecutionSnapshotReader {
               )
               .toList
           )
-        case None =>
-          ExecutionSnapshot(
-            executionId = row.executionId,
-            executionName = row.executionName,
-            state = recordedState(row.status),
-            inMemory = false,
-            startedBy = row.startedBy,
-            startTime = row.startTime,
-            lastUpdateTime = row.lastUpdateTime,
-            operators = Map.empty,
-            errors = List.empty
-          )
       }
-    }
-  }
+      .orElse(
+        WorkflowExecutionsResource
+          .getLatestExecutionID(wid, cuid)
+          .flatMap(eid => fetchRow(wid, eid.longValue()))
+          .map(row =>
+            ExecutionSnapshot(
+              executionId = row.executionId,
+              executionName = row.executionName,
+              state = aggregatedStateToString(statusCodeToState(row.status)),
+              inMemory = false,
+              startedBy = row.startedBy,
+              startTime = row.startTime,
+              lastUpdateTime = row.lastUpdateTime,
+              operators = Map.empty,
+              errors = List.empty
+            )
+          )
+      )
 
   /**
-    * The execution this computing unit holds for the workflow. A single-node deployment serves
-    * every computing unit from one process, and a workflow's state is kept under its id alone, so
-    * what is held may belong to another unit; that is not this unit's execution.
+    * The execution held in memory for the workflow, with its row, when it was started on this
+    * computing unit. A single-node deployment serves every computing unit from one process, and a
+    * workflow's state is kept under its id alone, by whichever unit opened it first. So what is
+    * held may have been started on another unit, and the unit an execution belongs to is the one
+    * its row records, not the one its `WorkflowService` was created for.
     */
-  private def liveExecution(wid: Int, cuid: Int): Option[WorkflowExecutionService] =
-    WorkflowService
-      .get(WorkflowIdentity(wid.toLong))
-      .filter(_.computingUnitId == cuid)
-      .flatMap(service => Option(service.executionService.getValue))
+  private def heldExecution(wid: Int, cuid: Int): Option[(WorkflowExecutionService, ExecutionRow)] =
+    for {
+      service <- WorkflowService.get(WorkflowIdentity(wid.toLong))
+      execution <- Option(service.executionService.getValue)
+      row <- fetchRow(wid, execution.executionStateStore.metadataStore.getState.executionId.id)
+      if row.computingUnitId.contains(cuid)
+    } yield (execution, row)
 
   private def fetchRow(wid: Int, executionId: Long): Option[ExecutionRow] = {
     val record = SqlServer
@@ -156,6 +161,7 @@ object ExecutionSnapshotReader {
         WORKFLOW_EXECUTIONS.EID,
         WORKFLOW_EXECUTIONS.NAME,
         WORKFLOW_EXECUTIONS.STATUS,
+        WORKFLOW_EXECUTIONS.CUID,
         WORKFLOW_EXECUTIONS.UID,
         USER.NAME,
         WORKFLOW_EXECUTIONS.STARTING_TIME,
@@ -177,6 +183,7 @@ object ExecutionSnapshotReader {
         executionId = r.get(WORKFLOW_EXECUTIONS.EID).longValue(),
         executionName = r.get(WORKFLOW_EXECUTIONS.NAME),
         status = r.get(WORKFLOW_EXECUTIONS.STATUS).shortValue(),
+        computingUnitId = Option(r.get(WORKFLOW_EXECUTIONS.CUID)).map(_.intValue()),
         startedBy = ExecutionStarter(
           r.get(WORKFLOW_EXECUTIONS.UID).intValue(),
           Option(r.get(USER.NAME)).getOrElse("")
@@ -187,23 +194,6 @@ object ExecutionSnapshotReader {
     }
   }
 
-  /** The state as the canvas shows it; see WorkflowExecutionService.createStateEvent. */
-  private def liveState(metadata: ExecutionMetadataStore): String =
-    if (metadata.isRecovering && metadata.state != WorkflowAggregatedState.COMPLETED) "Recovering"
-    else aggregatedStateToString(metadata.state)
-
-  /** The reverse of Utils.maptoStatusCode, which files both UNINITIALIZED and READY under 0. */
-  private def recordedState(status: Short): String =
-    status.toInt match {
-      case 0 => aggregatedStateToString(WorkflowAggregatedState.READY)
-      case 1 => aggregatedStateToString(WorkflowAggregatedState.RUNNING)
-      case 2 => aggregatedStateToString(WorkflowAggregatedState.PAUSED)
-      case 3 => aggregatedStateToString(WorkflowAggregatedState.COMPLETED)
-      case 4 => aggregatedStateToString(WorkflowAggregatedState.FAILED)
-      case 5 => aggregatedStateToString(WorkflowAggregatedState.KILLED)
-      case _ => aggregatedStateToString(WorkflowAggregatedState.UNKNOWN)
-    }
-
   private def operatorSnapshots(
       stats: ExecutionStatsStore,
       console: ExecutionConsoleStore
@@ -213,7 +203,9 @@ object ExecutionSnapshotReader {
         operatorId -> operatorConsole.consoleMessages
           .filter(_.msgType == ConsoleMessageType.ERROR)
           .takeRight(MaxConsoleErrorsPerOperator)
-          .map(message => truncate(errorText(message)))
+          .map(message =>
+            truncate(ConsoleMessageProcessor.errorText(message.title, message.message))
+          )
           .toList
     }
     // An operator can fail before it reports any statistics, so one that only logged an error is
@@ -239,13 +231,6 @@ object ExecutionSnapshotReader {
       })
     }.toMap
   }
-
-  /**
-    * Python writes the whole error to `message`; Scala writes it to `title`, with the stack trace
-    * in `message`. The longer of the two loses the least.
-    */
-  private def errorText(message: ConsoleMessage): String =
-    if (message.message.length > message.title.length) message.message else message.title
 
   private def truncate(text: String): String =
     if (text.length <= MaxErrorChars) text

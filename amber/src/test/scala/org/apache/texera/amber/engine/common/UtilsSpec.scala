@@ -137,6 +137,32 @@ class UtilsSpec extends AnyFlatSpec {
     }
   }
 
+  // -- statusCodeToState ---------------------------------------------------
+
+  "Utils.statusCodeToState" should "read back every code maptoStatusCode writes" in {
+    Seq(
+      WorkflowAggregatedState.READY,
+      WorkflowAggregatedState.RUNNING,
+      WorkflowAggregatedState.PAUSED,
+      WorkflowAggregatedState.COMPLETED,
+      WorkflowAggregatedState.FAILED,
+      WorkflowAggregatedState.KILLED
+    ).foreach { state =>
+      assert(Utils.statusCodeToState(Utils.maptoStatusCode(state).toShort) == state)
+    }
+  }
+
+  it should "read code 0 as READY, which UNINITIALIZED is filed under too" in {
+    val code = Utils.maptoStatusCode(WorkflowAggregatedState.UNINITIALIZED).toShort
+    assert(Utils.statusCodeToState(code) == WorkflowAggregatedState.READY)
+  }
+
+  it should "read a code that stands for no state as UNKNOWN" in {
+    Seq[Short](-1, 6, 99).foreach { code =>
+      assert(Utils.statusCodeToState(code) == WorkflowAggregatedState.UNKNOWN)
+    }
+  }
+
   // -- retry ---------------------------------------------------------------
 
   // `retry` is exercised with `RecordingInlineTimer`: it captures the delay of each scheduled wait

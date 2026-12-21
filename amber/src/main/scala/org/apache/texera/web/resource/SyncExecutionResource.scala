@@ -51,20 +51,21 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
 }
 import io.reactivex.rxjava3.core.Observable
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.auth.util.WorkflowAccess
+import org.apache.texera.auth.util.{ComputingUnitAccess, WorkflowAccess}
+import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.{ConsoleMessageProcessor, WorkflowService}
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
 import java.util.concurrent.TimeUnit
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
-import javax.ws.rs.core.MediaType
+import javax.ws.rs.core.{MediaType, Response}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -496,13 +497,9 @@ class SyncExecutionResource extends LazyLogging {
         }
       }
 
-      // Python writes the full error text to `message`; Scala writes it to `title`
-      // (with a stack trace in `message`). Pick whichever is longer to avoid losing detail.
       val errorMsg = consoleLogs.flatMap(
-        _.find(_.msgType == "ERROR").map { e =>
-          if (e.message.nonEmpty && e.message.length > e.title.length) e.message
-          else e.title
-        }
+        _.find(_.msgType == "ERROR")
+          .map(e => ConsoleMessageProcessor.errorText(e.title, e.message))
       )
 
       // Convention: PRINT messages prefixed with "WARNING: " surface as warnings.
@@ -961,7 +958,14 @@ class SyncExecutionResource extends LazyLogging {
   /**
     * The workflow's current or last execution on the computing unit, whoever started it: its
     * state, each operator's state and row counts, its fatal errors and its console errors.
-    * Reading it starts nothing and ends nothing.
+    * Reading it starts nothing and ends nothing. A workflow never executed there is answered with
+    * 204 and no body, so a 404 can only mean that the unit has no such endpoint.
+    *
+    * The caller must be able to read the workflow, and either use the computing unit or have
+    * started the execution: the rule the Result Service sets for an execution's rows. Access to
+    * the workflow alone is not enough, since console errors can quote the data of a run that read
+    * datasets with its starter's access. Without the unit, "nothing of yours here" is refused the
+    * same whether the unit holds someone else's execution or none, so neither can be probed.
     */
   @GET
   @Path("/{wid}/{cuid}")
@@ -970,17 +974,20 @@ class SyncExecutionResource extends LazyLogging {
       @PathParam("wid") workflowId: Int,
       @PathParam("cuid") computingUnitId: Int,
       @Auth user: SessionUser
-  ): ExecutionSnapshot = {
-    if (!WorkflowAccess.hasReadAccess(workflowId, user.getUser.getUid)) {
+  ): Response = {
+    val uid = user.getUser.getUid
+    if (!WorkflowAccess.hasReadAccess(workflowId, uid)) {
       throw new ForbiddenException("No sufficient access privilege.")
     }
-    ExecutionSnapshotReader
-      .read(workflowId, computingUnitId)
-      .getOrElse(
-        throw new NotFoundException(
-          s"Workflow $workflowId has no execution on computing unit $computingUnitId."
-        )
+    val snapshot = ExecutionSnapshotReader.read(workflowId, computingUnitId)
+    val canUseUnit =
+      ComputingUnitAccess.getComputingUnitAccess(computingUnitId, uid) != PrivilegeEnum.NONE
+    if (!canUseUnit && !snapshot.exists(_.startedBy.uid == uid)) {
+      throw new ForbiddenException(
+        s"You cannot read the executions on computing unit $computingUnitId."
       )
+    }
+    snapshot.map(Response.ok(_).build()).getOrElse(Response.noContent().build())
   }
 
   @GET

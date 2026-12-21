@@ -170,6 +170,23 @@ object Utils extends LazyLogging {
     }
   }
 
+  /**
+    * The state a status code in the DB stands for: the reverse of `maptoStatusCode`, to be changed
+    * together with it. Code 0 is filed for both UNINITIALIZED and READY and reads back as READY;
+    * a code `maptoStatusCode` does not write reads back as UNKNOWN.
+    */
+  def statusCodeToState(code: Short): WorkflowAggregatedState = {
+    code.toInt match {
+      case 0 => WorkflowAggregatedState.READY
+      case 1 => WorkflowAggregatedState.RUNNING
+      case 2 => WorkflowAggregatedState.PAUSED
+      case 3 => WorkflowAggregatedState.COMPLETED
+      case 4 => WorkflowAggregatedState.FAILED
+      case 5 => WorkflowAggregatedState.KILLED
+      case _ => WorkflowAggregatedState.UNKNOWN
+    }
+  }
+
   def withLock[X](instructions: => X)(implicit lock: Lock): X = {
     lock.lock()
     try {

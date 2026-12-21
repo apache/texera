@@ -53,6 +53,11 @@ object WorkflowExecutionService {
       .getLatestExecutionID(workflowId.id.toInt, computingUnitId)
       .map(eid => new ExecutionIdentity(eid.longValue()))
   }
+
+  /** An execution's state as the canvas shows it: one that is recovering reads "Recovering". */
+  def stateName(state: ExecutionMetadataStore): String =
+    if (state.isRecovering && state.state != COMPLETED) "Recovering"
+    else Utils.aggregatedStateToString(state.state)
 }
 
 class WorkflowExecutionService(
@@ -92,13 +97,8 @@ class WorkflowExecutionService(
   workflowContext.workflowSettings = request.workflowSettings
   val wsInput = new WebsocketInput(errorHandler)
 
-  private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent = {
-    if (state.isRecovering && state.state != COMPLETED) {
-      WorkflowStateEvent("Recovering")
-    } else {
-      WorkflowStateEvent(Utils.aggregatedStateToString(state.state))
-    }
-  }
+  private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent =
+    WorkflowStateEvent(WorkflowExecutionService.stateName(state))
 
   var workflow: Workflow = _
 

@@ -76,7 +76,8 @@ import org.scalatest.matchers.should.Matchers
 import java.net.URI
 import java.sql.{Timestamp => SqlTimestamp}
 import java.time.Instant
-import javax.ws.rs.{ForbiddenException, NotFoundException}
+import javax.ws.rs.ForbiddenException
+import javax.ws.rs.core.Response
 
 /**
   * Tests for the read of a workflow's current or last execution on a computing unit.
@@ -110,6 +111,10 @@ class ExecutionSnapshotSpec
   private val cappedWid = 946415
   private val publicWid = 946416
   private val noExecutionYetWid = 946417
+  private val laggingRowWid = 946418
+  private val sharedProcessWid = 946419
+  // The `getExecution` cases: each records the execution it reads.
+  private val accessWid = 946430
   private val allWids = List(
     neverExecutedWid,
     recordedWid,
@@ -118,11 +123,16 @@ class ExecutionSnapshotSpec
     recoveringWid,
     cappedWid,
     publicWid,
-    noExecutionYetWid
+    noExecutionYetWid,
+    laggingRowWid,
+    sharedProcessWid,
+    accessWid
   )
 
   private val cuid = 946420
   private val otherCuid = 946421
+  private val readerCuid = 946422
+  private val strangerCuid = 946423
 
   private val resource = new SyncExecutionResource()
 
@@ -166,20 +176,26 @@ class ExecutionSnapshotSpec
     new WorkflowUserAccessDao(cfg).insert(
       new WorkflowUserAccess(
         Integer.valueOf(readerUid),
-        Integer.valueOf(liveWid),
+        Integer.valueOf(accessWid),
         PrivilegeEnum.READ
       )
     )
 
     val unitDao = new WorkflowComputingUnitDao(cfg)
-    List(cuid, otherCuid).foreach { id =>
-      val unit = new WorkflowComputingUnit
-      unit.setCuid(id)
-      unit.setUid(ownerUid)
-      unit.setName(s"unit-$id")
-      unit.setType(WorkflowComputingUnitTypeEnum.local)
-      unit.setCreationTime(now)
-      unitDao.insert(unit)
+    List(
+      cuid -> ownerUid,
+      otherCuid -> ownerUid,
+      readerCuid -> readerUid,
+      strangerCuid -> strangerUid
+    ).foreach {
+      case (id, unitOwner) =>
+        val unit = new WorkflowComputingUnit
+        unit.setCuid(id)
+        unit.setUid(unitOwner)
+        unit.setName(s"unit-$id")
+        unit.setType(WorkflowComputingUnitTypeEnum.local)
+        unit.setCreationTime(now)
+        unitDao.insert(unit)
     }
   }
 
@@ -221,8 +237,8 @@ class ExecutionSnapshotSpec
     */
   private def holdExecution(wid: Int, onCuid: Int, eid: Int): ExecutionStateStore = {
     val stores = new ExecutionStateStore()
-    // Not through updateState's own state transition: that writes the execution row, and these
-    // cases set the row themselves.
+    // Not through ExecutionStateStore.updateWorkflowState: that writes the execution row, and
+    // these cases set the row themselves.
     stores.metadataStore.updateState(_.withExecutionId(ExecutionIdentity(eid.toLong)))
     val execution = new WorkflowExecutionService(
       null,
@@ -378,14 +394,23 @@ class ExecutionSnapshotSpec
         Map(
           "join" -> console(
             (ConsoleMessageType.PRINT, "progress", "50%"),
-            // Python: the whole error is in the message.
-            (ConsoleMessageType.ERROR, "ValueError", "Traceback ...\nValueError: bad row"),
-            // Scala: the error is in the title, and the message is shorter here.
-            (ConsoleMessageType.ERROR, "java.lang.IllegalStateException: boom", "at X")
+            // Python: the title is the traceback's last line, and the message the whole of it.
+            (
+              ConsoleMessageType.ERROR,
+              "ValueError: bad row",
+              "Traceback (most recent call last):\n  File \"udf.py\", line 7\nValueError: bad row"
+            ),
+            // Scala: the exception is in the title, and the message holds only its frames.
+            (
+              ConsoleMessageType.ERROR,
+              "java.lang.IllegalStateException: boom",
+              "org.apache.texera.Op.processTuple(Op.scala:41)\n" +
+                "org.apache.texera.amber.engine.DataProcessor.process(DataProcessor.scala:436)"
+            )
           ),
           // Logged an error before reporting any statistics.
           "udf" -> console((ConsoleMessageType.ERROR, "SyntaxError: invalid syntax", "")),
-          // Printed only: not an operator the stats did not already list.
+          // Printed only, and absent from the stats: left out of the operators.
           "quiet" -> console((ConsoleMessageType.PRINT, "hello", ""))
         )
       )
@@ -405,7 +430,12 @@ class ExecutionSnapshotSpec
         "Running",
         5020L,
         10L,
-        List("Traceback ...\nValueError: bad row", "java.lang.IllegalStateException: boom")
+        List(
+          "Traceback (most recent call last):\n  File \"udf.py\", line 7\nValueError: bad row",
+          "java.lang.IllegalStateException: boom\n" +
+            "org.apache.texera.Op.processTuple(Op.scala:41)\n" +
+            "org.apache.texera.amber.engine.DataProcessor.process(DataProcessor.scala:436)"
+        )
       ),
       "udf" -> OperatorExecutionSnapshot("Unknown", 0L, 0L, List("SyntaxError: invalid syntax"))
     )
@@ -415,13 +445,13 @@ class ExecutionSnapshotSpec
     )
   }
 
-  it should "read the held execution rather than a newer row it has not caught up with" in {
+  it should "read the held execution's state rather than its row's lagging status" in {
     // The engine's stores are what the canvas shows; the row's status lags them.
-    val eid = insertExecution(liveWid, cuid, "second-run", status = 1)
-    val stores = holdExecution(liveWid, cuid, eid)
+    val eid = insertExecution(laggingRowWid, cuid, "lagging-row", status = 1)
+    val stores = holdExecution(laggingRowWid, cuid, eid)
     stores.metadataStore.updateState(_.withState(PAUSED))
 
-    val snapshot = ExecutionSnapshotReader.read(liveWid, cuid).get
+    val snapshot = ExecutionSnapshotReader.read(laggingRowWid, cuid).get
     snapshot.executionId shouldBe eid.toLong
     snapshot.state shouldBe "Paused"
     snapshot.operators shouldBe Map.empty
@@ -445,6 +475,30 @@ class ExecutionSnapshotSpec
     onTheOther.inMemory shouldBe true
   }
 
+  it should "go by the unit an execution was started on, not the one that opened the workflow" in {
+    // One process serving both units: `cuid` opened the workflow first, so the service is kept
+    // under it, and an execution started from `otherCuid` is then held by that same service.
+    WorkflowService.getOrCreate(WorkflowIdentity(sharedProcessWid.toLong), cuid)
+    val earlier = insertExecution(sharedProcessWid, cuid, "earlier", status = 3)
+    val running = insertExecution(sharedProcessWid, otherCuid, "running", status = 1)
+    holdExecution(sharedProcessWid, otherCuid, running).metadataStore.updateState(
+      _.withState(RUNNING)
+    )
+    WorkflowService
+      .get(WorkflowIdentity(sharedProcessWid.toLong))
+      .map(_.computingUnitId) shouldBe Some(cuid)
+
+    val whereItRuns = ExecutionSnapshotReader.read(sharedProcessWid, otherCuid).get
+    whereItRuns.executionId shouldBe running.toLong
+    whereItRuns.inMemory shouldBe true
+    whereItRuns.state shouldBe "Running"
+
+    val whereItWasOpened = ExecutionSnapshotReader.read(sharedProcessWid, cuid).get
+    whereItWasOpened.executionId shouldBe earlier.toLong
+    whereItWasOpened.inMemory shouldBe false
+    whereItWasOpened.state shouldBe "Completed"
+  }
+
   it should "report a recovering execution as the canvas does" in {
     val eid = insertExecution(recoveringWid, cuid, "recovering")
     val stores = holdExecution(recoveringWid, cuid, eid)
@@ -463,7 +517,7 @@ class ExecutionSnapshotSpec
     val oversized = "A" * limit + "MIDDLE" + "Z" * limit
     val errors = (1 to ExecutionSnapshotReader.MaxConsoleErrorsPerOperator + 2).map(i =>
       (ConsoleMessageType.ERROR, s"error $i", "")
-    ) :+ ((ConsoleMessageType.ERROR, "long", oversized))
+    ) :+ ((ConsoleMessageType.ERROR, "ZZZZ", oversized))
     stores.consoleStore.updateState(_ => ExecutionConsoleStore(Map("udf" -> console(errors: _*))))
     stores.metadataStore.updateState(
       _.withFatalErrors(
@@ -507,19 +561,45 @@ class ExecutionSnapshotSpec
     WorkflowService.get(WorkflowIdentity(neverExecutedWid.toLong)) shouldBe None
   }
 
-  "getExecution" should "return the execution to the workflow's owner" in {
-    val snapshot = resource.getExecution(liveWid, cuid, sessionUser(ownerUid))
-    snapshot.inMemory shouldBe true
-    snapshot.executionName shouldBe "second-run"
+  /** Records an execution of `accessWid`, the unit's last one from then on, and returns its name. */
+  private def recordExecution(name: String, startedBy: Int, onCuid: Int = cuid): String = {
+    insertExecution(accessWid, onCuid, name, uid = startedBy, status = 3)
+    name
   }
 
-  it should "return it to a user with read access, whoever started it" in {
-    resource.getExecution(liveWid, cuid, sessionUser(readerUid)).executionName shouldBe "second-run"
+  private def executionNameRead(response: Response): String = {
+    response.getStatus shouldBe 200
+    response.getEntity.asInstanceOf[ExecutionSnapshot].executionName
   }
 
-  it should "refuse a user without access to the workflow" in {
+  "getExecution" should "return the execution to a caller who can use the computing unit" in {
+    val name = recordExecution("for-the-unit-owner", startedBy = readerUid)
+    executionNameRead(resource.getExecution(accessWid, cuid, sessionUser(ownerUid))) shouldBe name
+  }
+
+  it should "return it to the caller who started it, on a unit they cannot use" in {
+    val name = recordExecution("readers-own", startedBy = readerUid)
+    executionNameRead(resource.getExecution(accessWid, cuid, sessionUser(readerUid))) shouldBe name
+  }
+
+  it should "refuse another user's execution on a unit the caller cannot use" in {
+    // Read access to the workflow is not enough for what a run printed.
+    recordExecution("owners", startedBy = ownerUid)
     a[ForbiddenException] should be thrownBy
-      resource.getExecution(liveWid, cuid, sessionUser(strangerUid))
+      resource.getExecution(accessWid, cuid, sessionUser(readerUid))
+  }
+
+  it should "return another user's execution on a unit the caller can use" in {
+    val name = recordExecution("on-the-readers-unit", startedBy = ownerUid, onCuid = readerCuid)
+    executionNameRead(
+      resource.getExecution(accessWid, readerCuid, sessionUser(readerUid))
+    ) shouldBe name
+  }
+
+  it should "refuse a user without access to the workflow, even on their own unit" in {
+    recordExecution("not-for-strangers", startedBy = ownerUid, onCuid = strangerCuid)
+    a[ForbiddenException] should be thrownBy
+      resource.getExecution(accessWid, strangerCuid, sessionUser(strangerUid))
   }
 
   it should "refuse a workflow that does not exist, rather than reveal that" in {
@@ -527,17 +607,27 @@ class ExecutionSnapshotSpec
       resource.getExecution(946499, cuid, sessionUser(ownerUid))
   }
 
-  it should "let anyone read the execution of a public workflow" in {
+  it should "not let a public workflow open its executions to everyone" in {
     insertExecution(publicWid, cuid, "public-run", status = 3)
-    resource.getExecution(publicWid, cuid, sessionUser(strangerUid)).executionName shouldBe
-      "public-run"
+    a[ForbiddenException] should be thrownBy
+      resource.getExecution(publicWid, cuid, sessionUser(strangerUid))
+
+    insertExecution(publicWid, strangerCuid, "public-run-elsewhere", status = 3)
+    executionNameRead(
+      resource.getExecution(publicWid, strangerCuid, sessionUser(strangerUid))
+    ) shouldBe "public-run-elsewhere"
   }
 
-  it should "answer not found for a workflow never executed on the unit" in {
-    a[NotFoundException] should be thrownBy
-      resource.getExecution(neverExecutedWid, cuid, sessionUser(ownerUid))
-    a[NotFoundException] should be thrownBy
-      resource.getExecution(liveWid, otherCuid, sessionUser(ownerUid))
+  it should "answer with no content for a workflow never executed on the unit" in {
+    val response = resource.getExecution(neverExecutedWid, cuid, sessionUser(ownerUid))
+    response.getStatus shouldBe 204
+    response.getEntity shouldBe null
+  }
+
+  it should "refuse, not answer empty, when the caller cannot use a unit with nothing of theirs" in {
+    // The same answer as for someone else's execution there, so the two cannot be told apart.
+    a[ForbiddenException] should be thrownBy
+      resource.getExecution(accessWid, otherCuid, sessionUser(readerUid))
   }
 
   "An ExecutionSnapshot" should "reach the caller as the JSON the agent service reads" in {

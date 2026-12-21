@@ -878,11 +878,14 @@ class SyncExecutionResourceSpec
           // A print that merely mentions the word: `contains` instead of `startsWith` would
           // wrongly promote it to a warning.
           (ConsoleMessageType.PRINT, "note: WARNING: appears mid-line", ""),
-          (ConsoleMessageType.ERROR, "short title", "a much longer python traceback body")
+          (ConsoleMessageType.ERROR, "ValueError: bad row", "Traceback ...\nValueError: bad row")
         ),
         // Not a target: an upstream operator whose failure is the reason the target failed. Its
         // console must still reach the caller.
         "upstream" -> console((ConsoleMessageType.ERROR, "scala style error", "")),
+        "scala" -> console(
+          (ConsoleMessageType.ERROR, "java.lang.IllegalStateException: boom", "Op.run(Op.scala:12)")
+        ),
         "chatty" -> console((ConsoleMessageType.PRINT, "just progress", "")),
         // Present in the map but with no messages at all. ExecutionConsoleService creates exactly
         // this shape -- `getOrElse(opId, OperatorConsole())` -- before it has anything to add, so
@@ -900,24 +903,29 @@ class SyncExecutionResourceSpec
       Some(consoleState)
     )
 
-    infos.keySet shouldBe Set("target", "upstream", "chatty", "silent")
+    infos.keySet shouldBe Set("target", "upstream", "scala", "chatty", "silent")
 
     val target = infos("target")
     target.consoleLogs shouldBe Some(
       List(
         ConsoleMessageInfo("PRINT", "WARNING: input looked empty", ""),
         ConsoleMessageInfo("PRINT", "note: WARNING: appears mid-line", ""),
-        ConsoleMessageInfo("ERROR", "short title", "a much longer python traceback body")
+        ConsoleMessageInfo("ERROR", "ValueError: bad row", "Traceback ...\nValueError: bad row")
       )
     )
-    // Python puts the full error in `message`; the longer of the two fields wins.
-    target.error shouldBe Some("a much longer python traceback body")
+    // Python puts the whole traceback in `message`, its last line (the title) included.
+    target.error shouldBe Some("Traceback ...\nValueError: bad row")
     target.warnings shouldBe Some(List("WARNING: input looked empty"))
 
     // Scala puts the error in `title` and a stack trace in `message`; here `message` is empty, so
     // the title has to be used instead of an empty string.
     infos("upstream").error shouldBe Some("scala style error")
     infos("upstream").state shouldBe "Unknown"
+
+    // With frames in `message`, the exception in the title still leads.
+    infos("scala").error shouldBe Some(
+      "java.lang.IllegalStateException: boom\nOp.run(Op.scala:12)"
+    )
 
     // Prints only: logs travel, but no error and — critically — no empty warnings list.
     infos("chatty").consoleLogs shouldBe Some(
