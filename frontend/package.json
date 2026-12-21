@@ -58,7 +58,7 @@
     "ngx-file-drop": "16.0.0",
     "ngx-json-viewer": "3.2.1",
     "ngx-markdown": "21.2.0",
-    "papaparse": "5.4.1",
+    "papaparse": "5.7.1",
     "path-browserify": "1.0.1",
     "plotly.js-basic-dist-min": "2.29.0",
     "quill": "2.0.3",
