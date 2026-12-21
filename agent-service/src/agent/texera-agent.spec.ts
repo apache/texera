@@ -24,6 +24,7 @@ import { AgentState, INITIAL_STEP_ID, type ReActStep } from "../types/agent";
 import { MockLanguageModelV4 } from "ai/test";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
 import { OperatorState, type OperatorExecutionSummary, type Tuple } from "../types/execution";
+import { getSkills, type Skill } from "./skills";
 
 /**
  * These tests cover the agent's bookkeeping — the ReAct step tree, settings, and client set — which
@@ -519,7 +520,7 @@ function compileOk() {
  *  failing assertion would skip an in-test `destroy()`, and a pending auto-persist debounce
  *  could then fire after the fetch spy is restored and issue a real request. */
 const liveAgents: TexeraAgent[] = [];
-function makeAgentWith(model: any): TexeraAgent {
+function makeAgentWith(model: any, skills?: readonly Skill[]): TexeraAgent {
   const agent = new TexeraAgent({
     model,
     modelType: "test-model",
@@ -528,6 +529,7 @@ function makeAgentWith(model: any): TexeraAgent {
     systemPrompt: "SYS-XYZ",
     userToken: "user-token",
     ownerUid: 1,
+    skills,
   });
   liveAgents.push(agent);
   return agent;
@@ -584,8 +586,20 @@ describe("initialize", () => {
     const agent = makeAgent();
     await agent.initialize();
     expect(WorkflowSystemMetadata.getInstance().isInitialized()).toBe(false);
-    expect(agent.getSystemInfo().systemPrompt).toBe(buildSystemPrompt());
-    expect(agent.getSettings().systemPrompt).toBe(buildSystemPrompt());
+    expect(agent.getSystemInfo().systemPrompt).toBe(buildSystemPrompt(getSkills()));
+    expect(agent.getSettings().systemPrompt).toBe(buildSystemPrompt(getSkills()));
+  });
+
+  test("sets a system prompt that lists every skill load_skill takes, and holds no guide", async () => {
+    const agent = makeAgent();
+    await agent.initialize();
+    const prompt = agent.getSystemInfo().systemPrompt;
+    const names = getSkills().map(skill => skill.name);
+    expect(names).toEqual(["python-udf", "r-udf"]);
+    expect(prompt).toContain("\n## Skills\n");
+    for (const name of names) expect(prompt).toContain(`\n- ${name}: `);
+    expect(prompt).not.toContain("UDF Guide");
+    expect(agent.getSystemInfo().tools.map(t => t.name)).toContain("load_skill");
   });
 });
 
@@ -644,6 +658,7 @@ describe("sendMessage", () => {
       "get_operator_result",
       "list_operator_types",
       "get_operator_schema",
+      "load_skill",
       "deleteOperator",
       "addOperator",
       "modifyOperator",
@@ -955,6 +970,7 @@ describe("sendMessage", () => {
       "get_operator_result",
       "list_operator_types",
       "get_operator_schema",
+      "load_skill",
       "deleteOperator",
       "addOperator",
     ]);
@@ -963,6 +979,7 @@ describe("sendMessage", () => {
       ["get_operator_result", true],
       ["list_operator_types", true],
       ["get_operator_schema", true],
+      ["load_skill", true],
       ["deleteOperator", true],
       ["addOperator", true],
       ["modifyOperator", false],
@@ -1176,6 +1193,7 @@ describe("sendMessage", () => {
       "get_operator_result",
       "list_operator_types",
       "get_operator_schema",
+      "load_skill",
       "deleteOperator",
       "modifyOperator",
     ]);
@@ -1185,6 +1203,148 @@ describe("sendMessage", () => {
         .tools.filter(t => !t.enabled)
         .map(t => t.name)
     ).toEqual(["addOperator"]);
+  });
+
+  describe("skills", () => {
+    const pythonGuide = (): string => getSkills().find(skill => skill.name === "python-udf")!.body;
+
+    test("load_skill cannot be switched off", async () => {
+      // The prompt sends the model to it, and nothing else holds a skill's guide.
+      const model = textModel("ok");
+      const agent = makeAgentWith(model);
+      agent.updateSettings({ disabledTools: new Set(["load_skill", "modifyOperator"]) });
+      await agent.sendMessage("go");
+      const call = (model as any).doGenerateCalls[0];
+      expect(call.tools.map((t: any) => t.name)).toEqual([
+        "get_workflow",
+        "get_operator_result",
+        "list_operator_types",
+        "get_operator_schema",
+        "load_skill",
+        "deleteOperator",
+        "addOperator",
+      ]);
+      expect(agent.getSystemInfo().tools.map(t => [t.name, t.enabled])).toEqual([
+        ["get_workflow", true],
+        ["get_operator_result", true],
+        ["list_operator_types", true],
+        ["get_operator_schema", true],
+        ["load_skill", true],
+        ["deleteOperator", true],
+        ["addOperator", true],
+        ["modifyOperator", false],
+      ]);
+    });
+
+    test("the model is offered load_skill with the shipped skills as the only names it takes", async () => {
+      const model = textModel("ok");
+      const agent = makeAgentWith(model);
+      await agent.sendMessage("go");
+      const offered = (model as any).doGenerateCalls[0].tools.find((t: any) => t.name === "load_skill");
+      expect(offered.description).toBe("Return the guide of the skill with this name.");
+      expect(offered.inputSchema.properties.name.enum).toEqual(["python-udf", "r-udf"]);
+      expect(offered.inputSchema.required).toEqual(["name"]);
+      // The tools tab of the agent panel shows the same description.
+      expect(agent.getSystemInfo().tools.find(t => t.name === "load_skill")?.description).toBe(offered.description);
+    });
+
+    test("the prompt the model reads lists exactly the skills that load_skill takes in the same call", async () => {
+      const model = textModel("ok");
+      const agent = makeAgentWith(model);
+      await agent.initialize();
+      await agent.sendMessage("go");
+      const call = (model as any).doGenerateCalls[0];
+      const system: string = promptOf(call)[0].system;
+      const listed = system
+        .slice(system.indexOf("\n## Skills\n"))
+        .split("\n")
+        .filter(line => line.startsWith("- "))
+        .map(line => line.slice(2, line.indexOf(": ")));
+      const offered = call.tools.find((t: any) => t.name === "load_skill");
+      expect(listed).toEqual(offered.inputSchema.properties.name.enum);
+      expect(listed).toEqual(getSkills().map(skill => skill.name));
+    });
+
+    test("a loaded skill's guide stays in the conversation, where every later model call reads it", async () => {
+      const model = scriptedModel([{ call: "load_skill", input: { name: "python-udf" } }, "done", "again"]);
+      const agent = makeAgentWith(model);
+      await agent.sendMessage("write a python udf");
+      await agent.sendMessage("and another");
+      const guide = pythonGuide();
+      expect(guide).toStartWith("# Python UDF Guide\n");
+      expect(guide).toContain("class ProcessTupleOperator(UDFOperatorV2):");
+      expect(guide).toContain("### Important Rules");
+      const calls = (model as any).doGenerateCalls.map(promptOf);
+      expect(calls).toHaveLength(3);
+      // No guide reaches the model before it asks for one.
+      expect(calls[0]).toEqual([{ system: "SYS-XYZ" }, { user: "write a python udf" }]);
+      expect(calls[1]).toEqual([
+        { system: "SYS-XYZ" },
+        { user: "write a python udf" },
+        { assistant: [{ call: "load_skill", input: { name: "python-udf" } }] },
+        { tool: [{ result: "load_skill", output: { type: "text", value: guide } }] },
+      ]);
+      // The next turn still begins with it, so the model does not load the skill again.
+      expect(calls[2]).toEqual([...calls[1], { assistant: ["done"] }, { user: "and another" }]);
+      // The step keeps the guide as the call's result, and it is not an error.
+      const steps = agent.getAllSteps();
+      expect(steps[1].toolCalls).toEqual([{ toolName: "load_skill", toolCallId: "c1", input: { name: "python-udf" } }]);
+      expect(steps[1].toolResults).toEqual([{ toolCallId: "c1", output: guide, isError: false }]);
+      expect(toolOutputsOf(steps[2].inputMessages)).toEqual([["load_skill", { type: "text", value: guide }]]);
+      // Loading a skill reads no backend.
+      expect(urls).toEqual([]);
+    });
+
+    test("load_skill refuses a name that is not a skill, and the model reads which names are", async () => {
+      const model = scriptedModel([{ call: "load_skill", input: { name: "java-udf" } }, "done"]);
+      const agent = makeAgentWith(model);
+      await agent.sendMessage("write a java udf");
+      const refused = agent.getAllSteps()[1].toolResults?.[0];
+      expect(refused?.isError).toBe(true);
+      expect(String(refused?.output)).toContain("python-udf");
+      expect(String(refused?.output)).toContain("r-udf");
+      const nextPrompt = JSON.stringify(promptOf((model as any).doGenerateCalls[1]));
+      expect(nextPrompt).toContain("python-udf");
+      expect(nextPrompt).toContain("r-udf");
+      // No guide came back.
+      expect(nextPrompt).not.toContain("UDF Guide");
+    });
+
+    test("an agent given its own skills lists them in its prompt and takes them in load_skill, and no others", async () => {
+      const custom: Skill[] = [{ name: "custom", description: "Covers custom tasks.", body: "CUSTOM GUIDE" }];
+      const model = scriptedModel([{ call: "load_skill", input: { name: "custom" } }, "done"]);
+      const agent = makeAgentWith(model, custom);
+      await agent.initialize();
+      await agent.sendMessage("go");
+      const call = (model as any).doGenerateCalls[0];
+      expect(promptOf(call)[0].system).toBe(buildSystemPrompt(custom));
+      expect(promptOf(call)[0].system).toEndWith("\n- custom: Covers custom tasks.\n");
+      expect(call.tools.find((t: any) => t.name === "load_skill").inputSchema.properties.name.enum).toEqual(["custom"]);
+      expect(agent.getAllSteps()[1].toolResults).toEqual([
+        { toolCallId: "c1", output: "CUSTOM GUIDE", isError: false },
+      ]);
+    });
+
+    test("an agent given no skills offers no load_skill tool, and its prompt has no Skills section", async () => {
+      const model = textModel("ok");
+      const agent = makeAgentWith(model, []);
+      await agent.initialize();
+      await agent.sendMessage("go");
+      const call = (model as any).doGenerateCalls[0];
+      expect(call.tools.map((t: any) => t.name)).toEqual([
+        "get_workflow",
+        "get_operator_result",
+        "list_operator_types",
+        "get_operator_schema",
+        "deleteOperator",
+        "addOperator",
+        "modifyOperator",
+      ]);
+      expect(agent.getSystemInfo().tools.map(t => t.name)).not.toContain("load_skill");
+      expect(agent.getSystemInfo().systemPrompt).toBe(buildSystemPrompt([]));
+      expect(agent.getSystemInfo().systemPrompt).not.toContain("## Skills");
+      expect(promptOf(call)[0].system).not.toContain("load_skill");
+    });
   });
 
   describe("operator types", () => {

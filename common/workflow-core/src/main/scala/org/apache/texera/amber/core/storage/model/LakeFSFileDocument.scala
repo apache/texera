@@ -23,7 +23,7 @@ import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.common.config.EnvironmentalVariable
 import org.apache.texera.amber.core.storage.ResourceType
 import org.apache.texera.amber.core.storage.model.LakeFSFileDocument.userJwtToken
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.VersionedFileStorageClient
 
 import java.io.{File, IOException, InputStream}
 import java.net._
@@ -109,22 +109,26 @@ private[storage] class LakeFSFileDocument(uri: URI, val resourceType: ResourceTy
 
     def fallbackToLakeFS(exception: Throwable): InputStream = {
       logger.warn(s"${exception.getMessage}. Falling back to LakeFS direct file fetch.", exception)
-      val file = LakeFSStorageClient.getFileFromRepo(
-        getRepositoryName(),
-        getVersionHash(),
-        getFileRelativePath()
-      )
+      val file = VersionedFileStorageClient
+        .getInstance()
+        .getFileFromRepo(
+          getRepositoryName(),
+          getVersionHash(),
+          getFileRelativePath()
+        )
       // The SDK saves the object to a temp file; delete it once the caller closes the stream.
       Files.newInputStream(file.toPath, StandardOpenOption.DELETE_ON_CLOSE)
     }
 
     if (userJwtToken.isEmpty) {
       try {
-        val presignUrl = LakeFSStorageClient.getFilePresignedUrl(
-          getRepositoryName(),
-          getVersionHash(),
-          getFileRelativePath()
-        )
+        val presignUrl = VersionedFileStorageClient
+          .getInstance()
+          .getFilePresignedUrl(
+            getRepositoryName(),
+            getVersionHash(),
+            getFileRelativePath()
+          )
         openPresigned(presignUrl)
       } catch {
         case e: Exception =>

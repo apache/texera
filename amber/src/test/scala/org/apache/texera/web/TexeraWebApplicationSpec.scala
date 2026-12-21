@@ -39,6 +39,7 @@ import org.apache.texera.web.resource.dashboard.hub.HubResource
 import org.apache.texera.web.resource.dashboard.user.UserResource
 import org.apache.texera.web.resource.dashboard.user.quota.UserQuotaResource
 import org.apache.texera.web.resource.dashboard.user.warehouse.WarehouseResource
+import org.apache.texera.web.resource.pythonvirtualenvironment.UserPveResource
 import org.apache.texera.web.resource.dashboard.user.workflow.{
   WorkflowAccessResource,
   WorkflowExecutionsResource,
@@ -89,8 +90,9 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       getClass.getClassLoader
     )
 
-  private def initializedBootstrap(): Bootstrap[TexeraWebConfiguration] = {
-    val application = new TexeraWebApplication
+  private def initializedBootstrap(
+      application: TexeraWebApplication = new TexeraWebApplication
+  ): Bootstrap[TexeraWebConfiguration] = {
     val bootstrap = new Bootstrap[TexeraWebConfiguration](application)
     application.initialize(bootstrap)
     bootstrap
@@ -176,30 +178,28 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     initializedBootstrap().getObjectMapper.writeValueAsString(Some("x")) shouldBe "\"x\""
   }
 
-  it should "serve the built frontend from the filesystem at the context root" in {
-    val environment = newEnvironment()
-    initializedBootstrap().run(new TexeraWebConfiguration, environment)
-
-    val handler = environment.getApplicationContext.getServletHandler
-    val assets = handler.getServlets.toSeq
-      .find(holder => Option(holder.getServletInstance).exists(_.isInstanceOf[FileAssetServlet]))
-      .getOrElse(fail("no FileAssetServlet was registered"))
-    // Mapped at the root so that Angular's deep links reach the asset servlet (and, missing there,
-    // the 404-to-index rule installed by run()).
-    handler.getServletMappings.toSeq
-      .filter(_.getServletName == assets.getName)
-      .flatMap(_.getPathSpecs)
-      .toSet shouldBe Set("/*")
+  it should "serve only the built Angular frontend, at the context root, with the experimental frontend off" in {
+    val servlets = assetServlets(experimentalFrontendEnabled = false)
+    // Mapped at the root, so the index document and the files beside it are served from here; an
+    // Angular route never reaches it as itself, the SPA fallback forwards it to the index first.
+    servlets.keySet shouldBe Set("/*")
 
     // All three FileAssetsBundle arguments, not just the uriPath. With only the mapping asserted,
     // the source directory and the index file are free -- point the bundle at a directory that
     // does not exist and the servlet is still registered at "/*", it just serves nothing, while
-    // this test's name still claims it serves the frontend from the filesystem.
-    val servlet = assets.getServletInstance.asInstanceOf[FileAssetServlet]
-    servlet.getIndexFile shouldBe "index.html"
-    val resourcePathField = classOf[FileAssetServlet].getDeclaredField("resourcePath")
-    resourcePathField.setAccessible(true)
-    resourcePathField.get(servlet).asInstanceOf[String] should include("frontend/dist")
+    // this test's name still claims it serves the built Angular frontend.
+    servlets("/*").getIndexFile shouldBe "index.html"
+    resourcePathOf(servlets("/*")) should include("frontend/dist")
+  }
+
+  it should "also serve the built React frontend at /experimental with the experimental frontend on" in {
+    val servlets = assetServlets(experimentalFrontendEnabled = true)
+    servlets.keySet shouldBe Set("/*", "/experimental/*")
+
+    servlets("/experimental/*").getIndexFile shouldBe "index.html"
+    resourcePathOf(servlets("/experimental/*")) should include("../../frontend-react/dist")
+    // Angular keeps its own directory.
+    resourcePathOf(servlets("/*")) should include("../../frontend/dist")
   }
 
   it should "deploy the collaboration websocket endpoint at /wsapi/collab" in {
@@ -282,7 +282,10 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       classOf[UserQuotaResource],
       classOf[AIAssistantResource],
       classOf[HuggingFaceModelResource],
-      classOf[WarehouseResource]
+      classOf[WarehouseResource],
+      // The account's saved Python environments: here, where the gateway's /api/pve/db rule
+      // reaches them without a computing-unit id (#9767), not on the computing-unit master.
+      classOf[UserPveResource]
     )
   }
 
@@ -300,15 +303,25 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     resourceClasses should contain(classOf[RolesAllowedDynamicFeature])
   }
 
-  it should "route unmatched requests to the Angular index page" in {
+  it should "answer an Angular route with the index document itself, not through a 404 error page" in {
     assume(
       databaseReachable,
       "run() requires a reachable Postgres at the configured JDBC URL (provided in CI)"
     )
-    ranEnvironment.getApplicationContext.getErrorHandler match {
-      case handler: ErrorPageErrorHandler =>
-        handler.getErrorPages.asScala shouldBe Map("404" -> "/")
-      case other => fail(s"expected an ErrorPageErrorHandler, got $other")
+    // The fallback filter, on the request dispatch only: the forward it issues is served by the
+    // asset servlet like any file, and the index comes back with a 200 (#9768).
+    val mapping = mappingOf(spaFallbackFilter)
+    mapping.getPathSpecs.toSeq shouldBe Seq("/*")
+    mapping.getDispatcherTypes shouldBe EnumSet.of(DispatcherType.REQUEST)
+    // Behind the request logger in the chain: the logger wraps the forward, so the access line
+    // names the route that was loaded (`GET /user/python-venv 200`), not the index.
+    val filters = filterHolders.flatMap(holder => Option(holder.getFilter))
+    filters.indexWhere(_ eq requestLogFilter) should be < filters.indexWhere(_ eq spaFallbackFilter)
+    // And no error page maps a 404 to the index any more, so a real miss keeps its status.
+    Option(ranEnvironment.getApplicationContext.getErrorHandler) match {
+      case Some(handler: ErrorPageErrorHandler) =>
+        handler.getErrorPages.asScala should not contain key("404")
+      case _ => succeed
     }
   }
 
@@ -345,8 +358,8 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       mappingOf(requestLogFilter)
     ).foreach { mapping =>
       mapping.getPathSpecs.toSeq shouldBe Seq("/*")
-      // Errors and forwards are dispatched too, so the cache headers and the access line must not
-      // be limited to REQUEST — the 404-to-index fallback arrives as an ERROR dispatch.
+      // Forwards are dispatched too, so the cache headers and the access line must not be
+      // limited to REQUEST — the SPA fallback's index arrives as a FORWARD dispatch.
       mapping.getDispatcherTypes shouldBe EnumSet.allOf(classOf[DispatcherType])
     }
   }
@@ -397,6 +410,27 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
 
   // --- fixtures ---
 
+  /** The asset servlets that initialize() registers, by the path each one is mapped at. */
+  private def assetServlets(experimentalFrontendEnabled: Boolean): Map[String, FileAssetServlet] = {
+    val environment = newEnvironment()
+    initializedBootstrap(new TexeraWebApplication(experimentalFrontendEnabled))
+      .run(new TexeraWebConfiguration, environment)
+    val handler = environment.getApplicationContext.getServletHandler
+    (for {
+      mapping <- handler.getServletMappings.toSeq
+      path <- mapping.getPathSpecs
+      servlet <- Option(handler.getServlet(mapping.getServletName).getServletInstance).collect {
+        case assets: FileAssetServlet => assets
+      }
+    } yield path -> servlet).toMap
+  }
+
+  private def resourcePathOf(servlet: FileAssetServlet): String = {
+    val field = classOf[FileAssetServlet].getDeclaredField("resourcePath")
+    field.setAccessible(true)
+    field.get(servlet).asInstanceOf[String]
+  }
+
   private def filterHolders: Seq[FilterHolder] =
     ranEnvironment.getApplicationContext.getServletHandler.getFilters.toSeq
 
@@ -405,6 +439,12 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       .flatMap(holder => Option(holder.getFilter))
       .find(_.isInstanceOf[StaticAssetCacheFilter])
       .getOrElse(fail("StaticAssetCacheFilter was not registered"))
+
+  private def spaFallbackFilter: Filter =
+    filterHolders
+      .flatMap(holder => Option(holder.getFilter))
+      .find(_.isInstanceOf[SpaFallbackFilter])
+      .getOrElse(fail("SpaFallbackFilter was not registered"))
 
   private def requestLogFilter: Filter =
     filterHolders

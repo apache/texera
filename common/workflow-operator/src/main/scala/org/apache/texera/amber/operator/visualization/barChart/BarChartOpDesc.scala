@@ -129,8 +129,6 @@ class BarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode
          |               fig = go.Figure(px.bar(table, y=$value, x=$fields, color=$categoryColumn if $isCategoryColumn else None, pattern_shape=$pattern if $isPatternSelected else None))
          |           fig.update_layout(margin=dict(l=0, r=0, t=0, b=0))
          |           html = plotly.io.to_html(fig, include_plotlyjs = 'cdn', auto_play = False)
-         |           # use latest plotly lib in html
-         |           #html = html.replace('https://cdn.plot.ly/plotly-2.3.1.min.js', 'https://cdn.plot.ly/plotly-2.18.2.min.js')
          |        elif $fields == $value:
          |           html = self.render_error('Fields should not have the same value.')
          |        elif table.empty:

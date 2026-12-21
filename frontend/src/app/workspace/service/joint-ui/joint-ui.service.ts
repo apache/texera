@@ -28,6 +28,12 @@ import { Coeditor } from "../../../common/type/user";
 import { OperatorResultCacheStatus } from "../../types/workflow-websocket.interface";
 import { HEATMAP_NO_DATA_COLOR, scoreToColor } from "../heatmap/heatmap-color";
 
+/** Height of the heat-map strip along the bottom of an operator body. */
+const HEATMAP_STRIP_HEIGHT = 8;
+/** `rect.body`'s own stroke width and corner radius, which the strip has to sit inside. */
+const OPERATOR_BODY_STROKE_WIDTH = 2;
+const OPERATOR_BODY_CORNER_RADIUS = 5;
+
 /**
  * Defines the SVG path for the delete button
  */
@@ -136,6 +142,7 @@ const operatorIconClass = "texera-operator-icon";
 export const operatorNameClass = "texera-operator-name";
 const operatorFriendlyNameClass = "texera-operator-friendly-name";
 export const operatorPortMetricsClass = "texera-operator-port-metrics";
+export const heatmapStripClass = "texera-heatmap-strip";
 const operatorWorkerCountClass = "operator-worker-count";
 
 export const linkPathStrokeColor = "#919191";
@@ -150,6 +157,7 @@ class TexeraCustomJointElement extends joint.shapes.devs.Model {
     return `
     <g class="element-node">
       <rect class="body"></rect>
+      <path class="${heatmapStripClass}"></path>
       <image class="${operatorIconClass}"></image>
       <text class="${operatorFriendlyNameClass}"></text>
       <text class="${operatorNameClass}"></text>
@@ -534,23 +542,31 @@ export class JointUIService {
   }
 
   /**
-   * Paints an operator's body fill for the performance heat-map overlay. The heat-map owns only
-   * `rect.body/fill`, so it coexists with the execution-status border (`rect.body/stroke`).
-   * The method paints a neutral color when `score` is undefined, which means no heat is known
-   * for the operator — either no metrics captured yet, or the active view is not measurable
-   * for it.
+   * Paints the performance heat-map overlay onto a strip along the bottom of the operator, so the
+   * heat reads without flooding the whole body. The strip is the overlay's alone: the body fill
+   * stays with enabled/disabled state and the border with execution status, so none of the three
+   * can overwrite another.
+   *
+   * A neutral color means no heat is known for the operator — either no metrics captured yet, or
+   * the active view is not measurable for it.
    */
   public applyHeatmapColor(jointPaper: joint.dia.Paper, operatorID: string, score: number | undefined): void {
     const fill = score === undefined ? HEATMAP_NO_DATA_COLOR : scoreToColor(score);
-    jointPaper.getModelById(operatorID)?.attr("rect.body/fill", fill);
+    jointPaper.getModelById(operatorID)?.attr({
+      [`.${heatmapStripClass}`]: { fill, visibility: "visible" },
+    });
   }
 
   /**
-   * Restores an operator's default body fill (used when the heat-map overlay is turned off),
-   * reusing the same source as the normal enabled/disabled coloring.
+   * Hides the heat-map strip when the overlay is turned off. The body fill is restored too: it is
+   * a no-op for anything this overlay did, but it clears a body fill left by an earlier build that
+   * painted the heat there.
    */
   public restoreOperatorFill(jointPaper: joint.dia.Paper, operator: OperatorPredicate): void {
-    jointPaper.getModelById(operator.operatorID)?.attr("rect.body/fill", JointUIService.getOperatorFillColor(operator));
+    jointPaper.getModelById(operator.operatorID)?.attr({
+      [`.${heatmapStripClass}`]: { visibility: "hidden" },
+      "rect.body": { fill: JointUIService.getOperatorFillColor(operator) },
+    });
   }
 
   public changeOperatorViewResultStatus(
@@ -936,6 +952,11 @@ export class JointUIService {
         event: "element:remove-output-port",
         visibility: "hidden",
       },
+      [`.${heatmapStripClass}`]: {
+        d: JointUIService.heatmapStripPath(),
+        fill: "transparent",
+        visibility: "hidden",
+      },
       ".texera-operator-icon": {
         "xlink:href": "assets/operator_images/" + operatorType + ".png",
         width: 35,
@@ -978,6 +999,33 @@ export class JointUIService {
         "y-alignment": "middle",
       },
     };
+  }
+
+  /**
+   * The heat-map strip, as a path hugging the inside of `rect.body`'s border.
+   *
+   * An SVG stroke straddles its path, so half of the body's 2px border sits inside the 60x60
+   * box: the strip is inset by that half on three sides so it tucks under the border instead of
+   * covering it, and its bottom corners carry the body's radius less the same inset, so the two
+   * curves are concentric. Only the bottom corners are rounded — a plain `rect` with `rx` would
+   * round the top two as well and show the body through the notches.
+   */
+  public static heatmapStripPath(): string {
+    const inset = OPERATOR_BODY_STROKE_WIDTH / 2;
+    const left = inset;
+    const right = JointUIService.DEFAULT_OPERATOR_WIDTH - inset;
+    const bottom = JointUIService.DEFAULT_OPERATOR_HEIGHT - inset;
+    const top = bottom - HEATMAP_STRIP_HEIGHT;
+    const r = OPERATOR_BODY_CORNER_RADIUS - inset;
+    return [
+      `M ${left} ${top}`,
+      `H ${right}`,
+      `V ${bottom - r}`,
+      `A ${r} ${r} 0 0 1 ${right - r} ${bottom}`,
+      `H ${left + r}`,
+      `A ${r} ${r} 0 0 1 ${left} ${bottom - r}`,
+      "Z",
+    ].join(" ");
   }
 
   public static getOperatorFillColor(operator: OperatorPredicate): string {

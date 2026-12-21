@@ -72,10 +72,10 @@ object PyOpExecHarness extends LazyLogging {
   def execute(
       opDesc: LogicalOp,
       inputs: Map[PortIdentity, Path],
-      outputDir: Path,
-      pythonExe: String = resolvePython(),
-      amberPythonHome: Path = resolveAmberPythonHome()
+      outputDir: Path
   ): Result = {
+    // Resolved first, so a missing checkout fails before anything is written.
+    val amberPythonHome = resolveAmberPythonHome()
     Files.createDirectories(outputDir)
 
     val plan = opDesc.getPhysicalPlan(TestWorkflowId, TestExecutionId)
@@ -159,7 +159,7 @@ object PyOpExecHarness extends LazyLogging {
     Files.write(configPath, config.getBytes(StandardCharsets.UTF_8))
 
     val driverPath = extractDriverScript()
-    runDriver(driverPath, configPath, outputDir, pythonExe, amberPythonHome)
+    runDriver(driverPath, configPath, outputDir, resolvePython(), amberPythonHome)
 
     Result(
       outputs = Map(outputPortId -> outputPath),
@@ -345,11 +345,11 @@ object PyOpExecHarness extends LazyLogging {
 }
 
 final class PyOpDriverException(
-    val exitCode: Int,
-    val driverPath: Path,
-    val configPath: Path,
-    val stdout: String,
-    val stderr: String
+    exitCode: Int,
+    driverPath: Path,
+    configPath: Path,
+    stdout: String,
+    stderr: String
 ) extends RuntimeException(
       s"""py_op_driver.py exited with code $exitCode.
          |Driver: $driverPath

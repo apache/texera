@@ -32,7 +32,7 @@ import scala.jdk.CollectionConverters._
 /**
   * The descriptor is the only place a resource's columns are named, so a slot wired to the
   * wrong column still compiles and runs — it just queries the wrong field. SQL is rendered,
-  * never executed. `repositorySize` is uncovered: live LakeFS call, no mockable seam.
+  * never executed. `repositorySize` is uncovered: it calls the versioned file storage.
   */
 class VersionedResourceTablesSpec extends DatabaseFlatSpec(cleanupBeforeEach = false) {
 

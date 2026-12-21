@@ -141,15 +141,6 @@ object SourceCategoryRunner {
     curatedHandlersByClass.contains(opDescClass) ||
       declaredFileType(opDescClass).exists(encoderByFileType.contains)
 
-  /**
-    * Tier label for a runnable source, mirroring the transform side's
-    * auto/curated distinction: `"curated source"` when a hand-written
-    * [[SourceHandler]] serves it, else `"auto source"` (a declared-format scan
-    * source fixtured by an [[encoderByFileType]] encoder with zero per-op code).
-    */
-  def tier(opDescClass: Class[_ <: LogicalOp]): String =
-    if (curatedHandlersByClass.contains(opDescClass)) "curated source" else "auto source"
-
   /** Why a non-runnable source is flagged: a specific known issue, an
     * unsupported declared format, or no handler/format match at all.
     */
