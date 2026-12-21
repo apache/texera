@@ -325,7 +325,7 @@ Dependencies under the BSD 2-Clause License
 --------------------------------------------------------------------------------
 
 Python packages:
-  - imageio==2.38.2
+  - imageio==2.39.0
   - praw==7.6.1
   - prawcore==2.4.0
   - pygments==2.21.0
