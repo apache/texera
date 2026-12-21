@@ -27,6 +27,7 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
   ExecutionConsoleStore,
   ExecutionStatsStore
 }
+import org.apache.texera.amber.error.ErrorUtils
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.{USER, WORKFLOW_EXECUTIONS, WORKFLOW_VERSION}
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
@@ -47,7 +48,7 @@ case class OperatorExecutionSnapshot(
     consoleErrors: List[String]
 )
 
-/** A fatal error of the execution. `operatorId` is as the engine filed it, and may name no operator. */
+/** A fatal error of the execution. `operatorId` is empty when the engine could not place the error. */
 case class ExecutionErrorSnapshot(`type`: String, message: String, operatorId: String)
 
 /**
@@ -114,7 +115,11 @@ object ExecutionSnapshotReader {
             operators = operatorSnapshots(stores.statsStore.getState, stores.consoleStore.getState),
             errors = metadata.fatalErrors
               .map(error =>
-                ExecutionErrorSnapshot(error.`type`.name, truncate(error.message), error.operatorId)
+                ExecutionErrorSnapshot(
+                  error.`type`.name,
+                  truncate(error.message),
+                  if (error.operatorId == ErrorUtils.UnknownOperatorId) "" else error.operatorId
+                )
               )
               .toList
           )

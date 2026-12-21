@@ -34,7 +34,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
   FAILED
 }
 import org.apache.texera.amber.engine.common.AmberLogging
-import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
+import org.apache.texera.amber.error.ErrorUtils.{UnknownOperatorId, getStackTraceWithAllCauses}
 import org.apache.texera.web.SessionState
 import org.apache.texera.web.model.websocket.response.ClusterStatusUpdateEvent
 import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
@@ -93,7 +93,7 @@ class ClusterListener extends Actor with AmberLogging {
           Timestamp(Instant.now),
           cause.toString,
           getStackTraceWithAllCauses(cause),
-          "unknown operator"
+          UnknownOperatorId
         )
       )
     }

@@ -47,6 +47,7 @@ import org.apache.texera.amber.engine.common.executionruntimestate.{
 import org.apache.texera.amber.util.JSONUtils
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
+import org.apache.texera.amber.error.ErrorUtils
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.{WORKFLOW_EXECUTIONS, WORKFLOW_VERSION}
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, WorkflowComputingUnitTypeEnum}
@@ -370,7 +371,7 @@ class ExecutionSnapshotSpec
             Timestamp(Instant.ofEpochSecond(1700000002L)),
             "no file selected",
             "",
-            "unknown operator",
+            ErrorUtils.UnknownOperatorId,
             ""
           )
         )
@@ -441,7 +442,8 @@ class ExecutionSnapshotSpec
     )
     snapshot.errors shouldBe List(
       ExecutionErrorSnapshot("EXECUTION_FAILURE", "worker lost", "join"),
-      ExecutionErrorSnapshot("COMPILATION_ERROR", "no file selected", "unknown operator")
+      // An error the engine could not place on an operator names none.
+      ExecutionErrorSnapshot("COMPILATION_ERROR", "no file selected", "")
     )
   }
 
