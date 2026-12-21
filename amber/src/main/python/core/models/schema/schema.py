@@ -104,7 +104,7 @@ class Schema:
         Get all the attributes' names.
         :return: a list of attribute names.
         """
-        return list(self._name_type_mapping.keys())
+        return list(self._name_type_mapping)
 
     def get_attr_type(self, attr_name: str) -> AttributeType:
         """
@@ -130,9 +130,10 @@ class Schema:
         :return: A new Schema instance containing only the specified fields, preserving
                 the order specified by the attribute names.
         """
-        raw_schema = OrderedDict()
-        for name in attribute_names:
-            raw_schema[name] = RAW_TYPE_MAPPING.inverse[self.get_attr_type(name)]
+        raw_schema = {
+            name: RAW_TYPE_MAPPING.inverse[self.get_attr_type(name)]
+            for name in attribute_names
+        }
         return Schema(raw_schema=raw_schema)
 
     def __eq__(self, other: object) -> bool:

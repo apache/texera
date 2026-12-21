@@ -103,8 +103,8 @@ object VisualizationHtmlComparator {
 }
 
 final class VisualizationHtmlMismatchException(
-    val actual: Path,
-    val expected: Path,
+    actual: Path,
+    expected: Path,
     val actualHtml: Seq[String],
     val expectedHtml: Seq[String]
 ) extends RuntimeException(

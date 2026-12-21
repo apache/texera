@@ -19,14 +19,9 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingSVMOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingSVMOpDesc,
-    "SklearnTrainingSVM",
-    "Training: Support Vector Machine",
-    "from sklearn.svm import SVC"
-  )
+  sklearnTrainer(SklearnModelCases.svm.trainer, "SklearnTrainingSVM")
 }

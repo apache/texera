@@ -20,6 +20,7 @@
 import { Elysia, t } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { createOpenAI } from "@ai-sdk/openai";
+import { getSkills } from "./agent/skills";
 import { TexeraAgent } from "./agent/texera-agent";
 import { getBackendConfig } from "./api/backend-api";
 import { extractBearerToken, verifyToken } from "./api/auth-api";
@@ -222,12 +223,19 @@ const ERROR_STATUS: Record<string, number> = {
   "Agent not found": 404,
   "Invalid or expired token": 401,
   "Authorization header with a Bearer token is required": 401,
+  Forbidden: 403,
   "modelType is required": 400,
 };
 
+// Mirrors the role check in AccessControlResource.checkAgentAccess (the gateway's
+// ext_authz); change the two together.
+function isAuthorizedRole(role: string): boolean {
+  return role === "REGULAR" || role === "ADMIN";
+}
+
 // The signed-in user named by the Authorization header's bearer token, and that
-// token. Throws the errors mapped to 401 above when the token is missing, or is
-// not one the dashboard service signed and has not expired.
+// token. Throws the errors mapped to 401/403 above when the token is missing,
+// is not one the dashboard service signed / has expired, or has a disallowed role.
 function authenticate(authorization: string | undefined): { userToken: string; user: UserInfo } {
   const userToken = extractBearerToken(authorization);
   if (!userToken) {
@@ -236,6 +244,9 @@ function authenticate(authorization: string | undefined): { userToken: string; u
   const user = verifyToken(userToken);
   if (!user) {
     throw new Error("Invalid or expired token");
+  }
+  if (!isAuthorizedRole(user.role)) {
+    throw new Error("Forbidden");
   }
   return { userToken, user };
 }
@@ -535,11 +546,13 @@ function sendEventToClient(ws: { send(data: string): void }, event: WsServerEven
 }
 
 // The agent a socket may use: the one in its path, when the token in its query
-// is the owner's. A browser cannot set headers on a WebSocket, so the token
-// arrives as `access-token`, as it does on the workflow websocket.
+// is the owner's and carries an authorized role. A browser cannot set headers
+// on a WebSocket, so the token arrives as `access-token`, as it does on the
+// workflow websocket.
 function socketAgent(ws: { data: unknown }): TexeraAgent | undefined {
   const { params, query } = ws.data as { params?: { id?: string }; query?: Record<string, string | undefined> };
-  return ownedAgent(params?.id, verifyToken(query?.["access-token"]));
+  const user = verifyToken(query?.["access-token"]);
+  return user && isAuthorizedRole(user.role) ? ownedAgent(params?.id, user) : undefined;
 }
 
 // Broadcast a server event to every client attached to the agent.
@@ -572,10 +585,20 @@ export function buildApp() {
     )
     .ws(`${env.API_PREFIX}/agents/:id/react`, {
       open(ws) {
+        // Browsers can't set headers on a WebSocket, so the JWT arrives as the
+        // access-token query param (same convention as the workflow WS).
+        const token = (ws.data as { query?: Record<string, string | undefined> }).query?.["access-token"];
+        const user = verifyToken(token);
+        if (!user || !isAuthorizedRole(user.role)) {
+          sendEventToClient(ws, new WsServerErrorEvent("Unauthorized"));
+          ws.close(1008, "Unauthorized");
+          return;
+        }
+
         const agentId = (ws.data as any).params?.id;
         wsLog.info({ agentId }, "client connected");
 
-        const agent = socketAgent(ws);
+        const agent = ownedAgent(agentId, user);
         if (!agent) {
           sendEventToClient(ws, new WsServerErrorEvent("Agent not found"));
           ws.close();
@@ -757,6 +780,8 @@ async function initializeServices() {
   } catch (error) {
     log.warn({ err: error }, "failed to initialize global metadata; agents will initialize individually");
   }
+  // Reads the skills before the first request, so a skill that is left out is in the startup log.
+  getSkills();
 }
 
 export async function start() {

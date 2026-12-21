@@ -19,12 +19,15 @@
 
 import Ajv from "ajv";
 import { fetchOperatorMetadata, type OperatorMetadata } from "../../api/backend-api";
-import type { Validation } from "../../types/workflow";
+import type { Validation, ValidationError } from "../../types/workflow";
 import { createLogger } from "../../logger";
 
 const log = createLogger("WorkflowSystemMetadata");
 
 export type { ValidationError, Validation } from "../../types/workflow";
+
+/** A successful validation carries the properties with the schema defaults filled in. */
+export type PropertiesValidation = { isValid: true; properties: Record<string, any> } | ValidationError;
 
 interface CompactOperatorSchema {
   properties: Record<string, any>;
@@ -58,6 +61,35 @@ function filterObjectKeys(obj: any, keysToExclude: string[]): any {
   return filtered;
 }
 
+/** The property names an object schema's `if` conditions test, through allOf/anyOf/oneOf. */
+function keysTestedByConditions(schema: any, keys: Set<string> = new Set()): Set<string> {
+  if (!schema || typeof schema !== "object") return keys;
+  if (schema.if && typeof schema.if === "object") {
+    for (const key of Object.keys(schema.if.properties || {})) keys.add(key);
+    for (const key of schema.if.required || []) keys.add(key);
+  }
+  for (const combinator of ["allOf", "anyOf", "oneOf"]) {
+    for (const branch of Array.isArray(schema[combinator]) ? schema[combinator] : []) {
+      keysTestedByConditions(branch, keys);
+    }
+  }
+  return keys;
+}
+
+/**
+ * The keys of an object schema's `required` that validation does not fill. Ajv fills a missing
+ * property only from a default declared on the property itself, not from one on a definition it
+ * references, so this reads the properties as declared, before any $ref is inlined. A defaulted key
+ * an `if` tests stays required too: Ajv evaluates the condition before it fills the default, so an
+ * omitted key would take the wrong branch.
+ */
+function requiredWithoutDefaults(schema: any): string[] {
+  const tested = keysTestedByConditions(schema);
+  return (schema.required || []).filter(
+    (key: string) => schema.properties?.[key]?.default === undefined || tested.has(key)
+  );
+}
+
 function inlineRefs(schema: any, definitions: Record<string, any>): any {
   if (!schema || typeof schema !== "object") {
     return schema;
@@ -67,7 +99,12 @@ function inlineRefs(schema: any, definitions: Record<string, any>): any {
     const refPath = schema.$ref.replace("#/definitions/", "");
     const refDef = definitions[refPath];
     if (refDef) {
-      return inlineRefs(refDef, definitions);
+      // Ajv fills a default declared beside the $ref but never the referenced definition's own, so
+      // the shown schema keeps the first and drops the second. Other keywords beside the $ref still
+      // apply too, and win over the definition's.
+      const { default: _unfilled, ...inlined } = inlineRefs(refDef, definitions);
+      const { $ref: _ref, ...siblings } = schema;
+      return { ...inlined, ...inlineRefs(siblings, definitions) };
     }
     return schema;
   }
@@ -87,6 +124,10 @@ function inlineRefs(schema: any, definitions: Record<string, any>): any {
       result[key] = value;
     }
   }
+  // Ajv fills defaults inside a nested object too, so its defaulted keys are optional as well.
+  if (Array.isArray(schema.required)) {
+    result.required = requiredWithoutDefaults(schema);
+  }
   return result;
 }
 
@@ -100,17 +141,19 @@ function getCompactSchema(jsonSchema: any): CompactOperatorSchema | null {
       compactProperties[propName] = inlineRefs(propSchema, definitions);
     }
 
+    // A required property with a default is filled in by validation, so the agent may omit it.
     return {
       properties: compactProperties,
-      required: jsonSchema.required || [],
+      required: requiredWithoutDefaults(jsonSchema),
     };
   } catch {
     return null;
   }
 }
 
-// Matches the frontend ValidationWorkflowService Ajv configuration.
-const ajv = new Ajv({ allErrors: true, strict: false });
+// Matches the frontend ValidationWorkflowService Ajv configuration, plus useDefaults: the frontend
+// property editor fills schema defaults before validation sees the properties, so this does too.
+const ajv = new Ajv({ allErrors: true, strict: false, useDefaults: true });
 
 /**
  * Process-wide singleton cache of operator metadata fetched from the backend.
@@ -200,17 +243,20 @@ export class WorkflowSystemMetadata {
     return this.schemas.size;
   }
 
-  validateOperatorProperties(operatorType: string, properties: Record<string, any>): Validation {
+  /**
+   * Validates a copy of `properties` after filling in the schema's defaults; the caller's object is
+   * left untouched. On success, the filled copy is returned as `properties`.
+   */
+  validateOperatorProperties(operatorType: string, properties: Record<string, any>): PropertiesValidation {
     const schema = this.schemas.get(operatorType);
     if (!schema) {
       return { isValid: false, messages: { error: `Unknown operator type: ${operatorType}` } };
     }
 
     try {
-      const isValid = ajv.validate(schema, properties);
-
-      if (isValid) {
-        return { isValid: true };
+      const filled = structuredClone(properties);
+      if (ajv.validate(schema, filled)) {
+        return { isValid: true, properties: filled };
       }
 
       const messages: Record<string, string> = {};

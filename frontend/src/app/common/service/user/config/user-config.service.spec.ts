@@ -58,18 +58,19 @@ describe("UserConfigService", () => {
     httpMock.expectNone(`${endpoint}/anyKey`);
   });
 
+  function seedEntry(key: string, value: string): void {
+    service.set(key, value);
+    httpMock.expectOne(`${endpoint}/${key}`).flush(null);
+  }
+
   describe("fetchAll", () => {
     it("issues a GET to the config endpoint and replaces the local dictionary", () => {
-      service.set("prior", "zero");
-      httpMock.expectOne(`${endpoint}/prior`).flush(null);
+      seedEntry("prior", "zero");
 
       const observable = service.fetchAll();
 
-      const req = httpMock.expectOne(endpoint);
-      expect(req.request.method).toEqual("GET");
-
       const payload: UserConfig = { foo: "1", bar: "2" };
-      req.flush(payload);
+      flushHttpRequest(httpMock, endpoint, "GET", payload);
 
       observable.subscribe(value => expect(value).toEqual(payload));
 
@@ -96,11 +97,7 @@ describe("UserConfigService", () => {
     it("issues a GET to the per-key endpoint and merges the value into the local dict", () => {
       const observable = service.fetchKey("alpha");
 
-      const req = httpMock.expectOne(`${endpoint}/alpha`);
-      expect(req.request.method).toEqual("GET");
-      expect(req.request.responseType).toEqual("text");
-
-      req.flush("one");
+      flushHttpRequest(httpMock, `${endpoint}/alpha`, "GET", "one", { responseType: "text" });
       observable.subscribe(value => expect(value).toEqual("one"));
 
       service.delete("alpha");
@@ -133,8 +130,7 @@ describe("UserConfigService", () => {
     });
 
     it("issues a PUT and keeps the entry when setting the same value twice", () => {
-      service.set("alpha", "one");
-      httpMock.expectOne(`${endpoint}/alpha`).flush(null);
+      seedEntry("alpha", "one");
 
       service.set("alpha", "one");
       flushHttpRequest(httpMock, `${endpoint}/alpha`, "PUT", null, { body: "one" });
@@ -155,8 +151,7 @@ describe("UserConfigService", () => {
 
   describe("delete", () => {
     beforeEach(() => {
-      service.set("alpha", "one");
-      httpMock.expectOne(`${endpoint}/alpha`).flush(null);
+      seedEntry("alpha", "one");
     });
 
     it("issues a DELETE to the per-key endpoint and removes the entry from the local dict", () => {
@@ -216,8 +211,7 @@ describe("UserConfigService", () => {
     });
 
     it("clears the local dictionary when the user logs out", () => {
-      service.set("alpha", "one");
-      httpMock.expectOne(`${endpoint}/alpha`).flush(null);
+      seedEntry("alpha", "one");
 
       // User logs out: local dictionary is reset to {}
       stubUserService.user = undefined;
@@ -234,8 +228,7 @@ describe("UserConfigService", () => {
 
       // Prove that the authenticated user CAN delete an active key, showing that the absence of
       // the request above was due to cache eviction, not authentication failure
-      service.set("beta", "two");
-      httpMock.expectOne(`${endpoint}/beta`).flush(null);
+      seedEntry("beta", "two");
       service.delete("beta");
       httpMock.expectOne(`${endpoint}/beta`).flush(null);
     });

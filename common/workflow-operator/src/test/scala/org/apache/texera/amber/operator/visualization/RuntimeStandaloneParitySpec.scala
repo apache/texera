@@ -36,6 +36,7 @@ import org.apache.texera.amber.util.PythonTestSupport.{
   NeedsPythonPackages,
   canImport,
   configuredPython,
+  pytexeraTableStub,
   withDriver
 }
 import org.scalatest.flatspec.AnyFlatSpec
@@ -351,7 +352,7 @@ class RuntimeStandaloneParitySpec extends AnyFlatSpec with Matchers {
   // specs, so the generated module runs unmodified; the exported script runs with
   // its placeholders bound, as in GaugeChartOpDescSpec.
   private val driverScript: String =
-    """import base64
+    raw"""import base64
       |import json
       |import pathlib
       |import re
@@ -364,18 +365,7 @@ class RuntimeStandaloneParitySpec extends AnyFlatSpec with Matchers {
       |import pandas as pd
       |import plotly.io
       |
-      |class UDFTableOperator:
-      |    def decode_python_template(self, data):
-      |        return base64.b64decode(data).decode("utf-8")
-      |
-      |stub = types.ModuleType("pytexera")
-      |stub.UDFTableOperator = UDFTableOperator
-      |stub.overrides = lambda fn: fn
-      |stub.Table = pd.DataFrame
-      |stub.TableLike = object
-      |stub.Iterator = Iterator
-      |stub.Optional = Optional
-      |sys.modules["pytexera"] = stub
+      |$pytexeraTableStub
       |
       |def report(figures, page, failure=None):
       |    for figure in figures:

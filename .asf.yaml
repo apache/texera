@@ -151,16 +151,22 @@ github:
               - context: Backport Approvals
 
     - name: "Default Branch Protection"
-      type: branch
-      branches:
-        includes:
-          - "~DEFAULT_BRANCH"
-          - "release/*"
-        excludes: []
-      bypass_teams:
-        - "root" # apache/root — ASF Infra team
-      restrict_deletion: true
-      restrict_force_push: true
+      target: branch
+      enforcement: active
+      conditions:
+        ref_name:
+          include:
+            - "~DEFAULT_BRANCH"
+            - "refs/heads/release/*"
+          exclude: []
+      bypass_actors:
+        # apache/root — ASF Infra team.
+        - actor_id: 118420
+          actor_type: Team
+          bypass_mode: always
+      rules:
+        - type: deletion
+        - type: non_fast_forward
 
     # Restrict who can create branches: everything is blocked except the
     # allowlisted prefixes below (main, release/*, backport/*, gh-pages).

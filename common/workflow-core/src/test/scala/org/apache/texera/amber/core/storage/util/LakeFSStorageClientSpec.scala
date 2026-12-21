@@ -27,6 +27,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
 
+import java.io.ByteArrayInputStream
 import java.net.{InetSocketAddress, URLDecoder}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
@@ -65,16 +66,20 @@ private object LakeFSStubServer {
   * The stub is deliberately *not* a way to test the SDK's URL templates. What it pins is the set of
   * choices this class makes on top of the SDK and that nothing else can observe:
   *
-  *   - which ref each call targets — several methods hard-code the `main` branch
-  *     (`deleteObject`, `resetObjectUploadOrDeletion`, the multipart calls) while their siblings
-  *     take a caller-supplied branch (`createCommit`) or a commit hash (`getFileSize`,
-  *     `getFilePresignedUrl`, `getFileFromRepo`); mixing them up is silent and destructive;
+  *   - which ref each call targets — the calls that change the staging area work on the `main`
+  *     branch (`deleteObject`, `resetObjectUploadOrDeletion`, `createCommit`, the multipart calls)
+  *     while the reads take a version hash (`getFileSize`, `getFilePresignedUrl`,
+  *     `getFileFromRepo`); mixing them up is silent and destructive;
   *   - the `fetchAllPages` loop — cursor threading and page accumulation, which a live server can
   *     only exercise past 1000 objects;
   *   - `retrieveVersionsOfRepository`'s newest-commit-first ordering, which a live server hides
   *     because it already returns commits newest-first;
-  *   - `completePresignedMultipartUploads`'s part sort, which a live server absorbs silently;
-  *   - which field of a stat response each getter returns.
+  *   - `completeMultipartUpload`'s part sort, which a live server absorbs silently;
+  *   - which field of a stat response each getter returns;
+  *   - how a failure is reported — as a [[VersionedFileStorageException]] carrying lakeFS's
+  *     status, with an abort of an upload the object store no longer has reported as 404;
+  *   - what `uploadPart` and `deleteRepo` send to the object store, which the stub also stands
+  *     in for.
   *
   * A stub is not just a convenience here: only against one can you assert that ZERO bytes left the
   * process (see the `initRepo` validation test). A live server can distinguish reject-before-send
@@ -99,13 +104,7 @@ class LakeFSStorageClientSpec
 
   import LakeFSStubServer._
 
-  /**
-    * Recorded requests, each paired with its request headers (keys lower-cased, since
-    * [[HttpExchange]] normalizes header capitalization). The headers ride alongside rather than
-    * inside [[StubRequest]] so that the two dozen `case StubRequest(method, path, query, body)`
-    * routes below keep their arity — only the `put` test reads them.
-    */
-  private val requests = new ConcurrentLinkedQueue[(StubRequest, Map[String, String])]()
+  private val requests = new ConcurrentLinkedQueue[StubRequest]()
 
   private val notStubbed: StubRequest => StubResponse =
     req => StubResponse(501, s"""{"message":"no stub route for ${req.method} ${req.path}"}""")
@@ -130,13 +129,9 @@ class LakeFSStorageClientSpec
         }.toMap)
         .getOrElse(Map.empty[String, String])
 
-      val headers = exchange.getRequestHeaders.asScala.map {
-        case (name, values) => name.toLowerCase -> values.asScala.mkString(",")
-      }.toMap
-
       val request =
         StubRequest(exchange.getRequestMethod, exchange.getRequestURI.getPath, query, body)
-      requests.add((request, headers))
+      requests.add(request)
 
       val response =
         try route(request)
@@ -168,6 +163,10 @@ class LakeFSStorageClientSpec
     // Must happen before anything forces LakeFSStorageClient.apiClient (a JVM-wide lazy val).
     // Nothing above this line touches the client, and no other suite shares this forked JVM.
     StorageConfig.lakefsEndpoint = s"http://127.0.0.1:${server.getAddress.getPort}/api/v1"
+    // The stub is the object store too: `uploadPart` and `deleteRepo` reach it through
+    // S3StorageClient, whose client is a JVM-wide lazy val as well. Left at its default it would
+    // send these tests' requests to whatever listens on the developer's S3 port.
+    StorageConfig.s3Endpoint = s"http://127.0.0.1:${server.getAddress.getPort}"
   }
 
   override def afterAll(): Unit = {
@@ -187,10 +186,7 @@ class LakeFSStorageClientSpec
   private def stub(routes: PartialFunction[StubRequest, StubResponse]): Unit =
     route = req => routes.applyOrElse(req, notStubbed)
 
-  private def recorded: List[StubRequest] = requests.asScala.map(_._1).toList
-
-  /** Origin of the stub, for the calls that take a full URL rather than going through the SDK. */
-  private def stubBaseUrl: String = s"http://127.0.0.1:${server.getAddress.getPort}"
+  private def recorded: List[StubRequest] = requests.asScala.toList
 
   /**
     * True only for the FIRST request this test makes to `path`. Page-1 routes are guarded with it so
@@ -204,12 +200,6 @@ class LakeFSStorageClientSpec
   private def onlyRequest: StubRequest = {
     recorded should have size 1
     recorded.head
-  }
-
-  /** Headers of the single recorded request, keys lower-cased. */
-  private def onlyRequestHeaders: Map[String, String] = {
-    recorded should have size 1
-    requests.asScala.head._2
   }
 
   private val mapper = new ObjectMapper()
@@ -377,7 +367,7 @@ class LakeFSStorageClientSpec
         case StubRequest("POST", "/api/v1/repositories", _, _) =>
           StubResponse(201, repository(name))
       }
-      LakeFSStorageClient.initRepo(name).getId shouldEqual name
+      LakeFSStorageClient.initRepo(name)
       json(onlyRequest.body).get("name").asText() shouldEqual name
     }
   }
@@ -425,7 +415,11 @@ class LakeFSStorageClientSpec
     val objects = LakeFSStorageClient.retrieveObjectsOfVersion(repo, hash)
 
     // Page 2 is appended to page 1, in page order — not overwritten by the last page.
-    objects.map(_.getPath) shouldEqual List("a.txt", "b.txt", "c.txt")
+    objects shouldEqual List(
+      RepositoryFile("a.txt", 1L),
+      RepositoryFile("b.txt", 2L),
+      RepositoryFile("c.txt", 3L)
+    )
 
     recorded should have size 2
     // The first page is requested with no cursor; the second carries the cursor the first returned.
@@ -449,9 +443,10 @@ class LakeFSStorageClientSpec
         StubResponse(200, diffPage(hasMore = false, "", "staged/two.bin"))
     }
 
-    LakeFSStorageClient
-      .retrieveUncommittedObjects(repo)
-      .map(_.getPath) shouldEqual List("staged/one.bin", "staged/two.bin")
+    LakeFSStorageClient.retrieveUncommittedObjects(repo) shouldEqual List(
+      Diff("staged/one.bin", "object", Diff.Added, None),
+      Diff("staged/two.bin", "object", Diff.Added, None)
+    )
 
     // Uncommitted work only ever lives on the write branch, so the diff is pinned to main.
     recorded.map(_.path).distinct shouldEqual List(s"/api/v1/repositories/$repo/branches/main/diff")
@@ -462,10 +457,12 @@ class LakeFSStorageClientSpec
   // retrieveRepositorySize
   // ---------------------------------------------------------------------------------------------
 
-  "retrieveRepositorySize" should "sum every page of a given commit without reading the log" in {
+  "retrieveRepositorySize" should "sum every page of the newest commit" in {
     val repo = "texera-size"
     val hash = "commit-xyz"
     stub {
+      case StubRequest("GET", p, _, _) if p == s"/api/v1/repositories/$repo/refs/main/commits" =>
+        StubResponse(200, commitList(hash -> 100L))
       case StubRequest("GET", p, q, _)
           if p == s"/api/v1/repositories/$repo/refs/$hash/objects/ls" && !q.contains(
             "after"
@@ -477,12 +474,10 @@ class LakeFSStorageClientSpec
         StubResponse(200, objectPage(hasMore = false, "", "c" -> 5L))
     }
 
-    LakeFSStorageClient.retrieveRepositorySize(repo, hash) shouldEqual 35L
-    // An explicit hash short-circuits the commit lookup entirely.
-    recorded.exists(_.path.endsWith("/commits")) shouldBe false
+    LakeFSStorageClient.retrieveRepositorySize(repo) shouldEqual 35L
   }
 
-  it should "measure the newest commit when no commit hash is given" in {
+  it should "measure the newest commit, not the first one listed" in {
     val repo = "texera-size-head"
     // Deliberately out of order, and with the newest neither first nor last in the response, so
     // neither `.head` nor `.last` of the raw list would pick it.
@@ -515,10 +510,10 @@ class LakeFSStorageClientSpec
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Presigned multipart uploads
+  // Multipart uploads
   // ---------------------------------------------------------------------------------------------
 
-  "initiatePresignedMultipartUploads" should "request the given part count on the main branch" in {
+  "initiateMultipartUpload" should "request the given part count on the main branch" in {
     val repo = "texera-mpu"
     val path = "data/big.bin"
     stub {
@@ -527,15 +522,14 @@ class LakeFSStorageClientSpec
         StubResponse(201, """{"upload_id":"upload-1","physical_address":"s3://bucket/phys"}""")
     }
 
-    val upload = LakeFSStorageClient.initiatePresignedMultipartUploads(repo, path, 7)
-    upload.getUploadId shouldEqual "upload-1"
-    upload.getPhysicalAddress shouldEqual "s3://bucket/phys"
+    LakeFSStorageClient.initiateMultipartUpload(repo, path, 7) shouldEqual
+      MultipartUpload("upload-1", "s3://bucket/phys")
 
     onlyRequest.query.get("parts") shouldBe Some("7")
     onlyRequest.query.get("path") shouldBe Some(path)
   }
 
-  "completePresignedMultipartUploads" should "send parts ordered by part number" in {
+  "completeMultipartUpload" should "send parts ordered by part number" in {
     val repo = "texera-mpu"
     val path = "data/big.bin"
     stub {
@@ -544,7 +538,7 @@ class LakeFSStorageClientSpec
         StubResponse(200, objectStats(path, 3L, "s3://bucket/phys"))
     }
 
-    val stats = LakeFSStorageClient.completePresignedMultipartUploads(
+    val file = LakeFSStorageClient.completeMultipartUpload(
       repo,
       path,
       "upload-1",
@@ -553,7 +547,7 @@ class LakeFSStorageClientSpec
       List(3 -> "etag-3", 1 -> "etag-1", 2 -> "etag-2"),
       "s3://bucket/phys"
     )
-    stats.getPath shouldEqual path
+    file shouldEqual RepositoryFile(path, 3L)
 
     val body = json(onlyRequest.body)
     val parts = body.get("parts").elements().asScala.toList
@@ -564,7 +558,7 @@ class LakeFSStorageClientSpec
     onlyRequest.query.get("path") shouldBe Some(path)
   }
 
-  "abortPresignedMultipartUploads" should "delete the upload and name its physical address" in {
+  "abortMultipartUpload" should "delete the upload and name its physical address" in {
     val repo = "texera-mpu"
     val path = "data/big.bin"
     stub {
@@ -573,7 +567,7 @@ class LakeFSStorageClientSpec
         StubResponse(204)
     }
 
-    LakeFSStorageClient.abortPresignedMultipartUploads(repo, path, "upload-1", "s3://bucket/phys")
+    LakeFSStorageClient.abortMultipartUpload(repo, path, "upload-1", "s3://bucket/phys")
 
     // lakeFS needs the physical address to clean up the backing object; omitting it leaks the
     // multipart parts in the bucket.
@@ -581,82 +575,91 @@ class LakeFSStorageClientSpec
     onlyRequest.query.get("path") shouldBe Some(path)
   }
 
-  // `put` is the middle step of the presigned lifecycle. It bypasses the lakeFS SDK entirely and
-  // talks to the object store over a raw HttpURLConnection, so the stub stands in for the store.
-
-  "put" should "upload exactly the first `len` bytes and return the ETag with quotes stripped" in {
-    val partPath = "/presigned/part-1"
+  it should "report an upload the object store no longer has with status 404" in {
+    val repo = "texera-mpu"
     stub {
-      case StubRequest("PUT", p, _, _) if p == partPath =>
+      case StubRequest("DELETE", p, _, _)
+          if p == s"/api/v1/repositories/$repo/branches/main/staging/pmpu/upload-gone" =>
+        // What lakeFS answers when a spec-conforming store reports the upload gone: the store's
+        // NoSuchUpload wrapped in a 500 rather than passed through as a 404.
+        StubResponse(500, """{"message":"NoSuchUpload: The specified upload does not exist."}""")
+    }
+
+    val ex = intercept[VersionedFileStorageException] {
+      LakeFSStorageClient.abortMultipartUpload(repo, "data/big.bin", "upload-gone", "s3://b/phys")
+    }
+    // The cleanup job deletes the session row of an upload reported gone and retries any other
+    // failure, so this one must not read as a server error.
+    ex.status shouldEqual 404
+  }
+
+  it should "keep any other server error a server error" in {
+    val repo = "texera-mpu"
+    stub {
+      case StubRequest("DELETE", p, _, _)
+          if p == s"/api/v1/repositories/$repo/branches/main/staging/pmpu/upload-1" =>
+        StubResponse(500, """{"message":"connection refused"}""")
+    }
+
+    val ex = intercept[VersionedFileStorageException] {
+      LakeFSStorageClient.abortMultipartUpload(repo, "data/big.bin", "upload-1", "s3://b/phys")
+    }
+    // A store that is merely unreachable must stay an error, or the cleanup job would drop the
+    // session row of an upload that still holds its parts.
+    ex.status shouldEqual 500
+  }
+
+  it should "keep the 404 lakeFS gives for an upload it has no record of" in {
+    val repo = "texera-mpu"
+    stub {
+      case StubRequest("DELETE", p, _, _)
+          if p == s"/api/v1/repositories/$repo/branches/main/staging/pmpu/upload-unknown" =>
+        StubResponse(404, """{"message":"not found"}""")
+    }
+
+    val ex = intercept[VersionedFileStorageException] {
+      LakeFSStorageClient.abortMultipartUpload(repo, "data/big.bin", "upload-unknown", "s3://b/p")
+    }
+    ex.status shouldEqual 404
+  }
+
+  // `uploadPart` is the middle step of the multipart lifecycle. It bypasses lakeFS and writes to
+  // the object store at the upload's physical address, so the stub stands in for the store.
+
+  "uploadPart" should "send the part to the bucket and key of the physical address" in {
+    stub {
+      case StubRequest("PUT", "/bucket/data/phys", _, _) =>
         // Object stores return the ETag quoted; callers feed it straight into the completion
         // body, where lakeFS rejects a quoted value.
         StubResponse(200, headers = Map("ETag" -> "\"d41d8cd98f00b204e9800998ecf8427e\""))
     }
 
-    // A buffer longer than the part: the last part of a multipart upload is a partially-filled
-    // read buffer, and uploading its stale tail corrupts the assembled object.
-    val etag = LakeFSStorageClient.put("abcdefgh".getBytes(UTF_8), 5, s"$stubBaseUrl$partPath", 1)
+    val etag = LakeFSStorageClient.uploadPart(
+      "upload-1",
+      "s3://bucket/data/phys",
+      2,
+      new ByteArrayInputStream("abcde".getBytes(UTF_8)),
+      5L
+    )
 
     etag shouldEqual "d41d8cd98f00b204e9800998ecf8427e"
-    onlyRequest.method shouldEqual "PUT"
-    onlyRequest.body shouldEqual "abcde"
-    // The part must be framed with a Content-Length, not chunked: a presigned S3/GCS PUT is signed
-    // for a known length and answers `Transfer-Encoding: chunked` with SignatureDoesNotMatch or
-    // 501, while a loopback stub de-chunks the body and notices nothing.
-    //
-    // This pins the *framing*, not the streaming: the JDK's default buffered mode also computes a
-    // Content-Length for a body this small, so dropping the streaming-mode call altogether is
-    // indistinguishable over a stub. Only the real gain of streaming — not holding the part in the
-    // heap — is unobservable here, and that is a memory property, not a wire one.
-    onlyRequestHeaders.get("content-length") shouldBe Some("5")
-    onlyRequestHeaders.get("transfer-encoding") shouldBe None
+    // The upload id and part number are what tie these bytes to the upload lakeFS started; a
+    // part sent under another number assembles the file in the wrong order.
+    onlyRequest.query.get("uploadId") shouldBe Some("upload-1")
+    onlyRequest.query.get("partNumber") shouldBe Some("2")
   }
 
-  it should "treat both 200 and 201 as a successful part upload" in {
-    // S3 answers a part PUT with 200, other object stores with 201. Accepting only one would
-    // abort an otherwise-complete multipart upload against half the supported backends.
-    Seq(200 -> "etag-from-200", 201 -> "etag-from-201").foreach {
-      case (status, etag) =>
-        requests.clear()
-        val partPath = s"/presigned/part-ok-$status"
-        stub {
-          case StubRequest("PUT", p, _, _) if p == partPath =>
-            StubResponse(status, headers = Map("ETag" -> etag))
-        }
-
-        withClue(s"HTTP $status: ") {
-          LakeFSStorageClient.put(
-            "x".getBytes(UTF_8),
-            1,
-            s"$stubBaseUrl$partPath",
-            2
-          ) shouldEqual etag
-        }
+  it should "reject an address that is not a physical address without sending anything" in {
+    intercept[IllegalArgumentException] {
+      LakeFSStorageClient.uploadPart(
+        "upload-1",
+        "BAD",
+        1,
+        new ByteArrayInputStream(Array.emptyByteArray),
+        0L
+      )
     }
-  }
-
-  it should "name the part and the status when the object store rejects the upload" in {
-    // 403 is the live failure: an expired or mis-signed URL. 204 and 307 are the shape check — the
-    // guard has to stay "exactly 200 or 201" rather than widen to "4xx and worse", because neither
-    // of those two carries an ETag: accepting one books a part that was never stored, and the
-    // completion call then either NPEs on the missing ETag or assembles an object with a hole in it.
-    // 307 in particular is what an S3 region/endpoint mismatch answers.
-    Seq(403, 204, 307).foreach { status =>
-      requests.clear()
-      val partPath = s"/presigned/part-$status"
-      stub {
-        case StubRequest("PUT", p, _, _) if p == partPath => StubResponse(status)
-      }
-
-      val ex = intercept[RuntimeException] {
-        LakeFSStorageClient.put("x".getBytes(UTF_8), 1, s"$stubBaseUrl$partPath", 4)
-      }
-      // A multipart upload fails one part at a time; without the part number and the status in the
-      // message there is nothing in the log to say which part failed or whether it is retryable.
-      withClue(s"HTTP $status: ") {
-        ex.getMessage shouldEqual s"Part 4 upload failed (HTTP $status)"
-      }
-    }
+    recorded shouldBe empty
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -679,17 +682,17 @@ class LakeFSStorageClientSpec
     body.get("path").asText() shouldEqual "staged/one.bin"
   }
 
-  "createCommit" should "commit on the caller-supplied branch" in {
+  "createCommit" should "commit on the main branch and return the commit id" in {
     val repo = "texera-commit"
     stub {
       case StubRequest("POST", p, _, _)
-          if p == s"/api/v1/repositories/$repo/branches/feature-x/commits" =>
+          if p == s"/api/v1/repositories/$repo/branches/main/commits" =>
         StubResponse(201, commit("commit-1"))
     }
 
-    // Unlike the other mutating calls in this class, createCommit is branch-parameterised; falling
-    // back to the hard-coded main branch would commit to the wrong place.
-    LakeFSStorageClient.createCommit(repo, "feature-x", "a message").getId shouldEqual "commit-1"
+    // The commit id is the version hash callers store; the staged files it turns into a version
+    // are the ones on main, where every upload and deletion of this class lands.
+    LakeFSStorageClient.createCommit(repo, "a message") shouldEqual "commit-1"
     json(onlyRequest.body).get("message").asText() shouldEqual "a message"
   }
 
@@ -705,44 +708,82 @@ class LakeFSStorageClientSpec
     onlyRequest.query.get("path") shouldBe Some("staged/one.bin")
   }
 
-  "withRepoRollback" should "return the body's result and send nothing when the body succeeds" in {
-    LakeFSStorageClient.withRepoRollback("texera-rollback-ok")(42) shouldBe 42
-    recorded shouldBe empty
-  }
-
-  it should "delete the repository and rethrow when the body fails" in {
-    val repo = "texera-rollback-fail"
+  "deleteRepo" should "delete the repository and then the objects it kept in the bucket" in {
+    val repo = "texera-delete-repo"
+    val bucket = s"/${StorageConfig.lakefsBucketName}"
+    val listing =
+      s"""<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+         |<Name>${StorageConfig.lakefsBucketName}</Name><Prefix>$repo/</Prefix>
+         |<KeyCount>1</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>
+         |<Contents><Key>$repo/dummy</Key><Size>1</Size></Contents>
+         |</ListBucketResult>""".stripMargin
     stub {
       case StubRequest("DELETE", p, _, _) if p == s"/api/v1/repositories/$repo" => StubResponse(204)
+      case StubRequest("GET", p, q, _) if p.stripSuffix("/") == bucket && q.contains("list-type") =>
+        StubResponse(200, listing)
+      case StubRequest("POST", p, q, _) if p.stripSuffix("/") == bucket && q.contains("delete") =>
+        StubResponse(200, """<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>""")
     }
 
-    val ex = intercept[IllegalStateException] {
-      LakeFSStorageClient.withRepoRollback(repo)(throw new IllegalStateException("insert failed"))
-    }
-    ex.getMessage shouldBe "insert failed"
-    onlyRequest.method shouldBe "DELETE"
+    LakeFSStorageClient.deleteRepo(repo)
+
+    // lakeFS drops its record of the repository and leaves the storage namespace as it was, so
+    // without the second step a deleted dataset's files stay in the bucket for good.
+    recorded.head.method -> recorded.head.path shouldEqual "DELETE" -> s"/api/v1/repositories/$repo"
+    val bucketRequests = recorded.tail
+    // Only this repository's prefix, on a path boundary: "repo/" must not match "repo-2/...".
+    bucketRequests.filter(_.method == "GET").map(_.query.get("prefix")).distinct shouldEqual
+      List(Some(s"$repo/"))
+    bucketRequests.last.method shouldEqual "POST"
+    bucketRequests.last.body should include(s"<Key>$repo/dummy</Key>")
   }
 
-  it should "still rethrow the body's failure when the delete fails too" in {
-    val repo = "texera-rollback-delete-fails"
+  it should "delete nothing from the bucket when the repository left no objects there" in {
+    val repo = "texera-empty-repo"
+    val bucket = s"/${StorageConfig.lakefsBucketName}"
+    val emptyListing =
+      s"""<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+         |<Name>${StorageConfig.lakefsBucketName}</Name><Prefix>$repo/</Prefix>
+         |<KeyCount>0</KeyCount><MaxKeys>1</MaxKeys><IsTruncated>false</IsTruncated>
+         |</ListBucketResult>""".stripMargin
     stub {
-      case StubRequest("DELETE", p, _, _) if p == s"/api/v1/repositories/$repo" =>
-        StubResponse(500, """{"message":"boom"}""")
+      case StubRequest("DELETE", p, _, _) if p == s"/api/v1/repositories/$repo" => StubResponse(204)
+      case StubRequest("GET", p, q, _) if p.stripSuffix("/") == bucket && q.contains("list-type") =>
+        StubResponse(200, emptyListing)
     }
 
-    val ex = intercept[IllegalStateException] {
-      LakeFSStorageClient.withRepoRollback(repo)(throw new IllegalStateException("insert failed"))
-    }
-    ex.getMessage shouldBe "insert failed"
-    ex.getSuppressed should have length 1
+    LakeFSStorageClient.deleteRepo(repo)
+
+    recorded.head.method -> recorded.head.path shouldEqual "DELETE" -> s"/api/v1/repositories/$repo"
+    // The bucket is only listed: with no object under the prefix there is no delete to send.
+    recorded.tail.map(_.method).distinct shouldEqual List("GET")
   }
+
+  // `withRepoRollback` is defined on the trait and covered by `VersionedFileStorageClientSpec`.
 
   // Left uncovered on purpose:
-  //   - `deleteRepo` is a one-line passthrough with no choice of its own to assert, so a test
-  //     could only restate its body;
   //   - `removeFileFromRepo` and `retrieveFileContent` have no caller anywhere in the repo, and
   //     `withCreateVersion` only has one in `file-service`'s DatasetResourceSpec — testing them
   //     here would make dead code harder to delete.
+
+  // ---------------------------------------------------------------------------------------------
+  // Failures
+  // ---------------------------------------------------------------------------------------------
+
+  "a request lakeFS rejects" should "be thrown as the storage's exception with lakeFS's status" in {
+    val repo = "texera-missing"
+    stub {
+      case StubRequest("GET", p, _, _) if p == s"/api/v1/repositories/$repo/branches/main/diff" =>
+        StubResponse(404, """{"message":"repository not found"}""")
+    }
+
+    val ex = intercept[VersionedFileStorageException] {
+      LakeFSStorageClient.retrieveUncommittedObjects(repo)
+    }
+    // Callers map this status to an HTTP response; none of them may see the SDK's own type.
+    ex.status shouldEqual 404
+    ex.getCause shouldBe a[io.lakefs.clients.sdk.ApiException]
+  }
 
   // ---------------------------------------------------------------------------------------------
   // Read-side getters
@@ -813,5 +854,19 @@ class LakeFSStorageClientSpec
     // The retry wrapper must not re-probe a server that answered; FileService calls this on
     // startup, and an unconditional retry would add seconds to every boot.
     onlyRequest.path shouldEqual "/api/v1/healthcheck"
+  }
+
+  it should "probe again when a probe fails" in {
+    stub {
+      // `recorded` already counts the probe being answered, so the first two fail.
+      case StubRequest("GET", "/api/v1/healthcheck", _, _) if recorded.size <= 2 =>
+        StubResponse(503)
+      case StubRequest("GET", "/api/v1/healthcheck", _, _) => StubResponse(204)
+    }
+
+    LakeFSStorageClient.healthCheck()
+
+    // A lakeFS that is still starting fails its first probes; FileService must wait for it.
+    recorded.map(_.path) shouldEqual List.fill(3)("/api/v1/healthcheck")
   }
 }

@@ -191,8 +191,9 @@ Examples:
           );
         }
 
-        if (context?.metadataStore && args.properties) {
-          const validation = context.metadataStore.validateOperatorProperties(args.operatorType, args.properties);
+        let properties = args.properties;
+        if (context?.metadataStore && properties) {
+          const validation = context.metadataStore.validateOperatorProperties(args.operatorType, properties);
           if (!validation.isValid) {
             const compactSchema = context.metadataStore.getCompactSchema(args.operatorType);
             const schemaStr = compactSchema ? ` Expected: ${formatCompactSchemaForError(compactSchema)}.` : "";
@@ -200,6 +201,7 @@ Examples:
               `Invalid properties for "${args.operatorType}": ${formatValidationErrors(validation)}.${schemaStr} ${inputInfo}`
             );
           }
+          properties = validation.properties;
         }
 
         if (!workflowUtil) {
@@ -223,7 +225,7 @@ Examples:
         operator = {
           ...operator,
           operatorID: args.operatorId,
-          operatorProperties: { ...operator.operatorProperties, ...args.properties },
+          operatorProperties: { ...operator.operatorProperties, ...properties },
         };
 
         const resolved = resolveInputLinks(
@@ -310,8 +312,9 @@ Examples:
         const operator = workflowState.getOperator(args.operatorId);
         if (!operator) return createErrorResult(`Operator ${args.operatorId} not found. ${inputInfo}`);
 
-        if (args.properties && context?.metadataStore) {
-          const mergedProperties = { ...operator.operatorProperties, ...args.properties };
+        let properties = args.properties;
+        if (properties && context?.metadataStore) {
+          const mergedProperties = { ...operator.operatorProperties, ...properties };
           const validation = context.metadataStore.validateOperatorProperties(operator.operatorType, mergedProperties);
           if (!validation.isValid) {
             const compactSchema = context.metadataStore.getCompactSchema(operator.operatorType);
@@ -320,6 +323,8 @@ Examples:
               `Invalid properties for "${operator.operatorType}": ${formatValidationErrors(validation)}.${schemaStr} ${inputInfo}`
             );
           }
+          // The merged properties with any missing defaults filled; existing values are never overwritten.
+          properties = validation.properties;
         }
 
         const resolved = resolveInputLinks(
@@ -334,8 +339,8 @@ Examples:
         const createdLinkPairs: { source: string; target: string }[] = [];
         const deletedLinkPairs: { source: string; target: string }[] = [];
 
-        if (args.properties) {
-          workflowState.updateOperatorProperties(args.operatorId, args.properties);
+        if (properties) {
+          workflowState.updateOperatorProperties(args.operatorId, properties);
         }
 
         if (args.summary) {
