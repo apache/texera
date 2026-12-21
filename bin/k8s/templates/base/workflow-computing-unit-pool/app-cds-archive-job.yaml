@@ -47,12 +47,19 @@ spec:
         - name: app-cds-trainer
           image: {{ $image }}
           imagePullPolicy: {{ .Values.texeraImages.pullPolicy }}
+          # Records the classes a training run loads, then dumps them into a static archive.
+          # Lambda proxy classes are left out: archiving them crashes the JDK 17 VM.
+          # The dump goes through the same launcher, so it uses the classpath the units use,
+          # and the JVM exits once the dump is done.
           # Written aside and moved into place, so a unit never maps a half-written archive.
           command:
             - sh
             - -c
             - >-
-              JAVA_OPTS="-XX:ArchiveClassesAtExit=/app-cds/computing-unit.jsa.tmp" bin/app-cds-trainer
+              JAVA_OPTS="-XX:DumpLoadedClassList=/tmp/classes.lst" bin/app-cds-trainer
+              && grep -v '^@lambda-proxy' /tmp/classes.lst > /tmp/classes-no-lambda.lst
+              && JAVA_OPTS="-Xshare:dump -XX:SharedClassListFile=/tmp/classes-no-lambda.lst
+              -XX:SharedArchiveFile=/app-cds/computing-unit.jsa.tmp" bin/app-cds-trainer
               && mv -f /app-cds/computing-unit.jsa.tmp /app-cds/computing-unit.jsa
               || { rm -f /app-cds/computing-unit.jsa.tmp; exit 1; }
           env:

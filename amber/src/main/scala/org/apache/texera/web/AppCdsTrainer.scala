@@ -41,8 +41,8 @@ import java.nio.file.Files
 
 /**
   * Runs one small workflow in this JVM and exits, so that a JVM started with
-  * `-XX:ArchiveClassesAtExit` writes an AppCDS archive of the classes a computing
-  * unit's first run loads. Needs only the storage a computing unit uses, not the
+  * `-XX:DumpLoadedClassList` records the classes a computing unit's first run loads,
+  * for an AppCDS archive. Needs only the storage a computing unit uses, not the
   * database or the web server.
   */
 object AppCdsTrainer extends LazyLogging {
@@ -97,7 +97,11 @@ object AppCdsTrainer extends LazyLogging {
       if (evt.state == COMPLETED) completed.updateIfEmpty(Return(()))
     )
     try {
-      Await.result(client.coordinatorInterface.startWorkflow(EmptyRequest(), ()))
+      // Bounded, so a workflow that fails to start ends the Job instead of hanging it.
+      Await.result(
+        client.coordinatorInterface.startWorkflow(EmptyRequest(), ()),
+        Duration.fromMinutes(5)
+      )
       Await.result(completed, Duration.fromMinutes(5))
       logger.info("AppCDS training run completed")
     } finally {
