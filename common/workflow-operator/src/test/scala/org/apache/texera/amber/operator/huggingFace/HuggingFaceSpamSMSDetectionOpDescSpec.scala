@@ -149,6 +149,6 @@ class HuggingFaceSpamSMSDetectionOpDescSpec extends PretrainedOpDescSpecSupport 
 
   "HuggingFaceSpamSMSDetectionOpDesc (class-level)" should
     "carry @JsonSchemaInject restricting `attribute` to STRING columns" in {
-    assertAttributeRules(classOf[HuggingFaceSpamSMSDetectionOpDesc], "attribute", "string")
+    assertAttributeRules(classOf[HuggingFaceSpamSMSDetectionOpDesc], "attribute" -> Set("string"))
   }
 }

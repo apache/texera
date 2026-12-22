@@ -175,13 +175,11 @@ class HuggingFaceIrisLogisticRegressionOpDescSpec extends PretrainedOpDescSpecSu
 
   "HuggingFaceIrisLogisticRegressionOpDesc (class-level)" should
     "carry @JsonSchemaInject restricting both petal columns to numeric attributes" in {
+    val numeric = Set("integer", "long", "double")
     assertAttributeRules(
       classOf[HuggingFaceIrisLogisticRegressionOpDesc],
-      "petalLengthCmAttribute",
-      "petalWidthCmAttribute",
-      "integer",
-      "long",
-      "double"
+      "petalLengthCmAttribute" -> numeric,
+      "petalWidthCmAttribute" -> numeric
     )
   }
 }

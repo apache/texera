@@ -180,6 +180,6 @@ class HuggingFaceSentimentAnalysisOpDescSpec extends PretrainedOpDescSpecSupport
 
   "HuggingFaceSentimentAnalysisOpDesc (class-level)" should
     "carry @JsonSchemaInject restricting `attribute` to STRING columns" in {
-    assertAttributeRules(classOf[HuggingFaceSentimentAnalysisOpDesc], "attribute", "string")
+    assertAttributeRules(classOf[HuggingFaceSentimentAnalysisOpDesc], "attribute" -> Set("string"))
   }
 }

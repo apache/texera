@@ -27,6 +27,9 @@ import org.apache.texera.amber.operator.{
   OperatorDescSpec,
   PythonOperatorDescriptor
 }
+import org.apache.texera.amber.util.JSONUtils.objectMapper
+
+import scala.jdk.CollectionConverters._
 
 /** The base of the specs of the four pretrained-model Hugging Face operators (Iris
   * Logistic Regression, Sentiment Analysis, Spam Detection and Text Summarization),
@@ -74,19 +77,23 @@ private[huggingFace] abstract class PretrainedOpDescSpecSupport
     val guard = code.linesIterator
       .find(_.contains(marker))
       .getOrElse(fail(s"the code no longer guards an empty text cell with $marker"))
-    guard should include("strip()")
+    guard should include(s"$variable.strip()")
     code should include("import pandas as pd")
+    code should include(before)
     code.indexOf(marker) should be < code.indexOf(before)
   }
 
-  /** Fails unless `operator` carries a `@JsonSchemaInject` whose JSON contains
-    * `attributeTypeRules` and every one of `tokens`.
+  /** Fails unless `operator` carries a `@JsonSchemaInject` whose `attributeTypeRules`
+    * name exactly the properties in `rules`, each with exactly its attribute types.
     */
-  protected def assertAttributeRules(operator: Class[_], tokens: String*): Unit = {
+  protected def assertAttributeRules(operator: Class[_], rules: (String, Set[String])*): Unit = {
     val annotation = operator.getAnnotation(classOf[JsonSchemaInject])
     annotation should not be null
-    val payload = annotation.json
-    payload should include("attributeTypeRules")
-    tokens.foreach(token => payload should include(token))
+    val node = objectMapper.readTree(annotation.json).path("attributeTypeRules")
+    node.fieldNames().asScala.toSet shouldBe rules.map(_._1).toSet
+    rules.foreach {
+      case (property, types) =>
+        node.path(property).path("enum").elements().asScala.map(_.asText()).toSet shouldBe types
+    }
   }
 }

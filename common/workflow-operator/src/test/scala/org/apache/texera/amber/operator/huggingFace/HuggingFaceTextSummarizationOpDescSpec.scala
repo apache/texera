@@ -145,6 +145,6 @@ class HuggingFaceTextSummarizationOpDescSpec extends PretrainedOpDescSpecSupport
 
   "HuggingFaceTextSummarizationOpDesc (class-level)" should
     "carry @JsonSchemaInject restricting `attribute` to STRING columns" in {
-    assertAttributeRules(classOf[HuggingFaceTextSummarizationOpDesc], "attribute", "string")
+    assertAttributeRules(classOf[HuggingFaceTextSummarizationOpDesc], "attribute" -> Set("string"))
   }
 }
