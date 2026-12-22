@@ -258,7 +258,7 @@ Python packages:
   - h11==0.16.0
   - h2==4.4.1
   - hpack==4.2.0
-  - hyperframe==6.2.0
+  - hyperframe==6.2.1
   - jmespath==1.1.0
   - loguru==0.7.3
   - markdown-it-py==4.4.0
@@ -328,7 +328,7 @@ Python packages:
   - imageio==2.39.0
   - praw==7.6.1
   - prawcore==2.4.0
-  - pygments==2.21.0
+  - pygments==2.21.1
   - update-checker==1.0.1
   - wrapt==2.5.2
 
