@@ -17,6 +17,7 @@
 
 package org.apache.texera.auth.util
 
+import org.apache.texera.config.ComputingUnitConfig
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
@@ -33,12 +34,25 @@ object ComputingUnitAccess {
       .getInstance()
       .createDSLContext()
 
-  def getComputingUnitAccess(cuid: Integer, uid: Integer): PrivilegeEnum = {
+  /** While sharing is disabled only the owner has access; grants are kept but not honored. */
+  def getComputingUnitAccess(
+      cuid: Integer,
+      uid: Integer,
+      sharingEnabled: Boolean = ComputingUnitConfig.sharingComputingUnitEnabled
+  ): PrivilegeEnum = {
     val workflowComputingUnitDao = new WorkflowComputingUnitDao(context.configuration())
     val unit = workflowComputingUnitDao.fetchOneByCuid(cuid)
 
+    if (unit == null) {
+      return PrivilegeEnum.NONE // no such unit
+    }
+
     if (unit.getUid.equals(uid)) {
       return PrivilegeEnum.WRITE // owner has write access
+    }
+
+    if (!sharingEnabled) {
+      return PrivilegeEnum.NONE
     }
 
     val computingUnitUserAccessDao = new ComputingUnitUserAccessDao(context.configuration())
