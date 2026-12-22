@@ -17,7 +17,8 @@
  * under the License.
  */
 
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 import { apiRequests, fakeApi, fakeFetch } from "@/testing/fake-api";
 import { openApp, withBase } from "@/testing/open-app";
@@ -26,6 +27,8 @@ import { signIn } from "@/testing/sign-in";
 const sentPaths = () => apiRequests().map(request => request.path);
 
 const startPageText = "Welcome to the experimental React UI.";
+
+const favicon = () => document.querySelector("link[rel=icon]");
 
 describe("the root route", () => {
   it("shows a page only once the configuration has been loaded", async () => {
@@ -46,6 +49,32 @@ describe("the root route", () => {
     answerGuiConfig();
 
     expect(await screen.findByText(startPageText)).toBeVisible();
+  });
+
+  it("gives the page the favicon of the public settings", async () => {
+    openApp("/");
+
+    await screen.findByText(startPageText);
+    expect(favicon()).toHaveAttribute("href", `${window.location.origin}/assets/logos/favicon-32x32.png`);
+  });
+
+  it("gives the page no icon when no favicon is set", async () => {
+    fakeApi({ "GET /config/settings/public": { favicon: "" } });
+    openApp("/");
+
+    await screen.findByText(startPageText);
+    expect(favicon()).toBeNull();
+  });
+
+  it("shows the toasts that a page raises", async () => {
+    openApp("/");
+
+    await screen.findByText(startPageText);
+    act(() => {
+      toast.success("The workflow is saved.");
+    });
+
+    expect(await screen.findByText("The workflow is saved.")).toBeVisible();
   });
 
   it("shows why a page could not be loaded", async () => {

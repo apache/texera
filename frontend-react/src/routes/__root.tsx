@@ -17,12 +17,13 @@
  * under the License.
  */
 
-import { createRootRouteWithContext, type ErrorComponentProps, Link } from "@tanstack/react-router";
+import { createRootRouteWithContext, type ErrorComponentProps, Link, Outlet } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Toaster } from "@/components/ui/sonner";
 import { loadGuiConfig } from "@/lib/gui-config";
-import { loadPublicSettings } from "@/lib/public-settings";
+import { loadPublicSettings, usePublicSettings } from "@/lib/public-settings";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   // Every page waits for the configuration, as the Angular app does before it starts, and for the public
@@ -30,9 +31,28 @@ export const Route = createRootRouteWithContext<RouterContext>()({
   loader: async ({ context: { queryClient } }) => {
     await Promise.all([loadGuiConfig(queryClient), loadPublicSettings(queryClient)]);
   },
+  component: Root,
   notFoundComponent: NotFoundPage,
   errorComponent: ErrorPage,
 });
+
+/** What every page has: the favicon of the public settings, and the toasts that a page raises with toast(). */
+function Root() {
+  const { favicon } = usePublicSettings();
+  return (
+    <>
+      {/* React puts this element in the head of the document. */}
+      {favicon && (
+        <link
+          rel="icon"
+          href={favicon}
+        />
+      )}
+      <Outlet />
+      <Toaster position="top-center" />
+    </>
+  );
+}
 
 function NotFoundPage() {
   return (

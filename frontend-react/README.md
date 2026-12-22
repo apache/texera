@@ -100,6 +100,7 @@ function DatasetsPage() {
 - **Pages that need a sign-in.** A page in `src/routes/user/` needs a signed-in user, and a page in `src/routes/admin/` needs an admin, as in the Angular frontend. `route.tsx` in each folder checks before the page loads. It sends anyone else to the Angular frontend: to the login page, or, for `/admin`, to the workflows page.
 - **Shared code.** Code that more than one page uses goes in `src/lib/`. Import it with `@/`, as in `import { useSession } from "@/lib/session"`.
 - **Styles.** Style the page with Tailwind classes and shadcn/ui components. See [Style a page](#style-a-page).
+- **Messages.** Show a short message, such as the result of a save, with `toast()` from `sonner`: `toast.success("Dataset saved.")` or `toast.error(...)`. It shows at the top of the page.
 - **License.** Every new file starts with the license header. Copy it from a file next to it.
 
 For addresses with more parts, such as `/datasets/123`, see TanStack Router's [file naming](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing).
@@ -256,7 +257,7 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `index.html`                     | The page the browser loads. It starts `src/main.tsx`.                                                               |
 | `src/main.tsx`                   | Starts the app.                                                                                                     |
 | `src/app/router.tsx`             | Creates the router and the cache for backend data.                                                                  |
-| `src/routes/__root.tsx`          | The parent of all pages. Loads the site config. Holds the error page and the "page not found" page.                 |
+| `src/routes/__root.tsx`          | The parent of all pages. Loads the site config. Shows the favicon, toasts, the error page and "page not found".     |
 | `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
 | `src/routes/user/route.tsx`      | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                      |
 | `src/routes/user/$.tsx`          | Every address under `/user` that has no page in React. Opens the same address in the Angular frontend.              |
