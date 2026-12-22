@@ -1071,10 +1071,11 @@ object TransformVerificationRunner {
 
   /** The copy of `opDesc` that [[runVariant]] and [[runExpectingRefusal]] run Path A
     * on. Path A's getPhysicalPlan/getPhysicalOp may mutate the OpDesc in place:
-    * AggregateOpDesc rewrites its `aggregations` to the final stage (COUNT→SUM) via
-    * getFinal. An isolated deep copy (the same JSON round-trip the executor itself
-    * uses) keeps the shared instance pristine for Path B, whose
-    * generateStandaloneCode reads the original fields directly.
+    * AggregateOpDesc, for one, sets its `aggregations` to the final stage's
+    * (COUNT→SUM) while it compiles, and restores them after. An isolated deep copy
+    * (the same JSON round-trip the executor itself uses) keeps the shared instance
+    * pristine for Path B, whose generateStandaloneCode reads the original fields
+    * directly.
     */
   private def copyForPathA(opClass: Class[_ <: LogicalOp], opDesc: LogicalOp): LogicalOp =
     objectMapper
