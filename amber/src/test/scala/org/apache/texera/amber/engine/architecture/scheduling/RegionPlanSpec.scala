@@ -468,4 +468,28 @@ class RegionPlanSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
       assert(pos(edge.fromRegionId) < pos(edge.toRegionId))
     }
   }
+
+  it should "leave a skip region out of a loop's iteration, so no barrier starts at it" in {
+    // Loop Start -> body -> Loop End -> report, and body -> side, whose saved result is reused: the
+    // skip region holding side has no region links, and Loop End's consumer waits on nothing in it.
+    val start = loopStart(0, "start")
+    val body = region(1, "body")
+    val end = loopEnd(2, "end")
+    val report = region(3, "report")
+    val side = region(4, "side").copy(skipped = true)
+    val plan = RegionPlan(
+      Set(start, body, end, report, side),
+      Seq(start -> body, body -> end, end -> report).map {
+        case (from, to) => RegionLink(from.id, to.id)
+      }.toSet
+    )
+    val physical = PhysicalPlan(
+      plan.regions.flatMap(_.getOperators),
+      Set(link("start", "body"), link("body", "end"), link("end", "report"), link("body", "side"))
+    )
+
+    val loops = plan.loopIterations(physical.loops)
+    assert(loops == List(iteration(start, Set(end), Set(start, body, end))))
+    assert(plan.withLoopBarriers(loops) == plan)
+  }
 }

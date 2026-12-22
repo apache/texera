@@ -319,4 +319,31 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
       )
     }
   }
+
+  it should "schedule Loop End's consumer when a skip region holds a side branch of the loop" in {
+    val start = region(0, "start").copy(physicalOps = Set(op("start").copy(isLoopStart = true)))
+    val body = region(1, "body")
+    val end = region(2, "end").copy(physicalOps = Set(op("end").copy(isLoopEnd = true)))
+    val report = region(3, "report")
+    val side = region(4, "side").copy(skipped = true)
+    val plan = RegionPlan(
+      Set(start, body, end, report, side),
+      Seq(start -> body, body -> end, end -> report).map {
+        case (from, to) => RegionLink(from.id, to.id)
+      }.toSet
+    )
+    // The skip region has no region links, but the physical plan still links body to side.
+    val physical = PhysicalPlan(
+      plan.regions.flatMap(_.getOperators),
+      Set(link("start", "body"), link("body", "end"), link("end", "report"), link("body", "side"))
+    )
+    val generator = new ScheduleGenerator(new WorkflowContext(), physical) {
+      override def generate(): (Schedule, PhysicalPlan) = (Schedule(Map.empty), physicalPlan)
+    }
+
+    val schedule = generator.generateScheduleFromRegionPlan(plan)
+    assert(schedule.levelSets(0) == Set(side))
+    assert(schedule.getRegions.toSet == plan.regions)
+    assert(schedule.loopMembers.values.flatten.toSet == Set(start.id, body.id, end.id))
+  }
 }
