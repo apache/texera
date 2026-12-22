@@ -53,8 +53,8 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   private def assertThrowsIOExceptionWhenClosed(operation: LargeBinaryInputStream => Unit): Unit = {
-    val largeBinary = createTestObject(s"test/closed-${Random.nextInt()}.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
+    val stream =
+      new LargeBinaryInputStream(createTestObject(s"test/closed-${Random.nextInt()}.txt", "data"))
     stream.close()
     val exception = intercept[IOException](operation(stream))
     assert(exception.getMessage.contains("Stream is closed"))
@@ -69,14 +69,12 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   test("constructor should accept valid LargeBinary") {
-    val largeBinary = createTestObject("test/valid.txt", "test data")
-    withStream(largeBinary) { _ => }
+    withStream(createTestObject("test/valid.txt", "test data")) { _ => }
   }
 
   // read() Tests
   test("read() should read single bytes correctly") {
-    val largeBinary = createTestObject("test/single-byte.txt", "Hello")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/single-byte.txt", "Hello")) { stream =>
       assert(stream.read() == 'H'.toByte)
       assert(stream.read() == 'e'.toByte)
       assert(stream.read() == 'l'.toByte)
@@ -87,8 +85,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   test("read() should return -1 for empty object") {
-    val largeBinary = createTestObject("test/empty.txt", "")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/empty.txt", "")) { stream =>
       assert(stream.read() == -1)
     }
   }
@@ -96,8 +93,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   // read(byte[], int, int) Tests
   test("read(byte[], int, int) should read data into buffer") {
     val testData = "Hello, World!"
-    val largeBinary = createTestObject("test/buffer-read.txt", testData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/buffer-read.txt", testData)) { stream =>
       val buffer = new Array[Byte](testData.length)
       val bytesRead = stream.read(buffer, 0, buffer.length)
       assert(bytesRead == testData.length)
@@ -124,8 +120,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   test("read(byte[], int, int) should return -1 at EOF") {
-    val largeBinary = createTestObject("test/eof.txt", "test")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/eof.txt", "test")) { stream =>
       val buffer = new Array[Byte](10)
       stream.read(buffer, 0, 10)
       assert(stream.read(buffer, 0, 10) == -1)
@@ -135,16 +130,14 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   // readAllBytes() Tests
   test("readAllBytes() should read entire object") {
     val testData = "Hello, World! This is a test."
-    val largeBinary = createTestObject("test/read-all.txt", testData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/read-all.txt", testData)) { stream =>
       assert(new String(stream.readAllBytes()) == testData)
     }
   }
 
   test("readAllBytes() should handle large objects") {
     val largeData = generateRandomData(1024 * 1024) // 1MB
-    val largeBinary = createTestObject("test/large.bin", largeData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/large.bin", largeData)) { stream =>
       val bytes = stream.readAllBytes()
       assert(bytes.length == largeData.length)
       assert(bytes.sameElements(largeData))
@@ -152,8 +145,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   test("readAllBytes() should return empty array for empty object") {
-    val largeBinary = createTestObject("test/empty-all.txt", "")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/empty-all.txt", "")) { stream =>
       assert(stream.readAllBytes().length == 0)
     }
   }
@@ -161,8 +153,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   // readNBytes() Tests
   test("readNBytes() should read exactly N bytes") {
     val testData = "Hello, World! This is a test."
-    val largeBinary = createTestObject("test/read-n.txt", testData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/read-n.txt", testData)) { stream =>
       val bytes = stream.readNBytes(5)
       assert(bytes.length == 5)
       assert(new String(bytes) == "Hello")
@@ -186,8 +177,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
 
   // skip() Tests
   test("skip() should skip bytes correctly") {
-    val largeBinary = createTestObject("test/skip.txt", "Hello, World!")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/skip.txt", "Hello, World!")) { stream =>
       assert(stream.skip(7) == 7)
       assert(stream.read() == 'W'.toByte)
     }
@@ -208,24 +198,21 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
 
   // available() Tests
   test("available() should return non-negative value") {
-    val largeBinary = createTestObject("test/available.txt", "Hello, World!")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/available.txt", "Hello, World!")) { stream =>
       assert(stream.available() >= 0)
     }
   }
 
   // close() Tests
   test("close() should be idempotent") {
-    val largeBinary = createTestObject("test/close-idempotent.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
+    val stream = new LargeBinaryInputStream(createTestObject("test/close-idempotent.txt", "data"))
     stream.close()
     stream.close() // Should not throw
     stream.close() // Should not throw
   }
 
   test("close() should prevent further operations") {
-    val largeBinary = createTestObject("test/close-prevents.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
+    val stream = new LargeBinaryInputStream(createTestObject("test/close-prevents.txt", "data"))
     stream.close()
 
     intercept[IOException] { stream.read() }
@@ -236,8 +223,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   test("close() should work without reading (lazy initialization)") {
-    val largeBinary = createTestObject("test/close-lazy.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
+    val stream = new LargeBinaryInputStream(createTestObject("test/close-lazy.txt", "data"))
     stream.close() // Should not throw
   }
 
@@ -255,16 +241,14 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
 
   // mark/reset Tests
   test("markSupported() should delegate to underlying stream") {
-    val largeBinary = createTestObject("test/mark.txt", "data")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/mark.txt", "data")) { stream =>
       val supported = stream.markSupported()
       assert(!supported || supported) // Just verify it's callable
     }
   }
 
   test("mark() and reset() should delegate to underlying stream") {
-    val largeBinary = createTestObject("test/mark-reset.txt", "data")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/mark-reset.txt", "data")) { stream =>
       if (stream.markSupported()) {
         stream.mark(100)
         stream.read()
@@ -276,8 +260,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
 
   // Lazy initialization Tests
   test("lazy initialization should not download until first read") {
-    val largeBinary = createTestObject("test/lazy-init.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
+    val stream = new LargeBinaryInputStream(createTestObject("test/lazy-init.txt", "data"))
     // Creating the stream should not trigger download
     // Reading should trigger download
     try {
@@ -290,8 +273,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   // Integration Tests
   test("should handle chunked reading of large objects") {
     val largeData = generateRandomData(10 * 1024) // 10KB
-    val largeBinary = createTestObject("test/chunked.bin", largeData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/chunked.bin", largeData)) { stream =>
       val buffer = new Array[Byte](1024)
       val output = new java.io.ByteArrayOutputStream()
       var bytesRead = 0
@@ -327,8 +309,7 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
 
   test("should preserve binary data integrity") {
     val binaryData = Array[Byte](0, 1, 2, 127, -128, -1, 50, 100)
-    val largeBinary = createTestObject("test/binary.bin", binaryData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/binary.bin", binaryData)) { stream =>
       assert(stream.readAllBytes().sameElements(binaryData))
     }
   }
