@@ -47,7 +47,7 @@ import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
   * Spec for [[ComputingUnitAccessResource]] with sharing ENABLED, backed by an embedded
   * Postgres (via [[MockTexeraDB]]). Covers the endpoints — grantAccess, revokeAccess,
   * getComputingUnitAccessList, getOwner — and the companion-object privilege helpers
-  * (isOwner / getPrivilege / hasReadAccess / hasWriteAccess).
+  * (isOwner / hasReadAccess / hasWriteAccess).
   *
   * The suite runs with COMPUTING_UNIT_SHARING_ENABLED=true (set in build.sbt), which
   * `ensureSharingIsEnabled()` requires; the first case asserts this so a missing env var
@@ -261,16 +261,6 @@ class ComputingUnitAccessResourceSpec
     ComputingUnitAccessResource.isOwner(cuid, ownerUser.getUid) shouldBe true
     ComputingUnitAccessResource.isOwner(cuid, strangerUser.getUid) shouldBe false
     ComputingUnitAccessResource.isOwner(nonExistentCuid, ownerUser.getUid) shouldBe false
-  }
-
-  "getPrivilege" should "return null without a grant and the granted privilege otherwise" in {
-    ComputingUnitAccessResource.getPrivilege(cuid, strangerUser.getUid) shouldBe null
-
-    grantDirectly(granteeUser.getUid, PrivilegeEnum.READ)
-    ComputingUnitAccessResource.getPrivilege(
-      cuid,
-      granteeUser.getUid
-    ) shouldEqual PrivilegeEnum.READ
   }
 
   "the owner" should "have both read and write access" in {
