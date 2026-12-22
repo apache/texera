@@ -1,0 +1,78 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+/*
+ * The design tokens of the React UI: every color, corner radius and typeface it uses.
+ *
+ * This is the only file that holds a design value. A component never writes a color or a radius
+ * itself. It uses a class that globals.css derives from a token here, such as bg-primary or rounded-lg.
+ * So changing a value here changes it on every page.
+ *
+ * The tokens are a fixed set: README.md says when one may be added. Where they come from:
+ * - The names are the ones shadcn/ui components use, so a generated component needs no change.
+ * - The colors are the ones the Angular frontend in frontend/ shows, so the two frontends share one
+ *   palette. It loads the default theme of ng-zorro-antd unchanged (see "styles" in
+ *   frontend/angular.json). Each color below is written as that theme writes it, with a note on what
+ *   it colors there.
+ * - --radius is shadcn/ui's default.
+ *
+ * There is one theme, in :root. It writes each color once: a token with the same color as another
+ * refers to it, as --card refers to --background. A token named x-foreground is the text color to
+ * use on the surface x.
+ */
+
+:root {
+  /* Corner radius of a medium element. globals.css derives the smaller and larger radii from it. */
+  --radius: 0.625rem;
+
+  /* Typefaces: the fonts the operating system provides, so the build ships no font file. */
+  --typeface-sans:
+    ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --typeface-heading: var(--typeface-sans);
+
+  /* The page. */
+  --background: #fff; /* Angular: the page, and every card, menu and dialog. */
+  --foreground: rgba(0, 0, 0, 0.85); /* Angular: text. */
+
+  /* Raised surfaces: cards, and menus and dialogs that float above the page. */
+  --card: var(--background);
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+
+  /* The brand color, for the main action on a page. */
+  --primary: #1890ff; /* Angular: a primary button, a link. */
+  --primary-foreground: var(--background); /* Angular: the text of a primary button is white too. */
+
+  /* Quieter fills: secondary actions, subdued areas, and hovered items. */
+  --secondary: #f5f5f5; /* Angular: a hovered menu item, a disabled control. */
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: rgba(0, 0, 0, 0.45); /* Angular: secondary text. */
+  --accent: var(--secondary);
+  --accent-foreground: var(--foreground);
+
+  /* Errors and actions that delete something. */
+  --destructive: #ff4d4f; /* Angular: an error message, a danger button. */
+
+  /* Lines: borders, the outline of an input, and the focus ring. */
+  --border: #d9d9d9; /* Angular: the border of a button and of an input. */
+  --input: var(--border);
+  --ring: var(--primary); /* Angular: the glow around a focused input is the brand color too. */
+}
