@@ -41,7 +41,6 @@ import org.jgrapht.graph.{DirectedAcyclicGraph, DirectedPseudograph}
 
 import java.net.URI
 import java.util.concurrent.TimeoutException
-import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.DurationInt
@@ -118,56 +117,65 @@ class CostBasedScheduleGenerator(
     (Set[PhysicalOpIdentity], Set[PhysicalLink], Map[GlobalPortIdentity, List[URI]])
   private type ReuseBoundaryKey = (Set[PhysicalOpIdentity], Set[PhysicalLink])
 
-  private class SubPlanEvaluation(val estimator: DefaultCostEstimator) {
-    val memoization: TrieMap[CostEstimatorMemoKey, (ResourceConfig, Double)] =
-      new TrieMap()
+  private[scheduling] class SubPlanEvaluation(val estimator: DefaultCostEstimator) {
+    private[CostBasedScheduleGenerator] val memoization
+        : mutable.Map[CostEstimatorMemoKey, (ResourceConfig, Double)] =
+      new mutable.HashMap()
   }
 
-  private val defaultEvaluation = new SubPlanEvaluation(costEstimator)
+  /**
+    * Per-search memoization and resource-allocator cache. Scoped to a single search invocation so
+    * a timed-out primary search and the fallback `bottomUpSearch()` never share mutable maps or
+    * `DefaultResourceAllocator` state.
+    */
+  private[scheduling] class SearchEvaluationCache {
+    private val evaluations: mutable.Map[SubPlanKey, SubPlanEvaluation] = new mutable.HashMap()
 
-  private val evaluations: TrieMap[SubPlanKey, SubPlanEvaluation] = {
-    val map = new TrieMap[SubPlanKey, SubPlanEvaluation]()
-    map.put(
-      (physicalPlan.operators.map(_.id), physicalPlan.links, Map.empty),
-      defaultEvaluation
-    )
-    map
-  }
+    private val retainedSubPlans
+        : mutable.Map[ReuseBoundaryKey, (PhysicalPlan, Map[GlobalPortIdentity, List[URI]])] =
+      new mutable.HashMap()
 
-  private val retainedSubPlans
-      : TrieMap[ReuseBoundaryKey, (PhysicalPlan, Map[GlobalPortIdentity, List[URI]])] =
-    new TrieMap()
-
-  private def evaluationOf(
-      targetPlan: PhysicalPlan,
-      readerUrisByInputPort: Map[GlobalPortIdentity, List[URI]]
-  ): SubPlanEvaluation = {
-    if (matchedResults.isEmpty && readerUrisByInputPort.isEmpty && (targetPlan eq physicalPlan)) {
-      return defaultEvaluation
-    }
-    evaluations.getOrElseUpdate(
-      (targetPlan.operators.map(_.id), targetPlan.links, readerUrisByInputPort), {
-        val scopedAllocator = new DefaultResourceAllocator(
-          physicalPlan,
-          new ExecutionClusterInfo(),
-          workflowContext.workflowSettings,
-          cuid = workflowContext.cuid
-        )
-        new SubPlanEvaluation(costEstimator.withResourceAllocator(scopedAllocator))
-      }
-    )
-  }
-
-  private def subPlanOf(state: SearchState): (PhysicalPlan, Map[GlobalPortIdentity, List[URI]]) = {
-    if (matchedResults.isEmpty) return (physicalPlan, Map.empty)
-    retainedSubPlans.getOrElseUpdate(
-      (state.skippedOperators(physicalPlan, requiredOutputs), state.linksOfType(CacheRead)),
-      (
-        state.retainedPlan(physicalPlan, requiredOutputs),
-        state.readerUrisByInputPort(physicalPlan, matchedResults, requiredOutputs)
+    private def newScopedEvaluation(): SubPlanEvaluation = {
+      val scopedAllocator = new DefaultResourceAllocator(
+        physicalPlan,
+        new ExecutionClusterInfo(),
+        workflowContext.workflowSettings,
+        cuid = workflowContext.cuid
       )
-    )
+      new SubPlanEvaluation(costEstimator.withResourceAllocator(scopedAllocator))
+    }
+
+    private lazy val defaultEvaluation: SubPlanEvaluation = newScopedEvaluation()
+
+    private[scheduling] def evaluationOf(
+        targetPlan: PhysicalPlan,
+        readerUrisByInputPort: Map[GlobalPortIdentity, List[URI]]
+    ): SubPlanEvaluation = {
+      if (matchedResults.isEmpty && readerUrisByInputPort.isEmpty && (targetPlan eq physicalPlan)) {
+        return defaultEvaluation
+      }
+      evaluations.getOrElseUpdate(
+        (targetPlan.operators.map(_.id), targetPlan.links, readerUrisByInputPort),
+        newScopedEvaluation()
+      )
+    }
+
+    private[scheduling] def subPlanOf(
+        state: SearchState
+    ): (PhysicalPlan, Map[GlobalPortIdentity, List[URI]]) = {
+      if (matchedResults.isEmpty) return (physicalPlan, Map.empty)
+      retainedSubPlans.getOrElseUpdate(
+        (state.skippedOperators(physicalPlan, requiredOutputs), state.linksOfType(CacheRead)),
+        (
+          state.retainedPlan(physicalPlan, requiredOutputs),
+          state.readerUrisByInputPort(physicalPlan, matchedResults, requiredOutputs)
+        )
+      )
+    }
   }
+
+  private[scheduling] def newSearchEvaluationCache(): SearchEvaluationCache =
+    new SearchEvaluationCache()
 
   def generate(): (Schedule, PhysicalPlan) = {
     val startTime = System.nanoTime()
@@ -430,9 +438,10 @@ class CostBasedScheduleGenerator(
   }
 
   private def tryConnectRegionDAG(
-      state: SearchState
+      state: SearchState,
+      cache: SearchEvaluationCache
   ): Either[DirectedAcyclicGraph[Region, RegionLink], DirectedPseudograph[Region, RegionLink]] = {
-    val (retainedPlan, readerUrisByInputPort) = subPlanOf(state)
+    val (retainedPlan, readerUrisByInputPort) = cache.subPlanOf(state)
     tryConnectRegionDAG(retainedPlan, state.linksOfType(Materialized), readerUrisByInputPort)
   }
 
@@ -506,6 +515,7 @@ class CostBasedScheduleGenerator(
       oEarlyStop: Boolean = true
   ): SearchResult = {
     val startTime = System.nanoTime()
+    val cache = newSearchEvaluationCache()
     val seedState = SearchState.eagerSeed(
       physicalPlan,
       matchedResults,
@@ -513,7 +523,7 @@ class CostBasedScheduleGenerator(
       allowPipelined,
       _ => Pipelined
     )
-    val (retainedPlan, _) = subPlanOf(seedState)
+    val (retainedPlan, _) = cache.subPlanOf(seedState)
     if (retainedPlan.operators.isEmpty) {
       return SearchResult(
         state = seedState,
@@ -566,7 +576,7 @@ class CostBasedScheduleGenerator(
           break()
         }
         visited.add(currentState)
-        tryConnectRegionDAG(currentState) match {
+        tryConnectRegionDAG(currentState, cache) match {
           case Left(regionDAG) =>
             updateOptimumIfApplicable(currentState, currentNonBlockingMat, regionDAG)
             addNeighborStatesToFrontier(currentState)
@@ -586,7 +596,7 @@ class CostBasedScheduleGenerator(
       ): Unit = {
         if (oEarlyStop) schedulableNonBlockingMatSets.add(nonBlockingMat)
         // Calculate the current state's cost and update the bestResult if it's lower
-        val cost = allocateResourcesAndEvaluateCost(state, regionDAG)
+        val cost = allocateResourcesAndEvaluateCost(state, regionDAG, cache)
         if (cost < bestResult.cost) {
           bestResult = SearchResult(state, regionDAG, cost)
         }
@@ -631,7 +641,7 @@ class CostBasedScheduleGenerator(
           unvisitedNeighborStates
         }
 
-        enqueueFrontier(filteredNeighborStates, queue, inQueue, globalSearch)
+        enqueueFrontier(filteredNeighborStates, queue, inQueue, globalSearch, cache)
       }
     }
 
@@ -646,7 +656,8 @@ class CostBasedScheduleGenerator(
       neighbors: Iterable[SearchState],
       queue: mutable.Queue[SearchState],
       inQueue: mutable.Set[SearchState],
-      globalSearch: Boolean
+      globalSearch: Boolean,
+      cache: SearchEvaluationCache
   ): Unit = {
     if (globalSearch) {
       neighbors.foreach { neighborState =>
@@ -655,8 +666,8 @@ class CostBasedScheduleGenerator(
       }
     } else if (neighbors.nonEmpty) {
       val minCostNeighborState = neighbors.minBy { neighborState =>
-        tryConnectRegionDAG(neighborState) match {
-          case Left(regionDAG) => allocateResourcesAndEvaluateCost(neighborState, regionDAG)
+        tryConnectRegionDAG(neighborState, cache) match {
+          case Left(regionDAG) => allocateResourcesAndEvaluateCost(neighborState, regionDAG, cache)
           case Right(_)        => Double.MaxValue
         }
       }
@@ -671,6 +682,7 @@ class CostBasedScheduleGenerator(
     */
   private[scheduling] def getFullyMaterializedSearchState: SearchResult = {
     val startTime = System.nanoTime()
+    val cache = newSearchEvaluationCache()
     val seedState = SearchState.eagerSeed(
       physicalPlan,
       matchedResults,
@@ -678,7 +690,7 @@ class CostBasedScheduleGenerator(
       allowPipelined,
       _ => Materialized
     )
-    val (retainedPlan, _) = subPlanOf(seedState)
+    val (retainedPlan, _) = cache.subPlanOf(seedState)
     if (retainedPlan.operators.isEmpty) {
       return SearchResult(
         state = seedState,
@@ -690,8 +702,8 @@ class CostBasedScheduleGenerator(
     }
 
     val (regionDAG, cost) =
-      tryConnectRegionDAG(seedState) match {
-        case Left(dag) => (dag, allocateResourcesAndEvaluateCost(seedState, dag))
+      tryConnectRegionDAG(seedState, cache) match {
+        case Left(dag) => (dag, allocateResourcesAndEvaluateCost(seedState, dag, cache))
         case Right(_) =>
           (
             new DirectedAcyclicGraph[Region, RegionLink](classOf[RegionLink]),
@@ -720,6 +732,7 @@ class CostBasedScheduleGenerator(
       oCleanEdges: Boolean = true
   ): SearchResult = {
     val startTime = System.nanoTime()
+    val cache = newSearchEvaluationCache()
     val matSeedState = SearchState.eagerSeed(
       physicalPlan,
       matchedResults,
@@ -727,7 +740,7 @@ class CostBasedScheduleGenerator(
       allowPipelined,
       _ => Materialized
     )
-    val (retainedPlan, _) = subPlanOf(matSeedState)
+    val (retainedPlan, _) = cache.subPlanOf(matSeedState)
     if (retainedPlan.operators.isEmpty) {
       return SearchResult(
         state = matSeedState,
@@ -781,7 +794,7 @@ class CostBasedScheduleGenerator(
       val currentState = queue.dequeue()
       inQueue.remove(currentState)
       visited.add(currentState)
-      tryConnectRegionDAG(currentState) match {
+      tryConnectRegionDAG(currentState, cache) match {
         case Left(regionDAG) =>
           updateOptimumIfApplicable(currentState, regionDAG)
           addNeighborStatesToFrontier(currentState)
@@ -799,7 +812,7 @@ class CostBasedScheduleGenerator(
           regionDAG: DirectedAcyclicGraph[Region, RegionLink]
       ): Unit = {
         // Calculate the current state's cost and update the bestResult if it's lower
-        val cost = allocateResourcesAndEvaluateCost(state, regionDAG)
+        val cost = allocateResourcesAndEvaluateCost(state, regionDAG, cache)
         if (cost < bestResult.cost) {
           bestResult = SearchResult(state, regionDAG, cost)
         }
@@ -822,7 +835,7 @@ class CostBasedScheduleGenerator(
             !visited.contains(neighborState) && !inQueue.contains(neighborState)
           )
 
-        enqueueFrontier(unvisitedNeighborStates, queue, inQueue, globalSearch)
+        enqueueFrontier(unvisitedNeighborStates, queue, inQueue, globalSearch, cache)
       }
     }
 
@@ -842,10 +855,11 @@ class CostBasedScheduleGenerator(
   private[scheduling] def allocateResourcesAndEvaluateCost(
       targetPlan: PhysicalPlan,
       readerUrisByInputPort: Map[GlobalPortIdentity, List[URI]],
-      regionDAG: DirectedAcyclicGraph[Region, RegionLink]
+      regionDAG: DirectedAcyclicGraph[Region, RegionLink],
+      cache: SearchEvaluationCache = newSearchEvaluationCache()
   ): Double = {
     if (regionDAG.vertexSet().isEmpty) return 0.0
-    val evaluation = evaluationOf(targetPlan, readerUrisByInputPort)
+    val evaluation = cache.evaluationOf(targetPlan, readerUrisByInputPort)
     val regionPlan =
       RegionPlan(regionDAG.vertexSet().asScala.toSet, regionDAG.edgeSet().asScala.toSet)
     val schedule = generateScheduleFromRegionPlan(regionPlan)
@@ -877,10 +891,11 @@ class CostBasedScheduleGenerator(
 
   private def allocateResourcesAndEvaluateCost(
       state: SearchState,
-      regionDAG: DirectedAcyclicGraph[Region, RegionLink]
+      regionDAG: DirectedAcyclicGraph[Region, RegionLink],
+      cache: SearchEvaluationCache
   ): Double = {
-    val (retainedPlan, readerUrisByInputPort) = subPlanOf(state)
-    allocateResourcesAndEvaluateCost(retainedPlan, readerUrisByInputPort, regionDAG)
+    val (retainedPlan, readerUrisByInputPort) = cache.subPlanOf(state)
+    allocateResourcesAndEvaluateCost(retainedPlan, readerUrisByInputPort, regionDAG, cache)
   }
 
 }

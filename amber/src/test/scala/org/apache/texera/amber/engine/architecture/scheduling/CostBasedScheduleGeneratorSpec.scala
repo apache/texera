@@ -58,6 +58,9 @@ import org.apache.texera.common.compiler.model.LogicalLink
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.net.URI
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.DurationInt
+import scala.concurrent.{Await, Future}
 import scala.jdk.CollectionConverters._
 
 class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
@@ -1191,6 +1194,173 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     assert(fallbackResult.numStatesExplored == 1)
     assert(fallbackResult.state.skippedOperators(plan, generator.requiredOutputs) == Set(csvOp.id))
     assert(fallbackResult.state.linksOfType(EdgeType.Materialized) == Set(filter1ToFilter2))
+  }
+
+  it should "isolate evaluation caches and resource allocators across concurrent searches on the same generator" in {
+    def regionOpSets(
+        result: CostBasedScheduleGenerator#SearchResult
+    ): Set[Set[PhysicalOpIdentity]] =
+      result.regionDAG.vertexSet().asScala.map(_.getOperators.map(_.id)).toSet
+
+    // 1. Direct cache and allocator isolation for both empty and non-empty readerUrisByInputPort.
+    val isoContext = new WorkflowContext(WorkflowIdentity(9L), ExecutionIdentity(2L))
+    val isoWorkflow = csvKeywordWorkflow(isoContext)
+    val isoPlan = isoWorkflow.physicalPlan
+    val isoLink = isoPlan.links.head
+    val isoRetained = isoPlan.getSubPlan(Set(isoLink.toOpId))
+    val isoInputPort = GlobalPortIdentity(isoLink.toOpId, isoLink.toPortId, input = true)
+    val isoUri = VFSURIFactory.createPortBaseURI(
+      isoContext.workflowId,
+      ExecutionIdentity(1L),
+      GlobalPortIdentity(isoLink.fromOpId, isoLink.fromPortId)
+    )
+    val isoReaderMap = Map(isoInputPort -> List(isoUri))
+    val isoGenerator = new CostBasedScheduleGenerator(isoContext, isoPlan, COORDINATOR)
+    val cache1 = isoGenerator.newSearchEvaluationCache()
+    val cache2 = isoGenerator.newSearchEvaluationCache()
+
+    val emptyEval1 = cache1.evaluationOf(isoPlan, Map.empty)
+    val emptyEval2 = cache2.evaluationOf(isoPlan, Map.empty)
+    assert(emptyEval1 eq cache1.evaluationOf(isoPlan, Map.empty))
+    assert(emptyEval1 ne emptyEval2)
+    assert(emptyEval1.estimator.resourceAllocator ne emptyEval2.estimator.resourceAllocator)
+
+    val reuseEval1 = cache1.evaluationOf(isoRetained, isoReaderMap)
+    val reuseEval2 = cache2.evaluationOf(isoRetained, isoReaderMap)
+    assert(reuseEval1 eq cache1.evaluationOf(isoRetained, isoReaderMap))
+    assert(reuseEval1 ne reuseEval2)
+    assert(reuseEval1.estimator.resourceAllocator ne reuseEval2.estimator.resourceAllocator)
+    assert(emptyEval1.estimator.resourceAllocator ne reuseEval1.estimator.resourceAllocator)
+
+    // 2a. Concurrent searches on a no-reuse diamond join workflow sharing one generator.
+    val csv = TestOperators.headerlessSmallCsvScanOpDesc()
+    val probeFilter = TestOperators.keywordSearchOpDesc("column-1", "Asia")
+    val join = TestOperators.joinOpDesc("column-1", "column-1")
+    val tailFilter = TestOperators.keywordSearchOpDesc("column-1", "Asia")
+    val noReuseWorkflow = buildWorkflow(
+      List(csv, probeFilter, join, tailFilter),
+      List(
+        LogicalLink(
+          csv.operatorIdentifier,
+          PortIdentity(0),
+          join.operatorIdentifier,
+          PortIdentity(0)
+        ),
+        LogicalLink(
+          csv.operatorIdentifier,
+          PortIdentity(0),
+          probeFilter.operatorIdentifier,
+          PortIdentity(0)
+        ),
+        LogicalLink(
+          probeFilter.operatorIdentifier,
+          PortIdentity(0),
+          join.operatorIdentifier,
+          PortIdentity(1)
+        ),
+        LogicalLink(
+          join.operatorIdentifier,
+          PortIdentity(0),
+          tailFilter.operatorIdentifier,
+          PortIdentity(0)
+        )
+      ),
+      new WorkflowContext(WorkflowIdentity(10L), ExecutionIdentity(2L))
+    )
+    val noReuseGen =
+      new CostBasedScheduleGenerator(
+        noReuseWorkflow.context,
+        noReuseWorkflow.physicalPlan,
+        COORDINATOR
+      )
+    val expectedNoReuseBottomUp = noReuseGen.bottomUpSearch(globalSearch = true)
+    val expectedNoReuseTopDown = noReuseGen.topDownSearch(globalSearch = true)
+    val noReuseFutures: IndexedSeq[Future[(Boolean, noReuseGen.SearchResult)]] =
+      (0 until 16).map { i =>
+        Future {
+          if (i % 2 == 0) (true, noReuseGen.bottomUpSearch(globalSearch = true))
+          else (false, noReuseGen.topDownSearch(globalSearch = true))
+        }
+      }
+    val noReuseConcurrent = Await.result(Future.sequence(noReuseFutures), 30.seconds)
+    noReuseConcurrent.foreach {
+      case (isBottomUp, result) =>
+        val expected = if (isBottomUp) expectedNoReuseBottomUp else expectedNoReuseTopDown
+        assert(result.cost == expected.cost)
+        assert(regionOpSets(result) == regionOpSets(expected))
+    }
+
+    // 2b. Concurrent searches on a partial-reuse Union workflow sharing one generator.
+    val unionContext = new WorkflowContext(WorkflowIdentity(11L), ExecutionIdentity(2L))
+    val csv1 = TestOperators.headerlessSmallCsvScanOpDesc()
+    val csv2 = TestOperators.headerlessSmallCsvScanOpDesc()
+    val union = new UnionOpDesc()
+    val unionWorkflow = buildWorkflow(
+      List(csv1, csv2, union),
+      List(csv1, csv2).map(scan =>
+        LogicalLink(
+          scan.operatorIdentifier,
+          PortIdentity(0),
+          union.operatorIdentifier,
+          PortIdentity(0)
+        )
+      ),
+      unionContext
+    )
+    val csv1Op = unionWorkflow.physicalPlan.getPhysicalOpsOfLogicalOp(csv1.operatorIdentifier).head
+    val csv1Out = GlobalPortIdentity(csv1Op.id, PortIdentity(0))
+    val csv1SavedUri = VFSURIFactory.createPortBaseURI(
+      unionContext.workflowId,
+      ExecutionIdentity(1L),
+      csv1Out
+    )
+    unionContext.matchedResults = Map(csv1Out -> CachedResult(csv1SavedUri, Some(5L)))
+    val unionGen =
+      new CostBasedScheduleGenerator(unionContext, unionWorkflow.physicalPlan, COORDINATOR)
+    val expectedUnionBottomUp = unionGen.bottomUpSearch(globalSearch = true)
+    val expectedUnionTopDown = unionGen.topDownSearch(globalSearch = true)
+    val unionFutures: IndexedSeq[Future[(Boolean, unionGen.SearchResult)]] =
+      (0 until 16).map { i =>
+        Future {
+          if (i % 2 == 0) (true, unionGen.bottomUpSearch(globalSearch = true))
+          else (false, unionGen.topDownSearch(globalSearch = true))
+        }
+      }
+    val unionConcurrent = Await.result(Future.sequence(unionFutures), 30.seconds)
+    unionConcurrent.foreach {
+      case (isBottomUp, result) =>
+        val expected = if (isBottomUp) expectedUnionBottomUp else expectedUnionTopDown
+        assert(result.cost == expected.cost)
+        assert(regionOpSets(result) == regionOpSets(expected))
+    }
+
+    // 3. Boundary case: every operator skipped under concurrent bottomUpSearch and topDownSearch.
+    val allSkipContext = new WorkflowContext(WorkflowIdentity(12L), ExecutionIdentity(2L))
+    val allSkipWorkflow = csvKeywordWorkflow(allSkipContext)
+    val terminalId = allSkipWorkflow.logicalPlan.getTerminalOperatorIds.head
+    val terminalOp = allSkipWorkflow.physicalPlan.operators.find(_.id.logicalOpId == terminalId).get
+    val terminalOut = GlobalPortIdentity(terminalOp.id, PortIdentity(0))
+    val terminalSavedUri = VFSURIFactory.createPortBaseURI(
+      allSkipContext.workflowId,
+      ExecutionIdentity(1L),
+      terminalOut
+    )
+    allSkipContext.matchedResults = Map(terminalOut -> CachedResult(terminalSavedUri, Some(12L)))
+    val allSkipGen =
+      new CostBasedScheduleGenerator(allSkipContext, allSkipWorkflow.physicalPlan, COORDINATOR)
+    val allSkipFutures: IndexedSeq[Future[allSkipGen.SearchResult]] =
+      (0 until 16).map { i =>
+        Future {
+          if (i % 2 == 0) allSkipGen.bottomUpSearch(globalSearch = true)
+          else allSkipGen.topDownSearch(globalSearch = true)
+        }
+      }
+    val allSkipConcurrent = Await.result(Future.sequence(allSkipFutures), 30.seconds)
+    allSkipConcurrent.foreach { result =>
+      assert(result.cost == 0.0)
+      assert(result.regionDAG.vertexSet().isEmpty)
+      assert(result.numStatesExplored == 1)
+    }
   }
 
 }
