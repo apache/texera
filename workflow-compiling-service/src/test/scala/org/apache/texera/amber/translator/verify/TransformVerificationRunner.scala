@@ -46,64 +46,10 @@ import org.apache.texera.amber.operator.sklearn.training.SklearnTrainingGaussian
 import org.apache.texera.amber.operator.sklearn.testing.SklearnTestingOpDesc
 import org.apache.texera.amber.operator.source.scan.file.FileScanOpDesc
 import org.apache.texera.amber.operator.sklearn.{
-  SklearnAdaptiveBoostingOpDesc,
-  SklearnBaggingOpDesc,
-  SklearnBernoulliNaiveBayesOpDesc,
-  SklearnComplementNaiveBayesOpDesc,
-  SklearnDecisionTreeOpDesc,
-  SklearnExtraTreeOpDesc,
-  SklearnExtraTreesOpDesc,
-  SklearnGradientBoostingOpDesc,
-  SklearnKNNOpDesc,
-  SklearnLinearSVMOpDesc,
-  SklearnLogisticRegressionCVOpDesc,
-  SklearnLogisticRegressionOpDesc,
-  SklearnMultiLayerPerceptronOpDesc,
-  SklearnMultinomialNaiveBayesOpDesc,
-  SklearnNearestCentroidOpDesc,
-  SklearnPassiveAggressiveOpDesc,
-  SklearnPerceptronOpDesc,
-  SklearnPredictionOpDesc,
-  SklearnProbabilityCalibrationOpDesc,
-  SklearnRandomForestOpDesc,
-  SklearnRidgeCVOpDesc,
-  SklearnRidgeOpDesc,
-  SklearnSDGOpDesc,
-  SklearnSVMOpDesc
+  SklearnDummyClassifierOpDesc,
+  SklearnPredictionOpDesc
 }
-import org.apache.texera.amber.operator.sklearn.training.{
-  SklearnTrainingAdaptiveBoostingOpDesc,
-  SklearnTrainingBaggingOpDesc,
-  SklearnTrainingBernoulliNaiveBayesOpDesc,
-  SklearnTrainingComplementNaiveBayesOpDesc,
-  SklearnTrainingDecisionTreeOpDesc,
-  SklearnTrainingDummyClassifierOpDesc,
-  SklearnTrainingExtraTreeOpDesc,
-  SklearnTrainingExtraTreesOpDesc,
-  SklearnTrainingGradientBoostingOpDesc,
-  SklearnTrainingKNNOpDesc,
-  SklearnTrainingLinearRegressionOpDesc,
-  SklearnTrainingLinearSVMOpDesc,
-  SklearnTrainingLogisticRegressionCVOpDesc,
-  SklearnTrainingLogisticRegressionOpDesc,
-  SklearnTrainingMultiLayerPerceptronOpDesc,
-  SklearnTrainingMultinomialNaiveBayesOpDesc,
-  SklearnTrainingNearestCentroidOpDesc,
-  SklearnTrainingPassiveAggressiveOpDesc,
-  SklearnTrainingPerceptronOpDesc,
-  SklearnTrainingProbabilityCalibrationOpDesc,
-  SklearnTrainingRandomForestOpDesc,
-  SklearnTrainingRidgeCVOpDesc,
-  SklearnTrainingRidgeOpDesc,
-  SklearnTrainingSDGOpDesc,
-  SklearnTrainingSVMOpDesc
-}
-import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.KNNTrainer.{
-  SklearnAdvancedKNNClassifierTrainerOpDesc,
-  SklearnAdvancedKNNRegressorTrainerOpDesc
-}
-import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.SVCTrainer.SklearnAdvancedSVCTrainerOpDesc
-import org.apache.texera.amber.operator.machineLearning.sklearnAdvanced.SVRTrainer.SklearnAdvancedSVRTrainerOpDesc
+import org.apache.texera.amber.operator.sklearn.training.SklearnTrainingDummyClassifierOpDesc
 import org.apache.texera.amber.operator.substringSearch.SubstringSearchOpDesc
 import org.apache.texera.amber.operator.typecasting.TypeCastingOpDesc
 import org.apache.texera.amber.operator.unneststring.UnnestStringOpDesc
@@ -599,77 +545,33 @@ object TransformVerificationRunner {
   // sklearn checks its input for finite values before it fits or predicts, and
   // raises on a NaN or an infinity alike. Both paths call the same library, so
   // both refuse the same table; which value it names first depends on how the
-  // column arrived, and the run fails either way. Listed one by one rather than
-  // by family: the two dummy classifiers never read a feature, and they pass.
+  // column arrived, and the run fails either way. Keyed by family, as in
+  // `noRowsToFit`, except the two dummy classifiers: they never read a feature,
+  // and they pass.
   private def refusesNonFinite: Seq[RunRow] = {
     val notFinite =
       "the library refuses a NaN or an infinity in what it fits, predicts or draws, " +
         "and both paths call it, so both raise on this table"
-    for {
-      op <- Seq[Class[_ <: LogicalOp]](
-        classOf[SklearnAdaptiveBoostingOpDesc],
-        classOf[SklearnAdvancedKNNClassifierTrainerOpDesc],
-        classOf[SklearnAdvancedKNNRegressorTrainerOpDesc],
-        classOf[SklearnAdvancedSVCTrainerOpDesc],
-        classOf[SklearnAdvancedSVRTrainerOpDesc],
-        classOf[SklearnBaggingOpDesc],
-        classOf[SklearnBernoulliNaiveBayesOpDesc],
-        classOf[SklearnComplementNaiveBayesOpDesc],
-        classOf[SklearnDecisionTreeOpDesc],
-        classOf[SklearnExtraTreeOpDesc],
-        classOf[SklearnExtraTreesOpDesc],
-        classOf[SklearnGaussianNaiveBayesOpDesc],
-        classOf[SklearnGradientBoostingOpDesc],
-        classOf[SklearnKNNOpDesc],
-        classOf[SklearnLinearRegressionOpDesc],
-        classOf[SklearnLinearSVMOpDesc],
-        classOf[SklearnLogisticRegressionCVOpDesc],
-        classOf[SklearnLogisticRegressionOpDesc],
-        classOf[SklearnMultiLayerPerceptronOpDesc],
-        classOf[SklearnMultinomialNaiveBayesOpDesc],
-        classOf[SklearnNearestCentroidOpDesc],
-        classOf[SklearnPassiveAggressiveOpDesc],
-        classOf[SklearnPerceptronOpDesc],
-        classOf[SklearnPredictionOpDesc],
-        classOf[SklearnProbabilityCalibrationOpDesc],
-        classOf[SklearnRandomForestOpDesc],
-        classOf[SklearnRidgeCVOpDesc],
-        classOf[SklearnRidgeOpDesc],
-        classOf[SklearnSDGOpDesc],
-        classOf[SklearnSVMOpDesc],
-        classOf[SklearnTestingOpDesc],
-        classOf[SklearnTrainingAdaptiveBoostingOpDesc],
-        classOf[SklearnTrainingBaggingOpDesc],
-        classOf[SklearnTrainingBernoulliNaiveBayesOpDesc],
-        classOf[SklearnTrainingComplementNaiveBayesOpDesc],
-        classOf[SklearnTrainingDecisionTreeOpDesc],
-        classOf[SklearnTrainingExtraTreeOpDesc],
-        classOf[SklearnTrainingExtraTreesOpDesc],
-        classOf[SklearnTrainingGaussianNaiveBayesOpDesc],
-        classOf[SklearnTrainingGradientBoostingOpDesc],
-        classOf[SklearnTrainingKNNOpDesc],
-        classOf[SklearnTrainingLinearRegressionOpDesc],
-        classOf[SklearnTrainingLinearSVMOpDesc],
-        classOf[SklearnTrainingLogisticRegressionCVOpDesc],
-        classOf[SklearnTrainingLogisticRegressionOpDesc],
-        classOf[SklearnTrainingMultiLayerPerceptronOpDesc],
-        classOf[SklearnTrainingMultinomialNaiveBayesOpDesc],
-        classOf[SklearnTrainingNearestCentroidOpDesc],
-        classOf[SklearnTrainingPassiveAggressiveOpDesc],
-        classOf[SklearnTrainingPerceptronOpDesc],
-        classOf[SklearnTrainingProbabilityCalibrationOpDesc],
-        classOf[SklearnTrainingRandomForestOpDesc],
-        classOf[SklearnTrainingRidgeCVOpDesc],
-        classOf[SklearnTrainingRidgeOpDesc],
-        classOf[SklearnTrainingSDGOpDesc],
-        classOf[SklearnTrainingSVMOpDesc],
-        // The charts whose library refuses one: Bubble's marker size, the
-        // Contour fit and the Dendrogram distance matrix.
-        classOf[BubbleChartOpDesc],
-        classOf[ContourPlotOpDesc],
-        classOf[DendrogramOpDesc]
-      )
-    } yield RunRow(op, RunKind.SpecialDoubles, notFinite)
+    Seq(
+      RunRow(
+        classOf[SklearnModelOpDesc],
+        RunKind.SpecialDoubles,
+        notFinite,
+        except = Seq(
+          classOf[SklearnDummyClassifierOpDesc],
+          classOf[SklearnTrainingDummyClassifierOpDesc]
+        )
+      ),
+      RunRow(classOf[SklearnLinearRegressionOpDesc], RunKind.SpecialDoubles, notFinite),
+      RunRow(classOf[SklearnMLOperatorDescriptor[_]], RunKind.SpecialDoubles, notFinite),
+      RunRow(classOf[SklearnPredictionOpDesc], RunKind.SpecialDoubles, notFinite),
+      RunRow(classOf[SklearnTestingOpDesc], RunKind.SpecialDoubles, notFinite),
+      // The charts whose library refuses one: Bubble's marker size, the
+      // Contour fit and the Dendrogram distance matrix.
+      RunRow(classOf[BubbleChartOpDesc], RunKind.SpecialDoubles, notFinite),
+      RunRow(classOf[ContourPlotOpDesc], RunKind.SpecialDoubles, notFinite),
+      RunRow(classOf[DendrogramOpDesc], RunKind.SpecialDoubles, notFinite)
+    )
   }
 
   /** Why `rows` names this kind of run for this operator, if it does. A family
@@ -1167,6 +1069,45 @@ object TransformVerificationRunner {
       .filter(line => notStarted.contains(line.takeWhile(_ != ':')))
   }
 
+  /** The copy of `opDesc` that [[runVariant]] and [[runExpectingRefusal]] run Path A
+    * on. Path A's getPhysicalPlan/getPhysicalOp may mutate the OpDesc in place:
+    * AggregateOpDesc, for one, sets its `aggregations` to the final stage's
+    * (COUNT→SUM) while it compiles, and restores them after. An isolated deep copy
+    * (the same JSON round-trip the executor itself uses) keeps the shared instance
+    * pristine for Path B, whose generateStandaloneCode reads the original fields
+    * directly.
+    */
+  private def copyForPathA(opClass: Class[_ <: LogicalOp], opDesc: LogicalOp): LogicalOp =
+    objectMapper
+      .readValue(objectMapper.writeValueAsString(opDesc), opClass)
+      .asInstanceOf[LogicalOp]
+
+  /** Run Path A on `opDescForPathA`, through the Python harness for a Python operator
+    * and the JVM one for any other. The caller takes the [[copyForPathA]] copy, so
+    * that [[runExpectingRefusal]] can take it outside its `Try`.
+    */
+  private def executePathA(
+      opClass: Class[_ <: LogicalOp],
+      opDescForPathA: LogicalOp,
+      inputs: Map[PortIdentity, Path],
+      actualDir: Path
+  ): (Map[PortIdentity, Path], Map[PortIdentity, Schema]) =
+    if (classOf[PythonOperatorDescriptor].isAssignableFrom(opClass)) {
+      val r = PyOpExecHarness.execute(opDescForPathA, inputs = inputs, outputDir = actualDir)
+      (r.outputs, r.outputSchemas)
+    } else {
+      val r = OpExecHarness.execute(opDescForPathA, inputs = inputs, outputDir = actualDir)
+      (r.outputs, r.outputSchemas)
+    }
+
+  /** StandaloneRunner keys inputs by 1-based port index (the `inNdf` convention). */
+  private def standaloneInputsOf(inputs: Map[PortIdentity, Path]): Map[Int, Path] =
+    inputs.toSeq
+      .sortBy(_._1.id)
+      .zipWithIndex
+      .map { case ((_, path), idx) => (idx + 1) -> path }
+      .toMap
+
   /** Run a variant both paths must refuse, and pass only when each raises.
     *
     * What each says is not compared: the engine's refusal is a Java or a Python
@@ -1182,23 +1123,11 @@ object TransformVerificationRunner {
   ): Unit = {
     val actualDir = workDir.resolve("actual")
     Files.createDirectories(actualDir)
-    // A copy for the same reason as in [[runVariant]]: Path A may rewrite it.
-    val opDescForPathA =
-      objectMapper
-        .readValue(objectMapper.writeValueAsString(opDesc), opClass)
-        .asInstanceOf[LogicalOp]
-    val pathAIsPython = classOf[PythonOperatorDescriptor].isAssignableFrom(opClass)
-    val pathA = Try {
-      if (pathAIsPython)
-        PyOpExecHarness.execute(opDescForPathA, inputs = inputs, outputDir = actualDir)
-      else OpExecHarness.execute(opDescForPathA, inputs = inputs, outputDir = actualDir)
-    }
-    val standaloneInputs: Map[Int, Path] =
-      inputs.toSeq
-        .sortBy(_._1.id)
-        .zipWithIndex
-        .map { case ((_, path), idx) => (idx + 1) -> path }
-        .toMap
+    // Copied outside the Try: a descriptor that cannot be copied is the harness
+    // failing, not Path A refusing the input.
+    val opDescForPathA = copyForPathA(opClass, opDesc)
+    val pathA = Try(executePathA(opClass, opDescForPathA, inputs, actualDir))
+    val standaloneInputs = standaloneInputsOf(inputs)
     val pathB = Try {
       StandaloneRunner.run(
         opDesc = opDesc,
@@ -1247,34 +1176,10 @@ object TransformVerificationRunner {
       return
     }
 
-    // Path A's getPhysicalPlan/getPhysicalOp may mutate the OpDesc in place —
-    // AggregateOpDesc rewrites its `aggregations` to the final stage (COUNT→SUM)
-    // via getFinal. Run Path A on an isolated deep copy (same JSON round-trip the
-    // executor itself uses) so the shared instance stays pristine for Path B,
-    // whose generateStandaloneCode reads the original fields directly.
-    val opDescForPathA =
-      objectMapper
-        .readValue(objectMapper.writeValueAsString(opDesc), opClass)
-        .asInstanceOf[LogicalOp]
-    val pathAIsPython = classOf[PythonOperatorDescriptor].isAssignableFrom(opClass)
-    val (pathAOutputs, pathAOutputSchemas): (Map[PortIdentity, Path], Map[PortIdentity, Schema]) =
-      if (pathAIsPython) {
-        val r = PyOpExecHarness.execute(opDescForPathA, inputs = inputs, outputDir = actualDir)
-        (r.outputs, r.outputSchemas)
-      } else {
-        val r = OpExecHarness.execute(opDescForPathA, inputs = inputs, outputDir = actualDir)
-        (r.outputs, r.outputSchemas)
-      }
+    val (pathAOutputs, pathAOutputSchemas) =
+      executePathA(opClass, copyForPathA(opClass, opDesc), inputs, actualDir)
 
-    // StandaloneRunner keys inputs by 1-based port index (the inNdf convention).
-    val standaloneInputs: Map[Int, Path] =
-      inputs.toSeq
-        .sortBy(_._1.id)
-        .zipWithIndex
-        .map {
-          case ((_, path), idx) => (idx + 1) -> path
-        }
-        .toMap
+    val standaloneInputs = standaloneInputsOf(inputs)
 
     val pathB = StandaloneRunner.run(
       opDesc = opDesc,
@@ -1361,14 +1266,7 @@ object TransformVerificationRunner {
         throw new AssertionError("Texera path produced no visualization output for port 0")
       )
 
-    val standaloneInputs: Map[Int, Path] =
-      inputs.toSeq
-        .sortBy(_._1.id)
-        .zipWithIndex
-        .map {
-          case ((_, path), idx) => (idx + 1) -> path
-        }
-        .toMap
+    val standaloneInputs = standaloneInputsOf(inputs)
 
     StandaloneRunner.run(
       opDesc = opDesc,
@@ -1381,19 +1279,13 @@ object TransformVerificationRunner {
     // instead of a figure (a non-numeric threshold, no non-null rows). There is
     // then no Plotly payload to compare on either path, so compare what the user
     // actually sees — the HTML.
-    if (visualizationJsonOps.contains(opClass) && hasPlotlyFigure(actual)) {
-      val expected = testRoot.resolve("output.json")
-      if (!Files.exists(expected)) {
-        throw new AssertionError(s"standalone visualization path did not produce $expected")
-      }
-      VisualizationJsonComparator.assertEqual(actual, expected)
-    } else {
-      val expected = testRoot.resolve("output.html")
-      if (!Files.exists(expected)) {
-        throw new AssertionError(s"standalone visualization path did not produce $expected")
-      }
-      VisualizationHtmlComparator.assertEqual(actual, expected)
+    val comparePlotly = visualizationJsonOps.contains(opClass) && hasPlotlyFigure(actual)
+    val expected = testRoot.resolve(if (comparePlotly) "output.json" else "output.html")
+    if (!Files.exists(expected)) {
+      throw new AssertionError(s"standalone visualization path did not produce $expected")
     }
+    if (comparePlotly) VisualizationJsonComparator.assertEqual(actual, expected)
+    else VisualizationHtmlComparator.assertEqual(actual, expected)
   }
 
   /** True if the runtime path's visualization output carries a Plotly figure —
