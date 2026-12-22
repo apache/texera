@@ -19,30 +19,18 @@
 
 package org.apache.texera.amber.operator.huggingFace
 
-import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaInject
-import org.apache.texera.amber.core.executor.OpExecWithCode
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.core.tuple.AttributeType
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.apache.texera.amber.operator.EncodedGeneratedCodeAssertionChecks
 
-class HuggingFaceSentimentAnalysisOpDescSpec
-    extends AnyFlatSpec
-    with EncodedGeneratedCodeAssertionChecks {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class HuggingFaceSentimentAnalysisOpDescSpec extends PretrainedOpDescSpecSupport {
 
   /** The exact runtime decode expression an EncodableString column renders into. */
   private def decodeSite(name: String): String =
     s"self.decode_python_template('${b64(name)}')"
 
-  private def configured(): HuggingFaceSentimentAnalysisOpDesc = {
+  private def configured(attribute: String = "text"): HuggingFaceSentimentAnalysisOpDesc = {
     val d = new HuggingFaceSentimentAnalysisOpDesc
-    d.attribute = "text"
+    d.attribute = attribute
     d.resultAttributePositive = "pos"
     d.resultAttributeNeutral = "neu"
     d.resultAttributeNegative = "neg"
@@ -72,21 +60,13 @@ class HuggingFaceSentimentAnalysisOpDescSpec
   "HuggingFaceSentimentAnalysisOpDesc.getOutputSchemas" should
     "append the three sentiment columns as DOUBLE, keyed by the declared output port" in {
     val d = configured()
-    val in = Schema().add("text", AttributeType.STRING)
-    val out = d.getOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> in))
+    val out = d.getOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> inputTable))
     val schema = out(d.operatorInfo.outputPorts.head.id)
     schema.getAttribute("text").getType shouldBe AttributeType.STRING
     schema.getAttribute("pos").getType shouldBe AttributeType.DOUBLE
     schema.getAttribute("neu").getType shouldBe AttributeType.DOUBLE
     schema.getAttribute("neg").getType shouldBe AttributeType.DOUBLE
   }
-
-  private val textInput = Schema().add("text", AttributeType.STRING)
-
-  private def schemaError(d: HuggingFaceSentimentAnalysisOpDesc, in: Schema = textInput): String =
-    intercept[RuntimeException] {
-      d.getOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> in))
-    }.getMessage
 
   it should "reject each unset or blank result column, naming the field" in {
     // Split per column: a copy-pasted guard that re-tests one field in another's
@@ -106,21 +86,16 @@ class HuggingFaceSentimentAnalysisOpDescSpec
   }
 
   it should "reject an unset input attribute" in {
-    val d = configured()
-    d.attribute = "  "
-    schemaError(d) shouldBe "Attribute cannot be empty"
+    schemaError(configured("  ")) shouldBe "Attribute cannot be empty"
   }
 
   it should "reject an input attribute that is not in the input table, listing the columns" in {
-    val d = configured()
-    d.attribute = "review"
-    schemaError(d) shouldBe "Attribute 'review' is not in the input table. Available columns: text"
+    schemaError(configured("review")) shouldBe
+      "Attribute 'review' is not in the input table. Available columns: text"
   }
 
   it should "match the input attribute's case exactly, as the generated Python does" in {
-    val d = configured()
-    d.attribute = "TEXT"
-    schemaError(d) should startWith("Attribute 'TEXT' is not in the input table")
+    schemaError(configured("TEXT")) should startWith("Attribute 'TEXT' is not in the input table")
   }
 
   it should "leave a readable error on its output port when the compiler propagates the schema" in {
@@ -128,11 +103,7 @@ class HuggingFaceSentimentAnalysisOpDescSpec
     // output port. A returned null escaped that Try as a NullPointerException instead.
     val d = configured()
     d.resultAttributeNeutral = null
-    val physical = d
-      .getPhysicalOp(workflowId, executionId)
-      .propagateSchema(Some(d.operatorInfo.inputPorts.head.id -> textInput))
-    val port = physical.outputPorts(d.operatorInfo.outputPorts.head.id)._3
-    port.left.map(_.getMessage) shouldBe Left("Neutral result attribute cannot be empty")
+    assertPropagatedError(d, "Neutral result attribute cannot be empty")
   }
 
   "HuggingFaceSentimentAnalysisOpDesc.generatePythonCode" should
@@ -169,12 +140,7 @@ class HuggingFaceSentimentAnalysisOpDescSpec
     // pandas is asked rather than None compared, because the type rule naming the
     // column string is a warning the editor prints, not a filter, and a numeric
     // column reaches the executor with its own NaN.
-    val guard = code.linesIterator
-      .find(_.contains("pd.isna(text)"))
-      .getOrElse(fail("generated code no longer guards an empty text cell"))
-    guard should include("strip()")
-    code should include("import pandas as pd")
-    code.indexOf("pd.isna(text)") should be < code.indexOf("self.tokenizer(")
+    assertTextGuard(code, variable = "text", before = "self.tokenizer(")
 
     // getOutputSchemas advertises all three score columns on the output port, so the
     // row this path yields has to carry all three keys -- a fill loop that blanks only
@@ -195,32 +161,17 @@ class HuggingFaceSentimentAnalysisOpDescSpec
     val d = configured()
     val code = d.generateStandaloneCode()
 
-    val guard = code.linesIterator
-      .find(_.contains("pd.isna(_text)"))
-      .getOrElse(fail("exported script no longer guards a missing text cell"))
-    guard should include("strip()")
-    code should include("import pandas as pd")
-    code.indexOf("pd.isna(_text)") should be < code.indexOf("tokenizer(_text")
+    assertTextGuard(code, variable = "_text", before = "tokenizer(_text")
   }
 
   "HuggingFaceSentimentAnalysisOpDesc.getPhysicalOp" should
     "wire an OpExecWithCode python executor carrying the operator's ports" in {
-    val d = configured()
-    val physical = d.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithCode(_, language) => language shouldBe "python"
-      case other                       => fail(s"expected OpExecWithCode, got $other")
-    }
-    physical.inputPorts.keySet shouldBe d.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
+    assertPythonExecutor(configured())
   }
 
   "HuggingFaceSentimentAnalysisOpDesc" should
     "round-trip its config fields through the polymorphic base" in {
-    val d = configured()
-    val restored = objectMapper.readValue(objectMapper.writeValueAsString(d), classOf[LogicalOp])
-    restored shouldBe a[HuggingFaceSentimentAnalysisOpDesc]
-    val h = restored.asInstanceOf[HuggingFaceSentimentAnalysisOpDesc]
+    val h = roundTrip(configured())
     h.attribute shouldBe "text"
     h.resultAttributePositive shouldBe "pos"
     h.resultAttributeNeutral shouldBe "neu"
@@ -229,11 +180,6 @@ class HuggingFaceSentimentAnalysisOpDescSpec
 
   "HuggingFaceSentimentAnalysisOpDesc (class-level)" should
     "carry @JsonSchemaInject restricting `attribute` to STRING columns" in {
-    val ann = classOf[HuggingFaceSentimentAnalysisOpDesc].getAnnotation(classOf[JsonSchemaInject])
-    ann should not be null
-    val payload = ann.json
-    payload should include("attributeTypeRules")
-    payload should include("attribute")
-    payload should include("string")
+    assertAttributeRules(classOf[HuggingFaceSentimentAnalysisOpDesc], "attribute", "string")
   }
 }

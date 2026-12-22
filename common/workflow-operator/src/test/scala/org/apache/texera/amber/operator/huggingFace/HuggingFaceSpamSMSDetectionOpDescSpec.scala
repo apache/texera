@@ -19,26 +19,14 @@
 
 package org.apache.texera.amber.operator.huggingFace
 
-import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaInject
-import org.apache.texera.amber.core.executor.OpExecWithCode
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.apache.texera.amber.operator.EncodedGeneratedCodeAssertionChecks
 
-class HuggingFaceSpamSMSDetectionOpDescSpec
-    extends AnyFlatSpec
-    with EncodedGeneratedCodeAssertionChecks {
+class HuggingFaceSpamSMSDetectionOpDescSpec extends PretrainedOpDescSpecSupport {
 
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
-
-  private def configured(): HuggingFaceSpamSMSDetectionOpDesc = {
+  private def configured(attribute: String = "text"): HuggingFaceSpamSMSDetectionOpDesc = {
     val d = new HuggingFaceSpamSMSDetectionOpDesc
-    d.attribute = "text"
+    d.attribute = attribute
     d.resultAttributeSpam = "is_spam"
     d.resultAttributeProbability = "score"
     d
@@ -72,13 +60,6 @@ class HuggingFaceSpamSMSDetectionOpDescSpec
     schema.getAttribute("score").getType shouldBe AttributeType.DOUBLE
   }
 
-  private val textInput = Schema().add("text", AttributeType.STRING)
-
-  private def schemaError(d: HuggingFaceSpamSMSDetectionOpDesc, in: Schema = textInput): String =
-    intercept[RuntimeException] {
-      d.getOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> in))
-    }.getMessage
-
   it should "reject an unset or blank result attribute, naming the field" in {
     Seq(null, "", "   ").foreach { empty =>
       withClue(s"[$empty]: ") {
@@ -94,16 +75,12 @@ class HuggingFaceSpamSMSDetectionOpDescSpec
   }
 
   it should "reject an unset input attribute" in {
-    val d = configured()
-    d.attribute = null
-    schemaError(d) shouldBe "Attribute cannot be empty"
+    schemaError(configured(null)) shouldBe "Attribute cannot be empty"
   }
 
   it should "reject an input attribute that is not in the input table, listing the columns" in {
-    val d = configured()
-    d.attribute = "txt"
     schemaError(
-      d,
+      configured("txt"),
       Schema().add("text", AttributeType.STRING).add("id", AttributeType.INTEGER)
     ) shouldBe
       "Attribute 'txt' is not in the input table. Available columns: text, id"
@@ -111,9 +88,7 @@ class HuggingFaceSpamSMSDetectionOpDescSpec
 
   it should "match the input attribute's case exactly, as the generated Python does" in {
     // Schema lookups ignore case, but tuple_[...] and out1df[...] do not.
-    val d = configured()
-    d.attribute = "Text"
-    schemaError(d) should startWith("Attribute 'Text' is not in the input table")
+    schemaError(configured("Text")) should startWith("Attribute 'Text' is not in the input table")
   }
 
   it should "leave a readable error on its output port when the compiler propagates the schema" in {
@@ -121,11 +96,7 @@ class HuggingFaceSpamSMSDetectionOpDescSpec
     // output port. A returned null escaped that Try as a NullPointerException instead.
     val d = configured()
     d.resultAttributeSpam = null
-    val physical = d
-      .getPhysicalOp(workflowId, executionId)
-      .propagateSchema(Some(d.operatorInfo.inputPorts.head.id -> textInput))
-    val port = physical.outputPorts(d.operatorInfo.outputPorts.head.id)._3
-    port.left.map(_.getMessage) shouldBe Left("Spam result attribute cannot be empty")
+    assertPropagatedError(d, "Spam result attribute cannot be empty")
   }
 
   "HuggingFaceSpamSMSDetectionOpDesc.generatePythonCode" should
@@ -151,12 +122,7 @@ class HuggingFaceSpamSMSDetectionOpDescSpec
     // pandas is asked rather than None compared, because the type rule naming the
     // column string is a warning the editor prints, not a filter, and a numeric
     // column reaches the executor with its own NaN.
-    val guard = code.linesIterator
-      .find(_.contains("pd.isna(text)"))
-      .getOrElse(fail("generated code no longer guards an empty text cell"))
-    guard should include("strip()")
-    code should include("import pandas as pd")
-    code.indexOf("pd.isna(text)") should be < code.indexOf("self.pipeline(")
+    assertTextGuard(code, variable = "text", before = "self.pipeline(")
   }
 
   // The script reads a frame, where a column holding nothing else comes back as
@@ -165,32 +131,17 @@ class HuggingFaceSpamSMSDetectionOpDescSpec
     val d = configured()
     val code = d.generateStandaloneCode()
 
-    val guard = code.linesIterator
-      .find(_.contains("pd.isna(_t)"))
-      .getOrElse(fail("exported script no longer guards a missing text cell"))
-    guard should include("strip()")
-    code should include("import pandas as pd")
-    code.indexOf("pd.isna(_t)") should be < code.indexOf("_pipeline(_t)")
+    assertTextGuard(code, variable = "_t", before = "_pipeline(_t)")
   }
 
   "HuggingFaceSpamSMSDetectionOpDesc.getPhysicalOp" should
     "wire an OpExecWithCode python executor carrying the operator's ports" in {
-    val d = configured()
-    val physical = d.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithCode(_, language) => language shouldBe "python"
-      case other                       => fail(s"expected OpExecWithCode, got $other")
-    }
-    physical.inputPorts.keySet shouldBe d.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
+    assertPythonExecutor(configured())
   }
 
   "HuggingFaceSpamSMSDetectionOpDesc" should
     "round-trip its config fields through the polymorphic base" in {
-    val d = configured()
-    val restored = objectMapper.readValue(objectMapper.writeValueAsString(d), classOf[LogicalOp])
-    restored shouldBe a[HuggingFaceSpamSMSDetectionOpDesc]
-    val h = restored.asInstanceOf[HuggingFaceSpamSMSDetectionOpDesc]
+    val h = roundTrip(configured())
     h.attribute shouldBe "text"
     h.resultAttributeSpam shouldBe "is_spam"
     h.resultAttributeProbability shouldBe "score"
@@ -198,11 +149,6 @@ class HuggingFaceSpamSMSDetectionOpDescSpec
 
   "HuggingFaceSpamSMSDetectionOpDesc (class-level)" should
     "carry @JsonSchemaInject restricting `attribute` to STRING columns" in {
-    val ann = classOf[HuggingFaceSpamSMSDetectionOpDesc].getAnnotation(classOf[JsonSchemaInject])
-    ann should not be null
-    val payload = ann.json
-    payload should include("attributeTypeRules")
-    payload should include("attribute")
-    payload should include("string")
+    assertAttributeRules(classOf[HuggingFaceSpamSMSDetectionOpDesc], "attribute", "string")
   }
 }

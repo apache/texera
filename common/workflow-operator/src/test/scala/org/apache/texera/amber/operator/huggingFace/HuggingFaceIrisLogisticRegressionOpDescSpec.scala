@@ -19,22 +19,10 @@
 
 package org.apache.texera.amber.operator.huggingFace
 
-import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaInject
-import org.apache.texera.amber.core.executor.OpExecWithCode
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.apache.texera.amber.operator.EncodedGeneratedCodeAssertionChecks
 
-class HuggingFaceIrisLogisticRegressionOpDescSpec
-    extends AnyFlatSpec
-    with EncodedGeneratedCodeAssertionChecks {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class HuggingFaceIrisLogisticRegressionOpDescSpec extends PretrainedOpDescSpecSupport {
 
   private def configured(): HuggingFaceIrisLogisticRegressionOpDesc = {
     val d = new HuggingFaceIrisLogisticRegressionOpDesc
@@ -83,13 +71,7 @@ class HuggingFaceIrisLogisticRegressionOpDescSpec
       widthType: AttributeType = AttributeType.DOUBLE
   ): Schema = Schema().add("petalLength", lengthType).add("petalWidth", widthType)
 
-  private def schemaError(
-      d: HuggingFaceIrisLogisticRegressionOpDesc,
-      in: Schema = petals()
-  ): String =
-    intercept[RuntimeException] {
-      d.getOutputSchemas(Map(d.operatorInfo.inputPorts.head.id -> in))
-    }.getMessage
+  override protected def inputTable: Schema = petals()
 
   it should "reject each unset or blank prediction result name, naming the field" in {
     for (empty <- Seq(null, "", "   ")) {
@@ -151,11 +133,7 @@ class HuggingFaceIrisLogisticRegressionOpDescSpec
   it should "leave a readable error on its output port when the compiler propagates the schema" in {
     val d = configured()
     d.predictionClassName = null
-    val physical = d
-      .getPhysicalOp(workflowId, executionId)
-      .propagateSchema(Some(d.operatorInfo.inputPorts.head.id -> petals()))
-    val port = physical.outputPorts(d.operatorInfo.outputPorts.head.id)._3
-    port.left.map(_.getMessage) shouldBe Left("Prediction class name cannot be empty")
+    assertPropagatedError(d, "Prediction class name cannot be empty")
   }
 
   "HuggingFaceIrisLogisticRegressionOpDesc.generatePythonCode" should
@@ -183,22 +161,12 @@ class HuggingFaceIrisLogisticRegressionOpDescSpec
 
   "HuggingFaceIrisLogisticRegressionOpDesc.getPhysicalOp" should
     "wire an OpExecWithCode python executor carrying the operator's ports" in {
-    val d = configured()
-    val physical = d.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithCode(_, language) => language shouldBe "python"
-      case other                       => fail(s"expected OpExecWithCode, got $other")
-    }
-    physical.inputPorts.keySet shouldBe d.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe d.operatorInfo.outputPorts.map(_.id).toSet
+    assertPythonExecutor(configured())
   }
 
   "HuggingFaceIrisLogisticRegressionOpDesc" should
     "round-trip its config fields through the polymorphic base" in {
-    val d = configured()
-    val restored = objectMapper.readValue(objectMapper.writeValueAsString(d), classOf[LogicalOp])
-    restored shouldBe a[HuggingFaceIrisLogisticRegressionOpDesc]
-    val h = restored.asInstanceOf[HuggingFaceIrisLogisticRegressionOpDesc]
+    val h = roundTrip(configured())
     h.petalLengthCmAttribute shouldBe "petalLength"
     h.petalWidthCmAttribute shouldBe "petalWidth"
     h.predictionClassName shouldBe "species"
@@ -207,15 +175,13 @@ class HuggingFaceIrisLogisticRegressionOpDescSpec
 
   "HuggingFaceIrisLogisticRegressionOpDesc (class-level)" should
     "carry @JsonSchemaInject restricting both petal columns to numeric attributes" in {
-    val ann =
-      classOf[HuggingFaceIrisLogisticRegressionOpDesc].getAnnotation(classOf[JsonSchemaInject])
-    ann should not be null
-    val payload = ann.json
-    payload should include("attributeTypeRules")
-    payload should include("petalLengthCmAttribute")
-    payload should include("petalWidthCmAttribute")
-    payload should include("integer")
-    payload should include("long")
-    payload should include("double")
+    assertAttributeRules(
+      classOf[HuggingFaceIrisLogisticRegressionOpDesc],
+      "petalLengthCmAttribute",
+      "petalWidthCmAttribute",
+      "integer",
+      "long",
+      "double"
+    )
   }
 }
