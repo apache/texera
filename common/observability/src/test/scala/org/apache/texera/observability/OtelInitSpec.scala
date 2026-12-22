@@ -21,6 +21,8 @@ package org.apache.texera.observability
 
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.trace.{Span, SpanContext, TraceFlags, TraceState}
+import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.resources.Resource
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter
 import org.scalatest.BeforeAndAfterEach
@@ -198,6 +200,38 @@ class OtelInitSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach {
     val spans = exporter.getFinishedSpanItems.asScala
     spans should have size 1
     spans.head.getName shouldBe "service.start"
+  }
+
+  it should "configure a W3C trace-context propagator so trace context crosses boundaries (issue #9849)" in {
+    val exporter = InMemorySpanExporter.create()
+    val result = OtelInit.initForTest(
+      "svc",
+      Map(
+        "OTEL_SDK_DISABLED" -> "false",
+        "OTEL_EXPORTER_OTLP_ENDPOINT" -> "http://localhost:4317"
+      ),
+      exporter
+    )
+    result.isDefined shouldBe true
+
+    // Without an explicit propagator the SDK installs a no-op one, whose field
+    // set is empty and which drops injected context. Assert the real W3C one.
+    val propagator = result.get.getPropagators.getTextMapPropagator
+    propagator.fields.asScala should contain("traceparent")
+
+    val sc = SpanContext.createFromRemoteParent(
+      "0af7651916cd43dd8448eb211c80319c",
+      "b7ad6b7169203331",
+      TraceFlags.getSampled,
+      TraceState.getDefault
+    )
+    val carrier =
+      TracePropagation.inject(Context.root().`with`(Span.wrap(sc)), propagator)
+    carrier.keys should contain("traceparent")
+    Span
+      .fromContext(TracePropagation.extract(carrier, propagator))
+      .getSpanContext
+      .getTraceId shouldBe "0af7651916cd43dd8448eb211c80319c"
   }
 
   it should "refuse to initialize when the endpoint scheme is file://" in {
