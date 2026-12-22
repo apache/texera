@@ -63,10 +63,14 @@ case class RegionPlan(
     * Each loop's iteration in regions: the regions holding its operators (`PhysicalPlan.loops`).
     * A region holds the operators of one set of loops (`PhysicalPlan.getBlockingAndDependeeLinks`),
     * and a pipelined region can hold a loop's Loop Start and Loop End together, so one region can
-    * be both a loop's start and its end.
+    * be both a loop's start and its end. A skip region joins no iteration: it sits at level 0 with
+    * no region links, so nothing in a loop waits on it and a repeat does not run it again.
     */
   private[scheduling] def loopIterations(loops: List[PhysicalLoop]): List[LoopIteration] = {
-    val regionOf = regions.flatMap(region => region.getOperators.map(_.id -> region.id)).toMap
+    val regionOf = regions
+      .filterNot(_.skipped)
+      .flatMap(region => region.getOperators.map(_.id -> region.id))
+      .toMap
     loops.collect {
       case loop if regionOf.contains(loop.start) =>
         LoopIteration(
