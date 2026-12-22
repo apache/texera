@@ -23,6 +23,7 @@ import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { guiConfigQuery, preLoginConfigQuery } from "@/lib/queries/gui-config";
 import { imageAddress, publicSettingsQuery } from "@/lib/queries/settings";
 import { getSession } from "@/lib/session";
@@ -41,14 +42,17 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 });
 
 /**
- * What every page has besides its own content: the favicon that an admin sets, and the toasts that a page raises with
- * toast() from sonner.
+ * What every page has besides its own content: the favicon that an admin sets, tooltips, and the toasts that a page
+ * raises with toast() from sonner.
  */
 function Root() {
   const { data: settings } = useQuery(publicSettingsQuery);
   const favicon = imageAddress(settings?.favicon);
   return (
-    <>
+    // A tooltip opens 150 ms after the pointer rests and closes 100 ms after it leaves, as ng-zorro's do in Angular.
+    <TooltipProvider
+      delay={150}
+      closeDelay={100}>
       {/* React puts this element in the head of the document. */}
       {favicon && (
         <link
@@ -58,7 +62,7 @@ function Root() {
       )}
       <Outlet />
       <Toaster position="top-center" />
-    </>
+    </TooltipProvider>
   );
 }
 

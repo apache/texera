@@ -36,7 +36,24 @@ export interface ApiRequest {
 const defaultAnswers: Record<string, unknown> = {
   "GET /config/pre-login": { attributionEnabled: false },
   "GET /config/gui": { warehouseEnabled: true },
-  "GET /config/settings/public": { favicon: "assets/logos/favicon-32x32.png" },
+  "GET /config/settings/public": {
+    logo: "assets/logos/logo.png",
+    mini_logo: "assets/logos/full_logo_small.png",
+    favicon: "assets/logos/favicon-32x32.png",
+    hub_enabled: "true",
+    home_enabled: "true",
+    workflow_enabled: "true",
+    dataset_enabled: "true",
+    model_enabled: "false",
+    your_work_enabled: "true",
+    workflows_enabled: "true",
+    datasets_enabled: "true",
+    models_enabled: "false",
+    compute_enabled: "true",
+    quota_enabled: "true",
+    forum_enabled: "false",
+    about_enabled: "true",
+  },
 };
 
 let answers = new Map(Object.entries(defaultAnswers));
