@@ -20,6 +20,7 @@
 import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
 import { HeatmapView } from "../../service/heatmap/heatmap-scoring";
 import { HEATMAP_NO_DATA_COLOR, scoreToColor } from "../../service/heatmap/heatmap-color";
+import { heatmapStripClass } from "../../service/joint-ui/joint-ui.service";
 import { UndoRedoService } from "../../service/undo-redo/undo-redo.service";
 import { DragDropService } from "../../service/drag-drop/drag-drop.service";
 import { WorkflowUtilService } from "../../service/workflow-graph/util/workflow-util.service";
@@ -2898,7 +2899,12 @@ describe("WorkflowEditorComponent editor wiring", () => {
     const DISABLED_FILL = "#E0E0E0";
 
     const wrapper = () => workflowActionService.getJointGraphWrapper();
-    const fillOf = (operatorID: string) => component.paper.getModelById(operatorID).attr("rect.body/fill");
+    /** The heat-map's own layer: a strip along the bottom of the operator. */
+    const fillOf = (operatorID: string) => component.paper.getModelById(operatorID).attr(`.${heatmapStripClass}/fill`);
+    const stripShown = (operatorID: string) =>
+      component.paper.getModelById(operatorID).attr(`.${heatmapStripClass}/visibility`) === "visible";
+    /** The body fill, which the overlay must never touch. */
+    const bodyFillOf = (operatorID: string) => component.paper.getModelById(operatorID).attr("rect.body/fill");
 
     /**
      * Drives the real statistics -> performance-metrics chain rather than pushing metrics
@@ -2959,8 +2965,8 @@ describe("WorkflowEditorComponent editor wiring", () => {
       it("leaves fills alone while no view is active, even as metrics stream in", () => {
         addTwoOperatorsWithSpread();
 
-        expect(fillOf(mockScanPredicate.operatorID)).toEqual(ENABLED_FILL);
-        expect(fillOf(mockResultPredicate.operatorID)).toEqual(ENABLED_FILL);
+        expect(stripShown(mockScanPredicate.operatorID)).toBe(false);
+        expect(stripShown(mockResultPredicate.operatorID)).toBe(false);
       });
 
       it("paints an operator with no metrics as no-data rather than coldest", () => {
@@ -2989,6 +2995,18 @@ describe("WorkflowEditorComponent editor wiring", () => {
         expect(fillOf(mockResultPredicate.operatorID)).toEqual(HOT);
       });
 
+      it("sits inside the body border, with the corners following it", () => {
+        addTwoOperatorsWithSpread();
+        wrapper().setHeatmapView(HeatmapView.Runtime);
+        const view = component.paper.findViewByModel(mockScanPredicate.operatorID) as any;
+        const strip = view.el.querySelector(`.${heatmapStripClass}`);
+
+        // Inset by half the body's 2px stroke on three sides so it tucks under the border
+        // rather than covering it, with the bottom corners at the body's radius less the
+        // same inset (5 - 1 = 4) so the two curves stay concentric.
+        expect(strip.getAttribute("d")).toEqual("M 1 51 H 59 V 55 A 4 4 0 0 1 55 59 H 5 A 4 4 0 0 1 1 55 Z");
+      });
+
       it("paints an operator added while the overlay is on", () => {
         addTwoOperatorsWithSpread();
         wrapper().setHeatmapView(HeatmapView.Runtime);
@@ -3003,7 +3021,7 @@ describe("WorkflowEditorComponent editor wiring", () => {
 
         workflowActionService.addOperator(mockSentimentPredicate, mockPoint);
 
-        expect(fillOf(mockSentimentPredicate.operatorID)).toEqual(ENABLED_FILL);
+        expect(stripShown(mockSentimentPredicate.operatorID)).toBe(false);
       });
     });
 
@@ -3015,8 +3033,8 @@ describe("WorkflowEditorComponent editor wiring", () => {
 
         wrapper().setHeatmapView(null);
 
-        expect(fillOf(mockScanPredicate.operatorID)).toEqual(ENABLED_FILL);
-        expect(fillOf(mockResultPredicate.operatorID)).toEqual(DISABLED_FILL);
+        expect(bodyFillOf(mockScanPredicate.operatorID)).toEqual(ENABLED_FILL);
+        expect(bodyFillOf(mockResultPredicate.operatorID)).toEqual(DISABLED_FILL);
       });
 
       it("toggles the transition-scoping class with the overlay", () => {
@@ -3041,20 +3059,21 @@ describe("WorkflowEditorComponent editor wiring", () => {
       });
     });
 
-    describe("disable/enable repaint", () => {
-      // Regression for the fix in #6213: changeOperatorDisableStatus rewrites the body fill
-      // with colors this overlay owns, so without the repaint the operator goes grey/white
-      // mid-overlay and stays that way on an otherwise idle workflow.
-      it("repaints with heat colors after an operator is disabled", () => {
+    describe("disable/enable", () => {
+      // Disabling or enabling an operator rewrites its body fill, and the heat lives on the
+      // strip, so both show at once without the overlay repainting. While the heat was painted
+      // on the body fill (#6213), the overlay had to repaint after every change.
+      it("keeps the heat strip when an operator is disabled", () => {
         addTwoOperatorsWithSpread();
         wrapper().setHeatmapView(HeatmapView.Runtime);
 
         workflowActionService.disableOperators([mockScanPredicate.operatorID]);
 
         expect(fillOf(mockScanPredicate.operatorID)).toEqual(HOT);
+        expect(bodyFillOf(mockScanPredicate.operatorID)).toEqual(DISABLED_FILL);
       });
 
-      it("repaints with heat colors after an operator is re-enabled", () => {
+      it("keeps the heat strip when an operator is re-enabled", () => {
         addTwoOperatorsWithSpread();
         workflowActionService.disableOperators([mockScanPredicate.operatorID]);
         wrapper().setHeatmapView(HeatmapView.Runtime);
@@ -3062,6 +3081,7 @@ describe("WorkflowEditorComponent editor wiring", () => {
         workflowActionService.enableOperators([mockScanPredicate.operatorID]);
 
         expect(fillOf(mockScanPredicate.operatorID)).toEqual(HOT);
+        expect(bodyFillOf(mockScanPredicate.operatorID)).toEqual(ENABLED_FILL);
       });
 
       it("lets the disabled fill through while the overlay is off", () => {
@@ -3069,7 +3089,7 @@ describe("WorkflowEditorComponent editor wiring", () => {
 
         workflowActionService.disableOperators([mockScanPredicate.operatorID]);
 
-        expect(fillOf(mockScanPredicate.operatorID)).toEqual(DISABLED_FILL);
+        expect(bodyFillOf(mockScanPredicate.operatorID)).toEqual(DISABLED_FILL);
       });
     });
 

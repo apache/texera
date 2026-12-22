@@ -57,6 +57,13 @@ describe("AppleAuthService", () => {
     (globalThis as unknown as { AppleID?: unknown }).AppleID = value;
   };
 
+  const signInWithLoadedSdk = async (clientId?: string) => {
+    setGlobal(appleId);
+    const pending = service.signIn();
+    await flushClientId(clientId);
+    return pending;
+  };
+
   beforeEach(() => {
     appleId = {
       auth: { init: vi.fn(), signIn: vi.fn().mockResolvedValue({ authorization: { id_token: "apple-id-token" } }) },
@@ -81,11 +88,7 @@ describe("AppleAuthService", () => {
 
   describe("signIn", () => {
     it("configures Apple with the fetched client id, the page origin and a popup", async () => {
-      setGlobal(appleId);
-
-      const ready = service.signIn();
-      await flushClientId("apple.services.id");
-      await ready;
+      await signInWithLoadedSdk("apple.services.id");
 
       // usePopup is load-bearing twice over: it keeps the identity token in the page, and it stops
       // Apple posting a form to redirectURI, which would navigate away from the SPA.
@@ -113,21 +116,13 @@ describe("AppleAuthService", () => {
     });
 
     it("skips the script when Apple's SDK is already on the page", async () => {
-      setGlobal(appleId);
-
-      const ready = service.signIn();
-      await flushClientId();
-      await ready;
+      await signInWithLoadedSdk();
 
       expect(sdkScripts()).toHaveLength(0);
     });
 
     it("neither refetches the client id nor re-appends the script on a second call", async () => {
-      setGlobal(appleId);
-
-      const first = service.signIn();
-      await flushClientId();
-      await first;
+      await signInWithLoadedSdk();
 
       await service.signIn();
 
@@ -144,43 +139,27 @@ describe("AppleAuthService", () => {
       await expect(failing).rejects.toThrow("Failed to load Apple's sign-in SDK");
 
       // The memo must have been cleared, or a transient CDN blip would be cached forever.
-      setGlobal(appleId);
-      const retry = service.signIn();
-      await flushClientId();
-      await retry;
+      await signInWithLoadedSdk();
 
       expect(appleId.auth.init).toHaveBeenCalled();
     });
   });
 
   it("resolves with the identity token from Apple's popup", async () => {
-    setGlobal(appleId);
-
-    const token = service.signIn();
-    await flushClientId();
-
-    expect(await token).toBe("apple-id-token");
+    expect(await signInWithLoadedSdk()).toBe("apple-id-token");
   });
 
   // Apple rejects with the same shape for a dismissal and a real failure, and neither detail is
   // worth surfacing, so both resolve as "no token" rather than throwing.
   it("resolves undefined when Apple's popup is dismissed or fails", async () => {
-    setGlobal(appleId);
     appleId.auth.signIn.mockRejectedValue({ error: "popup_closed_by_user" });
 
-    const token = service.signIn();
-    await flushClientId();
-
-    expect(await token).toBeUndefined();
+    expect(await signInWithLoadedSdk()).toBeUndefined();
   });
 
   it("resolves undefined when Apple returns no identity token", async () => {
-    setGlobal(appleId);
     appleId.auth.signIn.mockResolvedValue({ authorization: {} });
 
-    const token = service.signIn();
-    await flushClientId();
-
-    expect(await token).toBeUndefined();
+    expect(await signInWithLoadedSdk()).toBeUndefined();
   });
 });

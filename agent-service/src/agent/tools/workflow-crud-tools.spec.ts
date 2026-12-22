@@ -38,8 +38,30 @@ const TEST_OP_SCHEMA = {
   additionalProperties: true,
 };
 
+// Like PythonUDFV2: required properties that carry a default, which the frontend form fills in.
+const DEFAULTED_OP_SCHEMA = {
+  type: "object",
+  properties: {
+    code: { type: "string" },
+    workers: { type: "integer", default: 1 },
+    retainInputColumns: { type: "boolean", default: true },
+  },
+  required: ["code", "workers", "retainInputColumns"],
+};
+
 const OPERATOR_METADATA: OperatorMetadata = {
   operators: [
+    {
+      operatorType: "DefaultedOp",
+      jsonSchema: DEFAULTED_OP_SCHEMA,
+      operatorVersion: "1.0",
+      additionalMetadata: {
+        userFriendlyName: "Defaulted Operator",
+        operatorGroupName: "Test",
+        inputPorts: [{ displayName: "in-0" }],
+        outputPorts: [{ displayName: "out-0" }],
+      },
+    },
     {
       operatorType: "TestOp",
       jsonSchema: TEST_OP_SCHEMA,
@@ -83,6 +105,7 @@ const context = { metadataStore };
 const operatorSchemas = new Map<string, any>([
   ["TestOp", TEST_OP_SCHEMA],
   ["TestJoinOp", TEST_OP_SCHEMA],
+  ["DefaultedOp", DEFAULTED_OP_SCHEMA],
 ]);
 
 // Invoke a tool's execute() with the minimal ToolExecutionOptions the SDK requires.
@@ -879,5 +902,60 @@ describe("executing the changed operator", () => {
     expect(createModifyOperatorTool(state, executing).description).toContain(note);
     expect(createAddOperatorTool(state, operatorSchemas, context).description).not.toContain(note);
     expect(createModifyOperatorTool(state, context).description).not.toContain(note);
+  });
+});
+
+describe("required properties with a schema default", () => {
+  test("addOperator accepts them omitted and stores the defaults", async () => {
+    const state = new WorkflowState();
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "DefaultedOp",
+      properties: { code: "x" },
+      summary: "udf",
+    });
+
+    expect(result).toBe("Added operator op1, input ports: 1, output ports: 1");
+    expect(state.getOperator("op1")!.operatorProperties).toEqual({ code: "x", workers: 1, retainInputColumns: true });
+  });
+
+  test("addOperator still rejects a missing required property without a default, naming only it", async () => {
+    const state = new WorkflowState();
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "DefaultedOp",
+      properties: { workers: 2 },
+      summary: "udf",
+    });
+
+    expect(result).toContain("Invalid properties");
+    expect(result).toContain("code: must have required property 'code'");
+    expect(result).toContain("required: [code],");
+    expect(state.getAllOperators()).toHaveLength(0);
+  });
+
+  test("modifyOperator keeps the operator's existing values and fills only what is missing", async () => {
+    const state = new WorkflowState();
+    // Stored before its schema gained `workers`: the modify fills it, but leaves the rest alone.
+    state.addOperator({
+      ...makeOperator("op1"),
+      operatorType: "DefaultedOp",
+      operatorProperties: { code: "old", retainInputColumns: false },
+    });
+
+    const result = await runTool(createModifyOperatorTool(state, context), {
+      operatorId: "op1",
+      properties: { code: "new" },
+      summary: "edit",
+    });
+
+    expect(result).toBe("Operator op1 modified");
+    expect(state.getOperator("op1")!.operatorProperties).toEqual({
+      code: "new",
+      workers: 1,
+      retainInputColumns: false,
+    });
   });
 });

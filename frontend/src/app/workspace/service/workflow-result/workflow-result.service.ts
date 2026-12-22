@@ -440,16 +440,28 @@ export class OperatorPaginationResultService {
     return executionId !== undefined && executionId === this.context.refusedExecutionId();
   }
 
+  /**
+   * The row Row Details shows. It renders the row's image, audio and video data URLs, which decode
+   * only whole, while a page cuts them to a preview like any long value. So the row is read alone,
+   * with its media whole, rather than picked out of the table's page. The page the row is on, with
+   * the table's `pageSize`, becomes the current one.
+   */
   public selectTuple(
     tupleIndex: number,
     pageSize: number
   ): Observable<{ tuple: IndexableObject; schema: ReadonlyArray<SchemaAttribute> }> {
-    // calculate the page index
     // remember that page index starts from 1
-    const pageIndex = Math.floor(tupleIndex / pageSize) + 1;
-    return this.selectPage(pageIndex, pageSize).pipe(
+    this.currentPageIndex = Math.floor(tupleIndex / pageSize) + 1;
+    return this.readPage({
+      pageIndex: tupleIndex + 1,
+      pageSize: 1,
+      columnOffset: 0,
+      columnLimit: ALL_COLUMNS,
+      columnSearch: "",
+      wholeMedia: true,
+    }).pipe(
       map(p => ({
-        tuple: p.table[tupleIndex % pageSize],
+        tuple: p.table[0],
         schema: this.schema,
       }))
     );
