@@ -22,6 +22,7 @@ import { createRootRouteWithContext, type ErrorComponentProps, Link, Outlet } fr
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Toaster } from "@/components/ui/sonner";
 import { guiConfigQuery, preLoginConfigQuery } from "@/lib/queries/gui-config";
 import { imageAddress, publicSettingsQuery } from "@/lib/queries/settings";
 import { getSession } from "@/lib/session";
@@ -40,7 +41,10 @@ export const Route = createRootRouteWithContext<RouterContext>()({
   errorComponent: ErrorPage,
 });
 
-/** What every page has besides its own content: the favicon that an admin sets. */
+/**
+ * What every page has besides its own content: the favicon that an admin sets, and the toasts that a page raises with
+ * toast() from sonner.
+ */
 function Root() {
   const { data: settings } = useQuery(publicSettingsQuery);
   const favicon = imageAddress(settings?.favicon);
@@ -54,6 +58,7 @@ function Root() {
         />
       )}
       <Outlet />
+      <Toaster position="top-center" />
     </>
   );
 }

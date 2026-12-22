@@ -18,6 +18,7 @@
  */
 
 import { act, screen, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 import { apiRequests, fakeApi, fakeFetch } from "@/testing/fake-api";
 import { openApp, withBase } from "@/testing/open-app";
@@ -46,6 +47,17 @@ describe("the root route", () => {
 
     expect(screen.getByText(startPageText)).toBeVisible();
     expect(favicon()).toBeNull();
+  });
+
+  it("shows the toasts that a page raises", async () => {
+    openApp("/");
+
+    await screen.findByText(startPageText);
+    act(() => {
+      toast.success("The workflow is saved.");
+    });
+
+    expect(await screen.findByText("The workflow is saved.")).toBeVisible();
   });
 
   it("shows a page only once both parts of the configuration have been loaded", async () => {
