@@ -22,15 +22,13 @@ from typing import Iterator
 
 from core.models import Tuple
 from core.models.state import State
-from core.util import get_one_of
 from proto.org.apache.texera.amber.core import ActorVirtualIdentity
 from proto.org.apache.texera.amber.engine.architecture.rpc import EmbeddedControlMessage
-from proto.org.apache.texera.amber.engine.architecture.sendsemantics import Partitioning
 
 
 class Partitioner(ABC):
     def __init__(self, partitioning: Message):
-        self.partitioning: Partitioning = get_one_of(partitioning)
+        self.partitioning = partitioning
 
     @staticmethod
     def build_receiver_batches(

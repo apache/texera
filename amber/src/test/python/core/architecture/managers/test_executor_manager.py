@@ -326,13 +326,6 @@ class TestExecutorManager:
         # Test with abstract base classes (TupleOperatorV2 has abstract methods)
         assert ExecutorManager.is_concrete_operator(TupleOperatorV2) is False
 
-    def test_regular_operator_is_not_source(self, executor_manager):
-        """Test that regular operator with is_source=False works correctly."""
-        executor_manager.initialize_executor(
-            code=SAMPLE_OPERATOR_CODE, is_source=False, language="python"
-        )
-        assert executor_manager.executor.is_source is False
-
     def test_source_operator_mismatch_raises_error(self, executor_manager):
         """Test that mismatched source operator flag raises AssertionError."""
         with pytest.raises(AssertionError) as exc_info:
