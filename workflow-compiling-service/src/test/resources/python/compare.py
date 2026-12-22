@@ -460,15 +460,15 @@ def _run_comparison(
     actual = pd.read_json(actual_path, lines=True, dtype=str_cols or None)
     expected = pd.read_json(expected_path, lines=True, dtype=str_cols or None)
 
-    # `dtype=str` above settles the spelling, which a text column needs, but it
-    # also turns a JSON number into text, so a side that wrote 6 where the engine
-    # declared text compared equal to "6". Re-read those columns from the raw
-    # JSON, where a number is still a number and so still a divergence.
     shared = [name for name in declared if name in actual and name in expected]
 
     def shared_columns(types):
         return [name for name in shared if declared[name] in types]
 
+    # `dtype=str` above settles the spelling, which a text column needs, but it
+    # also turns a JSON number into text, so a side that wrote 6 where the engine
+    # declared text compared equal to "6". Re-read those columns from the raw
+    # JSON, where a number is still a number and so still a divergence.
     raw_str_cols = shared_columns(("string",))
     if raw_str_cols:
         try:
