@@ -114,6 +114,8 @@ lazy val Config = (project in file("common/config")).settings(asfLicensingSettin
 lazy val Auth = (project in file("common/auth"))
   .settings(asfLicensingSettings)
   .dependsOn(DAO, Config)
+  .configs(Test)
+  .dependsOn(DAO % "test->test") // test scope dependency
 lazy val ConfigService = (project in file("config-service"))
   .dependsOn(Auth, Config)
   .settings(asfLicensingSettings)
@@ -134,6 +136,7 @@ lazy val AccessControlService = (project in file("access-control-service"))
   )
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test")
+  .settings(computingUnitSharingTestSettings)
 
 //This Scala module defines a pyb"..." macro-based DSL for composing Python code templates as an immutable PythonTemplateBuilder.
 //Used mainly for Python Native Operators
@@ -147,8 +150,34 @@ lazy val WorkflowCore = (project in file("common/workflow-core"))
   .dependsOn(DAO, Config, PyBuilder)
   .configs(Test)
   .dependsOn(DAO % "test->test") // test scope dependency
+// Fork the test JVM so the computing-unit sharing flag can be enabled: ComputingUnitConfig
+// reads computing-unit.conf's sharing.enabled as a load-time val (default false, overridable
+// only via the COMPUTING_UNIT_SHARING_ENABLED env var), and grant-based tests need it on. Also
+// run from the repo root so MockTexeraDB can resolve sql/texera_ddl.sql by relative path.
+// Each suite whose name ends with "SharingDisabledSpec" gets its own forked JVM without the
+// env var, since a load-time val cannot be switched off per test; all other suites share one.
+lazy val computingUnitSharingTestSettings = Seq(
+  Test / fork := true,
+  Test / envVars += "COMPUTING_UNIT_SHARING_ENABLED" -> "true",
+  Test / forkOptions := (Test / forkOptions).value
+    .withWorkingDirectory((ThisBuild / baseDirectory).value),
+  Test / testGrouping := {
+    val opts = (Test / forkOptions).value
+    val (disabled, enabled) =
+      (Test / definedTests).value.partition(_.name.endsWith("SharingDisabledSpec"))
+    val enabledGroup = Tests.Group("sharing-enabled", enabled, Tests.SubProcess(opts))
+    val disabledGroups = disabled.map { suite =>
+      val disabledOpts = opts.withEnvVars(opts.envVars - "COMPUTING_UNIT_SHARING_ENABLED")
+      Tests.Group(suite.name, Seq(suite), Tests.SubProcess(disabledOpts))
+    }
+    enabledGroup +: disabledGroups
+  }
+)
+
 lazy val ComputingUnitManagingService = (project in file("computing-unit-managing-service"))
   .dependsOn(WorkflowCore, Auth, Config)
+  .configs(Test)
+  .dependsOn(DAO % "test->test") // test scope dependency
   .settings(asfLicensingSettings)
   .settings(
     dependencyOverrides ++= Seq(
@@ -162,6 +191,7 @@ lazy val ComputingUnitManagingService = (project in file("computing-unit-managin
       "com.fasterxml.jackson.core" % "jackson-databind" % jacksonVersion
     ) ++ nettyDependencyOverrides
   )
+  .settings(computingUnitSharingTestSettings)
 lazy val FileService = (project in file("file-service"))
   .settings(asfLicensingSettings)
   .dependsOn(WorkflowCore, Auth, Config)
