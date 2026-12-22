@@ -32,8 +32,14 @@ export function secondsFromNow(seconds: number): number {
   return Math.floor(Date.now() / 1000) + seconds;
 }
 
+/**
+ * The claims a test may set: the default ones, and googleAvatar, which tokens issued before the avatar claim
+ * was renamed carry in its place.
+ */
+type Claims = Partial<Record<keyof ReturnType<typeof signedInClaims> | "googleAvatar", unknown>>;
+
 /** Writes a synthetic JWT to localStorage, optionally overriding default claims. */
-export function signIn(claims: Partial<Record<keyof ReturnType<typeof signedInClaims>, unknown>> = {}): void {
+export function signIn(claims: Claims = {}): void {
   storeToken(`${encode({ alg: "HS256" })}.${encode({ ...signedInClaims(), ...claims })}.signature`);
 }
 

@@ -24,9 +24,15 @@ import { afterEach, vi } from "vitest";
 // Stub window.scrollTo because jsdom has no layout and TanStack Router scrolls on navigation.
 window.scrollTo = () => {};
 
-// Reset what a test may have changed: the rendered DOM, localStorage and fake timers.
+// jsdom cannot load another page. A test reads where the app sent the browser from this mock, as in
+// expect(loadPage).toHaveBeenCalledWith("/login?..."). Like the real function, it never settles.
+vi.mock("@/lib/page-load", () => ({ loadPage: vi.fn(() => new Promise(() => {})) }));
+
+// Reset what a test may have changed: the rendered DOM, localStorage, the address, fake timers and mocks.
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  window.history.replaceState(null, "", "/");
   vi.useRealTimers();
+  vi.clearAllMocks();
 });

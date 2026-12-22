@@ -17,15 +17,13 @@
  * under the License.
  */
 
-import { screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { openApp, withBase } from "@/testing/open-app";
+import { createFileRoute } from "@tanstack/react-router";
+import { NotFoundPage } from "@/components/not-found-page";
 
-describe("NotFoundPage", () => {
-  it.each(["/no-such-page", "/no/such/page"])("renders 404 message for %s", async route => {
-    openApp(route);
-
-    expect(await screen.findByText("This page does not exist.")).toBeVisible();
-    expect(screen.getByRole("link", { name: "start page" })).toHaveAttribute("href", withBase("/"));
-  });
+/**
+ * Every address under /user that has no page in the React app. It passes the check of route.tsx first, and
+ * then shows the page-not-found message. A page added under /user takes its own address from this one.
+ */
+export const Route = createFileRoute("/user/$")({
+  component: NotFoundPage,
 });

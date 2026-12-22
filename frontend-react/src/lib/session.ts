@@ -19,9 +19,20 @@
 
 import { useSyncExternalStore } from "react";
 
-/** Authenticated user parsed from the JWT access token. */
+const roles = ["RESTRICTED", "REGULAR", "ADMIN"] as const;
+
+/** The roles of a signed-in user, as UserRoleEnum names them in the backend. INACTIVE counts as signed out. */
+export type Role = (typeof roles)[number];
+
+/** Authenticated user parsed from the JWT access token, as Angular's AuthService.loginWithExistingToken reads it. */
 export interface Session {
+  /** The user's id, from the userId claim. */
+  uid: number;
   name: string;
+  email: string;
+  role: Role;
+  /** Address of the user's picture from their identity provider, or undefined when they have none. */
+  avatar?: string;
   /** Expiration timestamp in epoch milliseconds. */
   expiresAt: number;
 }
@@ -35,6 +46,19 @@ const maxTimerDelay = 2 ** 31 - 1;
 /** Returns the current session or null. Updates when another tab signs in or out and when the token expires. */
 export function useSession(): Session | null {
   return useSyncExternalStore(subscribe, getSession);
+}
+
+/** Whether the user is an administrator, who may open the pages under /admin. */
+export function isAdmin(session: Session | null): boolean {
+  return session?.role === "ADMIN";
+}
+
+/**
+ * The address of Angular's login page. After the sign-in, Angular opens returnUrl if it is one of its own pages,
+ * and its workflows page otherwise, as for a React page.
+ */
+export function loginUrl(returnUrl: string): string {
+  return `/login?${new URLSearchParams({ returnUrl })}`;
 }
 
 function subscribe(onChange: () => void): () => void {
@@ -65,7 +89,8 @@ function subscribe(onChange: () => void): () => void {
 // Cache the parsed session per raw token so useSyncExternalStore gets a stable reference.
 let lastRead: { token: string | null; session: Session | null } = { token: null, session: null };
 
-function getSession(): Session | null {
+/** Returns the current session or null, for code outside a component, such as a route's beforeLoad. */
+export function getSession(): Session | null {
   const token = localStorage.getItem(tokenKey);
   if (token !== lastRead.token) lastRead = { token, session: token === null ? null : readToken(token) };
   const { session } = lastRead;
@@ -77,12 +102,29 @@ function readToken(token: string): Session | null {
   try {
     const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
     const bytes = Uint8Array.from(atob(payload), char => char.charCodeAt(0));
-    const { sub, email, role, exp } = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
-    if (typeof sub !== "string" || typeof exp !== "number") return null;
+    const { sub, userId, email, role, avatar, googleAvatar, exp } = JSON.parse(
+      new TextDecoder().decode(bytes)
+    ) as Record<string, unknown>;
+    if (typeof sub !== "string" || typeof userId !== "number" || typeof exp !== "number") return null;
     // Treat incomplete (missing email) or INACTIVE accounts as signed out, matching Angular AuthService.
-    if (!email || role === "INACTIVE") return null;
-    return { name: sub, expiresAt: exp * 1000 };
+    if (typeof email !== "string" || !email || !isRole(role)) return null;
+    // The claim was googleAvatar until the avatar stopped being Google-specific. As in Angular's AuthService,
+    // either name is accepted, because tokens issued before the rename stay valid for a week; the fallback can go
+    // once they have all expired.
+    const picture = avatar ?? googleAvatar;
+    return {
+      uid: userId,
+      name: sub,
+      email,
+      role,
+      avatar: typeof picture === "string" && picture ? picture : undefined,
+      expiresAt: exp * 1000,
+    };
   } catch {
     return null;
   }
+}
+
+function isRole(value: unknown): value is Role {
+  return roles.some(role => role === value);
 }

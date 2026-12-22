@@ -20,7 +20,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { secondsFromNow, signIn, storeToken } from "@/testing/sign-in";
-import { useSession } from "./session";
+import { getSession, isAdmin, loginUrl, useSession } from "./session";
 
 const session = () => renderHook(() => useSession()).result.current;
 
@@ -44,6 +44,30 @@ describe("useSession", () => {
     signIn({ sub: "Ada Lovelace" });
 
     expect(session()).toMatchObject({ name: "Ada Lovelace" });
+  });
+
+  it("reads the user's id, email address, role and avatar from the token", () => {
+    signIn({ userId: 7, email: "ada@example.com", role: "ADMIN", avatar: "https://example.com/ada.png" });
+
+    expect(session()).toMatchObject({
+      uid: 7,
+      email: "ada@example.com",
+      role: "ADMIN",
+      avatar: "https://example.com/ada.png",
+    });
+  });
+
+  // Tokens issued before the claim was renamed to avatar carry googleAvatar.
+  it("reads the avatar from the googleAvatar claim of an older token", () => {
+    signIn({ avatar: undefined, googleAvatar: "https://example.com/ada.png" });
+
+    expect(session()).toMatchObject({ avatar: "https://example.com/ada.png" });
+  });
+
+  it("has no avatar when the token names none", () => {
+    signIn({ avatar: null });
+
+    expect(session()?.avatar).toBeUndefined();
   });
 
   // In base64url, these names exercise "_" and "-" respectively.
@@ -75,6 +99,8 @@ describe("useSession", () => {
   it.each([
     ["without a subject", { sub: undefined }],
     ["without an expiry", { exp: undefined }],
+    ["without a user id", { userId: undefined }],
+    ["with a role Texera does not have", { role: "OWNER" }],
   ])("returns null for a token %s", (_, claims) => {
     signIn(claims);
 
@@ -152,5 +178,41 @@ describe("useSession", () => {
     unmount();
 
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("getSession", () => {
+  it("returns the signed-in user outside a component", () => {
+    signIn({ sub: "Ada Lovelace" });
+
+    expect(getSession()).toMatchObject({ name: "Ada Lovelace" });
+  });
+
+  it("returns null when signed out", () => {
+    expect(getSession()).toBeNull();
+  });
+});
+
+describe("isAdmin", () => {
+  it("is true for an ADMIN", () => {
+    signIn({ role: "ADMIN" });
+
+    expect(isAdmin(getSession())).toBe(true);
+  });
+
+  it.each(["REGULAR", "RESTRICTED"])("is false for a %s user", role => {
+    signIn({ role });
+
+    expect(isAdmin(getSession())).toBe(false);
+  });
+
+  it("is false when signed out", () => {
+    expect(isAdmin(null)).toBe(false);
+  });
+});
+
+describe("loginUrl", () => {
+  it("gives Angular's login page the address to open after the sign-in", () => {
+    expect(loginUrl("/user/dataset?sort=name")).toBe("/login?returnUrl=%2Fuser%2Fdataset%3Fsort%3Dname");
   });
 });

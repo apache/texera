@@ -17,37 +17,10 @@
  * under the License.
  */
 
-import { createRootRouteWithContext, Link } from "@tanstack/react-router";
+import { createRootRouteWithContext } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
-import { CenteredPage } from "@/components/centered-page";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { NotFoundPage } from "@/components/not-found-page";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   notFoundComponent: NotFoundPage,
 });
-
-function NotFoundPage() {
-  return (
-    <CenteredPage>
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            <h1>Texera</h1>
-          </CardTitle>
-          <CardDescription>This page does not exist.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <p>
-            Go to the{" "}
-            <Link
-              to="/"
-              className="text-primary underline underline-offset-4">
-              start page
-            </Link>
-            .
-          </p>
-        </CardContent>
-      </Card>
-    </CenteredPage>
-  );
-}
