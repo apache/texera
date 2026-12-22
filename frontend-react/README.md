@@ -186,6 +186,7 @@ Backend state is the data that a page loads from the backend, such as the datase
 - **No second copy.** Do not put `data` into `useState`: that copy stays old after a change. The only exception is a form, which keeps the draft that the user is editing.
 - **Failed requests.** A failed request is not repeated. `error` says why a load failed, and `rename.error` why the change failed. When a later load fails, `data` still holds the last answer, so check `data` before `error`.
 - **Later loads.** TanStack Query also loads the data again when another component starts to show it, and when the network comes back. A query with `staleTime: Infinity`, such as `publicSettingsQuery` in `src/lib/queries/settings.ts`, does neither while it has the data. Coming back to the browser tab does not load the data again, as in Angular, unless the query sets `refetchOnWindowFocus: true`.
+- **Configuration.** The root route loads the configuration of the frontend before any page shows, so a page has it at once. It has two parts, both in `src/lib/queries/gui-config.ts`: `preLoginConfigQuery`, which anyone may read, and `guiConfigQuery`, which needs a sign-in. Their types list only the fields that the app reads: add the one that your page needs.
 - **Other state.** State that belongs in the address, such as a search or a page number, is a search parameter of the route. The rest, such as whether a dialog is open, is React state in the component. There is no global store.
 
 ## Add a test
@@ -208,7 +209,7 @@ describe("DatasetsPage", () => {
 
 - **Open a page.** `openApp("/datasets")` opens the whole app at that page, as a browser would.
 - **Sign in.** `signIn()` from `@/testing/sign-in` signs a test user in. Call it before `openApp`. `signIn({ sub: "Grace Hopper" })` sets the user's name, and `signIn({ role: "ADMIN" })` signs in an admin.
-- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. It has an answer for the site settings, which every page loads. Give it the other answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`, which also lists the request for the settings. A request that it has no answer for fails the test.
+- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. It has answers for the configuration and the site settings, which every page loads. Give it the other answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`, which also lists the requests for these. A request that it has no answer for fails the test.
 
   ```tsx
   fakeApi({
@@ -310,7 +311,7 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `index.html`                     | The page the browser loads. It starts `src/main.tsx`.                                                               |
 | `src/main.tsx`                   | Starts the app.                                                                                                     |
 | `src/app/router.tsx`             | Creates the router and the query client, which keeps the backend state.                                             |
-| `src/routes/__root.tsx`          | The parent of all pages. Sets the favicon, and holds the "page not found" page.                                     |
+| `src/routes/__root.tsx`          | The parent of all pages. Loads the configuration, sets the favicon, and holds the error and "page not found" pages. |
 | `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
 | `src/routes/user/route.tsx`      | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                      |
 | `src/routes/user/$.tsx`          | Every address under `/user` that has no page in React. Opens the same address in the Angular frontend.              |
@@ -320,6 +321,7 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/lib/session.ts`             | `useSession()`, which tells who is signed in, and `signOut()`.                                                      |
 | `src/lib/api.ts`                 | `api`, which sends requests to the backend, and `HttpError`.                                                        |
 | `src/lib/page-load.ts`           | `loadPage()`, which opens a page of the Angular frontend from code outside a route.                                 |
+| `src/lib/queries/gui-config.ts`  | `preLoginConfigQuery` and `guiConfigQuery`, which load the configuration of the frontend.                           |
 | `src/lib/queries/settings.ts`    | `publicSettingsQuery`, which loads the site settings that anyone may read, and `imageAddress()`.                    |
 | `src/styles/tokens.css`          | The design tokens: every color, corner radius and typeface.                                                         |
 | `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.              |

@@ -18,15 +18,26 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router";
+import { createRootRouteWithContext, type ErrorComponentProps, Link, Outlet } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { guiConfigQuery, preLoginConfigQuery } from "@/lib/queries/gui-config";
 import { imageAddress, publicSettingsQuery } from "@/lib/queries/settings";
+import { getSession } from "@/lib/session";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
+  // Every page waits for the configuration, as the Angular app does before it starts, so that what the configuration
+  // turns on or off does not change after the page shows.
+  loader: async ({ context: { queryClient } }) => {
+    await Promise.all([
+      queryClient.query(preLoginConfigQuery),
+      getSession() !== null && queryClient.query(guiConfigQuery),
+    ]);
+  },
   component: Root,
   notFoundComponent: NotFoundPage,
+  errorComponent: ErrorPage,
 });
 
 /** What every page has besides its own content: the favicon that an admin sets. */
@@ -67,6 +78,24 @@ function NotFoundPage() {
             </Link>
             .
           </p>
+        </CardContent>
+      </Card>
+    </CenteredPage>
+  );
+}
+
+function ErrorPage({ error }: ErrorComponentProps) {
+  return (
+    <CenteredPage>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h1>Texera</h1>
+          </CardTitle>
+          <CardDescription>This page could not be loaded.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <p>{error instanceof Error ? error.message : String(error)}</p>
         </CardContent>
       </Card>
     </CenteredPage>

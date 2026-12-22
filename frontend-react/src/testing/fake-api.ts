@@ -32,8 +32,10 @@ export interface ApiRequest {
   body: unknown;
 }
 
-// The answer to the request that every page sends, with the default favicon from default.conf.
+// The answers to the requests that every page sends, with the defaults from common/config/src/main/resources.
 const defaultAnswers: Record<string, unknown> = {
+  "GET /config/pre-login": { attributionEnabled: false },
+  "GET /config/gui": { warehouseEnabled: true },
   "GET /config/settings/public": { favicon: "assets/logos/favicon-32x32.png" },
 };
 
