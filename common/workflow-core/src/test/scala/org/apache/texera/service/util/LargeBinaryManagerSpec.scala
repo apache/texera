@@ -164,10 +164,7 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
   }
 
   executionTest("LargeBinaryInputStream should open and read a large binary") {
-    val data = "Hello from large binary!"
-    val pointer = createLargeBinary(data)
-
-    assertContents(pointer, data.getBytes)
+    assertRoundTrip("Hello from large binary!")
   }
 
   test("LargeBinaryInputStream should fail to open non-existent large binary") {
