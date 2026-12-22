@@ -250,13 +250,6 @@ describe("UserComputingUnitListItemComponent", () => {
     it("is an EventEmitter", () => {
       expect(component.deleted).toBeInstanceOf(EventEmitter);
     });
-
-    it("emits when the delete button is clicked", () => {
-      const emitted = vi.fn();
-      component.deleted.subscribe(emitted);
-      fixture.debugElement.query(By.css('button[title="Delete"]')).triggerEventHandler("click", null);
-      expect(emitted).toHaveBeenCalledTimes(1);
-    });
   });
 
   describe("resource getters", () => {

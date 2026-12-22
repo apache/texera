@@ -94,7 +94,7 @@ async function mountResultExportation(modalData: object, options: MountOptions =
     imports: [ResultExportationComponent],
     providers: [
       { provide: NZ_MODAL_DATA, useValue: modalData },
-      { provide: NzModalRef, useValue: { close: modalClose, getConfig: () => ({}) } },
+      { provide: NzModalRef, useValue: { close: modalClose } },
       { provide: NzModalService, useValue: { create: modalCreate } },
       {
         provide: WorkflowResultExportService,
@@ -111,7 +111,6 @@ async function mountResultExportation(modalData: object, options: MountOptions =
         provide: WorkflowActionService,
         useValue: {
           getTexeraGraph: vi.fn().mockReturnValue({
-            getAllOperators: vi.fn().mockReturnValue(allOperatorIds.map(operatorID => ({ operatorID }))),
             getAllOperatorIDs: vi.fn().mockReturnValue(allOperatorIds),
           }),
           getJointGraphWrapper: vi
@@ -141,7 +140,6 @@ function setAllOperators(ids: string[]): void {
     getTexeraGraph: ReturnType<typeof vi.fn>;
   };
   graph.getTexeraGraph.mockReturnValue({
-    getAllOperators: () => ids.map(id => ({ operatorID: id })),
     getAllOperatorIDs: () => ids,
   });
 }
@@ -257,7 +255,7 @@ describe("ResultExportationComponent", () => {
 
   describe("operator-id resolution and downloadability getters (menu source)", () => {
     // Reconfigure the graph mock so the "menu" branch of getOperatorIdsToCheck
-    // returns concrete operator IDs (drives the `.getAllOperators().map(op => op.operatorID)` branch).
+    // returns concrete operator IDs (drives the `getAllOperatorIDs()` call).
 
     it("exportableOperatorIds maps all operators and filters out restricted ones", () => {
       setAllOperators(["op-a", "op-b", "op-c"]);

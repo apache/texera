@@ -179,7 +179,6 @@ describe("MiniMapComponent", () => {
    */
   function mountWorkflowEditorStub(width: number, height: number, left: number, top: number): HTMLDivElement {
     const editor = document.createElement("div");
-    editor.id = "workflow-editor";
     Object.defineProperty(editor, "offsetWidth", { value: width, configurable: true });
     Object.defineProperty(editor, "offsetHeight", { value: height, configurable: true });
     editor.getBoundingClientRect = () => ({ left, top, right: left + width, bottom: top + height }) as DOMRect;

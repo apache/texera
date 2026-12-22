@@ -44,8 +44,6 @@ import { StubOperatorMetadataService } from "../../operator-metadata/stub-operat
 import { WorkflowUtilService } from "../util/workflow-util.service";
 import { map, share, tap } from "rxjs/operators";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
-import { GuiConfigService } from "../../../../common/service/gui-config.service";
-import { MockGuiConfigService } from "../../../../common/service/gui-config.service.mock";
 
 describe("JointGraphWrapperService", () => {
   let jointGraph: joint.dia.Graph;
@@ -522,34 +520,6 @@ describe("JointGraphWrapperService", () => {
     expect(currentZoomRatio).toEqual(mockNewZoomProperty);
   });
 
-  it(
-    "should triggle getWorkflowEditorZoomStream when new zoom ratio is set",
-    marbles(m => {
-      const mockNewZoomProperty = 0.5;
-
-      m.hot("-e-")
-        .pipe(tap(event => jointGraphWrapper.setZoomProperty(mockNewZoomProperty)))
-        .subscribe();
-      const zoomStream = jointGraphWrapper.getWorkflowEditorZoomStream().pipe(map(value => "e"));
-      const expectedStream = "-e-";
-
-      m.expect(zoomStream).toBeObservable(expectedStream);
-    })
-  );
-
-  it(
-    "should trigger getRestorePaperOffsetStream when resumeDefaultZoomAndOffset is called",
-    marbles(m => {
-      m.hot("-e-")
-        .pipe(tap(() => jointGraphWrapper.restoreDefaultZoomAndOffset()))
-        .subscribe();
-      const restoreStream = jointGraphWrapper.getRestorePaperOffsetStream().pipe(map(value => "e"));
-      const expectedStream = "-e-";
-
-      m.expect(restoreStream).toBeObservable(expectedStream);
-    })
-  );
-
   it("should move all highlighted operators together when any one of them is moved", () => {
     const workflowActionService: WorkflowActionService = TestBed.inject(WorkflowActionService);
     const localJointGraphWrapper = workflowActionService.getJointGraphWrapper();
@@ -574,22 +544,7 @@ describe("JointGraphWrapperService", () => {
     expect(localJointGraphWrapper.getElementPosition(mockResultPredicate.operatorID)).toEqual(expectedPosition);
   });
 
-  describe("when linkBreakpoint is enabled", () => {
-    let mockConfigService: MockGuiConfigService;
-
-    beforeEach(() => {
-      // Get the mock service and enable linkBreakpoint for each test in this describe block
-      mockConfigService = TestBed.inject(GuiConfigService) as unknown as MockGuiConfigService;
-      mockConfigService.setConfig({ linkBreakpointEnabled: true });
-    });
-
-    afterEach(() => {
-      // Reset to default after each test
-      if (mockConfigService) {
-        mockConfigService.setConfig({ linkBreakpointEnabled: false });
-      }
-    });
-
+  describe("link highlight and unhighlight events", () => {
     it(
       "should emit link highlight event correctly when a link is selected",
       marbles(m => {

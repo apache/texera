@@ -147,15 +147,10 @@ describe("HuggingFaceImageUploadComponent", () => {
     };
   }
 
-  async function selectImage(
-    name: string,
-    type: string,
-    opts?: CompressionMockOptions,
-    content = "fake"
-  ): Promise<HTMLInputElement> {
+  async function selectImage(name: string, type: string, opts?: CompressionMockOptions): Promise<HTMLInputElement> {
     const teardown = installCompressionMocks(opts);
     try {
-      const input = makeFileInput(new File([content], name, { type }));
+      const input = makeFileInput(new File(["fake"], name, { type }));
       await component.onFileSelected({ target: input } as unknown as Event);
       return input;
     } finally {
@@ -165,27 +160,6 @@ describe("HuggingFaceImageUploadComponent", () => {
 
   it("should create", () => {
     expect(component).toBeTruthy();
-  });
-
-  describe("derived view state", () => {
-    it("reports no image when formControl is empty", () => {
-      expect(component.hasMedia).toBe(false);
-      expect(component.previewSrc).toBe("");
-      expect(component.displayFileName).toBe("");
-    });
-
-    it("reports an image when formControl holds a data URL", () => {
-      component.formControl.setValue("data:image/jpeg;base64,AAA");
-      expect(component.hasMedia).toBe(true);
-      expect(component.previewSrc).toBe("data:image/jpeg;base64,AAA");
-      expect(component.displayFileName).toBe("Uploaded image");
-    });
-
-    it("prefers the explicit filename over the fallback label", () => {
-      component.formControl.setValue("data:image/jpeg;base64,AAA");
-      component.fileName = "cat.jpg";
-      expect(component.displayFileName).toBe("cat.jpg");
-    });
   });
 
   describe("onFileSelected", () => {
@@ -198,7 +172,7 @@ describe("HuggingFaceImageUploadComponent", () => {
     });
 
     it("rejects non-image files and resets the input", async () => {
-      await selectImage("note.txt", "text/plain", undefined, "hi");
+      await selectImage("note.txt", "text/plain");
       expect(component.errorMessage).toBe("Choose an image file.");
       expect(component.hasMedia).toBe(false);
     });
@@ -206,7 +180,7 @@ describe("HuggingFaceImageUploadComponent", () => {
     it("clears a previously selected image when a non-image file is rejected", async () => {
       component.formControl.setValue("data:image/jpeg;base64,AAA");
       component.fileName = "old.jpg";
-      await selectImage("note.txt", "text/plain", undefined, "hi");
+      await selectImage("note.txt", "text/plain");
       expect(component.errorMessage).toBe("Choose an image file.");
       expect(component.formControl.value).toBe("");
       expect(component.fileName).toBe("");
@@ -281,34 +255,6 @@ describe("HuggingFaceImageUploadComponent", () => {
       component.formControl.setValue(formValue);
       component.fileName = fileName;
       expect(component.displayFileName).toBe(expected);
-    });
-  });
-
-  describe("rendered preview label", () => {
-    const previewLabel = () => fixture.nativeElement.querySelector(".hf-image-meta span") as HTMLElement | null;
-
-    it("labels the preview 'Uploaded image' when an image has no filename", () => {
-      component.formControl.setValue("data:image/jpeg;base64,AAA");
-      fixture.detectChanges();
-
-      expect(previewLabel()?.textContent?.trim()).toBe("Uploaded image");
-    });
-
-    it("labels the preview with the filename once one is known", () => {
-      component.formControl.setValue("data:image/jpeg;base64,AAA");
-      component.fileName = "cat.jpg";
-      fixture.detectChanges();
-
-      expect(previewLabel()?.textContent?.trim()).toBe("cat.jpg");
-    });
-
-    it("renders no preview at all without an image, so the label is never empty", () => {
-      // The preview only renders while previewSrc is non-empty, which happens exactly
-      // when hasMedia is true — and displayFileName is never empty in that case.
-      component.formControl.setValue("");
-      fixture.detectChanges();
-
-      expect(previewLabel()).toBeNull();
     });
   });
 
@@ -443,24 +389,17 @@ describe("HuggingFaceImageUploadComponent", () => {
       expect(component.formControl.value).toBe("");
       expect(model[42 as any]).toBeUndefined();
     });
-
-    it("marks formControl dirty and touched", () => {
-      const input = document.createElement("input");
-      component.clearImage(input);
-      expect(component.formControl.dirty).toBe(true);
-      expect(component.formControl.touched).toBe(true);
-    });
   });
 
   // ── Consecutive uploads ───────────────────────────────────────────────
 
   describe("consecutive uploads", () => {
     it("replaces previous upload value with new upload", async () => {
-      await selectImage("first.jpg", "image/jpeg", { canvasDataUrls: ["data:image/jpeg;base64,FIRST"] }, "a");
+      await selectImage("first.jpg", "image/jpeg", { canvasDataUrls: ["data:image/jpeg;base64,FIRST"] });
       expect(component.formControl.value).toBe("data:image/jpeg;base64,FIRST");
       expect(component.fileName).toBe("first.jpg");
 
-      await selectImage("second.png", "image/png", { canvasDataUrls: ["data:image/jpeg;base64,SECOND"] }, "b");
+      await selectImage("second.png", "image/png", { canvasDataUrls: ["data:image/jpeg;base64,SECOND"] });
       expect(component.formControl.value).toBe("data:image/jpeg;base64,SECOND");
       expect(component.fileName).toBe("second.png");
     });

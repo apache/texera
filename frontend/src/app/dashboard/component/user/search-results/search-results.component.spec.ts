@@ -97,7 +97,6 @@ describe("SearchResultsComponent", () => {
 
   afterEach(() => {
     fixture?.destroy();
-    document.querySelectorAll(".cdk-overlay-container").forEach(c => (c.innerHTML = ""));
   });
 
   it("should create", () => {
