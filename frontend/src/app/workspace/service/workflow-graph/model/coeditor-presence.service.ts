@@ -206,30 +206,12 @@ export class CoeditorPresenceService {
       JointUIService.getJointUserPointerName(coeditorState.user)
     );
     const userColor = coeditorState.user.color;
-    if (existingPointer) {
-      if (coeditorState.isActive) {
-        existingPointer.remove();
-        if (userColor) {
-          const newPoint = JointUIService.getJointUserPointerCell(
-            coeditorState.user,
-            coeditorState.userCursor,
-            userColor
-          );
-          this.jointGraph.addCell(newPoint);
-          this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
-        }
-      } else existingPointer.remove();
-    } else {
-      if (coeditorState.isActive && userColor) {
-        // create new user point (directly updating the point would cause unknown errors)
-        const newPoint = JointUIService.getJointUserPointerCell(
-          coeditorState.user,
-          coeditorState.userCursor,
-          userColor
-        );
-        this.jointGraph.addCell(newPoint);
-        this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
-      }
+    // Replaced rather than moved: directly updating the point would cause unknown errors.
+    existingPointer?.remove();
+    if (coeditorState.isActive && userColor) {
+      const newPoint = JointUIService.getJointUserPointerCell(coeditorState.user, coeditorState.userCursor, userColor);
+      this.jointGraph.addCell(newPoint);
+      this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
     }
   }
 
