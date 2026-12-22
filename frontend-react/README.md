@@ -93,7 +93,8 @@ function DatasetsPage() {
 }
 ```
 
-- **The frame.** `src/routes/_dashboard/route.tsx` puts the top bar around every page in its folder, as Angular's dashboard does. `_dashboard` is not part of the address. Only a page that Angular shows without it, such as the login page, goes directly in `src/routes/`.
+- **The frame.** `src/routes/_dashboard/route.tsx` puts the sidebar and the top bar around every page in its folder, as Angular's dashboard does. `_dashboard` is not part of the address. Only a page that Angular shows without them, such as the login page, goes directly in `src/routes/`.
+- **The sidebar.** `src/lib/sidebar.ts` lists the entries of the sidebar, with the address of each page. A link opens the page in the Angular frontend, with a full page load. When you move a page that the sidebar links to, add `inReact: true` to its entry, and the link opens your page through the router. Unlike Angular's, a submenu whose entries are all hidden does not show, and the title of a submenu has no icon and does not fold the submenu.
 - **Names.** File names are lower case with dashes (`dataset-list.tsx`). The page's function ends in `Page`.
 - **Page list.** `yarn dev`, `yarn build` and `yarn test` add the new page to `src/routeTree.gen.ts`. Commit that file, and do not edit it yourself.
 - **Links.** Use `<Link to="/datasets">` for a React page and `<a href="/login">` for an Angular page. Do not write `/experimental` in code: it is set once, in `vite.config.ts`.
@@ -206,10 +207,10 @@ yarn shadcn add dialog
 
 Then:
 
-1. **What the command changed.** If it added a package to `package.json`, make the version exact (no `^`). If it added variables to `globals.css`, remove them: they would be tokens for that one component. Step 4 then finds the classes that used them.
+1. **What the command changed.** If it asks to overwrite a component that is already here, such as `button.tsx` when the new one uses it, answer no: the file here has changes of its own. If it added a package to `package.json`, make the version exact (no `^`). If it added variables to `globals.css`, remove them: they would be tokens for that one component. Step 4 then finds the classes that used them. If the new code uses a package for something the app does not have, such as `next-themes` in `sonner.tsx` (the app has one theme), change the code to do without it, leave the package out, and note the change in the header.
 2. **Format.** Run `yarn format:fix`.
-3. **License header.** Put the header of `src/components/ui/button.tsx` at the top of the new file, with the component's name. The file is shadcn/ui's code under the MIT License, so it does not get the Apache header.
-4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, and note the change in the header. If no class fits, the theme needs a new token first, in a PR of its own. For example, a dialog dims the page with `bg-black/10`, and the theme has no color for that yet.
+3. **License header.** Put the header of `src/components/ui/button.tsx` at the top of each new file, with the component's name. The file is shadcn/ui's code under the MIT License, so it does not get the Apache header. A file outside `src/components/ui/`, such as `src/hooks/use-mobile.ts`, also needs a line in `paths-ignore` of `../.licenserc.yaml` and in the shadcn/ui entry of `../LICENSE`, which otherwise name only `src/components/ui/`.
+4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, change other code it rejects, such as the state update in an effect of `use-mobile.ts`, and note each change in the header. If no class fits, the theme needs a new token first, in a PR of its own. For example, a dialog dims the page with `bg-black/10`, and the theme has no color for that yet.
 5. **Licenses.** In `LICENSE-binary`, add the file under "Source files derived from third-party MIT-licensed projects" and add the packages that `check_binary_deps.py` reports. A package whose CSS `globals.css` imports, such as `tw-animate-css`, goes under "Third-party assets": its rules are compiled into the stylesheet, and the check reads only the JavaScript.
 
 ### What `yarn lint` rejects
@@ -259,7 +260,7 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/main.tsx`                          | Starts the app.                                                                                                                             |
 | `src/app/router.tsx`                    | Creates the router and the cache for backend data.                                                                                          |
 | `src/routes/__root.tsx`                 | The parent of all pages. Loads the site config, sets the favicon and shows the toasts. Holds the error page, which shows without the frame. |
-| `src/routes/_dashboard/route.tsx`       | The frame around every page in `src/routes/_dashboard/`: the top bar with the user menu.                                                    |
+| `src/routes/_dashboard/route.tsx`       | The frame around every page in `src/routes/_dashboard/`: the sidebar, and the top bar with the user menu.                                   |
 | `src/routes/_dashboard/index.tsx`       | The start page, at `/experimental/`. Shows who is signed in.                                                                                |
 | `src/routes/_dashboard/$.tsx`           | Every other address that has no page in React. Shows the "page not found" page in the frame.                                                |
 | `src/routes/_dashboard/user/route.tsx`  | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                                              |
@@ -272,15 +273,18 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/lib/page-load.ts`                  | `loadPage()`, which opens a page of the Angular frontend from code outside a route.                                                         |
 | `src/lib/gui-config.ts`                 | The configuration of the frontend, from `/api/config/...`, and `useGuiConfig()`.                                                            |
 | `src/lib/public-settings.ts`            | The public settings, such as the logo and the sidebar switches, and `usePublicSettings()`.                                                  |
+| `src/lib/sidebar.ts`                    | The entries of the sidebar: when each shows, the address of its page, and whether that page is in React.                                    |
 | `src/styles/tokens.css`                 | The design tokens: every color, corner radius and typeface.                                                                                 |
 | `src/styles/globals.css`                | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.                                      |
-| `src/components/ui/`                    | Components generated by the shadcn CLI, such as `Button` and `Card`.                                                                        |
+| `src/components/ui/`                    | Components generated by the shadcn CLI, such as `Button`, `Card` and `Sidebar`.                                                             |
 | `src/components/`                       | Components written for Texera that more than one page uses, such as `CenteredPage`.                                                         |
+| `src/components/dashboard-sidebar.tsx`  | The sidebar of the frame: the logo, the entries of `src/lib/sidebar.ts` that show, and "Powered by Texera".                                 |
 | `src/components/user-icon.tsx`          | The signed-in user's avatar in the top bar, with the menu to sign out.                                                                      |
+| `src/hooks/use-mobile.ts`               | Tells whether the screen is narrow. Generated by the shadcn CLI with the sidebar.                                                           |
 | `src/testing/open-app.tsx`              | `openApp()`, which opens the app in a test, and `redirectFrom()`, which returns where a page sends the browser.                             |
 | `src/testing/sign-in.ts`                | `signIn()`, which signs a test user in.                                                                                                     |
 | `src/testing/fake-api.ts`               | The fake backend of the tests: `fakeApi()` and `apiRequests()`.                                                                             |
-| `src/testing/setup.ts`                  | Runs before each test file. Puts the fake backend and a mock of `loadPage()` in place, and cleans up.                                       |
+| `src/testing/setup.ts`                  | Runs before each test file. Puts the fake backend and a mock of `loadPage()` in place, gives jsdom a wide screen, and cleans up.            |
 | `*.spec.ts`, `*.spec.tsx`               | The tests of the file with the same name.                                                                                                   |
 | `vite.config.ts`                        | Settings for the dev server, the build and the tests.                                                                                       |
 | `tsconfig.json`                         | Points TypeScript to the two files below, and tells the shadcn CLI where `@/` is.                                                           |

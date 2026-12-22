@@ -25,6 +25,19 @@ import { fakeFetch, resetFakeApi } from "@/testing/fake-api";
 // Stub window.scrollTo because jsdom has no layout and TanStack Router scrolls on navigation.
 window.scrollTo = () => {};
 
+// jsdom has no matchMedia, which the sidebar reads to tell a narrow screen. Every test sees a wide screen.
+window.matchMedia = (query: string) =>
+  ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }) satisfies MediaQueryList;
+
 // jsdom cannot load another page. A test reads where code outside a route sent the browser from this mock, as in
 // expect(loadPage).toHaveBeenCalledWith("/about").
 vi.mock("@/lib/page-load", () => ({ loadPage: vi.fn() }));
