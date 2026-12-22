@@ -32,7 +32,34 @@ export interface ApiRequest {
   body: unknown;
 }
 
-let answers = new Map<string, unknown>();
+/**
+ * What a new Texera answers to the requests that the app sends on every page: the fields that the app reads, with
+ * the defaults in common/config/src/main/resources.
+ */
+const defaultAnswers: Record<string, unknown> = {
+  "GET /config/pre-login": { attributionEnabled: false },
+  "GET /config/gui": { warehouseEnabled: true },
+  "GET /config/settings/public": {
+    logo: "assets/logos/logo.png",
+    mini_logo: "assets/logos/full_logo_small.png",
+    favicon: "assets/logos/favicon-32x32.png",
+    hub_enabled: "true",
+    home_enabled: "true",
+    workflow_enabled: "true",
+    dataset_enabled: "true",
+    model_enabled: "false",
+    your_work_enabled: "true",
+    workflows_enabled: "true",
+    datasets_enabled: "true",
+    models_enabled: "false",
+    compute_enabled: "true",
+    quota_enabled: "true",
+    forum_enabled: "false",
+    about_enabled: "true",
+  },
+};
+
+let answers = new Map(Object.entries(defaultAnswers));
 let requests: ApiRequest[] = [];
 let unanswered: string[] = [];
 
@@ -63,10 +90,10 @@ export function fakeFetch(address: string, { method = "GET", headers, body }: Re
   return Promise.resolve(answer instanceof Response ? answer.clone() : Response.json(answer));
 }
 
-/** Forgets the answers and the requests. Returns the requests that had no answer. */
+/** Restores the default answers and forgets the requests. Returns the requests that had no answer. */
 export function resetFakeApi(): string[] {
   const missed = unanswered;
-  answers = new Map();
+  answers = new Map(Object.entries(defaultAnswers));
   requests = [];
   unanswered = [];
   return missed;
