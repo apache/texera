@@ -90,8 +90,9 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
       getClass.getClassLoader
     )
 
-  private def initializedBootstrap(): Bootstrap[TexeraWebConfiguration] = {
-    val application = new TexeraWebApplication
+  private def initializedBootstrap(
+      application: TexeraWebApplication = new TexeraWebApplication
+  ): Bootstrap[TexeraWebConfiguration] = {
     val bootstrap = new Bootstrap[TexeraWebConfiguration](application)
     application.initialize(bootstrap)
     bootstrap
@@ -177,30 +178,28 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
     initializedBootstrap().getObjectMapper.writeValueAsString(Some("x")) shouldBe "\"x\""
   }
 
-  it should "serve the built frontend from the filesystem at the context root" in {
-    val environment = newEnvironment()
-    initializedBootstrap().run(new TexeraWebConfiguration, environment)
-
-    val handler = environment.getApplicationContext.getServletHandler
-    val assets = handler.getServlets.toSeq
-      .find(holder => Option(holder.getServletInstance).exists(_.isInstanceOf[FileAssetServlet]))
-      .getOrElse(fail("no FileAssetServlet was registered"))
+  it should "serve only the built Angular frontend, at the context root, with the experimental frontend off" in {
+    val servlets = assetServlets(experimentalFrontendEnabled = false)
     // Mapped at the root, so the index document and the files beside it are served from here; an
     // Angular route never reaches it as itself, the SPA fallback forwards it to the index first.
-    handler.getServletMappings.toSeq
-      .filter(_.getServletName == assets.getName)
-      .flatMap(_.getPathSpecs)
-      .toSet shouldBe Set("/*")
+    servlets.keySet shouldBe Set("/*")
 
     // All three FileAssetsBundle arguments, not just the uriPath. With only the mapping asserted,
     // the source directory and the index file are free -- point the bundle at a directory that
     // does not exist and the servlet is still registered at "/*", it just serves nothing, while
-    // this test's name still claims it serves the frontend from the filesystem.
-    val servlet = assets.getServletInstance.asInstanceOf[FileAssetServlet]
-    servlet.getIndexFile shouldBe "index.html"
-    val resourcePathField = classOf[FileAssetServlet].getDeclaredField("resourcePath")
-    resourcePathField.setAccessible(true)
-    resourcePathField.get(servlet).asInstanceOf[String] should include("frontend/dist")
+    // this test's name still claims it serves the built Angular frontend.
+    servlets("/*").getIndexFile shouldBe "index.html"
+    resourcePathOf(servlets("/*")) should include("frontend/dist")
+  }
+
+  it should "also serve the built React frontend at /experimental with the experimental frontend on" in {
+    val servlets = assetServlets(experimentalFrontendEnabled = true)
+    servlets.keySet shouldBe Set("/*", "/experimental/*")
+
+    servlets("/experimental/*").getIndexFile shouldBe "index.html"
+    resourcePathOf(servlets("/experimental/*")) should include("../../frontend-react/dist")
+    // Angular keeps its own directory.
+    resourcePathOf(servlets("/*")) should include("../../frontend/dist")
   }
 
   it should "deploy the collaboration websocket endpoint at /wsapi/collab" in {
@@ -410,6 +409,27 @@ class TexeraWebApplicationSpec extends AnyFlatSpec with Matchers {
   }
 
   // --- fixtures ---
+
+  /** The asset servlets that initialize() registers, by the path each one is mapped at. */
+  private def assetServlets(experimentalFrontendEnabled: Boolean): Map[String, FileAssetServlet] = {
+    val environment = newEnvironment()
+    initializedBootstrap(new TexeraWebApplication(experimentalFrontendEnabled))
+      .run(new TexeraWebConfiguration, environment)
+    val handler = environment.getApplicationContext.getServletHandler
+    (for {
+      mapping <- handler.getServletMappings.toSeq
+      path <- mapping.getPathSpecs
+      servlet <- Option(handler.getServlet(mapping.getServletName).getServletInstance).collect {
+        case assets: FileAssetServlet => assets
+      }
+    } yield path -> servlet).toMap
+  }
+
+  private def resourcePathOf(servlet: FileAssetServlet): String = {
+    val field = classOf[FileAssetServlet].getDeclaredField("resourcePath")
+    field.setAccessible(true)
+    field.get(servlet).asInstanceOf[String]
+  }
 
   private def filterHolders: Seq[FilterHolder] =
     ranEnvironment.getApplicationContext.getServletHandler.getFilters.toSeq

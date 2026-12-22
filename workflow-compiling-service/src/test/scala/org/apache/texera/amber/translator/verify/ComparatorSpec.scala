@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.translator.verify
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.tuple.AttributeType
 import org.apache.texera.amber.translator.verify.tags.IntegrationTest
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
@@ -34,53 +34,28 @@ import scala.io.Source
 @IntegrationTest
 class ComparatorSpec extends AnyFlatSpec with Matchers {
 
-  private val schema: Schema = Schema()
-    .add(new Attribute("id", AttributeType.INTEGER))
-    .add(new Attribute("name", AttributeType.STRING))
-
-  private val idAttr = new Attribute("id", AttributeType.INTEGER)
-  private val nameAttr = new Attribute("name", AttributeType.STRING)
-
-  private def row(id: Int, name: String): Tuple =
-    Tuple
-      .builder(schema)
-      .add(idAttr, Int.box(id))
-      .add(nameAttr, name)
-      .build()
-
   private def tempDir(suffix: String): Path =
     Files.createTempDirectory(s"comparator-spec-$suffix-")
 
-  private def writeJsonl(dir: Path, name: String, rows: Seq[Tuple]): Path = {
-    val p = dir.resolve(name)
-    TupleIO.writeTuples(p, rows.iterator, schema)
-    p
-  }
+  private def writeJsonl(dir: Path, name: String, rows: Seq[(Int, String)]): Path =
+    writeTyped(
+      dir,
+      name,
+      Seq("id" -> AttributeType.INTEGER, "name" -> AttributeType.STRING),
+      rows.map { case (id, value) => Seq(id, value) }
+    )
 
   private def writeTyped(
       dir: Path,
       name: String,
       attrs: Seq[(String, AttributeType)],
-      rows: Seq[Seq[AnyRef]]
-  ): Path = {
-    val typedSchema = attrs.foldLeft(Schema()) {
-      case (s, (col, tpe)) => s.add(new Attribute(col, tpe))
-    }
-    val p = dir.resolve(name)
-    val tuples = rows.map { values =>
-      attrs
-        .zip(values)
-        .foldLeft(Tuple.builder(typedSchema)) {
-          case (builder, ((col, _), value)) => builder.add(typedSchema.getAttribute(col), value)
-        }
-        .build()
-    }
-    TupleIO.writeTuples(p, tuples.iterator, typedSchema)
-    p
-  }
+      rows: Seq[Seq[Any]]
+  ): Path = TupleIO.writeRows(dir.resolve(name), attrs, rows)
 
-  // Written by hand rather than through TupleIO: these cases need a column set
-  // the fixed schema above does not carry.
+  // Written by hand, with no schema sidecar. Most of these cases need lines TupleIO
+  // will not write (a float under a LONG, a number under a BOOLEAN or text column,
+  // a column one side lacks or holds out of order); the plotly ones need files
+  // that hold no tuples at all.
   private def writeLines(dir: Path, name: String, lines: Seq[String]): Path = {
     val p = dir.resolve(name)
     Files.writeString(p, lines.map(_ + "\n").mkString)
@@ -121,31 +96,31 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
 
   "Comparator.assertEqual" should "pass when JSONL files contain identical rows" in {
     val dir = tempDir("equal")
-    val rows = Seq(row(1, "alice"), row(2, "bob"))
+    val rows = Seq(1 -> "alice", 2 -> "bob")
     assertEqualOk(writeJsonl(dir, "a.jsonl", rows), writeJsonl(dir, "b.jsonl", rows))
   }
 
   it should "throw ComparatorMismatchException when JSONL files differ" in {
     val dir = tempDir("diff")
     assertMismatch(
-      writeJsonl(dir, "a.jsonl", Seq(row(1, "alice"), row(2, "bob"))),
-      writeJsonl(dir, "b.jsonl", Seq(row(1, "alice"), row(2, "carol")))
+      writeJsonl(dir, "a.jsonl", Seq(1 -> "alice", 2 -> "bob")),
+      writeJsonl(dir, "b.jsonl", Seq(1 -> "alice", 2 -> "carol"))
     )
   }
 
   it should "treat row-reordered files as unequal under positional comparison" in {
     val dir = tempDir("reorder-strict")
     assertMismatch(
-      writeJsonl(dir, "a.jsonl", Seq(row(1, "alice"), row(2, "bob"))),
-      writeJsonl(dir, "b.jsonl", Seq(row(2, "bob"), row(1, "alice")))
+      writeJsonl(dir, "a.jsonl", Seq(1 -> "alice", 2 -> "bob")),
+      writeJsonl(dir, "b.jsonl", Seq(2 -> "bob", 1 -> "alice"))
     )
   }
 
   it should "treat row-reordered files as equal under orderSensitive=false" in {
     val dir = tempDir("reorder-loose")
     assertEqualOk(
-      writeJsonl(dir, "a.jsonl", Seq(row(1, "alice"), row(2, "bob"))),
-      writeJsonl(dir, "b.jsonl", Seq(row(2, "bob"), row(1, "alice"))),
+      writeJsonl(dir, "a.jsonl", Seq(1 -> "alice", 2 -> "bob")),
+      writeJsonl(dir, "b.jsonl", Seq(2 -> "bob", 1 -> "alice")),
       orderSensitive = false
     )
   }
@@ -155,8 +130,8 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
     // different cell must still fail.
     val dir = tempDir("reorder-content-diff")
     assertMismatch(
-      writeJsonl(dir, "a.jsonl", Seq(row(1, "alice"), row(2, "bob"))),
-      writeJsonl(dir, "b.jsonl", Seq(row(2, "bob"), row(1, "carol"))),
+      writeJsonl(dir, "a.jsonl", Seq(1 -> "alice", 2 -> "bob")),
+      writeJsonl(dir, "b.jsonl", Seq(2 -> "bob", 1 -> "carol")),
       orderSensitive = false
     )
   }
@@ -176,7 +151,7 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
     val dir = tempDir("reorder-two-floats")
     val attrs = Seq("x" -> AttributeType.DOUBLE, "y" -> AttributeType.DOUBLE)
     def write(name: String, rows: Seq[(Double, Double)]): Path =
-      writeTyped(dir, name, attrs, rows.map { case (x, y) => Seq(Double.box(x), Double.box(y)) })
+      writeTyped(dir, name, attrs, rows.map { case (x, y) => Seq(x, y) })
     val a = write("a.jsonl", Seq((1.0, 10.0), (1.000001, 100.0)))
     assertEqualOk(a, write("b.jsonl", Seq((1.000001, 10.0), (1.0, 100.0))), orderSensitive = false)
     assertMismatch(a, write("c.jsonl", Seq((1.000001, 10.0), (1.0, 99.0))), orderSensitive = false)
@@ -186,7 +161,7 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
   // whole numbers a workflow would never call the same compared equal. The
   // declared type is what separates them: a double keeps the tolerance.
   private def writeLongs(dir: Path, name: String, values: Seq[java.lang.Long]): Path =
-    writeTyped(dir, name, Seq("n" -> AttributeType.LONG), values.map(v => Seq[AnyRef](v)))
+    writeTyped(dir, name, Seq("n" -> AttributeType.LONG), values.map(v => Seq(v)))
 
   it should "reject two integers the float tolerance would have accepted" in {
     val dir = tempDir("long-tolerance")
@@ -210,8 +185,8 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
     val dir = tempDir("double-tolerance")
     val attrs = Seq("x" -> AttributeType.DOUBLE)
     assertEqualOk(
-      writeTyped(dir, "a.jsonl", attrs, Seq(Seq(Double.box(1.000001)))),
-      writeTyped(dir, "b.jsonl", attrs, Seq(Seq(Double.box(1.0000011))))
+      writeTyped(dir, "a.jsonl", attrs, Seq(Seq(1.000001))),
+      writeTyped(dir, "b.jsonl", attrs, Seq(Seq(1.0000011)))
     )
   }
 
@@ -279,7 +254,7 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
   it should "reject a number written where the schema declares a boolean" in {
     val dir = tempDir("bool-number")
     val a =
-      writeTyped(dir, "a.jsonl", Seq("flag" -> AttributeType.BOOLEAN), Seq(Seq(Boolean.box(true))))
+      writeTyped(dir, "a.jsonl", Seq("flag" -> AttributeType.BOOLEAN), Seq(Seq(true)))
     val b = writeLines(dir, "b.jsonl", Seq("""{"flag":1}"""))
 
     assertMismatch(a, b) should include("the two sides wrote it differently")
@@ -290,7 +265,7 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
     // both write the true as 1.0 next to the null.
     val dir = tempDir("bool-both-widened")
     val a =
-      writeTyped(dir, "a.jsonl", Seq("flag" -> AttributeType.BOOLEAN), Seq(Seq(Boolean.box(true))))
+      writeTyped(dir, "a.jsonl", Seq("flag" -> AttributeType.BOOLEAN), Seq(Seq(true)))
     Files.writeString(a, "{\"flag\":1.0}\n{\"flag\":null}\n")
     val b = writeLines(dir, "b.jsonl", Seq("""{"flag":1.0}""", """{"flag":null}"""))
     assertEqualOk(a, b)
@@ -303,7 +278,7 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
     val dir = tempDir("utf8")
     val attrs = Seq("é" -> AttributeType.LONG, "v" -> AttributeType.STRING)
     def write(name: String, n: Long): Path =
-      writeTyped(dir, name, attrs, Seq(Seq(Long.box(n), "ひ")))
+      writeTyped(dir, name, attrs, Seq(Seq(n, "ひ")))
     val a = write("a.jsonl", 100000L)
 
     assertEqualOk(a, write("same.jsonl", 100000L))
@@ -317,8 +292,8 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
     val dir = tempDir("double-kind-name")
     val attrs =
       Seq("v" -> AttributeType.DOUBLE, "v (null/NaN/±Infinity/-0.0)" -> AttributeType.STRING)
-    val a = writeTyped(dir, "a.jsonl", attrs, Seq(Seq(Double.box(1.0), "before")))
-    val b = writeTyped(dir, "b.jsonl", attrs, Seq(Seq(Double.box(1.0), "after")))
+    val a = writeTyped(dir, "a.jsonl", attrs, Seq(Seq(1.0, "before")))
+    val b = writeTyped(dir, "b.jsonl", attrs, Seq(Seq(1.0, "after")))
 
     assertMismatch(a, b) should include("after")
     assertMismatch(a, b, orderSensitive = false) should include("after")
@@ -351,7 +326,8 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
 
   /** A model column holds a pickled estimator, which only Python can fit. Writes
     * the two one-row frames the comparison reads and the probe it predicts on,
-    * each side's model fitted on its own targets and its own feature column.
+    * each side's model fitted on its own targets: the actual side's on
+    * `petal_length`, the expected side's on `expectedFeature`.
     * The probe carries both columns, with the same values.
     */
   private def writeFittedModels(
@@ -359,7 +335,6 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
       estimator: String,
       actualTargets: String,
       expectedTargets: String,
-      actualFeature: String = "petal_length",
       expectedFeature: String = "petal_length"
   ): (Path, Path, Path) = {
     val program =
@@ -370,7 +345,7 @@ class ComparatorSpec extends AnyFlatSpec with Matchers {
          |x = pd.DataFrame({"petal_length": [1.0, 2.0, 3.0], "petal_width": [1.0, 2.0, 3.0]})
          |x.to_json(r"$dir/probe.jsonl", orient="records", lines=True)
          |for name, y, feature in (
-         |    ("actual.jsonl", $actualTargets, "$actualFeature"),
+         |    ("actual.jsonl", $actualTargets, "petal_length"),
          |    ("expected.jsonl", $expectedTargets, "$expectedFeature"),
          |):
          |    model = base64.b64encode(pickle.dumps(Estimator().fit(x[[feature]], y))).decode()

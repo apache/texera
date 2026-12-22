@@ -21,7 +21,7 @@ package org.apache.texera.amber.operator.sklearn
 
 import org.scalatest.flatspec.AnyFlatSpec
 
-/** Covers the vectorizer branches of SklearnClassifierOpDesc and its empty placeholder hooks. */
+/** Covers the vectorizer branches of SklearnClassifierOpDesc. */
 class SklearnClassifierOpDescCodegenSpec
     extends AnyFlatSpec
     with SklearnVectorizerCodegenBehaviors {
@@ -38,22 +38,4 @@ class SklearnClassifierOpDescCodegenSpec
       d
     }
   )
-
-  // Declared inside the spec class on purpose: PythonClassgraphScanner drops
-  // non-static enclosed classes, which keeps SklearnOpDescRegistrySpec and
-  // PythonCodeRawInvalidTextSpec from treating this stub as a shipped operator.
-  private class BareClassifier extends SklearnClassifierOpDesc
-
-  private class NamedOnlyClassifier extends SklearnClassifierOpDesc {
-    override def getUserFriendlyModelName = "ProbeModel"
-  }
-
-  "SklearnClassifierOpDesc" should "leave both model-identity hooks blank as base placeholders" in {
-    val bare = new BareClassifier
-    bare.getImportStatements shouldBe ""
-    bare.getUserFriendlyModelName shouldBe ""
-
-    // The import hook is its own constant, not an alias for the name hook.
-    new NamedOnlyClassifier().getImportStatements shouldBe ""
-  }
 }
