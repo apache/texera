@@ -19,13 +19,13 @@
 
 package org.apache.texera.web.resource.pythonvirtualenvironment
 
-import com.fasterxml.jackson.core.`type`.TypeReference
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.scala.DefaultScalaModule
 import com.typesafe.scalalogging.LazyLogging
+<<<<<<< HEAD
 import io.dropwizard.auth.Auth
 import org.apache.texera.auth.SessionUser
 import org.jooq.exception.DataAccessException
+=======
+>>>>>>> a0cea34dc (fix(amber): serve the account's saved Python environments from the web application, so a Kubernetes deployment can list and save them (#9775))
 
 import javax.ws.rs._
 import javax.ws.rs.core.MediaType
@@ -35,18 +35,16 @@ import javax.ws.rs.DELETE
 import javax.ws.rs.PathParam
 import javax.ws.rs.core.Response
 
-object PveResource {
-  case class SavePvePayload(name: String, packages: Map[String, String])
-  case class PveListItem(veid: Int, name: String, packages: Map[String, String])
-
-  private val mapper: ObjectMapper = new ObjectMapper().registerModule(DefaultScalaModule)
-  private val packagesType = new TypeReference[java.util.Map[String, String]] {}
-}
-
+/**
+  * The Python environments of one computing unit: its system packages, the environments installed
+  * on it and the packages in them. Every request here names the unit (`cuid`, in the query or in
+  * the path), which is what the Kubernetes gateway's authorization checks before routing it to the
+  * unit. The account's saved environments (`/pve/db`) are [[UserPveResource]], served by the web
+  * application: they name no unit.
+  */
 @Path("/pve")
 @Consumes(Array(MediaType.APPLICATION_JSON))
 class PveResource extends LazyLogging {
-  import PveResource._
   // --------------------------------------------------
   // Get system packages
   // --------------------------------------------------
@@ -69,6 +67,7 @@ class PveResource extends LazyLogging {
   }
 
   // --------------------------------------------------
+<<<<<<< HEAD
   // List all PVEs for the current user from the database
   // --------------------------------------------------
   @GET
@@ -157,6 +156,8 @@ class PveResource extends LazyLogging {
   }
 
   // --------------------------------------------------
+=======
+>>>>>>> a0cea34dc (fix(amber): serve the account's saved Python environments from the web application, so a Kubernetes deployment can list and save them (#9775))
   // Fetch PVEs and Installed User Packages
   // --------------------------------------------------
   @GET
