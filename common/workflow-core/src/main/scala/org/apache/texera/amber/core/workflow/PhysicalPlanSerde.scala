@@ -34,8 +34,6 @@ import org.apache.texera.amber.core.virtualidentity.{
   PhysicalOpIdentity,
   WorkflowIdentity
 }
-import org.jgrapht.graph.{DefaultEdge, DirectedAcyclicGraph}
-import org.jgrapht.traverse.TopologicalOrderIterator
 import org.json4s.jackson.JsonMethods
 import org.json4s.{JInt, JObject, JValue}
 import scalapb.json4s.{JsonFormat, JsonFormatException}
@@ -43,19 +41,18 @@ import scalapb.json4s.{JsonFormat, JsonFormatException}
 import java.net.URI
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.collection.mutable
-import scala.jdk.CollectionConverters.IteratorHasAsScala
 import scala.util.Try
 
 /**
   * Serializes the plan of an execution to JSON, and deserializes the JSON to the same plan.
   *
-  * The JSON has the format of the messages in physicalplan.proto, and a plan always serializes to
-  * the same JSON. The JSON can hold a password, for example of a SQL source, so it must not be
-  * logged.
+  * The JSON has the format of the messages in physicalplan.proto. Operators, ports and links are
+  * sorted in it, so a plan serializes to the same JSON in whatever order they were added. The JSON
+  * can hold a password, for example of a SQL source, so it must not be logged.
   *
-  * Deserialization is strict, because the JSON can come from another version of Texera. A plan in
-  * another version of the format, one with a field that the format does not have, and one that
-  * lacks something or contradicts itself are rejected with an IllegalArgumentException that says
+  * Deserialization is strict, so that a plan of another release of Texera is not misread. It
+  * rejects a plan in another version of the format, one with a field that the format does not have,
+  * and one that lacks something or contradicts itself, with an IllegalArgumentException that says
   * why.
   *
   * A deserialized plan can be executed, but not compiled further: each port has its schema, but
@@ -63,7 +60,10 @@ import scala.util.Try
   */
 object PhysicalPlanSerde {
 
-  /** The version of the format that is serialized, and the only one that is deserialized. */
+  /**
+    * The version of the format that is serialized, and the only one that is deserialized.
+    * physicalplan.proto says which changes need a new one.
+    */
   val FormatVersion: Int = 1
 
   /**
@@ -87,7 +87,7 @@ object PhysicalPlanSerde {
     .`with`(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
     .`with`(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
 
-  // How the messages of the JSON parser quote a value: as (JString(secret)), or after a colon.
+  // How the messages of JsonFormat quote a value: as (JString(secret)), or after a colon.
   private val quotedValue = raw"(?s)\(?J[A-Z]\w+\(.*\)|(?<=(int\d\d|numeric) value: ).*".r
 
   /**
@@ -109,19 +109,22 @@ object PhysicalPlanSerde {
   /** `serialized` as JSON. */
   def toJson(serialized: SerializedPhysicalPlan): String = {
     val json = JsonFormat.toJsonString(serialized)
-    val bytes = json.getBytes(UTF_8).length
-    if (bytes > MaxPlanBytes) {
-      reject(s"The plan has $bytes bytes, but a plan can have at most $MaxPlanBytes.")
-    }
+    requireAllowedSize(json)
     json
   }
 
   /** The message that `json` holds. Nothing is checked here but the format and its version. */
   def fromJson(json: String): SerializedPhysicalPlan = {
+    requireAllowedSize(json)
     val value =
       try jsonReader.readValue[JValue](json)
       catch {
-        case e: JsonProcessingException => reject(s"The plan is not JSON: ${e.getMessage}", e)
+        // Without the parser's message, and without the exception as the cause: both can quote any
+        // part of the plan.
+        case e: JsonProcessingException =>
+          val where = Option(e.getLocation)
+            .fold("")(at => s": line ${at.getLineNr}, column ${at.getColumnNr}")
+          reject(s"The plan cannot be read as JSON$where.")
       }
     val fields = value match {
       case JObject(fields) => fields.toMap
@@ -138,10 +141,17 @@ object PhysicalPlanSerde {
     }
     try JsonFormat.fromJson[SerializedPhysicalPlan](value)
     catch {
-      // Without the exception as the cause, because its message can quote a value of the plan.
+      // Without the exception as the cause here too: its message can quote a value of the plan.
       case e: JsonFormatException =>
         val reason = quotedValue.replaceAllIn(e.getMessage, "...")
         reject(s"The plan is not in the format of version $FormatVersion: $reason")
+    }
+  }
+
+  private def requireAllowedSize(json: String): Unit = {
+    val bytes = json.getBytes(UTF_8).length
+    if (bytes > MaxPlanBytes) {
+      reject(s"The plan has $bytes bytes, but a plan can have at most $MaxPlanBytes.")
     }
   }
 
@@ -166,7 +176,7 @@ object PhysicalPlanSerde {
       warehouse = plan.warehouse,
       schemas = schemas.keys.toSeq,
       operators = operators,
-      links = linksInPortOrder(plan.physicalPlan),
+      links = plan.physicalPlan.links.toSeq.sortBy(_.toProtoString),
       matchedResults = plan.matchedResults.toSeq
         .sortBy { case (port, _) => port.toProtoString }
         .map {
@@ -209,12 +219,12 @@ object PhysicalPlanSerde {
         case PartitionRule.SameAsInput      => Rule.SameAsInput(Empty())
         case PartitionRule.Fixed(partition) => Rule.Fixed(partitionToProto(name)(partition))
       })),
-      inputPorts = op.inputPorts.values.toSeq.map {
+      inputPorts = inPortOrder(op.inputPorts).map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id, input = true))
           SerializedInputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
       },
-      outputPorts = op.outputPorts.values.toSeq.map {
+      outputPorts = inPortOrder(op.outputPorts).map {
         case (port, _, schema) =>
           val name = show(GlobalPortIdentity(op.id, port.id))
           SerializedOutputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
@@ -228,6 +238,9 @@ object PhysicalPlanSerde {
       pveName = op.pveName
     )
   }
+
+  private def inPortOrder[A](ports: Map[PortIdentity, A]): Seq[A] =
+    ports.toSeq.sortBy { case (id, _) => (id.id, id.internal) }.map(_._2)
 
   private def partitionToProto(
       operator: String
@@ -261,22 +274,6 @@ object PhysicalPlanSerde {
           )
         }
     )
-
-  /**
-    * The links in an order that has those of each port as the port lists them, so that each port
-    * lists them the same way when the plan is deserialized.
-    */
-  private def linksInPortOrder(plan: PhysicalPlan): Seq[PhysicalLink] = {
-    val order = new DirectedAcyclicGraph[PhysicalLink, DefaultEdge](classOf[DefaultEdge])
-    plan.links.foreach(order.addVertex)
-    for {
-      op <- plan.operators.toSeq
-      links <- op.inputPorts.values.map(_._2.distinct) ++ op.outputPorts.values.map(_._2.distinct)
-      (link, next) <- links.zip(links.drop(1))
-    } order.addEdge(link, next)
-    val byName = Ordering.by((link: PhysicalLink) => link.toProtoString)
-    new TopologicalOrderIterator(order, byName).asScala.toSeq
-  }
 
   // ----- from protobuf -----
 

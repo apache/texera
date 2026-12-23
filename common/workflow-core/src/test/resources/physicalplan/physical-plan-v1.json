@@ -24,6 +24,9 @@
             "id": "udf"
           },
           "layerName": "main"
+        },
+        "portId": {
+          "id": 1
         }
       }
     ]
@@ -253,6 +256,14 @@
             "mode": "SET_DELTA"
           },
           "schema": 0
+        },
+        {
+          "port": {
+            "id": {
+              "id": 1
+            }
+          },
+          "schema": 1
         }
       ],
       "isOneToManyOp": true,
@@ -297,9 +308,6 @@
           "id": "udf"
         },
         "layerName": "main"
-      },
-      "toPortId": {
-        "id": 1
       }
     },
     {
@@ -314,6 +322,9 @@
           "id": "udf"
         },
         "layerName": "main"
+      },
+      "toPortId": {
+        "id": 1
       }
     },
     {
@@ -351,9 +362,12 @@
             "id": "udf"
           },
           "layerName": "main"
+        },
+        "portId": {
+          "id": 1
         }
       },
-      "storageUri": "vfs:///wh/my-warehouse/wid/7/eid/41/globalportid/(logicalOpId=udf,layerName=main,portId=0,isInternal=false,isInput=false)"
+      "storageUri": "vfs:///wh/my-warehouse/wid/7/eid/41/globalportid/(logicalOpId=udf,layerName=main,portId=1,isInternal=false,isInput=false)"
     }
   ]
 }

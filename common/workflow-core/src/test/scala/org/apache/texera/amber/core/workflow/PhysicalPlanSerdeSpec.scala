@@ -39,7 +39,9 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
 import org.apache.texera.amber.core.workflow.PhysicalPlanRoundTrip.{assertRoundTrips, assertSame}
 import org.json4s.jackson.JsonMethods.{parse, pretty}
+import org.json4s.{JArray, JObject, JValue}
 import org.scalatest.flatspec.AnyFlatSpec
+import scalapb.descriptors.{Descriptor, FieldDescriptor, ScalaType}
 
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -139,7 +141,10 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       InputPort(port0, "left", disallowMultiLinks = true) -> everyType,
       InputPort(port1, "right", dependencies = List(port0)) -> everyType
     ),
-    outputs = Seq(OutputPort(port0, blocking = true, mode = OutputMode.SET_DELTA) -> keyOnly)
+    outputs = Seq(
+      OutputPort(port0, blocking = true, mode = OutputMode.SET_DELTA) -> keyOnly,
+      OutputPort(port1) -> everyType
+    )
   )
   private val localAgg = withPorts(
     operator("agg", "localAgg").copy(
@@ -166,7 +171,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     PhysicalLink(localAgg.id, internalPort, globalAgg.id, internalPort)
   )
   private val scanOutput = GlobalPortIdentity(scan.id, port0)
-  private val udfOutput = GlobalPortIdentity(udf.id, port0)
+  private val udfOutput = GlobalPortIdentity(udf.id, port1)
   private val fullPlan = ExecutablePhysicalPlan(
     workflowId,
     executionId,
@@ -219,6 +224,36 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     )
   }
 
+  // PhysicalPlanSerde copies the engine's own messages whole, so it compiles without a new field of
+  // one. This fails until the plan above sets it, so that the file of the next test has it too.
+  it should "know every field of the engine's messages that the format uses" in {
+    def messageOf(field: FieldDescriptor): Option[Descriptor] =
+      field.scalaType match {
+        case ScalaType.Message(message) => Some(message)
+        case _                          => None
+      }
+    def fieldsOf(message: Descriptor): Set[FieldDescriptor] =
+      message.fields.toSet ++ message.fields.flatMap(messageOf).flatMap(fieldsOf)
+    def fieldsSet(message: Descriptor, json: JValue): Set[FieldDescriptor] =
+      json match {
+        case JArray(values) => values.flatMap(fieldsSet(message, _)).toSet
+        case JObject(values) =>
+          values.flatMap {
+            case (name, value) =>
+              val field = message.findFieldByName(name).get
+              field +: messageOf(field).toSeq.flatMap(fieldsSet(_, value))
+          }.toSet
+        case _ => Set.empty
+      }
+    val format = SerializedPhysicalPlan.scalaDescriptor
+    val notSet = fieldsOf(format) -- fieldsSet(format, parse(fullJson))
+    // A plan names only output ports with this message, so it never sets `input`.
+    assert(
+      notSet.filter(_.containingMessage.file != format.file).map(_.fullName) ==
+        Set("org.apache.texera.amber.core.GlobalPortIdentity.input")
+    )
+  }
+
   it should "serialize the plan as version 1 of the format has it" in {
     val stream = getClass.getResourceAsStream("/physicalplan/physical-plan-v1.json")
     assert(stream != null, "the golden file is missing")
@@ -227,7 +262,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       finally stream.close()
     assert(
       parse(fullJson) == parse(golden),
-      "The format changed. Once a version of it is released, that needs a new FormatVersion. " +
+      "The format changed. physicalplan.proto says whether that needs a new FormatVersion. " +
         s"The plan now serializes to:\n${pretty(parse(fullJson))}"
     )
     assertSame(fullPlan, PhysicalPlanSerde.fromProto(PhysicalPlanSerde.fromJson(golden)))
@@ -337,30 +372,36 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
 
   // ----- order -----
 
-  it should "keep the order of an operator's ports, and of the links of each port" in {
-    val sources = Seq("a", "b", "c").map(name =>
+  it should "serialize a plan to the same JSON, in whatever order its ports and their links are" in {
+    val sources = Seq("a", "b").map(name =>
       withPorts(operator(name), outputs = Seq(OutputPort(port0) -> keyOnly))
     )
     val sinks = Seq("x", "y").map(name =>
       withPorts(
         operator(name),
-        inputs = Seq(InputPort(port1) -> keyOnly, InputPort(port0) -> keyOnly)
+        inputs = Seq(InputPort(port0) -> keyOnly, InputPort(port1) -> keyOnly)
       )
     )
-    // Each source feeds each port of each sink, and the links are made neither in the order of their
-    // names nor in that of a set of them.
     val links = for {
-      sink <- sinks.reverse
-      port <- Seq(port1, port0)
-      source <- sources.reverse
+      source <- sources
+      sink <- sinks
+      port <- Seq(port0, port1)
     } yield PhysicalLink(source.id, port0, sink.id, port)
     val plan = linked(sources ++ sinks, links)
-    assertRoundTrips(executable(plan))
-    assert(plan.getOperator(sinks.head.id).inputPorts.keys.toList == List(port1, port0))
-    assert(
-      plan.getOperator(sinks.head.id).inputPorts(port1)._2.map(_.fromOpId.logicalOpId.id) ==
-        List("c", "b", "a")
-    )
+    def reversed[Port](
+        ports: Map[PortIdentity, (Port, List[PhysicalLink], Either[Throwable, Schema])]
+    ) =
+      ports.toSeq.reverse.map {
+        case (id, (port, links, schema)) => id -> (port, links.reverse, schema)
+      }.toMap
+    // With a and y reversed, no order of all links has those of each port as the port lists them.
+    val texts = plan.operators.subsets().map { some =>
+      val changed = some.map(op =>
+        op.copy(inputPorts = reversed(op.inputPorts), outputPorts = reversed(op.outputPorts))
+      )
+      assertRoundTrips(executable(plan.copy(operators = plan.operators -- some ++ changed)))
+    }
+    assert(texts.toSet.size == 1)
   }
 
   it should "serialize a plan to the same JSON, in whatever order its sets are" in {
@@ -374,6 +415,16 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       PhysicalPlanSerde.serialize(fullPlan.copy(physicalPlan = plan))
     }
     assert(texts.distinct.size == 1)
+    // A set or a map of up to four keeps the order in which it was made.
+    val settings = fullPlan.workflowSettings
+    val reversed = fullPlan.copy(
+      workflowSettings = settings.copy(
+        outputPortsNeedingStorage = settings.outputPortsNeedingStorage.toSeq.reverse.toSet
+      ),
+      matchedResults = fullPlan.matchedResults.toSeq.reverse.toMap,
+      physicalPlan = fullPlan.physicalPlan.copy(links = links.reverse.toSet)
+    )
+    assert(PhysicalPlanSerde.serialize(reversed) == fullJson)
   }
 
   it should "tell operators apart whose ids look alike" in {
@@ -438,7 +489,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     ).foreach(op => assert(serializeRejection(op).contains("op-main belongs to another execution")))
   }
 
-  it should "serialize a plan of the largest size that it deserializes, and none larger" in {
+  it should "serialize and deserialize a plan of the largest size, and none larger" in {
     def planWithCode(length: Int): SerializedPhysicalPlan =
       PhysicalPlanSerde.toProto(
         planOf(operator("op").copy(opExecInitInfo = OpExecWithCode("#" * length, "python")))
@@ -447,12 +498,15 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     val largest = PhysicalPlanSerde.toJson(planWithCode(PhysicalPlanSerde.MaxPlanBytes - rest))
     assert(largest.length == PhysicalPlanSerde.MaxPlanBytes)
     assert(PhysicalPlanSerde.fromJson(largest).operators.size == 1)
+    val tooLarge = "The plan has 16777217 bytes, but a plan can have at most 16777216."
     assert(
       rejection(
         PhysicalPlanSerde.toJson(planWithCode(PhysicalPlanSerde.MaxPlanBytes - rest + 1))
-      ) ==
-        "The plan has 16777217 bytes, but a plan can have at most 16777216."
+      ) == tooLarge
     )
+    // The size is checked before the text is parsed: this one is no JSON. "é" has two bytes.
+    val half = "é" * (PhysicalPlanSerde.MaxPlanBytes / 2)
+    assert(rejection(PhysicalPlanSerde.fromJson(half + "#")) == tooLarge)
   }
 
   // ----- what is not deserialized -----
@@ -483,18 +537,22 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
   it should "reject a plan that was cut short, or that has anything after it" in {
     val cut = (0 until fullJson.length by 101).map(fullJson.take)
     val continued = Seq("}", "{}", fullJson).map(fullJson + _)
-    (cut ++ continued).foreach { text =>
-      val message = rejection(PhysicalPlanSerde.fromJson(text))
-      assert(message.startsWith("The plan is not JSON: "))
-      // The JSON can hold a password, so the message must not quote it.
-      assert(!message.contains("formatVersion"))
-    }
+    (cut ++ continued).foreach(text =>
+      assert(
+        rejection(PhysicalPlanSerde.fromJson(text))
+          .matches(raw"The plan cannot be read as JSON: line 1, column \d+\.")
+      )
+    )
   }
 
   it should "reject a string that is not a plan" in {
     Seq("plan", "{", "{]").foreach(text =>
-      assert(rejection(PhysicalPlanSerde.fromJson(text)).contains("The plan is not JSON"))
+      assert(
+        rejection(PhysicalPlanSerde.fromJson(text)).startsWith("The plan cannot be read as JSON: ")
+      )
     )
+    // The parser does not say where it found that something is nested too deep.
+    assert(rejection(PhysicalPlanSerde.fromJson("[" * 2000)) == "The plan cannot be read as JSON.")
     Seq("null", "[]", "1", "\"plan\"").foreach(text =>
       assert(rejection(PhysicalPlanSerde.fromJson(text)) == "The plan is not a JSON object.")
     )
@@ -510,7 +568,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     )
     assert(
       rejectionWith(""""isLoopStart":true""", """"isLoopStart":true,"isLoopStart":true""")
-        .contains("Duplicate field 'isLoopStart'")
+        .startsWith("The plan cannot be read as JSON: ")
     )
     assert(
       rejectionWith(""""sameAsInput":{}""", """"sameAsInput":{},"fixed":{"unknown":{}}""")
@@ -518,25 +576,37 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     )
   }
 
+  // The JSON can hold a password.
   it should "not quote a value of the plan in the reason why it is rejected" in {
-    Seq(
-      // an object, a list and a string where the format has something else
+    val notJson = Seq(
+      """"pveName":"my-env"""" -> """"pveName":secret""",
+      """"pveName":"my-env"""" -> """"pveName":"my-env"secret"""",
+      """"suggestedWorkerNum":3""" -> """"suggestedWorkerNum":3secret"""
+    )
+    // an object, a list and a string where the format has something else
+    val ofAnotherType = Seq(
       """"pveName":"my-env"""" -> """"pveName":{"a":"secret (1)"}""",
       """"isOneToManyOp":true""" -> """"isOneToManyOp":[{"a":"secret (1)"}]""",
       """"isOneToManyOp":true""" -> """"isOneToManyOp":"secret (1)"""",
       """"suggestedWorkerNum":3""" -> """"suggestedWorkerNum":"secret (1)"""",
       """"workflowId":{"id":"7"}""" -> """"workflowId":{"id":"secret (1)"}""",
       """"workflowId":{"id":"7"}""" -> """"workflowId":"secret (1)""""
-    ).foreach {
-      case (part, replacement) =>
-        assert(fullJson.contains(part), s"$part is not in $fullJson")
-        val error = intercept[IllegalArgumentException](
-          PhysicalPlanSerde.fromJson(fullJson.replace(part, replacement))
-        )
-        assert(error.getMessage.startsWith("The plan is not in the format of version 1: "))
-        assert(!error.getMessage.contains("secret"))
-        // Whoever logs an error logs its causes too.
-        assert(error.getCause == null)
+    )
+    for {
+      (reason, changes) <- Seq(
+        "The plan cannot be read as JSON: " -> notJson,
+        "The plan is not in the format of version 1: " -> ofAnotherType
+      )
+      (part, replacement) <- changes
+    } {
+      assert(fullJson.contains(part), s"$part is not in $fullJson")
+      val error = intercept[IllegalArgumentException](
+        PhysicalPlanSerde.fromJson(fullJson.replace(part, replacement))
+      )
+      assert(error.getMessage.startsWith(reason))
+      assert(!error.getMessage.contains("secret"))
+      // Whoever logs an error logs its causes too.
+      assert(error.getCause == null)
     }
   }
 
@@ -674,8 +744,8 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       ) == "The plan has the output port 0 of operator udf-main twice."
     )
     assert(
-      contradicting(_.addLinks(PhysicalLink(udf.id, port1, localAgg.id, port0))) ==
-        "The plan names the output port 1 of operator udf-main, but has no such port."
+      contradicting(_.addLinks(PhysicalLink(scan.id, port1, localAgg.id, port0))) ==
+        "The plan names the output port 1 of operator scan-main, but has no such port."
     )
     assert(
       contradicting(_.withOperators(serialized.operators.init)) ==

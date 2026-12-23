@@ -15,14 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// The serialized form of the physical plan of one execution: what the Amber engine needs to
-// execute it. PhysicalPlanSerde serializes a plan to JSON with these field names, and deserializes
-// it.
+// The serialized form of an ExecutablePhysicalPlan: what the Amber engine needs to execute a
+// physical plan once. PhysicalPlanSerde serializes a plan to JSON with these field names, and
+// deserializes it.
 //
 // As in every proto3 JSON, a field at its default value is left out, and one that is left out
-// reads as its default. A computing unit can be older than the service that made the plan, so once
-// a version of this format is released, a change to it needs a new PhysicalPlanSerde.FormatVersion.
-// That includes a change to the messages of the other files that it uses.
+// reads as its default.
+//
+// A plan has to be compiled and executed by the same release of Texera: opExecInitInfo holds the
+// settings of an operator as its executor in that release reads them, and nothing here can tell if
+// they changed. In everything else, a computing unit rejects a plan that it would misread, as long
+// as a change to a released version of this format, or to the messages of other files that it uses,
+// follows two rules:
+// - A new field or a new value of an enum keeps PhysicalPlanSerde.FormatVersion, and a plan without
+//   it means what it meant before. A unit that does not know it rejects only the plans that have it.
+// - Any other change needs a new FormatVersion.
 
 syntax = "proto3";
 
@@ -51,15 +58,15 @@ message SerializedPhysicalPlan {
   optional string warehouse = 5;
   // Every schema that a port has, once. A port names its schema by the position in this list, since
   // many ports have the same one, and a table can have thousands of columns.
-  repeated SerializedSchema schemas = 12;
+  repeated SerializedSchema schemas = 6;
   // Every operator once, in the order of their ids. They all belong to the plan's workflow and
   // execution.
-  repeated SerializedPhysicalOp operators = 6;
-  // Every link once. A port lists the links that join it in this order.
-  repeated PhysicalLink links = 7;
+  repeated SerializedPhysicalOp operators = 7;
+  // Every link once, sorted. The links of a port are the ones here that name it.
+  repeated PhysicalLink links = 8;
   // The saved results that operators may read instead of having them computed again: at most one of
   // each output port.
-  repeated SerializedCachedResult matchedResults = 13;
+  repeated SerializedCachedResult matchedResults = 9;
 }
 
 // The saved result of an output port: see CachedResult.
@@ -96,22 +103,23 @@ message SerializedPhysicalOp {
   // entry is how its output is partitioned.
   repeated SerializedPartitionRequirement partitionRequirement = 5;
   SerializedPartitionRule outputPartitionRule = 6;
+  // Every input port once, and every output port once, in the order of their numbers.
   repeated SerializedInputPort inputPorts = 7;
   repeated SerializedOutputPort outputPorts = 8;
   bool isOneToManyOp = 9;
   bool requiresMaterializedExecution = 10;
   bool isLoopStart = 11;
-  bool isLoopEnd = 17;
+  bool isLoopEnd = 12;
   // Absent: as many workers as the engine gives an operator by default.
-  optional int32 suggestedWorkerNum = 12;
+  optional int32 suggestedWorkerNum = 13;
   // The datasets and models that the operator's code reads: the repository of each, at one commit,
   // as "<repositoryName>:<commitHash>". The computing unit mounts them before it starts the
   // operator. The code does not hold the directories, which differ between units: it asks the unit
   // that runs it for them.
-  repeated string repositoryMounts = 13;
+  repeated string repositoryMounts = 14;
   // The name of the Python virtual environment on the computing unit that the operator's workers
   // run in. Empty: the engine's own environment.
-  string pveName = 16;
+  string pveName = 15;
 }
 
 message SerializedPartitionRequirement {
