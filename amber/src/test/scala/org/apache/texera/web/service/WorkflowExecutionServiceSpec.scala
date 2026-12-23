@@ -89,13 +89,8 @@ import scala.collection.mutable.ListBuffer
   * The runtime half of `executeWorkflow` (everything from `createAmberRuntime` on) is
   * out of reach here for the reason above and is exercised by the integration suites.
   *
-  * Three further gaps are deliberately described and NOT pinned, because a test that
+  * Two further gaps are deliberately described and NOT pinned, because a test that
   * froze the current behaviour would cement it:
-  *
-  *   - Partial construction. `executeWorkflow` assigns `client` first and the four
-  *     services after it, and `WorkflowService` catches whatever they throw while
-  *     leaving the half-built service published. `unsubscribeAll` then passes its
-  *     `client != null` guard and NPEs on the first null service, aborting teardown.
   *
   *   - A recovery that ends in failure. `createStateEvent` carves out COMPLETED only,
   *     while the flag itself is lowered only by a `WorkflowRecoveryStatus(false)` from
@@ -496,11 +491,8 @@ class WorkflowExecutionServiceSpec
     // four service fields are still null: teardown of that execution must not throw, and its own
     // subscriptions must still be let go.
     //
-    // Which field the guard reads is NOT observed here, and cannot honestly be. The two states
-    // that would separate the five candidates are (client set, services null) -- whose current
-    // behaviour is an NPE, so pinning it would cement the partial-construction defect noted in the
-    // class header -- and (client null, services set), which the assignment order in
-    // `executeWorkflow` makes unreachable.
+    // A client with no services is the next case. The reverse cannot happen, given the assignment
+    // order in `executeWorkflow`.
     val store = new ExecutionStateStore()
     val service = buildService(store)
     val events = collectEvents(store)
@@ -513,6 +505,24 @@ class WorkflowExecutionServiceSpec
     events.clear()
     store.metadataStore.updateState(_.withState(RUNNING))
     events shouldBe empty
+  }
+
+  it should "tear down a run whose setup failed before all its services were created" in {
+    val store = new ExecutionStateStore()
+    var released = 0
+    val service = buildService(store, releaseSlot = () => released += 1)
+    val client = new RecordingExecutionClient(system)
+    val reconfigurationService = new ExecutionReconfigurationService(client, store, workflow = null)
+    val tracker = new Tracker
+    reconfigurationService.addSubscription(tracker.disposable)
+    service.client = client
+    service.executionReconfigurationService = reconfigurationService
+
+    noException should be thrownBy service.unsubscribeAll()
+
+    client.shutdownCount shouldBe 1
+    tracker.disposed shouldBe true
+    released shouldBe 1
   }
 
   // The companion's one expression, exercised directly rather than only through the two result

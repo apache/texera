@@ -122,9 +122,8 @@ class WorkflowWebsocketResource extends LazyLogging {
           }
           workflowStateOpt match {
             case Some(workflow) =>
-              sessionState.send(WorkflowStateEvent("Initializing"))
-              // The workflow broadcasts the run's queue events to every session; an invalid
-              // request throws into the catch below.
+              // The workflow broadcasts Queued or Initializing to every session; an invalid request
+              // throws into the catch below.
               synchronized {
                 workflow.submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
               }

@@ -21,6 +21,7 @@ package org.apache.texera.web.service
 
 import io.opentelemetry.context.{Context, ContextKey}
 import io.reactivex.rxjava3.disposables.Disposable
+import io.reactivex.rxjava3.subjects.Subject
 import org.apache.texera.amber.core.storage.VFSURIFactory
 import org.apache.texera.amber.core.storage.result.{OperatorResultMetadata, WorkflowResultStore}
 import org.apache.texera.amber.core.virtualidentity.{
@@ -28,7 +29,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   OperatorIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.{WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext, WorkflowSettings}
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
@@ -37,6 +38,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
   RUNNING
 }
 import org.apache.texera.amber.engine.common.Utils
+import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.{
@@ -62,7 +64,7 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
 }
 import org.apache.texera.web.model.websocket.event.ExecutionDurationUpdateEvent
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
-import org.apache.texera.web.WorkflowLifecycleManager
+import org.apache.texera.web.{TestActorSystem, WorkflowLifecycleManager}
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WebResultUpdateEvent,
@@ -74,8 +76,11 @@ import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
 import org.scalatest.BeforeAndAfterAll
+import org.scalatest.concurrent.Eventually.eventually
+import org.scalatest.concurrent.PatienceConfiguration.Timeout
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{Seconds, Span}
 
 import java.net.URI
 import java.sql.Timestamp
@@ -122,7 +127,8 @@ import scala.jdk.CollectionConverters._
   * asserted rather than assumed: it rests entirely on `executeWorkflow`'s early `return`, and
   * without the assertion, removing that `return` would send this "unit" test into
   * `createAmberRuntime` on whatever actor system another suite left installed in the shared JVM,
-  * still green, because `initExecutionService`'s catch-all absorbs the fallout.
+  * still green, because `initExecutionService`'s catch-all absorbs the fallout. A fourth case does
+  * reach it, on an actor system of its own, to test a setup that fails after the engine is created.
   *
   * `clearExecutionResources` reaches real storage, so only part of it is observable in process.
   * Pinned here: which execution it selects (workflow *and* computing unit, newest only), that it
@@ -215,6 +221,19 @@ class WorkflowServiceSpec
   ) extends ExecutionResultService(workflowId, computingUnitId, stateStore) {
     var unsubscribeCount = 0
 
+    /** When set, attaching a run fails, which is a setup step after the engine is created. */
+    var attachFailure: Option[Throwable] = None
+
+    override def attachToExecution(
+        executionId: ExecutionIdentity,
+        stateStore: ExecutionStateStore,
+        physicalPlan: PhysicalPlan,
+        client: AmberClient
+    ): Unit = {
+      attachFailure.foreach(throw _)
+      super.attachToExecution(executionId, stateStore, physicalPlan, client)
+    }
+
     override def unsubscribeAll(): Unit = {
       unsubscribeCount += 1
       super.unsubscribeAll()
@@ -241,8 +260,9 @@ class WorkflowServiceSpec
   private final class UnfinishedRunWorkflowService(
       id: Long,
       queue: ExecutionQueue[WorkflowIdentity],
-      onStart: () => Unit = () => ()
-  ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeoutSecs, queue) {
+      onStart: () => Unit = () => (),
+      cleanUpTimeout: Int = cleanUpTimeoutSecs
+  ) extends WorkflowService(WorkflowIdentity(id), computingUnitId = 1, cleanUpTimeout, queue) {
     override def initExecutionService(
         req: WorkflowExecuteRequest,
         userOpt: Option[User],
@@ -929,6 +949,43 @@ class WorkflowServiceSpec
 
     // The only slot is free again, so another workflow's run starts at once.
     queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
+  }
+
+  it should "free its slot when its run's setup fails after creating the engine" in {
+    // The engine never starts, so it never sends a state that would free the slot later.
+    TestActorSystem.use {
+      val (queue, _) = TestQueues.singleSlot()
+      // No earlier run on this unit, so there is nothing to clear.
+      val service = new TestWorkflowService(queueWid.toLong, otherCuid, queue)
+      service.results.attachFailure = Some(new IllegalStateException("the storage is down"))
+
+      submit(service, emptyRequest.copy(computingUnitId = otherCuid)).isDone shouldBe true
+
+      val execution = service.executionService.getValue
+      execution.client.isShutDown shouldBe true
+      execution.executionStateStore.metadataStore.getState.state shouldBe FAILED
+      execution.executionStateStore.metadataStore.getState.fatalErrors should not be empty
+      queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
+    }
+  }
+
+  it should "let go of the execution queue on clean-up when its run has no engine" in {
+    // A run that failed to compile has no engine to shut down. If clean-up stopped there, the
+    // computing unit's queue would keep this service forever.
+    TestActorSystem.use {
+      val (queue, _) = TestQueues.singleSlot()
+      val service = new UnfinishedRunWorkflowService(34L, queue, cleanUpTimeout = 0)
+      val session = service.connect(_ => ())
+      submit(service)
+
+      session.dispose()
+      service.disconnect()
+
+      eventually(Timeout(Span(10, Seconds))) {
+        queue.placesMoved.asInstanceOf[Subject[_]].hasObservers shouldBe false
+      }
+      queue.submit(WorkflowIdentity(-2L))(_ => ()).isDone shouldBe true
+    }
   }
 
   it should "put its clean-up off while it has a run waiting in the queue or starting" in {

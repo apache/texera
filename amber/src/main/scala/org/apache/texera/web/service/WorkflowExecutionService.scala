@@ -194,8 +194,8 @@ class WorkflowExecutionService(
   }
 
   /**
-    * Stops the engine, then reports the start failure. Nothing else stops the engine of a run that
-    * never started, and the slot is held until the engine stops.
+    * Stops the engine, if created, then reports the start failure. Nothing else stops the engine of
+    * a run that never started, and the slot is held until the engine stops.
     */
   private[service] def failToStart(err: Throwable): Unit = {
     if (client != null) client.shutdown()
@@ -230,10 +230,13 @@ class WorkflowExecutionService(
       if (client != null) {
         // runtime created
         client.shutdown()
-        executionRuntimeService.unsubscribeAll()
-        executionConsoleService.unsubscribeAll()
-        executionStatsService.unsubscribeAll()
-        executionReconfigurationService.unsubscribeAll()
+        // Some are null if the setup failed part-way.
+        Seq(
+          executionRuntimeService,
+          executionConsoleService,
+          executionStatsService,
+          executionReconfigurationService
+        ).filter(_ != null).foreach(_.unsubscribeAll())
       }
     } finally {
       // For a run torn down before a final state: replaced by a newer run, or cleaned up while

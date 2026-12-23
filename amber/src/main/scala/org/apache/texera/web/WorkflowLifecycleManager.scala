@@ -72,8 +72,9 @@ class WorkflowLifecycleManager(
   private[this] def cleanUp(): Unit = {
     synchronized {
       if (userCount > 0) {
-        // do nothing
         logger.info(s"[$id] workflow state clean up failed. current user count = $userCount")
+        // This timer has fired and cannot be refreshed; let the last user's exit arm a new one.
+        cleanUpExecution = Cancellable.alreadyCancelled
       } else if (running) {
         // The timer fired before RUNNING cancelled it (a queued run just started). The run's
         // final state re-arms it.

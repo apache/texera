@@ -545,6 +545,10 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
       !cleaned.await(3, TimeUnit.SECONDS),
       "the clean-up ran even though a user had reconnected"
     )
+
+    // The declined clean-up must not be the last one.
+    manager.decreaseUserCount(None)
+    assertCleanUpWithin(cleaned, seconds = 5)
   }
 
   it should "arm no replacement deadline after a clean-up has run, because the manager is single-use" in {
@@ -555,8 +559,8 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
     awaitCleanUpCount(cleanUps, expected = 1, seconds = 5)
 
     // Single-use is not a designed guarantee of this class; it falls out of two facts outside it.
-    // (1) cleanUp leaves cleanUpExecution pointing at the task that just fired -- it never resets
-    // the field. (2) pekko's LightArrayRevolverScheduler reports a fired task as neither cancelled
+    // (1) a clean-up that runs leaves cleanUpExecution pointing at the task that just fired.
+    // (2) pekko's LightArrayRevolverScheduler reports a fired task as neither cancelled
     // nor cancellable, so refreshDeadline's `isCancelled || cancel()` guard is false from then on.
     // Production never notices, because cleanUpCallback drops the WorkflowService from
     // workflowServiceMapping and a reconnect builds a fresh manager.

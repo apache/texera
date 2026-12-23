@@ -528,6 +528,8 @@ class WorkflowWebsocketResourceSpec
     val (session, sent) = mockSession(uid = Some(42))
     val state = registerState(session, PrivilegeEnum.WRITE)
     val workflow = new TestWorkflowService(9101L)
+    var sentBeforeStart = Seq.empty[String]
+    workflow.onStart = () => sentBeforeStart = sentStates(sent)
     state.subscribe(workflow)
 
     val request = executeRequest
@@ -535,8 +537,8 @@ class WorkflowWebsocketResourceSpec
 
     // Order matters: the frontend flips its run button on this event, so it has to go out before
     // the (synchronous, potentially slow) init call rather than after it.
-    // The second is the workflow's broadcast that the run is starting.
-    sentStates(sent) shouldBe Seq("Initializing", "Initializing")
+    sentStates(sent) shouldBe Seq("Initializing")
+    sentBeforeStart shouldBe Seq("Initializing")
 
     workflow.initCalls should have size 1
     val (forwardedReq, forwardedUser, forwardedUri) = workflow.initCalls.head
@@ -637,13 +639,13 @@ class WorkflowWebsocketResourceSpec
     workflow.initCalls shouldBe empty
 
     resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
-    // Initializing from the request, then Queued from the workflow's broadcast, then Killed, so the
-    // run button is enabled again.
-    sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Killed")
+    // No Initializing before the run starts: it would clear the console of the last run. Killed
+    // enables the run button again.
+    sentStates(sent) shouldBe Seq("Queued #1", "Killed")
 
     // A second Stop finds nothing to kill and no execution: it is dropped, not shown as failed.
     resource.myOnMsg(session, frameOf(WorkflowKillRequest()))
-    sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Killed")
+    sentStates(sent) shouldBe Seq("Queued #1", "Killed")
     fatalErrorMessages(sent) shouldBe empty
 
     full.releaseHolder()
@@ -681,7 +683,7 @@ class WorkflowWebsocketResourceSpec
     full.releaseHolder()
     workflow.initCalls should have size 1
     workflow.initCalls.head._2.map(_.getUid.intValue()) shouldBe Some(42)
-    sentStates(sent) shouldBe Seq("Initializing", "Queued #1", "Initializing")
+    sentStates(sent) shouldBe Seq("Queued #1", "Initializing")
   }
 
   it should "report a run that fails to start after waiting in the queue" in {
@@ -698,7 +700,7 @@ class WorkflowWebsocketResourceSpec
     full.releaseHolder()
 
     sentTypes(sent) shouldBe
-      Seq("WorkflowStateEvent", "WorkflowQueuedEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
+      Seq("WorkflowQueuedEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
 
@@ -715,8 +717,7 @@ class WorkflowWebsocketResourceSpec
     resource.myOnMsg(submitter, frameOf(executeRequest))
     new WorkflowWebsocketResource().myOnMsg(killer, frameOf(WorkflowKillRequest()))
 
-    sentStates(submitterSent) shouldBe Seq("Initializing", "Queued #1", "Killed")
-    sentStates(killerSent) shouldBe Seq("Queued #1", "Killed")
+    Seq(submitterSent, killerSent).foreach(sentStates(_) shouldBe Seq("Queued #1", "Killed"))
   }
 
   it should "tell every session that a newer run took a waiting run's place" in {
@@ -732,8 +733,7 @@ class WorkflowWebsocketResourceSpec
 
     // The newer run takes the first one's queue position. No Killed for the first run: the newer
     // run's Queued already replaces it, and a Killed sent from another thread could arrive after.
-    sentStates(firstSent) shouldBe Seq("Initializing", "Queued #1", "Queued #1")
-    sentStates(secondSent) shouldBe Seq("Queued #1", "Initializing", "Queued #1")
+    Seq(firstSent, secondSent).foreach(sentStates(_) shouldBe Seq("Queued #1", "Queued #1"))
   }
 
   it should "hand a command sent while a run that waited is starting to that run" in {
@@ -1112,7 +1112,7 @@ class WorkflowWebsocketResourceSpec
     Seq(previous, published).foreach(
       _.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
     )
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
 

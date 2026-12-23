@@ -50,6 +50,7 @@ import org.apache.texera.amber.engine.architecture.worker.statistics.{
   PortTupleMetricsMapping,
   TupleMetrics
 }
+import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.executionruntimestate.{
   ExecutionConsoleStore,
   OperatorConsole,
@@ -78,10 +79,20 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowVersion
 }
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
-import org.apache.texera.web.service.WorkflowExecutionService
+import org.apache.texera.web.TestActorSystem
+import org.apache.texera.web.service.{
+  FullQueue,
+  RecordingExecutionClient,
+  TestQueues,
+  WorkflowExecutionService,
+  WorkflowService
+}
 import org.apache.texera.web.storage.ExecutionStateStore
+import org.scalatest.concurrent.Eventually.eventually
+import org.scalatest.concurrent.PatienceConfiguration.Timeout
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.scalatest.time.{Seconds, Span}
 import org.scalatest.{BeforeAndAfterAll, PrivateMethodTester}
 
 import java.net.URI
@@ -102,7 +113,7 @@ import org.apache.texera.observability.SpanAttrs
   * agent-service.
   *
   * Two of the resource's methods are public (`executeWorkflowSync`, `healthCheck`); the other
-  * sixteen are `private def`. `executeWorkflowSync` is driven for real here — three end-to-end cases
+  * sixteen are `private def`. `executeWorkflowSync` is driven for real here — seven end-to-end cases
   * that get as far as a running engine can be taken without one — but the result-shaping helpers
   * it calls cannot be reached that way: every one of them only produces an observable difference
   * once the engine has populated the stats/console stores or written Iceberg results. They are
@@ -120,18 +131,12 @@ import org.apache.texera.observability.SpanAttrs
   * per-row size (`rowChars`) rather than round numbers, which land in a neighbouring branch.
   *
   * Deliberately NOT covered, and why:
-  *   - `shutdownPreviousExecution` (350-361) and `killExecution`'s `client.shutdown()` line (368).
-  *     Both need an `AmberClient` test double; amber's test scope has no mocking library, and
-  *     `AmberClient`'s constructor needs a started `AmberRuntime`. `shutdownPreviousExecution` is
-  *     additionally unpinnable in principle: its whole body sits inside `catch (Exception) => warn`,
-  *     so removing either null guard turns a no-op into a *swallowed* NPE — no observable change.
   *   - the document-reading half of `collectConsoleLogs`. Reachable by the same fixture technique
   *     (a console-messages document whose single column holds ASCII-serialized `ConsoleMessage`
   *     protos), just not done here; its database half, `getConsoleMessageUri`, is pinned below.
-  *   - the `Observable.amb` wait and construction of its timeout/error responses (lines 231-277),
-  *     plus the `ConsoleErrorDetected` / `TargetResultsReady` termination arms (284-298). Reaching
-  *     them needs an execution that is still non-terminal when `executeWorkflowSync` looks at it,
-  *     i.e. a live engine. Timeout cause classification is pinned independently below.
+  *   - the timeout response of the `Observable.amb` wait, and the `ConsoleErrorDetected` /
+  *     `TargetResultsReady` termination arms. Timeout cause classification is pinned independently
+  *     below.
   */
 class SyncExecutionResourceSpec
     extends AnyFlatSpec
@@ -379,7 +384,10 @@ class SyncExecutionResourceSpec
     * `WorkflowExecutionServiceSpec` and `WorkflowServiceSpec` establish: construction does no
     * external work, and `client` stays null until `executeWorkflow()` builds one.
     */
-  private def newExecution(stateStore: ExecutionStateStore): WorkflowExecutionService =
+  private def newExecution(
+      stateStore: ExecutionStateStore,
+      releaseSlot: () => Unit = () => ()
+  ): WorkflowExecutionService =
     new WorkflowExecutionService(
       null,
       new WorkflowContext(),
@@ -398,7 +406,8 @@ class SyncExecutionResourceSpec
       (_: Throwable) => (),
       Integer.valueOf(1), // uid; these tests never resolve a file
       None,
-      new URI("vfs:///sync-execution-spec")
+      new URI("vfs:///sync-execution-spec"),
+      releaseSlot
     )
 
   private def metrics(
@@ -536,6 +545,16 @@ class SyncExecutionResourceSpec
 
   private val aMillisecond = TimeUnit.MILLISECONDS.toNanos(1)
 
+  /** A cancel that comes too late: the run is starting, and the request thread is interrupted. */
+  private def tooLateToCancel(started: CompletableFuture[Unit]): () => Boolean =
+    () => {
+      Thread.currentThread().interrupt()
+      CompletableFuture
+        .delayedExecutor(50, TimeUnit.MILLISECONDS)
+        .execute(() => started.complete(()))
+      false
+    }
+
   "awaitStart" should "report a run that has started" in {
     var cancelled = false
     val started = CompletableFuture.completedFuture(())
@@ -566,13 +585,14 @@ class SyncExecutionResourceSpec
     // the run going with no caller waiting for it.
     val started = new CompletableFuture[Unit]()
 
-    val result = resource invokePrivate awaitStart(
-      started,
-      () => { started.complete(()); false },
-      aMillisecond
-    )
-
-    result shouldBe true
+    try {
+      resource invokePrivate awaitStart(
+        started,
+        tooLateToCancel(started),
+        aMillisecond
+      ) shouldBe true
+      Thread.currentThread().isInterrupted shouldBe true
+    } finally Thread.interrupted()
   }
 
   it should "throw why a run that waited failed to start, not the future's wrapper" in {
@@ -621,7 +641,7 @@ class SyncExecutionResourceSpec
     try {
       resource invokePrivate awaitStart(
         started,
-        () => { started.complete(()); false },
+        tooLateToCancel(started),
         TimeUnit.SECONDS.toNanos(10)
       ) shouldBe true
       Thread.currentThread().isInterrupted shouldBe true
@@ -1420,5 +1440,128 @@ class SyncExecutionResourceSpec
       .getOrElse(fail("expected the executeWorkflowSync span to be exported"))
     span.getStatus.getStatusCode shouldBe StatusCode.ERROR
     span.getEvents.asScala.exists(_.getName == "exception") shouldBe true
+  }
+
+  /** A run of an empty workflow, for a service that [[withService]] registered. */
+  private def runSync(wid: Long, timeoutSeconds: Int): SyncExecutionResult = {
+    val user = new User
+    user.setUid(testUid)
+    resource.executeWorkflowSync(
+      wid,
+      testCuid,
+      SyncExecutionRequest(
+        executionName = "sync-spec-queue",
+        logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
+        workflowSettings = None,
+        targetOperatorIds = List.empty,
+        timeoutSeconds = timeoutSeconds,
+        maxOperatorResultCharLimit = 100000,
+        maxOperatorResultCellCharLimit = 20000
+      ),
+      new SessionUser(user)
+    )
+  }
+
+  /** Registers `service` while `body` runs, so the endpoint uses it instead of a new one. */
+  private def withService(service: WorkflowService)(body: => Unit): Unit = {
+    val key = WorkflowService.mkWorkflowStateId(service.workflowId)
+    WorkflowService.workflowServiceMapping.put(key, service)
+    try body
+    finally WorkflowService.workflowServiceMapping.remove(key)
+  }
+
+  it should "clean up a workflow whose run timed out in the queue" in {
+    // No session is open and no run started, so only the request itself can schedule the clean-up.
+    val service =
+      new WorkflowService(
+        WorkflowIdentity(9319),
+        testCuid,
+        cleanUpTimeout = 0,
+        new FullQueue().queue
+      )
+
+    TestActorSystem.use {
+      withService(service) {
+        val result = runSync(9319, timeoutSeconds = 0)
+
+        result.errors.getOrElse(Nil).mkString should include("waiting for other executions")
+        eventually(Timeout(Span(10, Seconds))) {
+          WorkflowService.getAllWorkflowServices should not contain service
+        }
+      }
+    }
+  }
+
+  /** A service whose runs do `onStart` instead of creating an engine. */
+  private def serviceStarting(wid: Long)(onStart: WorkflowService => Unit): WorkflowService =
+    new WorkflowService(
+      WorkflowIdentity(wid),
+      testCuid,
+      cleanUpTimeout = 3600,
+      TestQueues.unlimited()
+    ) {
+      override def initExecutionService(
+          req: WorkflowExecuteRequest,
+          userOpt: Option[User],
+          sessionUri: URI,
+          releaseSlot: () => Unit
+      ): Unit = onStart(this)
+    }
+
+  it should "leave the previous run's engine to the new run's start" in {
+    // Stopped earlier, it could be the engine of a run that is still starting.
+    TestActorSystem.use {
+      val previous = newExecution(new ExecutionStateStore())
+      previous.client = new RecordingExecutionClient(AmberRuntime.actorSystem)
+      val service =
+        serviceStarting(9321)(_ => throw new IllegalStateException("the start was reached"))
+      service.executionService.onNext(previous)
+
+      withService(service) {
+        val result = runSync(9321, timeoutSeconds = 10)
+        result.errors.getOrElse(Nil).mkString should include("the start was reached")
+      }
+
+      previous.client.isShutDown shouldBe false
+    }
+  }
+
+  it should "stop a run that failed while its engine kept running" in {
+    // An error in a callback marks the run FAILED but does not stop its engine.
+    TestActorSystem.use {
+      val runStore = new ExecutionStateStore()
+      var slotFreed = false
+      val run = newExecution(runStore, () => slotFreed = true)
+      run.client = new RecordingExecutionClient(AmberRuntime.actorSystem)
+      val service = serviceStarting(9322) { service =>
+        runStore.metadataStore.updateState(_.withState(FAILED))
+        service.executionService.onNext(run)
+      }
+
+      withService(service)(runSync(9322, timeoutSeconds = 10).state shouldBe "Failed")
+
+      run.client.isShutDown shouldBe true
+      slotFreed shouldBe true
+      // It failed; nobody killed it.
+      runStore.metadataStore.getState.state shouldBe FAILED
+    }
+  }
+
+  it should "kill the run when the wait for it fails" in {
+    // No caller is waiting any more, so the run must not keep its slot.
+    val runStore = new ExecutionStateStore()
+    val service = serviceStarting(9320) { service =>
+      runStore.metadataStore.updateState(_.withState(RUNNING))
+      service.executionService.onNext(newExecution(runStore))
+      // Makes the wait that follows fail.
+      Thread.currentThread().interrupt()
+    }
+
+    withService(service) {
+      try runSync(9320, timeoutSeconds = 10).state shouldBe "Error"
+      finally Thread.interrupted()
+    }
+
+    runStore.metadataStore.getState.state shouldBe KILLED
   }
 }

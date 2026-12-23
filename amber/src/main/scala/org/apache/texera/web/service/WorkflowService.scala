@@ -19,6 +19,7 @@
 
 package org.apache.texera.web.service
 
+import com.google.common.util.concurrent.ThreadFactoryBuilder
 import com.google.protobuf.timestamp.Timestamp
 import com.typesafe.scalalogging.LazyLogging
 import io.opentelemetry.api.trace.StatusCode
@@ -141,11 +142,9 @@ object WorkflowService {
     ApplicationConfig.maxConcurrentExecutions,
     // A pool, not one thread, so one slow start (e.g. clearing a large old result) does not delay
     // other starts.
-    Executors.newCachedThreadPool { task =>
-      val thread = new Thread(task, "execution-queue")
-      thread.setDaemon(true)
-      thread
-    }
+    Executors.newCachedThreadPool(
+      new ThreadFactoryBuilder().setNameFormat("execution-queue-%d").setDaemon(true).build()
+    )
   )
 
   def getAllWorkflowServices: Iterable[WorkflowService] = workflowServiceMapping.values().asScala
@@ -197,10 +196,7 @@ class WorkflowService(
           clearExecutionResources(eid)
         })
       WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
-      if (executionService.getValue != null) {
-        // shutdown client
-        executionService.getValue.client.shutdown()
-      }
+      // Also shuts down the client, if the execution has one.
       unsubscribeAll()
     },
     hasRunWaiting = () => hasRunWaiting
@@ -482,19 +478,19 @@ class WorkflowService(
       // via `executionService.onNext`, any failure in `executeWorkflow()` is
       // recorded by `errorHandler` into the metadata store, whose handler emits a
       // WorkflowErrorEvent that `connectToExecution` forwards.
+      val execution = new WorkflowExecutionService(
+        coordinatorConf,
+        workflowContext,
+        resultService,
+        req,
+        executionStateStore,
+        errorHandler,
+        uid,
+        userEmailOpt,
+        sessionUri,
+        releaseSlot
+      )
       try {
-        val execution = new WorkflowExecutionService(
-          coordinatorConf,
-          workflowContext,
-          resultService,
-          req,
-          executionStateStore,
-          errorHandler,
-          uid,
-          userEmailOpt,
-          sessionUri,
-          releaseSlot
-        )
         lifeCycleManager.registerCleanUpOnStateChange(executionStateStore)
         executionService.onNext(execution)
         // A synchronous setup failure (e.g. compilation) is surfaced to the UI by
@@ -512,7 +508,7 @@ class WorkflowService(
           // open setup span and surface the failure to the UI.
           span.recordException(e)
           span.setStatus(StatusCode.ERROR)
-          errorHandler(e)
+          execution.failToStart(e)
       }
 
     } catch {
