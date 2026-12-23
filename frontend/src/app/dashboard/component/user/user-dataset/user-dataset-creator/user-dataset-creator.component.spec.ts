@@ -140,10 +140,11 @@ describe("UserDatasetCreatorComponent", () => {
     expect(notifySuccess).toHaveBeenCalledWith("Dataset 'already-clean-1' created successfully.");
   });
 
-  it("onClickCreate notifies with the stored name and closes with null when dataset creation fails", async () => {
+  it("onClickCreate notifies with the stored name and keeps the form and its input when dataset creation fails", async () => {
     const fixture = await render();
     const component = fixture.componentInstance;
     component.form.get("name")?.setValue("My Dataset");
+    component.form.get("description")?.setValue("desc");
     createDataset.mockReturnValue(throwError(() => ({ error: { message: "duplicate name" } })));
 
     component.onClickCreate();
@@ -153,7 +154,36 @@ describe("UserDatasetCreatorComponent", () => {
     expect(notifyError).toHaveBeenCalledWith("Dataset my-dataset creation failed: duplicate name");
     // The spinner has to come back down, or the form is left permanently locked.
     expect(component.isCreating).toBe(false);
-    expect(modalClose).toHaveBeenCalledWith(null);
+    expect(modalClose).not.toHaveBeenCalled();
+    expect(component.form.value).toMatchObject({ name: "My Dataset", description: "desc" });
+  });
+
+  it("onClickCreate can be retried with a corrected name after a failure", async () => {
+    const fixture = await render();
+    const component = fixture.componentInstance;
+    component.form.get("name")?.setValue("My Dataset");
+    createDataset.mockReturnValueOnce(throwError(() => ({ error: { message: "duplicate name" } })));
+    component.onClickCreate();
+
+    component.form.get("name")?.setValue("my-dataset-2");
+    createDataset.mockReturnValueOnce(of({ did: 8 }));
+    component.onClickCreate();
+
+    // The first name was sanitized, the second was not, so the message must not say it was.
+    expect(notifySuccess).toHaveBeenCalledWith("Dataset 'my-dataset-2' created successfully.");
+    expect(modalClose).toHaveBeenCalledExactlyOnceWith({ did: 8 });
+  });
+
+  it("onClickCreate unlocks the form when the failed response has no body", async () => {
+    const fixture = await render();
+    const component = fixture.componentInstance;
+    component.form.get("name")?.setValue("my-dataset");
+    createDataset.mockReturnValue(throwError(() => ({ error: null })));
+
+    component.onClickCreate();
+
+    expect(notifyError).toHaveBeenCalled();
+    expect(component.isCreating).toBe(false);
   });
 
   it("onClickCreate locks the form while the creation request is still outstanding", async () => {

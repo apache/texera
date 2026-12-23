@@ -89,9 +89,7 @@ export class UserDatasetCreatorComponent implements OnInit {
     sanitizedDatasetName = sanitizedDatasetName.toLowerCase();
 
     // Track whether user’s input be changed
-    if (sanitizedDatasetName !== datasetName) {
-      this.isDatasetNameSanitized = true;
-    }
+    this.isDatasetNameSanitized = sanitizedDatasetName !== datasetName;
 
     return sanitizedDatasetName;
   }
@@ -147,10 +145,9 @@ export class UserDatasetCreatorComponent implements OnInit {
         },
         error: (res: unknown) => {
           const err = res as HttpErrorResponse;
-          this.notificationService.error(`Dataset ${ds.name} creation failed: ${err.error.message}`);
+          this.notificationService.error(`Dataset ${ds.name} creation failed: ${err.error?.message}`);
+          // Left open on purpose, so a rejected name can be corrected rather than retyped.
           this.isCreating = false;
-          // if creation failed, emit null value
-          this.modalRef.close(null);
         },
       });
   }
