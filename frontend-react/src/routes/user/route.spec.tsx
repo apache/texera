@@ -26,7 +26,7 @@ import { secondsFromNow, signIn } from "@/testing/sign-in";
 
 const loginPageFor = (route: string) => `/login?returnUrl=${encodeURIComponent(withBase(route))}`;
 
-// No page under /user is in the React app yet, so a signed-in user who gets through finds none.
+// No page under /user is in the React app yet, so a signed-in user who gets through is told so.
 describe("the pages under /user", () => {
   it.each(["/user/workflow?sort=name", "/user/no/such/page"])(
     "send a signed-out visitor at %s to the login page",
@@ -48,7 +48,7 @@ describe("the pages under /user", () => {
     signIn();
     openApp("/user/workflow");
 
-    expect(await screen.findByText("This page does not exist.")).toBeVisible();
+    expect(await screen.findByText("This page is not in the React UI yet.")).toBeVisible();
     expect(loadPage).not.toHaveBeenCalled();
   });
 

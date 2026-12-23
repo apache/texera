@@ -23,7 +23,7 @@ import { loadPage } from "@/lib/page-load";
 import { openApp } from "@/testing/open-app";
 import { signIn } from "@/testing/sign-in";
 
-// No page under /admin is in the React app yet, so an admin who gets through finds none.
+// No page under /admin is in the React app yet, so an admin who gets through is told so.
 describe("the pages under /admin", () => {
   // As Angular's AdminGuardService does. The workflows page asks a signed-out visitor to sign in.
   it.each([
@@ -41,7 +41,7 @@ describe("the pages under /admin", () => {
     signIn({ role: "ADMIN" });
     openApp("/admin/user");
 
-    expect(await screen.findByText("This page does not exist.")).toBeVisible();
+    expect(await screen.findByText("This page is not in the React UI yet.")).toBeVisible();
     expect(loadPage).not.toHaveBeenCalled();
   });
 

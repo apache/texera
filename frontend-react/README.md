@@ -220,9 +220,9 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/routes/__root.tsx`          | The parent of all pages. Shows the "page not found" page.                                                           |
 | `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
 | `src/routes/user/route.tsx`      | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                      |
-| `src/routes/user/$.tsx`          | Every address under `/user` that has no page. Shows the "page not found" page.                                      |
+| `src/routes/user/$.tsx`          | Every address under `/user` that has no page. Says that the page is not in React yet, with a link to the main UI.   |
 | `src/routes/admin/route.tsx`     | The parent of the pages under `/admin`. Sends a user who is not an admin to the workflows page.                     |
-| `src/routes/admin/$.tsx`         | Every address under `/admin` that has no page. Shows the "page not found" page.                                     |
+| `src/routes/admin/$.tsx`         | Every address under `/admin` that has no page. Says that the page is not in React yet, with a link to the main UI.  |
 | `src/routeTree.gen.ts`           | The list of all pages. Generated, never edited by hand.                                                             |
 | `src/lib/session.ts`             | `useSession()`, which tells who is signed in.                                                                       |
 | `src/lib/page-load.ts`           | `loadPage()`, which leaves the React app for a page of the Angular frontend.                                        |

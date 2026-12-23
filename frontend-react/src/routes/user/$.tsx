@@ -18,12 +18,12 @@
  */
 
 import { createFileRoute } from "@tanstack/react-router";
-import { NotFoundPage } from "@/components/not-found-page";
+import { NotInReactPage } from "@/components/not-in-react-page";
 
 /**
  * Every address under /user that has no page in the React app. It passes the check of route.tsx first, and
- * then shows the page-not-found message. A page added under /user takes its own address from this one.
+ * then says that the page is not in React yet. A page added under /user takes its own address from this one.
  */
 export const Route = createFileRoute("/user/$")({
-  component: NotFoundPage,
+  component: NotInReactPage,
 });
