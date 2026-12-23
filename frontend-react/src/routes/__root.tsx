@@ -18,7 +18,7 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { createRootRouteWithContext, type ErrorComponentProps, Link, Outlet } from "@tanstack/react-router";
+import { createRootRouteWithContext, type ErrorComponentProps, Outlet } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -37,7 +37,6 @@ export const Route = createRootRouteWithContext<RouterContext>()({
     ]);
   },
   component: Root,
-  notFoundComponent: NotFoundPage,
   errorComponent: ErrorPage,
 });
 
@@ -63,46 +62,23 @@ function Root() {
   );
 }
 
-function NotFoundPage() {
-  return (
-    <CenteredPage>
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            <h1>Texera</h1>
-          </CardTitle>
-          <CardDescription>This page does not exist.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <p>
-            Go to the{" "}
-            <Link
-              to="/"
-              className="text-primary underline underline-offset-4">
-              start page
-            </Link>
-            .
-          </p>
-        </CardContent>
-      </Card>
-    </CenteredPage>
-  );
-}
-
+/** The page for a failed load. It shows without the frame of the pages, which needs the configuration. */
 function ErrorPage({ error }: ErrorComponentProps) {
   return (
-    <CenteredPage>
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            <h1>Texera</h1>
-          </CardTitle>
-          <CardDescription>This page could not be loaded.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <p>{error instanceof Error ? error.message : String(error)}</p>
-        </CardContent>
-      </Card>
-    </CenteredPage>
+    <main className="flex min-h-svh flex-col">
+      <CenteredPage>
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              <h1>Texera</h1>
+            </CardTitle>
+            <CardDescription>This page could not be loaded.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <p>{error instanceof Error ? error.message : String(error)}</p>
+          </CardContent>
+        </Card>
+      </CenteredPage>
+    </main>
   );
 }

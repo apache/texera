@@ -23,7 +23,7 @@ Rules for coding agents working in `frontend-react/`, the React frontend of Texe
 
 The React frontend relies on the Angular frontend in [`../frontend/`](../frontend/README.md), which is the main UI. The dev server on port 5173 answers only `/experimental/`. It passes every other address, such as `/login` and `/api/...`, on to the Angular frontend on port 4200. [`README.md`](README.md#two-frontends) has a picture.
 
-- **Pages.** A page is a file in `src/routes/`, and the file name is the page's address. Code that more than one page uses goes in `src/lib/`.
+- **Pages.** A page is a file in `src/routes/_dashboard/`, whose `route.tsx` puts the top bar around it. The file name after `_dashboard/` is the page's address. Only a page that Angular shows without the top bar, such as the login page, goes directly in `src/routes/`. Code that more than one page uses goes in `src/lib/`.
 - **Tests.** The tests of `x.tsx` are in `x.spec.tsx`, next to it. Write the test first. Open a page with `openApp()`, sign a test user in with `signIn()`, and give the backend's answers with `fakeApi()`, all from `src/testing/`.
 - **Backend.** Send requests to the backend with `api` from `src/lib/api.ts`.
 - **Backend state.** Load it with TanStack Query: write the query with `queryOptions` in `src/lib/queries/`, and read it with `useQuery`. After a change, call `invalidateQueries` for every query that holds the changed data, as [Load backend state](README.md#load-backend-state) shows. Do not copy it into `useState`, except for the draft in a form, and do not add a global store.
