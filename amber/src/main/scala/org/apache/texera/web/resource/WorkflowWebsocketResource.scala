@@ -25,7 +25,7 @@ import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
-import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
+import org.apache.texera.amber.error.ErrorUtils.{UnknownOperatorId, getStackTraceWithAllCauses}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
@@ -143,7 +143,7 @@ class WorkflowWebsocketResource extends LazyLogging {
           Timestamp(Instant.now),
           err.toString,
           getStackTraceWithAllCauses(err),
-          "unknown operator"
+          UnknownOperatorId
         )
         if (executionStateOpt.isDefined) {
           executionStateOpt.get.executionStateStore.metadataStore.updateState { metadataStore =>

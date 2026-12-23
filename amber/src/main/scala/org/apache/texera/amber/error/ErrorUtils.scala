@@ -109,10 +109,13 @@ object ErrorUtils {
   def getStackTraceWithAllCauses(err: Throwable, topLevel: Boolean = true): String =
     StackTraceUtils.getStackTraceWithAllCauses(err, topLevel)
 
+  /** The operator id a fatal error is filed under when it cannot be placed on an operator. */
+  val UnknownOperatorId = "unknown operator"
+
   def getOperatorFromActorIdOpt(
       actorIdOpt: Option[ActorVirtualIdentity]
   ): (String, String) = {
-    var operatorId = "unknown operator"
+    var operatorId = UnknownOperatorId
     var workerId = ""
     if (actorIdOpt.isDefined) {
       operatorId = VirtualIdentityUtils.getLogicalOpId(actorIdOpt.get)

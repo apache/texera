@@ -72,6 +72,22 @@ import scala.collection.mutable
   */
 object ConsoleMessageProcessor {
 
+  /** Ends a title that `processConsoleMessage` cut. */
+  private val truncateIndicator = "..."
+
+  /**
+    * The whole text of an error. Scala puts the exception in `title` and only its stack frames in
+    * `message`; Python puts the exception's last line in `title` and the whole traceback, that
+    * line included, in `message`. So the title leads, unless the message already holds it.
+    */
+  def errorText(title: String, message: String): String = {
+    // A title cut for display no longer matches the message whole; what is left of it does.
+    val keptTitle = title.stripSuffix(truncateIndicator)
+    if (message.isEmpty) title
+    else if (message.contains(keptTitle)) message
+    else s"$title\n$message"
+  }
+
   /**
     * Processes a console message for display, performing truncation if needed.
     *
@@ -86,7 +102,6 @@ object ConsoleMessageProcessor {
     // Truncate message title if it exceeds the display length
     val title = consoleMessage.title
     if (title.getBytes.length > displayLength) {
-      val truncateIndicator = "..."
       val truncatedTitle = title
         .take(displayLength - truncateIndicator.length) + truncateIndicator
       consoleMessage.copy(title = truncatedTitle)

@@ -140,6 +140,39 @@ class ExecutionConsoleServiceSpec
     processedMessage.title shouldBe shortTitle
   }
 
+  "errorText" should "lead with the title when the message holds only stack frames" in {
+    // Scala: `mkConsoleMessage` keeps the exception out of the message.
+    ConsoleMessageProcessor.errorText(
+      "java.lang.IllegalStateException: boom",
+      "org.apache.texera.Op.processTuple(Op.scala:41)\norg.apache.texera.Op.run(Op.scala:12)"
+    ) shouldBe "java.lang.IllegalStateException: boom\n" +
+      "org.apache.texera.Op.processTuple(Op.scala:41)\norg.apache.texera.Op.run(Op.scala:12)"
+  }
+
+  it should "not repeat a title the message already holds" in {
+    // Python: the title is the traceback's last line.
+    val traceback =
+      "Traceback (most recent call last):\n  File \"udf.py\", line 7\nValueError: bad row"
+    ConsoleMessageProcessor.errorText("ValueError: bad row", traceback) shouldBe traceback
+  }
+
+  it should "recognize in the message a title that was cut for display" in {
+    val lastLine = "ValueError: " + "x" * 200
+    val traceback = s"Traceback (most recent call last):\n$lastLine"
+    val cut = ConsoleMessageProcessor
+      .processConsoleMessage(
+        ConsoleMessage.defaultInstance.withTitle(lastLine).withMessage(traceback),
+        100
+      )
+    cut.title should endWith("...")
+    ConsoleMessageProcessor.errorText(cut.title, cut.message) shouldBe traceback
+  }
+
+  it should "be the title alone when there is no message" in {
+    ConsoleMessageProcessor.errorText("SyntaxError: invalid syntax", "") shouldBe
+      "SyntaxError: invalid syntax"
+  }
+
   "addMessageToOperatorConsole" should "add message to buffer when buffer is not full" in {
     val opInfo = addMessages(standardBufferSize, "Message 1", "Message 2").operatorConsole("op1")
     opInfo.consoleMessages.size shouldBe 2
