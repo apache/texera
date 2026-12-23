@@ -17,8 +17,7 @@
  * under the License.
  */
 
-import { createFileRoute } from "@tanstack/react-router";
-import { loadPage } from "@/lib/page-load";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { getSession, isAdmin } from "@/lib/session";
 
 /**
@@ -26,9 +25,7 @@ import { getSession, isAdmin } from "@/lib/session";
  * sends anyone else to the workflows page, a page of the Angular app, which asks a signed-out visitor to sign in.
  */
 export const Route = createFileRoute("/admin")({
-  // Not on a preload, such as when a link is hovered: only a visit is checked.
-  beforeLoad: ({ preload }) => {
-    if (preload || isAdmin(getSession())) return;
-    return loadPage("/user/workflow");
+  beforeLoad: () => {
+    if (!isAdmin(getSession())) redirect({ href: "/user/workflow", reloadDocument: true, throw: true });
   },
 });

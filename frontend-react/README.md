@@ -96,7 +96,7 @@ function DatasetsPage() {
 - **Names.** File names are lower case with dashes (`dataset-list.tsx`). The page's function ends in `Page`.
 - **Page list.** `yarn dev`, `yarn build` and `yarn test` add the new page to `src/routeTree.gen.ts`. Commit that file, and do not edit it yourself.
 - **Links.** Use `<Link to="/datasets">` for a React page and `<a href="/login">` for an Angular page. Do not write `/experimental` in code: it is set once, in `vite.config.ts`.
-- **Addresses.** A page that moves from the Angular frontend keeps its address there, as listed in `frontend/src/app/app-routing.constant.ts`: the workflows page is `src/routes/user/workflow.tsx`.
+- **Addresses.** A page that moves from the Angular frontend keeps its address there, as listed in `frontend/src/app/app-routing.constant.ts`: the workflows page is `src/routes/user/workflow.tsx`. An address under `/user` or `/admin` whose page has not moved yet opens the page in the Angular frontend.
 - **Pages that need a sign-in.** A page in `src/routes/user/` needs a signed-in user, and a page in `src/routes/admin/` needs an admin, as in the Angular frontend. `route.tsx` in each folder checks before the page loads. It sends anyone else to the Angular frontend: to the login page, or, for `/admin`, to the workflows page.
 - **Shared code.** Code that more than one page uses goes in `src/lib/`. Import it with `@/`, as in `import { useSession } from "@/lib/session"`.
 - **Styles.** Style the page with Tailwind classes and shadcn/ui components. See [Style a page](#style-a-page).
@@ -124,7 +124,7 @@ describe("DatasetsPage", () => {
 
 - **Open a page.** `openApp("/datasets")` opens the whole app at that page, as a browser would.
 - **Sign in.** `signIn()` from `@/testing/sign-in` signs a test user in. Call it before `openApp`. `signIn({ sub: "Grace Hopper" })` sets the user's name, and `signIn({ role: "ADMIN" })` signs in an admin.
-- **Leaving the app.** When the app sends the browser to the Angular frontend, the test sees a call of `loadPage`, as in `expect(loadPage).toHaveBeenCalledWith("/user/workflow")`. `setup.ts` puts a mock in its place, because the test browser cannot load another page.
+- **Leaving the app.** `redirectFrom()` from `@/testing/open-app` returns the address in the Angular frontend that a page sends the browser to, as in `expect(await redirectFrom("/admin/user")).toBe("/user/workflow")`. The test browser cannot load that page itself.
 - **Find things as a user does.** Look for a role or a text, not for a CSS class.
 - **Names.** One `describe` per file, named after what it tests. Each `it` says one thing the code does.
 - **Cleanup.** None needed. `src/testing/setup.ts` resets the page and the sign-in after every test.
@@ -217,23 +217,21 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `index.html`                     | The page the browser loads. It starts `src/main.tsx`.                                                               |
 | `src/main.tsx`                   | Starts the app.                                                                                                     |
 | `src/app/router.tsx`             | Creates the router and the cache for backend data.                                                                  |
-| `src/routes/__root.tsx`          | The parent of all pages. Shows the "page not found" page.                                                           |
+| `src/routes/__root.tsx`          | The parent of all pages. Holds the "page not found" page.                                                           |
 | `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
 | `src/routes/user/route.tsx`      | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                      |
-| `src/routes/user/$.tsx`          | Every address under `/user` that has no page. Says that the page is not in React yet, with a link to the main UI.   |
+| `src/routes/user/$.tsx`          | Every address under `/user` that has no page in React. Opens the same address in the Angular frontend.              |
 | `src/routes/admin/route.tsx`     | The parent of the pages under `/admin`. Sends a user who is not an admin to the workflows page.                     |
-| `src/routes/admin/$.tsx`         | Every address under `/admin` that has no page. Says that the page is not in React yet, with a link to the main UI.  |
+| `src/routes/admin/$.tsx`         | Every address under `/admin` that has no page in React. Opens the same address in the Angular frontend.             |
 | `src/routeTree.gen.ts`           | The list of all pages. Generated, never edited by hand.                                                             |
 | `src/lib/session.ts`             | `useSession()`, which tells who is signed in.                                                                       |
-| `src/lib/page-load.ts`           | `loadPage()`, which leaves the React app for a page of the Angular frontend.                                        |
-| `src/lib/base-path.ts`           | `withBase()`, which puts `/experimental` in front of the address of a React page.                                   |
 | `src/styles/tokens.css`          | The design tokens: every color, corner radius and typeface.                                                         |
 | `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.              |
 | `src/components/ui/`             | Components generated by the shadcn CLI, such as `Button` and `Card`.                                                |
-| `src/components/`                | Components written for Texera that more than one page uses, such as `CenteredPage` and the "page not found" page.   |
-| `src/testing/open-app.tsx`       | `openApp()`, which opens the app in a test.                                                                         |
+| `src/components/`                | Components written for Texera that more than one page uses, such as `CenteredPage`.                                 |
+| `src/testing/open-app.tsx`       | `openApp()`, which opens the app in a test, and `redirectFrom()`, which returns where a page sends the browser.     |
 | `src/testing/sign-in.ts`         | `signIn()`, which signs a test user in.                                                                             |
-| `src/testing/setup.ts`           | Runs before each test file. Puts a mock of `loadPage()` in place, and cleans up.                                    |
+| `src/testing/setup.ts`           | Runs before each test file and cleans up after each test.                                                           |
 | `*.spec.ts`, `*.spec.tsx`        | The tests of the file with the same name.                                                                           |
 | `vite.config.ts`                 | Settings for the dev server, the build and the tests.                                                               |
 | `tsconfig.json`                  | Points TypeScript to the two files below, and tells the shadcn CLI where `@/` is.                                   |

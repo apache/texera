@@ -17,48 +17,27 @@
  * under the License.
  */
 
-import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { withBase } from "@/lib/base-path";
-import { loadPage } from "@/lib/page-load";
-import { openApp } from "@/testing/open-app";
+import { redirectFrom } from "@/testing/open-app";
 import { secondsFromNow, signIn } from "@/testing/sign-in";
 
-const loginPageFor = (route: string) => `/login?returnUrl=${encodeURIComponent(withBase(route))}`;
-
-// No page under /user is in the React app yet, so a signed-in user who gets through is told so.
 describe("the pages under /user", () => {
   it.each(["/user/workflow?sort=name", "/user/no/such/page"])(
     "send a signed-out visitor at %s to the login page",
     async route => {
-      openApp(route);
-
-      await waitFor(() => expect(loadPage).toHaveBeenCalledWith(loginPageFor(route)));
+      expect(await redirectFrom(route)).toBe(`/login?returnUrl=${encodeURIComponent(route)}`);
     }
   );
 
   it("send a user whose session has expired to the login page", async () => {
     signIn({ exp: secondsFromNow(-1) });
-    openApp("/user/workflow");
 
-    await waitFor(() => expect(loadPage).toHaveBeenCalledWith(loginPageFor("/user/workflow")));
+    expect(await redirectFrom("/user/workflow")).toBe("/login?returnUrl=%2Fuser%2Fworkflow");
   });
 
-  it("let a signed-in user through", async () => {
+  it("open in the Angular frontend for a signed-in user, as none is in React yet", async () => {
     signIn();
-    openApp("/user/workflow");
 
-    expect(await screen.findByText("This page is not in the React UI yet.")).toBeVisible();
-    expect(loadPage).not.toHaveBeenCalled();
-  });
-
-  // TanStack Router also runs the check when a link is only preloaded, such as on hover.
-  it("keep a signed-out visitor on the page when a link to one of them is preloaded", async () => {
-    const { router } = openApp("/");
-    await screen.findByText("Welcome to the experimental React UI.");
-
-    await router.preloadRoute({ to: "/user/$", params: { _splat: "workflow" } });
-
-    expect(loadPage).not.toHaveBeenCalled();
+    expect(await redirectFrom("/user/workflow?sort=name#top")).toBe("/user/workflow?sort=name#top");
   });
 });

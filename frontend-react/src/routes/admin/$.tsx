@@ -17,13 +17,12 @@
  * under the License.
  */
 
-import { createFileRoute } from "@tanstack/react-router";
-import { NotInReactPage } from "@/components/not-in-react-page";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 /**
- * Every address under /admin that has no page in the React app. It passes the check of route.tsx first, and
- * then says that the page is not in React yet. A page added under /admin takes its own address from this one.
+ * Every address under /admin that has no page in the React app. After the check of route.tsx, it opens the same
+ * address in the Angular frontend. A page added under /admin takes its own address from this one.
  */
 export const Route = createFileRoute("/admin/$")({
-  component: NotInReactPage,
+  beforeLoad: ({ location }) => redirect({ href: location.href, reloadDocument: true, throw: true }),
 });

@@ -17,16 +17,15 @@
  * under the License.
  */
 
-/**
- * Leaves the React app for another address, such as Angular's /login, with a full page load. The address
- * replaces the current entry of the browser history, so the back button does not return to the page that sent
- * the user away.
- *
- * The returned promise never settles, because the page is going away: a route's beforeLoad that returns it
- * keeps the route from loading meanwhile. Tests replace this function (see src/testing/setup.ts), because jsdom
- * cannot load another page.
- */
-export function loadPage(href: string): Promise<never> {
-  window.location.replace(href);
-  return new Promise(() => {});
-}
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { openApp, withBase } from "@/testing/open-app";
+
+describe("NotFoundPage", () => {
+  it.each(["/no-such-page", "/no/such/page"])("renders 404 message for %s", async route => {
+    openApp(route);
+
+    expect(await screen.findByText("This page does not exist.")).toBeVisible();
+    expect(screen.getByRole("link", { name: "start page" })).toHaveAttribute("href", withBase("/"));
+  });
+});

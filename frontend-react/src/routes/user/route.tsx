@@ -17,19 +17,16 @@
  * under the License.
  */
 
-import { createFileRoute } from "@tanstack/react-router";
-import { withBase } from "@/lib/base-path";
-import { loadPage } from "@/lib/page-load";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { getSession, loginUrl } from "@/lib/session";
 
 /**
  * The parent of the pages under /user, which need a signed-in user, as Angular's AuthGuardService requires. It
- * sends anyone else to the login page, with the page they asked for as returnUrl.
+ * sends anyone else to Angular's login page, with the page they asked for as returnUrl.
  */
 export const Route = createFileRoute("/user")({
-  // Not on a preload, such as when a link is hovered: only a visit is checked.
-  beforeLoad: ({ location, preload }) => {
-    if (preload || getSession() !== null) return;
-    return loadPage(loginUrl(withBase(location.href)));
+  beforeLoad: ({ location }) => {
+    // location.href leaves out the base path, so it is the address of the same page in the Angular frontend.
+    if (getSession() === null) redirect({ href: loginUrl(location.href), reloadDocument: true, throw: true });
   },
 });
