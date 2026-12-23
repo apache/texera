@@ -45,7 +45,8 @@ export interface WorkflowCompilationResponse {
 
 export async function compileWorkflowAsync(
   logicalPlan: LogicalPlan,
-  token?: string
+  token?: string,
+  signal?: AbortSignal
 ): Promise<WorkflowCompilationResponse | null> {
   const config = getBackendConfig();
   const url = `${config.compileEndpoint}/api/compile`;
@@ -62,6 +63,7 @@ export async function compileWorkflowAsync(
       method: "POST",
       headers: token ? createAuthHeaders(token) : { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!response.ok) {
@@ -72,6 +74,8 @@ export async function compileWorkflowAsync(
 
     return (await response.json()) as WorkflowCompilationResponse;
   } catch (error) {
+    // A run stopped or deleted mid-compile aborts the request; that is not a compile failure.
+    if (signal?.aborted) return null;
     log.warn({ err: error }, "compile workflow API error");
     return null;
   }
