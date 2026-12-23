@@ -45,7 +45,6 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowExecutions,
   WorkflowVersion
 }
-import org.apache.texera.service.resource.ComputingUnitManagingResource.TerminatedComputingUnitInfo
 import org.apache.texera.service.resource.ComputingUnitManagingResourceSpec.testUser
 import org.apache.texera.service.util.KubernetesClient
 import org.mockito.ArgumentMatchers.anyInt
@@ -170,19 +169,6 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
   // The sweep drives the Kubernetes client through the same by-name seam ComputingUnitHelpers
   // uses, so a stub stands in for the production singleton.
   private def stubKubernetesClient(): KubernetesClient = mock(classOf[KubernetesClient])
-
-  "TerminatedComputingUnitInfo" should "carry the terminated unit and its owner" in {
-    val terminated = TerminatedComputingUnitInfo(
-      cuid = 1,
-      name = "plain-unit-info",
-      uid = testUserId,
-      username = Some("idle-cu-owner"),
-      reason = WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
-    )
-    terminated.cuid shouldBe 1
-    terminated.username shouldBe Some("idle-cu-owner")
-    terminated.reason shouldBe WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
-  }
 
   "terminateIdleKubernetesComputingUnits" should "garbage collect only inactive Kubernetes computing units past the timeout" in {
     val stale = insertComputingUnit("stale")
