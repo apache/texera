@@ -35,9 +35,10 @@ import scala.util.{Success, Try}
 class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
   override protected def injectParameterValues(
       code: String,
-      parameters: List[UiUDFParameter]
+      parameters: List[UiUDFParameter],
+      mountPaths: Map[String, String]
   ): String =
-    JavaUdfUiParameterInjector.inject(code, parameters)
+    JavaUdfUiParameterInjector.inject(code, parameters, mountPaths)
 
   @JsonProperty(
     required = true,
@@ -83,7 +84,8 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
 
   override def getPhysicalOp(
       workflowId: WorkflowIdentity,
-      executionId: ExecutionIdentity
+      executionId: ExecutionIdentity,
+      locators: Map[String, String]
   ): PhysicalOp = {
     Preconditions.checkArgument(workers >= 1, "Need at least 1 worker.", Array())
     val opInfo = this.operatorInfo
@@ -113,7 +115,7 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
       Map(operatorInfo.outputPorts.head.id -> outputSchema)
     }
 
-    val opExec = OpExecWithCode(injectUiParameters(code), "java")
+    val opExec = OpExecWithCode(injectUiParameters(code, locators), "java")
     if (workers > 1)
       PhysicalOp
         .oneToOnePhysicalOp(
@@ -130,7 +132,7 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
         .withParallelizable(true)
         .withSuggestedWorkerNum(workers)
         .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
-        .withRepositoryMounts(repositoryMounts)
+        .withRepositoryMounts(repositoryMounts(locators))
     else
       PhysicalOp
         .manyToOnePhysicalOp(
@@ -146,7 +148,7 @@ class JavaUDFOpDesc extends LogicalOp with UdfUiParameterSupport {
         .withIsOneToManyOp(true)
         .withParallelizable(false)
         .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
-        .withRepositoryMounts(repositoryMounts)
+        .withRepositoryMounts(repositoryMounts(locators))
   }
 
   override def operatorInfo: OperatorInfo = {

@@ -30,7 +30,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.operator.LogicalOp
-import org.apache.texera.amber.operator.udf.{UdfMountPoints, UdfUiParameterSupport}
+import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.web.SubscriptionManager
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
@@ -41,7 +41,6 @@ import org.apache.texera.web.model.websocket.response.{
 }
 import org.apache.texera.web.storage.{ExecutionReconfigurationStore, ExecutionStateStore}
 
-import java.nio.file.Path
 import java.util.UUID
 import scala.util.{Failure, Success, Try}
 
@@ -80,23 +79,21 @@ class ExecutionReconfigurationService(
       // runtimeReconfiguration override, is reported as a rejected edit the same way.
       val reconfiguredPhysicalOp =
         Try {
-          // The changed operator joins a plan that names everything, so what it names is resolved.
+          val workflowId = workflow.context.workflowId
+          val executionId = workflow.context.executionId
+          val reconfiguration =
+            currentOp.runtimeReconfiguration(workflowId, executionId, currentOp, newOp)
           newOp match {
+            // Only the plan of an execution names the repositories of datasets and models, and the
+            // changed UDF joins one. So its operator is made again, from the versions it names now.
             case udf: UdfUiParameterSupport =>
-              udf.resolveRepositoryVersions(repositoryVersionResolver)
-            case _ =>
+              reconfiguration.map {
+                case (_, stateTransferFunc) =>
+                  val locators = udf.resolveRepositoryVersions(repositoryVersionResolver)
+                  (udf.getPhysicalOp(workflowId, executionId, locators), stateTransferFunc)
+              }
+            case _ => reconfiguration
           }
-          currentOp
-            .runtimeReconfiguration(
-              workflow.context.workflowId,
-              workflow.context.executionId,
-              currentOp,
-              newOp
-            )
-            .map {
-              case (op, stateTransferFunc) =>
-                (UdfMountPoints.replaceLocators(op, mountPointOf), stateTransferFunc)
-            }
         }.flatten
       reconfiguredPhysicalOp match {
         case Failure(exception) =>
@@ -139,7 +136,7 @@ class ExecutionReconfigurationService(
     val reconfigurationId = UUID.randomUUID().toString
     val updateExecutorRequests = reconfigurations.map {
       case (op, _) =>
-        // An edited UDF may now name a repository, and its code already refers to the mount.
+        // An edited UDF may now name a repository, and its code reads from the mount.
         op.repositoryMounts.foreach(mounts => ensureMounted(mounts.locators))
         UpdateExecutorRequest(op.id, op.opExecInitInfo)
     }
@@ -156,8 +153,7 @@ class ExecutionReconfigurationService(
     )
   }
 
-  // Seams for unit testing without a computing unit to mount into.
-  protected def mountPointOf(locator: String): Path = RepositoryMountManager.mountPointOf(locator)
+  // Seam for unit testing without a computing unit to mount into.
   protected def ensureMounted(locators: Set[String]): Unit =
     RepositoryMountManager.ensureAllMounted(locators)
 

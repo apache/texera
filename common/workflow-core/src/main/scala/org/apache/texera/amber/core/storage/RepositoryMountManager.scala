@@ -63,13 +63,11 @@ class RepositoryMountManager(
 
   /**
     * Where `locator` is, or will be, readable in this pod. Pure — it neither mounts nor checks
-    * anything, because an operator is given this path while its execution is being set up,
-    * before the region is launched and the mount actually happens.
+    * anything. The code of a UDF finds the same directory by itself, from the same environment
+    * variable and `RepositoryMounts.mountPath`.
     */
-  def mountPointOf(locator: String): Path = {
-    val (repository, commit) = RepositoryMounts.parseLocator(locator)
-    inPodMountRoot.resolve(repository).resolve(commit)
-  }
+  def mountPointOf(locator: String): Path =
+    inPodMountRoot.resolve(RepositoryMounts.mountPath(locator))
 
   /**
     * Mount every locator, deduplicated, in one place rather than once per worker.

@@ -103,7 +103,8 @@ class PythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParameterSupport {
 
   override def getPhysicalOp(
       workflowId: WorkflowIdentity,
-      executionId: ExecutionIdentity
+      executionId: ExecutionIdentity,
+      locators: Map[String, String]
   ): PhysicalOp = {
     Preconditions.checkArgument(workers >= 1, "Need at least 1 worker.", Array())
     val opInfo = this.operatorInfo
@@ -112,7 +113,7 @@ class PythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParameterSupport {
     } else {
       opInfo.inputPorts.map(_ => None)
     }
-    val codeWithParameters = injectUiParameters(code)
+    val codeWithParameters = injectUiParameters(code, locators)
 
     val propagateSchema = (inputSchemas: Map[PortIdentity, Schema]) => {
       val inputSchema = inputSchemas(operatorInfo.inputPorts.head.id)
@@ -175,7 +176,7 @@ class PythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParameterSupport {
       .withIsOneToManyOp(true)
       .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
       .withPveName(pveName)
-      .withRepositoryMounts(repositoryMounts)
+      .withRepositoryMounts(repositoryMounts(locators))
   }
 
   override def operatorInfo: OperatorInfo = {

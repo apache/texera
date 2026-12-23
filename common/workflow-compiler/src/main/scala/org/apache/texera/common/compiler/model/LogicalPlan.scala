@@ -226,19 +226,24 @@ case class LogicalPlan(
   }
 
   /**
-    * Resolves the dataset and model versions that the UDFs name.
+    * Looks up the dataset and model versions that the UDFs name.
     *
     * @param repositoryVersionResolver resolves a version to its repository and commit
     * @param errorList errors encountered during resolution are appended to it
+    * @return the locator of the repository behind each version, by the path of the version
     */
   def resolveUdfRepositoryVersions(
       repositoryVersionResolver: RepositoryVersionResolver,
       errorList: ArrayBuffer[(OperatorIdentity, Throwable)]
-  ): Unit =
-    operators.foreach {
-      case operator @ (udf: UdfUiParameterSupport) =>
-        Try(udf.resolveRepositoryVersions(repositoryVersionResolver)).failed
-          .foreach(err => errorList.append((operator.operatorIdentifier, err)))
-      case _ => // only UDFs name datasets and models
-    }
+  ): Map[String, String] =
+    operators.flatMap {
+      case udf: UdfUiParameterSupport =>
+        Try(udf.resolveRepositoryVersions(repositoryVersionResolver)) match {
+          case Success(locators) => locators
+          case Failure(err) =>
+            errorList.append((udf.operatorIdentifier, err))
+            Map.empty[String, String]
+        }
+      case _ => Map.empty[String, String] // only UDFs name datasets and models
+    }.toMap
 }

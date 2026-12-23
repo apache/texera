@@ -27,9 +27,10 @@ trait RUdfUiParameterSupport extends UdfUiParameterSupport {
 
   override protected def injectParameterValues(
       code: String,
-      parameters: List[UiUDFParameter]
+      parameters: List[UiUDFParameter],
+      mountPaths: Map[String, String]
   ): String =
-    RUdfUiParameterInjector.inject(code, parameters)
+    RUdfUiParameterInjector.inject(code, parameters, mountPaths)
 
   protected def uiParameterLanguage: String = if (useTupleAPI) "r-tuple" else "r-table"
 }

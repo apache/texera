@@ -27,7 +27,8 @@ import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
 trait PythonUdfUiParameterSupport extends UdfUiParameterSupport {
   override protected def injectParameterValues(
       code: String,
-      parameters: List[UiUDFParameter]
+      parameters: List[UiUDFParameter],
+      mountPaths: Map[String, String]
   ): String =
-    PythonUdfUiParameterInjector.inject(code, parameters)
+    PythonUdfUiParameterInjector.inject(code, parameters, mountPaths)
 }

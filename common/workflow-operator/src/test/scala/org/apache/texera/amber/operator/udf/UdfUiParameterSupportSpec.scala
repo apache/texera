@@ -39,18 +39,18 @@ import org.apache.texera.amber.operator.udf.r.{
   RUDFSourceOpDesc,
   RUdfUiParameterInjector
 }
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import _root_.java.nio.file.{Path, Paths}
+import _root_.java.nio.file.{Files, Paths}
+import _root_.java.util.concurrent.TimeUnit
 import scala.collection.mutable.ListBuffer
+import scala.util.Try
 
 /** The datasets and models that a UDF of any language names, from the parameter to its code. */
 class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
 
-  private type Udf = LogicalOp with UdfUiParameterSupport
-  private type Inject = (String, List[UiUDFParameter]) => String
+  private type Inject = (String, List[UiUDFParameter], Map[String, String]) => String
 
   private val datasetPath = "/dataset/owner@test.com/sales/v1"
   private val modelPath = "/model/owner@test.com/iris/v2"
@@ -59,10 +59,8 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     case `modelPath`   => ("model-1", "m0d3l")
     case path          => throw new FileNotFoundException(path)
   }
-  private def mountPointOf(locator: String): Path = {
-    val (repository, commit) = RepositoryMounts.parseLocator(locator)
-    Paths.get("/mnt/unit", repository, commit)
-  }
+  private val mountPaths =
+    Map("DATA" -> "dataset-1/d4t4", "MODEL" -> "model-1/m0d3l", "AGAIN" -> "dataset-1/d4t4")
 
   private def parameter(name: String, inputType: String, value: String): UiUDFParameter = {
     val parameter = new UiUDFParameter
@@ -72,13 +70,13 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     parameter
   }
 
-  // The dataset is read through two parameters, and one value only looks like its repository.
-  private def parameters(dataset: String, model: String): List[UiUDFParameter] =
+  // The dataset is read through two parameters, and the last one only has its path as a text.
+  private val parameters: List[UiUDFParameter] =
     List(
-      parameter("DATA", "dataset", dataset),
-      parameter("MODEL", "model", model),
-      parameter("AGAIN", "dataset", dataset),
-      parameter("label", "", "dataset-1")
+      parameter("DATA", "dataset", s" $datasetPath "),
+      parameter("MODEL", "model", modelPath),
+      parameter("AGAIN", "dataset", datasetPath),
+      parameter("label", "", datasetPath)
     )
 
   private val pythonCode =
@@ -99,18 +97,18 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
       |}
       |""".stripMargin
 
-  private def python(udf: PythonUDFOpDescV2): Udf = { udf.code = pythonCode; udf }
-  private def r(udf: RUDFOpDesc, tupleApi: Boolean): Udf = {
+  private def python(udf: PythonUDFOpDescV2): UdfUiParameterSupport = { udf.code = pythonCode; udf }
+  private def r(udf: RUDFOpDesc, tupleApi: Boolean): UdfUiParameterSupport = {
     udf.code = rCode
     udf.useTupleAPI = tupleApi
     udf
   }
-  private def r(udf: RUDFSourceOpDesc, tupleApi: Boolean): Udf = {
+  private def r(udf: RUDFSourceOpDesc, tupleApi: Boolean): UdfUiParameterSupport = {
     udf.code = rCode
     udf.useTupleAPI = tupleApi
     udf
   }
-  private def java(workers: Int): Udf = {
+  private def java(workers: Int): UdfUiParameterSupport = {
     val udf = new JavaUDFOpDesc
     udf.code = javaCode
     udf.workers = workers
@@ -118,7 +116,7 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
   }
 
   /** Every UDF operator: how to make it, its code and language, and what injects its parameters. */
-  private val udfs: List[(() => Udf, String, String, Inject)] = List(
+  private val udfs: List[(() => UdfUiParameterSupport, String, String, Inject)] = List(
     (
       () => python(new PythonUDFOpDescV2),
       pythonCode,
@@ -163,8 +161,11 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     (() => java(workers = 2), javaCode, "java", JavaUdfUiParameterInjector.inject)
   )
 
-  private def physicalOpOf(udf: Udf): PhysicalOp =
-    udf.getPhysicalOp(WorkflowIdentity(1), ExecutionIdentity(1))
+  private def physicalOpOf(
+      udf: UdfUiParameterSupport,
+      locators: Map[String, String] = Map.empty
+  ): PhysicalOp =
+    udf.getPhysicalOp(WorkflowIdentity(1), ExecutionIdentity(1), locators)
 
   "This spec" should "cover every operator that takes parameters" in {
     val operatorsWithParameters = classOf[LogicalOp]
@@ -181,22 +182,19 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
       case (make, code, language, inject) =>
         withClue(s"$language, ${make().getClass.getSimpleName}: ") {
           val udf = make()
-          udf.uiParameters = parameters(datasetPath, modelPath)
-          udf.resolveRepositoryVersions(resolver)
-          val op = physicalOpOf(udf)
+          udf.uiParameters = parameters
+          // What another UDF of the workflow reads was looked up too.
+          val locators = udf.resolveRepositoryVersions(resolver) + ("/dataset/x/y/v1" -> "other:1")
+          val op = physicalOpOf(udf, locators)
 
           op.repositoryMounts shouldBe
             Some(RepositoryMounts(Set("dataset-1:d4t4", "model-1:m0d3l")))
-          op.opExecInitInfo shouldBe
-            OpExecWithCode(inject(code, parameters("dataset-1:d4t4", "model-1:m0d3l")), language)
-
-          // The unit that executes the plan hands its workers the directories that it mounts.
-          UdfMountPoints.replaceLocators(op, mountPointOf) shouldBe op.copy(opExecInitInfo =
-            OpExecWithCode(
-              inject(code, parameters("/mnt/unit/dataset-1/d4t4", "/mnt/unit/model-1/m0d3l")),
-              language
-            )
-          )
+          op.opExecInitInfo shouldBe OpExecWithCode(inject(code, parameters, mountPaths), language)
+          udf
+            .getPhysicalPlan(WorkflowIdentity(1), ExecutionIdentity(1), locators)
+            .operators
+            .map(op => (op.opExecInitInfo, op.repositoryMounts)) shouldBe
+            Set((op.opExecInitInfo, op.repositoryMounts))
         }
     }
   }
@@ -206,12 +204,13 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
       case (make, code, language, inject) =>
         withClue(s"$language, ${make().getClass.getSimpleName}: ") {
           val udf = make()
-          udf.uiParameters = parameters(datasetPath, modelPath)
-          val op = physicalOpOf(udf)
+          udf.uiParameters = parameters
+          // An earlier execution of the same descriptor leaves nothing behind.
+          physicalOpOf(udf, udf.resolveRepositoryVersions(resolver))
+          val op = udf.getPhysicalOp(WorkflowIdentity(1), ExecutionIdentity(1))
 
           op.repositoryMounts shouldBe None
-          op.opExecInitInfo shouldBe
-            OpExecWithCode(inject(code, parameters(datasetPath, modelPath)), language)
+          op.opExecInitInfo shouldBe OpExecWithCode(inject(code, parameters, Map.empty), language)
         }
     }
   }
@@ -219,36 +218,20 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
   it should "look up each version once, and none when it names none" in {
     val asked = ListBuffer.empty[String]
     val udf = python(new PythonUDFOpDescV2)
-    udf.uiParameters = parameters(s" $datasetPath ", modelPath)
+    udf.uiParameters = parameters
     udf.resolveRepositoryVersions { path =>
       asked += path
       resolver.resolve(path)
-    }
+    } shouldBe Map(datasetPath -> "dataset-1:d4t4", modelPath -> "model-1:m0d3l")
     asked.toList shouldBe List(datasetPath, modelPath)
 
-    val own = python(new PythonUDFOpDescV2)
-    own.uiParameters = List(parameter("label", "", "dataset-1:d4t4"))
-    own.resolveRepositoryVersions(_ => fail("there is nothing to resolve"))
-    val op = physicalOpOf(own)
-    op.repositoryMounts shouldBe None
-    val unchanged =
-      UdfMountPoints.replaceLocators(op, _ => fail("there is no mount point to ask for"))
-    unchanged should be theSameInstanceAs op
+    udf.uiParameters = List(parameter("label", "", datasetPath))
+    udf.resolveRepositoryVersions(_ => fail("there is nothing to look up")) shouldBe empty
+    physicalOpOf(udf, Map(datasetPath -> "dataset-1:d4t4")).repositoryMounts shouldBe None
 
-    own.uiParameters = null
-    own.resolveRepositoryVersions(_ => fail("there is nothing to resolve"))
-    physicalOpOf(own).opExecInitInfo shouldBe OpExecWithCode(pythonCode, "python")
-  }
-
-  it should "reject a dataset for code in a language that has no parameters" in {
-    val udf = python(new PythonUDFOpDescV2)
-    udf.setOperatorId("udf")
-    udf.uiParameters = List(parameter("DATA", "dataset", datasetPath))
-    udf.resolveRepositoryVersions(resolver)
-    val op = physicalOpOf(udf).copy(opExecInitInfo = OpExecWithCode("code", "scala"))
-    the[IllegalArgumentException] thrownBy UdfMountPoints.replaceLocators(op, mountPointOf) should
-      have message "Operator udf-main reads a dataset or model, but its code is in scala, which " +
-      "has no parameters."
+    udf.uiParameters = null
+    udf.resolveRepositoryVersions(_ => fail("there is nothing to look up")) shouldBe empty
+    physicalOpOf(udf).opExecInitInfo shouldBe OpExecWithCode(pythonCode, "python")
   }
 
   it should "report a version that does not resolve, or that was not selected" in {
@@ -267,26 +250,106 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  it should "keep what was looked up out of its JSON" in {
+  it should "report a dataset parameter without an attribute, whether or not it was looked up" in {
     val udf = python(new PythonUDFOpDescV2)
-    udf.uiParameters = parameters(datasetPath, modelPath)
-    val before = objectMapper.writeValueAsString(udf)
-    udf.resolveRepositoryVersions(resolver)
-    objectMapper.writeValueAsString(udf) shouldBe before
+    val nameless = parameter("DATA", "dataset", datasetPath)
+    nameless.attribute = null
+    udf.uiParameters = List(nameless)
+    Seq(Map.empty[String, String], udf.resolveRepositoryVersions(resolver)).foreach { locators =>
+      the[RuntimeException] thrownBy physicalOpOf(udf, locators) should have message
+        "UiParameter attribute is required."
+    }
   }
 
-  "A Java UDF" should "start with the directories in its fields" in {
-    val udf = java(workers = 1)
-    udf.uiParameters = parameters(datasetPath, modelPath)
-    udf.resolveRepositoryVersions(resolver)
-    val OpExecWithCode(code, _) =
-      UdfMountPoints.replaceLocators(physicalOpOf(udf), mountPointOf).opExecInitInfo: @unchecked
-    val compiled = JavaRuntimeCompilation.compileCode(code)
-    val instance = compiled.getDeclaredConstructor().newInstance()
-    def valueOf(field: String): Any = compiled.getField(field).get(instance)
-    valueOf("data") shouldBe "/mnt/unit/dataset-1/d4t4"
-    valueOf("model") shouldBe "/mnt/unit/model-1/m0d3l"
-    valueOf("again") shouldBe "/mnt/unit/dataset-1/d4t4"
-    valueOf("label") shouldBe "dataset-1"
+  // ----- the code asks the unit that runs it for the directories -----
+
+  private val units = List("/mnt/unit-5", "/mnt/another unit")
+
+  /** The code of `udf` in the plan of an execution, which is the same for every unit. */
+  private def codeOf(udf: UdfUiParameterSupport): String = {
+    udf.uiParameters = parameters
+    physicalOpOf(udf, udf.resolveRepositoryVersions(resolver)).opExecInitInfo
+      .asInstanceOf[OpExecWithCode]
+      .code
+  }
+
+  /** What `command` prints when it runs on the unit that mounts repositories in `mountRoot`. */
+  private def outputOnUnit(mountRoot: String, command: String*): List[String] = {
+    val output = Files.createTempFile("udf-on-unit-", ".log")
+    val builder = new ProcessBuilder(command: _*)
+      .redirectErrorStream(true)
+      .redirectOutput(output.toFile)
+    builder.environment().put("TEXERA_MOUNT_IN_POD_ROOT", mountRoot)
+    val process = builder.start()
+    try {
+      process.waitFor(60, TimeUnit.SECONDS) shouldBe true
+      withClue(Files.readString(output)) { process.exitValue() shouldBe 0 }
+      Files.readString(output).linesIterator.toList
+    } finally {
+      process.destroyForcibly()
+      Files.deleteIfExists(output)
+    }
+  }
+
+  private def valuesOnUnit(mountRoot: String): List[String] =
+    List(
+      s"$mountRoot/dataset-1/d4t4",
+      s"$mountRoot/model-1/m0d3l",
+      s"$mountRoot/dataset-1/d4t4",
+      datasetPath
+    )
+
+  private def withFile(name: String, content: String)(test: String => Unit): Unit = {
+    val file = Files.createTempFile(name, null)
+    try {
+      Files.writeString(file, content)
+      test(file.toString)
+    } finally Files.deleteIfExists(file)
+  }
+
+  "The code of a Python UDF" should "read from the directories of the unit that it runs on" in {
+    val interpreter = List("python3", "python")
+      .find(name => Try(outputOnUnit("/", name, "--version")).isSuccess)
+      .getOrElse(cancel("there is no Python to run the code with"))
+    // The two names that the code uses of the package that it imports.
+    val stub =
+      """import base64
+        |def overrides(method): return method
+        |class UDFOperatorV2:
+        |    def decode_python_template(self, data): return base64.b64decode(data).decode("utf-8")
+        |""".stripMargin
+    val code = codeOf(python(new PythonUDFOpDescV2))
+      .replace("from pytexera import *", stub + "from typing import Any, Dict")
+    val printValues =
+      "for value in ProcessTupleOperator()._texera_injected_ui_parameters().values(): print(value)"
+    withFile("udf", s"$code\n$printValues\n") { file =>
+      units.foreach(unit => outputOnUnit(unit, interpreter, file) shouldBe valuesOnUnit(unit))
+    }
+  }
+
+  "The code of a Java UDF" should "read from the directories of the unit that it runs on" in {
+    withFile("udf", codeOf(java(workers = 1))) { file =>
+      units.foreach { unit =>
+        outputOnUnit(
+          unit,
+          Paths.get(System.getProperty("java.home"), "bin", "java").toString,
+          "-cp",
+          System.getProperty("java.class.path"),
+          "org.apache.texera.amber.operator.udf.JavaUdfFieldsProbe",
+          file
+        ) shouldBe valuesOnUnit(unit)
+      }
+    }
+  }
+}
+
+/** Prints the fields of the Java UDF in the file that it is given, as a worker creates the UDF. */
+object JavaUdfFieldsProbe {
+  def main(args: Array[String]): Unit = {
+    val compiled = JavaRuntimeCompilation.compileCode(Files.readString(Paths.get(args.head)))
+    val udf = compiled.getDeclaredConstructor().newInstance()
+    Seq("data", "model", "again", "label").foreach(field =>
+      println(compiled.getField(field).get(udf))
+    )
   }
 }

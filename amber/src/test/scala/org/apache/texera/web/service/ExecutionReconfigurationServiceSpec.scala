@@ -53,6 +53,7 @@ import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.operator.udf.UiUDFParameter
+import org.apache.texera.amber.operator.udf.python.source.PythonUDFSourceOpDescV2
 import org.apache.texera.amber.operator.udf.python.{PythonUDFOpDescV2, PythonUdfUiParameterInjector}
 import org.apache.texera.amber.operator.{LogicalOp, StateTransferFunc}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -72,7 +73,6 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 import org.scalatest.matchers.should.Matchers
 
-import java.nio.file.{Path, Paths}
 import scala.collection.mutable
 import scala.concurrent.duration.DurationInt
 import scala.util.{Failure, Success, Try}
@@ -266,8 +266,6 @@ class ExecutionReconfigurationServiceSpec
         repositoryVersionResolver
       ) {
     override protected def registerWorkerCompletionCallback(): Unit = ()
-    override protected def mountPointOf(locator: String): Path =
-      Paths.get("/mnt/unit").resolve(locator.replace(':', '/'))
   }
 
   private final class LiveFixture(
@@ -514,12 +512,33 @@ class ExecutionReconfigurationServiceSpec
     response shouldBe ModifyLogicResponse("udf", isValid = true, "")
     val List((op, _)) = queuedReconfigs(stateStore): @unchecked
     op.repositoryMounts shouldBe Some(RepositoryMounts(Set("dataset-1:v2hash")))
-    // The code is ready for the workers: it names the directory on this unit.
     op.opExecInitInfo shouldBe OpExecWithCode(
-      PythonUdfUiParameterInjector
-        .inject(udfCode, List(datasetParameter("/mnt/unit/dataset-1/v2hash"))),
+      PythonUdfUiParameterInjector.inject(
+        udfCode,
+        List(datasetParameter("/dataset/a@x.com/ds/v2")),
+        Map("DATA" -> "dataset-1/v2hash")
+      ),
       "python"
     )
+  }
+
+  it should "reject an edited UDF that cannot change while the workflow runs" in {
+    val source = new PythonUDFSourceOpDescV2
+    source.setOperatorId("source")
+    source.uiParameters = List(datasetParameter("/dataset/a@x.com/ds/v1"))
+    val stateStore = new ExecutionStateStore
+    val service = new WorkflowOnlyService(
+      stateStore,
+      mkWorkflow(List(source)),
+      _ => fail("the dataset of a rejected UDF is not looked up")
+    )
+
+    service.modifyOperatorLogic(ModifyLogicRequest(source)) shouldBe ModifyLogicResponse(
+      "source",
+      isValid = false,
+      "operator PythonUDFSourceOpDescV2 does not support reconfiguration"
+    )
+    queuedReconfigs(stateStore) shouldBe empty
   }
 
   it should "reject an edited UDF whose dataset does not resolve" in {

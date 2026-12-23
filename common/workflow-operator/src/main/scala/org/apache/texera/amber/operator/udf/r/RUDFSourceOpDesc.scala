@@ -67,7 +67,8 @@ class RUDFSourceOpDesc extends SourceOperatorDescriptor with RUdfUiParameterSupp
 
   override def getPhysicalOp(
       workflowId: WorkflowIdentity,
-      executionId: ExecutionIdentity
+      executionId: ExecutionIdentity,
+      locators: Map[String, String]
   ): PhysicalOp = {
     require(workers >= 1, "Need at least 1 worker.")
 
@@ -76,7 +77,7 @@ class RUDFSourceOpDesc extends SourceOperatorDescriptor with RUdfUiParameterSupp
         workflowId,
         executionId,
         operatorIdentifier,
-        OpExecWithCode(injectUiParameters(code), uiParameterLanguage)
+        OpExecWithCode(injectUiParameters(code, locators), uiParameterLanguage)
       )
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
@@ -85,7 +86,7 @@ class RUDFSourceOpDesc extends SourceOperatorDescriptor with RUdfUiParameterSupp
         SchemaPropagationFunc(_ => Map(operatorInfo.outputPorts.head.id -> sourceSchema()))
       )
       .withLocationPreference(None)
-      .withRepositoryMounts(repositoryMounts)
+      .withRepositoryMounts(repositoryMounts(locators))
 
     if (workers > 1) {
       physicalOp

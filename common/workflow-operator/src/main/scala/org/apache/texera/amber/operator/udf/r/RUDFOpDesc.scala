@@ -76,7 +76,8 @@ class RUDFOpDesc extends LogicalOp with RUdfUiParameterSupport {
 
   override def getPhysicalOp(
       workflowId: WorkflowIdentity,
-      executionId: ExecutionIdentity
+      executionId: ExecutionIdentity,
+      locators: Map[String, String]
   ): PhysicalOp = {
     Preconditions.checkArgument(workers >= 1, "Need at least 1 worker.", Array())
     val opInfo = this.operatorInfo
@@ -113,7 +114,7 @@ class RUDFOpDesc extends LogicalOp with RUdfUiParameterSupport {
           workflowId,
           executionId,
           operatorIdentifier,
-          OpExecWithCode(injectUiParameters(code), uiParameterLanguage)
+          OpExecWithCode(injectUiParameters(code, locators), uiParameterLanguage)
         )
         .withParallelizable(true)
         .withSuggestedWorkerNum(workers)
@@ -123,7 +124,7 @@ class RUDFOpDesc extends LogicalOp with RUdfUiParameterSupport {
           workflowId,
           executionId,
           operatorIdentifier,
-          OpExecWithCode(injectUiParameters(code), uiParameterLanguage)
+          OpExecWithCode(injectUiParameters(code, locators), uiParameterLanguage)
         )
         .withParallelizable(false)
     }.withOutputPartitionRule(PartitionRule.Fixed(UnknownPartition()))
@@ -132,7 +133,7 @@ class RUDFOpDesc extends LogicalOp with RUdfUiParameterSupport {
       .withPartitionRequirement(partitionRequirement)
       .withIsOneToManyOp(true)
       .withPropagateSchema(SchemaPropagationFunc(propagateSchema))
-      .withRepositoryMounts(repositoryMounts)
+      .withRepositoryMounts(repositoryMounts(locators))
 
   }
 

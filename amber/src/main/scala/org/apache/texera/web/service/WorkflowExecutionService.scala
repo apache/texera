@@ -20,7 +20,7 @@
 package org.apache.texera.web.service
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.core.storage.{FileResolver, RepositoryMountManager}
+import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanSerde, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
@@ -29,7 +29,6 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
-import org.apache.texera.amber.operator.udf.UdfMountPoints
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
@@ -43,7 +42,6 @@ import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, Websocke
 import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 
 import java.net.URI
-import java.nio.file.Path
 import scala.collection.mutable
 
 object WorkflowExecutionService {
@@ -58,24 +56,14 @@ object WorkflowExecutionService {
 
   /**
     * Deserializes a plan for this computing unit to execute. A serialized plan is not made for a
-    * particular unit, so the unit adds its own id, which its Python environments are found by, and
-    * replaces the locators in the code of UDFs by its mount points of their datasets and models.
+    * particular unit, so the unit adds its own id, which its Python environments are found by.
     *
-    * @param mountPointOf where this unit mounts the repository of a locator
     * @throws IllegalArgumentException if `json` is not a plan that this version can execute
-    * @throws IllegalStateException if a UDF reads a dataset or model, and this unit has no
-    *                               directory to mount them in
     */
-  def deserializePlan(
-      json: String,
-      computingUnitId: Option[Int],
-      mountPointOf: String => Path = RepositoryMountManager.mountPointOf
-  ): ExecutionPlan = {
+  def deserializePlan(json: String, computingUnitId: Option[Int]): ExecutionPlan = {
     val executionPlan = PhysicalPlanSerde.deserialize(json)
     executionPlan.context.cuid = computingUnitId
-    val operators =
-      executionPlan.plan.operators.map(UdfMountPoints.replaceLocators(_, mountPointOf))
-    executionPlan.copy(plan = executionPlan.plan.copy(operators = operators))
+    executionPlan
   }
 }
 

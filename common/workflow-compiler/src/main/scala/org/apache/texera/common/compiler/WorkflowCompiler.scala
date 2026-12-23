@@ -48,6 +48,7 @@ import org.apache.texera.amber.core.workflow.{
 }
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
 import org.apache.texera.amber.operator.{LogicalOp, LoopVariableBinding, PythonOperatorDescriptor}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.StackTraceUtils.getStackTraceWithAllCauses
@@ -311,10 +312,12 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
   /**
     * Expands the logical plan to a physical plan. The error of an operator is appended to
     * `errorList`, and the expansion goes on with the others.
+    * @param locators the repositories of the datasets and models that were looked up for UDFs
     * @return the expanded physical plan and a set of output ports that need storage
     */
   private def expandLogicalPlan(
       logicalPlan: LogicalPlan,
+      locators: Map[String, String],
       logicalOpsToViewResult: List[String],
       errorList: ArrayBuffer[(OperatorIdentity, Throwable)]
   ): (PhysicalPlan, Set[GlobalPortIdentity]) = {
@@ -343,6 +346,8 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
               generator.getPhysicalPlan(context.workflowId, context.executionId, binding),
               Some(binding)
             )
+          case udf: UdfUiParameterSupport =>
+            (udf.getPhysicalPlan(context.workflowId, context.executionId, locators), None)
           case _ =>
             (logicalOp.getPhysicalPlan(context.workflowId, context.executionId), None)
         }
@@ -430,15 +435,15 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
 
     // 2. look up what the operators name
     logicalPlan.resolveScanSourceOpFileName(mode.fileResolver, errorList)
-    mode match {
+    val locators = mode match {
       case execution: CompilationMode.Execution =>
         logicalPlan.resolveUdfRepositoryVersions(execution.repositoryVersionResolver, errorList)
-      case _: CompilationMode.Editing =>
+      case _: CompilationMode.Editing => Map.empty[String, String]
     }
 
     // 3. expand the logical plan to the physical plan, and get the output ports that need storage
     val (physicalPlan, outputPortsNeedingStorage) =
-      expandLogicalPlan(logicalPlan, logicalPlanPojo.opsToViewResult, errorList)
+      expandLogicalPlan(logicalPlan, locators, logicalPlanPojo.opsToViewResult, errorList)
     context.workflowSettings =
       context.workflowSettings.copy(outputPortsNeedingStorage = outputPortsNeedingStorage)
 

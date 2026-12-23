@@ -52,4 +52,13 @@ object RepositoryMounts {
           s"Invalid mount locator '$locator'; expected <repositoryName>:<commitHash>."
         )
     }
+
+  /**
+    * Where a computing unit mounts the repository of `locator`, below the directory that it mounts
+    * every repository in. That directory differs between units, and this path does not.
+    */
+  def mountPath(locator: String): String = {
+    val (repository, commit) = parseLocator(locator)
+    s"$repository/$commit"
+  }
 }

@@ -20,6 +20,7 @@
 package org.apache.texera.amber.operator.udf.r
 
 import org.apache.texera.amber.operator.udf.{UiUDFParameter, UiUdfParameterContract}
+import org.apache.texera.common.config.EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT
 
 import java.nio.charset.StandardCharsets
 import java.util.HexFormat
@@ -29,10 +30,13 @@ object RUdfUiParameterInjector {
   private val byteLiterals = HexFormat.ofDelimiter(",").withPrefix("0x")
 
   // Encode names and values as UTF-8 bytes so user-entered text never becomes executable R syntax.
-  private[udf] def rString(value: String): String = {
+  private def rString(value: String): String = {
     val bytes = Option(value).getOrElse("").getBytes(StandardCharsets.UTF_8)
     s".texera_decode(c(${byteLiterals.formatHex(bytes)}))"
   }
+
+  private def mountPoint(mountPath: String): String =
+    s"""file.path(Sys.getenv("$ENV_MOUNT_IN_POD_ROOT"), ${rString(mountPath)})"""
 
   private lazy val manifestArguments = {
     def formatEntries[T](entries: Map[String, T])(render: T => String): String =
@@ -49,7 +53,15 @@ object RUdfUiParameterInjector {
     s"attribute_types=list($typeEntries), resources=list($resourceEntries)"
   }
 
-  def inject(code: String, uiParameters: List[UiUDFParameter]): String = {
+  /**
+    * @param mountPaths the mount path of each dataset or model that was looked up, by the name of
+    *                   its parameter (see `UdfUiParameterSupport.injectParameterValues`)
+    */
+  def inject(
+      code: String,
+      uiParameters: List[UiUDFParameter],
+      mountPaths: Map[String, String] = Map.empty
+  ): String = {
     val parameters = Option(uiParameters).getOrElse(Nil)
     UiUdfParameterContract.validate(parameters)
     val userCode = Option(code).getOrElse("")
@@ -59,7 +71,9 @@ object RUdfUiParameterInjector {
     val names = parameters.iterator.map(p => rString(p.attribute.getName)).mkString(",")
     val entries = parameters.iterator
       .map { parameter =>
-        s"list(type=${rString(parameter.attribute.getType.getName)}, value=${rString(parameter.value)}, inputType=${rString(parameter.inputType)})"
+        val value =
+          mountPaths.get(parameter.attribute.getName).fold(rString(parameter.value))(mountPoint)
+        s"list(type=${rString(parameter.attribute.getType.getName)}, value=$value, inputType=${rString(parameter.inputType)})"
       }
       .mkString(",")
     s"# Texera UI parameters: SDK v1\ntexera_ui_parameters({\n$executableCode\n}, parameters=setNames(list($entries), c($names)), $manifestArguments)"
