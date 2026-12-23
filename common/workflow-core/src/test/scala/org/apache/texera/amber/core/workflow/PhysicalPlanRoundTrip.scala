@@ -52,6 +52,7 @@ object PhysicalPlanRoundTrip extends Assertions {
     assert(deserialized.context.executionId == original.context.executionId)
     assert(deserialized.context.workflowSettings == original.context.workflowSettings)
     assert(deserialized.context.warehouse == original.context.warehouse)
+    assert(deserialized.context.matchedResults == original.context.matchedResults)
     assert(deserialized.plan.links == original.plan.links)
     assert(deserialized.plan.operators.map(_.id) == original.plan.operators.map(_.id))
     original.plan.operators.foreach { op =>

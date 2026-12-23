@@ -28,6 +28,7 @@ import org.apache.texera.amber.core.physicalplan.{
   SerializedPartitionInfo,
   SerializedPhysicalPlan
 }
+import org.apache.texera.amber.core.storage.VFSURIFactory
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -93,12 +94,27 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
 
   private def context(
       settings: WorkflowSettings = WorkflowSettings(400, ExecutionMode.PIPELINED),
-      warehouse: Option[String] = None
+      warehouse: Option[String] = None,
+      matchedResults: Map[GlobalPortIdentity, CachedResult] = Map.empty
   ): WorkflowContext =
-    new WorkflowContext(workflowId, executionId, settings, warehouse = warehouse)
+    new WorkflowContext(
+      workflowId,
+      executionId,
+      settings,
+      warehouse = warehouse,
+      matchedResults = matchedResults
+    )
 
   private def planOf(operators: PhysicalOp*): ExecutionPlan =
     ExecutionPlan(context(), PhysicalPlan(operators.toSet, Set.empty))
+
+  /** The result of `port` that an earlier execution saved. */
+  private def savedResult(port: GlobalPortIdentity, tupleCount: Option[Long]): CachedResult =
+    CachedResult(
+      VFSURIFactory
+        .createPortBaseURI(workflowId, ExecutionIdentity(41), port, Some("my-warehouse")),
+      tupleCount
+    )
 
   // ----- a plan that sets every field -----
 
@@ -153,14 +169,20 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     PhysicalLink(udf.id, port0, localAgg.id, port0),
     PhysicalLink(localAgg.id, internalPort, globalAgg.id, internalPort)
   )
+  private val scanOutput = GlobalPortIdentity(scan.id, port0)
+  private val udfOutput = GlobalPortIdentity(udf.id, port0)
   private val fullPlan = ExecutionPlan(
     context(
       WorkflowSettings(
         100,
         ExecutionMode.MATERIALIZED,
-        Set(GlobalPortIdentity(udf.id, port0), GlobalPortIdentity(globalAgg.id, port0))
+        Set(udfOutput, GlobalPortIdentity(globalAgg.id, port0))
       ),
-      warehouse = Some("my-warehouse")
+      warehouse = Some("my-warehouse"),
+      matchedResults = Map(
+        udfOutput -> savedResult(udfOutput, None),
+        scanOutput -> savedResult(scanOutput, Some(1234L))
+      )
     ),
     linked(Seq(scan, udf, localAgg, globalAgg), links)
   )
@@ -279,6 +301,21 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
         PhysicalPlan(
           Set(operator("op").copy(workflowId = largestWorkflow, executionId = largestExecution)),
           Set.empty
+        )
+      )
+    )
+  }
+
+  it should "keep every saved result, whether or not its number of tuples is known" in {
+    val op = withPorts(
+      operator("op"),
+      outputs = Seq(OutputPort(port0) -> keyOnly, OutputPort(internalPort) -> keyOnly)
+    )
+    val ports = Seq(GlobalPortIdentity(op.id, port0), GlobalPortIdentity(op.id, internalPort))
+    Seq(None, Some(0L), Some(Long.MaxValue)).foreach(tupleCount =>
+      assertRoundTrips(
+        planOf(op).copy(context =
+          context(matchedResults = ports.map(port => port -> savedResult(port, tupleCount)).toMap)
         )
       )
     )
@@ -595,6 +632,17 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
           "The plan has no schema of the output port 0 of operator udf-main."
       )
     )
+    // the saved results are in the order of their ports: scan, udf
+    assert(
+      lacking(_.update(_.matchedResults(0).optionalPort := None)) ==
+        "The plan has no port of a saved result."
+    )
+    Seq("", "wid/7/eid/41", "vfs:///wid 7").foreach(location =>
+      assert(
+        lacking(_.update(_.matchedResults(0).storageUri := location)) ==
+          "The plan has no valid location of the saved result of the output port 0 of operator scan-main."
+      )
+    )
     assert(lacking(_.clearOperators.clearLinks) == "The plan has no operators.")
     assert(
       lacking(_.withLinks(links.filterNot(_.toPortId == port1))) ==
@@ -653,7 +701,15 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
           contradicting(_.update(_.settings.outputPortsNeedingStorage :+= port)) ==
             s"The plan keeps the results of the $name, which is not an output port of it."
         )
+        assert(
+          contradicting(_.update(_.matchedResults(0).port := port)) ==
+            s"The plan has a saved result of the $name, which is not an output port of it."
+        )
     }
+    assert(
+      contradicting(_.addMatchedResults(serialized.matchedResults.head)) ==
+        "The plan has the saved result of the output port 0 of operator scan-main twice."
+    )
     assert(
       contradicting(_.update(_.operators(3).inputPorts(0).port.dependencies :+= PortIdentity(5))) ==
         "The plan names the input port 5 of operator udf-main, but has no such port."

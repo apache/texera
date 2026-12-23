@@ -57,6 +57,17 @@ message SerializedPhysicalPlan {
   repeated SerializedPhysicalOp operators = 6;
   // Every link once. A port lists the links that join it in this order.
   repeated PhysicalLink links = 7;
+  // The saved results that operators may read instead of having them computed again: at most one of
+  // each output port.
+  repeated SerializedCachedResult matchedResults = 13;
+}
+
+// The saved result of an output port: see CachedResult.
+message SerializedCachedResult {
+  GlobalPortIdentity port = 1;
+  string storageUri = 2;
+  // Absent: the number of tuples was not recorded.
+  optional int64 tupleCount = 3;
 }
 
 message SerializedWorkflowSettings {

@@ -36,9 +36,11 @@ import org.json4s.jackson.JsonMethods
 import org.json4s.{JInt, JObject, JValue}
 import scalapb.json4s.{JsonFormat, JsonFormatException}
 
+import java.net.URI
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.IteratorHasAsScala
+import scala.util.Try
 
 /**
   * Serializes the plan of an execution to JSON, and deserializes the JSON to the same plan.
@@ -161,7 +163,13 @@ object PhysicalPlanSerde {
       warehouse = context.warehouse,
       schemas = schemas.keys.toSeq,
       operators = operators,
-      links = linksInPortOrder(plan)
+      links = linksInPortOrder(plan),
+      matchedResults = context.matchedResults.toSeq
+        .sortBy { case (port, _) => port.toProtoString }
+        .map {
+          case (port, CachedResult(storageUri, tupleCount)) =>
+            SerializedCachedResult(Some(port), storageUri.toString, tupleCount)
+        }
     )
   }
 
@@ -276,11 +284,14 @@ object PhysicalPlanSerde {
     * @throws IllegalArgumentException if the plan is incomplete or contradicts itself
     */
   def fromProto(serialized: SerializedPhysicalPlan): ExecutionPlan = {
+    val matchedResults = serialized.matchedResults.map(matchedResultFromProto)
+    requireOnce(matchedResults.map(_._1))(port => s"saved result of the ${show(port)}")
     val context = new WorkflowContext(
       workflowId = needed(serialized.workflowId, "id of its workflow"),
       executionId = needed(serialized.executionId, "id of its execution"),
       workflowSettings = settingsFromProto(needed(serialized.settings, "settings")),
-      warehouse = serialized.warehouse
+      warehouse = serialized.warehouse,
+      matchedResults = matchedResults.toMap
     )
     if (serialized.operators.isEmpty) reject("The plan has no operators.")
     val schemas = serialized.schemas.map(schemaFromProto)
@@ -288,7 +299,7 @@ object PhysicalPlanSerde {
     requireOnce(operators.map(_.id))(id => s"operator ${show(id)}")
     requireOnce(serialized.links)(link => s"link ${show(link)}")
     val plan = PhysicalPlan(operators.toSet, serialized.links.toSet)
-    requireConsistentPorts(plan, context.workflowSettings)
+    requireConsistentPorts(plan, context)
     try plan.dag
     catch {
       case e: IllegalArgumentException => reject("The links of the plan form a cycle.", e)
@@ -308,6 +319,17 @@ object PhysicalPlanSerde {
         .find(_.name == serialized.executionMode.name)
         .getOrElse(reject(s"The plan has no execution mode, but ${serialized.executionMode}.")),
       outputPortsNeedingStorage = serialized.outputPortsNeedingStorage.toSet
+    )
+  }
+
+  private def matchedResultFromProto(
+      serialized: SerializedCachedResult
+  ): (GlobalPortIdentity, CachedResult) = {
+    val port = needed(serialized.port, "port of a saved result")
+    val storageUri = Try(new URI(serialized.storageUri)).toOption.filter(_.isAbsolute)
+    port -> CachedResult(
+      needed(storageUri, s"valid location of the saved result of the ${show(port)}"),
+      serialized.tupleCount
     )
   }
 
@@ -410,10 +432,10 @@ object PhysicalPlanSerde {
     })
 
   /**
-    * Fails unless the plan has every port that it names, the kept results are of output ports, and
-    * every input port gets its tuples from an output port with the same schema.
+    * Fails unless the plan has every port that it names, the kept results and the saved ones are of
+    * output ports, and every input port gets its tuples from an output port with the same schema.
     */
-  private def requireConsistentPorts(plan: PhysicalPlan, settings: WorkflowSettings): Unit = {
+  private def requireConsistentPorts(plan: PhysicalPlan, context: WorkflowContext): Unit = {
     val inputs = plan.operators.flatMap(op =>
       op.inputPorts.keySet.map(GlobalPortIdentity(op.id, _, input = true))
     )
@@ -432,8 +454,11 @@ object PhysicalPlanSerde {
     requireNone(linkedInputs ++ awaited ++ linkedOutputs -- inputs -- outputs)(port =>
       s"The plan names the $port, but has no such port."
     )
-    requireNone(settings.outputPortsNeedingStorage -- outputs)(port =>
+    requireNone(context.workflowSettings.outputPortsNeedingStorage -- outputs)(port =>
       s"The plan keeps the results of the $port, which is not an output port of it."
+    )
+    requireNone(context.matchedResults.keySet -- outputs)(port =>
+      s"The plan has a saved result of the $port, which is not an output port of it."
     )
     requireNone(inputs -- linkedInputs)(port => s"The plan has no link to the $port.")
     plan.links.foreach { link =>

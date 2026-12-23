@@ -330,5 +330,30 @@
         "layerName": "localAgg"
       }
     }
+  ],
+  "matchedResults": [
+    {
+      "port": {
+        "opId": {
+          "logicalOpId": {
+            "id": "scan"
+          },
+          "layerName": "main"
+        }
+      },
+      "storageUri": "vfs:///wh/my-warehouse/wid/7/eid/41/globalportid/(logicalOpId=scan,layerName=main,portId=0,isInternal=false,isInput=false)",
+      "tupleCount": "1234"
+    },
+    {
+      "port": {
+        "opId": {
+          "logicalOpId": {
+            "id": "udf"
+          },
+          "layerName": "main"
+        }
+      },
+      "storageUri": "vfs:///wh/my-warehouse/wid/7/eid/41/globalportid/(logicalOpId=udf,layerName=main,portId=0,isInternal=false,isInput=false)"
+    }
   ]
 }
