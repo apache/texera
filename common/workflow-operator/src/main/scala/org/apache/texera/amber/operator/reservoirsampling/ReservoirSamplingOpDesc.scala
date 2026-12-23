@@ -60,4 +60,38 @@ class ReservoirSamplingOpDesc extends LogicalOp {
       outputPorts = List(OutputPort())
     )
   }
+<<<<<<< HEAD
+=======
+
+  override def standaloneHelpers(): Seq[String] = Seq(SamplingHelpers.JavaRandom)
+
+  // The executor runs Algorithm R (Vitter): fill the reservoir with the first k
+  // tuples, then for tuple m+1 (m >= k) draw i = rand.nextInt(m + 1), uniform in
+  // [0, m], and replace reservoir[i] iff i < k. It refuses a k below 1 at the
+  // first tuple, so the script refuses it once there is a row.
+  //
+  // Its generator is seeded with the worker count, so the rows agree with a
+  // single-worker run and not with a wider one. See RandomKSamplingOpDesc for
+  // why no seed closes that gap.
+  //
+  // The reservoir holds row positions, and the rows are taken from the input
+  // by them, so every column keeps its dtype. A frame rebuilt from the rows'
+  // values infers each one again, and a timestamp past pandas' nanosecond
+  // range came back as an object column.
+  override def generateStandaloneCode(): String = {
+    s"""_texera_rs_rng = _TexeraJavaRandom(1)
+       |_texera_rs_k = $k
+       |if _texera_rs_k < 1 and len(in1df) > 0:
+       |    raise ValueError(f"Reservoir Sampling needs a sample size of at least 1, got {_texera_rs_k}")
+       |_texera_rs_reservoir = []
+       |for _texera_rs_n in range(len(in1df)):
+       |    if _texera_rs_n < _texera_rs_k:
+       |        _texera_rs_reservoir.append(_texera_rs_n)
+       |    else:
+       |        _texera_rs_i = _texera_rs_rng.next_int(_texera_rs_n + 1)
+       |        if _texera_rs_i < _texera_rs_k:
+       |            _texera_rs_reservoir[_texera_rs_i] = _texera_rs_n
+       |out1df = in1df.iloc[_texera_rs_reservoir].reset_index(drop=True)""".stripMargin
+  }
+>>>>>>> 6ab62f868 (fix(workflow-operator): fair reservoir draw; k = 1 finishes (#9505))
 }
