@@ -24,6 +24,8 @@ export interface Session {
   name: string;
   /** The role, as UserRoleEnum names it in the backend, such as REGULAR or ADMIN. */
   role: string;
+  /** The address of the user's picture from their identity provider, or undefined when they have none. */
+  avatar?: string;
   /** Expiration timestamp in epoch milliseconds. */
   expiresAt: number;
 }
@@ -103,11 +105,11 @@ function readToken(token: string): Session | null {
   try {
     const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
     const bytes = Uint8Array.from(atob(payload), char => char.charCodeAt(0));
-    const { sub, email, role, exp } = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    const { sub, email, role, avatar, exp } = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
     if (typeof sub !== "string" || typeof role !== "string" || typeof exp !== "number") return null;
     // Treat incomplete (missing email) or INACTIVE accounts as signed out, matching Angular AuthService.
     if (!email || role === "INACTIVE") return null;
-    return { name: sub, role, expiresAt: exp * 1000 };
+    return { name: sub, role, avatar: typeof avatar === "string" ? avatar : undefined, expiresAt: exp * 1000 };
   } catch {
     return null;
   }

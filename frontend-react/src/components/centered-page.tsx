@@ -19,7 +19,10 @@
 
 import type { ReactNode } from "react";
 
-/** The main region of a short page, such as the start page: a narrow column in the middle of the screen. */
+/**
+ * A short page, such as the start page: a narrow column in the middle of the space it has, which is the space under
+ * the top bar in the frame of the pages.
+ */
 export function CenteredPage({ children }: { children: ReactNode }) {
-  return <main className="mx-auto flex min-h-svh max-w-md flex-col justify-center p-6">{children}</main>;
+  return <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center p-6">{children}</div>;
 }

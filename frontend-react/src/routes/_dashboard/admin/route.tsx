@@ -18,11 +18,14 @@
  */
 
 import { createFileRoute, redirect } from "@tanstack/react-router";
+import { getSession, isAdmin } from "@/lib/session";
 
 /**
- * Every address under /admin that has no page in the React app. After the check of route.tsx, it opens the same
- * address in the Angular frontend. A page added under /admin takes its own address from this one.
+ * The parent of the pages under /admin, which only an admin may open. As Angular's AdminGuardService does, it
+ * sends anyone else to the workflows page, a page of the Angular app, which asks a signed-out visitor to sign in.
  */
-export const Route = createFileRoute("/admin/$")({
-  beforeLoad: ({ location }) => redirect({ href: location.href, reloadDocument: true, throw: true }),
+export const Route = createFileRoute("/_dashboard/admin")({
+  beforeLoad: () => {
+    if (!isAdmin(getSession())) redirect({ href: "/user/workflow", reloadDocument: true, throw: true });
+  },
 });

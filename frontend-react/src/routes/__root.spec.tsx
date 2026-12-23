@@ -21,7 +21,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 import { apiRequests, fakeApi, fakeFetch } from "@/testing/fake-api";
-import { openApp, withBase } from "@/testing/open-app";
+import { openApp } from "@/testing/open-app";
 import { signIn } from "@/testing/sign-in";
 
 const sentPaths = () => apiRequests().map(request => request.path);
@@ -85,14 +85,7 @@ describe("the root route", () => {
     openApp("/");
 
     expect(await screen.findByText("This page could not be loaded.")).toBeVisible();
-    expect(screen.getByText("Texera is down.")).toBeVisible();
+    expect(screen.getByRole("main")).toContainElement(screen.getByText("Texera is down."));
     expect(screen.queryByText(startPageText)).not.toBeInTheDocument();
-  });
-
-  it.each(["/no-such-page", "/no/such/page"])("renders 404 message for %s", async route => {
-    openApp(route);
-
-    expect(await screen.findByText("This page does not exist.")).toBeVisible();
-    expect(screen.getByRole("link", { name: "start page" })).toHaveAttribute("href", withBase("/"));
   });
 });

@@ -24,7 +24,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { useSession } from "@/lib/session";
 
-export const Route = createFileRoute("/")({
+export const Route = createFileRoute("/_dashboard/")({
   component: StartPage,
 });
 
@@ -50,13 +50,6 @@ function StartPage() {
           )}
         </CardContent>
         <CardFooter className="gap-2">
-          {!session && (
-            <a
-              href="/login"
-              className={cn(buttonVariants())}>
-              Sign in
-            </a>
-          )}
           <a
             href="/"
             className={cn(buttonVariants({ variant: "outline" }))}>
