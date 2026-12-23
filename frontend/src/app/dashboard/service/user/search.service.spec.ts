@@ -376,7 +376,6 @@ describe("SearchService", () => {
 
     it("names the resource type when an item carries no payload", async () => {
       const orphan = { resourceType: "computing-unit" } as SearchResultItem;
-      vi.spyOn(service, "getUserInfo").mockReturnValue(of({} as any));
 
       await expect(firstValueFrom(service.extendSearchResultsWithHubActivityInfo([orphan], true))).rejects.toThrowError(
         /computing-unit/
