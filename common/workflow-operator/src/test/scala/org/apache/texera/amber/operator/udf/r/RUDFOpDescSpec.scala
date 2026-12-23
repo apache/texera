@@ -20,12 +20,7 @@
 package org.apache.texera.amber.operator.udf.r
 
 import org.apache.texera.amber.core.executor.OpExecWithCode
-import org.apache.texera.amber.core.workflow.{
-  HashPartition,
-  PartitionRule,
-  PortIdentity,
-  UnknownPartition
-}
+import org.apache.texera.amber.core.workflow.{PartitionRule, PortIdentity, UnknownPartition}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.operator.udf.UdfDescriptorSpecSupport
 import org.scalatest.flatspec.AnyFlatSpec
@@ -59,12 +54,23 @@ class RUDFOpDescSpec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     expectInvalidWorkerCount(new RUDFOpDesc)(_.workers = 0)
   }
 
-  it should "leave the output partitioning unknown with one worker" in {
-    val d = new RUDFOpDesc
-    d.workers = 1
-    val rule = buildPhysicalOp(d).outputPartitionRule
-    rule shouldBe PartitionRule.Fixed(UnknownPartition())
-    rule.outputPartition(List(HashPartition(List("k")))) shouldBe UnknownPartition()
+  it should "have the same ports and partitioning with any number of workers" in {
+    Seq(1, 2).foreach { workers =>
+      withClue(s"$workers workers: ") {
+        val d = new RUDFOpDesc
+        d.workers = workers
+        d.inputPorts = List(portDescription("0", "in0"))
+        d.outputPorts = List(portDescription("0", "out0"))
+        d.outputColumns = List(resultColumn)
+        val physical = buildPhysicalOp(d)
+        physical.inputPorts.values.map(_._1) shouldBe d.operatorInfo.inputPorts
+        physical.outputPorts.values.map(_._1) shouldBe d.operatorInfo.outputPorts
+        physical.partitionRequirement shouldBe List(Some(UnknownPartition()))
+        physical.outputPartitionRule shouldBe PartitionRule.Fixed(UnknownPartition())
+        physical.isOneToManyOp shouldBe true
+        expectOutputColumns(d, retainInput = false)
+      }
+    }
   }
 
   "RUDFOpDesc schema propagation" should

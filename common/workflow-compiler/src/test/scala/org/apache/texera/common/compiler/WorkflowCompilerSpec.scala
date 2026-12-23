@@ -51,6 +51,7 @@ import org.apache.texera.amber.core.workflow.{
   GlobalPortIdentity,
   InputPort,
   OutputPort,
+  PhysicalLink,
   PhysicalPlan,
   PhysicalPlanRoundTrip,
   PortIdentity,
@@ -856,6 +857,31 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(udfPhysicalOps.nonEmpty)
     assert(udfPhysicalOps.forall(_.isPythonBased), "R UDFs go through the same check")
     assert(udfPhysicalOps.forall(_.getCode.contains("#EXCEPTION DURING CODE GENERATION")))
+  }
+
+  it should "link an R UDF to the operators around it, with any number of workers" in {
+    Seq(1, 2).foreach { workers =>
+      val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+      val udf = rUdfOp("function(t) t")
+      udf.workers = workers
+      udf.retainInputColumns = true
+      val limit = limitOp(10)
+
+      val result = newCompiler().compile(pojo(List(csv, udf, limit), chain(csv, udf, limit)))
+
+      assert(result.operatorIdToError.isEmpty, s"unexpected errors with $workers workers")
+      val plan = result.physicalPlan.get
+      def id(op: LogicalOp) = plan.getPhysicalOpsOfLogicalOp(op.operatorIdentifier).head.id
+      val port = PortIdentity(0)
+      assert(
+        plan.links == Set(
+          PhysicalLink(id(csv), port, id(udf), port),
+          PhysicalLink(id(udf), port, id(limit), port)
+        )
+      )
+      assert(plan.getOperator(id(udf)).getInputLinks().map(_.fromOpId) == List(id(csv)))
+      assert(plan.getOperator(id(udf)).getOutputLinks(port).map(_.toOpId) == List(id(limit)))
+    }
   }
 
   it should "report a CRLF multi-line code-generation failure message in full" in {

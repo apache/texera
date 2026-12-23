@@ -98,9 +98,10 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
       |""".stripMargin
 
   private def python(udf: PythonUDFOpDescV2): UdfUiParameterSupport = { udf.code = pythonCode; udf }
-  private def r(udf: RUDFOpDesc, tupleApi: Boolean): UdfUiParameterSupport = {
+  private def r(udf: RUDFOpDesc, tupleApi: Boolean, workers: Int = 1): UdfUiParameterSupport = {
     udf.code = rCode
     udf.useTupleAPI = tupleApi
+    udf.workers = workers
     udf
   }
   private def r(udf: RUDFSourceOpDesc, tupleApi: Boolean): UdfUiParameterSupport = {
@@ -145,6 +146,12 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     ),
     (() => r(new RUDFOpDesc, tupleApi = true), rCode, "r-tuple", RUdfUiParameterInjector.inject),
     (() => r(new RUDFOpDesc, tupleApi = false), rCode, "r-table", RUdfUiParameterInjector.inject),
+    (
+      () => r(new RUDFOpDesc, tupleApi = true, workers = 2),
+      rCode,
+      "r-tuple",
+      RUdfUiParameterInjector.inject
+    ),
     (
       () => r(new RUDFSourceOpDesc, tupleApi = true),
       rCode,
