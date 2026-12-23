@@ -25,7 +25,7 @@ import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{OperatorIdentity, PhysicalOpIdentity}
 import org.apache.texera.amber.core.workflow.PhysicalPlanRoundTrip.assertRoundTrips
 import org.apache.texera.amber.core.workflow.{
-  ExecutionPlan,
+  ExecutablePhysicalPlan,
   OutputPort,
   PhysicalLink,
   PhysicalOp,
@@ -100,6 +100,16 @@ class OperatorPlanRoundTripSpec extends AnyFlatSpec {
     PhysicalPlan(operators, links)
   }
 
+  private def executable(plan: PhysicalPlan): ExecutablePhysicalPlan =
+    ExecutablePhysicalPlan(
+      context.workflowId,
+      context.executionId,
+      context.workflowSettings,
+      context.warehouse,
+      context.matchedResults,
+      plan
+    )
+
   "The physical plan of every operator type" should "round-trip through JSON unchanged" in {
     assert(operatorTypes.length > 100)
     operatorTypes.foreach { operatorType =>
@@ -108,7 +118,7 @@ class OperatorPlanRoundTripSpec extends AnyFlatSpec {
           operatorType.value.getDeclaredConstructor().newInstance().asInstanceOf[LogicalOp]
         val plan =
           configured(operator).getPhysicalPlan(context.workflowId, context.executionId)
-        assertRoundTrips(ExecutionPlan(context, completed(plan)))
+        assertRoundTrips(executable(completed(plan)))
       }
     }
   }

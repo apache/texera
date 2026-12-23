@@ -38,7 +38,7 @@ import org.apache.texera.amber.core.state.StateReferencing.{
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
-  ExecutionPlan,
+  ExecutablePhysicalPlan,
   GlobalPortIdentity,
   PhysicalLink,
   PhysicalOp,
@@ -278,22 +278,33 @@ object WorkflowCompiler {
 }
 
 /**
-  * @param executionPlan     the plan as the engine gets it. Its settings also say which results are
-  *                          kept. None if an operator has an error.
-  * @param operatorIdToError the first error of each operator that has one, an operator before those
-  *                          downstream of it, so that the cause of a chain of errors comes first
+  * @param physicalPlan           None if an operator has an error
+  * @param executablePhysicalPlan the physical plan as the engine gets it. Only a compile for an
+  *                               execution makes one: while a workflow is edited, the datasets and
+  *                               models of its UDFs are not looked up, so its plan cannot be
+  *                               executed.
+  * @param operatorIdToError      the first error of each operator that has one, an operator before
+  *                               those downstream of it, so that the cause of a chain of errors
+  *                               comes first
   */
 case class WorkflowCompilationResult(
     logicalPlan: LogicalPlan,
-    executionPlan: Option[ExecutionPlan],
+    physicalPlan: Option[PhysicalPlan],
+    executablePhysicalPlan: Option[ExecutablePhysicalPlan],
     operatorIdToOutputSchemas: Map[OperatorIdentity, Map[PortIdentity, Option[Schema]]],
     operatorIdToError: Map[OperatorIdentity, WorkflowFatalError]
 ) {
-  def physicalPlan: Option[PhysicalPlan] = executionPlan.map(_.plan)
 
-  /** @throws WorkflowCompilationException if an operator has an error */
-  def executionPlanOrThrow: ExecutionPlan =
-    executionPlan.getOrElse(throw new WorkflowCompilationException(operatorIdToError))
+  /**
+    * @throws WorkflowCompilationException if an operator has an error
+    * @throws IllegalStateException if the workflow was compiled for editing
+    */
+  def executablePhysicalPlanOrThrow: ExecutablePhysicalPlan = {
+    if (operatorIdToError.nonEmpty) throw new WorkflowCompilationException(operatorIdToError)
+    executablePhysicalPlan.getOrElse(
+      throw new IllegalStateException("The workflow was not compiled for an execution.")
+    )
+  }
 }
 
 /**
@@ -304,8 +315,7 @@ case class WorkflowCompilationResult(
   * This module depends only on WorkflowOperator, so neither service leaks its HTTP stack into
   * the other; the engine `Workflow` wrapper stays in amber.
   *
-  * @param context the workflow and execution that the plan is made for. The ports whose results
-  *                are kept are added to its settings.
+  * @param context the workflow and execution that the plan is made for, which is not changed
   */
 class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends LazyLogging {
 
@@ -420,6 +430,21 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
     (physicalPlan, outputPortsNeedingStorage.toSet)
   }
 
+  /** `physicalPlan` with what the engine needs to execute it. */
+  private def executable(
+      physicalPlan: PhysicalPlan,
+      outputPortsNeedingStorage: Set[GlobalPortIdentity]
+  ): ExecutablePhysicalPlan =
+    ExecutablePhysicalPlan(
+      workflowId = context.workflowId,
+      executionId = context.executionId,
+      workflowSettings =
+        context.workflowSettings.copy(outputPortsNeedingStorage = outputPortsNeedingStorage),
+      warehouse = context.warehouse,
+      matchedResults = context.matchedResults,
+      physicalPlan = physicalPlan
+    )
+
   /**
     * Compiles a workflow to a physical plan, along with the schema propagation result and
     * errors (if any). An error of an operator is not thrown, so that the errors of all operators
@@ -444,8 +469,6 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
     // 3. expand the logical plan to the physical plan, and get the output ports that need storage
     val (physicalPlan, outputPortsNeedingStorage) =
       expandLogicalPlan(logicalPlan, locators, logicalPlanPojo.opsToViewResult, errorList)
-    context.workflowSettings =
-      context.workflowSettings.copy(outputPortsNeedingStorage = outputPortsNeedingStorage)
 
     // 4. collect the output schema for each logical op
     // even if an error is encountered during logical => physical expansion, we still want to
@@ -455,9 +478,15 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
 
     // map each error from OpId to WorkflowFatalError, and report them via logger
     val opIdToError = convertErrorListToWorkflowFatalErrorMap(logger, errorList.toList)
+    val completePlan = Option.when(errorList.isEmpty)(physicalPlan)
     WorkflowCompilationResult(
       logicalPlan = logicalPlan,
-      executionPlan = Option.when(errorList.isEmpty)(ExecutionPlan(context, physicalPlan)),
+      physicalPlan = completePlan,
+      executablePhysicalPlan = mode match {
+        case _: CompilationMode.Execution =>
+          completePlan.map(executable(_, outputPortsNeedingStorage))
+        case _: CompilationMode.Editing => None
+      },
       operatorIdToOutputSchemas = opIdToOutputSchema,
       operatorIdToError = VectorMap.from(
         logicalPlan.getTopologicalOpIds.asScala.flatMap(id => opIdToError.get(id).map(id -> _))

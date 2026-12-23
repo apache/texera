@@ -107,9 +107,13 @@ object TestUtils {
     val compiled = new WorkflowCompiler(context, mode)
       .compile(LogicalPlanPojo(operators, links, List(), List()))
     // As on a computing unit, the tests execute a plan that was serialized and deserialized.
-    val planJson = PhysicalPlanSerde.serialize(compiled.executionPlanOrThrow)
-    val executionPlan = WorkflowExecutionService.deserializePlan(planJson, context.cuid)
-    Workflow(executionPlan.context, compiled.logicalPlan, executionPlan.plan)
+    val planJson = PhysicalPlanSerde.serialize(compiled.executablePhysicalPlanOrThrow)
+    val plan = PhysicalPlanSerde.deserialize(planJson)
+    Workflow(
+      WorkflowExecutionService.contextOf(plan, context.cuid),
+      compiled.logicalPlan,
+      plan.physicalPlan
+    )
   }
 
   /**

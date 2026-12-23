@@ -23,8 +23,18 @@ import com.google.protobuf.timestamp.Timestamp
 import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.virtualidentity.{
+  ExecutionIdentity,
+  PhysicalOpIdentity,
+  WorkflowIdentity
+}
+import org.apache.texera.amber.core.workflow.{
+  CachedResult,
+  GlobalPortIdentity,
+  PortIdentity,
+  WorkflowContext,
+  WorkflowSettings
+}
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
@@ -393,11 +403,16 @@ class WorkflowExecutionServiceSpec
     text.textInput = "a\nb"
     val limit = new LimitOpDesc()
     limit.limit = 1
+    val savedText = GlobalPortIdentity(
+      PhysicalOpIdentity(text.operatorIdentifier, "main"),
+      PortIdentity()
+    )
     val context = new WorkflowContext(
       WorkflowIdentity(testWid.longValue()),
       ExecutionIdentity(testEid.longValue()),
       cuid = Some(testCuid),
-      warehouse = Some("my-warehouse")
+      warehouse = Some("my-warehouse"),
+      matchedResults = Map(savedText -> CachedResult(new URI("vfs:///saved-text"), Some(2L)))
     )
     val request = WorkflowExecuteRequest(
       executionName = "test",
@@ -446,18 +461,12 @@ class WorkflowExecutionServiceSpec
     workflow.context.executionId shouldBe context.executionId
     workflow.context.warehouse shouldBe context.warehouse
     workflow.context.cuid shouldBe context.cuid
+    workflow.context.matchedResults shouldBe context.matchedResults
     workflow.context.workflowSettings.dataTransferBatchSize shouldBe 137
     workflow.context.workflowSettings.outputPortsNeedingStorage
       .map(_.opId.logicalOpId) shouldBe Set(limit.operatorIdentifier)
-  }
-
-  "WorkflowExecutionService.deserializePlan" should "reject JSON that is not a plan" in {
-    the[IllegalArgumentException] thrownBy
-      WorkflowExecutionService.deserializePlan("{}", None) should have message
-      "The plan does not say which format version it is in."
-    the[IllegalArgumentException] thrownBy
-      WorkflowExecutionService.deserializePlan("""{"formatVersion": 2}""", None) should have message
-      "The plan is in format version 2, but only version 1 is supported."
+    // The service's own context stays what the user asked for.
+    context.workflowSettings shouldBe request.workflowSettings
   }
 
   "WorkflowExecutionService" should "shut the client down and unsubscribe every runtime service on teardown" in {

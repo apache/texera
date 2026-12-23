@@ -143,7 +143,7 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
       splitOut0,
       context.warehouse
     )
-    context.matchedResults = Map(splitOut0 -> CachedResult(savedUri, Some(4L)))
+    workflow.context.matchedResults = Map(splitOut0 -> CachedResult(savedUri, Some(4L)))
     val splitToA = workflow.physicalPlan.links
       .find(link => link.fromOpId == splitId && link.fromPortId == PortIdentity(0))
       .get
@@ -317,9 +317,9 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
         csvOut,
         Some("wh1")
       )
-    context.matchedResults = Map(csvOut -> CachedResult(cachedUri, Some(5L)))
+    workflow.context.matchedResults = Map(csvOut -> CachedResult(cachedUri, Some(5L)))
 
-    val scheduler = new WorkflowScheduler(context, COORDINATOR)
+    val scheduler = new WorkflowScheduler(workflow.context, COORDINATOR)
     scheduler.updateSchedule(workflow.physicalPlan)
     val levels = scheduler.getSchedule.levelSets
     assert(levels.keySet == Set(0, 1))
@@ -519,10 +519,9 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
   it should "read a saved port from storage even when its operator runs" in {
     // Split runs for B, whose input has no saved result, and A reads split's port 0 from its
     // saved result instead of waiting for Split. Nothing is skipped, so there is no skip level.
-    val context = pipelinedContext()
-    val (workflow, splitToA, savedUri) = buildSplitWorkflowWithSavedPort0(context)
+    val (workflow, splitToA, savedUri) = buildSplitWorkflowWithSavedPort0(pipelinedContext())
     val plan = workflow.physicalPlan
-    val scheduler = new WorkflowScheduler(context, COORDINATOR)
+    val scheduler = new WorkflowScheduler(workflow.context, COORDINATOR)
     scheduler.updateSchedule(plan)
     val regions = scheduler.getSchedule.getRegions
     assert(regions.forall(!_.skipped))
@@ -547,8 +546,8 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
     // The user views Split's results, so the run must store both of Split's ports. Split runs
     // for B, so this run stores its own port 0 result, which the user sees; A still reads the
     // saved copy of port 0.
-    val context = pipelinedContext()
-    val (workflow, splitToA, savedUri) = buildSplitWorkflowWithSavedPort0(context)
+    val (workflow, splitToA, savedUri) = buildSplitWorkflowWithSavedPort0(pipelinedContext())
+    val context = workflow.context
     val splitOut0 = GlobalPortIdentity(splitToA.fromOpId, splitToA.fromPortId)
     context.workflowSettings = context.workflowSettings.copy(
       outputPortsNeedingStorage = context.workflowSettings.outputPortsNeedingStorage ++
@@ -582,14 +581,14 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
     // A's own link list still names it: A has no input link in the region, so it counts as one
     // of the region's sources, and it starts first because its input port reads the saved
     // result.
-    val context = pipelinedContext()
-    val (workflow, splitToA, savedUri) = buildSplitWorkflowWithSavedPort0(context, withUnion = true)
+    val (workflow, splitToA, savedUri) =
+      buildSplitWorkflowWithSavedPort0(pipelinedContext(), withUnion = true)
     val plan = workflow.physicalPlan.setOperator(
       workflow.physicalPlan
         .getOperator(splitToA.toOpId)
         .withPartitionRequirement(List(Some(HashPartition(List("column-1")))))
     )
-    val scheduler = new WorkflowScheduler(context, COORDINATOR)
+    val scheduler = new WorkflowScheduler(workflow.context, COORDINATOR)
     scheduler.updateSchedule(plan)
     val regions = scheduler.getSchedule.getRegions
     assert(regions.size == 1)
@@ -665,9 +664,9 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       scanOut
     )
-    context.matchedResults = Map(scanOut -> CachedResult(savedUri, Some(6L)))
+    workflow.context.matchedResults = Map(scanOut -> CachedResult(savedUri, Some(6L)))
 
-    val scheduler = new WorkflowScheduler(context, COORDINATOR)
+    val scheduler = new WorkflowScheduler(workflow.context, COORDINATOR)
     scheduler.updateSchedule(plan)
     val levels = scheduler.getSchedule.levelSets
     assert(levels.size >= 3)

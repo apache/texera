@@ -39,12 +39,19 @@ import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName, 
 import org.apache.texera.amber.core.state.State
 import org.apache.texera.amber.core.storage.{RepositoryVersionResolver, ScanFileResolver}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
+import org.apache.texera.amber.core.virtualidentity.{
+  ExecutionIdentity,
+  PhysicalOpIdentity,
+  WorkflowIdentity
+}
 import org.apache.texera.amber.core.workflow.{
+  CachedResult,
+  ExecutablePhysicalPlan,
   ExecutionMode,
   GlobalPortIdentity,
   InputPort,
   OutputPort,
+  PhysicalPlan,
   PhysicalPlanRoundTrip,
   PortIdentity,
   RepositoryMounts,
@@ -77,6 +84,7 @@ import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.decoderExpression
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
+import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import scala.reflect.{ClassTag, classTag}
 
@@ -108,12 +116,23 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     new WorkflowCompiler(context, mode) {
       override def compile(logicalPlanPojo: LogicalPlanPojo): WorkflowCompilationResult = {
         val result = super.compile(logicalPlanPojo)
-        result.executionPlan
-          .filter(_.plan.operators.nonEmpty)
+        result.physicalPlan
+          .filter(_.operators.nonEmpty)
+          .map(plan => result.executablePhysicalPlan.getOrElse(executable(plan, context)))
           .foreach(PhysicalPlanRoundTrip.assertRoundTrips)
         result
       }
     }
+
+  private def executable(plan: PhysicalPlan, context: WorkflowContext): ExecutablePhysicalPlan =
+    ExecutablePhysicalPlan(
+      context.workflowId,
+      context.executionId,
+      context.workflowSettings,
+      context.warehouse,
+      context.matchedResults,
+      plan
+    )
 
   // The scan sources here read fixture files on the local disk.
   private def newCompiler(): WorkflowCompiler = newCompiler(TestOperators.fixtureFileResolver)
@@ -962,13 +981,13 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   // the opsToViewResult-additive paths, and that internal ports are filtered.
 
   private def storedPorts(result: WorkflowCompilationResult): Set[GlobalPortIdentity] =
-    result.executionPlanOrThrow.context.workflowSettings.outputPortsNeedingStorage
+    result.executablePhysicalPlanOrThrow.workflowSettings.outputPortsNeedingStorage
 
   "WorkflowCompiler" should "mark the terminal op's output port as needing storage" in {
     val csv = TestOperators.smallCsvScanOpDesc()
     val keyword = TestOperators.keywordSearchOpDesc("Region", "Asia")
 
-    val result = newCompiler().compile(
+    val result = compilerForExecution().compile(
       pojo(
         List(csv, keyword),
         List(
@@ -997,7 +1016,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = TestOperators.smallCsvScanOpDesc()
     val keyword = TestOperators.keywordSearchOpDesc("Region", "Asia")
 
-    val result = newCompiler().compile(
+    val result = compilerForExecution().compile(
       pojo(
         List(csv, keyword),
         List(
@@ -1026,7 +1045,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "treat a single source op as terminal and mark its output port for storage" in {
     val csv = TestOperators.smallCsvScanOpDesc()
 
-    val result = newCompiler().compile(pojo(List(csv), List.empty))
+    val result = compilerForExecution().compile(pojo(List(csv), List.empty))
 
     val storage = storedPorts(result)
     assert(
@@ -1069,27 +1088,48 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   "WorkflowCompiler for an execution" should
-    "make the plan of its context, whose settings say which results are kept" in {
+    "make a plan of its context, whose settings also say which results are kept" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val proj = projectOp(List("Region", "Total Profit"))
+    def outputOf(operator: LogicalOp): GlobalPortIdentity =
+      GlobalPortIdentity(PhysicalOpIdentity(operator.operatorIdentifier, "main"), PortIdentity(0))
+    val settings = WorkflowSettings(7, ExecutionMode.MATERIALIZED)
+    val matchedResults =
+      Map(outputOf(csv) -> CachedResult(new URI("vfs:///saved-result"), Some(100L)))
     val context = new WorkflowContext(
-      workflowSettings = WorkflowSettings(7, ExecutionMode.MATERIALIZED),
-      warehouse = Some("my-warehouse")
+      WorkflowIdentity(5),
+      ExecutionIdentity(6),
+      settings,
+      warehouse = Some("my-warehouse"),
+      matchedResults = matchedResults
     )
 
-    val plan = compilerForExecution(context = context)
+    val result = compilerForExecution(context = context)
       .compile(pojo(List(csv, proj), List(linked(csv, proj))))
-      .executionPlanOrThrow
 
-    assert(plan.context eq context)
-    val projection = plan.plan.getPhysicalOpsOfLogicalOp(proj.operatorIdentifier).head
     assert(
-      context.workflowSettings == WorkflowSettings(
-        7,
-        ExecutionMode.MATERIALIZED,
-        Set(GlobalPortIdentity(projection.id, PortIdentity(0)))
+      result.executablePhysicalPlanOrThrow == ExecutablePhysicalPlan(
+        WorkflowIdentity(5),
+        ExecutionIdentity(6),
+        settings.copy(outputPortsNeedingStorage = Set(outputOf(proj))),
+        Some("my-warehouse"),
+        matchedResults,
+        result.physicalPlan.get
       )
     )
+    assert(context.workflowSettings == settings, "the compiler changed the context it was given")
+  }
+
+  it should "be the only one that makes a plan to execute" in {
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+    val udf = udfReading(datasetPath)
+
+    val edited = newCompiler().compile(pojo(List(csv, udf), List(linked(csv, udf))))
+
+    assert(edited.operatorIdToError.isEmpty)
+    assert(edited.physicalPlan.isDefined)
+    assert(edited.executablePhysicalPlan.isEmpty)
+    assertThrows[IllegalStateException](edited.executablePhysicalPlanOrThrow)
   }
 
   it should "name the repositories of the datasets and models that a UDF reads" in {
@@ -1121,7 +1161,8 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
     assert(result.operatorIdToError.keySet == Set(udf.operatorIdentifier))
     assert(result.operatorIdToError(udf.operatorIdentifier).message.contains(datasetPath))
-    assert(result.executionPlan.isEmpty)
+    assert(result.physicalPlan.isEmpty)
+    assert(result.executablePhysicalPlan.isEmpty)
   }
 
   it should "find the errors of all operators, the cause of a chain of errors first" in {
@@ -1162,7 +1203,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     }
     assert(result.operatorIdToError.size == failing.size + 3)
 
-    val failure = intercept[WorkflowCompilationException](result.executionPlanOrThrow)
+    val failure = intercept[WorkflowCompilationException](result.executablePhysicalPlanOrThrow)
     assert(failure.operatorErrors == result.operatorIdToError)
     assert(
       failure.getMessage.linesIterator.toList.head == "The workflow does not compile." &&
@@ -1176,7 +1217,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val sort = sortOp("Region" -> SortPreference.DESC)
     val result = compilerForExecution().compile(pojo(List(csv, sort), List(linked(csv, sort))))
     assert(result.operatorIdToError.isEmpty)
-    assert(result.executionPlan.isDefined)
+    assert(result.executablePhysicalPlan.isDefined)
   }
 
   // -------------------- loop-variable references --------------------

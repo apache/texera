@@ -22,7 +22,11 @@ package org.apache.texera.web.service
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
-import org.apache.texera.amber.core.workflow.{ExecutionPlan, PhysicalPlanSerde, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{
+  ExecutablePhysicalPlan,
+  PhysicalPlanSerde,
+  WorkflowContext
+}
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
@@ -55,15 +59,21 @@ object WorkflowExecutionService {
   }
 
   /**
-    * Deserializes a plan for this computing unit to execute. A serialized plan is not made for a
-    * particular unit, so the unit adds its own id, which its Python environments are found by.
-    *
-    * @throws IllegalArgumentException if `json` is not a plan that this version can execute
+    * The context that a computing unit executes `plan` in. The plan is not made for a particular
+    * unit, so the unit adds its own id, which its Python environments are found by.
     */
-  def deserializePlan(json: String, computingUnitId: Option[Int]): ExecutionPlan = {
-    val executionPlan = PhysicalPlanSerde.deserialize(json)
-    executionPlan.context.cuid = computingUnitId
-    executionPlan
+  def contextOf(plan: ExecutablePhysicalPlan, computingUnitId: Option[Int]): WorkflowContext = {
+    // A pattern, so that a new field of the plan fails to compile until it is passed on here.
+    val ExecutablePhysicalPlan(workflowId, executionId, settings, warehouse, matchedResults, _) =
+      plan
+    new WorkflowContext(
+      workflowId,
+      executionId,
+      settings,
+      computingUnitId,
+      warehouse,
+      matchedResults
+    )
   }
 }
 
@@ -134,11 +144,15 @@ class WorkflowExecutionService(
         workflowContext,
         CompilationMode.Execution(FileResolver.forUser(uid), repositoryVersionResolver)
       ).compile(request.logicalPlan)
-      val planJson = PhysicalPlanSerde.serialize(compiled.executionPlanOrThrow)
+      val planJson = PhysicalPlanSerde.serialize(compiled.executablePhysicalPlanOrThrow)
       // The engine executes the deserialized plan, and not the one that was compiled, so that a
       // service can later compile the plan and send it here (#5012).
-      val executionPlan = WorkflowExecutionService.deserializePlan(planJson, workflowContext.cuid)
-      workflow = Workflow(executionPlan.context, compiled.logicalPlan, executionPlan.plan)
+      val plan = PhysicalPlanSerde.deserialize(planJson)
+      workflow = Workflow(
+        WorkflowExecutionService.contextOf(plan, workflowContext.cuid),
+        compiled.logicalPlan,
+        plan.physicalPlan
+      )
     } catch {
       case err: Throwable =>
         // stop here: `workflow` is still null, so falling through would NPE

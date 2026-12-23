@@ -36,7 +36,7 @@ object CompilationMode {
   /**
     * The workflow is being edited: the compiler returns the schemas and the errors of its
     * operators. This runs on every edit, so only the file names of scan sources are resolved,
-    * and the plan is not meant to be executed.
+    * and the compiler makes no plan that can be executed.
     */
   final case class Editing(fileResolver: ScanFileResolver) extends CompilationMode
 

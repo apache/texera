@@ -32,10 +32,10 @@ object PhysicalPlanRoundTrip extends Assertions {
     *
     * @return the plan's JSON
     */
-  def assertRoundTrips(executionPlan: ExecutionPlan): String = {
-    val json = PhysicalPlanSerde.serialize(executionPlan)
+  def assertRoundTrips(plan: ExecutablePhysicalPlan): String = {
+    val json = PhysicalPlanSerde.serialize(plan)
     val deserialized = PhysicalPlanSerde.deserialize(json)
-    assertSame(executionPlan, deserialized)
+    assertSame(plan, deserialized)
     assert(
       PhysicalPlanSerde.serialize(deserialized) == json,
       "the deserialized plan serializes to other JSON"
@@ -44,19 +44,16 @@ object PhysicalPlanRoundTrip extends Assertions {
   }
 
   /**
-    * Fails unless `deserialized` is `original`, but for what is not serialized: the computing unit,
-    * and the functions that derived the schemas.
+    * Fails unless `deserialized` is `original`, but for the functions that derived the schemas,
+    * which are not serialized.
     */
-  def assertSame(original: ExecutionPlan, deserialized: ExecutionPlan): Unit = {
-    assert(deserialized.context.workflowId == original.context.workflowId)
-    assert(deserialized.context.executionId == original.context.executionId)
-    assert(deserialized.context.workflowSettings == original.context.workflowSettings)
-    assert(deserialized.context.warehouse == original.context.warehouse)
-    assert(deserialized.context.matchedResults == original.context.matchedResults)
-    assert(deserialized.plan.links == original.plan.links)
-    assert(deserialized.plan.operators.map(_.id) == original.plan.operators.map(_.id))
-    original.plan.operators.foreach { op =>
-      val deserializedOp = deserialized.plan.getOperator(op.id)
+  def assertSame(original: ExecutablePhysicalPlan, deserialized: ExecutablePhysicalPlan): Unit = {
+    assert(deserialized.copy(physicalPlan = original.physicalPlan) == original)
+    val (plan, deserializedPlan) = (original.physicalPlan, deserialized.physicalPlan)
+    assert(deserializedPlan.links == plan.links)
+    assert(deserializedPlan.operators.map(_.id) == plan.operators.map(_.id))
+    plan.operators.foreach { op =>
+      val deserializedOp = deserializedPlan.getOperator(op.id)
       assert(deserializedOp.copy(propagateSchema = op.propagateSchema) == op)
       // Maps and attributes also equal those in another order, or with names in another case.
       assert(portsOf(deserializedOp) == portsOf(op))

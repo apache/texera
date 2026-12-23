@@ -92,21 +92,18 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       links.toSet
     )
 
-  private def context(
-      settings: WorkflowSettings = WorkflowSettings(400, ExecutionMode.PIPELINED),
-      warehouse: Option[String] = None,
-      matchedResults: Map[GlobalPortIdentity, CachedResult] = Map.empty
-  ): WorkflowContext =
-    new WorkflowContext(
+  private def executable(plan: PhysicalPlan): ExecutablePhysicalPlan =
+    ExecutablePhysicalPlan(
       workflowId,
       executionId,
-      settings,
-      warehouse = warehouse,
-      matchedResults = matchedResults
+      WorkflowSettings(400, ExecutionMode.PIPELINED),
+      warehouse = None,
+      matchedResults = Map.empty,
+      plan
     )
 
-  private def planOf(operators: PhysicalOp*): ExecutionPlan =
-    ExecutionPlan(context(), PhysicalPlan(operators.toSet, Set.empty))
+  private def planOf(operators: PhysicalOp*): ExecutablePhysicalPlan =
+    executable(PhysicalPlan(operators.toSet, Set.empty))
 
   /** The result of `port` that an earlier execution saved. */
   private def savedResult(port: GlobalPortIdentity, tupleCount: Option[Long]): CachedResult =
@@ -171,18 +168,18 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
   )
   private val scanOutput = GlobalPortIdentity(scan.id, port0)
   private val udfOutput = GlobalPortIdentity(udf.id, port0)
-  private val fullPlan = ExecutionPlan(
-    context(
-      WorkflowSettings(
-        100,
-        ExecutionMode.MATERIALIZED,
-        Set(udfOutput, GlobalPortIdentity(globalAgg.id, port0))
-      ),
-      warehouse = Some("my-warehouse"),
-      matchedResults = Map(
-        udfOutput -> savedResult(udfOutput, None),
-        scanOutput -> savedResult(scanOutput, Some(1234L))
-      )
+  private val fullPlan = ExecutablePhysicalPlan(
+    workflowId,
+    executionId,
+    WorkflowSettings(
+      100,
+      ExecutionMode.MATERIALIZED,
+      Set(udfOutput, GlobalPortIdentity(globalAgg.id, port0))
+    ),
+    warehouse = Some("my-warehouse"),
+    matchedResults = Map(
+      udfOutput -> savedResult(udfOutput, None),
+      scanOutput -> savedResult(scanOutput, Some(1234L))
     ),
     linked(Seq(scan, udf, localAgg, globalAgg), links)
   )
@@ -194,7 +191,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
 
   // A new field fails here until the plan above sets it, and then above until PhysicalPlanSerde
   // serializes it.
-  it should "know every field of an operator, the settings and the context" in {
+  it should "know every field of an operator and the settings, and what else the engine reads" in {
     def fieldsAtDefault(default: Product, values: Iterable[Product]): Set[String] =
       default.productElementNames.zipWithIndex.collect {
         case (name, i) if values.forall(_.productElement(i) == default.productElement(i)) => name
@@ -207,22 +204,19 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     )
     val hint = "The format has no field for it, or the plan of this spec does not set it."
     assert(
-      fieldsAtDefault(bareOp, fullPlan.plan.operators) == Set("propagateSchema"),
+      fieldsAtDefault(bareOp, fullPlan.physicalPlan.operators) == Set("propagateSchema"),
       hint
     )
     assert(
-      fieldsAtDefault(WorkflowSettings(), Seq(fullPlan.context.workflowSettings)).isEmpty,
+      fieldsAtDefault(WorkflowSettings(), Seq(fullPlan.workflowSettings)).isEmpty,
       hint
     )
+    // The computing unit makes the context of the engine from the plan, and adds its own id.
     val contextFields = classOf[WorkflowContext].getDeclaredFields.filterNot(_.isSynthetic)
-    contextFields.foreach(_.setAccessible(true))
-    // The computing unit is the one that reads the plan.
     assert(
-      contextFields
-        .filter(field => field.get(fullPlan.context) == field.get(new WorkflowContext()))
-        .map(_.getName)
-        .toSet == Set("cuid"),
-      hint
+      contextFields.map(_.getName).toSet - "cuid" ==
+        fullPlan.productElementNames.toSet - "physicalPlan",
+      "The plan does not have what a new field of the context holds."
     )
   }
 
@@ -289,20 +283,16 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     ExecutionMode.values.foreach(mode =>
       Seq(None, Some("my-warehouse")).foreach(warehouse =>
         assertRoundTrips(
-          planOf(operator("op")).copy(context = context(WorkflowSettings(1, mode), warehouse))
+          planOf(operator("op"))
+            .copy(workflowSettings = WorkflowSettings(1, mode), warehouse = warehouse)
         )
       )
     )
     val (largestWorkflow, largestExecution) =
       (WorkflowIdentity(Long.MaxValue), ExecutionIdentity(Long.MaxValue))
     assertRoundTrips(
-      ExecutionPlan(
-        new WorkflowContext(largestWorkflow, largestExecution),
-        PhysicalPlan(
-          Set(operator("op").copy(workflowId = largestWorkflow, executionId = largestExecution)),
-          Set.empty
-        )
-      )
+      planOf(operator("op").copy(workflowId = largestWorkflow, executionId = largestExecution))
+        .copy(workflowId = largestWorkflow, executionId = largestExecution)
     )
   }
 
@@ -314,8 +304,8 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     val ports = Seq(GlobalPortIdentity(op.id, port0), GlobalPortIdentity(op.id, internalPort))
     Seq(None, Some(0L), Some(Long.MaxValue)).foreach(tupleCount =>
       assertRoundTrips(
-        planOf(op).copy(context =
-          context(matchedResults = ports.map(port => port -> savedResult(port, tupleCount)).toMap)
+        planOf(op).copy(matchedResults =
+          ports.map(port => port -> savedResult(port, tupleCount)).toMap
         )
       )
     )
@@ -344,7 +334,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     val links = chain.zip(filters).map {
       case (from, to) => PhysicalLink(from.id, port0, to.id, port0)
     }
-    val json = assertRoundTrips(ExecutionPlan(context(), linked(chain, links)))
+    val json = assertRoundTrips(executable(linked(chain, links)))
     assert(PhysicalPlanSerde.fromJson(json).schemas.size == 1)
   }
 
@@ -368,7 +358,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       source <- sources.reverse
     } yield PhysicalLink(source.id, port0, sink.id, port)
     val plan = linked(sources ++ sinks, links)
-    assertRoundTrips(ExecutionPlan(context(), plan))
+    assertRoundTrips(executable(plan))
     assert(plan.getOperator(sinks.head.id).inputPorts.keys.toList == List(port1, port0))
     assert(
       plan.getOperator(sinks.head.id).inputPorts(port1)._2.map(_.fromOpId.logicalOpId.id) ==
@@ -379,17 +369,12 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
   it should "serialize a plan to the same JSON, in whatever order its sets are" in {
     // Each copy derives schemas with a function of its own, so that sets of them differ in order.
     val texts = (1 to 5).map { i =>
-      val plan = fullPlan.plan.copy(operators =
-        fullPlan.plan.operators.map(op =>
-          op.withPropagateSchema(SchemaPropagationFunc(schemas => { i.hashCode; schemas }))
-        )
+      val operators = fullPlan.physicalPlan.operators.map(op =>
+        op.withPropagateSchema(SchemaPropagationFunc(schemas => { i.hashCode; schemas }))
       )
       val more = ('a' to 'f').map(name => operator(name.toString))
-      PhysicalPlanSerde.toJson(
-        PhysicalPlanSerde.toProto(
-          ExecutionPlan(fullPlan.context, plan.copy(operators = more.toSet ++ plan.operators))
-        )
-      )
+      val plan = fullPlan.physicalPlan.copy(operators = more.toSet ++ operators)
+      PhysicalPlanSerde.serialize(fullPlan.copy(physicalPlan = plan))
     }
     assert(texts.distinct.size == 1)
   }
@@ -400,18 +385,25 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
 
   it should "serialize a link once that a port lists twice" in {
     val link = links.head
-    val twice = fullPlan.plan.setOperator(fullPlan.plan.getOperator(udf.id).addInputLink(link))
+    val plan = fullPlan.physicalPlan
+    val twice = plan.setOperator(plan.getOperator(udf.id).addInputLink(link))
     val deserialized = PhysicalPlanSerde.fromProto(
-      PhysicalPlanSerde.toProto(ExecutionPlan(fullPlan.context, twice))
+      PhysicalPlanSerde.toProto(fullPlan.copy(physicalPlan = twice))
     )
     assertSame(fullPlan, deserialized)
   }
 
   // ----- a deserialized plan -----
 
+  it should "deserialize the same JSON to equal plans" in {
+    val plans = Seq.fill(2)(PhysicalPlanSerde.deserialize(fullJson))
+    assert(plans.head == plans.last)
+    assert(plans.toSet.size == 1)
+  }
+
   it should "not derive schemas again in a deserialized plan" in {
-    val deserialized = PhysicalPlanSerde.fromProto(PhysicalPlanSerde.fromJson(fullJson)).plan
-    deserialized.operators.foreach { op =>
+    val deserialized = PhysicalPlanSerde.fromProto(PhysicalPlanSerde.fromJson(fullJson))
+    deserialized.physicalPlan.operators.foreach { op =>
       val derived = op.propagateSchema()
       assert(derived.outputPorts.values.forall(_._3.isLeft))
     }

@@ -29,7 +29,11 @@ import org.apache.texera.amber.core.physicalplan.SerializedPhysicalOp.{
 }
 import org.apache.texera.amber.core.physicalplan._
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.PhysicalOpIdentity
+import org.apache.texera.amber.core.virtualidentity.{
+  ExecutionIdentity,
+  PhysicalOpIdentity,
+  WorkflowIdentity
+}
 import org.jgrapht.graph.{DefaultEdge, DirectedAcyclicGraph}
 import org.jgrapht.traverse.TopologicalOrderIterator
 import org.json4s.jackson.JsonMethods
@@ -87,12 +91,12 @@ object PhysicalPlanSerde {
   private val quotedValue = raw"(?s)\(?J[A-Z]\w+\(.*\)|(?<=(int\d\d|numeric) value: ).*".r
 
   /**
-    * The JSON of `executionPlan`.
+    * The JSON of `plan`.
     *
     * @throws IllegalArgumentException if the plan is not complete (see [[toProto]]), or its JSON
     *                                  has more than [[MaxPlanBytes]] bytes
     */
-  def serialize(executionPlan: ExecutionPlan): String = toJson(toProto(executionPlan))
+  def serialize(plan: ExecutablePhysicalPlan): String = toJson(toProto(plan))
 
   /**
     * The plan that `json` holds.
@@ -100,7 +104,7 @@ object PhysicalPlanSerde {
     * @throws IllegalArgumentException if `json` is not a plan in version [[FormatVersion]] of the
     *                                  format, or the plan is incomplete or contradicts itself
     */
-  def deserialize(json: String): ExecutionPlan = fromProto(fromJson(json))
+  def deserialize(json: String): ExecutablePhysicalPlan = fromProto(fromJson(json))
 
   /** `serialized` as JSON. */
   def toJson(serialized: SerializedPhysicalPlan): String = {
@@ -144,27 +148,26 @@ object PhysicalPlanSerde {
   // ----- to protobuf -----
 
   /**
-    * The message of `executionPlan`.
+    * The message of `plan`.
     *
     * @throws IllegalArgumentException if the plan is not complete: a port has no schema, or an
     *                                  operator lacks an attribute to partition on
     */
-  def toProto(executionPlan: ExecutionPlan): SerializedPhysicalPlan = {
-    val ExecutionPlan(context, plan) = executionPlan
+  def toProto(plan: ExecutablePhysicalPlan): SerializedPhysicalPlan = {
     val schemas = mutable.LinkedHashMap.empty[SerializedSchema, Int]
-    val operators = plan.operators.toSeq
+    val operators = plan.physicalPlan.operators.toSeq
       .sortBy(_.id.toProtoString)
-      .map(operatorToProto(context, schema => schemas.getOrElseUpdate(schema, schemas.size)))
+      .map(operatorToProto(plan, schema => schemas.getOrElseUpdate(schema, schemas.size)))
     SerializedPhysicalPlan(
       formatVersion = FormatVersion,
-      workflowId = Some(context.workflowId),
-      executionId = Some(context.executionId),
-      settings = Some(settingsToProto(context.workflowSettings)),
-      warehouse = context.warehouse,
+      workflowId = Some(plan.workflowId),
+      executionId = Some(plan.executionId),
+      settings = Some(settingsToProto(plan.workflowSettings)),
+      warehouse = plan.warehouse,
       schemas = schemas.keys.toSeq,
       operators = operators,
-      links = linksInPortOrder(plan),
-      matchedResults = context.matchedResults.toSeq
+      links = linksInPortOrder(plan.physicalPlan),
+      matchedResults = plan.matchedResults.toSeq
         .sortBy { case (port, _) => port.toProtoString }
         .map {
           case (port, CachedResult(storageUri, tupleCount)) =>
@@ -183,11 +186,11 @@ object PhysicalPlanSerde {
     )
 
   /** @param positionOf where a schema is in the plan's list of schemas */
-  private def operatorToProto(context: WorkflowContext, positionOf: SerializedSchema => Int)(
+  private def operatorToProto(plan: ExecutablePhysicalPlan, positionOf: SerializedSchema => Int)(
       op: PhysicalOp
   ): SerializedPhysicalOp = {
     val name = show(op.id)
-    if (op.workflowId != context.workflowId || op.executionId != context.executionId) {
+    if (op.workflowId != plan.workflowId || op.executionId != plan.executionId) {
       reject(s"Operator $name belongs to another execution than the plan.")
     }
     SerializedPhysicalOp(
@@ -283,28 +286,32 @@ object PhysicalPlanSerde {
     *
     * @throws IllegalArgumentException if the plan is incomplete or contradicts itself
     */
-  def fromProto(serialized: SerializedPhysicalPlan): ExecutionPlan = {
+  def fromProto(serialized: SerializedPhysicalPlan): ExecutablePhysicalPlan = {
+    val workflowId = needed(serialized.workflowId, "id of its workflow")
+    val executionId = needed(serialized.executionId, "id of its execution")
     val matchedResults = serialized.matchedResults.map(matchedResultFromProto)
     requireOnce(matchedResults.map(_._1))(port => s"saved result of the ${show(port)}")
-    val context = new WorkflowContext(
-      workflowId = needed(serialized.workflowId, "id of its workflow"),
-      executionId = needed(serialized.executionId, "id of its execution"),
-      workflowSettings = settingsFromProto(needed(serialized.settings, "settings")),
-      warehouse = serialized.warehouse,
-      matchedResults = matchedResults.toMap
-    )
     if (serialized.operators.isEmpty) reject("The plan has no operators.")
     val schemas = serialized.schemas.map(schemaFromProto)
-    val operators = serialized.operators.map(operatorFromProto(context, serialized.links, schemas))
+    val operators = serialized.operators.map(
+      operatorFromProto(workflowId, executionId, serialized.links, schemas)
+    )
     requireOnce(operators.map(_.id))(id => s"operator ${show(id)}")
     requireOnce(serialized.links)(link => s"link ${show(link)}")
-    val plan = PhysicalPlan(operators.toSet, serialized.links.toSet)
-    requireConsistentPorts(plan, context)
-    try plan.dag
+    val plan = ExecutablePhysicalPlan(
+      workflowId = workflowId,
+      executionId = executionId,
+      workflowSettings = settingsFromProto(needed(serialized.settings, "settings")),
+      warehouse = serialized.warehouse,
+      matchedResults = matchedResults.toMap,
+      physicalPlan = PhysicalPlan(operators.toSet, serialized.links.toSet)
+    )
+    requireConsistentPorts(plan)
+    try plan.physicalPlan.dag
     catch {
       case e: IllegalArgumentException => reject("The links of the plan form a cycle.", e)
     }
-    ExecutionPlan(context, plan)
+    plan
   }
 
   private def settingsFromProto(serialized: SerializedWorkflowSettings): WorkflowSettings = {
@@ -334,7 +341,8 @@ object PhysicalPlanSerde {
   }
 
   private def operatorFromProto(
-      context: WorkflowContext,
+      workflowId: WorkflowIdentity,
+      executionId: ExecutionIdentity,
       links: Seq[PhysicalLink],
       schemas: Seq[Schema]
   )(serialized: SerializedPhysicalOp): PhysicalOp = {
@@ -366,8 +374,8 @@ object PhysicalPlanSerde {
     requireOnce(outputPorts.map(_._1))(port => s"output port ${show(port)} of operator $name")
     PhysicalOp(
       id = id,
-      workflowId = context.workflowId,
-      executionId = context.executionId,
+      workflowId = workflowId,
+      executionId = executionId,
       opExecInitInfo = serialized.opExecInitInfo,
       parallelizable = serialized.parallelizable,
       locationPreference = serialized.locationPreference match {
@@ -435,15 +443,14 @@ object PhysicalPlanSerde {
     * Fails unless the plan has every port that it names, the kept results and the saved ones are of
     * output ports, and every input port gets its tuples from an output port with the same schema.
     */
-  private def requireConsistentPorts(plan: PhysicalPlan, context: WorkflowContext): Unit = {
-    val inputs = plan.operators.flatMap(op =>
-      op.inputPorts.keySet.map(GlobalPortIdentity(op.id, _, input = true))
-    )
-    val outputs =
-      plan.operators.flatMap(op => op.outputPorts.keySet.map(GlobalPortIdentity(op.id, _)))
-    val linkedInputs = plan.links.map(l => GlobalPortIdentity(l.toOpId, l.toPortId, input = true))
-    val linkedOutputs = plan.links.map(l => GlobalPortIdentity(l.fromOpId, l.fromPortId))
-    val awaited = plan.operators.flatMap(op =>
+  private def requireConsistentPorts(plan: ExecutablePhysicalPlan): Unit = {
+    val PhysicalPlan(operators, links) = plan.physicalPlan
+    val inputs =
+      operators.flatMap(op => op.inputPorts.keySet.map(GlobalPortIdentity(op.id, _, input = true)))
+    val outputs = operators.flatMap(op => op.outputPorts.keySet.map(GlobalPortIdentity(op.id, _)))
+    val linkedInputs = links.map(l => GlobalPortIdentity(l.toOpId, l.toPortId, input = true))
+    val linkedOutputs = links.map(l => GlobalPortIdentity(l.fromOpId, l.fromPortId))
+    val awaited = operators.flatMap(op =>
       op.inputPorts.values
         .flatMap(_._1.dependencies)
         .map(GlobalPortIdentity(op.id, _, input = true))
@@ -454,16 +461,16 @@ object PhysicalPlanSerde {
     requireNone(linkedInputs ++ awaited ++ linkedOutputs -- inputs -- outputs)(port =>
       s"The plan names the $port, but has no such port."
     )
-    requireNone(context.workflowSettings.outputPortsNeedingStorage -- outputs)(port =>
+    requireNone(plan.workflowSettings.outputPortsNeedingStorage -- outputs)(port =>
       s"The plan keeps the results of the $port, which is not an output port of it."
     )
-    requireNone(context.matchedResults.keySet -- outputs)(port =>
+    requireNone(plan.matchedResults.keySet -- outputs)(port =>
       s"The plan has a saved result of the $port, which is not an output port of it."
     )
     requireNone(inputs -- linkedInputs)(port => s"The plan has no link to the $port.")
-    plan.links.foreach { link =>
-      val (_, _, sent) = plan.getOperator(link.fromOpId).outputPorts(link.fromPortId)
-      val (_, _, received) = plan.getOperator(link.toOpId).inputPorts(link.toPortId)
+    links.foreach { link =>
+      val (_, _, sent) = plan.physicalPlan.getOperator(link.fromOpId).outputPorts(link.fromPortId)
+      val (_, _, received) = plan.physicalPlan.getOperator(link.toOpId).inputPorts(link.toPortId)
       if (sent != received) reject(s"The ports of the link ${show(link)} have different schemas.")
     }
   }
