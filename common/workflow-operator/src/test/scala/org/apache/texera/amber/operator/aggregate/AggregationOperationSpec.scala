@@ -289,6 +289,7 @@ class AggregationOperationSpec extends AnyFlatSpec {
     assert(agg.finalAgg(allNull) == null)
   }
 
+<<<<<<< HEAD
   // --- merge: the partial-combination lambda of each aggregation --------------
 
   // `AggregateOpSpec` drives init/iterate/finalAgg for every aggregation but only
@@ -303,6 +304,22 @@ class AggregationOperationSpec extends AnyFlatSpec {
       values: Seq[AnyRef]
   ): Object =
     agg.finalAgg(values.map(v => tupleOf("v", t, v)).foldLeft(agg.init())(agg.iterate))
+=======
+  "MAX over a TIMESTAMP column" should "return the latest value when every value is before 1970" in {
+    val birthdays =
+      Seq(Timestamp.valueOf("1950-03-01 00:00:00"), Timestamp.valueOf("1965-07-12 00:00:00"))
+    assert(
+      runSingleAttrAgg(AggregationFunction.MAX, "v", AttributeType.TIMESTAMP, birthdays) ==
+        Timestamp.valueOf("1965-07-12 00:00:00")
+    )
+  }
+
+  it should "return null when every value is null" in {
+    assert(
+      runSingleAttrAgg(AggregationFunction.MAX, "v", AttributeType.TIMESTAMP, Seq(null)) == null
+    )
+  }
+>>>>>>> 25b38f028 (fix(workflow-operator): let Aggregate's max return timestamps before 1970 (#9772))
 
   "SUM aggregation merge" should "add two partials, matching a single-pass SUM" in {
     val agg = op(AggregationFunction.SUM).getAggFunc(AttributeType.LONG)
