@@ -19,27 +19,37 @@
 
 package org.apache.texera.amber.core.workflow
 
-import org.apache.texera.amber.core.workflow.PartitionRule.{Fixed, FirstInput, KeepKeyedInput}
+import org.apache.texera.amber.core.workflow.PartitionRule.{Fixed, SameAsInput}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class PartitionRuleSpec extends AnyFlatSpec {
 
-  private val hashOnK = HashPartition(List("k"))
-  private val rangeOnK = new RangePartition(List("k"), 0L, 100L)
-  private val emptyHash = HashPartition(List.empty)
-  // RangePartition.apply turns an empty key list into UnknownPartition, so `new` is the only
-  // way to build the empty range a rule can still be handed.
-  private val emptyRange = new RangePartition(List.empty, 0L, 100L)
-  private val unkeyed: List[PartitionInfo] =
-    List(SinglePartition(), OneToOnePartition(), BroadcastPartition(), UnknownPartition())
-  private val everyKind: List[PartitionInfo] =
-    hashOnK :: rangeOnK :: emptyHash :: emptyRange :: unkeyed
+  private val everyKind: List[PartitionInfo] = List(
+    HashPartition(List("k")),
+    HashPartition(),
+    new RangePartition(List("k"), 0L, 100L),
+    SinglePartition(),
+    OneToOnePartition(),
+    BroadcastPartition(),
+    UnknownPartition()
+  )
 
-  "PartitionRule.FirstInput" should "partition the output like the head of its inputs" in {
-    everyKind.foreach { input =>
-      assert(FirstInput.outputPartition(List(input)) == input)
-      assert(FirstInput.outputPartition(List(input, SinglePartition())) == input)
+  "PartitionRule.SameAsInput" should "partition the output like the one input" in {
+    everyKind.foreach(input => assert(SameAsInput.outputPartition(List(input)) == input))
+  }
+
+  it should "not say how the output of several inputs is partitioned, whatever their order is" in {
+    for {
+      first <- everyKind
+      second <- everyKind
+    } {
+      assert(SameAsInput.outputPartition(List(first, second)) == UnknownPartition())
+      assert(SameAsInput.outputPartition(List(first, second, first)) == UnknownPartition())
     }
+  }
+
+  it should "not say how the output of no input is partitioned" in {
+    assert(SameAsInput.outputPartition(List.empty) == UnknownPartition())
   }
 
   "PartitionRule.Fixed" should "give its own partitioning whatever the inputs are" in {
@@ -49,31 +59,7 @@ class PartitionRuleSpec extends AnyFlatSpec {
     }
   }
 
-  "PartitionRule.KeepKeyedInput" should "keep a hash or range partitioning that names columns" in {
-    assert(KeepKeyedInput.outputPartition(List(hashOnK)) == hashOnK)
-    assert(KeepKeyedInput.outputPartition(List(rangeOnK)) == rangeOnK)
-  }
-
-  it should "make a hash or range partitioning that names no column unknown" in {
-    assert(KeepKeyedInput.outputPartition(List(emptyHash)) == UnknownPartition())
-    assert(KeepKeyedInput.outputPartition(List(emptyRange)) == UnknownPartition())
-  }
-
-  it should "pass on any partitioning that is neither hash nor range" in {
-    unkeyed.foreach(input => assert(KeepKeyedInput.outputPartition(List(input)) == input))
-  }
-
-  it should "look at the head of its inputs only" in {
-    assert(KeepKeyedInput.outputPartition(List(SinglePartition(), emptyHash)) == SinglePartition())
-    assert(KeepKeyedInput.outputPartition(List(emptyHash, hashOnK)) == UnknownPartition())
-  }
-
-  "PartitionRule" should "derive nothing from no inputs, unless the rule is fixed" in {
-    assertThrows[NoSuchElementException](FirstInput.outputPartition(List.empty))
-    assertThrows[NoSuchElementException](KeepKeyedInput.outputPartition(List.empty))
-  }
-
-  it should "compare by value, so two compiles of an operator give equal rules" in {
+  "PartitionRule" should "compare by value, so two compiles of an operator give equal rules" in {
     assert(Fixed(HashPartition(List("k"))) == Fixed(HashPartition(List("k"))))
     assert(Fixed(HashPartition(List("k"))) != Fixed(HashPartition(List("j"))))
   }

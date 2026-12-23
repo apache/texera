@@ -181,8 +181,6 @@ class DefaultResourceAllocator(
                 })
             })
             // group upstream partition infos by input port of this physicalOp
-            // the groups come out in hash-map order, not port order, and the operator's
-            // PartitionRule sees them in that order (PartitionRule.FirstInput takes the head)
             .groupBy(_._1)
             .values
             .toList

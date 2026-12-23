@@ -26,36 +26,27 @@ package org.apache.texera.amber.core.workflow
   */
 sealed trait PartitionRule {
 
-  /**
-    * @param inputs the partitioning of each input port, one entry per port, in the order the
-    *               scheduler hands them over. That is not port order: ResourceAllocator groups
-    *               the inputs by port id in a hash map, so for ports 0 and 1 the head is port 1.
-    */
+  /** @param inputs the partitioning of each input port, one entry per port, in any order */
   def outputPartition(inputs: List[PartitionInfo]): PartitionInfo
 }
 
 object PartitionRule {
 
-  /** Partitioned like the head of the inputs. An operator has this rule by default. */
-  case object FirstInput extends PartitionRule {
-    override def outputPartition(inputs: List[PartitionInfo]): PartitionInfo = inputs.head
+  /**
+    * Partitioned like the input, if there is one. The output of an operator with several inputs is
+    * not said to be partitioned like any of them: its partitioning is unknown. An operator has this
+    * rule by default.
+    */
+  case object SameAsInput extends PartitionRule {
+    override def outputPartition(inputs: List[PartitionInfo]): PartitionInfo =
+      inputs match {
+        case List(input) => input
+        case _           => UnknownPartition()
+      }
   }
 
   /** Partitioned this way, whatever the inputs are. */
   final case class Fixed(partition: PartitionInfo) extends PartitionRule {
     override def outputPartition(inputs: List[PartitionInfo]): PartitionInfo = partition
-  }
-
-  /**
-    * Like [[FirstInput]], but a hash or range partitioning that names no column becomes unknown.
-    * Projection, which has one input port, has this rule.
-    */
-  case object KeepKeyedInput extends PartitionRule {
-    override def outputPartition(inputs: List[PartitionInfo]): PartitionInfo =
-      inputs.head match {
-        case HashPartition(names) if names.isEmpty        => UnknownPartition()
-        case RangePartition(names, _, _) if names.isEmpty => UnknownPartition()
-        case input                                        => input
-      }
   }
 }

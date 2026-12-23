@@ -190,8 +190,8 @@ case class PhysicalOp(
     // requirement of partition policy (hash/range/single/none) on inputs
     partitionRequirement: List[Option[PartitionInfo]] = List(),
     // how the output is partitioned, given the input partitions
-    // if not specified, the output is partitioned like the first input (see PartitionRule)
-    outputPartitionRule: PartitionRule = PartitionRule.FirstInput,
+    // if not specified, the output is partitioned like the input (see PartitionRule.SameAsInput)
+    outputPartitionRule: PartitionRule = PartitionRule.SameAsInput,
     // input/output ports of the physical operator
     // for operators with multiple input/output ports: must set these variables properly
     inputPorts: Map[PortIdentity, (InputPort, List[PhysicalLink], Either[Throwable, Schema])] =

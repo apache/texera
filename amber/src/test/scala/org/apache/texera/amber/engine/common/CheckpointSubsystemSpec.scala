@@ -30,7 +30,8 @@ import org.apache.texera.amber.core.workflow.{
   HashPartition,
   PartitionRule,
   PhysicalOp,
-  PortIdentity
+  PortIdentity,
+  SinglePartition
 }
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -109,11 +110,7 @@ class CheckpointSubsystemSpec extends AnyFlatSpec with AmberSerdeTestSupport {
   }
 
   it should "round-trip a physical operator with its partition rule, as a plan checkpoint does" in {
-    val rules = List(
-      PartitionRule.FirstInput,
-      PartitionRule.KeepKeyedInput,
-      PartitionRule.Fixed(HashPartition(List("k")))
-    )
+    val rules = List(PartitionRule.SameAsInput, PartitionRule.Fixed(HashPartition(List("k"))))
     rules.foreach { rule =>
       val op = PhysicalOp
         .oneToOnePhysicalOp(
@@ -126,10 +123,10 @@ class CheckpointSubsystemSpec extends AnyFlatSpec with AmberSerdeTestSupport {
       val cp = new CheckpointState()
       cp.save("op", op)
       val restored = cp.load[PhysicalOp]("op").outputPartitionRule
-      // Equal also for the case objects: they come back as the same singletons.
+      // Equal also for the case object: it comes back as the same singleton.
       assert(restored == rule)
-      val emptyHash = List(HashPartition(List.empty))
-      assert(restored.outputPartition(emptyHash) == rule.outputPartition(emptyHash))
+      val single = List(SinglePartition())
+      assert(restored.outputPartition(single) == rule.outputPartition(single))
     }
   }
 

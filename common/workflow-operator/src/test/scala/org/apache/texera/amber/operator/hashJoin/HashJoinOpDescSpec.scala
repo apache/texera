@@ -78,7 +78,7 @@ class HashJoinOpDescSpec extends OperatorDescSpec {
     val probeInputs = List(HashPartition(List("a")), SinglePartition())
     probeRule.outputPartition(probeInputs) shouldBe HashPartition(List("b"))
     val buildRule = ruleOf("build")
-    buildRule shouldBe PartitionRule.FirstInput
+    buildRule shouldBe PartitionRule.SameAsInput
     buildRule.outputPartition(List(SinglePartition())) shouldBe SinglePartition()
   }
 

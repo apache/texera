@@ -102,7 +102,7 @@
         }
       ],
       "outputPartitionRule": {
-        "firstInput": {}
+        "sameAsInput": {}
       },
       "inputPorts": [
         {
@@ -140,7 +140,7 @@
       },
       "parallelizable": true,
       "outputPartitionRule": {
-        "keepKeyedInput": {}
+        "sameAsInput": {}
       },
       "inputPorts": [
         {
@@ -176,7 +176,7 @@
       },
       "locationPreference": "PREFER_COORDINATOR",
       "outputPartitionRule": {
-        "firstInput": {}
+        "sameAsInput": {}
       },
       "outputPorts": [
         {

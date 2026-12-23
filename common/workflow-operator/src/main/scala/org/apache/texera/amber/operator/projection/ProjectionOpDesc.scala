@@ -63,7 +63,8 @@ class ProjectionOpDesc extends MapOpDesc with StandaloneCodeGenerator {
     )
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
-      .withOutputPartitionRule(PartitionRule.KeepKeyedInput)
+      // The columns that the input is partitioned on may be dropped or renamed.
+      .withOutputPartitionRule(PartitionRule.Fixed(UnknownPartition()))
       .withPropagateSchema(SchemaPropagationFunc(inputSchemas => {
         require(attributes.nonEmpty, "Please select at least one attribute to project.")
 

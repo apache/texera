@@ -89,7 +89,7 @@ class AggregateOpDescSpec extends AnyFlatSpec with Matchers {
     globalRule shouldBe PartitionRule.Fixed(HashPartition(List("city")))
     globalRule.outputPartition(List(SinglePartition())) shouldBe HashPartition(List("city"))
     val localRule = ruleOf("localAgg")
-    localRule shouldBe PartitionRule.FirstInput
+    localRule shouldBe PartitionRule.SameAsInput
     localRule.outputPartition(List(SinglePartition())) shouldBe SinglePartition()
   }
 

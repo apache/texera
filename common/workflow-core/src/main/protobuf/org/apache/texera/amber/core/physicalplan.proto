@@ -144,9 +144,8 @@ message SerializedRangePartition {
 // How the output is partitioned, given how the inputs are: see PartitionRule.
 message SerializedPartitionRule {
   oneof rule {
-    google.protobuf.Empty firstInput = 1;
-    google.protobuf.Empty keepKeyedInput = 2;
-    SerializedPartitionInfo fixed = 3;
+    google.protobuf.Empty sameAsInput = 1;
+    SerializedPartitionInfo fixed = 2;
   }
 }
 

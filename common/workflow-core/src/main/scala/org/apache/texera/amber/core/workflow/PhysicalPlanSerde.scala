@@ -206,8 +206,7 @@ object PhysicalPlanSerde {
         SerializedPartitionRequirement(required.map(partitionToProto(name)))
       ),
       outputPartitionRule = Some(SerializedPartitionRule(op.outputPartitionRule match {
-        case PartitionRule.FirstInput       => Rule.FirstInput(Empty())
-        case PartitionRule.KeepKeyedInput   => Rule.KeepKeyedInput(Empty())
+        case PartitionRule.SameAsInput      => Rule.SameAsInput(Empty())
         case PartitionRule.Fixed(partition) => Rule.Fixed(partitionToProto(name)(partition))
       })),
       inputPorts = op.inputPorts.values.toSeq.map {
@@ -392,8 +391,7 @@ object PhysicalPlanSerde {
         serialized.outputPartitionRule,
         s"output partition rule of operator $name"
       ).rule match {
-        case Rule.FirstInput(_)     => PartitionRule.FirstInput
-        case Rule.KeepKeyedInput(_) => PartitionRule.KeepKeyedInput
+        case Rule.SameAsInput(_) => PartitionRule.SameAsInput
         case Rule.Fixed(partition) =>
           PartitionRule.Fixed(partitionFromProto(s"output partition of operator $name")(partition))
         case Rule.Empty => reject(s"The plan has no output partition rule of operator $name.")

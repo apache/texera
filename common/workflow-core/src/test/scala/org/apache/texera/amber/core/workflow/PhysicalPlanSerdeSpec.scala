@@ -143,7 +143,6 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
   )
   private val localAgg = withPorts(
     operator("agg", "localAgg").copy(
-      outputPartitionRule = PartitionRule.KeepKeyedInput,
       requiresMaterializedExecution = true,
       isLoopStart = true
     ),
@@ -236,7 +235,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
 
   // ----- every value of every field -----
 
-  it should "keep every partitioning, as a requirement and as a fixed rule, and every other rule" in {
+  it should "keep every partitioning, as a requirement and as a fixed rule, and the default rule" in {
     val partitionings = Seq(
       HashPartition(List("a", "b")),
       HashPartition(),
@@ -257,9 +256,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
         )
       )
     )
-    Seq(PartitionRule.FirstInput, PartitionRule.KeepKeyedInput).foreach(rule =>
-      assertRoundTrips(planOf(operator("op").withOutputPartitionRule(rule)))
-    )
+    assertRoundTrips(planOf(operator("op").withOutputPartitionRule(PartitionRule.SameAsInput)))
   }
 
   it should "keep every location preference, executor, worker count and environment" in {
@@ -516,8 +513,8 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
         .contains("Duplicate field 'isLoopStart'")
     )
     assert(
-      rejectionWith(""""keepKeyedInput":{}""", """"keepKeyedInput":{},"firstInput":{}""")
-        .contains("Overlapping field 'firstInput' in oneof")
+      rejectionWith(""""sameAsInput":{}""", """"sameAsInput":{},"fixed":{"unknown":{}}""")
+        .contains("Overlapping field 'fixed' in oneof")
     )
   }
 
@@ -588,10 +585,10 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       lacking(_.update(_.operators(3).optionalOutputPartitionRule := None)) ==
         "The plan has no output partition rule of operator udf-main."
     )
-    // the rule is there, but it is none of the three
+    // the rule is there, but it is neither of the two
     assert(
-      rejectionWith(""""keepKeyedInput":{}""", "") ==
-        "The plan has no output partition rule of operator agg-localAgg."
+      rejectionWith(""""sameAsInput":{}""", "") ==
+        "The plan has no output partition rule of operator agg-globalAgg."
     )
     assert(
       lacking(

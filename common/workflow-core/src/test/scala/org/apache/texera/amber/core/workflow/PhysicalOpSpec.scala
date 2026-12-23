@@ -232,9 +232,7 @@ class PhysicalOpSpec extends AnyFlatSpec {
   "PhysicalOp" should "provide sensible defaults from the primary constructor" in {
     val op = PhysicalOp(opId("raw"), workflowId, executionId, OpExecInitInfo.Empty)
     assert(op == op.copy())
-    assert(op.outputPartitionRule == PartitionRule.FirstInput)
-    val inputs = List(HashPartition(List("x")), SinglePartition())
-    assert(op.outputPartitionRule.outputPartition(inputs) == HashPartition(List("x")))
+    assert(op.outputPartitionRule == PartitionRule.SameAsInput)
     val schemas = Map(PortIdentity(0) -> intSchema)
     assert(op.propagateSchema.func(schemas) == schemas)
   }
@@ -242,11 +240,7 @@ class PhysicalOpSpec extends AnyFlatSpec {
   // ----- JSON -----
 
   "PhysicalOp JSON" should "leave the output partition rule out, as it left the function out" in {
-    val rules = List(
-      PartitionRule.FirstInput,
-      PartitionRule.KeepKeyedInput,
-      PartitionRule.Fixed(HashPartition(List("k")))
-    )
+    val rules = List(PartitionRule.SameAsInput, PartitionRule.Fixed(HashPartition(List("k"))))
     rules.foreach { rule =>
       val op = newOp("a").withOutputPartitionRule(rule)
       val json = objectMapper.readTree(objectMapper.writeValueAsString(op))

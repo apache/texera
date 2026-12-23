@@ -320,22 +320,14 @@ class ResourcePoliciesSpec extends AnyFlatSpec {
     assert(partitioningAfterA(identity).isInstanceOf[RoundRobinPartitioning])
   }
 
-  it should "drop a hash partitioning that names no columns under KeepKeyedInput" in {
-    def hashedInto(keys: List[String], rule: PartitionRule)(op: PhysicalOp): PhysicalOp =
-      op.withPartitionRequirement(List(Some(HashPartition(keys)))).withOutputPartitionRule(rule)
-    val keepKeyed = PartitionRule.KeepKeyedInput
-    assert(partitioningAfterA(hashedInto(Nil, keepKeyed)).isInstanceOf[RoundRobinPartitioning])
-    assert(hashKeys(partitioningAfterA(hashedInto(List("k"), keepKeyed))).contains(List("k")))
-    // The default rule passes the keyless one on.
-    val firstInput = PartitionRule.FirstInput
-    assert(hashKeys(partitioningAfterA(hashedInto(Nil, firstInput))).contains(Nil))
+  it should "partition the output like the op's one input under the default rule" in {
+    def hashedOn(keys: List[String])(op: PhysicalOp): PhysicalOp =
+      op.withPartitionRequirement(List(Some(HashPartition(keys))))
+    assert(hashKeys(partitioningAfterA(hashedOn(List("k")))).contains(List("k")))
+    assert(hashKeys(partitioningAfterA(hashedOn(Nil))).contains(Nil))
   }
 
-  // This pins today's order, which is not port order: the allocator groups an op's input
-  // partitionings by port in a hash map, and for ports 0 and 1 port 1 comes first. Changing the
-  // order changes the output partitioning of every op with two input ports on the default rule
-  // (IntervalJoin, CartesianProduct, If, ...), so check each of them when you do.
-  it should "partition a two-input op's output like port 1 under the default rule" in {
+  it should "not partition a two-input op's output like either input under the default rule" in {
     val src0 = sourceOp("src0")
     val src1 = sourceOp("src1")
     val join = twoWorkerOp("join", inputPorts = 2)
@@ -347,9 +339,9 @@ class ResourcePoliciesSpec extends AnyFlatSpec {
     val toPort1 = linkOf(src1, join, toPort = 1)
     val out = linkOf(join, sink)
     val partitionings = allocateWhole(Set(src0, src1, join, sink), List(toPort0, toPort1, out))
-    assert(join.outputPartitionRule == PartitionRule.FirstInput)
+    assert(join.outputPartitionRule == PartitionRule.SameAsInput)
     assert(hashKeys(partitionings(toPort0)).contains(List("a")))
     assert(hashKeys(partitionings(toPort1)).contains(List("b")))
-    assert(hashKeys(partitionings(out)).contains(List("b")))
+    assert(partitionings(out).isInstanceOf[RoundRobinPartitioning])
   }
 }
