@@ -933,6 +933,33 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(bridging.nonEmpty, "expected at least one physical link from csv to keyword")
   }
 
+  it should "link an R UDF to the operators around it, with one worker and with several" in {
+    Seq(1, 3).foreach { workers =>
+      withClue(s"with $workers worker(s): ") {
+        val csv = TestOperators.smallCsvScanOpDesc()
+        val udf = rUdfOp("function(table, port) table")
+        udf.workers = workers
+        udf.retainInputColumns = true
+        val limit = limitOp(10)
+
+        val result = newCompiler().compile(pojo(List(csv, udf, limit), chain(csv, udf, limit)))
+
+        assert(result.operatorIdToError.isEmpty)
+        val links = result.physicalPlan.get.links
+        assert(
+          links.map(link => link.fromOpId.logicalOpId -> link.toOpId.logicalOpId) == Set(
+            csv.operatorIdentifier -> udf.operatorIdentifier,
+            udf.operatorIdentifier -> limit.operatorIdentifier
+          )
+        )
+        // The UDF keeps its input columns and Limit passes them on.
+        val schemas = result.operatorIdToOutputSchemas
+        assert(schemas(limit.operatorIdentifier)(PortIdentity()).isDefined)
+        assert(schemas(limit.operatorIdentifier) == schemas(csv.operatorIdentifier))
+      }
+    }
+  }
+
   // -------------------- storage-port collection --------------------
 
   // The compiler walks `logicalPlan.getTerminalOperatorIds` (logical ops with

@@ -107,7 +107,7 @@ class RUDFOpDesc extends LogicalOp with RUdfUiParameterSupport {
       Map(operatorInfo.outputPorts.head.id -> outputSchema)
     }
 
-    if (workers > 1) {
+    val physicalOp = if (workers > 1) {
       PhysicalOp
         .oneToOnePhysicalOp(
           workflowId,
@@ -126,7 +126,10 @@ class RUDFOpDesc extends LogicalOp with RUdfUiParameterSupport {
           OpExecWithCode(injectUiParameters(code), uiParameterLanguage)
         )
         .withParallelizable(false)
-    }.withDerivePartition(_ => UnknownPartition())
+    }
+
+    physicalOp
+      .withDerivePartition(_ => UnknownPartition())
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
       .withPartitionRequirement(partitionRequirement)
