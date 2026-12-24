@@ -278,36 +278,21 @@ export abstract class EntryItemBase {
 
     const entryId = this.entry.id!;
 
-    if (this.isLiked) {
-      this.hubService
-        .postUnlike(entryId, this.entry.type)
-        .pipe(untilDestroyed(this))
-        .subscribe((success: boolean) => {
-          if (success) {
-            this.isLiked = false;
-            this.hubService
-              .getCounts([this.entry.type], [entryId], [ActionType.Like])
-              .pipe(untilDestroyed(this))
-              .subscribe(counts => {
-                this.likeCount = counts[0].counts.like ?? 0;
-              });
-          }
-        });
-    } else {
-      this.hubService
-        .postLike(entryId, this.entry.type)
-        .pipe(untilDestroyed(this))
-        .subscribe((success: boolean) => {
-          if (success) {
-            this.isLiked = true;
-            this.hubService
-              .getCounts([this.entry.type], [entryId], [ActionType.Like])
-              .pipe(untilDestroyed(this))
-              .subscribe(counts => {
-                this.likeCount = counts[0].counts.like ?? 0;
-              });
-          }
-        });
-    }
+    const liked = !this.isLiked;
+    const request = liked
+      ? this.hubService.postLike(entryId, this.entry.type)
+      : this.hubService.postUnlike(entryId, this.entry.type);
+
+    request.pipe(untilDestroyed(this)).subscribe((success: boolean) => {
+      if (success) {
+        this.isLiked = liked;
+        this.hubService
+          .getCounts([this.entry.type], [entryId], [ActionType.Like])
+          .pipe(untilDestroyed(this))
+          .subscribe(counts => {
+            this.likeCount = counts[0].counts.like ?? 0;
+          });
+      }
+    });
   }
 }
