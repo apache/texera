@@ -72,16 +72,4 @@ describe("AnnotationSuggestionComponent", () => {
     expect(acceptSpy).toHaveBeenCalledTimes(1);
     expect(declineSpy).toHaveBeenCalledTimes(1);
   });
-
-  it("respects the latest values bound to its @Input fields", () => {
-    component.code = "x = 1";
-    component.suggestion = ": int";
-    component.top = 50;
-    component.left = 75;
-    fixture.detectChanges();
-    expect(component.code).toBe("x = 1");
-    expect(component.suggestion).toBe(": int");
-    expect(component.top).toBe(50);
-    expect(component.left).toBe(75);
-  });
 });

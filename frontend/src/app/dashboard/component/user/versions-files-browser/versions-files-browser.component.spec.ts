@@ -56,7 +56,6 @@ describe("VersionsFilesBrowserComponent", () => {
     expect(component.siderWidth).toBe(400);
     expect(component.MIN_SIDER_WIDTH).toBe(150);
     expect(component.MAX_SIDER_WIDTH).toBe(600);
-    expect(component.MIN_SIDER_WIDTH).toBeLessThan(component.MAX_SIDER_WIDTH);
   });
 
   // The parent owns both toolbar flags: the browser reports a toggle and never mutates its input.

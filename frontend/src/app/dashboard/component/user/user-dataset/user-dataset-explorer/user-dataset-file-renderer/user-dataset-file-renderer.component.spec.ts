@@ -27,7 +27,6 @@ import { NotificationService } from "../../../../../../common/service/notificati
 import { DomSanitizer } from "@angular/platform-browser";
 import { commonTestProviders } from "../../../../../../common/testing/test-utils";
 import { of, Subject, throwError } from "rxjs";
-import * as Papa from "papaparse";
 import JSZip from "jszip";
 import readXlsxFile from "read-excel-file";
 import { SimpleChange, SimpleChanges } from "@angular/core";
@@ -428,8 +427,6 @@ describe("UserDatasetFileRendererComponent", () => {
     // reassigned), and module-mocking papaparse is disallowed, so the real parser runs against a
     // real CSV File and the async result is awaited via vi.waitFor.
     it("selects the CSV viewer and parses the file into the tabular header and content", async () => {
-      // Reference the imported namespace so the papaparse import is retained for the real parse path.
-      expect(typeof Papa.parse).toBe("function");
       const blob = new Blob(["h1,h2\na,b\n"], { type: "text/csv" });
       loadWith("data.csv", blob);
       expect(component.displayCSV).toBe(true);
