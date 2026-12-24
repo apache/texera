@@ -99,6 +99,9 @@ object ComputingUnitManagingResource {
   /** How long a unit may take to start, including the image pull. */
   private val MaxStartMinutes = 60
 
+  /** Kubernetes cuts its times to seconds, and its clock may differ a little from ours. */
+  private val ClockToleranceSeconds = 10
+
   private[resource] def lastComputingUnitActivityTime(
       unit: WorkflowComputingUnit,
       latestUpdateTime: Option[Timestamp],
@@ -183,7 +186,7 @@ object ComputingUnitManagingResource {
       val isStarting =
         pod.phase.forall(_ == "Pending") && pod.createdAt.forall(inLast(MaxStartMinutes))
       isStarting || pod.containers.flatMap(_.runningSince).exists { since =>
-        since.isAfter(candidate.lastActivity.toInstant) &&
+        since.plusSeconds(ClockToleranceSeconds).isAfter(candidate.lastActivity.toInstant) &&
         inLast(math.max(timeoutMinutes, FirstRunMinutes))(since)
       }
     }

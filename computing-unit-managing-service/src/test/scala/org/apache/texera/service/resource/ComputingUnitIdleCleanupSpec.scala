@@ -404,16 +404,24 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     val waitingForRun = gpuUnit("waiting-for-run", lastRunMinutesBefore = 180)
     val neverUsed = gpuUnit("never-used", lastRunMinutesBefore = 180)
     val doneWithRun = gpuUnit("done-with-run", lastRunMinutesBefore = 2)
+    // Its pod started in the same second.
+    val justCreated =
+      insertComputingUnit(
+        "just-created",
+        creationMinutesBefore = 3,
+        resource = """{"gpuLimit":"1"}"""
+      )
     val k8s = stubKubernetesClient(
       waitingForRun -> runningPod(startedMinutesBefore = 4),
       neverUsed -> runningPod(startedMinutesBefore = 6),
-      doneWithRun -> runningPod(startedMinutesBefore = 4)
+      doneWithRun -> runningPod(startedMinutesBefore = 4),
+      justCreated -> runningPod(startedMinutesBefore = 3)
     )
 
     val stopped = stopIdleUnits(k8s, gpuTimeout = 1)
 
     stopped.map(_.cuid) should contain theSameElementsAs Seq(neverUsed.getCuid, doneWithRun.getCuid)
-    stopTimeOf(waitingForRun) shouldBe null
+    Seq(waitingForRun, justCreated).foreach(stopTimeOf(_) shouldBe null)
   }
 
   it should "stop idle units in a database that was migrated to have stop_time" in {
