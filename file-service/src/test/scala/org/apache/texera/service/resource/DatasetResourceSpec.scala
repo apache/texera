@@ -88,7 +88,6 @@ class DatasetResourceSpec
     resp.getEntity match {
       case m: scala.collection.Map[_, _] =>
         m.asInstanceOf[scala.collection.Map[String, Any]].toMap
-      case null => Map.empty
       case other =>
         fail(s"Unexpected response entity type: ${other.getClass}")
     }
