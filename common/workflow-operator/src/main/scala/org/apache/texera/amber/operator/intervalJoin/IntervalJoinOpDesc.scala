@@ -22,7 +22,6 @@ package org.apache.texera.amber.operator.intervalJoin
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.state.NoLoopVariable
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -98,18 +97,7 @@ class IntervalJoinOpDesc extends LogicalOp with StandaloneCodeGenerator {
       Option(HashPartition(List(rightAttributeName)))
     )
 
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.intervalJoin.IntervalJoinOpExec",
-          objectMapper.writeValueAsString(this)
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[IntervalJoinOpExec])
       .withPropagateSchema(
         SchemaPropagationFunc(inputSchemas => {
           val leftTableSchema: Schema = inputSchemas(operatorInfo.inputPorts.head.id)
