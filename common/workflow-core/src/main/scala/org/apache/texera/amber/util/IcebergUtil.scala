@@ -152,6 +152,14 @@ object IcebergUtil {
     catalog
   }
 
+  private[util] def postgresWarehouseLocation(warehouse: Path): String = {
+    val path = warehouse.toAbsolutePath.toString
+    // PyIceberg needs the drive in a file URI, and fsspec reads spaces literally.
+    if (org.apache.hadoop.fs.Path.isWindowsAbsolutePath(path, false))
+      "file:///" + path.replace('\\', '/')
+    else warehouse.toString
+  }
+
   def createPostgresCatalog(
       catalogName: String,
       warehouse: Path
@@ -165,10 +173,7 @@ object IcebergUtil {
     catalog.initialize(
       catalogName,
       Map(
-        "warehouse" -> warehouse.toString.replace(
-          ":",
-          ""
-        ), //warehouse path is C:/xxx/xxx in Windows, but PyArrow on the Python side cannot parse it. The acceptable format for PyArrow is C/xxx/xxx.
+        "warehouse" -> postgresWarehouseLocation(warehouse),
         CatalogProperties.FILE_IO_IMPL -> classOf[HadoopFileIO].getName,
         CatalogProperties.URI -> s"jdbc:postgresql://${StorageConfig.icebergPostgresCatalogUriWithoutScheme}",
         JdbcCatalog.PROPERTY_PREFIX + "user" -> StorageConfig.icebergPostgresCatalogUsername,
