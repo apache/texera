@@ -528,6 +528,8 @@ describe("CardItemComponent", () => {
     expect(createSpy).toHaveBeenCalledTimes(1);
     const cfg = createSpy.mock.calls[0][0];
     expect(cfg.nzData).toEqual({ wid: 7 });
+    // A width in nzStyle loses to nzWidth's 520px default.
+    expect(cfg.nzWidth).toBe("max(900px, 60vw)");
     expect(cfg.nzFooter).toBeNull();
     expect(getCountsSpy).toHaveBeenCalledWith([EntityType.Workflow], [7], [ActionType.View]);
     expect(component.viewCount).toBe(6); // (5 view count) + 1
@@ -1075,6 +1077,63 @@ describe("CardItemComponent", () => {
       input.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 
       expect(reachedHeader).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("checkbox", () => {
+    let entry: DashboardEntry;
+    let box: HTMLInputElement;
+
+    // nz-checkbox hands its input the value in a microtask, so let that finish before reading or clicking the
+    // box. (whenStable would wait forever for the icons, which nothing serves here.)
+    const settle = async (): Promise<void> => {
+      fixture.detectChanges();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      fixture.detectChanges();
+    };
+
+    beforeEach(async () => {
+      entry = makeWorkflowEntry({ checked: false });
+      component.entry = entry;
+      component.isPrivateSearch = true;
+      await settle();
+      box = fixture.debugElement.query(By.css(".card-checkbox input")).nativeElement;
+    });
+
+    it("selects the entry on the first click and unselects it on the second", async () => {
+      const changed = vi.fn();
+      component.checkboxChanged.subscribe(changed);
+
+      box.click();
+      await settle();
+      expect(box.checked).toBe(true);
+      expect(entry.checked).toBe(true);
+
+      box.click();
+      await settle();
+      expect(box.checked).toBe(false);
+      expect(entry.checked).toBe(false);
+      expect(changed).toHaveBeenCalledTimes(2);
+    });
+
+    it("follows the entry when all entries are selected or unselected at once", async () => {
+      entry.checked = true;
+      await settle();
+      expect(box.checked).toBe(true);
+
+      entry.checked = false;
+      await settle();
+      expect(box.checked).toBe(false);
+    });
+
+    it("unselects an entry that was selected together with all others", async () => {
+      entry.checked = true;
+      await settle();
+
+      box.click();
+      await settle();
+      expect(box.checked).toBe(false);
+      expect(entry.checked).toBe(false);
     });
   });
 
