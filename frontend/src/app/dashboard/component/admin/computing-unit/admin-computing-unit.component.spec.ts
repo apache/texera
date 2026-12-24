@@ -71,10 +71,8 @@ function withResource(over: Partial<WorkflowComputingUnitResourceLimit>): Comput
 
 function localUnit(cuid = 1): DashboardWorkflowComputingUnit {
   return makeLocalComputingUnit(cuid, {
-    metrics: { cpuUsage: "NaN", memoryUsage: "NaN" },
-    isOwner: false,
     ownerName: "alice",
-    computingUnit: { uid: 100, name: "cu", creationTime: 1_700_000_000_000, uri: "uri" },
+    computingUnit: { name: "cu", creationTime: 1_700_000_000_000 },
   });
 }
 
