@@ -81,7 +81,6 @@ describe("WorkflowPveService", () => {
 
     const req = httpTestingController.expectOne(`${AppSettings.getApiEndpoint()}/pve/db/9`);
     expect(req.request.method).toBe("DELETE");
-    req.flush(null);
   });
 
   describe("token-parameterized endpoints", () => {
@@ -131,7 +130,6 @@ describe("WorkflowPveService", () => {
         const req = httpTestingController.expectOne(r => r.url === `${endpoint}/pve/system`);
         expect(req.request.params.get("cuid")).toBe("8");
         expect(req.request.params.has("access-token")).toBe(false);
-        req.flush({ system: [] });
       });
     });
 
@@ -191,7 +189,6 @@ describe("WorkflowPveService", () => {
 
         const req = httpTestingController.expectOne(`${endpoint}/pve/pves/11`);
         expect(req.request.method).toBe("DELETE");
-        req.flush(null);
       });
     });
 
@@ -203,7 +200,6 @@ describe("WorkflowPveService", () => {
         const req = httpTestingController.expectOne(r => r.url === `${endpoint}/pve/6/env%20a/packages/pkg%2Bx`);
         expect(req.request.method).toBe("DELETE");
         expect(req.request.params.get("access-token")).toBe("jwt-123");
-        req.flush(["remaining"]);
       });
 
       it("omits the access-token param when unauthenticated", () => {
@@ -212,7 +208,6 @@ describe("WorkflowPveService", () => {
 
         const req = httpTestingController.expectOne(r => r.url === `${endpoint}/pve/6/env-x/packages/numpy`);
         expect(req.request.params.has("access-token")).toBe(false);
-        req.flush([]);
       });
     });
   });
