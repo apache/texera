@@ -118,7 +118,8 @@ export class UiUdfParametersSyncService {
   ): UiUdfParameter[] {
     const parsedParameters = this.uiUdfParametersParserService.parse(code, language);
     // A value carries over only while the row names the same kind of resource: a model path
-    // left in a row that now names a dataset would resolve to the wrong thing.
+    // left in a row that now names a dataset would resolve to the wrong thing, and a version
+    // left in a row that now names a file inside one would answer it with a directory.
     const rowKey = (parameter: UiUdfParameter) => `${parameter.attribute.attributeName}:${parameter.inputType ?? ""}`;
     const existingValues = new Map(existingParameters.map(parameter => [rowKey(parameter), parameter.value] as const));
 

@@ -27,16 +27,22 @@ from loguru import logger
 
 
 class Resource(Enum):
-    """A Texera resource whose version a UiParameter names, instead of free text.
+    """A Texera resource a UiParameter names, instead of free text.
 
         model_dir = self.UiParameter("MODEL", AttributeType.STRING, value=Resource.MODEL).value
 
-    The property panel offers that resource's browser, and the value the UDF receives
-    is the local directory the chosen version is mounted at.
+    The property panel offers that resource's browser, and the member named decides
+    what the browser asks for. These are three kinds, not one with options: MODEL is
+    a model version and DATASET a dataset version, and the value the UDF receives for
+    either is the local directory the chosen version is mounted at; DATASET_FILE is
+    one file inside a dataset version, and the value the UDF receives is that file's
+    path, which DatasetFileDocument reads as it stands. A dataset_file is not a
+    mount, so it reads on any deployment.
     """
 
     MODEL = "model"
     DATASET = "dataset"
+    DATASET_FILE = "dataset_file"
 
 
 @dataclass(frozen=True)
@@ -119,8 +125,18 @@ class _UiParameterSupport:
         """
         Return the current UI parameter value parsed as attr_type.
 
-        Pass value=Resource.MODEL or value=Resource.DATASET to have it name a version
-        of that resource; the parameter must then be a string.
+        Pass value=Resource.MODEL, value=Resource.DATASET or
+        value=Resource.DATASET_FILE to have the parameter name a resource instead
+        of holding free text; it must then be a string, and the property panel
+        opens that resource's browser.
+
+        A model or dataset parameter names a version and receives the local
+        directory it is mounted at, and a mount exists only on a Kubernetes
+        computing unit. A dataset_file parameter names one file inside a dataset
+        version ("/dataset/<owner>/<dataset>/<version>/<file>"), and each browser
+        answers only its own kind, so a version picker never returns a file. The
+        file's path reaches the UDF as it stands: hand it to DatasetFileDocument.
+        It is never swapped for a mount, so it reads on any deployment.
 
         Re-reading the same name with the same type is idempotent. Reusing a
         name with a different type is rejected because the parsed value would be
@@ -153,7 +169,7 @@ class _UiParameterSupport:
                 raise TypeError(
                     f"UiParameter.value must be a Resource, got {resource!r}."
                 )
-            # What the UDF receives is a directory path.
+            # What the UDF receives is a path.
             if attr_type is not AttributeType.STRING:
                 raise TypeError(
                     f"UiParameter '{name}' names a {resource.name.lower()}, so its type "

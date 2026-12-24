@@ -97,6 +97,8 @@ UiParameter("active", AttributeType$INT)`)
     'UiParameter("x", AttributeType$BINARY)',
     'UiParameter("x", AttributeType$INT, value=Resource$MODEL)',
     'UiParameter("x", AttributeType$STRING, value=Resource$OTHER)',
+    // A file in a dataset can only be named from Python; an R UDF receives a mounted version directory.
+    'UiParameter("x", AttributeType$STRING, value=Resource$DATASET_FILE)',
     'UiParameter("x", AttributeType$INT, type=AttributeType$DOUBLE)',
     'UiParameter("x", AttributeType$INT, unknown=TRUE)',
     'UiParameter("x", Resource$MODEL, attr_type=AttributeType$STRING)',

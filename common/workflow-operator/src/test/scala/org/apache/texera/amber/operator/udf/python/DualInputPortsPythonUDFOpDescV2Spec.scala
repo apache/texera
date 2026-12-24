@@ -89,6 +89,14 @@ class DualInputPortsPythonUDFOpDescV2Spec extends AnyFlatSpec with UdfDescriptor
     buildPhysicalOp(d).executionTimeBinding should not be empty
   }
 
+  it should "defer nothing for a dataset_file parameter" in {
+    val d = new DualInputPortsPythonUDFOpDescV2
+    d.code = tupleUdfCode
+    d.uiParameters = List(datasetFileParameter("READS", "/dataset/owner@x.com/ds/v1/reads.csv"))
+
+    buildPhysicalOp(d).executionTimeBinding shouldBe None
+  }
+
   it should "reject a blank virtual-environment name when the default env is disabled" in {
     val d = new DualInputPortsPythonUDFOpDescV2
     d.defaultEnv = false

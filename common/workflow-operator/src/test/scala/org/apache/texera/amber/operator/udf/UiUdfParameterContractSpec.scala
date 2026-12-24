@@ -48,6 +48,23 @@ class UiUdfParameterContractSpec extends AnyFlatSpec with Matchers {
     )
   )
 
+  "The UI-parameter manifest" should
+    "name the resource kinds pytexera's Resource and the frontend offer" in {
+    UiUdfParameterContract.resourceInputTypes shouldBe Map(
+      "MODEL" -> "model",
+      "DATASET" -> "dataset",
+      "DATASET_FILE" -> "dataset_file"
+    )
+  }
+
+  it should "offer dataset_file to a Python UDF only" in {
+    UiUdfParameterContract.resourceInputTypesFor("python") shouldBe
+      UiUdfParameterContract.resourceInputTypes
+    for (language <- Seq("r", "java"))
+      UiUdfParameterContract.resourceInputTypesFor(language) shouldBe
+        UiUdfParameterContract.resourceInputTypes - "DATASET_FILE"
+  }
+
   for ((language, inject) <- injectors; example <- fixture.path("metadata").elements().asScala) {
     s"$language UI parameter metadata" should s"honor the shared ${example.path("id").asText()} contract" in {
       val parameters = Option
@@ -60,10 +77,14 @@ class UiUdfParameterContractSpec extends AnyFlatSpec with Matchers {
             .toList
         )
         .orNull
-      if (example.has("error")) {
-        intercept[RuntimeException](inject(parameters)).getMessage should include(
-          example.path("error").asText()
-        )
+      // A row naming languages is accepted by those and refused by every other; a row naming
+      // none speaks for all three and errs only when it says so.
+      val listed = !example.has("languages") ||
+        example.path("languages").elements().asScala.exists(_.asText() == language)
+      val rejects = if (example.has("languages")) !listed else example.has("error")
+      if (rejects) {
+        val thrown = intercept[RuntimeException](inject(parameters))
+        if (example.has("error")) thrown.getMessage should include(example.path("error").asText())
       } else noException should be thrownBy inject(parameters)
     }
   }

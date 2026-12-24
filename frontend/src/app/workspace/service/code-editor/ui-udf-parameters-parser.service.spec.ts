@@ -18,6 +18,7 @@
  */
 
 import {
+  DATASET_FILE_INPUT_TYPE,
   DATASET_INPUT_TYPE,
   MODEL_INPUT_TYPE,
   UiUdfParametersEditError,
@@ -626,12 +627,15 @@ describe("UiUdfParametersParserService resource parameters", () => {
   const inOpen = (...lines: string[]): string =>
     `class ProcessTupleOperator(UDFOperatorV2):\n    def open(self):\n${lines.map(line => `        ${line}\n`).join("")}`;
 
+  // A dataset version and one file inside it are different answers, so they are declared
+  // apart: DATASET names a version, DATASET_FILE a file in one.
   it("marks a parameter declared with value=Resource.X as naming that resource", () => {
     expect(
       service.parse(
         inOpen(
           'self.UiParameter("MODEL", AttributeType.STRING, value=Resource.MODEL)',
           'self.UiParameter(name="DATA", type=AttributeType.STRING, value=Resource.DATASET)',
+          'self.UiParameter(name="FILE", type=AttributeType.STRING, value=Resource.DATASET_FILE)',
           'self.UiParameter("count", AttributeType.INT)'
         ),
         "python"
@@ -639,6 +643,7 @@ describe("UiUdfParametersParserService resource parameters", () => {
     ).toEqual([
       { attribute: { attributeName: "MODEL", attributeType: "string" }, value: "", inputType: MODEL_INPUT_TYPE },
       { attribute: { attributeName: "DATA", attributeType: "string" }, value: "", inputType: DATASET_INPUT_TYPE },
+      { attribute: { attributeName: "FILE", attributeType: "string" }, value: "", inputType: DATASET_FILE_INPUT_TYPE },
       { attribute: { attributeName: "count", attributeType: "integer" }, value: "" },
     ]);
   });
@@ -656,9 +661,12 @@ describe("UiUdfParametersParserService resource parameters", () => {
     ).toEqual([]);
   });
 
-  it("ignores a resource parameter that is not a string, since it receives a directory path", () => {
+  it("ignores a resource parameter that is not a string, since it receives a path", () => {
     expect(
       service.parse(inOpen('self.UiParameter("MODEL", AttributeType.INT, value=Resource.MODEL)'), "python")
+    ).toEqual([]);
+    expect(
+      service.parse(inOpen('self.UiParameter("F", AttributeType.INT, value=Resource.DATASET_FILE)'), "python")
     ).toEqual([]);
   });
 });

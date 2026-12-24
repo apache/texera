@@ -166,7 +166,7 @@ object PythonUdfUiParameterInjector {
     */
   def inject(code: String, uiParameters: List[UiUDFParameter]): String = {
     val parameters = Option(uiParameters).getOrElse(List.empty)
-    UiUdfParameterContract.validate(parameters)
+    UiUdfParameterContract.validate(parameters, "python")
 
     val userCode = Option(code).getOrElse("")
 

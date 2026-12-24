@@ -82,6 +82,14 @@ class PythonUDFSourceOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupp
     buildPhysicalOp(d).executionTimeBinding should not be empty
   }
 
+  it should "defer nothing for a dataset_file parameter" in {
+    val d = new PythonUDFSourceOpDescV2
+    d.code = sourceUdfCode
+    d.uiParameters = List(datasetFileParameter("READS", "/dataset/owner@x.com/ds/v1/reads.csv"))
+
+    buildPhysicalOp(d).executionTimeBinding shouldBe None
+  }
+
   it should "reject a blank virtual-environment name when the default env is disabled" in {
     val d = new PythonUDFSourceOpDescV2
     d.code = "yield"
