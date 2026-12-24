@@ -1,0 +1,56 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Signals each pull request event to the PR automation that writes to the PR:
+# Pull Request Labeler, PR assignment, Backport Auto Label, Suggest reviewers,
+# and the PR half of Contributor welcome and template check.
+#
+# GitHub's default Actions policy for public repositories blocks
+# `pull_request_target`, and a `pull_request` run from a fork gets a read-only
+# token. So this workflow does nothing, and each consumer runs on
+# `workflow_run` (types: [requested]) from the default branch, where its token
+# can write. `requested` starts the consumers as soon as this run is created,
+# without waiting for it to finish.
+#
+# It records and uploads nothing on purpose. A fork can rewrite this file, so
+# nothing it produced could be trusted anyway; consumers find the PR from the
+# run's head repository and branch, which GitHub sets, and read everything else
+# from the live PR (.github/scripts/pr-of-run.js). The same pattern as Apache
+# DataFusion's "Pull request signal" and Apache Kafka's PR automation.
+#
+# Do not rename the workflow: consumers subscribe to it by name.
+
+name: PR Signal
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+      - closed
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal pull request update
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - run: echo "This run starts the workflow_run workflows that handle the pull request."
