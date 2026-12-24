@@ -25,6 +25,7 @@ import ch.qos.logback.core.read.ListAppender
 import jakarta.mail.{Message, Transport}
 import jakarta.mail.internet.{AddressException, InternetAddress, MimeMessage}
 import org.apache.texera.common.config.UserSystemConfig
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser}
 import org.apache.texera.dao.jooq.generated.tables.pojos.{User, WorkflowComputingUnit}
 import org.apache.texera.service.util.ComputingUnitEmailNotifier.Email
 import org.mockito.ArgumentCaptor
@@ -46,17 +47,13 @@ import scala.jdk.CollectionConverters.ListHasAsScala
 class ComputingUnitEmailNotifierSpec extends AnyFlatSpec with Matchers {
 
   private def unit(name: String = "my-cu"): WorkflowComputingUnit = {
-    val u = new WorkflowComputingUnit()
-    u.setCuid(42)
-    u.setUid(7)
-    u.setName(name)
+    val u = newComputingUnit(name, uid = 7, cuid = 42)
     u.setTerminateTime(Timestamp.from(Instant.parse("2026-10-26T15:04:05Z")))
     u
   }
 
   private def owner(email: String = "ada@example.com"): User = {
-    val u = new User()
-    u.setName("Ada")
+    val u = newUser("Ada")
     u.setEmail(email)
     u
   }

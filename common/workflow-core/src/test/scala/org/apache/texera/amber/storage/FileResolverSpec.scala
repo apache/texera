@@ -22,6 +22,13 @@ package org.apache.texera.amber.storage
 import org.apache.texera.amber.core.storage.FileResolver
 import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.{
+  newDataset,
+  newDatasetVersion,
+  newModel,
+  newModelVersion,
+  newUser
+}
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   DatasetDao,
@@ -32,15 +39,7 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   ModelVersionDao,
   UserDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  Dataset,
-  DatasetUserAccess,
-  DatasetVersion,
-  Model,
-  ModelUserAccess,
-  ModelVersion,
-  User
-}
+import org.apache.texera.dao.jooq.generated.tables.pojos.{DatasetUserAccess, ModelUserAccess}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.BeforeAndAfterAll
 
@@ -48,134 +47,34 @@ import java.nio.file.Paths
 
 class FileResolverSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexeraDB {
 
-  private val testUser: User = {
-    val user = new User
-    user.setUid(Integer.valueOf(1))
-    user.setName("test_user")
-    user.setRole(UserRoleEnum.ADMIN)
-    user.setEmail("test_user@test.com")
-    user
-  }
+  private val testUser = newUser("test_user", uid = 1, role = UserRoleEnum.ADMIN)
 
-  private val testDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setDid(Integer.valueOf(1))
-    dataset.setName("test_dataset")
-    dataset.setRepositoryName("test_dataset")
-    dataset.setDescription("dataset for test")
-    dataset.setIsPublic(true)
-    dataset.setOwnerUid(Integer.valueOf(1))
-    dataset
-  }
+  private val testDataset = newDataset("test_dataset", testUser.getUid, did = 1, isPublic = true)
+  private val testDatasetVersion1 =
+    newDatasetVersion(testDataset, "97fd4c2a755b69b7c66d322eab40b7e5c2ad5d10", dvid = 1)
+  private val testDatasetVersion2 =
+    newDatasetVersion(testDataset, "37966c92cb3a8bee1f9d8e21937aa8faa5e48513", "v2", dvid = 2)
 
-  private val testDatasetVersion1: DatasetVersion = {
-    val datasetVersion = new DatasetVersion
-    datasetVersion.setDid(Integer.valueOf(1))
-    datasetVersion.setName("v1")
-    datasetVersion.setDvid(Integer.valueOf(1))
-    datasetVersion.setCreatorUid(Integer.valueOf(1))
-    datasetVersion.setVersionHash("97fd4c2a755b69b7c66d322eab40b7e5c2ad5d10")
-    datasetVersion
-  }
-
-  private val testDatasetVersion2: DatasetVersion = {
-    val datasetVersion = new DatasetVersion
-    datasetVersion.setDid(Integer.valueOf(1))
-    datasetVersion.setName("v2")
-    datasetVersion.setDvid(Integer.valueOf(2))
-    datasetVersion.setCreatorUid(Integer.valueOf(1))
-    datasetVersion.setVersionHash("37966c92cb3a8bee1f9d8e21937aa8faa5e48513")
-    datasetVersion
-  }
-
-  private val testModel: Model = {
-    val model = new Model
-    model.setMid(Integer.valueOf(1))
-    model.setName("test_model")
-    model.setRepositoryName("model-1")
-    model.setDescription("model for test")
-    model.setIsPublic(true)
-    model.setIsDownloadable(true)
-    model.setOwnerUid(Integer.valueOf(1))
-    model
-  }
-
-  private val testModelVersion1: ModelVersion = {
-    val modelVersion = new ModelVersion
-    modelVersion.setMid(Integer.valueOf(1))
-    modelVersion.setName("v1")
-    modelVersion.setMvid(Integer.valueOf(1))
-    modelVersion.setCreatorUid(Integer.valueOf(1))
-    modelVersion.setVersionHash("a1b2c3d4e5f60718293a4b5c6d7e8f9001122334")
-    modelVersion
-  }
-
-  private val testModelVersion2: ModelVersion = {
-    val modelVersion = new ModelVersion
-    modelVersion.setMid(Integer.valueOf(1))
-    modelVersion.setName("v2")
-    modelVersion.setMvid(Integer.valueOf(2))
-    modelVersion.setCreatorUid(Integer.valueOf(1))
-    modelVersion.setVersionHash("998877665544332211ffeeddccbbaa0099887766")
-    modelVersion
-  }
+  private val testModel =
+    newModel("test_model", testUser.getUid, mid = 1, "model-1", isPublic = true)
+  private val testModelVersion1 =
+    newModelVersion(testModel, "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334", mvid = 1)
+  private val testModelVersion2 =
+    newModelVersion(testModel, "998877665544332211ffeeddccbbaa0099887766", "v2", mvid = 2)
 
   // Three users around one private dataset and one private model, both owned by `testUser`:
   // `grantedUser` holds a READ grant on each, `otherUser` holds nothing.
-  private def userNamed(uid: Int, name: String): User = {
-    val user = new User
-    user.setUid(Integer.valueOf(uid))
-    user.setName(name)
-    user.setRole(UserRoleEnum.REGULAR)
-    user.setEmail(s"$name@test.com")
-    user
-  }
+  private val grantedUser = newUser("granted_user", uid = 2)
+  private val otherUser = newUser("other_user", uid = 3)
 
-  private val grantedUser: User = userNamed(2, "granted_user")
-  private val otherUser: User = userNamed(3, "other_user")
+  private val privateDataset =
+    newDataset("private_dataset", testUser.getUid, did = 2, "private_dataset_repo")
+  private val privateDatasetVersion =
+    newDatasetVersion(privateDataset, "5f0c7a1be2d94c3fa6b87d10e4c9a2b35d6e7f80", dvid = 3)
 
-  private val privateDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setDid(Integer.valueOf(2))
-    dataset.setName("private_dataset")
-    dataset.setRepositoryName("private_dataset_repo")
-    dataset.setDescription("private dataset for test")
-    dataset.setIsPublic(false)
-    dataset.setOwnerUid(testUser.getUid)
-    dataset
-  }
-
-  private val privateDatasetVersion: DatasetVersion = {
-    val datasetVersion = new DatasetVersion
-    datasetVersion.setDid(privateDataset.getDid)
-    datasetVersion.setName("v1")
-    datasetVersion.setDvid(Integer.valueOf(3))
-    datasetVersion.setCreatorUid(testUser.getUid)
-    datasetVersion.setVersionHash("5f0c7a1be2d94c3fa6b87d10e4c9a2b35d6e7f80")
-    datasetVersion
-  }
-
-  private val privateModel: Model = {
-    val model = new Model
-    model.setMid(Integer.valueOf(2))
-    model.setName("private_model")
-    model.setRepositoryName("model-2")
-    model.setDescription("private model for test")
-    model.setIsPublic(false)
-    model.setIsDownloadable(true)
-    model.setOwnerUid(testUser.getUid)
-    model
-  }
-
-  private val privateModelVersion: ModelVersion = {
-    val modelVersion = new ModelVersion
-    modelVersion.setMid(privateModel.getMid)
-    modelVersion.setName("v1")
-    modelVersion.setMvid(Integer.valueOf(3))
-    modelVersion.setCreatorUid(testUser.getUid)
-    modelVersion.setVersionHash("0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f607182930")
-    modelVersion
-  }
+  private val privateModel = newModel("private_model", testUser.getUid, mid = 2, "model-2")
+  private val privateModelVersion =
+    newModelVersion(privateModel, "0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f607182930", mvid = 3)
 
   private val privateDatasetFilePath = "/dataset/test_user@test.com/private_dataset/v1/data.csv"
   private val unprefixedPrivateDatasetFilePath = "/test_user@test.com/private_dataset/v1/data.csv"
@@ -245,17 +144,10 @@ class FileResolverSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexer
     modelDao.insert(privateModel)
     modelVersionDao.insert(privateModelVersion)
 
-    val datasetGrant = new DatasetUserAccess
-    datasetGrant.setDid(privateDataset.getDid)
-    datasetGrant.setUid(grantedUser.getUid)
-    datasetGrant.setPrivilege(PrivilegeEnum.READ)
-    new DatasetUserAccessDao(getDSLContext.configuration()).insert(datasetGrant)
-
-    val modelGrant = new ModelUserAccess
-    modelGrant.setMid(privateModel.getMid)
-    modelGrant.setUid(grantedUser.getUid)
-    modelGrant.setPrivilege(PrivilegeEnum.READ)
-    new ModelUserAccessDao(getDSLContext.configuration()).insert(modelGrant)
+    new DatasetUserAccessDao(getDSLContext.configuration())
+      .insert(new DatasetUserAccess(privateDataset.getDid, grantedUser.getUid, PrivilegeEnum.READ))
+    new ModelUserAccessDao(getDSLContext.configuration())
+      .insert(new ModelUserAccess(privateModel.getMid, grantedUser.getUid, PrivilegeEnum.READ))
   }
 
   // ---------------------------------------------------------------------------

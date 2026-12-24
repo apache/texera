@@ -21,11 +21,8 @@ import jakarta.ws.rs.core.{HttpHeaders, MultivaluedHashMap, Response, UriInfo}
 import org.apache.texera.auth.JwtAuth
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.enums.{
-  PrivilegeEnum,
-  UserRoleEnum,
-  WorkflowComputingUnitTypeEnum
-}
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser}
+import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   UserJupyterDao,
   ComputingUnitUserAccessDao,
@@ -35,7 +32,6 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
   UserJupyter,
   ComputingUnitUserAccess,
-  User,
   WorkflowComputingUnit
 }
 import org.apache.texera.service.resource.AccessControlResource
@@ -79,32 +75,15 @@ class AccessControlResourceSpec
   private val testJupyterInternalUrl: String =
     "http://jupyter-1.jupyter-svc.texera-jupyter-pool.svc.cluster.local:8888/jupyter/1"
 
-  /** A regular user with the given id, name and email. */
-  private def makeUser(uid: Int, name: String, email: String): User = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(email)
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
-  private val testUser1 = makeUser(1, "testuser", "test@example.com")
-  private val testUser2 = makeUser(2, "testuser2", "test2@example.com")
+  private val testUser1 = newUser("testuser", uid = 1)
+  private val testUser2 = newUser("testuser2", uid = 2)
 
   /**
     * A Kubernetes computing unit, routable when `uri` is given. testUser2 owns every unit:
     * the cases that check the owner's WRITE access and the duplicate-token case rely on it.
     */
-  private def makeCU(cuid: Int, name: String, uri: Option[String] = None): WorkflowComputingUnit = {
-    val cu = new WorkflowComputingUnit
-    cu.setUid(testUser2.getUid)
-    cu.setType(WorkflowComputingUnitTypeEnum.kubernetes)
-    cu.setCuid(cuid)
-    cu.setName(name)
-    uri.foreach(cu.setUri)
-    cu
-  }
+  private def makeCU(cuid: Int, name: String, uri: Option[String] = None): WorkflowComputingUnit =
+    newComputingUnit(name, testUser2.getUid, cuid, uri = uri.orNull)
 
   private val testCU = makeCU(2, "test-cu", Some(testRecordedUri))
 
@@ -160,11 +139,9 @@ class AccessControlResourceSpec
       computingUnitOfUserDao.insert(cuAccess)
     }
 
-    val readOnlyAccess = new ComputingUnitUserAccess()
-    readOnlyAccess.setUid(testUser1.getUid)
-    readOnlyAccess.setCuid(testCUReadOnly.getCuid)
-    readOnlyAccess.setPrivilege(PrivilegeEnum.READ)
-    computingUnitOfUserDao.insert(readOnlyAccess)
+    computingUnitOfUserDao.insert(
+      new ComputingUnitUserAccess(testCUReadOnly.getCuid, testUser1.getUid, PrivilegeEnum.READ)
+    )
 
     // Per-user Jupyter: user 1 has one registered, user 2 deliberately does not.
     val jupyterDao = new UserJupyterDao(getDSLContext.configuration())

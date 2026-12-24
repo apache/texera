@@ -21,8 +21,8 @@ package org.apache.texera.service.resource
 
 import jakarta.ws.rs.core.{HttpHeaders, MultivaluedHashMap, Response, UriInfo}
 import org.apache.texera.auth.JwtAuth
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.mockito.Mockito.{mock, when}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -37,14 +37,8 @@ import java.util.Collections
   */
 class AgentAccessAuthSpec extends AnyFlatSpec with Matchers {
 
-  private def token(role: UserRoleEnum): String = {
-    val u = new User()
-    u.setUid(7)
-    u.setName("agent-user")
-    u.setEmail("agent-user@example.com")
-    u.setRole(role)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def token(role: UserRoleEnum): String =
+    JwtAuth.jwtToken(JwtAuth.jwtClaims(newUser("agent-user", uid = 7, role = role)))
 
   private def buildMocks(path: String, authHeader: Option[String]): (UriInfo, HttpHeaders) = {
     val uriInfo = mock(classOf[UriInfo])
@@ -78,7 +72,7 @@ class AgentAccessAuthSpec extends AnyFlatSpec with Matchers {
     val resp = authorize(agentPath, Some(s"Bearer ${token(UserRoleEnum.REGULAR)}"))
     resp.getHeaderString("x-user-id") shouldBe "7"
     resp.getHeaderString("x-user-name") shouldBe "agent-user"
-    resp.getHeaderString("x-user-email") shouldBe "agent-user@example.com"
+    resp.getHeaderString("x-user-email") shouldBe "agent-user@test.com"
   }
 
   it should "return 401 when no token is present" in {

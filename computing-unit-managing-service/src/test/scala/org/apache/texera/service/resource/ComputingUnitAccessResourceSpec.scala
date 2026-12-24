@@ -23,6 +23,7 @@ import jakarta.ws.rs.{BadRequestException, ForbiddenException, NotFoundException
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.newComputingUnit
 import org.apache.texera.dao.jooq.generated.Tables.COMPUTING_UNIT_USER_ACCESS
 import org.apache.texera.dao.jooq.generated.enums.{
   PrivilegeEnum,
@@ -34,7 +35,6 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   UserDao,
   WorkflowComputingUnitDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowComputingUnit
 
 /**
   * Spec for [[ComputingUnitAccessResource]] with sharing ENABLED, backed by an embedded
@@ -56,13 +56,8 @@ class ComputingUnitAccessResourceSpec extends DatabaseFlatSpec() {
   private val granteeUser = testUser("cu_grantee", "cu_grantee@test.com")
   private val strangerUser = testUser("cu_stranger", "cu_stranger@test.com")
 
-  private val ownedUnit: WorkflowComputingUnit = {
-    val unit = new WorkflowComputingUnit
-    unit.setName("owned-unit")
-    unit.setType(WorkflowComputingUnitTypeEnum.local)
-    unit.setUri("")
-    unit
-  }
+  private val ownedUnit =
+    newComputingUnit("owned-unit", unitType = WorkflowComputingUnitTypeEnum.local)
 
   private val nonExistentEmail: String = "nobody@test.com"
   private val nonExistentCuid: Integer = 999999

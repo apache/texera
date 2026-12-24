@@ -18,20 +18,15 @@
 package org.apache.texera.auth.util
 
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 
 import java.util.Locale
 
 class OwnerAccessRegisteredUidSpec extends DatabaseFlatSpec() {
 
   private def insertUser(uid: Int, email: String, placeholder: Boolean = false): Unit = {
-    val u = new User
-    u.setUid(Integer.valueOf(uid))
-    u.setName(s"user$uid")
-    u.setEmail(email)
-    u.setRole(UserRoleEnum.REGULAR)
+    val u = newUser(s"user$uid", uid, email)
     u.setIsPlaceholder(placeholder)
     new UserDao(getDSLContext.configuration()).insert(u)
   }
