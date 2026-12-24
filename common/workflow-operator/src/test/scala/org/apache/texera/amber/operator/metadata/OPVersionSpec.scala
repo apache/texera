@@ -19,291 +19,90 @@
 
 package org.apache.texera.amber.operator.metadata
 
-import org.eclipse.jgit.api.Git
-import org.eclipse.jgit.api.errors.GitAPIException
-import org.eclipse.jgit.revwalk.RevCommit
+import org.apache.texera.amber.operator.filter.SpecializedFilterOpDesc
+import org.apache.texera.amber.operator.sort.SortOpDesc
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
-import java.util.UUID
-import scala.jdk.CollectionConverters._
+import java.util.Properties
 import scala.util.Using
 
 /**
-  * `OPVersion` resolves an operator's version from the git history of the file
-  * that defines it, memoizing the answer in a process-wide static map.
+  * `OPVersion` answers an operator package's version from operator-versions.properties,
+  * which the build (project/OperatorVersions.scala) generates from the operator source: a
+  * SHA-256 of each package directory's files. No git is read at runtime, so the same source
+  * gives the same versions in a clone, a worktree, the source tarball and a Docker image.
   *
-  * Its git handle is opened once in a static initializer against `TEXERA_HOME`
-  * (defaulting to the working directory). Whether that succeeds depends entirely
-  * on how the tree was checked out — inside a `git worktree` the `.git` entry is
-  * a file rather than a directory and jgit raises `RepositoryNotFoundException`,
-  * leaving the handle null; in a plain clone the handle opens and an unknown path
-  * yields an empty log instead. Rather than assert whatever both happen to share,
-  * this spec pins the handle to a known state: every test swaps the private static
-  * `git` field to a handle it controls (or to null) for its duration and restores
-  * the original value afterwards, so the assertions describe one deterministic code
-  * path regardless of how the tree was checked out (and no other suite in the JVM
-  * is affected).
-  *
-  * The three resolution outcomes are pinned against throwaway repositories built
-  * in a temp directory, so nothing here depends on the checkout the suite runs in:
-  *
-  *   - a repository with history: the newest commit touching the operator's path,
-  *     memoized under the operator name;
-  *   - a repository with an unborn HEAD: `LogCommand.call()` raises `NoHeadException`
-  *     (a `GitAPIException`), which resolution must not propagate and must answer with
-  *     the `"N/A"` fallback;
-  *   - no handle at all: `git.log()` raises `NullPointerException` and resolution
-  *     takes the same `"N/A"` fallback.
-  *
-  * Both failure paths are pinned to `"N/A"` rather than to null, and both are pinned as
-  * memoized: the version string is embedded in operator metadata, and a caller that is
-  * handed null has no way to tell "resolution failed" from "the field was never set",
-  * while an unmemoized failure makes every later call retry the same failing `git log`.
-  *
-  * On top of that this spec pins the memoization contract: the answer is cached per
-  * operator name and the path is ignored on a cache hit.
-  *
-  * Deliberately NOT covered: the static initializer itself. It runs once, before any
-  * test can observe it, and which of its two branches executes is fixed by how the
-  * tree was checked out — no test can flip it without mutating the JVM's environment.
+  * The catalog cases enumerate the operators the metadata endpoint serves, so a new operator
+  * is covered without editing this spec.
   */
 class OPVersionSpec extends AnyFlatSpec with Matchers {
 
-  /** The cache is static and shared, so every test uses a name nothing else can collide with. */
-  private def uniqueName(): String = s"OPVersionSpec-${UUID.randomUUID()}"
-
-  private def uniqueMissingPath(): String = s"no/such/operator/path/${UUID.randomUUID()}"
-
-  private def declaredField(name: String): java.lang.reflect.Field = {
-    val field = classOf[OPVersion].getDeclaredField(name)
-    field.setAccessible(true)
-    field
+  /** operator-versions.properties as the build put it on the classpath. */
+  private def generatedVersions: Properties = {
+    val in = classOf[OPVersion].getResourceAsStream("operator-versions.properties")
+    in should not be null
+    val versions = new Properties()
+    Using.resource(in)(stream => versions.load(stream))
+    versions
   }
 
-  /** The private static memo table, so tests can seed it and clean up after themselves. */
-  private def opMap: java.util.Map[String, String] = {
-    declaredField("opMap").get(null).asInstanceOf[java.util.Map[String, String]]
+  behavior of "OPVersion"
+
+  // -- the operator catalog ----------------------------------------------------
+
+  it should "give every operator in the catalog a version of 64 lowercase hex characters" in {
+    // The operators the metadata endpoint serves to the property panel.
+    val operators = OperatorMetadataGenerator.allOperatorMetadata.operators
+    operators should not be empty
+    val unversioned = operators
+      .filterNot(op => Option(op.operatorVersion).exists(_.matches("[0-9a-f]{64}")))
+      .map(op => s"${op.operatorType}: ${op.operatorVersion}")
+      .sorted
+    unversioned shouldBe empty
   }
 
-  /**
-    * Runs `body` with `OPVersion`'s private static git handle forced to `handle`, so a
-    * chosen resolution path is exercised deterministically, then restores whatever was
-    * there.
-    */
-  private def withGit[T](handle: Git)(body: => T): T = {
-    val field = declaredField("git")
-    val original = field.get(null)
-    field.set(null, handle)
-    try body
-    finally field.set(null, original)
+  it should "give operators in different packages different versions" in {
+    val filter = new SpecializedFilterOpDesc
+    val sort = new SortOpDesc
+    filter.getClass.getPackage.getName should not be sort.getClass.getPackage.getName
+    filter.operatorVersion should not be sort.operatorVersion
   }
 
-  private def withNullGit[T](body: => T): T = withGit(null)(body)
-
-  private def withCleanCache[T](names: String*)(body: => T): T =
-    try body
-    finally names.foreach(opMap.remove)
-
-  private def deleteRecursively(path: Path): Unit =
-    if (Files.exists(path)) {
-      Using.resource(Files.walk(path)) { stream =>
-        stream.iterator().asScala.toSeq.reverse.foreach { p =>
-          // best-effort: jgit can keep Windows handles on .git objects; leftover temp
-          // files are harmless and get reaped by the OS.
-          try Files.deleteIfExists(p)
-          catch { case _: java.io.IOException => () }
-        }
-      }
+  it should "match the entry for the operator's package in operator-versions.properties" in {
+    val versions = generatedVersions
+    val classByType = OperatorMetadataGenerator.operatorTypeMap.map(_.swap)
+    val mismatches = OperatorMetadataGenerator.allOperatorMetadata.operators.flatMap { op =>
+      val packageName = classByType(op.operatorType).getPackage.getName
+      val expected = versions.getProperty(packageName)
+      if (expected != null && expected == op.operatorVersion) None
+      else Some(s"${op.operatorType} ($packageName): ${op.operatorVersion}, expected $expected")
     }
-
-  /** Runs `body` against a throwaway repository, closing the handle and reaping the directory. */
-  private def withTempRepo[T](prefix: String)(body: (Git, Path) => T): T = {
-    val dir = Files.createTempDirectory(prefix)
-    val handle = Git.init().setDirectory(dir.toFile).call()
-    try body(handle, dir)
-    finally {
-      handle.close()
-      deleteRecursively(dir)
-    }
+    mismatches shouldBe empty
   }
 
-  /** Writes `name` and commits just that path; jgit needs an explicit identity here. */
-  private def commitFile(handle: Git, dir: Path, name: String, content: String): RevCommit = {
-    Files.write(dir.resolve(name), content.getBytes(StandardCharsets.UTF_8))
-    handle.add().addFilepattern(name).call()
-    handle
-      .commit()
-      .setMessage(s"touch $name")
-      .setAuthor("texera-test", "texera-test@example.com")
-      .setCommitter("texera-test", "texera-test@example.com")
-      .call()
+  // -- lookups by package name -------------------------------------------------
+
+  it should "answer \"N/A\", never null, for an unknown package, on every call" in {
+    val unknown = "org.apache.texera.amber.operator.nosuchoperator"
+    generatedVersions.getProperty(unknown) shouldBe null
+    val first = OPVersion.getVersion(unknown)
+    first should not be null
+    first shouldBe "N/A"
+    OPVersion.getVersion(unknown) shouldBe first
   }
 
-  // -- resolution against a repository with history ----------------------------
-
-  "OPVersion.getVersion" should "resolve the newest commit that touched the operator's own path" in {
-    val alphaOp = uniqueName()
-    val betaOp = uniqueName()
-    withCleanCache(alphaOp, betaOp) {
-      withTempRepo("opversion-history") { (handle, dir) =>
-        // Three commits, interleaved so every wrong answer is a different hash from
-        // the right one: alpha's answer is neither the tip of the log (that is beta's)
-        // nor the oldest commit that touched it.
-        val alphaFirst = commitFile(handle, dir, "alpha.txt", "alpha v1")
-        val alphaHead = commitFile(handle, dir, "alpha.txt", "alpha v2")
-        val betaHead = commitFile(handle, dir, "beta.txt", "beta v1")
-
-        // Guard the fixture: three distinct hashes, so none of the assertions below
-        // can pass by coincidence.
-        Set(alphaFirst.getName, alphaHead.getName, betaHead.getName) should have size 3
-
-        withGit(handle) {
-          OPVersion.getVersion(alphaOp, "alpha.txt") shouldBe alphaHead.getName
-          OPVersion.getVersion(betaOp, "beta.txt") shouldBe betaHead.getName
-        }
-      }
-    }
+  it should "answer \"N/A\" for an empty name and for a package outside the operator tree" in {
+    OPVersion.getVersion("") shouldBe "N/A"
+    // the parent of the operator tree, a real package beside it, and a JDK package
+    OPVersion.getVersion("org.apache.texera.amber") shouldBe "N/A"
+    OPVersion.getVersion("org.apache.texera.amber.core.tuple") shouldBe "N/A"
+    OPVersion.getVersion("java.lang") shouldBe "N/A"
+    // a path instead of a package name: the keys are dotted package names only
+    OPVersion.getVersion("org/apache/texera/amber/operator/filter") shouldBe "N/A"
   }
 
-  it should "memoize the resolved commit hash under the operator name" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withTempRepo("opversion-memo") { (handle, dir) =>
-        val head = commitFile(handle, dir, "alpha.txt", "alpha v1")
-
-        withGit(handle) {
-          opMap.containsKey(name) shouldBe false
-          OPVersion.getVersion(name, "alpha.txt") shouldBe head.getName
-          opMap.get(name) shouldBe head.getName
-        }
-      }
-    }
-  }
-
-  it should "swallow a git failure instead of propagating it to the caller" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withTempRepo("opversion-unborn") { (handle, _) =>
-        // A freshly initialised repository has an unborn HEAD, so LogCommand.call()
-        // raises NoHeadException -- a checked GitAPIException, a different catch from
-        // the NullPointerException that a missing handle produces. Asserted first so
-        // this test cannot pass vacuously if jgit ever starts returning an empty log.
-        a[GitAPIException] should be thrownBy
-          handle.log().addPath("alpha.txt").setMaxCount(1).call()
-
-        withGit(handle) {
-          noException should be thrownBy OPVersion.getVersion(name, "alpha.txt")
-        }
-      }
-    }
-  }
-
-  it should "fall back to \"N/A\" when the git log call fails" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withTempRepo("opversion-unborn-fallback") { (handle, _) =>
-        withGit(handle) {
-          // Same unborn-HEAD repository as above, so the GitAPIException catch runs. The
-          // answer must be the same non-null sentinel the NullPointerException sibling
-          // produces: this value is handed straight into operator metadata, and null
-          // there is indistinguishable from an unset field.
-          OPVersion.getVersion(name, "alpha.txt") shouldBe "N/A"
-        }
-      }
-    }
-  }
-
-  it should "memoize the \"N/A\" fallback so a failing git log is not retried" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withTempRepo("opversion-unborn-memo") { (handle, _) =>
-        withGit(handle) {
-          opMap.containsKey(name) shouldBe false
-          OPVersion.getVersion(name, "alpha.txt") shouldBe "N/A"
-          // Without the memo every later call for this operator re-runs the same failing
-          // `git log`; the cache lookup is what makes the failure a one-off.
-          opMap.containsKey(name) shouldBe true
-          opMap.get(name) shouldBe "N/A"
-        }
-      }
-    }
-  }
-
-  // -- resolution with no usable handle ----------------------------------------
-
-  it should "fall back to \"N/A\" when the git handle is unavailable" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withNullGit {
-        OPVersion.getVersion(name, uniqueMissingPath()) shouldBe "N/A"
-      }
-    }
-  }
-
-  it should "never return null, whatever it resolves" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withNullGit {
-        OPVersion.getVersion(name, "common/workflow-operator/src/main/scala") should not be null
-      }
-    }
-  }
-
-  it should "memoize the resolved version under the operator name" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withNullGit {
-        opMap.containsKey(name) shouldBe false
-        val resolved = OPVersion.getVersion(name, uniqueMissingPath())
-        opMap.containsKey(name) shouldBe true
-        opMap.get(name) shouldBe resolved
-      }
-    }
-  }
-
-  // -- memoization contract ----------------------------------------------------
-
-  it should "serve the memoized value and ignore the path on subsequent calls" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withNullGit {
-        // Seed a value no lookup could ever produce: if the cache were bypassed,
-        // the call below would recompute and answer "N/A" instead.
-        opMap.put(name, "seeded-version")
-        OPVersion.getVersion(name, uniqueMissingPath()) shouldBe "seeded-version"
-        OPVersion.getVersion(name, "a/completely/different/path") shouldBe "seeded-version"
-      }
-    }
-  }
-
-  it should "key the cache by operator name rather than by path" in {
-    val first = uniqueName()
-    val second = uniqueName()
-    withCleanCache(first, second) {
-      withNullGit {
-        opMap.put(first, "version-of-first")
-        opMap.put(second, "version-of-second")
-
-        val sharedPath = "common/workflow-operator/src/main/scala"
-        OPVersion.getVersion(first, sharedPath) shouldBe "version-of-first"
-        OPVersion.getVersion(second, sharedPath) shouldBe "version-of-second"
-      }
-    }
-  }
-
-  it should "resolve unknown paths consistently across repeated calls" in {
-    val name = uniqueName()
-    withCleanCache(name) {
-      withNullGit {
-        val path = uniqueMissingPath()
-        val first = OPVersion.getVersion(name, path)
-        val second = OPVersion.getVersion(name, path)
-        first shouldBe "N/A"
-        second shouldBe first
-      }
-    }
+  it should "answer \"N/A\" for a null package name" in {
+    OPVersion.getVersion(null) shouldBe "N/A"
   }
 }
