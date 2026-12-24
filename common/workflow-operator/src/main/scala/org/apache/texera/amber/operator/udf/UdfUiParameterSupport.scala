@@ -63,6 +63,7 @@ trait UdfUiParameterSupport {
               val mounted = new UiUDFParameter
               mounted.attribute = parameter.attribute
               mounted.inputType = parameter.inputType
+              mounted.choices = parameter.choices
               mounted.value = mountManager.mountPointOf(locator).toString
               locators += locator
               mounted

@@ -94,6 +94,80 @@ describe("UiUdfParametersSyncService", () => {
     expect(parametersChangedObserver).not.toHaveBeenCalled();
   });
 
+  describe("rows that offer a fixed set of values", () => {
+    const row = (choices: ReadonlyArray<string> | undefined, value = ""): UiUdfParameter => ({
+      attribute: { attributeName: "METHOD", attributeType: "string" },
+      value,
+      ...(choices ? { choices } : {}),
+    });
+
+    it("should keep a chosen value that the declaration still offers", () => {
+      operator.operatorProperties.uiParameters = [row(["soupx", "decontx"], "decontx")];
+      parserServiceMock.parse.mockReturnValue([row(["soupx", "decontx"])]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).not.toHaveBeenCalled();
+    });
+
+    // Otherwise the dropdown would hold a value the reader cannot pick again.
+    it("should drop a chosen value the declaration no longer offers", () => {
+      operator.operatorProperties.uiParameters = [row(["soupx", "decontx"], "decontx")];
+      parserServiceMock.parse.mockReturnValue([row(["soupx", "none"])]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).toHaveBeenCalledWith({
+        operatorId,
+        parameters: [row(["soupx", "none"], "")],
+      });
+    });
+
+    // The author adding a sixth option must not clear what every saved workflow had chosen.
+    it("should keep the chosen value when an option is added to the list", () => {
+      operator.operatorProperties.uiParameters = [row(["soupx", "decontx"], "soupx")];
+      parserServiceMock.parse.mockReturnValue([row(["soupx", "decontx", "none"])]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).toHaveBeenCalledWith({
+        operatorId,
+        parameters: [row(["soupx", "decontx", "none"], "soupx")],
+      });
+    });
+
+    // A list mid-edit parses as no choices at all; the value must survive that keystroke.
+    it("should keep the chosen value while the list is unreadable", () => {
+      operator.operatorProperties.uiParameters = [row(["soupx", "decontx"], "decontx")];
+      parserServiceMock.parse.mockReturnValue([row(undefined)]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).toHaveBeenCalledWith({
+        operatorId,
+        parameters: [row(undefined, "decontx")],
+      });
+    });
+
+    // A stored row carries choices: [] and inputType: "" from the backend while a parsed one
+    // omits both keys.
+    it("should not rewrite the workflow when the only difference is an empty list", () => {
+      operator.operatorProperties.uiParameters = [
+        { attribute: { attributeName: "METHOD", attributeType: "string" }, value: "x", choices: [], inputType: "" },
+      ];
+      parserServiceMock.parse.mockReturnValue([row(undefined, "")]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).not.toHaveBeenCalled();
+    });
+  });
+
   describe("resource rows", () => {
     const row = (inputType: string | undefined, value = ""): UiUdfParameter => ({
       attribute: { attributeName: "SOURCE", attributeType: "string" },
@@ -119,6 +193,16 @@ describe("UiUdfParametersSyncService", () => {
       service.syncStructureFromCode(operatorId, code);
 
       expect(parametersChangedObserver).not.toHaveBeenCalled();
+    });
+
+    it("should drop a literal value when the row starts naming a dataset", () => {
+      operator.operatorProperties.uiParameters = [{ ...row(undefined, "soupx"), choices: ["soupx", "decontx"] }];
+      parserServiceMock.parse.mockReturnValue([row("dataset")]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).toHaveBeenCalledWith({ operatorId, parameters: [row("dataset", "")] });
     });
   });
 

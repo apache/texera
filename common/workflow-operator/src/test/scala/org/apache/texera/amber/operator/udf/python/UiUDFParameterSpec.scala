@@ -54,10 +54,21 @@ class UiUDFParameterSpec extends AnyFlatSpec with Matchers {
       .inputType shouldBe "model"
   }
 
-  it should "default value to the empty string when the JSON omits it" in {
+  it should "offer no choices by default, and round-trip the ones it offers" in {
+    (new UiUDFParameter).choices shouldBe List()
+    val p = new UiUDFParameter
+    p.attribute = new Attribute("method", AttributeType.STRING)
+    p.choices = List("soupx", "decontx")
+    val json = objectMapper.writeValueAsString(p)
+    json should include(""""choices":["soupx","decontx"]""")
+    objectMapper.readValue(json, classOf[UiUDFParameter]).choices shouldBe List("soupx", "decontx")
+  }
+
+  it should "default value and choices to empty when the JSON omits them" in {
     val json = """{"attribute":{"attributeName":"col","attributeType":"string"}}"""
     val restored = objectMapper.readValue(json, classOf[UiUDFParameter])
     restored.value shouldBe ""
+    restored.choices shouldBe List()
     restored.attribute shouldBe new Attribute("col", AttributeType.STRING)
   }
 }
