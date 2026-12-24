@@ -115,10 +115,13 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
   )
 
-  def mkDataProcessor: DataProcessor = {
-    val dp: DataProcessor = new DataProcessor(
+  /** A data processor that hands what it sends to `handler`. */
+  private def mkDataProcessor(
+      handler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit = outputHandler
+  ): DataProcessor = {
+    val dp = new DataProcessor(
       testWorkerId,
-      outputHandler,
+      handler,
       inputMessageQueue = new LinkedBlockingQueue[DPInputQueueElement]()
     )
     dp.initTimerService(adaptiveBatchingMonitor)
@@ -127,7 +130,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
 
   /** A ready data processor with one input and one output port, and no executor yet. */
   private def processorWithPorts(): DataProcessor = {
-    val dp = mkDataProcessor
+    val dp = mkDataProcessor()
     dp.stateManager.transitTo(READY)
     dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
     dp.inputGateway.getChannel(senderChannel).setPortId(inputPortId)
@@ -430,7 +433,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   }
 
   private def statesSent(sent: ArrayBuffer[WorkflowFIFOMessage]): List[State] =
-    sent.map(_.payload).collect { case frame: StateFrame => frame.frame }.toList
+    framesSent(sent).map(_.frame)
 
   private def tuplesSent(sent: ArrayBuffer[WorkflowFIFOMessage]): List[Tuple] =
     sent.map(_.payload).collect { case DataFrame(frame) => frame.toList }.flatten.toList
@@ -753,13 +756,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
       exec: OperatorExecutor
   ): DataProcessor = {
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
-    val dp = new DataProcessor(
-      testWorkerId,
-      (message: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        message.foreach(sent += _),
-      inputMessageQueue = new LinkedBlockingQueue[DPInputQueueElement]()
-    )
-    dp.initTimerService(adaptiveBatchingMonitor)
+    val dp = mkDataProcessor(_.foreach(sent += _))
     dp.stateManager.transitTo(READY)
     dp.executor = exec
     for (
