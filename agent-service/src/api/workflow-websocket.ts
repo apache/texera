@@ -129,6 +129,8 @@ const consoleMessagesSchema = z
 
 const eventSchemas = {
   WorkflowStateEvent: z.object({ state: workflowStateSchema }),
+  // The execution is in the unit's queue, because the unit holds as many others as it may.
+  WorkflowQueuedEvent: z.object({}),
   WorkflowErrorEvent: z.object({ fatalErrors: z.array(fatalErrorSchema) }),
   OperatorStatisticsUpdateEvent: z.object({
     operatorStatistics: z.record(z.object({ operatorState: operatorStateSchema })),
@@ -211,13 +213,19 @@ function applyEvent(stateInfo: ExecutionStateInfo, event: TexeraWebsocketEvent):
         return { ...stateInfo, state: event.state };
       }
       // Every connection is told READY when an execution starts, whoever started it, so what was
-      // known of the execution before it ends here. The connection that asked is told twice,
-      // with the new execution's first events in between, which the second must keep. The
-      // execution's id is not among them: until the second READY a result update can still be
-      // about the execution before, so only an update that follows names the new one.
+      // known of the execution before it ends here. It is told so twice, and the new execution's
+      // first events can come in between, which the second must keep. The execution's id is not
+      // among them: until the second READY a result update can still be about the execution
+      // before, so only an update that follows names the new one.
       return stateInfo.state === WorkflowExecutionState.READY
         ? { ...stateInfo, executionId: undefined }
         : { ...NO_EXECUTION, state: event.state };
+    case "WorkflowQueuedEvent":
+      // It is sent again each time the execution moves up the queue. What was known of the
+      // execution before it ends with the first.
+      return stateInfo.state === WorkflowExecutionState.QUEUED
+        ? stateInfo
+        : { ...NO_EXECUTION, state: WorkflowExecutionState.QUEUED };
     case "WorkflowErrorEvent":
       return { ...stateInfo, fatalErrors: event.fatalErrors };
     case "OperatorStatisticsUpdateEvent":

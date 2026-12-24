@@ -29,6 +29,11 @@ export function stateEvent(state: string): WireEvent {
   return { type: "WorkflowStateEvent", state };
 }
 
+/** The execution is in the unit's queue, at this place, counted from 1. */
+export function queuedEvent(position: number): WireEvent {
+  return { type: "WorkflowQueuedEvent", position };
+}
+
 export function fatalError(message: string, type = "EXECUTION_FAILURE", operatorId = ""): Record<string, unknown> {
   return {
     type: {
@@ -152,10 +157,10 @@ export class FakeComputingUnit {
   }
 
   /**
-   * Makes the unit take every request to execute and then send these events. It answers
-   * "Initializing" as it takes the request and again as the new execution's first state, as the
-   * unit does for the connection that asked. An execution these events complete is followed by
-   * an update on its results, as one that stored a result is.
+   * Makes the unit take every request to execute and then send these events. It reports
+   * "Initializing" as it starts the execution and again as the execution's own first state, as
+   * the unit does. An execution these events complete is followed by an update on its results,
+   * as one that stored a result is.
    */
   executes(...events: WireEvent[]): void {
     this.onExecute = () => {

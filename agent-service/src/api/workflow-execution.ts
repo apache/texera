@@ -106,7 +106,10 @@ export class ExecutionReplacedError extends Error {
 }
 
 export interface ExecuteWorkflowOptions {
-  /** How long the execution may take, from the request to start it. One that takes longer is killed. */
+  /**
+   * How long the execution may take, from the request to start it, the time it spends in the
+   * unit's queue included. One that takes longer is killed.
+   */
   readonly timeoutMs: number;
   readonly maxOperatorResultCharLimit: number;
   readonly maxOperatorResultCellCharLimit: number;
@@ -150,10 +153,18 @@ export async function executeWorkflow(
     const started = await startExecution(connection, request, whenGivenUp(deadline, options.abortSignal));
     const termination =
       started === "started" ? await waitForExecution(connection, whenGivenUp(deadline, options.abortSignal)) : started;
+    // Read before the request to kill, which takes a queued execution out of the queue.
+    const timedOutInQueue =
+      termination === "timeout" && connection.getExecutionState().state === WorkflowExecutionState.QUEUED;
     if (termination !== "terminalState") {
       await killExecution(connection, requestTimeoutMs);
     }
     options.abortSignal?.throwIfAborted();
+    if (timedOutInQueue) {
+      throw new ExecutionStartError(
+        `after ${wholeSeconds(options.timeoutMs)} seconds it was still waiting for other executions in the computing unit to finish`
+      );
+    }
 
     // The state the execution ended in by itself, if it did.
     const terminalState = termination === "terminalState" ? connection.getExecutionState().state : undefined;
@@ -194,6 +205,10 @@ type TerminationReason =
   /** The caller gave up. */
   | "abort";
 
+function wholeSeconds(ms: number): number {
+  return Math.ceil(ms / 1000);
+}
+
 function whenAborted(abortSignal?: AbortSignal): Observable<"abort"> {
   if (!abortSignal) return NEVER;
   if (abortSignal.aborted) return of("abort" as const);
@@ -216,9 +231,10 @@ function whenGivenUp(deadline: number, abortSignal?: AbortSignal): Observable<"t
  * Sends the canvas's execute request and waits until the unit holds the new execution, or until
  * the caller stops waiting for it.
  *
- * The unit answers READY as it takes the request (WorkflowWebsocketResource in amber), then
- * reports the new execution's first state while it is still handling the request. A request it
- * refuses is answered with an error in place of that state.
+ * The unit reports READY as it starts the execution (WorkflowService.submitExecution in amber),
+ * then the execution's own first state. A unit that holds as many executions as it may keeps
+ * this one in its queue until then. An execution it refuses, or cannot start, is answered with
+ * an error in place of either state.
  */
 function startExecution(
   connection: WorkflowWebsocket,
@@ -228,7 +244,7 @@ function startExecution(
   connection.send({ type: "WorkflowExecuteRequest", ...request });
   const started = connection.getEventStream().pipe(
     filter(event => event.type === "WorkflowStateEvent" || event.type === "WorkflowErrorEvent"),
-    // An execution the unit already holds may report once more before the unit takes this request.
+    // An execution the unit already holds may report once more before the unit starts this one.
     skipWhile(event => event.type === "WorkflowStateEvent" && event.state !== WorkflowExecutionState.READY),
     // READY and the new execution's first state, or an error in place of either.
     take(2),
@@ -242,7 +258,25 @@ function startExecution(
       return "started" as const;
     })
   );
-  return firstValueFrom(merge(started, givenUp));
+  return firstValueFrom(merge(started, whenStoppedInQueue(connection), givenUp));
+}
+
+/**
+ * Fails once the execution is stopped while it is in the unit's queue, from a canvas for
+ * example. The unit reports it killed then, and never starts it.
+ */
+function whenStoppedInQueue(connection: WorkflowWebsocket): Observable<never> {
+  return connection.getExecutionStateStream().pipe(
+    pairwise(),
+    filter(
+      ([before, now]) => before.state === WorkflowExecutionState.QUEUED && now.state === WorkflowExecutionState.KILLED
+    ),
+    map((): never => {
+      throw new ExecutionStartError(
+        "it was stopped while waiting for other executions in the computing unit to finish"
+      );
+    })
+  );
 }
 
 function reportedTermination(stateInfo: ExecutionStateInfo): TerminationReason | undefined {
@@ -568,7 +602,7 @@ function summarizeExecution(
     return {
       state: WorkflowExecutionState.KILLED,
       operators: {},
-      errors: [makeExecutionFailure(`Timeout after ${Math.ceil(timeoutMs / 1000)} seconds`, "")],
+      errors: [makeExecutionFailure(`Timeout after ${wholeSeconds(timeoutMs)} seconds`, "")],
     };
   }
 

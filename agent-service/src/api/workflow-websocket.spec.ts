@@ -33,6 +33,7 @@ import {
   consoleMessage,
   errorEvent,
   fatalError,
+  queuedEvent,
   resultUpdateEvent,
   stateEvent,
   statisticsEvent,
@@ -335,10 +336,45 @@ describe("WorkflowWebsocket - the execution it knows", () => {
     });
   });
 
+  test("knows of an execution in the unit's queue, and nothing of the one before it", async () => {
+    unit.replay = [
+      stateEvent("Failed"),
+      errorEvent(fatalError("earlier")),
+      statisticsEvent({ op: "Failed" }),
+      consoleEvent("op", consoleMessage("ERROR", "earlier")),
+      resultUpdateEvent(41),
+      queuedEvent(2),
+    ];
+
+    expect((await open()).getExecutionState()).toEqual({
+      state: WorkflowExecutionState.QUEUED,
+      operatorStates: {},
+      consoleMessages: {},
+      consoleErrors: {},
+      fatalErrors: [],
+    });
+  });
+
+  test("does not give the execution again when it moves up the unit's queue", async () => {
+    const opened = await open();
+    const states = lastValueFrom(opened.getExecutionStateStream().pipe(toArray(), timeout(1000)));
+
+    unit.send(queuedEvent(2));
+    unit.send(queuedEvent(1));
+    unit.send(stateEvent("Initializing"));
+    await executionWhen(opened, execution => execution.state === WorkflowExecutionState.READY);
+    opened.close();
+
+    expect((await states).map(execution => execution.state)).toEqual([
+      WorkflowExecutionState.UNINITIALIZED,
+      WorkflowExecutionState.QUEUED,
+      WorkflowExecutionState.READY,
+    ]);
+  });
+
   test("keeps what a new execution reported when the unit reports its start a second time", async () => {
     const opened = await open();
 
-    // The connection that asks for an execution is told of its start twice.
     unit.send(stateEvent("Initializing"));
     unit.send(statisticsEvent({ op: "Initializing" }));
     unit.send(stateEvent("Initializing"));

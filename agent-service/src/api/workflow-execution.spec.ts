@@ -31,6 +31,7 @@ import {
   consoleMessage,
   errorEvent,
   fatalError,
+  queuedEvent,
   resultUpdateEvent,
   stateEvent,
   statisticsEvent,
@@ -815,6 +816,84 @@ describe("executeWorkflow - time and cancellation", () => {
 
     expect(unit.urls).toHaveLength(2);
     expect(unit.connectionCount).toBe(0);
+  });
+});
+
+describe("executeWorkflow - a unit that keeps the execution in its queue", () => {
+  test("waits for the unit to start the execution, for longer than one request may take", async () => {
+    resultService.results.op = tableOf(1);
+    const busyUnit = unit;
+    busyUnit.onExecute = () => {
+      busyUnit.send(queuedEvent(2));
+      busyUnit.send(queuedEvent(1));
+      setTimeout(() => {
+        busyUnit.send(stateEvent("Initializing"));
+        busyUnit.send(stateEvent("Initializing"));
+        busyUnit.send(stateEvent("Completed"));
+        busyUnit.send(resultUpdateEvent(1));
+      }, 150);
+    };
+
+    const summary = await execute({ requestTimeoutMs: 50 });
+
+    expect(summary.state).toBe(WorkflowExecutionState.COMPLETED);
+    expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(1);
+    expect(unit.requestsOfType("WorkflowKillRequest")).toEqual([]);
+  });
+
+  test("does not take the end of the execution before it for its own", async () => {
+    unit.replay = [stateEvent("Running")];
+    unit.onExecute = () => {
+      unit.send(stateEvent("Killed"));
+      unit.send(queuedEvent(1));
+      unit.send(stateEvent("Initializing"));
+      unit.send(stateEvent("Initializing"));
+      unit.send(stateEvent("Completed"));
+      unit.send(resultUpdateEvent(1));
+    };
+
+    expect((await execute()).state).toBe(WorkflowExecutionState.COMPLETED);
+  });
+
+  test("fails at once when the execution is stopped in the queue, and has nothing to kill", async () => {
+    unit.onExecute = () => {
+      unit.send(queuedEvent(1));
+      // Stop was pressed on a canvas: the unit takes the execution out of its queue.
+      unit.send(stateEvent("Killed"));
+    };
+
+    const failure = await execute().catch(error => error);
+
+    expect(failure).toBeInstanceOf(ExecutionStartError);
+    expect(failure.message).toBe(
+      "The computing unit did not start the execution: " +
+        "it was stopped while waiting for other executions in the computing unit to finish"
+    );
+    expect(unit.requestsOfType("WorkflowKillRequest")).toEqual([]);
+  });
+
+  test("takes the execution out of the queue when its time passes there, and tells that it never started", async () => {
+    unit.onExecute = () => unit.send(queuedEvent(1));
+
+    const failure = await execute({ timeoutMs: 100 }).catch(error => error);
+
+    expect(failure).toBeInstanceOf(ExecutionStartError);
+    expect(failure.message).toBe(
+      "The computing unit did not start the execution: " +
+        "after 1 seconds it was still waiting for other executions in the computing unit to finish"
+    );
+    expect(unit.requestsOfType("WorkflowKillRequest")).toHaveLength(1);
+  });
+
+  test("takes the execution out of the queue when the caller gives up", async () => {
+    unit.onExecute = () => unit.send(queuedEvent(1));
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
+
+    const failure = await execute({ abortSignal: controller.signal }).catch(error => error);
+
+    expect(failure.name).toBe("AbortError");
+    expect(unit.requestsOfType("WorkflowKillRequest")).toHaveLength(1);
   });
 });
 
