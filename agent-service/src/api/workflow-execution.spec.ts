@@ -581,12 +581,26 @@ describe("executeWorkflow - an execution that fails", () => {
     ]);
   });
 
-  test("takes the title of an operator's error when it says more than the message", async () => {
-    unit.executes(consoleEvent("op", consoleMessage("ERROR", "java.lang.NumberFormatException: for input x", "at")));
+  test("puts a Scala operator's error, which is in the title, before the stack trace in its message", async () => {
+    const error = 'java.lang.NumberFormatException: For input string: "abc"';
+    const stackTrace =
+      "java.base/java.lang.NumberFormatException.forInputString(NumberFormatException.java:67)\n" +
+      "java.base/java.lang.Integer.parseInt(Integer.java:661)";
+    unit.executes(consoleEvent("op", consoleMessage("ERROR", error, stackTrace)));
 
     const summary = await execute();
 
-    expect(summary.operators.op.errorMessages[0].message).toBe("java.lang.NumberFormatException: for input x");
+    expect(summary.operators.op.errorMessages[0].message).toBe(`${error}\n${stackTrace}`);
+  });
+
+  test("tells a Python operator's error once, also when the unit cut its title", async () => {
+    const error = `ValueError: ${"x".repeat(150)}`;
+    const traceback = `Traceback (most recent call last):\n  File "udf.py", line 7\n${error}`;
+    unit.executes(consoleEvent("op", consoleMessage("ERROR", `${error.slice(0, 97)}...`, traceback)));
+
+    const summary = await execute();
+
+    expect(summary.operators.op.errorMessages[0].message).toBe(traceback);
   });
 
   test("reports the first of an operator's errors, also when the operator printed on until it was killed", async () => {

@@ -534,10 +534,12 @@ function collectOperatorResult(
 // From what the events told to the agent service's own execution model (types/execution).
 // ---------------------------------------------------------------------------------------------
 
-// A Python operator puts the whole error in `message`. A Scala operator puts it in `title`, with
-// its stack trace in `message`. The longer of the two is taken, as SyncExecutionResource took it.
-function consoleErrorText(error: ConsoleMessageSummary): string {
-  return error.message.length > error.title.length ? error.message : error.title;
+// A Python operator puts the whole error in `message`, its last line in `title` too. A Scala
+// operator puts the error in `title`, and only its stack trace in `message`. So the title leads,
+// unless the message already holds it. A title that the unit cut ends in "...".
+function consoleErrorText({ title, message }: ConsoleMessageSummary): string {
+  if (!message) return title;
+  return message.includes(title.replace(/\.\.\.$/, "")) ? message : `${title}\n${message}`;
 }
 
 function summarizeOperator(
