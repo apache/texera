@@ -62,9 +62,8 @@ object ErrorUtils {
 
   /**
     * Builds a PRINT console message carrying a plain informational/warning line (no
-    * stack trace). A title starting with "WARNING: " is collected into the `warnings`
-    * field of the sync-execution API (see SyncExecutionResource), so callers should
-    * keep that prefix intact.
+    * stack trace). The agent service shows a title starting with "WARNING: " to the agent
+    * as a warning about the operator's result, so callers should keep that prefix intact.
     */
   def mkPrintConsoleMessage(
       actorId: ActorVirtualIdentity,

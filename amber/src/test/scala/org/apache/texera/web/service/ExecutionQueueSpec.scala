@@ -314,23 +314,6 @@ class ExecutionQueueSpec extends AnyFlatSpec with Matchers {
     q.submit("c")(runs.start("c")).isDone shouldBe true
   }
 
-  it should "cancel only the run it is given, not a newer run that took its place in line" in {
-    // Cancelling one run must not remove a newer run of the same workflow.
-    val (q, executor, runs) = queue(limit = 1)
-    q.submit("a")(runs.start("a"))
-    val b1 = q.submit("b")(runs.start("b1"))
-    val b2 = q.submit("b")(runs.start("b2"))
-
-    q.cancel("b", Some(b1)) shouldBe false
-    q.isInLine("b") shouldBe true
-    q.cancel("b", Some(b2)) shouldBe true
-    b2.isCancelled shouldBe true
-
-    runs.finish("a")
-    executor.runAll()
-    runs.started shouldBe Seq("a")
-  }
-
   it should "hand out the start of a run that left the line until it has finished starting" in {
     // A command for the run must wait for its start, or it would reach the previous run; and
     // the workflow's clean-up must not remove the state the run starts in.

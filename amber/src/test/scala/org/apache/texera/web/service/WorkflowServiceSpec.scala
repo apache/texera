@@ -120,7 +120,7 @@ import scala.jdk.CollectionConverters._
   * Three cases run `initExecutionService` end to end against `MockTexeraDB`: two for the
   * previous-run clean-up it performs before inserting the new execution row, and one for the
   * queue slot freed by a run that fails to compile. All three are steered into a
-  * compilation failure (a CSV scan with no file selected, the recipe `SyncExecutionResourceSpec`
+  * compilation failure (a CSV scan with no file selected, the recipe `WorkflowExecutionServiceSpec`
   * establishes) so the method stops inside `executeWorkflow` and never reaches
   * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
   * `AmberRuntime.actorSystem` — null outside a started coordinator. That stopping point is

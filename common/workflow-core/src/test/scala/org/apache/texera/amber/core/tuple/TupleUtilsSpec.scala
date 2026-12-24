@@ -174,9 +174,8 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
   }
 
   // Only the read of the one row Row Details shows opts in to keeping media data
-  // URLs whole. Every other caller, such as the result table's pages and the
-  // agent's sync-execution results, still gets the short form rather than
-  // kilobytes of base64.
+  // URLs whole. Every other caller, such as the result table's pages, still gets
+  // the short form rather than kilobytes of base64.
   it should "still truncate a media data URL unless the caller asks to keep it" in {
     val dataUrl = s"data:image/png;base64,${"A" * 500}"
 

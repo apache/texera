@@ -328,8 +328,8 @@ class ExecutionResultService(
     // is materialized; if no subscriber is attached at that point the
     // URI is silently never persisted to operator_port_executions, which
     // means the dashboard can later compute results just fine but can
-    // never look them up. Today the WS and sync REST entry points both
-    // call attachToExecution before startWorkflow — keep that ordering.
+    // never look them up. WorkflowExecutionService calls attachToExecution
+    // before startWorkflow — keep that ordering.
     addSubscription(
       client.registerCallback[OperatorPortResultUriAvailable](evt =>
         ExecutionResultService.persistOperatorPortResultUri(executionId, evt)

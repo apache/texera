@@ -83,7 +83,7 @@ const log = createLogger("WorkflowExecution");
  */
 const REQUEST_TIMEOUT_MS = 15_000;
 
-// The limit SyncExecutionResource applied to every request, whatever the settings asked for.
+// The sample of a table never takes more, whatever the settings ask for.
 const MAX_OPERATOR_RESULT_CHARS = 100_000;
 // Kept free in the back half of a sampled result for the marker of the rows left out.
 const TRUNCATION_NOTICE_SIZE = 50;
@@ -455,7 +455,7 @@ function truncateRowCells(row: ResultRow, maxCellChars: number): ResultRow {
 }
 
 // What a row takes of the character limit: the length of its JSON text with its index, and one
-// for the separator. SyncExecutionResource measured a row this way, so the same rows are kept.
+// for the separator.
 function estimateRowSize(row: ResultRow, rowIndex: number): number {
   return JSON.stringify({ ...row, __row_index__: rowIndex }).length + 1;
 }
