@@ -19,8 +19,8 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
-import com.twitter.util.{Future, JavaTimer, Time, Timer}
-import org.apache.pekko.actor.{ActorSystem, Props}
+import com.twitter.util.{Future, Time, Timer}
+import org.apache.pekko.actor.{ActorSystem, Cancellable, Props}
 import org.apache.pekko.pattern.AskTimeoutException
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName}
@@ -60,6 +60,7 @@ import org.scalatest.flatspec.AnyFlatSpecLike
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic
 import scala.collection.mutable
+import scala.concurrent.duration._
 
 /**
   * Tests the real region-execution lifecycle around synchronous region kill.
@@ -245,6 +246,11 @@ class RegionExecutionManagerSpec
       assert(fixture.manager.isCompleted)
       assert(fixture.rpcProbe.endWorkerCalls.size == 2)
       assert(retryRanOnCoordinator.get(), "EndWorker retry did not run on the coordinator thread")
+      val scheduled = fixture.scheduledOnceCancellables()
+      // Attempt 1 fails synchronously before `.within` arms a timer, so `actorService.scheduleOnce`
+      // is called for the retry backoff sleep and attempt 2's `.within` timeout (cancelled on success).
+      assert(scheduled.size == 2)
+      assert(scheduled.last.isCancelled)
     } finally {
       coordinatorGate.countDown()
     }
@@ -307,6 +313,8 @@ class RegionExecutionManagerSpec
         failureCallbackOnCoordinator.get(),
         "timeout exhaustion callback did not run on the coordinator thread"
       )
+      // Attempt 1 timeout + retry backoff sleep + attempt 2 timeout, all via actorService.scheduleOnce.
+      assert(fixture.scheduledOnceCancellables().size == 3)
     } finally {
       coordinatorGate.countDown()
     }
@@ -364,7 +372,7 @@ class RegionExecutionManagerSpec
     workflowExecution.initRegionExecution(region)
 
     val rpcProbe = new CoordinatorRpcProbe(_ => Some(EmptyReturn()))
-    val coordinator = createCoordinatorHarness(rpcProbe)
+    val coordinator = createCoordinatorHarness()
     val workerRef = system.actorOf(Props(new BlockingActor(blockGate)))
     coordinator.actorRefService.registerActorRef(workerId, workerRef)
     workerRef ! BlockingActor.Block
@@ -385,7 +393,6 @@ class RegionExecutionManagerSpec
       coordinator.actorRefService,
       maxTerminationAttempts = 1,
       killRetryBaseBackoffMs = fastRetryBackoffMs,
-      killRetryTimer = new JavaTimer(true),
       terminationTimeoutMs = 50L
     )
 
@@ -428,7 +435,7 @@ class RegionExecutionManagerSpec
       }
       Some(EmptyReturn())
     })
-    val coordinator = createCoordinatorHarness(rpcProbe)
+    val coordinator = createCoordinatorHarness()
     isOnCoordinatorThreadRef.set(coordinator.isOnCoordinatorThread)
 
     val workerRef = system.actorOf(Props(new BlockingActor(blockGate)))
@@ -445,7 +452,6 @@ class RegionExecutionManagerSpec
       coordinator.actorRefService,
       maxTerminationAttempts = 2,
       killRetryBaseBackoffMs = fastRetryBackoffMs,
-      killRetryTimer = new JavaTimer(true),
       // Disable `.within` so failure comes from `gracefulStop`'s own timeout, not the attempt timer.
       terminationTimeoutMs = Long.MaxValue,
       gracefulStopTimeoutMs = 20L
@@ -487,39 +493,77 @@ class RegionExecutionManagerSpec
         failureCallbackOnCoordinator.get(),
         "gracefulStop exhaustion callback did not run on the coordinator thread"
       )
+      // `.within` is disabled here, so the single scheduled task is the retry backoff sleep.
+      assert(coordinator.scheduledOnceCancellables().size == 1)
     } finally {
       coordinatorGate.countDown()
       blockGate.countDown()
     }
   }
 
-  it should "not complete the region until the coordinator has processed the cleanup message" in {
-    // Hold cleanup on the coordinator thread and verify completion waits for it.
-    val cleanupStarted = new CountDownLatch(1)
-    val cleanupGate = new CountDownLatch(1)
-    val fixture = createSingleRegionFixture(
-      endWorkerResponse = _ => None,
-      beforeCleanup = () => {
-        cleanupStarted.countDown()
-        cleanupGate.await()
-      }
-    )
+  it should "run cleanup and complete the region on the coordinator thread in a single turn after gracefulStop" in {
+    val coordinatorBusy = new CountDownLatch(1)
+    val coordinatorGate = new CountDownLatch(1)
+    val completionOnCoordinator = new atomic.AtomicBoolean(false)
+    val completionObserved = new CountDownLatch(1)
+    val turnsAtCompletion = new atomic.AtomicInteger(0)
+
+    val fixture = createSingleRegionFixture(endWorkerResponse = _ => None)
 
     launchRegion(fixture.manager)
-    val completion = requestRegionCompletion(fixture.manager)
-    fixture.rpcProbe.fulfill(fixture.rpcProbe.onlyEndWorkerCall, EmptyReturn())
 
+    // Hold the coordinator actor mid-turn so gracefulStop finishes while the mailbox is blocked.
+    fixture.actorService.self ! Coordinator.RunOnCoordinatorThread(() => {
+      coordinatorBusy.countDown()
+      coordinatorGate.await()
+    })
     assert(
-      cleanupStarted.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
-      "cleanup was never attempted"
+      coordinatorBusy.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
+      "coordinator actor never entered its blocking turn"
     )
-    assert(completion.poll.isEmpty, "region completed before the coordinator processed cleanup")
-    assert(!fixture.manager.isCompleted)
 
-    cleanupGate.countDown()
-    await(completion)
+    try {
+      watch(fixture.workerRef)
+      val completion = requestRegionCompletion(fixture.manager)
+      completion.onSuccess { _ =>
+        completionOnCoordinator.set(fixture.isOnCoordinatorThread())
+        turnsAtCompletion.set(fixture.runOnCoordinatorCount())
+        completionObserved.countDown()
+      }
+      fixture.rpcProbe.fulfill(fixture.rpcProbe.onlyEndWorkerCall, EmptyReturn())
 
-    assert(fixture.manager.isCompleted)
+      // Wait until gracefulStop has actually stopped the worker while the coordinator turn is
+      // still held; cleanup and completion must wait for the coordinator mailbox to advance.
+      expectTerminated(fixture.workerRef, 5.seconds)
+      assert(completion.poll.isEmpty, "region completed while the coordinator mailbox was blocked")
+      assert(!fixture.manager.isCompleted)
+      assert(fixture.actorRefService.hasActorRef(fixture.workerId))
+      assert(workerState(fixture) != WorkerState.TERMINATED)
+
+      coordinatorGate.countDown()
+      await(completion)
+      assert(
+        completionObserved.await(testTimeout.inMilliseconds, TimeUnit.MILLISECONDS),
+        "completion callback never fired"
+      )
+
+      assert(fixture.manager.isCompleted)
+      assert(!fixture.actorRefService.hasActorRef(fixture.workerId))
+      assert(workerState(fixture) == WorkerState.TERMINATED)
+      assertControlChannelsAreRemoved(fixture)
+      assert(
+        completionOnCoordinator.get(),
+        "cleanup and completion did not run on the coordinator thread"
+      )
+      // Turn 1 is the blocking turn above; turn 2 is gracefulStop settling via
+      // RunOnCoordinatorThread. Cleanup must finish inside turn 2 with no extra mailbox hop.
+      assert(turnsAtCompletion.get() == 2)
+      val scheduled = fixture.scheduledOnceCancellables()
+      assert(scheduled.size == 1)
+      assert(scheduled.head.isCancelled)
+    } finally {
+      coordinatorGate.countDown()
+    }
   }
 
   it should "give up with a descriptive error once the EndWorker retry budget is exhausted" in {
@@ -549,7 +593,7 @@ class RegionExecutionManagerSpec
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => Some(transientEndWorkerFailure),
       maxTerminationAttempts = 1,
-      killRetryTimer = timer
+      killRetryTimer = Some(timer)
     )
 
     launchRegion(fixture.manager)
@@ -634,7 +678,7 @@ class RegionExecutionManagerSpec
     Time.withCurrentTimeFrozen { _ =>
       val fixture = createSingleRegionFixture(
         endWorkerResponse = _ => Some(transientEndWorkerFailure),
-        killRetryTimer = timer,
+        killRetryTimer = Some(timer),
         // Disable the termination timeout for this frozen-time retry test.
         terminationTimeoutMs = Long.MaxValue
       )
@@ -660,7 +704,7 @@ class RegionExecutionManagerSpec
         endWorkerResponse = _ =>
           if (attempts.incrementAndGet() == 1) Some(transientEndWorkerFailure)
           else Some(EmptyReturn()),
-        killRetryTimer = timer,
+        killRetryTimer = Some(timer),
         // Disable the termination timeout for this frozen-time retry test.
         terminationTimeoutMs = Long.MaxValue
       )
@@ -739,7 +783,7 @@ class RegionExecutionManagerSpec
     workflowExecution.initRegionExecution(region)
 
     val rpcProbe = new CoordinatorRpcProbe(_ => None)
-    val coordinator = createCoordinatorHarness(rpcProbe)
+    val coordinator = createCoordinatorHarness()
     registerLiveWorker(coordinator.actorRefService, workerId)
 
     new RegionExecutionManager(
@@ -760,20 +804,22 @@ class RegionExecutionManagerSpec
       region: Region,
       physicalOp: PhysicalOp,
       workerId: ActorVirtualIdentity,
+      workerRef: org.apache.pekko.actor.ActorRef,
       actorService: PekkoActorService,
       actorRefService: PekkoActorRefMappingService,
-      isOnCoordinatorThread: () => Boolean
+      isOnCoordinatorThread: () => Boolean,
+      runOnCoordinatorCount: () => Int,
+      scheduledOnceCancellables: () => Seq[Cancellable]
   )
 
   private def createSingleRegionFixture(
       endWorkerResponse: WorkerRpcCall => Option[ControlReturn],
       maxTerminationAttempts: Int = RegionExecutionManager.DefaultMaxTerminationAttempts,
       killRetryBaseBackoffMs: Long = RegionExecutionManager.DefaultKillRetryBaseBackoffMs,
-      killRetryTimer: Timer = new JavaTimer(true),
+      killRetryTimer: Option[Timer] = None,
       terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
       physicalOp: PhysicalOp = createSourceOp("test-op"),
-      ensureMounted: Set[String] => Unit = _ => (),
-      beforeCleanup: () => Unit = () => ()
+      ensureMounted: Set[String] => Unit = _ => ()
   ): SingleRegionFixture = {
     val workerId = createWorkerId(physicalOp)
     val region = createSingleWorkerRegion(1, physicalOp, workerId)
@@ -783,8 +829,8 @@ class RegionExecutionManagerSpec
     workflowExecution.initRegionExecution(region)
 
     val rpcProbe = new CoordinatorRpcProbe(endWorkerResponse)
-    val coordinator = createCoordinatorHarness(rpcProbe, beforeCleanup)
-    registerLiveWorker(coordinator.actorRefService, workerId)
+    val coordinator = createCoordinatorHarness()
+    val workerRef = registerLiveWorker(coordinator.actorRefService, workerId)
 
     // Seed stale control channels to verify that successful termination removes them.
     rpcProbe.inputGateway.getChannel(ChannelIdentity(workerId, COORDINATOR, isControl = true))
@@ -814,9 +860,12 @@ class RegionExecutionManagerSpec
       region = region,
       physicalOp = physicalOp,
       workerId = workerId,
+      workerRef = workerRef,
       actorService = coordinator.actorService,
       actorRefService = coordinator.actorRefService,
-      isOnCoordinatorThread = coordinator.isOnCoordinatorThread
+      isOnCoordinatorThread = coordinator.isOnCoordinatorThread,
+      runOnCoordinatorCount = coordinator.runOnCoordinatorCount,
+      scheduledOnceCancellables = coordinator.scheduledOnceCancellables
     )
   }
 
@@ -842,7 +891,7 @@ class RegionExecutionManagerSpec
     workflowExecution.initRegionExecution(region)
 
     val rpcProbe = new CoordinatorRpcProbe(_ => Some(transientEndWorkerFailure))
-    val coordinator = createCoordinatorHarness(rpcProbe)
+    val coordinator = createCoordinatorHarness()
     workerIds.foreach(registerLiveWorker(coordinator.actorRefService, _))
 
     val manager = new RegionExecutionManager(

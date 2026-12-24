@@ -19,18 +19,7 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
-import com.twitter.util.{
-  Duration,
-  Future,
-  JavaTimer,
-  Local,
-  Promise,
-  Return,
-  Throw,
-  Time,
-  Timer,
-  TimerTask
-}
+import com.twitter.util.{Duration, Future, Local, Promise, Return, Throw, Time, Timer, TimerTask}
 import org.apache.pekko.pattern.gracefulStop
 import org.apache.texera.amber.core.WorkflowRuntimeException
 import org.apache.texera.amber.core.state.State
@@ -73,7 +62,7 @@ import org.apache.texera.web.model.websocket.event.RegionStateEvent
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.concurrent.{Future => ScalaFuture}
-import scala.concurrent.duration.{Duration => ScalaDuration}
+import scala.concurrent.duration.{Duration => ScalaDuration, FiniteDuration}
 import scala.util.{Failure, Success}
 
 object RegionExecutionManager {
@@ -133,7 +122,9 @@ class RegionExecutionManager(
     // attempts, waiting `killRetryBaseBackoffMs` before the first retry and doubling after each.
     maxTerminationAttempts: Int = RegionExecutionManager.DefaultMaxTerminationAttempts,
     killRetryBaseBackoffMs: Long = RegionExecutionManager.DefaultKillRetryBaseBackoffMs,
-    killRetryTimer: Timer = new JavaTimer(true),
+    // Optional custom timer for tests (e.g. `RecordingInlineTimer`); defaults to Pekko's shared
+    // scheduler via `actorService` so each region does not spawn its own timer thread.
+    killRetryTimer: Option[Timer] = None,
     terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
     gracefulStopTimeoutMs: Long = RegionExecutionManager.DefaultGracefulStopTimeoutMs,
     // Loop bookkeeping addresses (Loop Start logical op id -> its input
@@ -163,16 +154,25 @@ class RegionExecutionManager(
   // first's mount rather than repeat it or race past it, hence a shared future, not a flag.
   private val mountFutureRef: AtomicReference[Future[Unit]] = new AtomicReference(null)
 
-  // Wraps `killRetryTimer` so scheduled callbacks (retry sleeps and per-attempt timeouts) run on
-  // the coordinator actor thread rather than the underlying `JavaTimer` thread.
+  // Schedules delayed tasks on Pekko's shared scheduler (or a test-supplied timer) and dispatches
+  // each callback onto the coordinator actor mailbox so termination retries and timeouts neither
+  // spawn a per-region timer thread nor touch coordinator state off-thread.
   private val coordinatorTimer: Timer = new Timer {
-    private def wrap(schedule: (() => Unit) => TimerTask)(f: => Unit): TimerTask = {
+    private def toFiniteDelay(when: Time): FiniteDuration = {
+      val delayNanos = (when - Time.now).inNanoseconds
+      FiniteDuration(math.max(0L, delayNanos), TimeUnit.NANOSECONDS)
+    }
+
+    private def dispatchOnCoordinator(
+        schedule: (() => Unit) => () => Unit
+    )(f: => Unit): TimerTask = {
       val cancelled = new AtomicBoolean(false)
-      val underlying = schedule(() =>
+      val savedLocals = Local.save()
+      val cancelUnderlying = schedule(() =>
         if (!cancelled.get()) {
           actorService.self ! Coordinator.RunOnCoordinatorThread(() =>
             if (!cancelled.get()) {
-              f
+              Local.let(savedLocals)(f)
             }
           )
         }
@@ -180,18 +180,29 @@ class RegionExecutionManager(
       new TimerTask {
         override def cancel(): Unit = {
           cancelled.set(true)
-          underlying.cancel()
+          cancelUnderlying()
         }
       }
     }
 
     override def scheduleOnce(when: Time)(f: => Unit): TimerTask =
-      wrap(task => killRetryTimer.schedule(when)(task()))(f)
+      killRetryTimer match {
+        case Some(timer) =>
+          dispatchOnCoordinator { task =>
+            val underlying = timer.schedule(when)(task())
+            () => underlying.cancel()
+          }(f)
+        case None =>
+          dispatchOnCoordinator { task =>
+            val cancellable = actorService.scheduleOnce(toFiniteDelay(when), task)
+            () => cancellable.cancel()
+          }(f)
+      }
 
     override def schedulePeriodically(when: Time, period: Duration)(f: => Unit): TimerTask =
-      wrap(task => killRetryTimer.schedule(when, period)(task()))(f)
+      throw new UnsupportedOperationException("coordinatorTimer does not support periodic tasks")
 
-    override def stop(): Unit = killRetryTimer.stop()
+    override def stop(): Unit = ()
   }
 
   private def asTwitterOnCoordinatorThread[T](sf: ScalaFuture[T]): Future[T] = {
@@ -302,27 +313,26 @@ class RegionExecutionManager(
         }
         .within(killTimeout)
 
-    // 3. Clean up only after graceful termination succeeds, and only on the coordinator's own
-    // thread
+    // 3. Clean up only after graceful termination succeeds. Because `gracefulStop` settles via
+    // `RunOnCoordinatorThread` (and an empty region completes synchronously on the caller's
+    // coordinator turn), this runs directly on the coordinator thread without a second mailbox hop.
     terminationAttempt.transform {
       case Return(_) =>
         logger.debug(s"Region ${region.id.id} successfully terminated.")
-        val allWorkerIds = regionExecution.getAllOperatorExecutions.toSeq.flatMap {
-          case (_, opExec) => opExec.getWorkerIds
+        regionExecution.getAllOperatorExecutions.foreach {
+          case (_, opExec) =>
+            opExec.getWorkerIds.foreach { workerId =>
+              // Runs on the coordinator thread so worker-state writes stay serialized with reads.
+              // Removing the actorRef stops other actors from reaching the stopped worker, and
+              // removing control channels prevents restarted regions (which reuse actorId) from
+              // reusing old sequence numbers and having new workers drop commands as duplicates.
+              opExec.getWorkerExecution(workerId).forceTerminate()
+              asyncRPCClient.inputGateway.removeControlChannel(workerId)
+              asyncRPCClient.outputGateway.removeControlChannel(workerId)
+              actorRefService.removeActorRef(workerId)
+            }
         }
-        val cleanupPromise = Promise[Unit]()
-        actorService.self ! Coordinator.CleanupWorkerChannels(
-          allWorkerIds,
-          forceTerminateWorkers = () =>
-            regionExecution.getAllOperatorExecutions.foreach {
-              case (_, opExec) =>
-                opExec.getWorkerIds.foreach { workerId =>
-                  opExec.getWorkerExecution(workerId).forceTerminate()
-                }
-            },
-          cleanupPromise
-        )
-        cleanupPromise
+        Future.Unit
       case Throw(err) =>
         logger.warn(s"Error when terminating region ${region.id}.")
         Future.exception(err) // propagate failure

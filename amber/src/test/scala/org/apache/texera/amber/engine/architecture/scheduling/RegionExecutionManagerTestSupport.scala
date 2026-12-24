@@ -20,7 +20,7 @@
 package org.apache.texera.amber.engine.architecture.scheduling
 
 import com.twitter.util.{Await, Duration, Future, Promise}
-import org.apache.pekko.actor.{Actor, ActorRef, Props}
+import org.apache.pekko.actor.{Actor, ActorContext, ActorRef, Cancellable, Props}
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{
@@ -59,9 +59,11 @@ import org.apache.texera.amber.engine.common.rpc.AsyncRPCClient
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.util.VirtualIdentityUtils
 
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch}
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
+import scala.jdk.CollectionConverters._
 
 object RegionExecutionManagerTestSupport {
   val InitializeExecutor = "initializeExecutor"
@@ -83,8 +85,25 @@ object RegionExecutionManagerTestSupport {
   case class CoordinatorHarnessFixture(
       actorService: PekkoActorService,
       actorRefService: PekkoActorRefMappingService,
-      isOnCoordinatorThread: () => Boolean
+      isOnCoordinatorThread: () => Boolean,
+      runOnCoordinatorCount: () => Int,
+      scheduledOnceCancellables: () => Seq[Cancellable]
   )
+
+  private[scheduling] class RecordingPekkoActorService(
+      id: ActorVirtualIdentity,
+      actorContext: ActorContext
+  ) extends PekkoActorService(id, actorContext) {
+    private val scheduled = new ConcurrentLinkedQueue[Cancellable]()
+
+    override def scheduleOnce(delay: FiniteDuration, callable: () => Unit): Cancellable = {
+      val cancellable = super.scheduleOnce(delay, callable)
+      scheduled.add(cancellable)
+      cancellable
+    }
+
+    def scheduledOnceCancellables: Seq[Cancellable] = scheduled.asScala.toSeq
+  }
 
   /**
     * Captures coordinator-to-worker RPCs at the same boundary used by production
@@ -182,13 +201,20 @@ object RegionExecutionManagerTestSupport {
   }
 
   class CoordinatorHarness(
-      rpcProbe: CoordinatorRpcProbe,
-      beforeCleanup: () => Unit,
-      servicesPromise: Promise[(PekkoActorService, PekkoActorRefMappingService, () => Boolean)]
+      servicesPromise: Promise[
+        (RecordingPekkoActorService, PekkoActorRefMappingService, () => Boolean, () => Int)
+      ]
   ) extends WorkflowActor(None, COORDINATOR) {
     private val activeThread = new AtomicReference[Thread](null)
+    private val callbackTurns = new AtomicInteger(0)
+    private val recordingActorService = new RecordingPekkoActorService(COORDINATOR, this.context)
     servicesPromise.setValue(
-      (actorService, actorRefMappingService, () => activeThread.get() eq Thread.currentThread())
+      (
+        recordingActorService,
+        actorRefMappingService,
+        () => activeThread.get() eq Thread.currentThread(),
+        () => callbackTurns.get()
+      )
     )
 
     override def handleInputMessage(id: Long, workflowMsg: WorkflowFIFOMessage): Unit = ()
@@ -202,9 +228,7 @@ object RegionExecutionManagerTestSupport {
     override def loadFromCheckpoint(chkpt: CheckpointState): Unit = ()
 
     override def receive: Receive =
-      handleCleanupWorkerChannels orElse
-        handleRunOnCoordinatorThread orElse
-        super.receive
+      handleRunOnCoordinatorThread orElse super.receive
 
     private def runAsCoordinatorTurn(body: => Unit): Unit = {
       activeThread.set(Thread.currentThread())
@@ -215,22 +239,9 @@ object RegionExecutionManagerTestSupport {
       }
     }
 
-    private def handleCleanupWorkerChannels: Receive = {
-      case Coordinator.CleanupWorkerChannels(workerIds, forceTerminateWorkers, completionPromise) =>
-        runAsCoordinatorTurn {
-          beforeCleanup()
-          forceTerminateWorkers()
-          Coordinator.cleanupWorkerChannels(
-            workerIds,
-            rpcProbe.asyncRPCClient,
-            actorRefMappingService
-          )
-          completionPromise.setDone()
-        }
-    }
-
     private def handleRunOnCoordinatorThread: Receive = {
       case Coordinator.RunOnCoordinatorThread(action) =>
+        callbackTurns.incrementAndGet()
         runAsCoordinatorTurn {
           action()
         }
@@ -313,21 +324,25 @@ object RegionExecutionManagerTestSupport {
 trait RegionExecutionManagerTestSupport { self: TestKit =>
   import RegionExecutionManagerTestSupport._
 
-  protected def createCoordinatorHarness(
-      rpcProbe: CoordinatorRpcProbe = new CoordinatorRpcProbe(_ => None),
-      beforeCleanup: () => Unit = () => ()
-  ): CoordinatorHarnessFixture = {
+  protected def createCoordinatorHarness(): CoordinatorHarnessFixture = {
     val servicesPromise =
-      Promise[(PekkoActorService, PekkoActorRefMappingService, () => Boolean)]()
+      Promise[(RecordingPekkoActorService, PekkoActorRefMappingService, () => Boolean, () => Int)]()
     val coordinatorRef =
-      system.actorOf(Props(new CoordinatorHarness(rpcProbe, beforeCleanup, servicesPromise)))
-    val (harnessActorService, harnessActorRefService, isOnCoordinatorThread) =
+      system.actorOf(Props(new CoordinatorHarness(servicesPromise)))
+    val (
+      harnessActorService,
+      harnessActorRefService,
+      isOnCoordinatorThread,
+      runOnCoordinatorCount
+    ) =
       Await.result(servicesPromise, testTimeout)
     harnessActorService.getAvailableNodeAddressesFunc = () => Array(coordinatorRef.path.address)
     CoordinatorHarnessFixture(
       actorService = harnessActorService,
       actorRefService = harnessActorRefService,
-      isOnCoordinatorThread = isOnCoordinatorThread
+      isOnCoordinatorThread = isOnCoordinatorThread,
+      runOnCoordinatorCount = runOnCoordinatorCount,
+      scheduledOnceCancellables = () => harnessActorService.scheduledOnceCancellables
     )
   }
 
