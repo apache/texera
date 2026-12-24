@@ -37,11 +37,10 @@ large_binary_manager = LargeBinaryManager()
 def _mock_s3_upload():
     with (
         patch.object(large_binary_manager, "_get_s3_client") as get_client,
-        patch.object(large_binary_manager, "_ensure_bucket_exists") as ensure_bucket,
+        patch.object(large_binary_manager, "_ensure_bucket_exists"),
     ):
         client = MagicMock()
         get_client.return_value = client
-        ensure_bucket.return_value = None
         yield client
 
 
