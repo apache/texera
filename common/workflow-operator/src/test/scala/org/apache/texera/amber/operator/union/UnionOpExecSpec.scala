@@ -19,19 +19,10 @@
 
 package org.apache.texera.amber.operator.union
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.testsupport.IntTuples
 import org.scalatest.flatspec.AnyFlatSpec
 
-class UnionOpExecSpec extends AnyFlatSpec {
-
-  // ---------------------------------------------------------------------------
-  // Fixture builders
-  // ---------------------------------------------------------------------------
-
-  private val attr = new Attribute("v", AttributeType.INTEGER)
-  private val schema: Schema = Schema().add(attr)
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(attr, Integer.valueOf(v)).build()
+class UnionOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // ---------------------------------------------------------------------------
   // Pass-through semantics

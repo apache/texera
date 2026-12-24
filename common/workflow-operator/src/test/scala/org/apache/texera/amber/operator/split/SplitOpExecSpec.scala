@@ -22,21 +22,16 @@ package org.apache.texera.amber.operator.split
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.executor.ExecFactory
 import org.apache.texera.amber.core.state.{State, StateReferencing}
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.testsupport.IntTuples
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
-class SplitOpExecSpec extends AnyFlatSpec {
+class SplitOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // ---------------------------------------------------------------------------
   // Fixture
   // ---------------------------------------------------------------------------
-
-  private val attr = new Attribute("v", AttributeType.INTEGER)
-  private val schema: Schema = Schema().add(attr)
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(attr, Integer.valueOf(v)).build()
 
   private def descJson(k: Int, random: Boolean = false, seed: Int = 1): String = {
     val d = new SplitOpDesc

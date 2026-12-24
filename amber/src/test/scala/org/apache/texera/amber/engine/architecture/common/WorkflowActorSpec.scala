@@ -84,10 +84,7 @@ class WorkflowActorSpec
   // Carries a marker only this spec writes, so a replayed data payload can be traced back to the
   // log rather than merely type-checked.
   private val replayedTuple: Tuple =
-    Tuple
-      .builder(Schema().add("marker", AttributeType.STRING))
-      .add("marker", AttributeType.STRING, "replayed-data")
-      .build()
+    Tuple(Schema().add("marker", AttributeType.STRING), Array[Any]("replayed-data"))
   private val otherId: ActorVirtualIdentity = ActorVirtualIdentity("other-worker")
 
   // A control channel whose destination (toWorkerId) is the tester actor itself.

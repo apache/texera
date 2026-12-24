@@ -70,10 +70,8 @@ class ExtractDateTimeOpDescSpec extends OperatorDescSpec {
     exec.open()
     val out = moments.zipWithIndex.map {
       case (moment, i) =>
-        val b = Tuple.builder(inputSchema)
-        b.add(inputSchema.getAttribute("id"), Int.box(i))
-        b.add(inputSchema.getAttribute("ts"), moment.map(Timestamp.valueOf).orNull)
-        exec.processTuple(b.build(), 0).next().getFields.toSeq
+        val row = Tuple(inputSchema, Array[Any](i, moment.map(Timestamp.valueOf).orNull))
+        exec.processTuple(row, 0).next().getFields.toSeq
     }
     exec.close()
     out

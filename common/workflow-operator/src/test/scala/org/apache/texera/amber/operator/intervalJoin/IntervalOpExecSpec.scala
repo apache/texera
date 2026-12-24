@@ -39,11 +39,7 @@ class IntervalOpExecSpec extends AnyFlatSpec {
   private val Seed: Long = 20260819L
 
   def newTuple[T](name: String, n: Int, i: T, attributeType: AttributeType): Tuple = {
-    Tuple
-      .builder(schema(name, attributeType, n))
-      .add(new Attribute(name, attributeType), i)
-      .add(new Attribute(name + "_" + 1, attributeType), i)
-      .build()
+    Tuple(schema(name, attributeType, n), Array[Any](i, i))
   }
 
   def doubleTuple(name: String, n: Int, i: Double): Tuple =

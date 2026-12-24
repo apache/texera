@@ -67,10 +67,7 @@ class ArrowUtilsSpec extends AnyFlatSpec {
     )
 
   private def sampleTuple(longValue: java.lang.Long, time: Timestamp, text: String): Tuple =
-    Tuple
-      .builder(texeraSchema)
-      .addSequentially(Array(Int.box(2), longValue, Boolean.box(true), Double.box(1.1), time, text))
-      .build()
+    Tuple(texeraSchema, Array[Any](2, longValue, true, 1.1, time, text))
 
   private def withVectorRoot(schema: ArrowSchema)(test: VectorSchemaRoot => Unit): Unit =
     Using.Manager { use =>
@@ -272,15 +269,7 @@ class ArrowUtilsSpec extends AnyFlatSpec {
       .add("regular_string", AttributeType.STRING)
 
     val largeBinary = new LargeBinary("s3://test-bucket/path/to/object")
-    val tuple = Tuple
-      .builder(texeraSchemaWithLargeBinary)
-      .addSequentially(
-        Array(
-          largeBinary,
-          "regular string value"
-        )
-      )
-      .build()
+    val tuple = Tuple(texeraSchemaWithLargeBinary, Array[Any](largeBinary, "regular string value"))
 
     withVectorRoot(ArrowUtils.fromTexeraSchema(texeraSchemaWithLargeBinary)) { vectorSchemaRoot =>
       // Set Tuple into the Vectors
@@ -301,14 +290,7 @@ class ArrowUtilsSpec extends AnyFlatSpec {
     val texeraSchemaWithLargeBinary = Schema()
       .add("large_binary_field", AttributeType.LARGE_BINARY)
 
-    val tuple = Tuple
-      .builder(texeraSchemaWithLargeBinary)
-      .addSequentially(
-        Array(
-          null.asInstanceOf[LargeBinary]
-        )
-      )
-      .build()
+    val tuple = Tuple(texeraSchemaWithLargeBinary, Array[Any](null))
 
     withVectorRoot(ArrowUtils.fromTexeraSchema(texeraSchemaWithLargeBinary)) { vectorSchemaRoot =>
       // Set Tuple into the Vectors

@@ -25,7 +25,6 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import java.sql.Timestamp
 import scala.collection.mutable.{ArrayBuffer, ListBuffer}
-import scala.jdk.CollectionConverters.IterableHasAsJava
 
 /**
   * Integration and internal-behavior tests for [[StableMergeSortOpExec]].
@@ -67,15 +66,11 @@ class StableMergeSortOpExecSpec extends AnyFlatSpec {
     * Construct a Tuple for the provided schema.
     *
     * @param values map-like varargs: "colName" -> value. Must provide every column.
-    * @throws java.util.NoSuchElementException if a provided key is not in the schema.
+    * @throws java.util.NoSuchElementException if a column of the schema has no value.
     */
   private def tupleOf(schema: Schema, values: (String, Any)*): Tuple = {
     val valueMap = values.toMap
-    val builder = Tuple.builder(schema)
-    schema.getAttributeNames.asJava.forEach { name =>
-      builder.add(schema.getAttribute(name), valueMap(name))
-    }
-    builder.build()
+    Tuple(schema, schema.getAttributeNames.map(valueMap).toArray)
   }
 
   /** Convenience builder for a single sort key with direction (ASC by default). */

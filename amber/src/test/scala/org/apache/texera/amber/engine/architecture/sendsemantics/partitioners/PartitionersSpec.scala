@@ -48,22 +48,16 @@ class PartitionersSpec extends AnyFlatSpec {
   ): HashBasedShufflePartitioner =
     HashBasedShufflePartitioner(HashBasedShufflePartitioning(100, destinations, keys))
 
-  private val intAttr: Attribute = new Attribute("v", AttributeType.INTEGER)
-  private val intSchema: Schema = Schema().add(intAttr)
+  private val intSchema: Schema = Schema().add(new Attribute("v", AttributeType.INTEGER))
 
-  private def intTuple(value: Int): Tuple =
-    Tuple.builder(intSchema).add(intAttr, value).build()
+  private def intTuple(value: Int): Tuple = Tuple(intSchema, Array[Any](value))
 
   private val twoStringSchema: Schema = Schema()
     .add(new Attribute("k", AttributeType.STRING))
     .add(new Attribute("v", AttributeType.STRING))
 
   private def stringTuple(k: String, v: String): Tuple =
-    Tuple
-      .builder(twoStringSchema)
-      .add(new Attribute("k", AttributeType.STRING), k)
-      .add(new Attribute("v", AttributeType.STRING), v)
-      .build()
+    Tuple(twoStringSchema, Array[Any](k, v))
 
   // -- OneToOnePartitioner --------------------------------------------------
 
