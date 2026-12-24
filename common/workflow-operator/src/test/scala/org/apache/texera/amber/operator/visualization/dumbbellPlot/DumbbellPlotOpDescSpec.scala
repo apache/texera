@@ -104,11 +104,8 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChec
     dot2.dotValue = "q2"
     d.dots = java.util.Arrays.asList(dot1, dot2)
     val withDots = d.addPlotlyDots().plain
-    // both configured dots must be emitted: the rendered list has two comma-separated
-    // (base64-encoded) entries, e.g. dotColumnNames = [<enc-q1>,<enc-q2>]
     val dotsLine = withDots.linesIterator.find(_.contains("dotColumnNames = [")).getOrElse("")
-    dotsLine should not include "dotColumnNames = []"
-    dotsLine.split(",") should have length 2
+    dotsLine.trim shouldBe "dotColumnNames = [q1,q2]"
 
     (new DumbbellPlotOpDesc).addPlotlyDots().plain should include("dotColumnNames = []")
   }

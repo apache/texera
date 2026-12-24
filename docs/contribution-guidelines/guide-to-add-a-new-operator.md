@@ -120,6 +120,13 @@ place.
   of its own has to be added to that list too.
 - Pass every user value through `pyStringLiteral`, or `pyb` with an `EncodableString`. Spliced
   in directly, a column named `a"b` closes the literal early and breaks the whole script.
+- Write the Python that both forms share in one `pyb` template: `.encode` renders it for the
+  platform and `.quoted` for the exported script. Splice a part in as `$part`, put a list of
+  parts together with `join`, and write `pyb""` for a part that is left out. `mkString`,
+  `s"..."` or `else ""` turns a part into platform text: each user value in it becomes a
+  `self.decode_python_template(...)` call, which the exported script cannot run. A chart puts
+  its figure code into the script with `standaloneBody`, which also drops its comments and
+  moves it to the right indentation.
 - A `pyb` field has to reach the template whole. Joining it to anything in Scala first hands
   `pyb` a plain string, as `s"${attribute}_bin"` does. The protection is then gone, so derive
   such a name in the Python instead. `PythonCodeRawInvalidTextSpec` reports the leak.

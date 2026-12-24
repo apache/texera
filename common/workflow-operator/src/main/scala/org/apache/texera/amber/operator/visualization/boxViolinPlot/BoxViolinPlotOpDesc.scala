@@ -82,7 +82,9 @@ class BoxViolinPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalon
          |"""
   }
 
-  def createPlotlyFigure(): PythonTemplateBuilder = {
+  def createPlotlyFigure(): PythonTemplateBuilder = figureCode(quartileType.getQuartiletype)
+
+  private def figureCode(quartileMethod: String): PythonTemplateBuilder = {
     val horizontal = if (horizontalOrientation) "True" else "False"
     val violin = if (violinPlot) "True" else "False"
     pyb"""
@@ -96,7 +98,7 @@ class BoxViolinPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalon
        |                fig = px.box(table, x=$value,boxmode="overlay", points='all')
        |            else:
        |                fig = px.box(table, y=$value,boxmode="overlay", points='all')
-       |        fig.update_traces(quartilemethod="${quartileType.getQuartiletype}", col=1)
+       |        fig.update_traces(quartilemethod="$quartileMethod", col=1)
        |        fig.update_layout(margin=dict(t=0, b=0, l=0, r=0))
        |"""
   }
@@ -133,17 +135,15 @@ class BoxViolinPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalon
   }
 
   override def generateStandaloneCode(): String = {
-    val horizontal = if (horizontalOrientation) "True" else "False"
-    val violin = if (violinPlot) "True" else "False"
     val quartileMethod =
       if (quartileType == null) "linear" else quartileType.getQuartiletype
-    val valueLit = pyStringLiteral(value)
 
     // The error page is written to the same file a plotted chart lands in, so a
     // reason for "no chart" is where the reader looks for the chart — printing it
     // to the terminal alone left that file absent. render_error's continuation
     // line keeps the runtime path's indentation, since the HTML is triple-quoted
-    // and those spaces reach the browser. chart_df keeps the input whole for other branches.
+    // and those spaces reach the browser. `table` is a new frame, so in1df stays whole for
+    // other branches.
     s"""${standaloneError("Box/Violin Plot is not available.")}
        |
        |def fail(error_msg):
@@ -154,22 +154,11 @@ class BoxViolinPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalon
        |if in1df.empty:
        |    fail("input table is empty.")
        |else:
-       |    chart_df = in1df.dropna(subset=[$valueLit])
-       |    if chart_df.empty:
+       |    table = in1df.dropna(subset=[${pyStringLiteral(value)}])
+       |    if table.empty:
        |        fail("value column contains only non-positive numbers or nulls.")
        |    else:
-       |        if $violin:
-       |            if $horizontal:
-       |                fig = px.violin(chart_df, x=$valueLit, box=True, points='all')
-       |            else:
-       |                fig = px.violin(chart_df, y=$valueLit, box=True, points='all')
-       |        else:
-       |            if $horizontal:
-       |                fig = px.box(chart_df, x=$valueLit, boxmode="overlay", points='all')
-       |            else:
-       |                fig = px.box(chart_df, y=$valueLit, boxmode="overlay", points='all')
-       |        fig.update_traces(quartilemethod=${pyStringLiteral(quartileMethod)}, col=1)
-       |        fig.update_layout(margin=dict(t=0, b=0, l=0, r=0))
+       |${standaloneBody(figureCode(quartileMethod))}
        |${standaloneFigure("Box/Violin Plot", bothOutputs = true)}""".stripMargin
   }
 

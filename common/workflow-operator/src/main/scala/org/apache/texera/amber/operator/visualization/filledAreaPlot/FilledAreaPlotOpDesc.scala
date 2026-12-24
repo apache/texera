@@ -22,10 +22,7 @@ package org.apache.texera.amber.operator.visualization.filledAreaPlot
 import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
-  PythonTemplateBuilderStringContext,
-  pyStringLiteral
-}
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
@@ -118,15 +115,19 @@ class FilledAreaPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
     if (facetColumn) {
       assert(lineGroup.nonEmpty, "Line Group cannot be empty")
     }
+    figureCode
+  }
 
-    val colorArg = if (color.nonEmpty) pyb""", color=$color""" else ""
-    val facetColumnArg = if (facetColumn) pyb""", facet_col=$lineGroup""" else ""
-    val lineGroupArg = if (lineGroup.nonEmpty) pyb""", line_group=$lineGroup""" else ""
-    val patternParam = if (pattern.nonEmpty) pyb""", pattern_shape=$pattern""" else ""
+  private def figureCode: PythonTemplateBuilder = {
+    val colorArg = if (color.nonEmpty) pyb""", color=$color""" else pyb""
+    val facetColumnArg = if (facetColumn) pyb""", facet_col=$lineGroup""" else pyb""
+    val lineGroupArg = if (lineGroup.nonEmpty) pyb""", line_group=$lineGroup""" else pyb""
+    val patternParam = if (pattern.nonEmpty) pyb""", pattern_shape=$pattern""" else pyb""
 
     pyb"""
        |            fig = px.area(table, x=$x, y=$y$colorArg$facetColumnArg$lineGroupArg$patternParam)
-       |"""
+       |
+       |            fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))"""
   }
 
   // The function below checks whether there are more than 5 percents of the groups have disjoint sets of x attributes.
@@ -175,7 +176,6 @@ class FilledAreaPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
          |
          |        if error == "":
          |            ${createPlotlyFigure()}
-         |            fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
          |
          |            html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
          |            yield {'html-content': html}
@@ -197,39 +197,13 @@ class FilledAreaPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
     finalCode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val xLit = pyStringLiteral(x)
-    val yLit = pyStringLiteral(y)
-    val lineGroupLit = pyStringLiteral(lineGroup)
-    val colorArg = if (color.nonEmpty) s""", color=${pyStringLiteral(color)}""" else ""
-    val facetColumnArg = if (facetColumn) s""", facet_col=$lineGroupLit""" else ""
-    val lineGroupArg = if (lineGroup.nonEmpty) s""", line_group=$lineGroupLit""" else ""
-    val patternParam =
-      if (pattern.nonEmpty) s""", pattern_shape=${pyStringLiteral(pattern)}""" else ""
-    s"""columns = list(in1df.columns)
-       |error = ""
-       |if $xLit not in columns or $yLit not in columns:
-       |    error = "missing attributes"
-       |elif $lineGroupLit != "":
-       |    grouped = in1df.groupby($lineGroupLit)
-       |    x_values = None
-       |    tolerance = (len(grouped) * 5) // 100
-       |    count = 0
-       |    for _, group in grouped:
-       |        group_x_values = set(group[$xLit].unique())
-       |        if x_values is None:
-       |            x_values = group_x_values
-       |        elif group_x_values.intersection(x_values):
-       |            x_values = x_values.union(group_x_values)
-       |        else:
-       |            count += 1
-       |            if count > tolerance:
-       |                error = "X attributes not shared across groups"
-       |                break
+  override def generateStandaloneCode(): String =
+    s"""table = in1df
+       |columns = list(table.columns)
+       |${standaloneBody(performTableCheck(), indent = 0)}
        |
        |if error == "":
-       |    fig = px.area(in1df, x=$xLit, y=$yLit$colorArg$facetColumnArg$lineGroupArg$patternParam)
-       |    fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
+       |${standaloneBody(figureCode, indent = 0)}
        |${standaloneFigure("Filled area plot", indent = 4)}
        |elif error == "X attributes not shared across groups":
        |    with open(outputHtml, "w", encoding="utf-8") as output:
@@ -241,6 +215,5 @@ class FilledAreaPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
        |        output.write('''<h1>Plot is not available, because:</h1>
        |                      <li>X or Y attribute does not exist</li>
        |                      </ul>''')""".stripMargin
-  }
 
 }

@@ -23,10 +23,7 @@ import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
-  PythonTemplateBuilderStringContext,
-  pyStringLiteral
-}
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
@@ -67,7 +64,11 @@ class FunnelPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
   private def createPlotlyFigure(): PythonTemplateBuilder = {
     assert(x.nonEmpty, "X Column cannot be empty")
     assert(y.nonEmpty, "Y Column cannot be empty")
-    val colorArg = if (color.nonEmpty) pyb""", color=$color""" else ""
+    figureCode
+  }
+
+  private def figureCode: PythonTemplateBuilder = {
+    val colorArg = if (color.nonEmpty) pyb", color=$color" else pyb""
     pyb"""
          |        fig = go.Figure(px.funnel(table, x =$x, y = $y$colorArg))
          |        fig.update_layout(
@@ -105,24 +106,14 @@ class FunnelPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
     finalcode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val colorArg = if (color.nonEmpty) s""", color=${pyStringLiteral(color)}""" else ""
-    val xLit = pyStringLiteral(x)
-    val yLit = pyStringLiteral(y)
+  override def generateStandaloneCode(): String =
     s"""${standaloneError("Chart is not available.")}
        |
        |if in1df.empty:
        |${standaloneErrorPage("input table is empty.")}
        |else:
-       |    fig = go.Figure(px.funnel(in1df, x=$xLit, y=$yLit$colorArg))
-       |    fig.update_layout(
-       |        scene=dict(
-       |            xaxis_title="X: " + $xLit,
-       |            yaxis_title="Y: " + $yLit,
-       |        ),
-       |        margin=dict(t=0, b=0, l=0, r=0)
-       |    )
+       |    table = in1df
+       |${standaloneBody(figureCode, indent = 4)}
        |${standaloneFigure("Funnel plot", indent = 4)}""".stripMargin
-  }
 
 }

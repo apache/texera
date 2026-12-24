@@ -158,6 +158,14 @@ class SklearnAdvancedBaseDescSpec extends AnyFlatSpec with Matchers {
     paramString should include(".values[i]")
   }
 
+  "SklearnMLOperatorDescriptor.generateStandaloneCode" should
+    "export a parameter without a value as an empty string, which the runtime refuses" in {
+    val op = newOp(List(hyperParam("n_neighbors", "int", fromWorkflow = false, value = null)))
+    op.generateStandaloneCode() should include("""n_neighbors = int (""),""")
+    the[NullPointerException] thrownBy op.generatePythonCode() should have message
+      "value is not set"
+  }
+
   "SklearnMLOperatorDescriptor" should
     "constrain the selected features to what the estimator can be fitted on" in {
     // The columns reach `fit` untouched, so the accepted set is whatever scikit-learn reads

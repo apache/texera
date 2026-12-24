@@ -22,12 +22,14 @@ package org.apache.texera.amber.operator.visualization.tablesChart
 import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
+  PythonTemplateBuilderStringContext,
+  join
+}
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 import javax.validation.constraints.NotEmpty
 class TablesPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode {
@@ -37,11 +39,8 @@ class TablesPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
   @NotEmpty(message = "Included Columns cannot be empty")
   var includedColumns: List[TablesConfig] = List()
 
-  private def getAttributes: String =
-    // Join with a plain comma: each column renders to a decode_python_template(...)
-    // call, so joining with the literal ',' would put a string right after a call
-    // and produce invalid Python.
-    includedColumns.map(c => pyb"""${c.attributeName}""").mkString(",")
+  private def getAttributes: PythonTemplateBuilder =
+    join(includedColumns.map(c => pyb"${c.attributeName}"), ",")
 
   def manipulateTable(): PythonTemplateBuilder = {
     assert(includedColumns.nonEmpty, "Included Columns cannot be empty")
@@ -68,7 +67,8 @@ class TablesPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
          |        )])
          |
          |
-         |"""
+         |
+         |        fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))"""
   }
 
   override def generatePythonCode(): String = {
@@ -91,7 +91,6 @@ class TablesPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
 
        |
        |        ${createPlotlyFigure()}
-       |        fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
        |        html_content = plotly.io.to_html(fig, include_plotlyjs='cdn')
        |        yield {'html-content': html_content}
     """.encode
@@ -105,38 +104,25 @@ class TablesPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
     )
   }
 
-  override def generateStandaloneCode(): String = {
-    assert(includedColumns.nonEmpty)
-    // Mirror getAttributes: a Python list literal of the selected column names.
-    val columnsList =
-      includedColumns.map(c => pyStringLiteral(c.attributeName)).mkString("[", ", ", "]")
+  override def generateStandaloneCode(): String =
     // The two guards mirror generatePythonCode's, which reports both conditions
     // rather than rendering a table with no rows in it.
     s"""def render_error(error_msg):
        |    return "<h1>Tables Plot is not available.</h1><p>Reason is: {}</p>".format(error_msg)
        |
-       |attributes = $columnsList
        |if in1df.empty:
        |${standaloneErrorPage("input table is empty.")}
        |else:
-       |    table = in1df.dropna(subset=attributes)
+       |    table = in1df
+       |${standaloneBody(manipulateTable(), indent = 4)}
        |    if table.empty:
        |${standaloneErrorPage(
       "value column contains only non-positive numbers or nulls.",
       indent = 8
     )}
        |    else:
-       |        filtered_table = table[attributes]
-       |        headers = filtered_table.columns.tolist()
-       |        cell_values = [filtered_table[col].tolist() for col in headers]
-       |
-       |        fig = go.Figure(data=[go.Table(
-       |            header=dict(values=headers),
-       |            cells=dict(values=cell_values)
-       |        )])
-       |        fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
+       |${standaloneBody(createPlotlyFigure())}
        |        fig.write_json(outputJson)
        |        fig.write_html(outputHtml)
        |        print("Tables plot saved to " + outputJson)""".stripMargin
-  }
 }
