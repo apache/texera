@@ -199,15 +199,14 @@ describe("HubService", () => {
     expect(result).toBe(12);
   });
 
-  it("getTops GETs /getTops with entityType, uid, limit and appended actionTypes", () => {
+  it("getTops GETs /getTops with entityType, uid and appended actionTypes", () => {
     let result: Record<ActionType, unknown[]> | undefined;
-    service.getTops(EntityType.Workflow, [ActionType.Like, ActionType.Clone], 5, 3).subscribe(r => (result = r));
+    service.getTops(EntityType.Workflow, [ActionType.Like, ActionType.Clone], 5).subscribe(r => (result = r));
 
     const req = httpMock.expectOne(r => r.url === `${service.BASE_URL}/getTops`);
     expect(req.request.method).toBe("GET");
     expect(req.request.params.get("entityType")).toBe("workflow");
     expect(req.request.params.get("uid")).toBe("5");
-    expect(req.request.params.get("limit")).toBe("3");
     expect(req.request.params.getAll("actionTypes")).toEqual(["like", "clone"]);
 
     const payload = { like: [], clone: [] } as unknown as Record<ActionType, unknown[]>;
@@ -215,12 +214,11 @@ describe("HubService", () => {
     expect(result).toEqual(payload);
   });
 
-  it("getTops defaults uid to -1 and omits limit when it is not provided", () => {
+  it("getTops defaults uid to -1 when it is not provided", () => {
     service.getTops(EntityType.Dataset, [ActionType.Like]).subscribe();
 
     const req = httpMock.expectOne(r => r.url === `${service.BASE_URL}/getTops`);
     expect(req.request.params.get("uid")).toBe("-1");
-    expect(req.request.params.has("limit")).toBe(false);
 
     req.flush({ like: [] });
   });

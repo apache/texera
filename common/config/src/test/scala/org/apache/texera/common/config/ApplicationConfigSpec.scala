@@ -136,6 +136,10 @@ class ApplicationConfigSpec extends AnyFlatSpec with Matchers {
     ifUnset("WEB_SERVER_EXPERIMENTAL_FRONTEND_ENABLED")(
       ApplicationConfig.experimentalFrontendEnabled shouldBe false
     )
+    // No limit by default: a computing unit starts every execution at once.
+    ifUnset("WEB_SERVER_MAX_CONCURRENT_EXECUTIONS")(
+      ApplicationConfig.maxConcurrentExecutions shouldBe 0
+    )
   }
 
   "ApplicationConfig AI assistant" should "expose the ai-assistant-server config block" in {

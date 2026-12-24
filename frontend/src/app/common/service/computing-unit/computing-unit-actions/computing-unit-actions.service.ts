@@ -53,7 +53,7 @@ export class ComputingUnitActionsService {
     private computingUnitStatusService: ComputingUnitStatusService
   ) {}
 
-  openShareAccessModal(cuid: number, inWorkspace: boolean = true): void {
+  openShareAccessModal(cuid: number, inWorkspace: boolean): void {
     this.modalService.create({
       nzContent: ShareAccessComponent,
       nzData: {

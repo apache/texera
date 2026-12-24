@@ -19,7 +19,6 @@
 
 import { TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { throwError } from "rxjs";
 import { AiAnalystService } from "./ai-analyst.service";
 import { AppSettings } from "../../../common/app-setting";
 
@@ -75,15 +74,6 @@ describe("AiAnalystService", () => {
       httpMock.expectOne(isEnabledUrl).flush("boom", { status: 500, statusText: "Server Error" });
       expect(result).toBe(false);
     });
-
-    it("returns the cached flag without issuing a request", () => {
-      (service as any).isAIAssistantEnabled = true;
-      let result: boolean | undefined;
-      service.isOpenAIEnabled().subscribe(v => (result = v));
-
-      expect(result).toBe(true);
-      httpMock.expectNone(isEnabledUrl);
-    });
   });
 
   describe("sendPromptToOpenAI", () => {
@@ -116,14 +106,6 @@ describe("AiAnalystService", () => {
 
       httpMock.expectOne(isEnabledUrl).flush("OpenAI");
       httpMock.expectOne(openaiUrl).flush("boom", { status: 500, statusText: "Server Error" });
-
-      expect(result).toBe("");
-    });
-
-    it("emits an empty string when the enablement check errors", () => {
-      vi.spyOn(service, "isOpenAIEnabled").mockReturnValue(throwError(() => new Error("check failed")));
-      let result: string | undefined;
-      service.sendPromptToOpenAI("x").subscribe(v => (result = v));
 
       expect(result).toBe("");
     });

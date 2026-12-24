@@ -141,7 +141,7 @@ describe("BrowseSectionComponent", () => {
         accessibleUserIds: [],
       } as unknown as DashboardEntry;
       component.entities = [entity];
-      component.ngOnInit();
+      component.ngOnChanges();
       component.ngOnChanges();
 
       expect(component.getCoverImage(entity)).toBe(PRESIGNED_COVER);
@@ -152,7 +152,7 @@ describe("BrowseSectionComponent", () => {
       // No coverImageUrl -> loadCoverImages never asks the descriptor -> getCoverImage defaults.
       const entity = { id: 6, type: "dataset", accessibleUserIds: [] } as unknown as DashboardEntry;
       component.entities = [entity];
-      component.ngOnInit();
+      component.ngOnChanges();
 
       expect(component.getCoverImage(entity)).toBe(component.defaultBackground);
     });
@@ -178,7 +178,7 @@ describe("BrowseSectionComponent", () => {
       } as unknown as DashboardEntry;
       component.entities = [workflow, unregistered];
 
-      expect(() => component.ngOnInit()).not.toThrow();
+      expect(() => component.ngOnChanges()).not.toThrow();
       expect(coverCache(component).has("workflow:10")).toBe(false);
       expect(coverCache(component).has("computing-unit:12")).toBe(false);
       // Nothing is cached for a workflow, but its cover is readable straight off the entry.
@@ -195,7 +195,7 @@ describe("BrowseSectionComponent", () => {
       } as unknown as DashboardEntry;
       const withoutCover = { id: 21, type: "workflow", accessibleUserIds: [] } as unknown as DashboardEntry;
       component.entities = [withCover, withoutCover];
-      component.ngOnInit();
+      component.ngOnChanges();
 
       expect(component.getCoverImage(withCover)).toBe("data:image/png;base64,AAAA");
       expect(component.getCoverImage(withoutCover)).toBe(component.defaultBackground);
@@ -212,7 +212,7 @@ describe("BrowseSectionComponent", () => {
         accessibleUserIds: [],
       } as unknown as DashboardEntry;
       component.entities = [entity];
-      component.ngOnInit();
+      component.ngOnChanges();
 
       expect(component.getCoverImage(entity)).toBe(component.defaultBackground);
     });
@@ -228,7 +228,7 @@ describe("BrowseSectionComponent", () => {
         accessibleUserIds: [],
       } as unknown as DashboardEntry;
       component.entities = [entity];
-      component.ngOnInit();
+      component.ngOnChanges();
 
       // White-box on purpose: getCoverImage's `|| defaultBackground` makes "cached an empty string"
       // and "cached nothing" indistinguishable through the public API, so only the map itself can
@@ -271,9 +271,9 @@ describe("BrowseSectionComponent rendering", () => {
 
   /** Renders the section with the given entities. */
   function render(entities: DashboardEntry[], title = "Workflows"): HTMLElement {
-    // Set the inputs and let the first change-detection cycle drive ngOnInit, as Angular does at
-    // runtime. Calling ngOnInit() by hand as well would run it twice and rebuild the cover-image
-    // cache on top of itself, hiding any non-idempotent init.
+    // Set the inputs and let the first change-detection cycle drive ngOnChanges, as Angular does at
+    // runtime. Calling ngOnChanges() by hand as well would run it twice and rebuild the cover-image
+    // cache on top of itself, hiding any non-idempotent load.
     fixture.componentRef.setInput("entities", entities);
     fixture.componentRef.setInput("sectionTitle", title);
     fixture.detectChanges();
