@@ -1227,9 +1227,8 @@ describe("ModelDetailComponent", () => {
   });
 
   it("clears the Model Card facts when no version is left to describe", () => {
-    const versions = [aVersion(2, "v2"), aVersion(1, "v1")];
     modelService["updateModelName"] = vi.fn(() => of({}));
-    modelService["retrieveModelVersionList"] = vi.fn(() => of(versions));
+    modelService["retrieveModelVersionList"] = vi.fn(() => of([aVersion(2, "v2")]));
     modelService["retrieveModelVersionFileTree"] = vi.fn(() =>
       of({ fileNodes: [aFile("model.pt", `/model/${OWNER}/resnet-50/v2`)], size: 512 })
     );

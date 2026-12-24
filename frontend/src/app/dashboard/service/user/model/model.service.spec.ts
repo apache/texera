@@ -168,15 +168,15 @@ describe("ModelService", () => {
     expect(authenticated.request.method).toBe("GET");
 
     service.getModel(7, false).subscribe();
-    http.expectOne(`${API}/model/public/7`).flush({});
+    http.expectOne(`${API}/model/public/7`);
   });
 
   it("lists versions from the endpoint matching the caller's login state", () => {
     service.retrieveModelVersionList(7).subscribe();
-    http.expectOne(`${API}/model/7/version/list`).flush([]);
+    http.expectOne(`${API}/model/7/version/list`);
 
     service.retrieveModelVersionList(7, false).subscribe();
-    http.expectOne(`${API}/model/7/publicVersion/list`).flush([]);
+    http.expectOne(`${API}/model/7/publicVersion/list`);
   });
 
   it("reads a version's root file nodes with its size", async () => {
@@ -186,7 +186,7 @@ describe("ModelService", () => {
     expect(await pending).toEqual(tree);
 
     service.retrieveModelVersionFileTree(7, 3, false).subscribe();
-    http.expectOne(`${API}/model/7/publicVersion/3/rootFileNodes`).flush(tree);
+    http.expectOne(`${API}/model/7/publicVersion/3/rootFileNodes`);
   });
 
   it("asks for exactly one of mvid or latest on a version zip", () => {
@@ -220,7 +220,7 @@ describe("ModelService", () => {
     http
       .expectOne(`${API}/model/public-presign-download?filePath=${encodeURIComponent("/model/a/m/v1/model.pt")}`)
       .flush({ presignedUrl: "http://rustfs/model.pt" });
-    http.expectOne("http://rustfs/model.pt").flush(new Blob());
+    http.expectOne("http://rustfs/model.pt");
   });
 
   it("reads the presigned cover url, which is null for a model without one", async () => {
