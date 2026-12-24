@@ -63,10 +63,7 @@ class ConfigCoverageSpec extends AnyFlatSpec with Matchers {
   }
 
   private def runnable(opClass: Class[_ <: LogicalOp]): Boolean =
-    if (SourceCategoryRunner.runsAsSource(opClass))
-      SourceCategoryRunner.canRun(opClass)
-    else
-      TransformVerificationRunner
-        .disposition(opClass)
-        .isInstanceOf[TransformVerificationRunner.Runnable]
+    TransformVerificationRunner
+      .disposition(opClass)
+      .isInstanceOf[TransformVerificationRunner.Runnable]
 }

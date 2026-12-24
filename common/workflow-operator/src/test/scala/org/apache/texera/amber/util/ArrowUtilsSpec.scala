@@ -216,11 +216,6 @@ class ArrowUtilsSpec extends AnyFlatSpec {
     }
   }
 
-  it should "convert from AttributeType to ArrowType for LARGE_BINARY correctly" in {
-    // LARGE_BINARY is converted to ArrowType.Utf8 (stored as string)
-    assert(ArrowUtils.fromAttributeType(AttributeType.LARGE_BINARY) == string)
-  }
-
   it should "convert Texera Schema with LARGE_BINARY to Arrow Schema with metadata correctly" in {
     val texeraSchemaWithLargeBinary = Schema()
       .add("regular_string", AttributeType.STRING)

@@ -33,7 +33,6 @@ import org.scalatest.matchers.should.Matchers
 import java.util.UUID
 import java.util.concurrent.{ConcurrentLinkedQueue, Future => JFuture}
 import javax.websocket.{RemoteEndpoint, Session}
-import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 import scala.concurrent.duration._
 
@@ -64,7 +63,6 @@ class ClusterListenerSpec
     with MockFactory
     with BeforeAndAfterAll {
 
-  private val registeredSessions = ArrayBuffer[String]()
   private var previousNodeCount: Int = 0
 
   override def beforeAll(): Unit = {
@@ -76,7 +74,6 @@ class ClusterListenerSpec
   }
 
   override def afterAll(): Unit = {
-    registeredSessions.foreach(id => scala.util.Try(SessionState.removeState(id)))
     ClusterListener.numWorkerNodesInCluster = previousNodeCount
     TestKit.shutdownActorSystem(system)
   }
@@ -118,15 +115,9 @@ class ClusterListenerSpec
 
     val session = mock[Session]
     val id = UUID.randomUUID().toString
-    (() => session.getId).expects().returning(id).anyNumberOfTimes()
     (() => session.getAsyncRemote).expects().returning(async).anyNumberOfTimes()
-    (() => session.getUserProperties)
-      .expects()
-      .returning(new java.util.HashMap[String, Object]())
-      .anyNumberOfTimes()
 
     SessionState.setState(id, new SessionState(session))
-    registeredSessions += id
     (id, sent)
   }
 

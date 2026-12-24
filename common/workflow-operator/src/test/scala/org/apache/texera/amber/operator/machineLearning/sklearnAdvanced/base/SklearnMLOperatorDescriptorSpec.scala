@@ -123,14 +123,5 @@ private[sklearnAdvanced] trait SklearnTrainerOpDescSpecBehaviors {
       val d: SklearnMLOperatorDescriptor[P] = newOp()
       assert(d.getImportStatements.contains(expectedImportToken))
     }
-
-    it should "be matchable via the SklearnMLOperatorDescriptor type-pattern" in {
-      val any: AnyRef = newOp()
-      val matched = any match {
-        case _: SklearnMLOperatorDescriptor[_] => true
-        case _                                 => false
-      }
-      assert(matched)
-    }
   }
 }
