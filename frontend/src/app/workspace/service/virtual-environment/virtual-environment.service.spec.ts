@@ -88,7 +88,6 @@ describe("WorkflowPveService", () => {
 
     afterEach(() => {
       httpTestingController.verify();
-      vi.restoreAllMocks();
     });
 
     describe("getAccessToken()", () => {
@@ -225,10 +224,6 @@ describe("WorkflowPveService", () => {
         Object.defineProperty(window, "location", { configurable: true, value: original });
       }
     };
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
 
     it("uses the ws:// scheme over http and encodes an empty package list with no token param", () => {
       vi.spyOn(AuthService, "getAccessToken").mockReturnValue(null);

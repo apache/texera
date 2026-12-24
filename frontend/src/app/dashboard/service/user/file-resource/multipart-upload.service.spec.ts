@@ -63,8 +63,6 @@ describe("MultipartUploadService", () => {
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
     http.verify();
   });
 

@@ -55,12 +55,9 @@ describe("JupyterNotebookPanelComponent", () => {
     fixture.detectChanges();
   });
 
-  // Destroy the component so its subscriptions complete, and restore spies so a
-  // shared spy's call history (e.g. console.error) does not accumulate across
-  // tests. Mocks are not auto-reset by the Vitest config.
+  // Destroy the component so its subscriptions complete.
   afterEach(() => {
     fixture.destroy();
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {

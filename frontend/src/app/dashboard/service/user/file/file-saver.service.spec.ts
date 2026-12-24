@@ -80,6 +80,5 @@ describe("FileSaverService", () => {
     expect(click).toHaveBeenCalledTimes(1);
     expect(document.querySelector("a[href='https://storage.example.com/obj?sig=1']")).toBeNull();
     expect(saveAsFn).not.toHaveBeenCalled();
-    click.mockRestore();
   });
 });

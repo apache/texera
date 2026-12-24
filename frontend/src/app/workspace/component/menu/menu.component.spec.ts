@@ -306,31 +306,27 @@ describe("MenuComponent", () => {
     // the wait existed, and an edit landed meanwhile is not saved again: that save would queue
     // behind the request that never answers.
     vi.useFakeTimers();
-    try {
-      const edits = new Subject<unknown>();
-      vi.spyOn(component["workflowActionService"], "workflowChanged").mockReturnValue(edits.asObservable());
-      component.ngOnInit();
-      component.writeAccess = true;
-      vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
-      vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
-      const persistSpy = vi
-        .spyOn(workflowPersistService, "persistWorkflow")
-        .mockReturnValue(of({ wid: 7, name: "saved" } as any));
-      vi.spyOn(workflowPersistService, "whenSavesDrained").mockReturnValue(new Subject<void>().asObservable());
-      const navigate = vi.spyOn(component as any, "openFormViewPage").mockImplementation(() => {});
+    const edits = new Subject<unknown>();
+    vi.spyOn(component["workflowActionService"], "workflowChanged").mockReturnValue(edits.asObservable());
+    component.ngOnInit();
+    component.writeAccess = true;
+    vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
+    vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
+    const persistSpy = vi
+      .spyOn(workflowPersistService, "persistWorkflow")
+      .mockReturnValue(of({ wid: 7, name: "saved" } as any));
+    vi.spyOn(workflowPersistService, "whenSavesDrained").mockReturnValue(new Subject<void>().asObservable());
+    const navigate = vi.spyOn(component as any, "openFormViewPage").mockImplementation(() => {});
 
-      component.onClickOpenFormView();
-      edits.next(undefined); // an edit while the queue is waited for
-      vi.advanceTimersByTime(HANDOVER_DRAIN_TIMEOUT_MS - 1);
-      expect(navigate).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
+    component.onClickOpenFormView();
+    edits.next(undefined); // an edit while the queue is waited for
+    vi.advanceTimersByTime(HANDOVER_DRAIN_TIMEOUT_MS - 1);
+    expect(navigate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
 
-      expect(navigate).toHaveBeenCalledWith(7);
-      expect(persistSpy).toHaveBeenCalledTimes(1); // not saved again behind a request that never answers
-      expect(component.isSaving).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(navigate).toHaveBeenCalledWith(7);
+    expect(persistSpy).toHaveBeenCalledTimes(1); // not saved again behind a request that never answers
+    expect(component.isSaving).toBe(false);
   });
 
   it("ignores a second click while the hand-over is already in progress", () => {
@@ -1172,7 +1168,6 @@ describe("MenuComponent", () => {
 
     expect(writeText).toHaveBeenCalledWith("print('hello')");
     expect(successSpy).toHaveBeenCalledWith("Python script copied to clipboard");
-    vi.unstubAllGlobals();
   });
 
   it("copyPythonCodeToClipboard says where the helper module is when the script imports one", async () => {
@@ -1188,7 +1183,6 @@ describe("MenuComponent", () => {
     expect(successSpy).toHaveBeenCalledWith(
       "Python script copied to clipboard. It needs the texera_helpers.py in the zip download next to it."
     );
-    vi.unstubAllGlobals();
   });
 
   describe("downloadPythonZip", () => {
@@ -1501,9 +1495,6 @@ describe("MenuComponent", () => {
     });
 
     describe("heat-map overlay persistence", () => {
-      beforeEach(() => localStorage.clear());
-      afterEach(() => localStorage.clear());
-
       it("restores a persisted view on init: checkbox on, selector set, view pushed", () => {
         savePersistedHeatmapView(HeatmapView.IoImbalance);
         const setSpy = vi.spyOn(workflowActionService.getJointGraphWrapper(), "setHeatmapView");
@@ -1859,7 +1850,6 @@ describe("MenuComponent", () => {
 
     afterEach(() => {
       fixture.destroy();
-      vi.restoreAllMocks();
     });
 
     // Until the workflow arrives the id is DEFAULT_WORKFLOW's, and the dialog opened on it asks the
@@ -2148,10 +2138,6 @@ describe("MenuComponent", () => {
   });
 
   describe("ngOnInit subscriptions", () => {
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("re-applies the run button behavior on every execution state event", () => {
       const stateEvents$ = new Subject<{ current: { state: ExecutionState } }>();
       vi.spyOn(executeWorkflowService, "getExecutionStateStream").mockReturnValue(
@@ -2254,10 +2240,6 @@ describe("MenuComponent", () => {
       vi.spyOn(notificationService, "blank");
     });
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("orders the operator results by operator id and blanks the ones the backend omitted", () => {
       vi.spyOn(workflowActionService, "getWorkflowContent").mockReturnValue({
         operators: [{ operatorID: "op-1" }, { operatorID: "op-2" }],
@@ -2333,10 +2315,6 @@ describe("MenuComponent", () => {
       return { close, createSpy };
     }
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("seeds the editor with an empty string when the workflow has no description", () => {
       const { createSpy } = open(undefined, "ignored");
 
@@ -2383,10 +2361,6 @@ describe("MenuComponent", () => {
       isPublished: 0,
     });
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("adopts the saved workflow as the current metadata and clears the saving indicator", () => {
       vi.spyOn(workflowPersistService, "persistWorkflow").mockReturnValue(of(saved(9)));
       const metadataSpy = vi.spyOn(workflowActionService, "setWorkflowMetadata").mockImplementation(() => {});
@@ -2428,11 +2402,6 @@ describe("MenuComponent", () => {
       isPublished: 0,
       readonly: false,
       ...overrides,
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
     });
 
     /** The refresh subscription is debounced by 100ms; the width fix-up is a 0ms macrotask. */

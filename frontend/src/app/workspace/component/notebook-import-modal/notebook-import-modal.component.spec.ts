@@ -238,21 +238,17 @@ describe("NotebookImportModalComponent", () => {
     stageForm({ name: "x.ipynb" } as NzUploadFile);
 
     vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date(0));
-      const submitting = component.onSubmit();
-      expect(component.formattedElapsedTime).toBe("0:00");
+    vi.setSystemTime(new Date(0));
+    const submitting = component.onSubmit();
+    expect(component.formattedElapsedTime).toBe("0:00");
 
-      // Advancing the clock (even if the interval were throttled) yields the correct elapsed time.
-      vi.advanceTimersByTime(75_000);
-      expect(component.formattedElapsedTime).toBe("1:15");
+    // Advancing the clock (even if the interval were throttled) yields the correct elapsed time.
+    vi.advanceTimersByTime(75_000);
+    expect(component.formattedElapsedTime).toBe("1:15");
 
-      resolveRequest(false);
-      await submitting;
-      expect((component as any).timerHandle).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+    resolveRequest(false);
+    await submitting;
+    expect((component as any).timerHandle).toBeNull();
   });
 
   it("wires document visibilitychange to the host listener that repaints the stopwatch", async () => {
@@ -625,27 +621,23 @@ describe("NotebookImportModalComponent", () => {
 
     it("keeps the message latched however long the directory walk takes", async () => {
       vi.useFakeTimers();
-      try {
-        await openModal(2);
-        const error = vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
+      await openModal(2);
+      const error = vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
 
-        // One slow walk: files keep arriving, each gap shorter than the latch but the whole
-        // walk far longer, which is what a fixed throttle rate would get wrong.
-        for (let index = 0; index < 5; index++) {
-          component.beforeUpload(droppedFile(`f${index}.py`), [droppedFile(`f${index}.py`)]);
-          vi.advanceTimersByTime(DROP_REJECTION_LATCH_MS - 500);
-        }
-
-        expect(error).toHaveBeenCalledTimes(1);
-
-        // Once the burst goes quiet the latch releases, so a second drop is reported again.
-        vi.advanceTimersByTime(DROP_REJECTION_LATCH_MS + 500);
-        component.beforeUpload(droppedFile("again.py"), [droppedFile("again.py")]);
-
-        expect(error).toHaveBeenCalledTimes(2);
-      } finally {
-        vi.useRealTimers();
+      // One slow walk: files keep arriving, each gap shorter than the latch but the whole
+      // walk far longer, which is what a fixed throttle rate would get wrong.
+      for (let index = 0; index < 5; index++) {
+        component.beforeUpload(droppedFile(`f${index}.py`), [droppedFile(`f${index}.py`)]);
+        vi.advanceTimersByTime(DROP_REJECTION_LATCH_MS - 500);
       }
+
+      expect(error).toHaveBeenCalledTimes(1);
+
+      // Once the burst goes quiet the latch releases, so a second drop is reported again.
+      vi.advanceTimersByTime(DROP_REJECTION_LATCH_MS + 500);
+      component.beforeUpload(droppedFile("again.py"), [droppedFile("again.py")]);
+
+      expect(error).toHaveBeenCalledTimes(2);
     });
 
     it("still accepts a dropped file on the single-file tabs", async () => {

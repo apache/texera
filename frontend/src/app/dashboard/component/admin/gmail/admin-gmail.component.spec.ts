@@ -54,7 +54,6 @@ describe("AdminGmailComponent", () => {
 
   afterEach(() => {
     fixture?.destroy();
-    vi.restoreAllMocks();
   });
 
   it("should create and render the reactive form template", () => {

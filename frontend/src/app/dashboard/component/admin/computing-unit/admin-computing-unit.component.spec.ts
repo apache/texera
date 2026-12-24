@@ -96,11 +96,6 @@ describe("AdminComputingUnitComponent", () => {
     vi.spyOn(service, "getClusterCapacity").mockReturnValue(NEVER);
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fixture.destroy();
-  });
-
   // `nz-table` adds a hidden measure row, so match on the owner cell every data row has.
   const dataRows = () =>
     Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll("tbody tr")).filter(
@@ -149,7 +144,6 @@ describe("AdminComputingUnitComponent", () => {
       vi.useFakeTimers();
       vi.spyOn(TestBed.inject(NzMessageService), "error").mockReturnValue({} as any);
     });
-    afterEach(() => vi.useRealTimers());
 
     const failWith = (message: string) => throwError(() => new HttpErrorResponse({ error: { message }, status: 500 }));
     const shownError = () => TestBed.inject(NzMessageService).error;

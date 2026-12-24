@@ -63,7 +63,7 @@ export default defineConfig({
     // jsdom-mode Vitest these are satisfied by Node's built-in Buffer; in
     // browser-mode the runtime has neither, so we install the `buffer` npm
     // package as a shim).
-    setupFiles: ["src/browser-buffer-polyfill.ts", "src/test-zone-setup.ts"],
+    setupFiles: ["src/browser-buffer-polyfill.ts", "src/test-zone-setup.ts", "src/test-cleanup-setup.ts"],
     // Browser mode resolves larger defaults than jsdom off `browser.enabled`
     // (15s per test, 30s per hook), but since #7717 raised the jsdom config to
     // 20s per test, 15s is the tightest per-test ceiling left in the frontend

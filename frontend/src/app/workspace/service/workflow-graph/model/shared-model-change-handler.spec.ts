@@ -83,7 +83,6 @@ describe("SharedModelChangeHandler", () => {
     // Tear down the underlying shared model (awareness / websocket provider) to avoid leaks across tests.
     // If this throws, the test should fail so we don't silently leak shared-editing resources.
     texeraGraph.destroyYModel();
-    vi.restoreAllMocks();
   });
 
   /**

@@ -67,8 +67,6 @@ describe("AdminClusterCapacityComponent", () => {
 
   afterEach(() => {
     fixture.destroy();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
   });
 
   const render = () => fixture.detectChanges();

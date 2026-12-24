@@ -83,7 +83,6 @@ describe("TypecastingDisplayComponent", () => {
 
   afterEach(() => {
     fixture.destroy();
-    vi.restoreAllMocks();
   });
 
   // Build an OperatorPredicate; when typeCastingUnits is supplied it is placed under

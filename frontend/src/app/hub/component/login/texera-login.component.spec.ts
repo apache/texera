@@ -120,10 +120,6 @@ describe("TexeraLoginComponent", () => {
     await createComponent();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("should create the component", () => {
     fixture.detectChanges();
     expect(component).toBeTruthy();
@@ -573,11 +569,8 @@ describe("TexeraLoginComponent", () => {
     };
 
     beforeEach(() => {
-      sessionStorage.clear();
       fixture.detectChanges();
     });
-
-    afterEach(() => sessionStorage.clear());
 
     it("redirects to ORCID with the server's client id and redirect uri, and a fresh state", () => {
       flushOrcidConfig();

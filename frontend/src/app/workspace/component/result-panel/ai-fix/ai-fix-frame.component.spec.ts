@@ -128,8 +128,6 @@ describe("AiFixFrameComponent", () => {
     fixture.detectChanges();
   });
 
-  afterEach(() => vi.restoreAllMocks());
-
   it("should create", () => {
     expect(component).toBeTruthy();
   });

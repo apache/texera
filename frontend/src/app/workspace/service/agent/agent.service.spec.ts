@@ -140,10 +140,6 @@ describe("AgentService", () => {
 
   afterEach(() => {
     httpMock.verify();
-    // Belt and braces: TestBed rebuilds the injector per test, so the spies installed
-    // on the service's own collaborators are already discarded with it. This keeps the
-    // spec safe if any of them ever moves to a shared provider.
-    vi.restoreAllMocks();
   });
 
   describe("createAgent", () => {
@@ -444,12 +440,6 @@ describe("AgentService", () => {
       vi.stubGlobal("WebSocket", FakeWebSocket);
     });
 
-    afterEach(() => {
-      vi.unstubAllGlobals();
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    });
-
     describe("activateAgent / deactivateAgent", () => {
       it("returns false for unknown agents and opens no socket", () => {
         expect(service.activateAgent("nope")).toBe(false);
@@ -471,16 +461,12 @@ describe("AgentService", () => {
         // The agent service opens the socket only for the agent's owner; a browser cannot set
         // headers on a WebSocket, so the token has to travel in the URL.
         localStorage.setItem(TOKEN_KEY, "header.payload.signature+/=");
-        try {
-          seedAgent("agent-1");
-          service.activateAgent("agent-1");
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
 
-          const url = new URL(FakeWebSocket.latest().url);
-          expect(url.pathname).toBe("/api/agents/agent-1/react");
-          expect(url.searchParams.get("access-token")).toBe("header.payload.signature+/=");
-        } finally {
-          localStorage.removeItem(TOKEN_KEY);
-        }
+        const url = new URL(FakeWebSocket.latest().url);
+        expect(url.pathname).toBe("/api/agents/agent-1/react");
+        expect(url.searchParams.get("access-token")).toBe("header.payload.signature+/=");
       });
 
       it("closes the socket and recreates stopPolling$ on deactivate, then reconnects on activate", () => {
@@ -1695,7 +1681,6 @@ describe("AgentService", () => {
       service.stopGeneration("agent-1");
 
       expect(errSpy).toHaveBeenCalledWith("Failed to send stop command:", expect.any(Error));
-      errSpy.mockRestore();
     });
 
     it("logs when the REST fallback fails", () => {
@@ -1710,7 +1695,6 @@ describe("AgentService", () => {
         .flush("boom", { status: 500, statusText: "Server Error" });
 
       expect(errSpy).toHaveBeenCalledWith("Error stopping agent agent-1:", expect.anything());
-      errSpy.mockRestore();
     });
   });
 

@@ -741,7 +741,6 @@ describe("WorkflowCompilingService compile pipeline", () => {
       .flush({ physicalPlan: { operators: [], links: [] }, operatorOutputSchemas: {}, operatorErrors: {} });
 
     expect(service.getWorkflowCompilationState()).toBe(CompilationState.Succeeded);
-    warn.mockRestore();
   }));
 
   it("leaves an invalid operator, and the links touching it, out of the logical plan", fakeAsync(() => {
@@ -771,14 +770,10 @@ describe("WorkflowCompilingService compile pipeline", () => {
         }
       }
     );
-    try {
-      buildWorkflowAndCompile().flush({ operatorOutputSchemas: {}, operatorErrors: {} });
-      workflowActionService.setOperatorProperty(mockScanPredicate.operatorID, { tableName: "reddit" });
-      tick(WORKFLOW_COMPILATION_DEBOUNCE_TIME_MS);
-      httpTestingController.expectOne(compileUrl).flush({ operatorOutputSchemas: {}, operatorErrors: {} });
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    buildWorkflowAndCompile().flush({ operatorOutputSchemas: {}, operatorErrors: {} });
+    workflowActionService.setOperatorProperty(mockScanPredicate.operatorID, { tableName: "reddit" });
+    tick(WORKFLOW_COMPILATION_DEBOUNCE_TIME_MS);
+    httpTestingController.expectOne(compileUrl).flush({ operatorOutputSchemas: {}, operatorErrors: {} });
 
     expect(openedUrls).toEqual([]);
   }));

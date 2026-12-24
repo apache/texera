@@ -112,9 +112,6 @@ describe("JupyterPanelService", () => {
 
   afterEach(() => {
     httpMock.verify();
-    // Several specs below silence console.error/warn to keep the failure paths
-    // quiet; console is a shared global, so put the originals back.
-    vi.restoreAllMocks();
   });
 
   // Panel visibility

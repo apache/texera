@@ -109,7 +109,6 @@ describe("AgentPanelComponent", () => {
   let fakeContainer: HTMLDivElement | undefined;
 
   beforeEach(async () => {
-    localStorage.clear();
     agentService = new MockAgentService();
     workflowAction = { getWorkflowMetadata: vi.fn().mockReturnValue({ wid: CURRENT_WID }) };
     notification = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() };
@@ -139,9 +138,6 @@ describe("AgentPanelComponent", () => {
     fixture = undefined as unknown as ComponentFixture<AgentPanelComponent>;
     fakeContainer?.remove();
     fakeContainer = undefined;
-    // ngOnDestroy persists panel settings; wipe them so specs stay independent.
-    localStorage.clear();
-    vi.restoreAllMocks();
   });
 
   function createComponent(agentIdToActivate?: string): AgentPanelComponent {

@@ -67,11 +67,6 @@ describe("PortPropertyEditFrameComponent", () => {
     fixture.detectChanges();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fixture.destroy();
-  });
-
   const customizableInputDescriptor: PortDescription = {
     portID: "input-0",
     displayName: "Input A",
@@ -401,7 +396,7 @@ describe("PortPropertyEditFrameComponent", () => {
    * editor — the Quill instance mounted on `#customName` and the y-quill binding that carries
    * shared edits into it — was never run. These drive the real Quill and QuillBinding against a
    * local Y.Doc. They come last in the file deliberately: Quill 2 has no `destroy()`, so the
-   * instance leaves a MutationObserver and document listeners behind for `fixture.destroy()` to
+   * instance leaves a MutationObserver and document listeners behind for TestBed's teardown to
    * detach, and they must not be combined with `fakeAsync` (zone.js patches MutationObserver).
    */
   describe("quill collaborative binding", () => {

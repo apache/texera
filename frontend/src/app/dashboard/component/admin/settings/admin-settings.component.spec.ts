@@ -205,8 +205,6 @@ describe("AdminSettingsComponent", () => {
       // only asserts on the requests the handlers under test actually issue.
       httpTestingController.match(req => req.url.startsWith("assets/")).forEach(req => req.flush(""));
       httpTestingController.verify();
-      vi.useRealTimers();
-      vi.restoreAllMocks();
     });
 
     describe("branding", () => {
@@ -702,7 +700,6 @@ describe("AdminSettingsComponent wiring", () => {
     // only asserts on requests this suite actually expects.
     http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush(""));
     http.verify();
-    vi.restoreAllMocks();
   });
 
   function host(): HTMLElement {

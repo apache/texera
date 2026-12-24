@@ -93,19 +93,14 @@ describe("VersionsFilesBrowserComponent", () => {
   });
 
   it("cancels the frame the previous resize scheduled", () => {
-    const request = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(100);
+    vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(100);
     const cancel = vi.spyOn(globalThis, "cancelAnimationFrame");
-    try {
-      component.onSideResize({ width: 100 } as NzResizeEvent);
-      cancel.mockClear(); // drop the initial cancel of the sentinel id
+    component.onSideResize({ width: 100 } as NzResizeEvent);
+    cancel.mockClear(); // drop the initial cancel of the sentinel id
 
-      component.onSideResize({ width: 200 } as NzResizeEvent);
+    component.onSideResize({ width: 200 } as NzResizeEvent);
 
-      expect(cancel).toHaveBeenCalledWith(100);
-    } finally {
-      cancel.mockRestore();
-      request.mockRestore();
-    }
+    expect(cancel).toHaveBeenCalledWith(100);
   });
 
   describe("copyCurrentFilePath", () => {

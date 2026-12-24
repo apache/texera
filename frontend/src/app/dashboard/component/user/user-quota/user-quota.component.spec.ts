@@ -128,8 +128,6 @@ describe("UserQuotaComponent", () => {
     ({ fixture, component } = createQuotaComponent([{ provide: UserQuotaService, useValue: mockUserQuotaService }]));
   });
 
-  afterEach(() => vi.restoreAllMocks());
-
   it("should create", () => {
     fixture.detectChanges();
     expect(component).toBeTruthy();
@@ -610,8 +608,6 @@ describe("UserQuotaComponent (opened from the admin user modal)", () => {
       { provide: NZ_MODAL_DATA, useValue: { uid: MODAL_UID } },
     ]));
   });
-
-  afterEach(() => vi.restoreAllMocks());
 
   it("reads the quota of the user named by the modal, through the admin service", () => {
     fixture.detectChanges();

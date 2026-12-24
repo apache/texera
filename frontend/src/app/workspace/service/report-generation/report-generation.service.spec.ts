@@ -298,7 +298,6 @@ describe("ReportGenerationService", () => {
     });
 
     afterEach(() => {
-      vi.restoreAllMocks();
       (URL as any).createObjectURL = originalCreate;
       (URL as any).revokeObjectURL = originalRevoke;
     });
@@ -456,8 +455,6 @@ describe("ReportGenerationService", () => {
         (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = realXhr;
         (globalThis as unknown as { FileReader: unknown }).FileReader = realFileReader;
         started.forEach(subscription => subscription.unsubscribe());
-        // Two of these tests spy on console.error; without this the spy would outlive them.
-        vi.restoreAllMocks();
         editor.remove();
       });
 
@@ -565,7 +562,6 @@ describe("ReportGenerationService", () => {
 
       afterEach(() => {
         (globalThis as unknown as { Image: unknown }).Image = realImage;
-        vi.restoreAllMocks();
         editor.remove();
       });
 

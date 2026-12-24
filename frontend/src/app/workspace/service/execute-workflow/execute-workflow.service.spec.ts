@@ -106,11 +106,6 @@ describe("ExecuteWorkflowService", () => {
     service = TestBed.inject(ExecuteWorkflowService);
   });
 
-  afterEach(() => {
-    // sendExecutionRequest reads/writes sessionStorage; keep tests isolated
-    sessionStorage.clear();
-  });
-
   // Push an event through the stream the real WorkflowWebsocketService exposes, so the
   // constructor subscription in ExecuteWorkflowService runs exactly as it would in production.
   // websocketEvent() publicly returns the underlying Subject; casting to Subject for the test
@@ -138,48 +133,36 @@ describe("ExecuteWorkflowService", () => {
 
     it("counts on from the reported value while the run is going, rather than repeating it", () => {
       vi.useFakeTimers();
-      try {
-        // What the backend actually sends at the start of a run: a handful of milliseconds.
-        emitDuration(3, true);
-        vi.advanceTimersByTime(60_000);
+      // What the backend actually sends at the start of a run: a handful of milliseconds.
+      emitDuration(3, true);
+      vi.advanceTimersByTime(60_000);
 
-        // A view mounting a minute in asks and is told a minute, not 3ms.
-        expect(service.getExecutionDuration()).toBeGreaterThanOrEqual(60_000);
-      } finally {
-        vi.useRealTimers();
-      }
+      // A view mounting a minute in asks and is told a minute, not 3ms.
+      expect(service.getExecutionDuration()).toBeGreaterThanOrEqual(60_000);
     });
 
     it("hands a view that subscribes mid-run the clock straight away, then ticks it", () => {
       vi.useFakeTimers();
-      try {
-        emitDuration(0, true);
-        vi.advanceTimersByTime(30_000);
+      emitDuration(0, true);
+      vi.advanceTimersByTime(30_000);
 
-        const seen: number[] = [];
-        service.getExecutionDurationStream().subscribe(d => seen.push(d));
-        expect(seen[0]).toBeGreaterThanOrEqual(30_000);
+      const seen: number[] = [];
+      service.getExecutionDurationStream().subscribe(d => seen.push(d));
+      expect(seen[0]).toBeGreaterThanOrEqual(30_000);
 
-        vi.advanceTimersByTime(1000);
-        expect(seen[seen.length - 1]).toBeGreaterThanOrEqual(31_000);
-      } finally {
-        vi.useRealTimers();
-      }
+      vi.advanceTimersByTime(1000);
+      expect(seen[seen.length - 1]).toBeGreaterThanOrEqual(31_000);
     });
 
     it("stops counting once the run ends, and reports what the run took", () => {
       vi.useFakeTimers();
-      try {
-        emitDuration(0, true);
-        vi.advanceTimersByTime(10_000);
-        // The second and last event: the real total.
-        emitDuration(12_345, false);
-        vi.advanceTimersByTime(10_000);
+      emitDuration(0, true);
+      vi.advanceTimersByTime(10_000);
+      // The second and last event: the real total.
+      emitDuration(12_345, false);
+      vi.advanceTimersByTime(10_000);
 
-        expect(service.getExecutionDuration()).toBe(12_345);
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(service.getExecutionDuration()).toBe(12_345);
     });
 
     // Otherwise the next workflow's menu opens showing the previous run's time.
@@ -195,19 +178,15 @@ describe("ExecuteWorkflowService", () => {
     // it is taken would otherwise carry on counting into the next workflow.
     it("stops a running clock when the execution and workers are reset", () => {
       vi.useFakeTimers();
-      try {
-        emitDuration(0, true);
-        vi.advanceTimersByTime(20_000);
+      emitDuration(0, true);
+      vi.advanceTimersByTime(20_000);
 
-        service.resetExecutionAndWorkers();
-        const atReset = service.getExecutionDuration();
-        vi.advanceTimersByTime(20_000);
+      service.resetExecutionAndWorkers();
+      const atReset = service.getExecutionDuration();
+      vi.advanceTimersByTime(20_000);
 
-        expect(atReset).toBe(0);
-        expect(service.getExecutionDuration()).toBe(0);
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(atReset).toBe(0);
+      expect(service.getExecutionDuration()).toBe(0);
     });
   });
 

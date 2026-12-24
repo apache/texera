@@ -108,12 +108,6 @@ describe("UserComputingUnitListItemComponent", () => {
     fixture.detectChanges();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    fixture?.destroy();
-    vi.restoreAllMocks();
-  });
-
   it("should create", () => {
     expect(component).toBeTruthy();
   });

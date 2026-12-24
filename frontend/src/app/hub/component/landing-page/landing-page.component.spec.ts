@@ -187,7 +187,6 @@ describe("LandingPageComponent", () => {
     expect(component.topClonedWorkflows).toEqual([]);
     expect(component.topLovedDatasets).toEqual([]);
     expect(component.topLovedModels).toEqual([]);
-    errorSpy.mockRestore();
   });
 
   it("getTopLovedEntries extends each action's items with SearchService and returns a map keyed by action", async () => {

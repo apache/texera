@@ -315,7 +315,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
   };
 
   beforeEach(configure);
-  afterEach(() => vi.restoreAllMocks());
 
   // An overlay opened inside follows the page's scrolling only once the scroller is registered
   // with the CDK's ScrollDispatcher -- the registration, not the directive's presence, is what a
