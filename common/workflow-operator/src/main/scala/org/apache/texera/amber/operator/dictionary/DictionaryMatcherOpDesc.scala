@@ -20,7 +20,6 @@
 package org.apache.texera.amber.operator.dictionary
 
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.state.NoLoopVariable
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -36,7 +35,6 @@ import org.apache.texera.amber.operator.map.MapOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.{AutofillAttributeName, SampleColumn}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 /**
   * Dictionary matcher operator matches a tuple if the specified column is in the given dictionary.
@@ -69,18 +67,7 @@ class DictionaryMatcherOpDesc extends MapOpDesc with StandaloneCodeGenerator {
       executionId: ExecutionIdentity
   ): PhysicalOp = {
 
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.dictionary.DictionaryMatcherOpExec",
-          objectMapper.writeValueAsString(this)
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[DictionaryMatcherOpExec])
       .withPropagateSchema(
         SchemaPropagationFunc(inputSchemas => {
           if (resultAttribute == null || resultAttribute.trim.isEmpty) return null
