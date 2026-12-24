@@ -90,6 +90,7 @@ object ComputingUnitManagingResource {
   private[resource] case class IdleComputingUnitCandidate(
       unit: WorkflowComputingUnit,
       lastActivity: Timestamp,
+      lastRunStart: Option[Timestamp],
       username: Option[String]
   )
 
@@ -98,9 +99,6 @@ object ComputingUnitManagingResource {
 
   /** How long a unit may take to start, including the image pull. */
   private val MaxStartMinutes = 60
-
-  /** Kubernetes cuts its times to seconds, and its clock may differ a little from ours. */
-  private val ClockToleranceSeconds = 10
 
   private[resource] def lastComputingUnitActivityTime(
       unit: WorkflowComputingUnit,
@@ -186,7 +184,7 @@ object ComputingUnitManagingResource {
       val isStarting =
         pod.phase.forall(_ == "Pending") && pod.createdAt.forall(inLast(MaxStartMinutes))
       isStarting || pod.containers.flatMap(_.runningSince).exists { since =>
-        since.plusSeconds(ClockToleranceSeconds).isAfter(candidate.lastActivity.toInstant) &&
+        !candidate.lastRunStart.exists(_.toInstant.isAfter(since)) &&
         inLast(math.max(timeoutMinutes, FirstRunMinutes))(since)
       }
     }
@@ -249,6 +247,7 @@ object ComputingUnitManagingResource {
               IdleComputingUnitCandidate(
                 unit,
                 lastExecutionTime,
+                Option(record.get(latestStartTime)),
                 Option(record.get(USER.NAME)).filter(_.nonEmpty)
               )
             )

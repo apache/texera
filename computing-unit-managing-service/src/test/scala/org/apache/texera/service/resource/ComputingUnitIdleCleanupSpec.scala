@@ -398,30 +398,27 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     def gpuUnit(name: String, lastRunMinutesBefore: Long): WorkflowComputingUnit = {
       val unit =
         insertComputingUnit(name, creationMinutesBefore = 240, resource = """{"gpuLimit":"1"}""")
-      insertExecution(unit, 3, startingMinutesBefore = 180, Some(lastRunMinutesBefore))
+      // Only a new run counts, not an update of an old one.
+      insertExecution(unit, 3, lastRunMinutesBefore, lastUpdateMinutesBefore = Some(2))
       unit
     }
     val waitingForRun = gpuUnit("waiting-for-run", lastRunMinutesBefore = 180)
     val neverUsed = gpuUnit("never-used", lastRunMinutesBefore = 180)
     val doneWithRun = gpuUnit("done-with-run", lastRunMinutesBefore = 2)
-    // Its pod started in the same second.
-    val justCreated =
-      insertComputingUnit(
-        "just-created",
-        creationMinutesBefore = 3,
-        resource = """{"gpuLimit":"1"}"""
-      )
+    // Kubernetes cuts the pod's start time to seconds, so it can be before the unit's creation.
+    val newUnit =
+      insertComputingUnit("new-unit", creationMinutesBefore = 3, resource = """{"gpuLimit":"1"}""")
     val k8s = stubKubernetesClient(
       waitingForRun -> runningPod(startedMinutesBefore = 4),
       neverUsed -> runningPod(startedMinutesBefore = 6),
       doneWithRun -> runningPod(startedMinutesBefore = 4),
-      justCreated -> runningPod(startedMinutesBefore = 3)
+      newUnit -> runningPod(startedMinutesBefore = 4)
     )
 
     val stopped = stopIdleUnits(k8s, gpuTimeout = 1)
 
     stopped.map(_.cuid) should contain theSameElementsAs Seq(neverUsed.getCuid, doneWithRun.getCuid)
-    Seq(waitingForRun, justCreated).foreach(stopTimeOf(_) shouldBe null)
+    Seq(waitingForRun, newUnit).foreach(stopTimeOf(_) shouldBe null)
   }
 
   it should "stop idle units in a database that was migrated to have stop_time" in {
