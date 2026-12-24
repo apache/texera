@@ -21,6 +21,6 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  width: 95vw;
-  height: 86vh;
+  // What the window leaves beside the dialog's title, tabs and spacing, so the dialog never scrolls.
+  height: calc(100vh - 210px);
 }

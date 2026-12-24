@@ -692,6 +692,8 @@ describe("WorkflowExecutionHistoryComponent", () => {
       const options = createSpy.mock.calls[0][0] as ModalOptions;
       expect(options.nzContent).toBe(WorkflowRuntimeStatisticsComponent);
       expect(options.nzData).toEqual({ workflowRuntimeStatistics: stats });
+      // A width in nzStyle loses to nzWidth's 520px default.
+      expect(options.nzWidth).toBe("98vw");
       expect(component.modalRef).toBe(modalRef);
     });
   });

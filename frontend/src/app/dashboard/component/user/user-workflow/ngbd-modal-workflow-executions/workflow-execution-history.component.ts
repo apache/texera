@@ -753,9 +753,9 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       .subscribe(workflowRuntimeStatistics => {
         this.modalRef = this.runtimeStatisticsModal.create({
           nzTitle: "Runtime Statistics",
-          nzStyle: { top: "5px", width: "98vw", height: "92vh" },
+          nzWidth: "98vw",
+          nzStyle: { top: "5px" },
           nzFooter: null, // null indicates that the footer of the window would be hidden
-          nzBodyStyle: { width: "98vw", height: "92vh" },
           nzContent: WorkflowRuntimeStatisticsComponent,
           nzData: { workflowRuntimeStatistics: workflowRuntimeStatistics },
         });
