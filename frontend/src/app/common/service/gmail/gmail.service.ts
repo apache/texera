@@ -35,7 +35,7 @@ export class GmailService {
     return this.http.get(`${AppSettings.getApiEndpoint()}/gmail/sender/email`, { responseType: "text" });
   }
 
-  public sendEmail(subject: string, content: string, receiver: string = "") {
+  public sendEmail(subject: string, content: string, receiver: string) {
     this.http
       .put(`${AppSettings.getApiEndpoint()}/gmail/send`, { receiver: receiver, subject: subject, content: content })
       .subscribe({

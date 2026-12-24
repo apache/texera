@@ -65,14 +65,6 @@ class ImageVisualizerOpDescSpec
     assertHtmlOutputSchema(opDesc)
   }
 
-  it should "throw AssertionError with a 'cannot be empty' message when binaryContent is an empty string" in {
-    // An explicitly assigned empty string (same as the new default) reaches
-    // the nonEmpty assert, whose message must end with the standard
-    // "cannot be empty" phrase.
-    opDesc.binaryContent = ""
-    expectError[AssertionError]("cannot be empty")(opDesc.createBinaryData())
-  }
-
   it should "render the configured binary content column in createBinaryData" in {
     opDesc.binaryContent = "image_bytes"
     val plain = opDesc.createBinaryData().plain

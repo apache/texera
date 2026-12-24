@@ -59,7 +59,7 @@ describe("AgentRegistrationComponent", () => {
       imports: [AgentRegistrationComponent, HttpClientTestingModule],
       providers: [
         { provide: AgentService, useValue: { fetchModelTypes, createAgent, nextDefaultAgentName } },
-        { provide: NotificationService, useValue: { error: notifyError, info: notifyInfo, success: vi.fn() } },
+        { provide: NotificationService, useValue: { error: notifyError, info: notifyInfo } },
         { provide: WorkflowActionService, useValue: { getWorkflowMetadata } },
         { provide: ComputingUnitStatusService, useValue: { getStatus } },
         ...commonTestProviders,

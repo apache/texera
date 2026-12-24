@@ -22,6 +22,7 @@ import {
   isNotInExecution,
   isWebDataUpdate,
   isWebPaginationUpdate,
+  queuedLabel,
   WebDataUpdate,
   WebPaginationUpdate,
 } from "./execute-workflow.interface";
@@ -77,6 +78,7 @@ describe("isNotInExecution", () => {
   });
 
   it("returns false for active execution states", () => {
+    expect(isNotInExecution(ExecutionState.Queued)).toBe(false);
     expect(isNotInExecution(ExecutionState.Initializing)).toBe(false);
     expect(isNotInExecution(ExecutionState.Running)).toBe(false);
     expect(isNotInExecution(ExecutionState.Pausing)).toBe(false);
@@ -84,5 +86,16 @@ describe("isNotInExecution", () => {
     expect(isNotInExecution(ExecutionState.Resuming)).toBe(false);
     expect(isNotInExecution(ExecutionState.Recovering)).toBe(false);
     expect(isNotInExecution(ExecutionState.Terminated)).toBe(false);
+  });
+});
+
+describe("queuedLabel", () => {
+  it("labels a run waiting in line with its place", () => {
+    expect(queuedLabel({ state: ExecutionState.Queued, position: 3 })).toBe("Queued #3");
+  });
+
+  it("gives no label for a run that is not waiting in line", () => {
+    expect(queuedLabel({ state: ExecutionState.Uninitialized })).toBeUndefined();
+    expect(queuedLabel({ state: ExecutionState.Running })).toBeUndefined();
   });
 });

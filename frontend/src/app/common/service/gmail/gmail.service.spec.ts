@@ -56,14 +56,6 @@ describe("GmailService", () => {
     });
   });
 
-  it("defaults the receiver to an empty string when it is omitted", () => {
-    service.sendEmail("subj", "body");
-
-    flushHttpRequest(httpTestingController, r => r.url.endsWith("/gmail/send"), "PUT", null, {
-      body: { receiver: "", subject: "subj", content: "body" },
-    });
-  });
-
   it("shows an error toast and logs to the console on a failed send", () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     service.sendEmail("subj", "body", "to@example.com");

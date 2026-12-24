@@ -77,6 +77,7 @@ import { ComputingUnitActionsService } from "../../../common/service/computing-u
 import { WorkflowPveService } from "../../service/virtual-environment/virtual-environment.service";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { ExecutionState } from "../../types/execute-workflow.interface";
+import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 
 /**
@@ -874,6 +875,29 @@ describe("WorkflowFormComponent (rendered template)", () => {
     c.executionState = ExecutionState.Running;
     fixture.detectChanges();
     expect(el(".run-note")?.getAttribute("role")).toBe("status");
+  });
+
+  it("says once that a run waits in the queue, with its place in line, rather than that it runs", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+
+    vi.spyOn(TestBed.inject(ExecuteWorkflowService), "getExecutionState").mockReturnValue({
+      state: ExecutionState.Queued,
+      position: 2,
+    });
+    c.executionState = ExecutionState.Queued;
+    fixture.detectChanges();
+
+    expect(el(".run-note")?.getAttribute("role")).toBe("status");
+    expect(el(".run-note")?.textContent?.trim()).toBe("Queued #2 -- this starts on its own when a slot frees up.");
+    // The note says the run has not started, so the results section adds nothing.
+    expect(el(".results-empty")).toBeNull();
+
+    // A unit that is shutting down frees no slot.
+    c.computingUnitStatus = ComputingUnitState.Terminating;
+    fixture.detectChanges();
+    expect(el(".run-note")?.textContent?.trim()).toBe("Queued #2");
   });
 
   it("renders the results section: empty state, then a result card for a produced step", () => {

@@ -1,5 +1,5 @@
 {
-  // Type-checks the Vite config, which runs in Node.
+  // Type-checks the Vite config and the spec of the ESLint config, which run in Node.
   "compilerOptions": {
     // Keep the cache of `tsc -b` out of the source tree.
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
@@ -10,5 +10,5 @@
     // Skip type-checking the declaration files of dependencies.
     "skipLibCheck": true
   },
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "eslint.config.spec.ts"]
 }

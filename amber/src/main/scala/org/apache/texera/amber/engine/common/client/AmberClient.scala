@@ -78,6 +78,8 @@ class AmberClient(
     }
   }
 
+  def isShutDown: Boolean = !isActive
+
   val coordinatorInterface: CoordinatorServiceFs2Grpc[Future, Unit] =
     createProxy[CoordinatorServiceFs2Grpc[Future, Unit]]()
 

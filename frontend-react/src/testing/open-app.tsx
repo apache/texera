@@ -19,6 +19,7 @@
 
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { render } from "@testing-library/react";
+import { vi } from "vitest";
 import { createAppRouter } from "@/app/router";
 
 /** Returns the URL path of a route under the app's base path. */
@@ -30,4 +31,16 @@ export function withBase(route: string): string {
 export function openApp(route: string) {
   const router = createAppRouter(createMemoryHistory({ initialEntries: [withBase(route)] }));
   return render(<RouterProvider router={router} />);
+}
+
+/**
+ * Returns the address in the Angular frontend that a route redirects to, or undefined if the route stays in the
+ * app. The router does not load the address, because jsdom cannot load another page.
+ */
+export async function redirectFrom(route: string): Promise<string | undefined> {
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [withBase(route)] }));
+  const navigate = vi.spyOn(router, "navigate").mockResolvedValue();
+  await router.load();
+  const redirect = navigate.mock.lastCall?.[0];
+  return redirect?.reloadDocument ? redirect.href : undefined;
 }

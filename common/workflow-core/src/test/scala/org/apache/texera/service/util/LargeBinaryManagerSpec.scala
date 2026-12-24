@@ -21,6 +21,7 @@ package org.apache.texera.service.util
 
 import org.apache.texera.amber.core.tuple.LargeBinary
 import org.apache.texera.common.tags.NonParallelTest
+import org.scalactic.source.Position
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.BeforeAndAfterEach
 
@@ -40,6 +41,12 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     setExecutionContext(TestExecutionId)
   }
 
+  private def executionTest(name: String)(body: => Any)(implicit pos: Position): Unit =
+    test(name) {
+      try body
+      finally LargeBinaryManager.deleteByExecution(TestExecutionId)
+    }(pos)
+
   /** Creates a large binary from string data and returns it. */
   private def createLargeBinary(data: String): LargeBinary =
     createLargeBinary(data.getBytes)
@@ -51,6 +58,12 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     finally out.close()
     largeBinary
   }
+
+  private def assertRoundTrip(data: String): Unit =
+    assertContents(createLargeBinary(data), data.getBytes)
+
+  private def assertContents(largeBinary: LargeBinary, expected: Array[Byte]): Unit =
+    assert(readLargeBinary(largeBinary).sameElements(expected))
 
   private def readLargeBinary(largeBinary: LargeBinary): Array[Byte] = {
     val stream = new LargeBinaryInputStream(largeBinary)
@@ -68,16 +81,11 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
   // LargeBinaryInputStream Tests (Standard Java InputStream)
   // ========================================
 
-  test("LargeBinaryInputStream should read all bytes from stream") {
-    val data = "Hello, World! This is a test."
-    val largeBinary = createLargeBinary(data)
-
-    assert(readLargeBinary(largeBinary).sameElements(data.getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+  executionTest("LargeBinaryInputStream should read all bytes from stream") {
+    assertRoundTrip("Hello, World! This is a test.")
   }
 
-  test("LargeBinaryInputStream should read exact number of bytes") {
+  executionTest("LargeBinaryInputStream should read exact number of bytes") {
     val largeBinary = createLargeBinary("0123456789ABCDEF")
 
     val stream = new LargeBinaryInputStream(largeBinary)
@@ -86,11 +94,9 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     assert(result.length == 10)
     assert(result.sameElements("0123456789".getBytes))
     stream.close()
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryInputStream should handle reading more bytes than available") {
+  executionTest("LargeBinaryInputStream should handle reading more bytes than available") {
     val data = "Short"
     val largeBinary = createLargeBinary(data)
 
@@ -100,11 +106,9 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     assert(result.length == data.length)
     assert(result.sameElements(data.getBytes))
     stream.close()
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryInputStream should support standard single-byte read") {
+  executionTest("LargeBinaryInputStream should support standard single-byte read") {
     val largeBinary = createLargeBinary("ABC")
 
     val stream = new LargeBinaryInputStream(largeBinary)
@@ -113,22 +117,18 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     assert(stream.read() == 67) // 'C'
     assert(stream.read() == -1) // EOF
     stream.close()
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryInputStream should return -1 at EOF") {
+  executionTest("LargeBinaryInputStream should return -1 at EOF") {
     val largeBinary = createLargeBinary("EOF")
 
     val stream = new LargeBinaryInputStream(largeBinary)
     stream.readAllBytes() // Read all data
     assert(stream.read() == -1)
     stream.close()
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryInputStream should throw exception when reading from closed stream") {
+  executionTest("LargeBinaryInputStream should throw exception when reading from closed stream") {
     val largeBinary = createLargeBinary("test")
 
     val stream = new LargeBinaryInputStream(largeBinary)
@@ -136,46 +136,35 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
 
     assertThrows[java.io.IOException](stream.read())
     assertThrows[java.io.IOException](stream.readAllBytes())
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryInputStream should handle multiple close calls") {
+  executionTest("LargeBinaryInputStream should handle multiple close calls") {
     val largeBinary = createLargeBinary("test")
 
     val stream = new LargeBinaryInputStream(largeBinary)
     stream.close()
     stream.close() // Should not throw
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryInputStream should read large data correctly") {
+  executionTest("LargeBinaryInputStream should read large data correctly") {
     val largeData = Array.fill[Byte](20000)((scala.util.Random.nextInt(256) - 128).toByte)
     val largeBinary = createLargeBinary(largeData)
 
-    assert(readLargeBinary(largeBinary).sameElements(largeData))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+    assertContents(largeBinary, largeData)
   }
 
   // ========================================
   // LargeBinaryManager Tests
   // ========================================
 
-  test("LargeBinaryManager should create a large binary") {
+  executionTest("LargeBinaryManager should create a large binary") {
     val pointer = createLargeBinary("Test large binary data")
 
     assertStandardBucket(pointer)
   }
 
-  test("LargeBinaryInputStream should open and read a large binary") {
-    val data = "Hello from large binary!"
-    val pointer = createLargeBinary(data)
-
-    val readData = readLargeBinary(pointer)
-
-    assert(readData.sameElements(data.getBytes))
+  executionTest("LargeBinaryInputStream should open and read a large binary") {
+    assertRoundTrip("Hello from large binary!")
   }
 
   test("LargeBinaryInputStream should fail to open non-existent large binary") {
@@ -214,103 +203,69 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     assert(!S3StorageClient.directoryExists("texera-large-binaries", s"objects/$TestExecutionId"))
   }
 
-  test("LargeBinaryManager should create bucket if it doesn't exist") {
-    val pointer = createLargeBinary("Test bucket creation")
-
-    assertStandardBucket(pointer)
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+  executionTest("LargeBinaryManager should create bucket if it doesn't exist") {
+    assertStandardBucket(createLargeBinary("Test bucket creation"))
   }
 
-  test("LargeBinaryManager should handle large objects correctly") {
+  executionTest("LargeBinaryManager should handle large objects correctly") {
     val largeData = Array.fill[Byte](6 * 1024 * 1024)((scala.util.Random.nextInt(256) - 128).toByte)
     val pointer = createLargeBinary(largeData)
 
-    val readData = readLargeBinary(pointer)
-
-    assert(readData.sameElements(largeData))
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+    assertContents(pointer, largeData)
   }
 
-  test("LargeBinaryManager should generate unique URIs for different objects") {
+  executionTest("LargeBinaryManager should generate unique URIs for different objects") {
     val testData = "Unique URI test".getBytes
     val pointer1 = createLargeBinary(testData)
     val pointer2 = createLargeBinary(testData)
 
     assert(pointer1.getUri != pointer2.getUri)
     assert(pointer1.getObjectKey != pointer2.getObjectKey)
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryInputStream should handle multiple reads from the same large binary") {
+  executionTest("LargeBinaryInputStream should handle multiple reads from the same large binary") {
     val data = "Multiple reads test data"
     val pointer = createLargeBinary(data)
 
-    val readData1 = readLargeBinary(pointer)
-
-    val readData2 = readLargeBinary(pointer)
-
-    assert(readData1.sameElements(data.getBytes))
-    assert(readData2.sameElements(data.getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+    assertContents(pointer, data.getBytes)
+    assertContents(pointer, data.getBytes)
   }
 
-  test("LargeBinaryManager should properly parse bucket name and object key from large binary") {
+  executionTest(
+    "LargeBinaryManager should properly parse bucket name and object key from large binary"
+  ) {
     val largeBinary = createLargeBinary("URI parsing test")
 
     assertStandardBucket(largeBinary)
     assert(largeBinary.getObjectKey.nonEmpty)
     assert(!largeBinary.getObjectKey.startsWith("/"))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
   // ========================================
   // Object-Oriented API Tests
   // ========================================
 
-  test("LargeBinary with LargeBinaryOutputStream should create a large binary") {
-    val data = "Test data for LargeBinary with LargeBinaryOutputStream"
-
-    val largeBinary = createLargeBinary(data)
-
-    assertStandardBucket(largeBinary)
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+  executionTest("LargeBinary with LargeBinaryOutputStream should create a large binary") {
+    assertStandardBucket(
+      createLargeBinary("Test data for LargeBinary with LargeBinaryOutputStream")
+    )
   }
 
-  test("LargeBinaryInputStream constructor should read large binary contents") {
-    val data = "Test data for LargeBinaryInputStream constructor"
-    val largeBinary = createLargeBinary(data)
-
-    val readData = readLargeBinary(largeBinary)
-
-    assert(readData.sameElements(data.getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+  executionTest("LargeBinaryInputStream constructor should read large binary contents") {
+    assertRoundTrip("Test data for LargeBinaryInputStream constructor")
   }
 
-  test("LargeBinaryOutputStream and LargeBinaryInputStream should work together end-to-end") {
-    val data = "End-to-end test data"
-
-    // Create using streaming API
-    val largeBinary = createLargeBinary(data)
-
-    // Read using standard constructor
-    val readData = readLargeBinary(largeBinary)
-
-    assert(readData.sameElements(data.getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+  executionTest(
+    "LargeBinaryOutputStream and LargeBinaryInputStream should work together end-to-end"
+  ) {
+    assertRoundTrip("End-to-end test data")
   }
 
   // ========================================
   // LargeBinaryOutputStream Tests (New Symmetric API)
   // ========================================
 
-  test("LargeBinaryOutputStream should write and upload data to S3") {
+  executionTest("LargeBinaryOutputStream should write and upload data to S3") {
     val data = "Test data for LargeBinaryOutputStream"
 
     val largeBinary = createLargeBinary(data)
@@ -318,37 +273,23 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     assertStandardBucket(largeBinary)
 
     // Verify data can be read back
-    val readData = readLargeBinary(largeBinary)
-
-    assert(readData.sameElements(data.getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+    assertContents(largeBinary, data.getBytes)
   }
 
-  test("LargeBinaryOutputStream should create large binary") {
-    val data = "Database registration test"
-
-    val largeBinary = createLargeBinary(data)
-
-    assertStandardBucket(largeBinary)
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+  executionTest("LargeBinaryOutputStream should create large binary") {
+    assertStandardBucket(createLargeBinary("Database registration test"))
   }
 
-  test("LargeBinaryOutputStream should handle large data correctly") {
+  executionTest("LargeBinaryOutputStream should handle large data correctly") {
     val largeData = Array.fill[Byte](8 * 1024 * 1024)((scala.util.Random.nextInt(256) - 128).toByte)
 
     val largeBinary = createLargeBinary(largeData)
 
     // Verify data integrity
-    val readData = readLargeBinary(largeBinary)
-
-    assert(readData.sameElements(largeData))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+    assertContents(largeBinary, largeData)
   }
 
-  test("LargeBinaryOutputStream should handle multiple writes") {
+  executionTest("LargeBinaryOutputStream should handle multiple writes") {
     val largeBinary = new LargeBinary()
     val outStream = new LargeBinaryOutputStream(largeBinary)
     outStream.write("Hello ".getBytes)
@@ -356,56 +297,36 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
     outStream.write("!".getBytes)
     outStream.close()
 
-    val readData = readLargeBinary(largeBinary)
-
-    assert(readData.sameElements("Hello World!".getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+    assertContents(largeBinary, "Hello World!".getBytes)
   }
 
-  test("LargeBinaryOutputStream should throw exception when writing to closed stream") {
+  executionTest("LargeBinaryOutputStream should throw exception when writing to closed stream") {
     val largeBinary = new LargeBinary()
     val outStream = new LargeBinaryOutputStream(largeBinary)
     outStream.write("test".getBytes)
     outStream.close()
 
     assertThrows[java.io.IOException](outStream.write("more".getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinaryOutputStream should handle close() being called multiple times") {
+  executionTest("LargeBinaryOutputStream should handle close() being called multiple times") {
     val largeBinary = new LargeBinary()
     val outStream = new LargeBinaryOutputStream(largeBinary)
     outStream.write("test".getBytes)
     outStream.close()
     outStream.close() // Should not throw
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("New LargeBinary() constructor should create unique URIs") {
+  executionTest("New LargeBinary() constructor should create unique URIs") {
     val largeBinary1 = new LargeBinary()
     val largeBinary2 = new LargeBinary()
 
     assert(largeBinary1.getUri != largeBinary2.getUri)
     assert(largeBinary1.getObjectKey != largeBinary2.getObjectKey)
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
   }
 
-  test("LargeBinary() and LargeBinaryOutputStream API should be symmetric with input") {
-    val data = "Symmetric API test"
-
-    // Write using new symmetric API
-    val largeBinary = createLargeBinary(data)
-
-    // Read using symmetric API
-    val readData = readLargeBinary(largeBinary)
-
-    assert(readData.sameElements(data.getBytes))
-
-    LargeBinaryManager.deleteByExecution(TestExecutionId)
+  executionTest("LargeBinary() and LargeBinaryOutputStream API should be symmetric with input") {
+    assertRoundTrip("Symmetric API test")
   }
 
   test("deleteByExecution removes only the target execution's binaries") {

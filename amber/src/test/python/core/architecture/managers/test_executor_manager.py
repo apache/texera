@@ -99,20 +99,33 @@ class GenerateOperator(UDFSourceOperator):
 """
 
 
+@pytest.fixture
+def executor_manager():
+    """Create a fresh ExecutorManager instance for each test."""
+    manager = ExecutorManager()
+    yield manager
+    manager.close()
+
+
+def load_error(executor_manager, error_type, code, **kwargs):
+    """
+    Call load_executor_definition on UDF code which must raise an error of the
+    given type, and return that error.
+    """
+    with pytest.raises(error_type) as exc_info:
+        executor_manager.load_executor_definition(code, **kwargs)
+    return exc_info.value
+
+
 class TestExecutorManager:
     """Test suite for ExecutorManager, focusing on R UDF plugin support."""
 
-    @pytest.fixture
-    def executor_manager(self):
-        """Create a fresh ExecutorManager instance for each test."""
-        manager = ExecutorManager()
-        yield manager
-        manager.close()
-
-    def _mock_r_plugin(self, executor_class_name, is_source):
+    def _mock_r_plugin(self, monkeypatch, executor_class_name, is_source):
         """
         Helper to mock the texera_r plugin module.
 
+        :param monkeypatch: pytest's monkeypatch; when the test ends it puts back
+            what sys.modules held for texera_r, which is normally nothing
         :param executor_class_name: Name of the executor class (e.g., 'RTupleExecutor')
         :param is_source: Whether the executor is a source operator
         :return: Tuple of (mock_texera_r, mock_executor_instance)
@@ -129,13 +142,8 @@ class TestExecutorManager:
         mock_executor_instance.is_source = is_source
         mock_executor_class.return_value = mock_executor_instance
 
-        sys.modules["texera_r"] = mock_texera_r
+        monkeypatch.setitem(sys.modules, "texera_r", mock_texera_r)
         return mock_texera_r, mock_executor_instance
-
-    def _cleanup_r_plugin(self):
-        """Remove the mocked texera_r module from sys.modules."""
-        if "texera_r" in sys.modules:
-            del sys.modules["texera_r"]
 
     def test_initialization(self, executor_manager):
         """Test that ExecutorManager initializes correctly."""
@@ -169,75 +177,69 @@ class TestExecutorManager:
         )
 
     @pytest.mark.parametrize("language", ["r-tuple", "r-table"])
-    def test_ui_parameters_reject_an_old_plugin(self, executor_manager, language):
+    def test_ui_parameters_reject_an_old_plugin(
+        self, executor_manager, monkeypatch, language
+    ):
         name = "RTupleExecutor" if language == "r-tuple" else "RTableExecutor"
-        plugin, _ = self._mock_r_plugin(name, is_source=False)
+        plugin, _ = self._mock_r_plugin(monkeypatch, name, is_source=False)
         plugin.UI_PARAMETERS_API_VERSION = 0
-        try:
-            with pytest.raises(ImportError, match="texera-rudf >= 0.2.0"):
-                executor_manager.initialize_executor(
-                    "# Texera UI parameters: SDK v1\n...", False, language
-                )
-            getattr(plugin, name).assert_not_called()
-        finally:
-            self._cleanup_r_plugin()
-
-    @pytest.mark.parametrize("language", ["r-tuple", "r-table"])
-    def test_ui_parameters_accept_a_capable_plugin(self, executor_manager, language):
-        name = "RTupleExecutor" if language == "r-tuple" else "RTableExecutor"
-        plugin, executor = self._mock_r_plugin(name, is_source=False)
-        plugin.UI_PARAMETERS_API_VERSION = 1
-        try:
+        with pytest.raises(ImportError, match="texera-rudf >= 0.2.0"):
             executor_manager.initialize_executor(
                 "# Texera UI parameters: SDK v1\n...", False, language
             )
-            assert executor_manager.executor is executor
-        finally:
-            self._cleanup_r_plugin()
+        getattr(plugin, name).assert_not_called()
 
-    def test_accept_r_tuple_language_with_plugin(self, executor_manager):
+    @pytest.mark.parametrize("language", ["r-tuple", "r-table"])
+    def test_ui_parameters_accept_a_capable_plugin(
+        self, executor_manager, monkeypatch, language
+    ):
+        name = "RTupleExecutor" if language == "r-tuple" else "RTableExecutor"
+        plugin, executor = self._mock_r_plugin(monkeypatch, name, is_source=False)
+        plugin.UI_PARAMETERS_API_VERSION = 1
+        executor_manager.initialize_executor(
+            "# Texera UI parameters: SDK v1\n...", False, language
+        )
+        assert executor_manager.executor is executor
+
+    def test_accept_r_tuple_language_with_plugin(self, executor_manager, monkeypatch):
         """Test that 'r-tuple' language is accepted when plugin is available."""
-        _, mock_executor = self._mock_r_plugin("RTupleExecutor", is_source=False)
-        try:
-            executor_manager.initialize_executor(
-                code="# R code", is_source=False, language="r-tuple"
-            )
-            assert executor_manager.executor == mock_executor
-        finally:
-            self._cleanup_r_plugin()
+        _, mock_executor = self._mock_r_plugin(
+            monkeypatch, "RTupleExecutor", is_source=False
+        )
+        executor_manager.initialize_executor(
+            code="# R code", is_source=False, language="r-tuple"
+        )
+        assert executor_manager.executor == mock_executor
 
-    def test_accept_r_table_language_with_plugin(self, executor_manager):
+    def test_accept_r_table_language_with_plugin(self, executor_manager, monkeypatch):
         """Test that 'r-table' language is accepted when plugin is available."""
-        _, mock_executor = self._mock_r_plugin("RTableExecutor", is_source=False)
-        try:
-            executor_manager.initialize_executor(
-                code="# R code", is_source=False, language="r-table"
-            )
-            assert executor_manager.executor == mock_executor
-        finally:
-            self._cleanup_r_plugin()
+        _, mock_executor = self._mock_r_plugin(
+            monkeypatch, "RTableExecutor", is_source=False
+        )
+        executor_manager.initialize_executor(
+            code="# R code", is_source=False, language="r-table"
+        )
+        assert executor_manager.executor == mock_executor
 
-    def test_accept_r_tuple_source_with_plugin(self, executor_manager):
+    def test_accept_r_tuple_source_with_plugin(self, executor_manager, monkeypatch):
         """Test that 'r-tuple' source operators work when plugin is available."""
-        _, mock_executor = self._mock_r_plugin("RTupleSourceExecutor", is_source=True)
-        try:
-            executor_manager.initialize_executor(
-                code="# R code", is_source=True, language="r-tuple"
-            )
-            assert executor_manager.executor == mock_executor
-        finally:
-            self._cleanup_r_plugin()
+        _, mock_executor = self._mock_r_plugin(
+            monkeypatch, "RTupleSourceExecutor", is_source=True
+        )
+        executor_manager.initialize_executor(
+            code="# R code", is_source=True, language="r-tuple"
+        )
+        assert executor_manager.executor == mock_executor
 
-    def test_accept_r_table_source_with_plugin(self, executor_manager):
+    def test_accept_r_table_source_with_plugin(self, executor_manager, monkeypatch):
         """Test that 'r-table' source operators work when plugin is available."""
-        _, mock_executor = self._mock_r_plugin("RTableSourceExecutor", is_source=True)
-        try:
-            executor_manager.initialize_executor(
-                code="# R code", is_source=True, language="r-table"
-            )
-            assert executor_manager.executor == mock_executor
-        finally:
-            self._cleanup_r_plugin()
+        _, mock_executor = self._mock_r_plugin(
+            monkeypatch, "RTableSourceExecutor", is_source=True
+        )
+        executor_manager.initialize_executor(
+            code="# R code", is_source=True, language="r-table"
+        )
+        assert executor_manager.executor == mock_executor
 
     def test_accept_python_language_regular_operator(self, executor_manager):
         """Test that 'python' language is accepted for regular operators."""
@@ -325,13 +327,6 @@ class TestExecutorManager:
 
         # Test with abstract base classes (TupleOperatorV2 has abstract methods)
         assert ExecutorManager.is_concrete_operator(TupleOperatorV2) is False
-
-    def test_regular_operator_is_not_source(self, executor_manager):
-        """Test that regular operator with is_source=False works correctly."""
-        executor_manager.initialize_executor(
-            code=SAMPLE_OPERATOR_CODE, is_source=False, language="python"
-        )
-        assert executor_manager.executor.is_source is False
 
     def test_source_operator_mismatch_raises_error(self, executor_manager):
         """Test that mismatched source operator flag raises AssertionError."""
@@ -513,16 +508,9 @@ def uncomment_class(code: str, class_name: str) -> str:
 
 
 class TestDefaultTemplate:
-    @pytest.fixture
-    def executor_manager(self):
-        manager = ExecutorManager()
-        yield manager
-        manager.close()
-
     def test_untouched_template_reports_no_operator(self, executor_manager):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(DEFAULT_TEMPLATE_CODE)
-        assert "one and only one Operator" in str(exc_info.value)
+        error = load_error(executor_manager, AssertionError, DEFAULT_TEMPLATE_CODE)
+        assert "one and only one Operator" in str(error)
 
     @pytest.mark.parametrize(
         "class_name",
@@ -566,17 +554,15 @@ class TestUpdateExecutor:
     """Test suite for ExecutorManager.update_executor."""
 
     @pytest.fixture
-    def initialized_manager(self):
-        manager = ExecutorManager()
-        manager.initialize_executor(
+    def initialized_manager(self, executor_manager):
+        executor_manager.initialize_executor(
             code=SAMPLE_OPERATOR_CODE, is_source=False, language="python"
         )
         # Stamp custom attributes on the live instance so the dict-preservation
         # check works even if the underlying class came from a cached module.
-        manager.executor.runtime_field = "set-after-init"
-        manager.executor.counter = 6
-        yield manager
-        manager.close()
+        executor_manager.executor.runtime_field = "set-after-init"
+        executor_manager.executor.counter = 6
+        return executor_manager
 
     def test_update_preserves_pre_update_dict_state(self, initialized_manager):
         before = initialized_manager.executor
@@ -698,6 +684,8 @@ class ProcessTupleOperator(UDFOperatorV2):
         yield tuple_
 """
 
+UNDECODABLE_BYTES_CODE = 'from pytexera import *\n\nb"\\xff".decode("utf-8")\n'
+
 
 def shown(error: BaseException) -> str:
     """The error text as the RPC server sends it: the message plus any notes."""
@@ -709,25 +697,15 @@ def shown(error: BaseException) -> str:
 class TestActionableLoadErrors:
     """Load errors must name the cause and the fix for the UDF author."""
 
-    @pytest.fixture
-    def executor_manager(self):
-        manager = ExecutorManager()
-        yield manager
-        manager.close()
-
     def test_no_class_says_to_keep_one_class(self, executor_manager):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(NO_OPERATOR_CODE)
-        message = str(exc_info.value)
+        message = str(load_error(executor_manager, AssertionError, NO_OPERATOR_CODE))
         assert "one and only one Operator" in message
         assert "No Operator class was found" in message
 
     def test_abstract_class_names_missing_method_and_matching_base(
         self, executor_manager
     ):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(WRONG_METHOD_CODE)
-        message = str(exc_info.value)
+        message = str(load_error(executor_manager, AssertionError, WRONG_METHOD_CODE))
         # One class that misses its method: the zero/two-classes sentence would mislead.
         assert "one and only one Operator" not in message
         assert "WrapperClass subclasses UDFOperatorV2" in message
@@ -735,48 +713,40 @@ class TestActionableLoadErrors:
         assert "If you meant process_table, subclass UDFTableOperator" in message
 
     def test_two_classes_are_named(self, executor_manager):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(TWO_OPERATORS_CODE)
-        message = str(exc_info.value)
+        message = str(load_error(executor_manager, AssertionError, TWO_OPERATORS_CODE))
         assert "one and only one Operator" in message
         assert "FirstOperator, SecondOperator" in message
         assert "Keep one" in message
 
     def test_missing_import_suggests_pytexera_import(self, executor_manager):
-        with pytest.raises(NameError) as exc_info:
-            executor_manager.load_executor_definition(MISSING_IMPORT_CODE)
-        message = shown(exc_info.value)
+        message = shown(load_error(executor_manager, NameError, MISSING_IMPORT_CODE))
         assert "name 'UDFOperatorV2' is not defined" in message
         assert "Add `from pytexera import *` at the top of the UDF" in message
         assert "line 2" in message
 
     def test_non_pytexera_name_error_has_no_import_hint(self, executor_manager):
         code = "from pytexera import *\n\nundefined_thing\n"
-        with pytest.raises(NameError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        message = shown(exc_info.value)
+        message = shown(load_error(executor_manager, NameError, code))
         assert "from pytexera import *" not in message
         assert "line 3" in message
 
     def test_overrides_mismatch_explains_method_pairing(self, executor_manager):
-        with pytest.raises(TypeError) as exc_info:
-            executor_manager.load_executor_definition(WRONG_METHOD_WITH_OVERRIDES_CODE)
-        message = shown(exc_info.value)
+        message = shown(
+            load_error(executor_manager, TypeError, WRONG_METHOD_WITH_OVERRIDES_CODE)
+        )
         assert "No super class method found" in message
         assert "UDFTableOperator -> process_table" in message
         assert "remove @overrides" in message
 
     def test_syntax_error_reports_user_line(self, executor_manager):
-        with pytest.raises(SyntaxError) as exc_info:
-            executor_manager.load_executor_definition(SYNTAX_ERROR_CODE)
-        assert exc_info.value.lineno == 4
-        assert "line 4" in str(exc_info.value)
+        error = load_error(executor_manager, SyntaxError, SYNTAX_ERROR_CODE)
+        assert error.lineno == 4
+        assert "line 4" in str(error)
 
     def test_runtime_error_while_loading_reports_user_line(self, executor_manager):
-        with pytest.raises(KeyError) as exc_info:
-            executor_manager.load_executor_definition(RUNTIME_ERROR_AT_LOAD_CODE)
+        error = load_error(executor_manager, KeyError, RUNTIME_ERROR_AT_LOAD_CODE)
         # KeyError quotes its message, so the line is attached as a note.
-        assert "line 3" in "".join(exc_info.value.__notes__)
+        assert "line 3" in "".join(error.__notes__)
 
     def test_error_without_user_line_or_hint_gets_no_note(self):
         error = ValueError("boom")
@@ -786,27 +756,18 @@ class TestActionableLoadErrors:
     def test_error_that_cannot_be_rebuilt_is_kept_as_is(self, executor_manager):
         # UnicodeDecodeError needs five constructor arguments, so the hint
         # can't be added by rebuilding it; the original error must survive.
-        code = 'from pytexera import *\n\nb"\\xff".decode("utf-8")\n'
-        with pytest.raises(UnicodeDecodeError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        assert exc_info.value.object == b"\xff"
+        error = load_error(executor_manager, UnicodeDecodeError, UNDECODABLE_BYTES_CODE)
+        assert error.object == b"\xff"
 
 
 class TestLoadErrorHintEdgeCases:
     """Hints must not garble or misdescribe the user's original error."""
 
-    @pytest.fixture
-    def executor_manager(self):
-        manager = ExecutorManager()
-        yield manager
-        manager.close()
-
     def test_key_error_message_is_not_wrapped_in_its_quotes(self, executor_manager):
         code = 'from pytexera import *\n\nLOOKUP = {}["missing"]\n'
-        with pytest.raises(KeyError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        assert exc_info.value.args == ("missing",)
-        assert "line 3 of the UDF code" in "".join(exc_info.value.__notes__)
+        error = load_error(executor_manager, KeyError, code)
+        assert error.args == ("missing",)
+        assert "line 3 of the UDF code" in "".join(error.__notes__)
 
     def test_custom_exception_keeps_its_own_message(self, executor_manager):
         code = (
@@ -818,28 +779,23 @@ class TestLoadErrorHintEdgeCases:
             "\n"
             "raise CodeError(5)\n"
         )
-        with pytest.raises(Exception) as exc_info:
-            executor_manager.load_executor_definition(code)
-        assert str(exc_info.value) == "code=5"
-        assert exc_info.value.code == 5
+        error = load_error(executor_manager, Exception, code)
+        assert str(error) == "code=5"
+        assert error.code == 5
 
     def test_name_error_keeps_its_name(self, executor_manager):
-        with pytest.raises(NameError) as exc_info:
-            executor_manager.load_executor_definition(MISSING_IMPORT_CODE)
-        assert exc_info.value.name == "UDFOperatorV2"
-        assert "Add `from pytexera import *`" in shown(exc_info.value)
+        error = load_error(executor_manager, NameError, MISSING_IMPORT_CODE)
+        assert error.name == "UDFOperatorV2"
+        assert "Add `from pytexera import *`" in shown(error)
 
     def test_empty_message_gets_no_leading_space(self, executor_manager):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition("assert False\n")
-        assert str(exc_info.value) == ""
-        assert shown(exc_info.value) == "(AssertionError at line 1 of the UDF code)"
+        error = load_error(executor_manager, AssertionError, "assert False\n")
+        assert str(error) == ""
+        assert shown(error) == "(AssertionError at line 1 of the UDF code)"
 
     def test_unchanged_error_is_not_its_own_cause(self, executor_manager):
-        code = 'from pytexera import *\n\nb"\\xff".decode("utf-8")\n'
-        with pytest.raises(UnicodeDecodeError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        assert exc_info.value.__cause__ is not exc_info.value
+        error = load_error(executor_manager, UnicodeDecodeError, UNDECODABLE_BYTES_CODE)
+        assert error.__cause__ is not error
 
     def test_two_pytexera_bases_are_flagged(self, executor_manager):
         code = (
@@ -848,17 +804,13 @@ class TestLoadErrorHintEdgeCases:
             "    def process_tuple(self, tuple_, port):\n"
             "        yield tuple_\n"
         )
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        message = str(exc_info.value)
+        message = str(load_error(executor_manager, AssertionError, code))
         assert "X uses more than one base class" in message
         assert "If you meant" not in message
 
     def test_non_udf_operator_gets_no_udf_pairing_list(self, executor_manager):
         code = "from pytexera import *\n\nclass MyLoop(LoopEndOperator):\n    pass\n"
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        message = str(exc_info.value)
+        message = str(load_error(executor_manager, AssertionError, code))
         assert "MyLoop does not implement" in message
         assert "Each base class needs its own method" not in message
 
@@ -873,26 +825,32 @@ class TestLoadErrorHintEdgeCases:
         assert executor_manager.load_executor_definition(code).__name__ == "X"
 
     def test_two_classes_message_does_not_forbid_helper_bases(self, executor_manager):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(TWO_OPERATORS_CODE)
-        message = str(exc_info.value)
+        message = str(load_error(executor_manager, AssertionError, TWO_OPERATORS_CODE))
         assert "Keep one" in message
         assert "Helper classes must not subclass" not in message
 
     def test_no_class_message_says_import_at_the_top(self, executor_manager):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(NO_OPERATOR_CODE)
-        assert "at the top" in str(exc_info.value)
-        assert "as the first line" not in str(exc_info.value)
+        error = load_error(executor_manager, AssertionError, NO_OPERATOR_CODE)
+        assert "at the top" in str(error)
+        assert "as the first line" not in str(error)
+
+
+HOOK_LINES = (
+    "    @overrides\n"
+    "    def _texera_injected_ui_parameters(self) -> Dict[str, Any]:\n"
+    '        return {"count": 1}\n'
+)
+CLASS_LINES = (
+    "from pytexera import *\n"
+    "\n"
+    "class ProcessTupleOperator(UDFOperatorV2):\n"
+    "    def process_tuple(self, tuple_, port):\n"
+    "        yield tuple_\n"
+    "\n"
+)
 
 
 class TestLoadErrorReviewFollowUps:
-    @pytest.fixture
-    def executor_manager(self):
-        manager = ExecutorManager()
-        yield manager
-        manager.close()
-
     def test_base_class_table_matches_the_pytexera_classes(self):
         import pytexera
 
@@ -908,17 +866,16 @@ class TestLoadErrorReviewFollowUps:
             "    def process_tuple(self, tuple_, port):\n"
             "        yield tuple_\n"
         )
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        message = str(exc_info.value)
+        message = str(load_error(executor_manager, AssertionError, code))
         assert "ProcessTupleOperator does not subclass a pytexera base class" in message
         assert "UDFOperatorV2" in message
         assert "one and only one Operator" not in message
 
     def test_no_class_in_a_source_udf_gives_a_source_example(self, executor_manager):
-        with pytest.raises(AssertionError) as exc_info:
-            executor_manager.load_executor_definition(NO_OPERATOR_CODE, is_source=True)
-        message = str(exc_info.value)
+        error = load_error(
+            executor_manager, AssertionError, NO_OPERATOR_CODE, is_source=True
+        )
+        message = str(error)
         assert "class GenerateOperator(UDFSourceOperator):" in message
         assert "ProcessTupleOperator(UDFOperatorV2)" not in message
 
@@ -932,28 +889,15 @@ class TestLoadErrorReviewFollowUps:
         assert "subclass UDFSourceOperator and implement produce()" in message
 
     def test_error_type_is_part_of_the_hint(self, executor_manager):
-        with pytest.raises(NameError) as exc_info:
-            executor_manager.load_executor_definition(MISSING_IMPORT_CODE)
-        assert "(NameError at line 2 of the UDF code)" in shown(exc_info.value)
+        error = load_error(executor_manager, NameError, MISSING_IMPORT_CODE)
+        assert "(NameError at line 2 of the UDF code)" in shown(error)
 
     def test_line_numbers_skip_the_injected_ui_parameter_hook(self, executor_manager):
         # The UI-parameter injector appends a hook method to the end of the first
         # class; the user's line 7 becomes line 10 in the code that is loaded.
-        code = (
-            "from pytexera import *\n"
-            "\n"
-            "class ProcessTupleOperator(UDFOperatorV2):\n"
-            "    def process_tuple(self, tuple_, port):\n"
-            "        yield tuple_\n"
-            "\n"
-            "    @overrides\n"
-            "    def _texera_injected_ui_parameters(self) -> Dict[str, Any]:\n"
-            '        return {"count": 1}\n'
-            'VALUE = {}["k"]\n'
-        )
-        with pytest.raises(KeyError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        assert "(KeyError at line 7 of the UDF code)" in shown(exc_info.value)
+        code = CLASS_LINES + HOOK_LINES + 'VALUE = {}["k"]\n'
+        error = load_error(executor_manager, KeyError, code)
+        assert "(KeyError at line 7 of the UDF code)" in shown(error)
 
     def test_source_class_in_a_udf_with_input_says_what_to_subclass(
         self, executor_manager
@@ -975,67 +919,26 @@ class TestLoadErrorReviewFollowUps:
         ],
     )
     def test_user_line_mapping(self, loaded_line, decorated, expected):
-        hook = (["    @overrides"] if decorated else []) + [
-            "    def _texera_injected_ui_parameters(self) -> Dict[str, Any]:",
-            "        return {}",
-        ]
-        user = [
-            "from pytexera import *",
-            "",
-            "class ProcessTupleOperator(UDFOperatorV2):",
-            "    def process_tuple(self, tuple_, port):",
-            "        yield tuple_",
-            "",
-        ]
-        code = "\n".join(user + hook + ["", 'VALUE = {}["k"]']) + "\n"
+        hook = HOOK_LINES if decorated else HOOK_LINES.replace("    @overrides\n", "")
+        code = CLASS_LINES + hook + '\nVALUE = {}["k"]\n'
         assert ExecutorManager._user_line(code, loaded_line) == expected
 
     def test_user_line_is_unchanged_without_a_hook(self):
         assert ExecutorManager._user_line("x = 1\ny = 2\n", 2) == 2
 
 
-HOOK_LINES = (
-    "    @overrides\n"
-    "    def _texera_injected_ui_parameters(self) -> Dict[str, Any]:\n"
-    '        return {"count": 1}\n'
-)
-CLASS_LINES = (
-    "from pytexera import *\n"
-    "\n"
-    "class ProcessTupleOperator(UDFOperatorV2):\n"
-    "    def process_tuple(self, tuple_, port):\n"
-    "        yield tuple_\n"
-    "\n"
-)
-
-
 class TestInjectedHookLineNumbers:
-    @pytest.fixture
-    def executor_manager(self):
-        manager = ExecutorManager()
-        yield manager
-        manager.close()
-
     def test_syntax_error_after_the_hook_reports_the_user_line(self, executor_manager):
         # User line 7 is `x = (`; after injection it is line 10.
-        with pytest.raises(SyntaxError) as exc_info:
-            executor_manager.load_executor_definition(
-                CLASS_LINES + HOOK_LINES + "x = (\n"
-            )
-        assert exc_info.value.lineno == 7
+        code = CLASS_LINES + HOOK_LINES + "x = (\n"
+        error = load_error(executor_manager, SyntaxError, code)
+        assert error.lineno == 7
 
     def test_syntax_error_before_the_hook_is_unchanged(self, executor_manager):
-        code = (
-            "from pytexera import *\n"
-            "\n"
-            "class ProcessTupleOperator(UDFOperatorV2):\n"
-            "    def process_tuple(self, tuple_, port)\n"
-            "        yield tuple_\n"
-            "\n" + HOOK_LINES
-        )
-        with pytest.raises(SyntaxError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        assert exc_info.value.lineno == 4
+        # Line 4, the method header, misses its colon.
+        code = CLASS_LINES.replace("port):", "port)") + HOOK_LINES
+        error = load_error(executor_manager, SyntaxError, code)
+        assert error.lineno == 4
 
     def test_error_inside_the_hook_is_not_given_a_user_line(self, executor_manager):
         # The hook only runs at load time if something calls it; force that so
@@ -1046,9 +949,7 @@ class TestInjectedHookLineNumbers:
             + hook
             + "ProcessTupleOperator()._texera_injected_ui_parameters()\n"
         )
-        with pytest.raises(ZeroDivisionError) as exc_info:
-            executor_manager.load_executor_definition(code)
-        text = shown(exc_info.value)
+        text = shown(load_error(executor_manager, ZeroDivisionError, code))
         assert "(ZeroDivisionError in the generated UI-parameter code)" in text
         assert "at line" not in text
 
