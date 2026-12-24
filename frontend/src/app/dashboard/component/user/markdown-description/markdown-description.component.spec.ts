@@ -60,7 +60,6 @@ describe("MarkdownDescriptionComponent", () => {
 
   it("should create and render the preview template when not opened in a modal", async () => {
     const fixture = await render({ description: "hello" });
-    await fixture.whenStable();
 
     expect(fixture.componentInstance).toBeTruthy();
     expect(fixture.nativeElement.querySelector(".preview-box")).toBeTruthy();
@@ -399,7 +398,6 @@ describe("MarkdownDescriptionComponent", () => {
       fixture.debugElement
         .queryAll(By.css(".md-toolbar button"))[0]
         .triggerEventHandler("click", new MouseEvent("click"));
-      fixture.detectChanges();
 
       expect(fixture.componentInstance.editingContent).toBe("**hello**");
     });
@@ -414,7 +412,6 @@ describe("MarkdownDescriptionComponent", () => {
       fixture.debugElement
         .queryAll(By.css(".md-toolbar button"))[0]
         .triggerEventHandler("click", new MouseEvent("click"));
-      fixture.detectChanges();
 
       expect(fixture.componentInstance.editingContent).toBe("hello**bold**");
     });

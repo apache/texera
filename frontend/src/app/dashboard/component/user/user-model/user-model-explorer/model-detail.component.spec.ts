@@ -1234,7 +1234,6 @@ describe("ModelDetailComponent", () => {
       of({ fileNodes: [aFile("model.pt", `/model/${OWNER}/resnet-50/v2`)], size: 512 })
     );
     create();
-    component.onVersionSelected(versions[1]);
     expect(component.latestVersionSize).toBe(512);
 
     // Every version was deleted from another tab, so the refresh finds nothing to describe.
@@ -1377,7 +1376,6 @@ describe("ModelDetailComponent", () => {
     fixture.detectChanges();
     expect(component.isMaximized).toBe(true);
     byTooltip("Minimize View").click();
-    fixture.detectChanges();
     expect(component.isMaximized).toBe(false);
 
     byTooltip("Hide the right bar").click();
@@ -1411,7 +1409,6 @@ describe("ModelDetailComponent", () => {
     // bindings: without the write-back the picker snaps back to the version it was showing.
     expect(root.querySelectorAll("nz-select").length).toBe(1);
     fixture.debugElement.query(By.css("nz-select")).injector.get(NgModel).viewToModelUpdate(versions[1]);
-    fixture.detectChanges();
 
     expect(component.selectedVersion).toBe(versions[1]);
     expect(component.currentDisplayedFileName).toBe(`/model/${OWNER}/resnet-50/v1/v1.pt`);
@@ -1428,7 +1425,6 @@ describe("ModelDetailComponent", () => {
     const nameInput = q<HTMLInputElement>(root, ".settings-name-controls input");
     nameInput.value = "resnet-101";
     nameInput.dispatchEvent(new Event("input"));
-    fixture.detectChanges();
     expect(component.editedModelName).toBe("resnet-101");
 
     const save = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -1461,14 +1457,12 @@ describe("ModelDetailComponent", () => {
     expect(selects[1].injector.get(NgModel).model).toBe("torchscript");
     selects[0].injector.get(NgModel).viewToModelUpdate("tensorflow");
     selects[1].injector.get(NgModel).viewToModelUpdate("onnx");
-    fixture.detectChanges();
 
     expect(modelService["updateModelFramework"]).toHaveBeenCalledWith(MID, "tensorflow");
     expect(modelService["updateModelFormat"]).toHaveBeenCalledWith(MID, "onnx");
   });
 
   it("wires the version uploader's own outputs to the page's state", () => {
-    oneVersionWithOneFile();
     create();
     openTab("Versions & Files");
     const panel = fixture.debugElement.query(By.directive(VersionUploaderComponent))
@@ -1484,7 +1478,6 @@ describe("ModelDetailComponent", () => {
     // And this output is the only thing that arms the rename-during-upload block: unbound,
     // the guard can never engage on a real page however well it is tested on the instance.
     panel.uploadsInFlightChange.emit(true);
-    fixture.detectChanges();
 
     expect(component.uploadsInFlight).toBe(true);
   });

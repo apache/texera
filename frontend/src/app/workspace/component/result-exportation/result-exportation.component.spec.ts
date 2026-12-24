@@ -362,7 +362,6 @@ describe("ResultExportationComponent", () => {
 
     it("reports table output when every operator with a result is a table", () => {
       setAllOperators(["t1", "t2"]);
-      setDownloadability(component);
       outputTypes({
         t1: flags({ isTableOutput: true }),
         t2: flags({ isTableOutput: true }),
@@ -541,10 +540,8 @@ describe("ResultExportationComponent", () => {
     it("renders the dataset destination with its list and create button", () => {
       setupRender(["op-a"], {}, { destination: "dataset" });
 
-      // the dataset search input drives the (input) handler
       const search = fixture.debugElement.query(By.css("input[name='datasetName']"));
       expect(search).toBeTruthy();
-      search.triggerEventHandler("input", { target: { value: "" } });
 
       // The nz-auto-option list the *ngFor drives is bound to
       // `filteredUserAccessibleDatasets`; assert the component fed it exactly the
@@ -573,7 +570,6 @@ describe("ResultExportationComponent", () => {
       expect(select).toBeTruthy();
 
       select.triggerEventHandler("ngModelChange", "arrow");
-      fixture.detectChanges();
 
       expect(component.exportType).toBe("arrow");
       // The destination select is bound to a different field and must be untouched.
@@ -605,7 +601,6 @@ describe("ResultExportationComponent", () => {
       expect(filename).toBeTruthy();
 
       filename.triggerEventHandler("ngModelChange", "blob.bin");
-      fixture.detectChanges();
 
       expect(component.inputFileName).toBe("blob.bin");
       // The dataset-name input is the other text field bound in this template.
@@ -643,8 +638,6 @@ describe("ResultExportationComponent", () => {
 
     it("prints each option's dataset id, and prints nothing for a dataset that has none", () => {
       const pending = makeDataset(undefined, "pending");
-      setAllOperators(["op-a"]);
-      setDownloadability(component);
       component.destination = "dataset";
       // An empty search box copies the full WRITE list through, id-less datasets included.
       component.userAccessibleDatasets = [writeDataset, pending];
@@ -662,8 +655,6 @@ describe("ResultExportationComponent", () => {
 
     it("narrows the dataset options to the typed search text and labels each option by its name", () => {
       const other = makeDataset(7, "other");
-      setAllOperators(["op-a"]);
-      setDownloadability(component);
       component.destination = "dataset";
       // Two accessible datasets, so the filtered list and the full list can actually differ.
       component.userAccessibleDatasets = [writeDataset, other];
@@ -678,7 +669,6 @@ describe("ResultExportationComponent", () => {
       search.nativeElement.value = "writ";
       component.inputDatasetName = "writ";
       search.nativeElement.dispatchEvent(new Event("input"));
-      fixture.detectChanges();
 
       // Typing narrowed the list, which only happens if the handler is wired to `input`.
       expect(component.filteredUserAccessibleDatasets.map(dataset => dataset.dataset.name)).toEqual(["writable"]);
