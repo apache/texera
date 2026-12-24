@@ -33,6 +33,7 @@ export interface WorkflowComputingUnit {
   uid: number;
   name: string;
   creationTime: number;
+  terminateTime?: number | null;
   type: WorkflowComputingUnitType;
   uri: string;
   resource: WorkflowComputingUnitResourceLimit;
@@ -45,7 +46,7 @@ export interface WorkflowComputingUnitMetrics {
 
 export interface DashboardWorkflowComputingUnit {
   computingUnit: WorkflowComputingUnit;
-  status: "Running" | "Pending" | "Failed" | "Unknown" | "Terminating";
+  status: "Running" | "Pending" | "Failed" | "Unknown" | "Terminating" | "Stopped";
   // Explanation of a failing or degraded status. Sent only to authorized viewers; null otherwise.
   statusReason?: string | null;
   metrics: WorkflowComputingUnitMetrics;

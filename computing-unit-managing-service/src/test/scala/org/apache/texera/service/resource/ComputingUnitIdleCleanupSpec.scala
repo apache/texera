@@ -45,10 +45,14 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowExecutions,
   WorkflowVersion
 }
-import org.apache.texera.service.resource.ComputingUnitManagingResourceSpec.testUser
-import org.apache.texera.service.util.KubernetesClient
+import org.apache.texera.service.resource.ComputingUnitManagingResource.StoppedComputingUnitInfo
+import org.apache.texera.service.resource.ComputingUnitManagingResourceSpec.{
+  moveStopTimeLast,
+  testUser
+}
+import org.apache.texera.service.util.{ContainerStatusSnapshot, KubernetesClient, PodStatusSnapshot}
 import org.mockito.ArgumentMatchers.anyInt
-import org.mockito.Mockito.{doThrow, mock, never, verify, verifyNoInteractions}
+import org.mockito.Mockito.{doThrow, mock, never, verify, verifyNoInteractions, when}
 import java.sql.Timestamp
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -59,6 +63,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
   private val testWorkflowId = 820000 + scala.util.Random.nextInt(10000)
   private val now = new Timestamp(TimeUnit.DAYS.toMillis(20))
   private val idleTimeoutMinutes = 60L
+  private val gpuIdleTimeoutMinutes = 5L
 
   private var userDao: UserDao = _
   private var workflowDao: WorkflowDao = _
@@ -122,7 +127,8 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
       name: String,
       unitType: WorkflowComputingUnitTypeEnum = WorkflowComputingUnitTypeEnum.kubernetes,
       creationMinutesBefore: Long = 120,
-      terminated: Boolean = false
+      terminated: Boolean = false,
+      resource: String = "{}"
   ): WorkflowComputingUnit = {
     val unit = new WorkflowComputingUnit
     unit.setUid(testUserId)
@@ -130,7 +136,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     unit.setCreationTime(timestampMinutesBefore(creationMinutesBefore))
     unit.setType(unitType)
     unit.setUri("kubernetes://test")
-    unit.setResource("{}")
+    unit.setResource(resource)
     if (terminated) {
       unit.setTerminateTime(timestampMinutesBefore(10))
       unit.setTerminationReason(WorkflowComputingUnitTerminationReasonEnum.USER_REQUESTED)
@@ -168,9 +174,44 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
 
   // The sweep drives the Kubernetes client through the same by-name seam ComputingUnitHelpers
   // uses, so a stub stands in for the production singleton.
-  private def stubKubernetesClient(): KubernetesClient = mock(classOf[KubernetesClient])
+  private def stubKubernetesClient(
+      pods: (WorkflowComputingUnit, PodStatusSnapshot)*
+  ): KubernetesClient = {
+    val k8s = mock(classOf[KubernetesClient])
+    when(k8s.getAllPodStatusSnapshots).thenReturn(pods.map {
+      case (unit, pod) => KubernetesClient.generatePodName(unit.getCuid) -> pod
+    }.toMap)
+    k8s
+  }
 
-  "terminateIdleKubernetesComputingUnits" should "garbage collect only inactive Kubernetes computing units past the timeout" in {
+  private def runningPod(startedMinutesBefore: Long): PodStatusSnapshot =
+    PodStatusSnapshot.empty.copy(
+      phase = Some("Running"),
+      containers = Seq(
+        ContainerStatusSnapshot(
+          waitingReason = None,
+          lastTerminatedReason = None,
+          restartCount = 0,
+          runningSince = Some(timestampMinutesBefore(startedMinutesBefore).toInstant)
+        )
+      )
+    )
+
+  private def stopIdleUnits(
+      k8s: => KubernetesClient,
+      gpuTimeout: Long = gpuIdleTimeoutMinutes
+  ): List[StoppedComputingUnitInfo] =
+    ComputingUnitManagingResource.stopIdleKubernetesComputingUnits(
+      idleTimeoutMinutes,
+      gpuTimeout,
+      now,
+      k8s
+    )
+
+  private def stopTimeOf(unit: WorkflowComputingUnit): Timestamp =
+    workflowComputingUnitDao.fetchOneByCuid(unit.getCuid).getStopTime
+
+  "stopIdleKubernetesComputingUnits" should "stop only inactive Kubernetes computing units past the timeout" in {
     val stale = insertComputingUnit("stale")
     val active = insertComputingUnit("active")
     val recent = insertComputingUnit("recent")
@@ -187,26 +228,19 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     insertExecution(local, status = 3, startingMinutesBefore = 180)
 
     val k8s = stubKubernetesClient()
-    val terminated = ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits(
-      idleTimeoutMinutes,
-      now,
-      k8s
-    )
+    val stopped = stopIdleUnits(k8s)
 
-    terminated.map(_.cuid) shouldBe List(stale.getCuid)
-    terminated.head.username shouldBe Some("idle-cu-owner")
-    terminated.head.reason shouldBe WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
+    stopped.map(_.cuid) shouldBe List(stale.getCuid)
+    stopped.head.username shouldBe Some("idle-cu-owner")
     verify(k8s).deletePod(stale.getCuid)
     verify(k8s, never()).deletePod(active.getCuid)
     verify(k8s, never()).deletePod(recent.getCuid)
     verify(k8s, never()).deletePod(local.getCuid)
 
-    val staleAfterCleanup = workflowComputingUnitDao.fetchOneByCuid(stale.getCuid)
-    staleAfterCleanup.getTerminateTime shouldBe now
-    staleAfterCleanup.getTerminationReason shouldBe WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
-    workflowComputingUnitDao.fetchOneByCuid(active.getCuid).getTerminateTime shouldBe null
-    workflowComputingUnitDao.fetchOneByCuid(recent.getCuid).getTerminateTime shouldBe null
-    workflowComputingUnitDao.fetchOneByCuid(local.getCuid).getTerminateTime shouldBe null
+    stopTimeOf(stale) shouldBe now
+    // Stopped, not terminated: the owner can start it again.
+    workflowComputingUnitDao.fetchOneByCuid(stale.getCuid).getTerminateTime shouldBe null
+    Seq(active, recent, local, alreadyTerminated).foreach(stopTimeOf(_) shouldBe null)
     workflowComputingUnitDao.fetchOneByCuid(alreadyTerminated.getCuid).getTerminationReason shouldBe
       WorkflowComputingUnitTerminationReasonEnum.USER_REQUESTED
   }
@@ -216,54 +250,37 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     insertExecution(active, status = 1, startingMinutesBefore = 180)
     val k8s = stubKubernetesClient()
 
-    ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits(
-      idleTimeoutMinutes,
-      now,
-      k8s
-    ) shouldBe empty
+    stopIdleUnits(k8s) shouldBe empty
 
     verifyNoInteractions(k8s)
   }
 
-  it should "roll the termination back and keep collecting other units when one pod deletion fails" in {
+  it should "roll the stop back and keep stopping other units when one pod deletion fails" in {
     val failing = insertComputingUnit("stale-delete-fails")
     val successful = insertComputingUnit("stale-delete-succeeds")
     val k8s = stubKubernetesClient()
     doThrow(new RuntimeException("pod deletion failed")).when(k8s).deletePod(failing.getCuid)
 
-    val terminated = ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits(
-      idleTimeoutMinutes,
-      now,
-      k8s
-    )
+    val stopped = stopIdleUnits(k8s)
 
-    terminated.map(_.cuid) shouldBe List(successful.getCuid)
+    stopped.map(_.cuid) shouldBe List(successful.getCuid)
     // The stamp is written before the pod is deleted, so the failed delete rolls it back and the
-    // unit is retried on the next sweep rather than being left as a live pod marked terminated.
-    workflowComputingUnitDao.fetchOneByCuid(failing.getCuid).getTerminateTime shouldBe null
-    workflowComputingUnitDao.fetchOneByCuid(failing.getCuid).getTerminationReason shouldBe null
-    workflowComputingUnitDao
-      .fetchOneByCuid(successful.getCuid)
-      .getTerminationReason shouldBe
-      WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
+    // unit is retried on the next sweep rather than being left as a live pod marked stopped.
+    stopTimeOf(failing) shouldBe null
+    stopTimeOf(successful) shouldBe now
   }
 
-  it should "mark an idle unit terminated even when its pod is already gone" in {
+  it should "mark an idle unit stopped even when its pod is already gone" in {
     // Deleting an absent pod is a no-op in the Kubernetes API, so the sweep issues the delete
     // unconditionally rather than paying a second round trip to ask whether the pod exists.
     val stale = insertComputingUnit("stale-missing-pod")
     val k8s = stubKubernetesClient()
 
-    val terminated = ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits(
-      idleTimeoutMinutes,
-      now,
-      k8s
-    )
+    val stopped = stopIdleUnits(k8s)
 
-    terminated.map(_.cuid) shouldBe List(stale.getCuid)
+    stopped.map(_.cuid) shouldBe List(stale.getCuid)
     verify(k8s).deletePod(stale.getCuid)
-    workflowComputingUnitDao.fetchOneByCuid(stale.getCuid).getTerminationReason shouldBe
-      WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
+    stopTimeOf(stale) shouldBe now
   }
 
   it should "keep units whose latest execution is in any non-terminal state running" in {
@@ -276,19 +293,13 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     }
     val k8s = stubKubernetesClient()
 
-    ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits(
-      idleTimeoutMinutes,
-      now,
-      k8s
-    ) shouldBe empty
+    stopIdleUnits(k8s) shouldBe empty
 
     verify(k8s, never()).deletePod(anyInt())
-    units.foreach(unit =>
-      workflowComputingUnitDao.fetchOneByCuid(unit.getCuid).getTerminateTime shouldBe null
-    )
+    units.foreach(stopTimeOf(_) shouldBe null)
   }
 
-  it should "garbage collect a unit whose latest execution finished past the timeout" in {
+  it should "stop a unit whose latest execution finished past the timeout" in {
     // 3/4/5 are COMPLETED, FAILED and KILLED -- the terminal codes, so the unit counts as idle.
     Seq[Short](3, 4, 5).foreach { status =>
       val stale = insertComputingUnit(s"stale-status-$status")
@@ -300,38 +311,133 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
       )
       val k8s = stubKubernetesClient()
 
-      val terminated = ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits(
-        idleTimeoutMinutes,
-        now,
-        k8s
-      )
+      val stopped = stopIdleUnits(k8s)
 
-      terminated.map(_.cuid) shouldBe List(stale.getCuid)
+      stopped.map(_.cuid) shouldBe List(stale.getCuid)
       verify(k8s).deletePod(stale.getCuid)
-      workflowComputingUnitDao
-        .fetchOneByCuid(stale.getCuid)
-        .getTerminationReason shouldBe
-        WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
+      stopTimeOf(stale) shouldBe now
     }
   }
 
-  it should "omit an empty owner name from terminated unit info" in {
+  it should "omit an empty owner name from stopped unit info" in {
     val user = userDao.fetchOneByUid(testUserId)
     user.setName("")
     userDao.update(user)
     insertComputingUnit("stale-empty-owner")
 
-    val terminated = ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits(
-      idleTimeoutMinutes,
-      now,
-      stubKubernetesClient()
-    )
+    val stopped = stopIdleUnits(stubKubernetesClient())
 
-    terminated should have size 1
-    terminated.head.username shouldBe None
+    stopped should have size 1
+    stopped.head.username shouldBe None
   }
 
-  // The sweep reads every candidate before terminating any of them, so the window between the scan
+  it should "stop a unit that holds a GPU after the shorter GPU timeout" in {
+    def unitWithGpus(name: String, gpuLimit: String, creationMinutesBefore: Long) =
+      insertComputingUnit(
+        name,
+        creationMinutesBefore = creationMinutesBefore,
+        resource = s"""{"gpuLimit":"$gpuLimit"}"""
+      )
+    val gpu = unitWithGpus("gpu", "1", creationMinutesBefore = 10)
+    val recentGpu = unitWithGpus("recent-gpu", "1", creationMinutesBefore = 4)
+    val cpu = unitWithGpus("cpu", "0", creationMinutesBefore = 10)
+
+    stopIdleUnits(stubKubernetesClient()).map(_.cuid) shouldBe List(gpu.getCuid)
+
+    Seq(recentGpu, cpu).foreach(stopTimeOf(_) shouldBe null)
+  }
+
+  it should "stop no unit that holds a GPU when the GPU timeout is not positive" in {
+    val gpu = insertComputingUnit("gpu", resource = """{"gpuLimit":"1"}""")
+
+    Seq(0L, -1L).foreach { gpuTimeout =>
+      val cpu = insertComputingUnit(s"cpu-$gpuTimeout")
+      stopIdleUnits(stubKubernetesClient(), gpuTimeout).map(_.cuid) shouldBe List(cpu.getCuid)
+    }
+
+    stopTimeOf(gpu) shouldBe null
+  }
+
+  it should "not count the time a unit was stopped or starting as idle" in {
+    // Every unit last ran three hours ago, so only its pod tells how long it has been idle.
+    def unitThatRanLongAgo(name: String, resource: String = "{}"): WorkflowComputingUnit = {
+      val unit = insertComputingUnit(name, creationMinutesBefore = 240, resource = resource)
+      insertExecution(unit, 3, startingMinutesBefore = 180, lastUpdateMinutesBefore = Some(180))
+      unit
+    }
+    val idle = unitThatRanLongAgo("idle")
+    val justStarted = unitThatRanLongAgo("just-started")
+    // Its GPU timeout is only five minutes.
+    val stillStarting = unitThatRanLongAgo("still-starting", """{"gpuLimit":"1"}""")
+    val stuckStarting = unitThatRanLongAgo("stuck-starting")
+    val failed = unitThatRanLongAgo("failed")
+    def pendingPod(createdMinutesBefore: Long) =
+      PodStatusSnapshot.empty.copy(
+        phase = Some("Pending"),
+        createdAt = Some(timestampMinutesBefore(createdMinutesBefore).toInstant)
+      )
+    val k8s = stubKubernetesClient(
+      idle -> runningPod(startedMinutesBefore = 61),
+      justStarted -> runningPod(startedMinutesBefore = 59),
+      stillStarting -> pendingPod(createdMinutesBefore = 59),
+      stuckStarting -> pendingPod(createdMinutesBefore = 61),
+      failed -> PodStatusSnapshot.empty.copy(phase = Some("Failed"))
+    )
+
+    stopIdleUnits(k8s).map(_.cuid) should contain theSameElementsAs Seq(
+      idle.getCuid,
+      stuckStarting.getCuid,
+      failed.getCuid
+    )
+
+    Seq(justStarted, stillStarting).foreach(stopTimeOf(_) shouldBe null)
+  }
+
+  // The engine takes a while to boot, and the run that started the unit waits for it.
+  it should "give a unit five minutes to receive its first run after it started" in {
+    def gpuUnit(name: String, lastRunMinutesBefore: Long): WorkflowComputingUnit = {
+      val unit =
+        insertComputingUnit(name, creationMinutesBefore = 240, resource = """{"gpuLimit":"1"}""")
+      insertExecution(unit, 3, startingMinutesBefore = 180, Some(lastRunMinutesBefore))
+      unit
+    }
+    val waitingForRun = gpuUnit("waiting-for-run", lastRunMinutesBefore = 180)
+    val neverUsed = gpuUnit("never-used", lastRunMinutesBefore = 180)
+    val doneWithRun = gpuUnit("done-with-run", lastRunMinutesBefore = 2)
+    val k8s = stubKubernetesClient(
+      waitingForRun -> runningPod(startedMinutesBefore = 4),
+      neverUsed -> runningPod(startedMinutesBefore = 6),
+      doneWithRun -> runningPod(startedMinutesBefore = 4)
+    )
+
+    val stopped = stopIdleUnits(k8s, gpuTimeout = 1)
+
+    stopped.map(_.cuid) should contain theSameElementsAs Seq(neverUsed.getCuid, doneWithRun.getCuid)
+    stopTimeOf(waitingForRun) shouldBe null
+  }
+
+  it should "stop idle units in a database that was migrated to have stop_time" in {
+    moveStopTimeLast(getDSLContext)
+    val idle = insertComputingUnit("idle")
+
+    stopIdleUnits(stubKubernetesClient()).map(_.cuid) shouldBe List(idle.getCuid)
+
+    stopTimeOf(idle) shouldBe now
+  }
+
+  it should "skip a unit that is already stopped" in {
+    val unit = insertComputingUnit("already-stopped")
+    unit.setStopTime(timestampMinutesBefore(90))
+    workflowComputingUnitDao.update(unit)
+    val k8s = stubKubernetesClient()
+
+    stopIdleUnits(k8s) shouldBe empty
+
+    verifyNoInteractions(k8s)
+    stopTimeOf(unit) shouldBe timestampMinutesBefore(90)
+  }
+
+  // The sweep reads every candidate before stopping any of them, so the window between the scan
   // and a given unit's UPDATE is as wide as the whole sweep. These drive the two steps separately
   // and mutate the DB in between, which is what that window looks like from the unit's side.
   private def scanCandidate(unit: WorkflowComputingUnit) = {
@@ -343,7 +449,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     (candidate.get, cutoff)
   }
 
-  "the terminating update" should "leave a unit alone when a run starts after the scan" in {
+  "the stopping update" should "leave a unit alone when a run starts after the scan" in {
     val unit = insertComputingUnit("raced-run-started")
     val (candidate, cutoff) = scanCandidate(unit)
 
@@ -351,7 +457,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     insertExecution(unit, status = 1, startingMinutesBefore = 0)
 
     val k8s = stubKubernetesClient()
-    ComputingUnitManagingResource.terminateIdleKubernetesComputingUnitCandidate(
+    ComputingUnitManagingResource.stopIdleKubernetesComputingUnitCandidate(
       candidate,
       cutoff,
       now,
@@ -359,7 +465,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     ) shouldBe None
 
     verifyNoInteractions(k8s)
-    workflowComputingUnitDao.fetchOneByCuid(unit.getCuid).getTerminateTime shouldBe null
+    stopTimeOf(unit) shouldBe null
   }
 
   it should "leave a unit alone when an execution finished after the scan" in {
@@ -376,7 +482,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     )
 
     val k8s = stubKubernetesClient()
-    ComputingUnitManagingResource.terminateIdleKubernetesComputingUnitCandidate(
+    ComputingUnitManagingResource.stopIdleKubernetesComputingUnitCandidate(
       candidate,
       cutoff,
       now,
@@ -384,16 +490,14 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     ) shouldBe None
 
     verifyNoInteractions(k8s)
-    workflowComputingUnitDao.fetchOneByCuid(unit.getCuid).getTerminateTime shouldBe null
+    stopTimeOf(unit) shouldBe null
   }
 
   it should "leave a unit alone when it was terminated after the scan" in {
     val unit = insertComputingUnit("raced-user-terminated")
     val (candidate, cutoff) = scanCandidate(unit)
 
-    // Stamped directly rather than through terminateComputingUnit, whose kubernetes branch talks
-    // to the real cluster singleton; what the guard reads is the row, and this is the row a user
-    // termination leaves behind.
+    // What the guard reads is the row, and this is the row a user termination leaves behind.
     val terminatedByUser = workflowComputingUnitDao.fetchOneByCuid(unit.getCuid)
     terminatedByUser.setTerminateTime(timestampMinutesBefore(1))
     terminatedByUser.setTerminationReason(
@@ -402,7 +506,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     workflowComputingUnitDao.update(terminatedByUser)
 
     val k8s = stubKubernetesClient()
-    ComputingUnitManagingResource.terminateIdleKubernetesComputingUnitCandidate(
+    ComputingUnitManagingResource.stopIdleKubernetesComputingUnitCandidate(
       candidate,
       cutoff,
       now,
@@ -410,11 +514,10 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     ) shouldBe None
 
     verifyNoInteractions(k8s)
-    workflowComputingUnitDao.fetchOneByCuid(unit.getCuid).getTerminationReason shouldBe
-      WorkflowComputingUnitTerminationReasonEnum.USER_REQUESTED
+    stopTimeOf(unit) shouldBe null
   }
 
-  it should "terminate the unit when nothing changed since the scan" in {
+  it should "stop the unit when nothing changed since the scan" in {
     val unit = insertComputingUnit("unraced")
     val (candidate, cutoff) = scanCandidate(unit)
     // A stale execution, still entirely before the cutoff, must not trip the guard.
@@ -427,12 +530,11 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
 
     val k8s = stubKubernetesClient()
     ComputingUnitManagingResource
-      .terminateIdleKubernetesComputingUnitCandidate(candidate, cutoff, now, k8s)
+      .stopIdleKubernetesComputingUnitCandidate(candidate, cutoff, now, k8s)
       .map(_.cuid) shouldBe Some(unit.getCuid)
 
     verify(k8s).deletePod(unit.getCuid)
-    workflowComputingUnitDao.fetchOneByCuid(unit.getCuid).getTerminationReason shouldBe
-      WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
+    stopTimeOf(unit) shouldBe now
   }
 
   "terminateComputingUnit" should "mark manual termination as user requested" in {
@@ -487,20 +589,20 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     ) shouldBe timestampMinutesBefore(120)
   }
 
-  "shouldTerminateIdleComputingUnit" should "require both no active execution and activity before cutoff" in {
+  "shouldStopIdleComputingUnit" should "require both no active execution and activity before cutoff" in {
     val cutoff = timestampMinutesBefore(60)
 
-    ComputingUnitManagingResource.shouldTerminateIdleComputingUnit(
+    ComputingUnitManagingResource.shouldStopIdleComputingUnit(
       hasActiveExecution = false,
       lastExecutionTime = timestampMinutesBefore(61),
       cutoff = cutoff
     ) shouldBe true
-    ComputingUnitManagingResource.shouldTerminateIdleComputingUnit(
+    ComputingUnitManagingResource.shouldStopIdleComputingUnit(
       hasActiveExecution = true,
       lastExecutionTime = timestampMinutesBefore(61),
       cutoff = cutoff
     ) shouldBe false
-    ComputingUnitManagingResource.shouldTerminateIdleComputingUnit(
+    ComputingUnitManagingResource.shouldStopIdleComputingUnit(
       hasActiveExecution = false,
       lastExecutionTime = timestampMinutesBefore(60),
       cutoff = cutoff

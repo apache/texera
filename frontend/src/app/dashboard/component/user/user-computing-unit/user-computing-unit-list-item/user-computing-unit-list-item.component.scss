@@ -159,6 +159,12 @@
   vertical-align: middle;
 }
 
+.stopped-label {
+  display: inline-block; // keeps the name's underline off
+  color: grey;
+  font-weight: normal;
+}
+
 .button-group {
   display: none;
   position: absolute;

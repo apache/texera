@@ -19,7 +19,7 @@
 
 import { TestBed } from "@angular/core/testing";
 import { HttpErrorResponse } from "@angular/common/http";
-import { of, throwError } from "rxjs";
+import { of, Subject, throwError } from "rxjs";
 import { ComputingUnitStatusService } from "./computing-unit-status.service";
 import { WorkflowComputingUnitManagingService } from "../workflow-computing-unit/workflow-computing-unit-managing.service";
 import { WorkflowWebsocketService } from "../../../../workspace/service/workflow-websocket/workflow-websocket.service";
@@ -65,6 +65,8 @@ describe("ComputingUnitStatusService", () => {
       listComputingUnits: () => of([]),
       getComputingUnit: (cuid: number) => of(mockUnit(cuid)),
       terminateComputingUnit: () => of(undefined),
+      startComputingUnit: () => of(undefined),
+      stopComputingUnit: () => of(undefined),
     };
 
     TestBed.configureTestingModule({
@@ -189,6 +191,7 @@ describe("ComputingUnitStatusService", () => {
         ComputingUnitState.Terminating,
         "getStatus() maps a Terminating unit to ComputingUnitState.Terminating",
       ],
+      ["Stopped", ComputingUnitState.Stopped, "getStatus() maps a Stopped unit to ComputingUnitState.Stopped"],
       [
         "FutureStatus",
         ComputingUnitState.Pending,
@@ -308,6 +311,36 @@ describe("ComputingUnitStatusService", () => {
     expect(stopSpy).toHaveBeenCalled();
   });
 
+  it("selects a unit again that left the list and came back", () => {
+    spyOpenWs();
+    seedUnits([mockUnit(7)]);
+    service.selectComputingUnit(5, 7);
+    (service as any).setComputingUnitsState([]);
+    (service as any).setComputingUnitsState([mockUnit(7)]);
+
+    service.selectComputingUnit(5, 7);
+
+    expect(service.getSelectedComputingUnitValue()?.computingUnit.cuid).toBe(7);
+  });
+
+  // The backend still answers for a terminated unit, and reports it as Pending.
+  it("shows a polled unit that was terminated elsewhere as Terminating, and refreshes the list", () => {
+    withFakePolling(() => {
+      const terminated = { ...mockUnit(7, "Pending"), computingUnit: { cuid: 7, terminateTime: 1 } };
+      vi.spyOn(TestBed.inject(WorkflowComputingUnitManagingService), "getComputingUnit").mockReturnValue(
+        of(terminated as unknown as DashboardWorkflowComputingUnit)
+      );
+      const refreshSpy = vi.spyOn(service, "refreshComputingUnitList").mockImplementation(() => {});
+      seedUnits([mockUnit(7, "Pending")], mockUnit(7, "Pending"));
+
+      (service as any).startPollingSelectedUnit(7);
+      vi.advanceTimersByTime((service as any).REFRESH_INTERVAL_MS);
+
+      expect(service.getSelectedComputingUnitValue()?.status).toBe("Terminating");
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("startPollingSelectedUnit polls the unit on each interval tick and merges the result", () => {
     withFakePolling(() => {
       const managing = TestBed.inject(WorkflowComputingUnitManagingService);
@@ -323,6 +356,23 @@ describe("ComputingUnitStatusService", () => {
 
       expect(getSpy).toHaveBeenCalledWith(3);
       expect((service as any).allComputingUnitsSubject.value).toEqual([polled]);
+    });
+  });
+
+  it("waits for a slow answer instead of asking again", () => {
+    withFakePolling(() => {
+      const answer$ = new Subject<DashboardWorkflowComputingUnit>();
+      const getSpy = vi
+        .spyOn(TestBed.inject(WorkflowComputingUnitManagingService), "getComputingUnit")
+        .mockReturnValue(answer$);
+      seedUnits([mockUnit(3, "Pending")]);
+
+      (service as any).startPollingSelectedUnit(3);
+      vi.advanceTimersByTime(3 * (service as any).REFRESH_INTERVAL_MS);
+      expect(getSpy).toHaveBeenCalledTimes(1);
+
+      answer$.next(mockUnit(3, "Running"));
+      expect((service as any).allComputingUnitsSubject.value).toEqual([mockUnit(3, "Running")]);
     });
   });
 
@@ -526,5 +576,175 @@ describe("ComputingUnitStatusService", () => {
       expect(result).toBe(false);
       expect(refreshSpy).not.toHaveBeenCalled();
     });
+  });
+
+  describe("startComputingUnit() and stopComputingUnit()", () => {
+    it("shows the unit as starting at once, then refreshes the list when it has started", () => {
+      const started = new Subject<Response>();
+      vi.spyOn(TestBed.inject(WorkflowComputingUnitManagingService), "startComputingUnit").mockReturnValue(started);
+      const refreshSpy = vi.spyOn(service, "refreshComputingUnitList").mockImplementation(() => {});
+      seedUnits([mockUnit(7, "Stopped"), mockUnit(8, "Stopped")], mockUnit(7, "Stopped"));
+
+      service.startComputingUnit(7).subscribe();
+
+      expect((service as any).allComputingUnitsSubject.value.map((u: any) => u.status)).toEqual(["Pending", "Stopped"]);
+      expect(service.getSelectedComputingUnitValue()?.status).toBe("Pending");
+      expect(refreshSpy).not.toHaveBeenCalled();
+
+      started.next({} as Response);
+      started.complete();
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores a poll that was sent before the start, whether it is answered before or after the start", () => {
+      withFakePolling(() => {
+        const managing = TestBed.inject(WorkflowComputingUnitManagingService);
+        const started = new Subject<Response>();
+        vi.spyOn(managing, "startComputingUnit").mockReturnValue(started);
+        const polls: Subject<DashboardWorkflowComputingUnit>[] = [];
+        vi.spyOn(managing, "getComputingUnit").mockImplementation(() => {
+          polls.push(new Subject());
+          return polls[polls.length - 1];
+        });
+        vi.spyOn(service, "refreshComputingUnitList").mockImplementation(() => {});
+        spyOpenWs();
+        seedUnits([mockUnit(7, "Stopped")]);
+        service.selectComputingUnit(5, 7);
+        vi.advanceTimersByTime(2000);
+
+        service.startComputingUnit(7).subscribe();
+        polls[0].next(mockUnit(7, "Stopped"));
+        expect(service.getSelectedComputingUnitValue()?.status).toBe("Pending");
+
+        started.next({} as Response);
+        started.complete();
+        polls[0].next(mockUnit(7, "Stopped"));
+        expect(service.getSelectedComputingUnitValue()?.status).toBe("Pending");
+
+        vi.advanceTimersByTime(2000);
+        polls[1].next(mockUnit(7, "Running"));
+        expect(service.getSelectedComputingUnitValue()?.status).toBe("Running");
+      });
+    });
+
+    it("ignores a poll that was sent before a stop and is answered after it", () => {
+      withFakePolling(() => {
+        const managing = TestBed.inject(WorkflowComputingUnitManagingService);
+        const poll = new Subject<DashboardWorkflowComputingUnit>();
+        vi.spyOn(managing, "getComputingUnit").mockReturnValue(poll);
+        vi.spyOn(managing, "listComputingUnits").mockReturnValue(of([mockUnit(7, "Stopped")]));
+        spyOpenWs();
+        seedUnits([mockUnit(7, "Running")]);
+        service.selectComputingUnit(5, 7);
+        vi.advanceTimersByTime(2000);
+
+        service.stopComputingUnit(7).subscribe();
+        poll.next(mockUnit(7, "Running"));
+
+        expect(service.getSelectedComputingUnitValue()?.status).toBe("Stopped");
+      });
+    });
+
+    it("hands a failed start to the caller and refreshes, so the unit shows as stopped again", () => {
+      const managing = TestBed.inject(WorkflowComputingUnitManagingService);
+      vi.spyOn(managing, "startComputingUnit").mockReturnValue(httpFailure());
+      vi.spyOn(managing, "listComputingUnits").mockReturnValue(of([mockUnit(7, "Stopped")]));
+      seedUnits([mockUnit(7, "Stopped")], mockUnit(7, "Stopped"));
+      const onError = vi.fn();
+
+      service.startComputingUnit(7).subscribe({ error: onError });
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(service.getSelectedComputingUnitValue()?.status).toBe("Stopped");
+    });
+
+    it("keeps showing a unit as starting when another start begins or ends meanwhile", () => {
+      const starts = new Map([7, 8].map(cuid => [cuid, new Subject<Response>()]));
+      const managing = TestBed.inject(WorkflowComputingUnitManagingService);
+      vi.spyOn(managing, "startComputingUnit").mockImplementation(cuid => starts.get(cuid)!);
+      const units = [mockUnit(7, "Stopped"), mockUnit(8, "Stopped")];
+      vi.spyOn(managing, "listComputingUnits").mockReturnValue(of(units));
+      seedUnits(units, units[0]);
+
+      service.startComputingUnit(7).subscribe();
+      service.startComputingUnit(8).subscribe();
+      service.refreshComputingUnitList();
+      expect(service.getSelectedComputingUnitValue()?.status).toBe("Pending");
+
+      starts.get(8)!.complete();
+      expect(service.getSelectedComputingUnitValue()?.status).toBe("Pending");
+    });
+
+    it("stops a unit and refreshes the list, leaving the socket to close with the pod", () => {
+      const closeSpy = vi.spyOn(websocketService, "closeWebsocket").mockImplementation(() => {});
+      const stopSpy = vi
+        .spyOn(TestBed.inject(WorkflowComputingUnitManagingService), "stopComputingUnit")
+        .mockReturnValue(of({} as Response));
+      const refreshSpy = vi.spyOn(service, "refreshComputingUnitList").mockImplementation(() => {});
+      seedUnits([mockUnit(7, "Running")], mockUnit(7, "Running"));
+
+      service.stopComputingUnit(7).subscribe();
+
+      expect(stopSpy).toHaveBeenCalledWith(7);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(closeSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the websocket of a unit without a running pod", () => {
+    const show = (status: string) => (service as any).setComputingUnitsState([mockUnit(7, status)]);
+
+    // In the last case no poll saw the unit as Stopped.
+    for (const statuses of [
+      ["Pending", "Failed", "Unknown", "Terminating"],
+      ["Terminating", "Stopped", "Pending"],
+      ["Stopped"],
+      ["Terminating", "Pending"],
+    ]) {
+      it(`closes, and opens again once the unit runs, after ${statuses.join(", ")}`, () => {
+        const openSpy = spyOpenWs();
+        const closeSpy = vi.spyOn(websocketService, "closeWebsocket").mockImplementation(() => {});
+        show("Running");
+        service.selectComputingUnit(5, 7);
+
+        statuses.forEach(show);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+        expect(openSpy).toHaveBeenCalledTimes(1);
+
+        show("Running");
+        show("Running");
+        expect(openSpy).toHaveBeenCalledTimes(2);
+        expect(openSpy.mock.calls[1]).toEqual(openSpy.mock.calls[0]);
+      });
+    }
+
+    for (const status of ["Stopped", "Pending"]) {
+      it(`is not opened when a ${status} unit is selected, and the previous unit's is closed`, () => {
+        const openSpy = spyOpenWs();
+        const closeSpy = vi.spyOn(websocketService, "closeWebsocket").mockImplementation(() => {});
+        show(status);
+
+        service.selectComputingUnit(5, 7);
+
+        expect(closeSpy).toHaveBeenCalled();
+        expect(openSpy).not.toHaveBeenCalled();
+      });
+    }
+
+    // A run may still be going in these states.
+    for (const status of ["Failed", "Unknown", "Terminating"]) {
+      it(`stays as it is while the unit reads ${status}`, () => {
+        const openSpy = spyOpenWs();
+        const closeSpy = vi.spyOn(websocketService, "closeWebsocket").mockImplementation(() => {});
+        show("Running");
+        service.selectComputingUnit(5, 7);
+
+        show(status);
+        show("Running");
+
+        expect(closeSpy).not.toHaveBeenCalled();
+        expect(openSpy).toHaveBeenCalledTimes(1);
+      });
+    }
   });
 });

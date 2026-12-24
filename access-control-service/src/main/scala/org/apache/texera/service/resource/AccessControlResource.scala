@@ -244,6 +244,9 @@ object AccessControlResource extends LazyLogging {
       SqlServer.getInstance().createDSLContext().configuration()
     )
     val unit = cuDao.fetchOneByCuid(cuidInt)
+    // A stopped or terminated unit has no pod to route to.
+    if (unit != null && (unit.getStopTime != null || unit.getTerminateTime != null))
+      return Response.status(Response.Status.FORBIDDEN).build()
     val recordedUri = Option(unit).flatMap(u => Option(u.getUri)).map(_.trim).filter(_.nonEmpty)
 
     val targetHost = recordedUri match {

@@ -64,16 +64,19 @@ import org.apache.texera.service.util.{
   ComputingUnitHelpers,
   ComputingUnitManagingServiceException,
   InsufficientComputingUnitQuota,
-  KubernetesClient
+  KubernetesClient,
+  PodStatusSnapshot
 }
 import org.jooq.{Condition, DSLContext, EnumType}
-import org.jooq.impl.DSL.{boolOr, exists, max, selectOne}
+import org.jooq.impl.DSL.{boolOr, exists, max, noCondition, not, selectOne}
 import org.slf4j.LoggerFactory
 import play.api.libs.json._
 
 import java.sql.Timestamp
+import java.time.{Duration, Instant}
 import scala.annotation.unused
 import scala.jdk.CollectionConverters.CollectionHasAsScala
+import scala.util.Try
 import scala.util.control.NonFatal
 
 object ComputingUnitManagingResource {
@@ -86,8 +89,15 @@ object ComputingUnitManagingResource {
 
   private[resource] case class IdleComputingUnitCandidate(
       unit: WorkflowComputingUnit,
+      lastActivity: Timestamp,
       username: Option[String]
   )
+
+  /** A unit that just started gets at least this long to receive its first run. */
+  private val FirstRunMinutes = 5
+
+  /** How long a unit may take to start, including the image pull. */
+  private val MaxStartMinutes = 60
 
   private[resource] def lastComputingUnitActivityTime(
       unit: WorkflowComputingUnit,
@@ -100,7 +110,7 @@ object ComputingUnitManagingResource {
       Option(unit.getCreationTime)
     ).flatten.maxBy(_.getTime)
 
-  private[resource] def shouldTerminateIdleComputingUnit(
+  private[resource] def shouldStopIdleComputingUnit(
       hasActiveExecution: Boolean,
       lastExecutionTime: Timestamp,
       cutoff: Timestamp
@@ -108,34 +118,75 @@ object ComputingUnitManagingResource {
     !hasActiveExecution && lastExecutionTime.before(cutoff)
 
   /**
-    * Terminates every Kubernetes computing unit whose last execution activity is older than
-    * `idleTimeoutMinutes`, returning the units terminated so the caller can log their owners.
+    * Stops every Kubernetes computing unit whose last execution activity is older than
+    * `idleTimeoutMinutes`, returning the units stopped so the caller can log their owners. Units
+    * that hold a GPU have their own timeout; 0 or less keeps them running.
     */
-  def terminateIdleKubernetesComputingUnits(
+  def stopIdleKubernetesComputingUnits(
       idleTimeoutMinutes: Long
-  ): List[TerminatedComputingUnitInfo] =
-    terminateIdleKubernetesComputingUnits(
+  ): List[StoppedComputingUnitInfo] =
+    stopIdleKubernetesComputingUnits(
       idleTimeoutMinutes,
+      gpuIdleTimeoutMinutes = KubernetesConfig.computingUnitGpuIdleTimeoutMinutes,
       new Timestamp(System.currentTimeMillis()),
       KubernetesClient
     )
 
   /**
     * The client is a by-name parameter -- not the global singleton -- so the sweep is unit-testable
-    * with a stub and a sweep that terminates nothing never forces the singleton; the public
+    * with a stub and a sweep that stops nothing never forces the singleton; the public
     * overload binds the production [[KubernetesClient]]. Same seam as
     * [[org.apache.texera.service.util.ComputingUnitHelpers.singleUnitStatus]].
     */
-  private[resource] def terminateIdleKubernetesComputingUnits(
+  private[resource] def stopIdleKubernetesComputingUnits(
       idleTimeoutMinutes: Long,
+      gpuIdleTimeoutMinutes: Long,
       now: Timestamp,
       k8s: => KubernetesClient
-  ): List[TerminatedComputingUnitInfo] = {
-    val cutoff = new Timestamp(now.getTime - idleTimeoutMinutes * 60 * 1000)
-    idleKubernetesComputingUnitCandidates(cutoff).flatMap(candidate =>
-      terminateIdleKubernetesComputingUnitCandidate(candidate, cutoff, now, k8s)
-    )
+  ): List[StoppedComputingUnitInfo] = {
+    def cutoffFor(timeoutMinutes: Long) = new Timestamp(now.getTime - timeoutMinutes * 60 * 1000)
+    // Read only if a unit is idle.
+    lazy val podSnapshots = k8s.getAllPodStatusSnapshots
+    idleKubernetesComputingUnitCandidates(
+      cutoffFor(math.min(idleTimeoutMinutes, gpuIdleTimeoutMinutes))
+    ).flatMap { candidate =>
+      val timeout = if (holdsGpu(candidate.unit)) gpuIdleTimeoutMinutes else idleTimeoutMinutes
+      val cutoff = cutoffFor(timeout)
+      if (
+        timeout > 0 &&
+        candidate.lastActivity.before(cutoff) &&
+        !startedRecently(candidate, timeout, now, podSnapshots)
+      ) {
+        stopIdleKubernetesComputingUnitCandidate(candidate, cutoff, now, k8s)
+      } else {
+        None
+      }
+    }
   }
+
+  private def holdsGpu(unit: WorkflowComputingUnit): Boolean =
+    Try((Json.parse(unit.getResource) \ "gpuLimit").as[String]).toOption.exists(_ != "0")
+
+  /**
+    * Whether the unit is still starting, or started within the timeout and has had no run since.
+    * The time that a unit was stopped does not count as idle.
+    */
+  private def startedRecently(
+      candidate: IdleComputingUnitCandidate,
+      timeoutMinutes: Long,
+      now: Timestamp,
+      podSnapshots: Map[String, PodStatusSnapshot]
+  ): Boolean =
+    podSnapshots.get(KubernetesClient.generatePodName(candidate.unit.getCuid)).exists { pod =>
+      def inLast(minutes: Long)(time: Instant) =
+        time.isAfter(now.toInstant.minus(Duration.ofMinutes(minutes)))
+      val isStarting =
+        pod.phase.forall(_ == "Pending") && pod.createdAt.forall(inLast(MaxStartMinutes))
+      isStarting || pod.containers.flatMap(_.runningSince).exists { since =>
+        since.isAfter(candidate.lastActivity.toInstant) &&
+        inLast(math.max(timeoutMinutes, FirstRunMinutes))(since)
+      }
+    }
 
   private[resource] def idleKubernetesComputingUnitCandidates(
       cutoff: Timestamp
@@ -158,8 +209,9 @@ object ComputingUnitManagingResource {
 
     withTransaction(context) { ctx =>
       ctx
+        // Not asterisk(): it reads by position, and a migrated table has another column order.
+        .select(WORKFLOW_COMPUTING_UNIT.fields(): _*)
         .select(
-          WORKFLOW_COMPUTING_UNIT.asterisk(),
           USER.NAME,
           latestUpdateTime,
           latestStartTime,
@@ -174,6 +226,7 @@ object ComputingUnitManagingResource {
           WORKFLOW_COMPUTING_UNIT.TYPE
             .eq(WorkflowComputingUnitTypeEnum.kubernetes)
             .and(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
+            .and(WORKFLOW_COMPUTING_UNIT.STOP_TIME.isNull)
         )
         .groupBy(WORKFLOW_COMPUTING_UNIT.CUID, USER.NAME)
         .fetch()
@@ -188,10 +241,11 @@ object ComputingUnitManagingResource {
 
           // bool_or over zero matching executions yields NULL, which means "no active execution"
           val active = Option(record.get(hasActiveExecution)).exists(_.booleanValue())
-          if (shouldTerminateIdleComputingUnit(active, lastExecutionTime, cutoff)) {
+          if (shouldStopIdleComputingUnit(active, lastExecutionTime, cutoff)) {
             Some(
               IdleComputingUnitCandidate(
                 unit,
+                lastExecutionTime,
                 Option(record.get(USER.NAME)).filter(_.nonEmpty)
               )
             )
@@ -206,8 +260,8 @@ object ComputingUnitManagingResource {
   /**
     * Every execution row that would have kept `cuid` out of the scan's result: one that is not in
     * a terminal state, or one whose activity lands at or after `cutoff`. Re-asserted inside the
-    * terminating UPDATE so a run started between the scan and the update takes the unit off the
-    * table -- the scan reads every candidate before terminating any of them, so that window is as
+    * stopping UPDATE so a run started between the scan and the update takes the unit off the
+    * table -- the scan reads every candidate before stopping any of them, so that window is as
     * wide as the whole sweep, not an instant.
     */
   private[resource] def liveExecutionExists(cuid: Integer, cutoff: Timestamp): Condition =
@@ -226,57 +280,71 @@ object ComputingUnitManagingResource {
         )
     )
 
-  private[resource] def terminateIdleKubernetesComputingUnitCandidate(
+  private[resource] def stopIdleKubernetesComputingUnitCandidate(
       candidate: IdleComputingUnitCandidate,
       cutoff: Timestamp,
-      terminationTime: Timestamp,
+      now: Timestamp,
       k8s: => KubernetesClient
-  ): Option[TerminatedComputingUnitInfo] = {
+  ): Option[StoppedComputingUnitInfo] = {
     val unit = candidate.unit
     val cuid = unit.getCuid
-    val reason = WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
     try {
-      withTransaction(context) { ctx =>
-        // Stamp the row first and delete the pod second, within one transaction per unit. The
-        // guards the scan applied are repeated in the WHERE clause, so a unit a user terminated
-        // or started a run on in the meantime updates zero rows and is left alone. Deleting an
-        // absent pod is a no-op and deleting a live one is idempotent, so letting a delete
-        // failure roll the stamp back only costs a retry next round -- whereas stamping after a
-        // failed delete would leave a live pod behind a row that says terminated.
-        val marked = ctx
-          .update(WORKFLOW_COMPUTING_UNIT)
-          .set(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME, terminationTime)
-          .set(WORKFLOW_COMPUTING_UNIT.TERMINATION_REASON, reason)
-          .where(
-            WORKFLOW_COMPUTING_UNIT.CUID
-              .eq(cuid)
-              .and(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
-              .and(WORKFLOW_COMPUTING_UNIT.TYPE.eq(WorkflowComputingUnitTypeEnum.kubernetes))
-              .andNot(liveExecutionExists(cuid, cutoff))
-          )
-          .execute() == 1
-
-        if (!marked) {
-          None
-        } else {
-          k8s.deletePod(cuid)
-          Some(
-            TerminatedComputingUnitInfo(
-              cuid = cuid,
-              name = unit.getName,
-              uid = unit.getUid,
-              username = candidate.username,
-              reason = reason
-            )
-          )
-        }
-      }
+      // Checked again: a user may have stopped, terminated or used the unit since the scan.
+      val stopped = withTransaction(context)(ctx =>
+        stopUnit(ctx, cuid, now, k8s, not(liveExecutionExists(cuid, cutoff)))
+      )
+      Option.when(stopped)(
+        StoppedComputingUnitInfo(cuid, unit.getName, unit.getUid, candidate.username)
+      )
     } catch {
       case NonFatal(t) =>
-        logger.warn(s"Failed to terminate idle Kubernetes computing unit cuid=$cuid", t)
+        logger.warn(s"Failed to stop idle Kubernetes computing unit cuid=$cuid", t)
         None
     }
   }
+
+  /**
+    * Stops a running Kubernetes unit if `condition` holds: deletes its pod, but keeps its row, so it
+    * can be started again. Returns whether it did.
+    *
+    * The row is updated first, in the caller's transaction. If the pod cannot be deleted, the
+    * update is rolled back, so that no unit is marked as stopped while its pod still runs.
+    */
+  private def stopUnit(
+      ctx: DSLContext,
+      cuid: Integer,
+      now: Timestamp,
+      k8s: => KubernetesClient,
+      condition: Condition
+  ): Boolean = {
+    val stopped = ctx
+      .update(WORKFLOW_COMPUTING_UNIT)
+      .set(WORKFLOW_COMPUTING_UNIT.STOP_TIME, now)
+      .where(WORKFLOW_COMPUTING_UNIT.CUID.eq(cuid))
+      .and(WORKFLOW_COMPUTING_UNIT.TYPE.eq(WorkflowComputingUnitTypeEnum.kubernetes))
+      .and(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
+      .and(WORKFLOW_COMPUTING_UNIT.STOP_TIME.isNull)
+      .and(condition)
+      .execute() == 1
+    if (stopped) {
+      killUnfinishedRuns(ctx, cuid, now)
+      k8s.deletePod(cuid)
+    }
+    stopped
+  }
+
+  /**
+    * Marks the runs that ended with the unit's pod as killed. Otherwise the unit would never count
+    * as idle.
+    */
+  private def killUnfinishedRuns(ctx: DSLContext, cuid: Integer, now: Timestamp): Unit =
+    ctx
+      .update(WORKFLOW_EXECUTIONS)
+      .set(WORKFLOW_EXECUTIONS.STATUS, Short.box(TerminalWorkflowExecutionStatus.Killed.id.toShort))
+      .set(WORKFLOW_EXECUTIONS.LAST_UPDATE_TIME, now)
+      .where(WORKFLOW_EXECUTIONS.CUID.eq(cuid))
+      .and(WORKFLOW_EXECUTIONS.STATUS.notIn(TerminalWorkflowExecutionStatus.dbStatuses: _*))
+      .execute()
 
   private def icebergEnvironmentVariables: Map[String, Any] = {
     val base = Map[String, Any](
@@ -414,12 +482,11 @@ object ComputingUnitManagingResource {
     ) ++ requiredComputingUnitEnv(EnvironmentalVariable.get) ++
       optionalComputingUnitEnv(EnvironmentalVariable.get)
 
-  case class TerminatedComputingUnitInfo(
+  case class StoppedComputingUnitInfo(
       cuid: Integer,
       name: String,
       uid: Integer,
-      username: Option[String],
-      reason: WorkflowComputingUnitTerminationReasonEnum
+      username: Option[String]
   )
 
   case class WorkflowComputingUnitCreationParams(
@@ -474,7 +541,10 @@ object ComputingUnitManagingResource {
 @Path("/computing-unit")
 class ComputingUnitManagingResource(
     notifyOwnerOfAdminTermination: (WorkflowComputingUnit, User) => Unit =
-      ComputingUnitEmailNotifier.notifyOwnerOfAdminTermination
+      ComputingUnitEmailNotifier.notifyOwnerOfAdminTermination,
+    k8s: => KubernetesClient = KubernetesClient,
+    podEnvironment: => Map[String, Any] =
+      ComputingUnitManagingResource.computingUnitEnvironmentVariables
 ) {
   private def getComputingUnitByCuid(ctx: DSLContext, cuid: Int): WorkflowComputingUnit = {
     val wcDao = new WorkflowComputingUnitDao(ctx.configuration())
@@ -484,6 +554,71 @@ class ComputingUnitManagingResource(
       throw new NotFoundException(s"Computing unit with cuid=$cuid does not exist.")
     }
     unit
+  }
+
+  /**
+    * Reads the unit and locks its row until the transaction ends, so that stop, start, terminate
+    * and rename of the same unit run one after another.
+    */
+  private def lockComputingUnit(ctx: DSLContext, cuid: Integer): WorkflowComputingUnit = {
+    ctx
+      .selectOne()
+      .from(WORKFLOW_COMPUTING_UNIT)
+      .where(WORKFLOW_COMPUTING_UNIT.CUID.eq(cuid))
+      .forUpdate()
+      .fetch()
+    getComputingUnitByCuid(ctx, cuid)
+  }
+
+  /** Only a Kubernetes unit that is not terminated can be stopped or started. */
+  private def requireStoppable(unit: WorkflowComputingUnit): Unit =
+    if (unit.getType != WorkflowComputingUnitTypeEnum.kubernetes || unit.getTerminateTime != null) {
+      throw new BadRequestException("Only an active Kubernetes computing unit can do this.")
+    }
+
+  private def requireRunningUnitQuota(ctx: DSLContext, uid: Integer): Unit = {
+    val runningUnits = ctx.fetchCount(
+      WORKFLOW_COMPUTING_UNIT,
+      WORKFLOW_COMPUTING_UNIT.UID
+        .eq(uid)
+        .and(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
+        .and(WORKFLOW_COMPUTING_UNIT.STOP_TIME.isNull)
+    )
+    if (runningUnits >= maxNumOfRunningComputingUnitsPerUser) {
+      throw InsufficientComputingUnitQuota(maxNumOfRunningComputingUnitsPerUser)
+    }
+  }
+
+  /**
+    * Launches the unit's pod from its saved configuration. This is the only place that asks the
+    * cluster for a unit's resources, for both a new and a restarted unit.
+    */
+  private def launchPod(
+      unit: WorkflowComputingUnit,
+      owner: User,
+      curatedImage: Option[String]
+  ): Unit = {
+    val resource = Json.parse(unit.getResource)
+    def setting(name: String): String = (resource \ name).as[String]
+    try {
+      k8s.createPod(
+        unit.getCuid,
+        setting("cpuLimit"),
+        setting("memoryLimit"),
+        setting("gpuLimit"),
+        podEnvironment ++ Map(
+          EnvironmentalVariable.ENV_USER_JWT_TOKEN -> JwtAuth.jwtToken(jwtClaims(owner)),
+          EnvironmentalVariable.ENV_JAVA_OPTS -> s"-Xmx${setting("jvmMemorySize")}"
+        ) ++ observabilityComputingUnitEnv(unit.getCuid, EnvironmentalVariable.get),
+        Some(setting("shmSize")),
+        curatedImage
+      )
+    } catch {
+      case e: KubernetesClientException =>
+        // The cluster may have created the pod although the call failed.
+        Try(k8s.deletePod(unit.getCuid))
+        throw ComputingUnitManagingServiceException.fromKubernetes(e)
+    }
   }
 
   private def userOwnComputingUnit(ctx: DSLContext, cuid: Integer, uid: Integer): Boolean = {
@@ -651,13 +786,7 @@ class ComputingUnitManagingResource(
 
       // Only Kubernetes units are quota-limited; skip the per-user lookup for local units.
       if (cuType == WorkflowComputingUnitTypeEnum.kubernetes) {
-        val runningUnits = wcDao
-          .fetchByUid(user.getUid)
-          .asScala
-          .count(_.getTerminateTime == null)
-        if (runningUnits >= maxNumOfRunningComputingUnitsPerUser) {
-          throw InsufficientComputingUnitQuota(maxNumOfRunningComputingUnitsPerUser)
-        }
+        requireRunningUnitQuota(ctx, user.getUid)
       }
 
       val resourceJson: String = cuType match {
@@ -697,7 +826,6 @@ class ComputingUnitManagingResource(
       }
 
       val computingUnit = new WorkflowComputingUnit()
-      val userToken = JwtAuth.jwtToken(jwtClaims(user.user))
       computingUnit.setUid(user.getUid)
       computingUnit.setName(param.name)
       computingUnit.setCreationTime(new Timestamp(System.currentTimeMillis()))
@@ -737,24 +865,7 @@ class ComputingUnitManagingResource(
         wcDao.update(computingUnit)
 
         // 2. Launch the pod as CU
-        try {
-          KubernetesClient.createPod(
-            cuid,
-            param.cpuLimit,
-            param.memoryLimit,
-            param.gpuLimit,
-            computingUnitEnvironmentVariables ++ Map(
-              EnvironmentalVariable.ENV_USER_JWT_TOKEN -> userToken,
-              EnvironmentalVariable.ENV_JAVA_OPTS -> s"-Xmx${param.jvmMemorySize}"
-            ) ++ observabilityComputingUnitEnv(cuid, EnvironmentalVariable.get),
-            Some(param.shmSize),
-            curatedImage
-          )
-
-        } catch {
-          case e: KubernetesClientException =>
-            throw ComputingUnitManagingServiceException.fromKubernetes(e)
-        }
+        launchPod(computingUnit, user.user, curatedImage)
       }
 
       // The creator is always the owner, so the status reason is never withheld here.
@@ -795,6 +906,7 @@ class ComputingUnitManagingResource(
         .selectFrom(WORKFLOW_COMPUTING_UNIT)
         .where(WORKFLOW_COMPUTING_UNIT.UID.eq(uid))
         .and(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
+        .orderBy(WORKFLOW_COMPUTING_UNIT.CUID)
         .fetchInto(classOf[WorkflowComputingUnit])
         .asScala
         .toList
@@ -803,15 +915,14 @@ class ComputingUnitManagingResource(
       val sharedUnitsWithPrivilege: List[(WorkflowComputingUnit, PrivilegeEnum)] =
         if (ComputingUnitConfig.sharingComputingUnitEnabled) {
           ctx
-            .select(
-              WORKFLOW_COMPUTING_UNIT.asterisk(),
-              COMPUTING_UNIT_USER_ACCESS.PRIVILEGE
-            )
+            .select(WORKFLOW_COMPUTING_UNIT.fields(): _*)
+            .select(COMPUTING_UNIT_USER_ACCESS.PRIVILEGE)
             .from(COMPUTING_UNIT_USER_ACCESS)
             .join(WORKFLOW_COMPUTING_UNIT)
             .on(WORKFLOW_COMPUTING_UNIT.CUID.eq(COMPUTING_UNIT_USER_ACCESS.CUID))
             .where(COMPUTING_UNIT_USER_ACCESS.UID.eq(uid))
             .and(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
+            .orderBy(WORKFLOW_COMPUTING_UNIT.CUID)
             .fetch()
             .asScala
             .map { r =>
@@ -922,7 +1033,7 @@ class ComputingUnitManagingResource(
       @Auth user: SessionUser
   ): Response = {
     val outcome: Either[Response, Option[WorkflowComputingUnit]] = withTransaction(context) { ctx =>
-      val unit = getComputingUnitByCuid(ctx, cuid)
+      val unit = lockComputingUnit(ctx, cuid)
       // ADMINs may terminate any unit; everyone else must own it.
       if (!user.isRoleOf(UserRoleEnum.ADMIN) && unit.getUid != user.getUid) {
         Left(
@@ -937,7 +1048,7 @@ class ComputingUnitManagingResource(
 
         // if the computing unit is kubernetes pod, then kill the pod
         if (unit.getType == WorkflowComputingUnitTypeEnum.kubernetes) {
-          KubernetesClient.deletePod(cuid)
+          k8s.deletePod(cuid)
         }
 
         val terminationReason = WorkflowComputingUnitTerminationReasonEnum.USER_REQUESTED
@@ -975,6 +1086,90 @@ class ComputingUnitManagingResource(
         }
         Response.ok().build()
     }
+  }
+
+  /**
+    * Stop a Kubernetes computing unit: delete its pod, but keep its identity and configuration, so
+    * it can be started again. Does nothing if it is already stopped.
+    */
+  @PUT
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  @Produces(Array(MediaType.APPLICATION_JSON))
+  @Path("/{cuid}/stop")
+  def stopComputingUnit(
+      @PathParam("cuid") cuid: Integer,
+      @Auth user: SessionUser
+  ): Response = {
+    withTransaction(context) { ctx =>
+      val unit = lockComputingUnit(ctx, cuid)
+      if (!user.isRoleOf(UserRoleEnum.ADMIN) && unit.getUid != user.getUid) {
+        throw new ForbiddenException("Only the owner can stop this computing unit.")
+      }
+      requireStoppable(unit)
+      if (stopUnit(ctx, cuid, new Timestamp(System.currentTimeMillis()), k8s, noCondition())) {
+        logger.info(
+          s"Stopped computing unit: cuid=$cuid, name=${unit.getName}, " +
+            s"owner_uid=${unit.getUid}, stopped_by_uid=${user.getUid}"
+        )
+      }
+    }
+    Response.ok().build()
+  }
+
+  /**
+    * Start a stopped Kubernetes computing unit with its saved configuration. Anyone who can run
+    * workflows on the unit may do so. Does nothing if it is not stopped.
+    */
+  @PUT
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  @Produces(Array(MediaType.APPLICATION_JSON))
+  @Path("/{cuid}/start")
+  def startComputingUnit(
+      @PathParam("cuid") cuid: Integer,
+      @Auth user: SessionUser
+  ): Response = {
+    if (
+      !user.isRoleOf(UserRoleEnum.ADMIN) &&
+      !ComputingUnitAccessResource.hasWriteAccess(cuid, user.getUid)
+    ) {
+      throw new ForbiddenException("User does not have permission to start this computing unit.")
+    }
+    withTransaction(context) { ctx =>
+      val unit = lockComputingUnit(ctx, cuid)
+      requireStoppable(unit)
+      if (unit.getStopTime != null) {
+        if (k8s.podExists(cuid)) {
+          // A failed start may have left this pod, and nothing else would delete it.
+          Try(k8s.deletePod(cuid))
+          throw new ClientErrorException(
+            "The computing unit is still shutting down. Please try again in a moment.",
+            Response.Status.CONFLICT
+          )
+        }
+        requireRunningUnitQuota(ctx, unit.getUid)
+        // The image may have been removed while the unit was stopped.
+        val curatedImage = (Json.parse(unit.getResource) \ "iid").asOpt[Int].map { iid =>
+          CuratedImageResource
+            .lastGoodRefFor(ctx, iid)
+            .getOrElse(throw new ForbiddenException(s"Image $iid is not available."))
+        }
+        // A run may have begun while the old pod was shutting down.
+        killUnfinishedRuns(ctx, cuid, new Timestamp(System.currentTimeMillis()))
+        ctx
+          .update(WORKFLOW_COMPUTING_UNIT)
+          .setNull(WORKFLOW_COMPUTING_UNIT.STOP_TIME)
+          .where(WORKFLOW_COMPUTING_UNIT.CUID.eq(cuid))
+          .execute()
+        // Always the owner's token, whoever starts the unit.
+        val owner = new UserDao(ctx.configuration()).fetchOneByUid(unit.getUid)
+        launchPod(unit, owner, curatedImage)
+        logger.info(
+          s"Started computing unit: cuid=$cuid, name=${unit.getName}, " +
+            s"owner_uid=${unit.getUid}, started_by_uid=${user.getUid}"
+        )
+      }
+    }
+    Response.ok().build()
   }
 
   /**
@@ -1016,7 +1211,7 @@ class ComputingUnitManagingResource(
 
     withTransaction(context) { ctx =>
       val cuDao = new WorkflowComputingUnitDao(ctx.configuration())
-      val unit = getComputingUnitByCuid(ctx, cuid)
+      val unit = lockComputingUnit(ctx, cuid)
 
       try {
         unit.setName(name)

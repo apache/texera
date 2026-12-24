@@ -1992,6 +1992,9 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
   // ---------------------------------------------------------------------------
 
   public get isRunning(): boolean {
+    if (this.executeWorkflowService.hasPendingRun) {
+      return true;
+    }
     return (
       this.executionState !== ExecutionState.Uninitialized &&
       this.executionState !== ExecutionState.Completed &&
@@ -2037,11 +2040,13 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * "Connecting" and disables its run button. Read from the exact condition the canvas uses
    * (menu.component's getRunButtonBehavior), so the two stay in step.
    *
-   * Terminal units are excluded: they are not coming back, so runButtonState names them instead.
+   * Terminal units are excluded, so runButtonState names them instead. So are stopped units, since a
+   * run starts them.
    */
   public get isConnecting(): boolean {
     return (
       this.computingUnitStatus !== ComputingUnitState.NoComputingUnit &&
+      this.computingUnitStatus !== ComputingUnitState.Stopped &&
       unavailableComputingUnitReason(this.computingUnitStatus) === undefined &&
       !this.workflowWebsocketService.isConnected
     );
@@ -2081,6 +2086,10 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * button's only run control.
    */
   public get runButtonState(): { label: string; icon: string; disabled: boolean } {
+    // A run that waits for its unit can be dropped without a connection.
+    if (this.executeWorkflowService.hasPendingRun) {
+      return { label: "Stop", icon: "stop", disabled: false };
+    }
     // Connecting is checked before Stop on purpose: if the socket drops mid-run, a "Stop" would
     // send killWorkflow() through a dead socket and do nothing, so a disconnected unit disables the
     // button (as the canvas does) rather than offering a kill that cannot be delivered.

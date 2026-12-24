@@ -19,7 +19,7 @@
 
 import { Injectable } from "@angular/core";
 import { DashboardWorkflowComputingUnit } from "../../../type/workflow-computing-unit";
-import { Observable, of } from "rxjs";
+import { NEVER, Observable, of } from "rxjs";
 import { ComputingUnitStatusService } from "./computing-unit-status.service";
 
 type StubbedMethods =
@@ -27,6 +27,8 @@ type StubbedMethods =
   | "getSelectedComputingUnitValue"
   | "getAllComputingUnits"
   | "selectComputingUnit"
+  | "getConnectionResetStream"
+  | "startComputingUnit"
   | "refreshComputingUnitList";
 
 @Injectable()
@@ -46,4 +48,12 @@ export class MockComputingUnitStatusService implements Pick<ComputingUnitStatusS
   selectComputingUnit(): void {}
 
   refreshComputingUnitList(): void {}
+
+  getConnectionResetStream(): Observable<void> {
+    return NEVER;
+  }
+
+  startComputingUnit(): Observable<Response> {
+    return of({} as Response);
+  }
 }

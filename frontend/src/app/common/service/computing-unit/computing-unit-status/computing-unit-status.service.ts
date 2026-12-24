@@ -19,7 +19,7 @@
 
 import { Injectable, OnDestroy } from "@angular/core";
 import { HttpErrorResponse } from "@angular/common/http";
-import { BehaviorSubject, EMPTY, interval, Observable, of, Subject, Subscription } from "rxjs";
+import { BehaviorSubject, EMPTY, exhaustMap, finalize, interval, Observable, of, Subject, Subscription } from "rxjs";
 import { catchError, distinctUntilChanged, filter, map, switchMap, take, tap } from "rxjs/operators";
 import { DashboardWorkflowComputingUnit } from "../../../type/workflow-computing-unit";
 import { WorkflowComputingUnitManagingService } from "../workflow-computing-unit/workflow-computing-unit-managing.service";
@@ -29,6 +29,9 @@ import { ComputingUnitState } from "../../../type/computing-unit-connection.inte
 import { isDefined } from "../../../util/predicate";
 import { WorkflowStatusService } from "../../../../workspace/service/workflow-status/workflow-status.service";
 import { UserService } from "../../user/user.service";
+
+/** Whether the unit has no running pod to connect to. */
+const cannotConnect = (unit: DashboardWorkflowComputingUnit) => unit.status === "Stopped" || unit.status === "Pending";
 
 /**
  * Service that manages and provides access to computing unit status information
@@ -58,6 +61,10 @@ export class ComputingUnitStatusService implements OnDestroy {
   private currentConnectedCuid?: number;
   private currentConnectedWid?: number;
   private selectedUnitPoll?: Subscription;
+  /** Whether the websocket of the selected unit is open, or trying to open. */
+  private socketOpen = false;
+  /** The units whose start request is not answered yet. */
+  private readonly startingCuids = new Set<number>();
 
   constructor(
     private computingUnitService: WorkflowComputingUnitManagingService,
@@ -115,12 +122,17 @@ export class ComputingUnitStatusService implements OnDestroy {
       .pipe(
         // each tick → get fresh data for *this* cuid
         // A failed fetch ends only that request, not the polling stream.
-        switchMap(() =>
+        exhaustMap(() =>
           this.computingUnitService.getComputingUnit(cuid).pipe(catchError(this.swallowFetchError("status poll")))
         ),
         untilDestroyed(this)
       )
       .subscribe(unit => {
+        if (unit.computingUnit.terminateTime) {
+          // Terminated elsewhere. This request still answers, but the list no longer has the unit.
+          unit = { ...unit, status: "Terminating" };
+          this.refreshComputingUnitList();
+        }
         this.updateUnitInList(unit);
       }); // merge into cache
   }
@@ -131,6 +143,10 @@ export class ComputingUnitStatusService implements OnDestroy {
   }
   // Update computing units list and the selected unit
   private setComputingUnitsState(units: DashboardWorkflowComputingUnit[]): void {
+    // A poll sent before the start still says Stopped.
+    units = units.map(unit =>
+      this.startingCuids.has(unit.computingUnit.cuid) ? { ...unit, status: "Pending" as const } : unit
+    );
     this.allComputingUnitsSubject.next(units);
 
     const updatedSelectedUnit = units.find(
@@ -139,10 +155,31 @@ export class ComputingUnitStatusService implements OnDestroy {
 
     if (updatedSelectedUnit) {
       this.selectedUnitSubject.next(updatedSelectedUnit);
+      if (this.socketOpen ? cannotConnect(updatedSelectedUnit) : updatedSelectedUnit.status === "Running") {
+        this.updateSocket(updatedSelectedUnit);
+      }
     } else if (this.selectedUnitSubject.value) {
       // The selected unit is no longer in the list
+      this.currentConnectedCuid = undefined;
       this.selectedUnitSubject.next(null);
       this.stopPollingSelectedUnit();
+    }
+  }
+
+  /** Opens the websocket, or closes it while the unit has no running pod. */
+  private updateSocket(unit: DashboardWorkflowComputingUnit): void {
+    if (!isDefined(this.currentConnectedWid)) {
+      return;
+    }
+    this.socketOpen = !cannotConnect(unit);
+    if (this.socketOpen) {
+      this.workflowWebsocketService.openWebsocket(
+        this.currentConnectedWid,
+        this.userService.getCurrentUser()?.uid,
+        this.currentConnectedCuid
+      );
+    } else {
+      this.workflowWebsocketService.closeWebsocket();
     }
   }
 
@@ -199,9 +236,9 @@ export class ComputingUnitStatusService implements OnDestroy {
           this.connectionResetSubject.next();
         }
 
-        this.workflowWebsocketService.openWebsocket(wid, this.userService.getCurrentUser()?.uid, cuid);
         this.currentConnectedCuid = cuid;
         this.currentConnectedWid = wid;
+        this.updateSocket(unit);
         this.selectedUnitSubject.next(unit);
         this.startPollingSelectedUnit(cuid);
       }
@@ -260,6 +297,8 @@ export class ComputingUnitStatusService implements OnDestroy {
             return ComputingUnitState.Unknown;
           case "Terminating":
             return ComputingUnitState.Terminating;
+          case "Stopped":
+            return ComputingUnitState.Stopped;
           default:
             return ComputingUnitState.Pending;
         }
@@ -335,6 +374,31 @@ export class ComputingUnitStatusService implements OnDestroy {
       }),
       take(1) // complete after first emission
     );
+  }
+
+  /** Start a stopped unit. It shows as Pending right away, until the list is refreshed. */
+  public startComputingUnit(cuid: number): Observable<Response> {
+    this.startingCuids.add(cuid);
+    this.setComputingUnitsState(this.allComputingUnitsSubject.value);
+    return this.computingUnitService.startComputingUnit(cuid).pipe(
+      finalize(() => {
+        this.startingCuids.delete(cuid);
+        this.refreshChangedUnit(cuid);
+      })
+    );
+  }
+
+  /** Stop a unit. Its websocket closes with the pod, and opens again once the unit is running. */
+  public stopComputingUnit(cuid: number): Observable<Response> {
+    return this.computingUnitService.stopComputingUnit(cuid).pipe(finalize(() => this.refreshChangedUnit(cuid)));
+  }
+
+  /** Restarts the poll and the refresh, to drop answers from before the unit was started or stopped. */
+  private refreshChangedUnit(cuid: number): void {
+    if (this.selectedUnitSubject.value?.computingUnit.cuid === cuid) {
+      this.startPollingSelectedUnit(cuid);
+    }
+    this.refreshComputingUnitList();
   }
 
   /**

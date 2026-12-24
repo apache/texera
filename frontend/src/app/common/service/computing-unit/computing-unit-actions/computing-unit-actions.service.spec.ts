@@ -33,7 +33,10 @@ describe("ComputingUnitActionsService", () => {
     createLocalComputingUnit: ReturnType<typeof vi.fn>;
   };
   let notificationService: { error: ReturnType<typeof vi.fn>; success: ReturnType<typeof vi.fn> };
-  let statusService: { terminateComputingUnit: ReturnType<typeof vi.fn> };
+  let statusService: Record<
+    "terminateComputingUnit" | "startComputingUnit" | "stopComputingUnit",
+    ReturnType<typeof vi.fn>
+  >;
 
   const baseRequest: StartComputingUnitRequest = {
     type: "kubernetes",
@@ -53,7 +56,11 @@ describe("ComputingUnitActionsService", () => {
       createLocalComputingUnit: vi.fn().mockReturnValue(of({} as any)),
     };
     notificationService = { error: vi.fn(), success: vi.fn() };
-    statusService = { terminateComputingUnit: vi.fn().mockReturnValue(of(true)) };
+    statusService = {
+      terminateComputingUnit: vi.fn().mockReturnValue(of(true)),
+      startComputingUnit: vi.fn().mockReturnValue(of({})),
+      stopComputingUnit: vi.fn().mockReturnValue(of({})),
+    };
 
     TestBed.configureTestingModule({
       providers: [
@@ -108,6 +115,45 @@ describe("ComputingUnitActionsService", () => {
       expect(modalService.create).toHaveBeenCalledTimes(1);
       const config = modalService.create.mock.calls[0][0];
       expect(config.nzData).toMatchObject({ type: "computing-unit", id: 55, inWorkspace: false, writeAccess: true });
+    });
+  });
+
+  describe("start and confirmAndStop", () => {
+    const unit = { computingUnit: { cuid: 7, name: "<b>unit1</b>" } } as any;
+
+    it("starts a unit without asking", () => {
+      service.start(unit);
+
+      expect(statusService.startComputingUnit).toHaveBeenCalledWith(7);
+      expect(modalService.confirm).not.toHaveBeenCalled();
+    });
+
+    it("stops a unit only once that is confirmed, and escapes its name in the question", () => {
+      service.confirmAndStop(unit);
+
+      const modal = modalService.confirm.mock.calls[0][0];
+      expect(modal.nzContent).toContain("&lt;b&gt;unit1&lt;/b&gt;");
+      // Results are stored outside the unit.
+      expect(modal.nzContent).toContain("Its running workflows and Python environments will be lost.");
+      expect(statusService.stopComputingUnit).not.toHaveBeenCalled();
+
+      modal.nzOnOk();
+      expect(statusService.stopComputingUnit).toHaveBeenCalledWith(7);
+      expect(notificationService.error).not.toHaveBeenCalled();
+    });
+
+    it("says why a start or a stop failed", () => {
+      statusService.startComputingUnit.mockReturnValue(throwError(() => new Error("no GPU left")));
+      statusService.stopComputingUnit.mockReturnValue(throwError(() => new Error("not yours")));
+
+      service.start(unit);
+      service.confirmAndStop(unit);
+      modalService.confirm.mock.calls[0][0].nzOnOk();
+
+      expect(notificationService.error.mock.calls).toEqual([
+        ["Failed to start computing unit: no GPU left"],
+        ["Failed to stop computing unit: not yours"],
+      ]);
     });
   });
 

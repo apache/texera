@@ -79,7 +79,7 @@ describe("UserComputingUnitListItemComponent", () => {
       loading: vi.fn(),
       blank: vi.fn(),
     };
-    const actionsServiceSpy = { openShareAccessModal: vi.fn() };
+    const actionsServiceSpy = { openShareAccessModal: vi.fn(), start: vi.fn(), confirmAndStop: vi.fn() };
 
     await TestBed.configureTestingModule({
       imports: [UserComputingUnitListItemComponent, HttpClientTestingModule],
@@ -512,6 +512,42 @@ describe("UserComputingUnitListItemComponent", () => {
       deleteButton.triggerEventHandler("click", null);
 
       expect(deletedSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers to stop a running unit and to start a stopped one", () => {
+      const button = (title: string) => fixture.debugElement.query(By.css(`.button-group button[title='${title}']`));
+      const showUnit = (status: DashboardWorkflowComputingUnit["status"]) => {
+        component.entry = makeEntry({ status, computingUnit: { type: "kubernetes" } });
+        fixture.detectChanges();
+      };
+
+      showUnit("Running");
+      expect(button("Start")).toBeNull();
+      button("Stop").triggerEventHandler("click", null);
+      expect(actionsService.confirmAndStop).toHaveBeenCalledWith(component.entry);
+
+      showUnit("Stopped");
+      expect(button("Stop")).toBeNull();
+      button("Start").triggerEventHandler("click", null);
+      expect(actionsService.start).toHaveBeenCalledWith(component.entry);
+    });
+
+    it("shows a stopped unit with a gray dot and the word, and a running one with a green dot only", () => {
+      const dotFor = (status: DashboardWorkflowComputingUnit["status"]): HTMLElement => {
+        component.entry = makeEntry({ status });
+        fixture.detectChanges();
+        return fixture.nativeElement.querySelector(".resource-name .ant-badge-status-dot");
+      };
+
+      const name = fixture.nativeElement.querySelector(".resource-name");
+      expect(dotFor("Stopped").classList).toContain("ant-badge-status-default");
+      expect(name.textContent).toContain("Stopped");
+
+      const running = dotFor("Running");
+      expect(running.classList).toContain("ant-badge-status-green");
+      expect(running.classList).not.toContain("ant-badge-status-default");
+      expect(running.style.backgroundColor).toBe("");
+      expect(name.textContent).not.toMatch(/Stopped|Running/);
     });
 
     it("omits the share button while sharing is disabled", () => {

@@ -19,7 +19,7 @@
 
 import { ChangeDetectorRef, Component, OnInit, NgZone, ViewChild } from "@angular/core";
 import { catchError, filter, switchMap, take } from "rxjs/operators";
-import { EMPTY, Subject } from "rxjs";
+import { EMPTY, interval, Subject, Subscription } from "rxjs";
 import { WorkflowComputingUnitManagingService } from "../../../common/service/computing-unit/workflow-computing-unit/workflow-computing-unit-managing.service";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 import { NotificationService } from "../../../common/service/notification/notification.service";
@@ -39,7 +39,10 @@ import { ExecutionState } from "../../types/execute-workflow.interface";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { ComputingUnitActionsService } from "../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import {
+  canStartComputingUnit,
+  canStopComputingUnit,
   ComputingUnitMetadataComponent,
+  isComputingUnitSelectable,
   parseResourceUnit,
   parseResourceNumber,
   unitTypeMessageTemplate,
@@ -158,6 +161,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
   workflowId: number | undefined;
 
   lastSelectedCuid?: number;
+  private dropdownRefresh?: Subscription;
   selectedComputingUnit: DashboardWorkflowComputingUnit | null = null;
   allComputingUnits: DashboardWorkflowComputingUnit[] = [];
 
@@ -439,15 +443,20 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   /**
-   * Selects `preferred` once the unit list has loaded and still holds it, else the first running
-   * unit the user can run on, else nothing. A unit shared with READ access would be selected only
-   * to have Run disabled, so the fallback skips it.
+   * Selects `preferred` once the unit list has loaded and still holds it, else a unit the user can run
+   * on: a running one, the selected one if it is starting or stopped, or any stopped one. Otherwise the
+   * selected unit is kept and connected to this workflow.
    */
   private selectFromLoadedUnits(wid: number, preferred?: number): void {
     this.onceUnitsLoaded(wid, units => {
+      const selected = units.find(u => u.computingUnit.cuid === this.lastSelectedCuid);
+      const selectedCanRun =
+        selected?.accessPrivilege === "WRITE" && (selected.status === "Pending" || selected.status === "Stopped");
       const unit =
         units.find(u => u.computingUnit.cuid === preferred) ??
-        units.find(u => u.status === "Running" && u.accessPrivilege === "WRITE");
+        units.find(u => u.status === "Running" && u.accessPrivilege === "WRITE") ??
+        (selectedCanRun ? selected : units.find(canStartComputingUnit)) ??
+        selected;
       if (unit) {
         this.selectComputingUnit(wid, unit.computingUnit.cuid);
       }
@@ -670,6 +679,8 @@ export class ComputingUnitSelectionComponent implements OnInit {
       return "success";
     } else if (status === "Pending" || status === "Terminating") {
       return "warning";
+    } else if (status === "Stopped") {
+      return "default";
     } else {
       return "error";
     }
@@ -679,8 +690,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
    * Determines if a unit cannot be selected (disabled in the dropdown)
    */
   cannotSelectUnit(unit: DashboardWorkflowComputingUnit): boolean {
-    // Only allow selecting units that are in the Running state
-    return unit.status !== "Running";
+    return !isComputingUnitSelectable(unit.status);
   }
 
   isSelectedUnit(unit: DashboardWorkflowComputingUnit): boolean {
@@ -720,6 +730,17 @@ export class ComputingUnitSelectionComponent implements OnInit {
       nzMaskClosable: true,
       nzWidth: "600px",
     });
+  }
+
+  canStart = canStartComputingUnit;
+  canStop = canStopComputingUnit;
+
+  startComputingUnit(unit: DashboardWorkflowComputingUnit): void {
+    this.computingUnitActionsService.start(unit);
+  }
+
+  stopComputingUnit(unit: DashboardWorkflowComputingUnit): void {
+    this.computingUnitActionsService.confirmAndStop(unit);
   }
 
   /**
@@ -922,8 +943,13 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   onDropdownVisibilityChange(visible: boolean): void {
+    this.dropdownRefresh?.unsubscribe();
     if (visible) {
       this.computingUnitStatusService.refreshComputingUnitList();
+      // The other units can start or stop meanwhile, and only the selected one is polled.
+      this.dropdownRefresh = interval(5000)
+        .pipe(untilDestroyed(this))
+        .subscribe(() => this.computingUnitStatusService.refreshComputingUnitList());
     }
   }
 

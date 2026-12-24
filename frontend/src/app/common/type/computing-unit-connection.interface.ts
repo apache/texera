@@ -27,5 +27,6 @@ export enum ComputingUnitState {
   Failed = "Failed",
   Unknown = "Unknown",
   Terminating = "Terminating",
+  Stopped = "Stopped",
   NoComputingUnit = "No Computing Unit",
 }

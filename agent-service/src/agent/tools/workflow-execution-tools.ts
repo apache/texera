@@ -17,10 +17,12 @@
  * under the License.
  */
 
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { tool } from "ai";
 import { createErrorResult, formatOperatorOutput, getOperatorErrorText } from "./tools-utility";
 import type { WorkflowState } from "../workflow-state";
+import { createAuthHeaders } from "../../api/auth-api";
 import { getBackendConfig } from "../../api/backend-api";
 import { env } from "../../config/env";
 import { adaptLegacySyncExecutionResult, type LogicalPlan, type LogicalLink } from "../../api/execution-api";
@@ -267,6 +269,67 @@ function buildLogicalPlan(
   };
 }
 
+/** How often to check a starting unit, and for how long. Tests shorten both. */
+export const unitStartWait = { pollMs: 2000, timeoutMs: 600_000 };
+
+/** Starts the computing unit if it is stopped, and waits until its pod accepts requests. */
+async function startComputingUnitIfStopped(
+  computingUnitId: number,
+  executionEndpoint: string,
+  userToken: string,
+  abortSignal?: AbortSignal
+): Promise<void> {
+  const unitUrl = `${env.COMPUTING_UNIT_MANAGING_SERVICE_ENDPOINT}/api/computing-unit/${computingUnitId}`;
+  const headers = createAuthHeaders(userToken);
+  // Undefined if the status cannot be read, or if the unit is local and so cannot be started.
+  const getStatus = async (): Promise<string | undefined> => {
+    try {
+      const response = await fetch(unitUrl, { headers, signal: abortSignal });
+      if (!response.ok) return undefined;
+      const unit = (await response.json()) as {
+        status?: string;
+        computingUnit?: { type?: string; terminateTime?: number | null };
+      };
+      if (unit.computingUnit?.type === "local") return undefined;
+      // The service reports a terminated unit as Pending.
+      return unit.computingUnit?.terminateTime ? "Terminated" : unit.status;
+    } catch {
+      abortSignal?.throwIfAborted();
+      return undefined;
+    }
+  };
+  const isReady = async (): Promise<boolean> => {
+    try {
+      return (await fetch(`${executionEndpoint}/api/execution/health`, { signal: AbortSignal.timeout(5000) })).ok;
+    } catch {
+      return false;
+    }
+  };
+
+  let status = await getStatus();
+  if (status === undefined) return; // submit the run as usual
+  let started = false;
+  const deadline = Date.now() + unitStartWait.timeoutMs;
+  while (!(status === "Running" && (await isReady()))) {
+    if (status === "Stopped" && !started) {
+      const response = await fetch(`${unitUrl}/start`, { method: "PUT", headers, signal: abortSignal });
+      if (!response.ok) {
+        throw new Error(
+          `Failed to start computing unit: ${response.status} ${response.statusText} - ${await response.text()}`
+        );
+      }
+      started = true;
+      status = "Pending";
+    } else if (status !== "Pending" && status !== "Running" && status !== "Terminating") {
+      throw new Error(`Failed to start computing unit: it is ${status}`);
+    } else if (Date.now() > deadline) {
+      throw new Error(`Failed to start computing unit: it is still ${status}`);
+    }
+    await sleep(unitStartWait.pollMs, undefined, { signal: abortSignal });
+    status = (await getStatus()) ?? status;
+  }
+}
+
 async function executeWorkflowHttp(
   config: ExecutionConfig,
   logicalPlan: LogicalPlan,
@@ -314,6 +377,10 @@ async function executeWorkflowHttp(
   );
 
   try {
+    if (env.EXECUTION_ENDPOINT_TEMPLATE && env.COMPUTING_UNIT_MANAGING_SERVICE_ENDPOINT) {
+      await startComputingUnitIfStopped(computingUnitId, executionEndpoint, config.userToken, options.abortSignal);
+    }
+
     const response = await fetch(url, {
       method: "POST",
       headers: {

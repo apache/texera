@@ -18,7 +18,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { executeOperatorAndFormat, createExecuteOperatorTool, type ExecutionConfig } from "./workflow-execution-tools";
+import {
+  executeOperatorAndFormat,
+  createExecuteOperatorTool,
+  unitStartWait,
+  type ExecutionConfig,
+} from "./workflow-execution-tools";
+import { env } from "../../config/env";
 import { WorkflowState } from "../workflow-state";
 import { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
 import {
@@ -837,6 +843,188 @@ describe("executeOperatorAndFormat - request construction", () => {
         .logicalPlan.operators.map((op: { operatorID: string }) => op.operatorID)
         .sort()
     ).toEqual(["mid", "src"]);
+  });
+});
+
+describe("executeOperatorAndFormat - stopped computing unit", () => {
+  const manager = "http://manager:8888/api/computing-unit/7";
+  const pod = "http://cu-7:8085/api";
+  let calls: string[];
+
+  // Answers each request with the next response queued for it; the last one repeats.
+  function setResponses(responses: Record<string, (() => Response)[]>): void {
+    calls = [];
+    fetchSpy.mockImplementation((async (url: string, init?: RequestInit) => {
+      const request = `${init?.method ?? "GET"} ${url}`;
+      calls.push(request);
+      if (url.startsWith(manager) && new Headers(init?.headers).get("Authorization") !== "Bearer tok") {
+        return new Response("", { status: 401 });
+      }
+      const queue = responses[request];
+      if (!queue) throw new Error(`unexpected ${request}`);
+      return (queue.length > 1 ? queue.shift()! : queue[0])();
+    }) as unknown as typeof fetch);
+  }
+
+  const status = (value: string) => () => legacyJsonResponse({ status: value });
+  const ok = () => new Response("{}", { status: 200 });
+  const refused = () => {
+    throw new Error("connection refused");
+  };
+  const ran = () =>
+    jsonResponse({ state: WorkflowExecutionState.COMPLETED, operators: {}, errors: [] } as WorkflowExecutionSummary);
+  const booting = () => new Response("", { status: 503 });
+  const healthChecks = () => calls.filter(call => call === `GET ${pod}/execution/health`).length;
+  const run = (abortSignal?: AbortSignal) =>
+    executeOperatorAndFormat(makeState(makeOperator("op1")), makeConfig({ computingUnitId: 7 }), "op1", {
+      abortSignal,
+    });
+
+  beforeEach(() => {
+    env.EXECUTION_ENDPOINT_TEMPLATE = "http://cu-{cuid}:8085";
+    env.COMPUTING_UNIT_MANAGING_SERVICE_ENDPOINT = "http://manager:8888";
+    unitStartWait.pollMs = 1;
+  });
+
+  afterEach(() => {
+    delete env.EXECUTION_ENDPOINT_TEMPLATE;
+    delete env.COMPUTING_UNIT_MANAGING_SERVICE_ENDPOINT;
+    unitStartWait.pollMs = 2000;
+    unitStartWait.timeoutMs = 600_000;
+  });
+
+  test("starts the unit and runs once its pod accepts requests", async () => {
+    setResponses({
+      [`GET ${manager}`]: [status("Stopped"), status("Pending"), status("Running")],
+      [`PUT ${manager}/start`]: [ok],
+      [`GET ${pod}/execution/health`]: [refused, booting, ok],
+      [`POST ${pod}/execution/1/7/run`]: [ran],
+    });
+
+    await run();
+
+    expect(calls.filter(call => call.startsWith("PUT"))).toHaveLength(1);
+    expect(healthChecks()).toBe(3);
+    expect(calls.at(-1)).toBe(`POST ${pod}/execution/1/7/run`);
+  });
+
+  test("starts a unit that is shutting down once it has stopped", async () => {
+    setResponses({
+      [`GET ${manager}`]: [status("Terminating"), status("Stopped"), status("Running")],
+      [`PUT ${manager}/start`]: [ok],
+      [`GET ${pod}/execution/health`]: [ok],
+      [`POST ${pod}/execution/1/7/run`]: [ran],
+    });
+
+    await run();
+
+    expect(calls.indexOf(`PUT ${manager}/start`)).toBe(2);
+    expect(calls.at(-1)).toBe(`POST ${pod}/execution/1/7/run`);
+  });
+
+  test("waits for a unit that is already starting, also while its server boots", async () => {
+    for (const first of ["Pending", "Running"]) {
+      setResponses({
+        [`GET ${manager}`]: [status(first), refused, status("Running")],
+        [`GET ${pod}/execution/health`]: [refused, ok],
+        [`POST ${pod}/execution/1/7/run`]: [ran],
+      });
+
+      await run();
+
+      expect(calls.some(call => call.startsWith("PUT"))).toBe(false);
+      expect(healthChecks()).toBe(2);
+      expect(calls.at(-1)).toBe(`POST ${pod}/execution/1/7/run`);
+    }
+  });
+
+  test("runs right away when the status cannot be read", async () => {
+    for (const answer of [refused, () => new Response("", { status: 500 })]) {
+      setResponses({ [`GET ${manager}`]: [answer], [`POST ${pod}/execution/1/7/run`]: [ran] });
+
+      await run();
+
+      expect(calls).toEqual([`GET ${manager}`, `POST ${pod}/execution/1/7/run`]);
+    }
+  });
+
+  // Always Running, and with no pod that could answer the health check.
+  test("runs right away on a local unit", async () => {
+    setResponses({
+      [`GET ${manager}`]: [() => legacyJsonResponse({ status: "Running", computingUnit: { type: "local" } })],
+      [`POST ${pod}/execution/1/7/run`]: [ran],
+    });
+
+    await run();
+
+    expect(calls).toEqual([`GET ${manager}`, `POST ${pod}/execution/1/7/run`]);
+  });
+
+  test("reports why the unit did not start, and does not run", async () => {
+    setResponses({
+      [`GET ${manager}`]: [status("Stopped")],
+      [`PUT ${manager}/start`]: [() => new Response("no GPU left", { status: 409, statusText: "Conflict" })],
+    });
+
+    expect(await run()).toContain("Failed to start computing unit: 409 Conflict - no GPU left");
+    expect(calls.some(call => call.startsWith("POST"))).toBe(false);
+  });
+
+  test("gives up when the unit fails or is stopped again while it starts", async () => {
+    for (const next of ["Failed", "Stopped"]) {
+      setResponses({
+        [`GET ${manager}`]: [status("Stopped"), status(next)],
+        [`PUT ${manager}/start`]: [ok],
+      });
+
+      expect(await run()).toContain(`Failed to start computing unit: it is ${next}`);
+      expect(calls.some(call => call.startsWith("POST"))).toBe(false);
+    }
+  });
+
+  test("gives up on a terminated unit, which has no pod and so reads as Pending", async () => {
+    setResponses({
+      [`GET ${manager}`]: [() => legacyJsonResponse({ status: "Pending", computingUnit: { terminateTime: 1 } })],
+    });
+
+    expect(await run()).toContain("Failed to start computing unit: it is Terminated");
+  });
+
+  test("gives up when the unit takes too long to start", async () => {
+    unitStartWait.timeoutMs = 5;
+    setResponses({ [`GET ${manager}`]: [status("Pending")] });
+
+    expect(await run()).toContain("Failed to start computing unit: it is still Pending");
+  });
+
+  test("stops waiting when the run is aborted", async () => {
+    const controller = new AbortController();
+    setResponses({
+      [`GET ${manager}`]: [status("Running")],
+      [`GET ${pod}/execution/health`]: [
+        () => {
+          controller.abort();
+          return refused();
+        },
+      ],
+    });
+
+    await expect(run(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  test("asks no manager when the deployment has a single execution service or names no manager", async () => {
+    const settings = ["EXECUTION_ENDPOINT_TEMPLATE", "COMPUTING_UNIT_MANAGING_SERVICE_ENDPOINT"] as const;
+    for (const setting of settings) {
+      const value = env[setting];
+      delete env[setting];
+      fetchSpy.mockClear();
+      setFetchResolving(ran());
+
+      await run();
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      env[setting] = value;
+    }
   });
 });
 

@@ -119,13 +119,13 @@ describe("AgentRegistrationComponent", () => {
       expect(notifyError).toHaveBeenCalledWith("Failed to fetch models: backend unreachable");
     });
 
-    it("marks the computing unit connected only when the status is Running", () => {
-      getStatus.mockReturnValue(of(ComputingUnitState.Running));
+    it.each([ComputingUnitState.Running, ComputingUnitState.Stopped])("lets an agent use a %s unit", status => {
+      getStatus.mockReturnValue(of(status));
       fixture.detectChanges();
       expect(component.computingUnitConnected).toBe(true);
     });
 
-    it("marks the computing unit disconnected for a non-Running status", () => {
+    it("marks the computing unit disconnected when none is selected", () => {
       getStatus.mockReturnValue(of(ComputingUnitState.NoComputingUnit));
       fixture.detectChanges();
       expect(component.computingUnitConnected).toBe(false);

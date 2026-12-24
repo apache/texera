@@ -134,6 +134,15 @@ describe("AdminComputingUnitComponent", () => {
     expect(rows[0].textContent).toContain("alice");
   });
 
+  it("marks a stopped unit gray, not red like a failed one", () => {
+    vi.mocked(service.listAllComputingUnits).mockReturnValue(of([makeUnit({ status: "Stopped" })]));
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector("tbody .ant-badge-status-dot").classList).toContain(
+      "ant-badge-status-default"
+    );
+  });
+
   it("places the cluster capacity panel above the units table", () => {
     fixture.detectChanges();
 

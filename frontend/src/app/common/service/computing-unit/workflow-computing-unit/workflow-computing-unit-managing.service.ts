@@ -157,6 +157,16 @@ export class WorkflowComputingUnitManagingService {
     return this.http.delete<Response>(`${AppSettings.getApiEndpoint()}/${COMPUTING_UNIT_BASE_URL}/${cuid}/terminate`);
   }
 
+  /** Stop a computing unit: its pod is deleted, but the unit can be started again. */
+  public stopComputingUnit(cuid: number): Observable<Response> {
+    return this.http.put<Response>(`${AppSettings.getApiEndpoint()}/${COMPUTING_UNIT_BASE_URL}/${cuid}/stop`, {});
+  }
+
+  /** Start a stopped computing unit. */
+  public startComputingUnit(cuid: number): Observable<Response> {
+    return this.http.put<Response>(`${AppSettings.getApiEndpoint()}/${COMPUTING_UNIT_BASE_URL}/${cuid}/start`, {});
+  }
+
   /**
    * Fetch the list of available CPU and memory limit options.
    * @returns An Observable containing both CPU and memory limit options.

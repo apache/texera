@@ -2856,7 +2856,7 @@ describe("OperatorPropertyEditFrameComponent", () => {
       const predicate = opts.predicate ?? mockScanPredicate;
       vi.spyOn(TestBed.inject(DynamicSchemaService), "getDynamicSchema").mockReturnValue(udfSchema());
       // `undefined` means "not specified", so an explicit `null` still reaches the component.
-      const unit = opts.unit === undefined ? { computingUnit: { cuid: 7 } } : opts.unit;
+      const unit = opts.unit === undefined ? { computingUnit: { cuid: 7 }, status: "Running" } : opts.unit;
       vi.spyOn(TestBed.inject(ComputingUnitStatusService), "getSelectedComputingUnit").mockReturnValue(of(unit) as any);
       const fetchPVEs = vi
         .spyOn(TestBed.inject(WorkflowPveService), "fetchPVEs")
@@ -2911,8 +2911,9 @@ describe("OperatorPropertyEditFrameComponent", () => {
       expect((envField()?.props as any).options).toEqual([]);
     });
 
-    it("skips the fetch when no computing unit is selected", () => {
-      const { fetchPVEs } = selectUdfOperator({ unit: null });
+    // The environments are read from the unit's pod.
+    it.each([null, { computingUnit: { cuid: 7 }, status: "Stopped" }])("skips the fetch when the unit is %o", unit => {
+      const { fetchPVEs } = selectUdfOperator({ unit });
 
       expect(fetchPVEs).not.toHaveBeenCalled();
       expect((envField()?.props as any).options).toEqual([]);
