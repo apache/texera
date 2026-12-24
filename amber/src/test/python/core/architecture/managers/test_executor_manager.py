@@ -926,11 +926,8 @@ class TestLoadErrorReviewFollowUps:
         ],
     )
     def test_user_line_mapping(self, loaded_line, decorated, expected):
-        hook = (["    @overrides"] if decorated else []) + [
-            "    def _texera_injected_ui_parameters(self) -> Dict[str, Any]:",
-            "        return {}",
-        ]
-        code = CLASS_LINES + "\n".join(hook + ["", 'VALUE = {}["k"]']) + "\n"
+        hook = HOOK_LINES if decorated else HOOK_LINES.replace("    @overrides\n", "")
+        code = CLASS_LINES + hook + '\nVALUE = {}["k"]\n'
         assert ExecutorManager._user_line(code, loaded_line) == expected
 
     def test_user_line_is_unchanged_without_a_hook(self):
