@@ -98,14 +98,32 @@ describe("UdfDebugServiceSpec", () => {
     consoleUpdateEventStream.complete();
   });
 
+  // Builds the (Pdb) DEBUGGER console event shape that every handler below filters on.
+  function pdbEvent(title: string, overrides: Partial<ConsoleMessage> = {}): ConsoleUpdateEvent {
+    return {
+      operatorId: mockPythonUDFPredicate.operatorID,
+      messages: [
+        {
+          workerId: stubWorker,
+          timestamp: { nanos: 0, seconds: 0 },
+          title,
+          source: "(Pdb)",
+          msgType: { name: "DEBUGGER" },
+          message: "",
+          ...overrides,
+        },
+      ],
+    };
+  }
+
+  function debugCommand(cmd: string, workerId = stubWorker) {
+    return ["DebugCommandRequest", { operatorId: mockPythonUDFPredicate.operatorID, workerId, cmd }];
+  }
+
   it("should give an operator present on service creation a usable debug state", () => {
     service.doModifyBreakpoint(mockPythonUDFPredicate.operatorID, 3);
 
-    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith("DebugCommandRequest", {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      workerId: stubWorker,
-      cmd: "break 3",
-    });
+    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(...debugCommand("break 3"));
     expect(texeraGraph.getOperatorDebugState(mockPythonUDFPredicate.operatorID)).toBeInstanceOf(Y.Map);
   });
 
@@ -134,11 +152,7 @@ describe("UdfDebugServiceSpec", () => {
 
     service.doUpdateBreakpointCondition(mockPythonUDFPredicate.operatorID, 1, "x < 10");
 
-    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith("DebugCommandRequest", {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      workerId: stubWorker,
-      cmd: "condition 1 x < 10",
-    });
+    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(...debugCommand("condition 1 x < 10"));
 
     expect(debugState.get("1")?.condition).toBe("x < 10");
   });
@@ -158,11 +172,7 @@ describe("UdfDebugServiceSpec", () => {
 
     service.doModifyBreakpoint(mockPythonUDFPredicate.operatorID, 1);
 
-    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith("DebugCommandRequest", {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      workerId: stubWorker,
-      cmd: "clear 1",
-    });
+    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(...debugCommand("clear 1"));
 
     expect(debugState.has("1")).toBe(true); // The state is supposed to be cleared later by console update events.
   });
@@ -172,11 +182,7 @@ describe("UdfDebugServiceSpec", () => {
 
     service.doModifyBreakpoint(mockPythonUDFPredicate.operatorID, 10);
 
-    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith("DebugCommandRequest", {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      workerId: stubWorker,
-      cmd: "break 10",
-    });
+    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(...debugCommand("break 10"));
 
     // it should change the state yet
     expect(debugState.has("10")).toBe(false);
@@ -185,21 +191,13 @@ describe("UdfDebugServiceSpec", () => {
   it("should continue the workflow execution", () => {
     service.doContinue(mockPythonUDFPredicate.operatorID, stubWorker);
 
-    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith("DebugCommandRequest", {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      workerId: stubWorker,
-      cmd: "continue",
-    });
+    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(...debugCommand("continue"));
   });
 
   it("should step through the workflow execution", () => {
     service.doStep(mockPythonUDFPredicate.operatorID, stubWorker);
 
-    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith("DebugCommandRequest", {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      workerId: stubWorker,
-      cmd: "next",
-    });
+    expect(mockWorkflowWebsocketService.send).toHaveBeenCalledWith(...debugCommand("next"));
   });
 
   it("should clear the debug state on state change to Uninitialized", () => {
@@ -212,19 +210,7 @@ describe("UdfDebugServiceSpec", () => {
   });
 
   it("should handle console update events (breakpoint creation)", () => {
-    const message: ConsoleUpdateEvent = {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "Breakpoint 1 at /path/to/file.py:10",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("Breakpoint 1 at /path/to/file.py:10");
     vi.spyOn(service, "doContinue");
     consoleUpdateEventStream.next(message);
 
@@ -240,19 +226,7 @@ describe("UdfDebugServiceSpec", () => {
     const debugState = service.getDebugState(mockPythonUDFPredicate.operatorID);
     debugState.set("10", { breakpointId: 1, condition: "", hit: true });
 
-    const message: ConsoleUpdateEvent = {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "Breakpoint 2 at /path/to/file.py:11",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("Breakpoint 2 at /path/to/file.py:11");
 
     vi.spyOn(service, "doContinue");
     consoleUpdateEventStream.next(message);
@@ -270,19 +244,7 @@ describe("UdfDebugServiceSpec", () => {
     debugState.set("10", { breakpointId: 1, condition: "", hit: false });
 
     // Simulate a deletion message
-    const message: ConsoleUpdateEvent = {
-      operatorId,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "Deleted breakpoint 1 at /path/to/file.py:10",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("Deleted breakpoint 1 at /path/to/file.py:10");
 
     vi.spyOn(service, "doContinue");
     consoleUpdateEventStream.next(message);
@@ -303,19 +265,7 @@ describe("UdfDebugServiceSpec", () => {
     debugState.set("10", { breakpointId: 1, condition: "", hit: true });
 
     // Simulate a deletion message
-    const message: ConsoleUpdateEvent = {
-      operatorId,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "Deleted breakpoint 1 at /path/to/file.py:10",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("Deleted breakpoint 1 at /path/to/file.py:10");
 
     vi.spyOn(service, "doContinue");
     consoleUpdateEventStream.next(message);
@@ -336,19 +286,7 @@ describe("UdfDebugServiceSpec", () => {
     debugState.set("11", { breakpointId: 2, condition: "", hit: false });
 
     // Simulate a deletion message
-    const message: ConsoleUpdateEvent = {
-      operatorId,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "Deleted breakpoint 2 at /path/to/file.py:11",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("Deleted breakpoint 2 at /path/to/file.py:11");
 
     vi.spyOn(service, "doContinue");
     consoleUpdateEventStream.next(message);
@@ -367,23 +305,13 @@ describe("UdfDebugServiceSpec", () => {
     const debugState = service.getDebugState(operatorId);
     debugState.set("10", { breakpointId: 1, condition: "", hit: false });
 
-    const message: ConsoleUpdateEvent = {
-      operatorId,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "*** Blank or comment",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("*** Blank or comment");
 
     vi.spyOn(service, "doContinue"); // Spy on the doContinue method
 
     consoleUpdateEventStream.next(message); // Emit the message
+
+    expect(service.doContinue).toHaveBeenCalledWith(operatorId, "worker1");
   });
 
   it("should handle console update events (breakpoint blank message)", () => {
@@ -393,19 +321,7 @@ describe("UdfDebugServiceSpec", () => {
     const debugState = service.getDebugState(operatorId);
     debugState.set("10", { breakpointId: 1, condition: "", hit: true });
 
-    const message: ConsoleUpdateEvent = {
-      operatorId,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "*** Blank or comment",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("*** Blank or comment");
 
     vi.spyOn(service, "doContinue");
 
@@ -426,19 +342,7 @@ describe("UdfDebugServiceSpec", () => {
   it("should handle console update events (stepping message)", () => {
     vi.spyOn(service as any, "markBreakpointAsHit");
 
-    const message = {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title: "> /path/to/file.py(10)<module>()",
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-        },
-      ],
-    };
+    const message = pdbEvent("> /path/to/file.py(10)<module>()");
 
     consoleUpdateEventStream.next(message);
 
@@ -466,28 +370,6 @@ describe("UdfDebugServiceSpec", () => {
     expect(debugState.get("1")).toEqual({ breakpointId: 1, condition: "x > 5", hit: false });
     expect(debugState.has("2")).toBe(false);
   });
-
-  // Builds the (Pdb) DEBUGGER console event shape that every handler below filters on.
-  function pdbEvent(title: string, overrides: Partial<ConsoleMessage> = {}): ConsoleUpdateEvent {
-    return {
-      operatorId: mockPythonUDFPredicate.operatorID,
-      messages: [
-        {
-          workerId: stubWorker,
-          timestamp: { nanos: 0, seconds: 0 },
-          title,
-          source: "(Pdb)",
-          msgType: { name: "DEBUGGER" },
-          message: "",
-          ...overrides,
-        },
-      ],
-    };
-  }
-
-  function debugCommand(cmd: string, workerId = stubWorker) {
-    return ["DebugCommandRequest", { operatorId: mockPythonUDFPredicate.operatorID, workerId, cmd }];
-  }
 
   it("should not send a condition for a line that has no breakpoint", () => {
     // The condition differs from the empty default, so the early return is passed and
