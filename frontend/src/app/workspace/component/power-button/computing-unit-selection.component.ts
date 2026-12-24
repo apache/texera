@@ -147,6 +147,8 @@ export class ComputingUnitSelectionComponent implements OnInit {
   // which can take 30–60s on the first request after a server restart.
   systemPackagesLoading = false;
   pveModalVisible = false;
+  // The unit the dialog was opened for. selectedComputingUnit is reset by every status poll.
+  pveComputingUnit: DashboardWorkflowComputingUnit | null = null;
 
   // Saved PVE specs (name + packages) the user defined in the Python Venv
   // dashboard. Fetched whenever the CU PVE modal opens so the user can pick
@@ -1081,7 +1083,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   getPVEs(): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     this.systemPackagesLoading = true;
 
     this.workflowPveService
@@ -1180,7 +1182,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
     packages: string[] = [],
     onDone?: () => void
   ): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     const env = this.pves[index];
     const trimmedName = env.name.trim();
 
@@ -1255,7 +1257,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
     const env = this.pves[index];
 
     this.workflowPveService
-      .getUserPackages(this.selectedComputingUnit!.computingUnit.cuid, env.name)
+      .getUserPackages(this.pveComputingUnit!.computingUnit.cuid, env.name)
       .pipe(untilDestroyed(this))
       .subscribe({
         next: pkgs => {
@@ -1357,7 +1359,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   private deleteUserPackages(index: number, onDone?: () => void): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     const pveName = this.pves[index].name.trim();
     const packagesToDelete = [...this.pves[index].deletingPackages];
 

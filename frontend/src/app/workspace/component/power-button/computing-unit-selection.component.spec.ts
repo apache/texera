@@ -31,7 +31,7 @@ import { commonTestProviders } from "../../../common/testing/test-utils";
 import { UserService } from "../../../common/service/user/user.service";
 import { StubUserService } from "../../../common/service/user/stub-user.service";
 import { NotificationService } from "../../../common/service/notification/notification.service";
-import { Subject, of, throwError } from "rxjs";
+import { BehaviorSubject, Subject, of, throwError } from "rxjs";
 import {
   PackageResponse,
   PvePackageResponse,
@@ -552,7 +552,7 @@ describe("PowerButtonComponent", () => {
 
     beforeEach(() => {
       pveService = TestBed.inject(WorkflowPveService);
-      component.selectedComputingUnit = selectedUnit;
+      component.pveComputingUnit = selectedUnit;
       component.systemPackagesLoading = false;
       component.pves = [];
       component.systemPackages = [];
@@ -670,8 +670,8 @@ describe("PowerButtonComponent", () => {
       sockets = FakeSocket.opened;
       vi.stubGlobal("WebSocket", FakeSocket as unknown as typeof WebSocket);
       errorSpy = vi.spyOn((component as any).notificationService, "error").mockImplementation(() => {});
-      // The socket URL is built from the selected unit's cuid, so a unit has to be selected.
-      component.selectedComputingUnit = makeComputingUnit({ name: "unit" });
+      // The socket URL is built from the cuid of the unit the dialog was opened for.
+      component.pveComputingUnit = makeComputingUnit({ name: "unit" });
     });
 
     afterEach(() => {
@@ -2144,6 +2144,7 @@ describe("PowerButtonComponent", () => {
       TestBed.inject(GuiConfigService).env.sharingComputingUnitEnabled = sharingDefault;
       // Clear the overlay contents rather than the container itself, which CDK caches.
       document.querySelectorAll(".cdk-overlay-container").forEach(el => (el.innerHTML = ""));
+      vi.unstubAllGlobals();
       vi.restoreAllMocks();
     });
 
@@ -2255,8 +2256,41 @@ describe("PowerButtonComponent", () => {
       click(rows[1].querySelector(".anticon-plus"));
 
       expect(component.pveModalVisible).toBe(true);
-      expect(component.selectedComputingUnit?.computingUnit.cuid).toBe(2);
+      expect(component.pveComputingUnit?.computingUnit.cuid).toBe(2);
       expect(selectSpy).not.toHaveBeenCalled();
+    });
+
+    it("keeps the python-environment modal on its unit when the poll re-emits the selected unit", async () => {
+      const [alpha, beta] = component.allComputingUnits;
+      const statusService = TestBed.inject(ComputingUnitStatusService);
+      const selected$ = new BehaviorSubject<DashboardWorkflowComputingUnit | null>(alpha);
+      vi.spyOn(statusService, "getSelectedComputingUnit").mockReturnValue(selected$);
+      vi.spyOn(statusService, "getAllComputingUnits").mockReturnValue(of([alpha, beta]));
+      const pveService = TestBed.inject(WorkflowPveService);
+      const fetchSpy = vi
+        .spyOn(pveService, "fetchPVEs")
+        .mockReturnValue(of([{ pveName: "env", userPackages: ["numpy==1.0"] }]));
+      vi.spyOn(pveService, "getSystemPackages").mockReturnValue(of({ system: [] }));
+      const deleteSpy = vi.spyOn(pveService, "deletePackage").mockReturnValue(of([]));
+      const reloadSpy = vi.spyOn(pveService, "getUserPackages").mockReturnValue(of([]));
+      const socketUrlSpy = vi.spyOn(pveService, "getPveWebSocketUrl");
+      vi.stubGlobal("WebSocket", class {});
+      fixture = TestBed.createComponent(ComputingUnitSelectionComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+      const rows = await openDropdown();
+
+      click(rows[1].querySelector(".anticon-plus"));
+      selected$.next(alpha);
+      // One update that deletes a package, reloads the list and installs another one.
+      component.togglePackageDelete(0, component.pves[0].userPackages[0]);
+      component.pves[0].newPackages = [{ name: "pandas", versionOp: "==", version: "2.0" }];
+      component.createVirtualEnvironment(0);
+
+      expect(fetchSpy).toHaveBeenCalledWith(2);
+      expect(deleteSpy).toHaveBeenCalledWith(2, "env", "numpy");
+      expect(reloadSpy).toHaveBeenCalledWith(2, "env");
+      expect(socketUrlSpy).toHaveBeenCalledWith(2, "env", "install", ["pandas==2.0"]);
     });
 
     it("opens share access from the share icon without selecting the row", async () => {
