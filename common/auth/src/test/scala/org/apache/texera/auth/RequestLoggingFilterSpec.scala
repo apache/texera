@@ -25,7 +25,7 @@ import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 import org.eclipse.jetty.servlet.{FilterHolder, ServletContextHandler}
 import org.mockito.ArgumentMatchers.{any, eq => eqTo}
 import org.mockito.Mockito
-import org.mockito.Mockito.{mock, verify, when}
+import org.mockito.Mockito.{mock, verify}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.LoggerFactory
@@ -37,11 +37,6 @@ class RequestLoggingFilterSpec extends AnyFlatSpec with Matchers {
     val request = mock(classOf[HttpServletRequest])
     val response = mock(classOf[HttpServletResponse])
     val chain = mock(classOf[FilterChain])
-    when(request.getRemoteAddr).thenReturn("1.2.3.4")
-    when(request.getMethod).thenReturn("GET")
-    when(request.getRequestURI).thenReturn("/api/x")
-    when(request.getProtocol).thenReturn("HTTP/1.1")
-    when(response.getStatus).thenReturn(200)
 
     // force the request-log logger to INFO so the log branch (and its getter reads) runs
     val requestLog =

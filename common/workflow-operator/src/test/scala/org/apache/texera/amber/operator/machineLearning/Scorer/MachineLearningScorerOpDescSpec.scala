@@ -96,7 +96,6 @@ class MachineLearningScorerOpDescSpec extends OperatorDescSpec with GeneratedCod
   // put the same numbers under a different column order.
   it should "put Class first in the exported frame, as the schema declares it" in {
     val d = new MachineLearningScorerOpDesc
-    d.classificationMetrics = perClass
     d.generateStandaloneCode() should include(
       "return pd.DataFrame(result)[['Class'] + metric_list]"
     )
@@ -160,7 +159,6 @@ class MachineLearningScorerOpDescSpec extends OperatorDescSpec with GeneratedCod
       metrics: List[classificationMetricsFnc] = accuracy
   ): Map[PortIdentity, Schema] = {
     val d = scoredColumns(actual, predict)
-    d.isRegression = false
     d.classificationMetrics = metrics
     d.getOutputSchemas(inputSchemas(d))
   }
@@ -206,14 +204,12 @@ class MachineLearningScorerOpDescSpec extends OperatorDescSpec with GeneratedCod
   it should "reject a non-numeric column once the task is regression" in {
     val d = scoredColumns("label_str", "pred_str")
     d.isRegression = true
-    d.regressionMetrics = List(regressionMetricsFnc.mse)
     the[RuntimeException] thrownBy d.getOutputSchemas(inputSchemas(d)) should have message
       "A regression metric needs a numeric Actual Value column, but 'label_str' is string"
   }
 
   it should "reject a column the input table does not hold" in {
     val d = scoredColumns("y_int", "absent")
-    d.isRegression = false
     the[RuntimeException] thrownBy d.getOutputSchemas(inputSchemas(d)) should have message
       "Predicted Value column 'absent' is not in the input table"
   }
@@ -222,7 +218,6 @@ class MachineLearningScorerOpDescSpec extends OperatorDescSpec with GeneratedCod
     // Half-filled is the state every operator passes through on the way to a
     // valid one; the empty field already carries its own required marker.
     val d = scoredColumns("y_int", "")
-    d.isRegression = false
     noException should be thrownBy d.getOutputSchemas(inputSchemas(d))
   }
 

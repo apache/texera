@@ -54,11 +54,6 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChec
 
   "DumbbellPlotOpDesc.generatePythonCode" should "emit a Plotly Scatter (dumbbell) figure" in {
     val d = new DumbbellPlotOpDesc
-    d.categoryColumnName = "entity"
-    d.measurementColumnName = "metric"
-    d.comparedColumnName = "phase"
-    d.dumbbellStartValue = "before"
-    d.dumbbellEndValue = "after"
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("go.Scatter(")
@@ -69,8 +64,6 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChec
     d.categoryColumnName = "entity"
     d.measurementColumnName = "metric"
     d.comparedColumnName = "phase"
-    d.dumbbellStartValue = "before"
-    d.dumbbellEndValue = "after"
     val code = d.generatePythonCode()
 
     // Without this, an empty cell in the compared column reaches `sorted` as None

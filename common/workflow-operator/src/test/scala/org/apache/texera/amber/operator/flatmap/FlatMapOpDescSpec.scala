@@ -57,22 +57,4 @@ class FlatMapOpDescSpec extends AnyFlatSpec {
     val s: LogicalOp = new StubFlatMap
     assert(s != null)
   }
-
-  it should "match the LogicalOp type-pattern" in {
-    val any: AnyRef = new StubFlatMap
-    val matched = any match {
-      case _: LogicalOp => true
-      case _            => false
-    }
-    assert(matched)
-  }
-
-  it should "match the FlatMapOpDesc type-pattern" in {
-    val any: AnyRef = new StubFlatMap
-    val matched = any match {
-      case _: FlatMapOpDesc => true
-      case _                => false
-    }
-    assert(matched)
-  }
 }

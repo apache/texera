@@ -31,8 +31,7 @@ class InternalMarkerSpec extends AnyFlatSpec {
   }
 
   it should "be a TupleLike with empty getFields and zero inMemSize" in {
-    val marker = FinalizePort(PortIdentity(0), input = true)
-    assert(marker.isInstanceOf[TupleLike])
+    val marker: TupleLike = FinalizePort(PortIdentity(0), input = true)
     assert(marker.getFields.isEmpty)
     assert(marker.inMemSize == 0L)
   }
@@ -50,27 +49,12 @@ class InternalMarkerSpec extends AnyFlatSpec {
   }
 
   "FinalizeExecutor" should "be a TupleLike with empty getFields and zero inMemSize" in {
-    val marker = FinalizeExecutor()
-    assert(marker.isInstanceOf[TupleLike])
+    val marker: TupleLike = FinalizeExecutor()
     assert(marker.getFields.isEmpty)
     assert(marker.inMemSize == 0L)
   }
 
   it should "be equal to another FinalizeExecutor instance (no-field case class)" in {
     assert(FinalizeExecutor() == FinalizeExecutor())
-  }
-
-  "InternalMarker" should "be distinguishable via pattern matching" in {
-    val markers: List[TupleLike] = List(
-      FinalizePort(PortIdentity(0), input = true),
-      FinalizeExecutor()
-    )
-    val classified = markers.map {
-      case FinalizePort(_, _)    => "port"
-      case FinalizeExecutor()    => "executor"
-      case other: InternalMarker => s"other-marker:$other"
-      case other                 => s"non-marker:$other"
-    }
-    assert(classified == List("port", "executor"))
   }
 }

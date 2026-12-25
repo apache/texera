@@ -35,15 +35,6 @@ class TimeSeriesOpDescSpec extends AnyFunSuite {
 
   test("generatePythonCode returns non-empty python code") {
     val op = new TimeSeriesOpDesc
-
-    // set minimal required fields
-    op.timeColumn = "date"
-    op.valueColumn = "value"
-    op.CategoryColumn = "cat"
-    op.facetColumn = "facet"
-    op.plotType = "line"
-    op.showRangeSlider = false
-
     val py = op.generatePythonCode()
 
     assert(py.nonEmpty)

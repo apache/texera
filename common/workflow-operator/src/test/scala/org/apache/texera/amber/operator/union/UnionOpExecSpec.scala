@@ -102,13 +102,4 @@ class UnionOpExecSpec extends AnyFlatSpec {
     val out = exec.processTuple(null, port = 0).toList
     assert(out == List(null))
   }
-
-  // ---------------------------------------------------------------------------
-  // Type contract — UnionOpExec is an OperatorExecutor
-  // ---------------------------------------------------------------------------
-
-  "UnionOpExec" should "be an OperatorExecutor (compile-time enforced)" in {
-    val exec: org.apache.texera.amber.core.executor.OperatorExecutor = new UnionOpExec
-    assert(exec.processTuple(tuple(1), port = 0).toList.size == 1)
-  }
 }

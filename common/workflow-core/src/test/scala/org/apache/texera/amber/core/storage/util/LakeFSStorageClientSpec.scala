@@ -761,11 +761,6 @@ class LakeFSStorageClientSpec
 
   // `withRepoRollback` is defined on the trait and covered by `VersionedFileStorageClientSpec`.
 
-  // Left uncovered on purpose:
-  //   - `removeFileFromRepo` and `retrieveFileContent` have no caller anywhere in the repo, and
-  //     `withCreateVersion` only has one in `file-service`'s DatasetResourceSpec — testing them
-  //     here would make dead code harder to delete.
-
   // ---------------------------------------------------------------------------------------------
   // Failures
   // ---------------------------------------------------------------------------------------------

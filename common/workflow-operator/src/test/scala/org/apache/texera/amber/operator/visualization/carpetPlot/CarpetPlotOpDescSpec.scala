@@ -54,9 +54,6 @@ class CarpetPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
 
   "CarpetPlotOpDesc.generatePythonCode" should "emit a Plotly Carpet figure" in {
     val d = new CarpetPlotOpDesc
-    d.a = "ax"
-    d.b = "bx"
-    d.y = "yx"
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("go.Carpet(")
@@ -112,9 +109,6 @@ class CarpetPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
   // above are written to match.
   "CarpetPlotOpDesc.generatePythonCode" should "answer bad input with a page of its own" in {
     val d = new CarpetPlotOpDesc
-    d.a = "ax"
-    d.b = "bx"
-    d.y = "yx"
     val code = d.generatePythonCode()
     code should include("Column '{col}' not found")
     code should include("Error converting input columns to numeric values")

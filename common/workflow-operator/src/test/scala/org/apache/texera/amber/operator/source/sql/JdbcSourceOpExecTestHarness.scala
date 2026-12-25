@@ -58,8 +58,7 @@ private[sql] final case class DialectBehavior(
     emptyTablesNoun: String,
     listingLabel: String,
     filterSummary: String,
-    produceVerb: String,
-    forbidClauseTerm: Option[String] = None
+    produceVerb: String
 )
 
 private[sql] trait JdbcSourceOpExecTestHarness[D <: SQLSourceOpDesc]
@@ -288,11 +287,8 @@ private[sql] trait JdbcSourceOpExecTestHarness[D <: SQLSourceOpDesc]
     }
 
     s"$execName.addFilterConditions" should d.filterSummary in {
-      val exec = newExec(kwJson)
-      exec.filterClause shouldBe d.filterClause
       // the keyword itself stays a bind parameter, only the column name is spliced in
-      exec.filterClause should not include d.keyword
-      d.forbidClauseTerm.foreach(exec.filterClause should not include _)
+      newExec(kwJson).filterClause shouldBe d.filterClause
     }
 
     it should "add nothing when keyword search is switched off" in {

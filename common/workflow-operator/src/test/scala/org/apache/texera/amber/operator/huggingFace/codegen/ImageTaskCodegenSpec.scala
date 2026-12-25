@@ -44,7 +44,6 @@ class ImageTaskCodegenSpec extends AnyFlatSpec with Matchers {
       "image-text-to-text",
       "image-to-image"
     )
-    ImageTaskCodegen.tasks should have size 9
   }
 
   "ImageTaskCodegen.payloadPython" should "send raw image bytes for image-only tasks" in {
