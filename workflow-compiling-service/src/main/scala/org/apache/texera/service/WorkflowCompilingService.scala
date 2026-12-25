@@ -52,6 +52,9 @@ class WorkflowCompilingService extends Application[WorkflowCompilingServiceConfi
   ): Unit = {
     // Bridge this service's logs to the OTel collector under its own service.name.
     org.apache.texera.observability.OtelInit.init("workflow-compiling-service")
+    // Per-request RED metrics and a server span, so this service's health is
+    // visible like the engine's (issue #9851).
+    environment.jersey.register(classOf[org.apache.texera.observability.HttpServerTelemetryFilter])
     ObjectMapperUtils.warmupObjectMapperForOperatorsSerde()
 
     // serve backend at /api

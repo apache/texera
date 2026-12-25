@@ -92,6 +92,9 @@ class ComputingUnitManagingService extends Application[ComputingUnitManagingServ
   ): Unit = {
     // Bridge this service's logs to the OTel collector under its own service.name.
     org.apache.texera.observability.OtelInit.init("computing-unit-managing-service")
+    // Per-request RED metrics and a server span, so this service's health is
+    // visible like the engine's (issue #9851).
+    environment.jersey.register(classOf[org.apache.texera.observability.HttpServerTelemetryFilter])
     // Register http resources
     environment.jersey.setUrlPattern("/api/*")
     environment.jersey.register(classOf[HealthCheckResource])

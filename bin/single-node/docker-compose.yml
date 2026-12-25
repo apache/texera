@@ -867,6 +867,75 @@ services:
           memory: 512M
           cpus: "0.5"
 
+  # vmalert (Apache-2.0, part of the VictoriaMetrics project) evaluates the
+  # Texera alert rules in bin/observability/alerting/rules against
+  # VictoriaMetrics and pushes firing alerts to Alertmanager. It also
+  # remote-writes the synthetic ALERTS series back to VictoriaMetrics so an
+  # alert's firing history is queryable. Opt-in via observability-alerting;
+  # it needs observability-metrics (VictoriaMetrics) running too.
+  vmalert:
+    image: victoriametrics/vmalert:v1.144.0
+    container_name: texera-vmalert
+    profiles: [observability-alerting]
+    restart: always
+    user: "10003:10003"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - victoriametrics
+      - alertmanager
+    volumes:
+      - ../observability/alerting/rules:/etc/alerts:ro,z
+    command:
+      - "-rule=/etc/alerts/*.yml"
+      - "-datasource.url=http://victoriametrics:8428"
+      - "-remoteWrite.url=http://victoriametrics:8428"
+      - "-notifier.url=http://alertmanager:9093"
+      - "-evaluationInterval=30s"
+      - "-httpListenAddr=:8880"
+    # Loopback-only host binding so an operator can open the vmalert UI
+    # (rule/alert state) from the host without exposing it to the network.
+    ports:
+      - "127.0.0.1:8880:8880"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+
+  # Alertmanager (Apache-2.0) groups, deduplicates and routes the alerts
+  # vmalert raises. The bundled config wires no notifier (alerts are visible
+  # in the UI only); add a receiver in
+  # bin/observability/alerting/alertmanager/config.yml. Opt-in via
+  # observability-alerting.
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: texera-alertmanager
+    profiles: [observability-alerting]
+    restart: always
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ../observability/alerting/alertmanager/config.yml:/etc/alertmanager/alertmanager.yml:ro,z
+    # Read-only rootfs, so Alertmanager's state (silences + notification log)
+    # lives on an in-memory tmpfs: a restart clears silences, acceptable for
+    # the single-node deployment, like Jaeger's in-memory trace store.
+    tmpfs:
+      - /alertmanager
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    # Loopback-only host binding for the Alertmanager UI (http://localhost:9093).
+    ports:
+      - "127.0.0.1:9093:9093"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+
 networks:
   default:
     name: texera-single-node
