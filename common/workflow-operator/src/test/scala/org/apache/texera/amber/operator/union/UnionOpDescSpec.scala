@@ -50,7 +50,7 @@ class UnionOpDescSpec extends OperatorDescSpec {
     "wire the UnionOpExec class name into the OpExecInitInfo" in {
     val op = new UnionOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    expectJvmExecutor(physical, "org.apache.texera.amber.operator.union.UnionOpExec")
+    expectJvmExecutor(physical, "org.apache.texera.amber.operator.union.UnionOpExec") shouldBe empty
   }
 
   it should "expose the same input/output port shape as operatorInfo" in {

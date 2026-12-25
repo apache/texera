@@ -61,22 +61,8 @@ describe("WorkflowResultExportService", () => {
 
     texeraGraphSpy = {
       getAllOperators: vi.fn(),
-      getOperatorAddStream: vi.fn(),
-      getOperatorDeleteStream: vi.fn(),
-      getOperatorPropertyChangeStream: vi.fn(),
-      getLinkAddStream: vi.fn(),
-      getLinkDeleteStream: vi.fn(),
-      getDisabledOperatorsChangedStream: vi.fn(),
-      getAllLinks: vi.fn(),
     } as unknown as Mocked<WorkflowGraph>;
     texeraGraphSpy.getAllOperators.mockReturnValue([]);
-    texeraGraphSpy.getOperatorAddStream.mockReturnValue(of());
-    texeraGraphSpy.getOperatorDeleteStream.mockReturnValue(of());
-    texeraGraphSpy.getOperatorPropertyChangeStream.mockReturnValue(of());
-    texeraGraphSpy.getLinkAddStream.mockReturnValue(of());
-    texeraGraphSpy.getLinkDeleteStream.mockReturnValue(of());
-    texeraGraphSpy.getDisabledOperatorsChangedStream.mockReturnValue(of());
-    texeraGraphSpy.getAllLinks.mockReturnValue([]);
 
     const waSpy = { getJointGraphWrapper: vi.fn(), getTexeraGraph: vi.fn(), getWorkflow: vi.fn() };
     waSpy.getJointGraphWrapper.mockReturnValue(jointGraphWrapperSpy);

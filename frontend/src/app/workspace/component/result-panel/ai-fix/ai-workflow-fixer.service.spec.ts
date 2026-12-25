@@ -421,7 +421,8 @@ describe("AiWorkflowFixerService", () => {
   });
 
   describe("a finished run clears the panel", () => {
-    const ended = (state: string) => executionState$.next({ previous: {}, current: { state } });
+    const ended = (state: string, previous?: ExecutionState) =>
+      executionState$.next({ previous: previous ? { state: previous } : {}, current: { state } });
 
     it("drops the applied message once the re-run is over", async () => {
       stubModel(suggestion());
@@ -432,6 +433,25 @@ describe("AiWorkflowFixerService", () => {
       ended("Completed");
 
       // Otherwise a run that failed again brought the tab back still claiming a re-run.
+      expect(state().status).toEqual("idle");
+    });
+
+    it("keeps a suggestion when a run ends without leaving the queue, since the error is still current", async () => {
+      stubModel(suggestion());
+      await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
+
+      ended("Killed", ExecutionState.Queued);
+
+      expect(state().status).toEqual("ready");
+    });
+
+    it("drops the applied message when its re-run ends in the queue", async () => {
+      stubModel(suggestion());
+      await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
+      await service.applyFix();
+
+      ended("Killed", ExecutionState.Queued);
+
       expect(state().status).toEqual("idle");
     });
 
@@ -753,6 +773,20 @@ describe("AiWorkflowFixerService", () => {
 
       expect(setOperatorProperty).toHaveBeenCalled();
       expect(executeWorkflow).toHaveBeenCalledWith("");
+    });
+
+    it("refuses while a run waits in the queue, instead of killing it", async () => {
+      // The queued run may belong to a co-editor, and a kill would lose its queue position.
+      executionState = ExecutionState.Queued;
+      modificationEnabled = false;
+      stubModel(suggestion());
+      await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
+
+      await service.applyFix();
+
+      expect(killWorkflow).not.toHaveBeenCalled();
+      expect(setOperatorProperty).not.toHaveBeenCalled();
+      expect(state().applyError).toContain("waiting in the computing unit's queue");
     });
 
     it("explains a lock that never clears, instead of reporting a bare timeout", fakeAsync(() => {

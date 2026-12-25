@@ -80,6 +80,25 @@ describe("StoredResultService", () => {
     expect(read).toEqual(page);
   });
 
+  // Row Details asks for the one row it shows with its media whole. Every other read leaves the
+  // parameter out, as above, and result-service then cuts media to a preview like any long value.
+  it("asks for a row with its media whole when told to", () => {
+    service
+      .getPage(41, "op", 0, {
+        pageIndex: 3,
+        pageSize: 1,
+        columnOffset: 0,
+        columnLimit: 20,
+        columnSearch: "",
+        wholeMedia: true,
+      })
+      .subscribe();
+
+    const request = http.expectOne(req => req.url === `${RESULT_API_BASE_URL}/executions/41/operators/op/pages`);
+    expect(request.request.params.get("wholeMedia")).toBe("true");
+    request.flush({ table: [], schema: [], rowCount: 0 });
+  });
+
   it("asks for the column statistics of an operator port", () => {
     const stats = { a: { min: 1, max: 9 } };
     let read: Record<string, Record<string, number>> | undefined;

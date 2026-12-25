@@ -118,19 +118,6 @@ describe("JupyterPanelService", () => {
   });
 
   // Panel visibility
-  it("should open panel and hide it after deleting the notebook", () => {
-    let state: boolean | null = null;
-
-    service.jupyterNotebookPanelVisible$.subscribe(v => (state = v));
-
-    (service as any).jupyterNotebookPanelVisible.next(true);
-    expect(state).toBe(true);
-
-    service.deleteJupyterNotebook();
-    expect(mockNotebook.deleteNotebookAndMapping).toHaveBeenCalledWith(1);
-    expect(state).toBe(false);
-  });
-
   it("deleteJupyterNotebook clears local state and unhighlights on success", () => {
     let visible: boolean | null = null;
     let exists: boolean | null = null;

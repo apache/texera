@@ -27,7 +27,6 @@ import org.mockito.Mockito.{mock, when}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.net.URI
 import java.util.Collections
 
 /**
@@ -50,11 +49,9 @@ class AgentAccessAuthSpec extends AnyFlatSpec with Matchers {
   private def buildMocks(path: String, authHeader: Option[String]): (UriInfo, HttpHeaders) = {
     val uriInfo = mock(classOf[UriInfo])
     when(uriInfo.getPath).thenReturn(path)
-    when(uriInfo.getRequestUri).thenReturn(URI.create(s"http://localhost/$path"))
     when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap[String, String]())
 
     val headers = mock(classOf[HttpHeaders])
-    when(headers.getRequestHeaders).thenReturn(new MultivaluedHashMap[String, String]())
     when(headers.getRequestHeader("Authorization")).thenReturn(
       authHeader.map((h: String) => Collections.singletonList(h)).orNull
     )

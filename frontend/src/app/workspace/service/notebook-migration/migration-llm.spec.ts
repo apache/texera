@@ -110,8 +110,6 @@ describe("NotebookMigrationLLM", () => {
     const stubConfig = {
       env: {
         pythonNotebookMigrationEnabled: enabled,
-        defaultDataTransferBatchSize: 400,
-        defaultExecutionMode: "PIPELINED",
       },
     } as unknown as GuiConfigService;
 
@@ -709,8 +707,6 @@ describe("NotebookMigrationLLM", () => {
           env: {
             pythonNotebookMigrationEnabled: true,
             pythonNotebookMigrationTimeoutMinutes: 0,
-            defaultDataTransferBatchSize: 400,
-            defaultExecutionMode: "PIPELINED",
           },
         } as unknown as GuiConfigService;
         const util = { getNewOperatorPredicate: vi.fn() } as unknown as WorkflowUtilService;

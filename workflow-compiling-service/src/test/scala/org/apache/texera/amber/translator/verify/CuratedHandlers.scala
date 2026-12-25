@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.translator.verify
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.tuple.AttributeType
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.distinct.DistinctOpDesc
@@ -174,34 +174,29 @@ object CuratedHandlers {
       path: Path,
       columns: Seq[(String, AttributeType)],
       rows: Seq[Seq[Any]]
-  ): Path = {
-    val schema = new Schema(columns.map { case (n, t) => new Attribute(n, t) }: _*)
-    val tuples = rows.map { row =>
-      val builder = Tuple.builder(schema)
-      columns.zip(row).foreach {
-        case ((name, attrType), value) =>
-          val boxed: AnyRef = (attrType, value) match {
-            case (_, null)                                        => null
-            case (AttributeType.INTEGER, x: Int)                  => Int.box(x)
-            case (AttributeType.INTEGER, x: Long)                 => Int.box(x.toInt)
-            case (AttributeType.INTEGER, x: Double)               => Int.box(x.toInt)
-            case (AttributeType.LONG, x: Long)                    => Long.box(x)
-            case (AttributeType.LONG, x: Int)                     => Long.box(x.toLong)
-            case (AttributeType.DOUBLE, x: Double)                => Double.box(x)
-            case (AttributeType.DOUBLE, x: Int)                   => Double.box(x.toDouble)
-            case (AttributeType.DOUBLE, x: Long)                  => Double.box(x.toDouble)
-            case (AttributeType.BOOLEAN, x: Boolean)              => Boolean.box(x)
-            case (AttributeType.TIMESTAMP, x: java.sql.Timestamp) => x
-            case (AttributeType.STRING, x)                        => x.toString
-            case (_, x)                                           => x.toString
-          }
-          builder.add(schema.getAttribute(name), boxed)
-      }
-      builder.build()
+  ): Path =
+    TupleIO.writeRows(
+      path,
+      columns,
+      rows.map(row => columns.zip(row).map { case ((_, kind), value) => boxValue(kind, value) })
+    )
+
+  private def boxValue(kind: AttributeType, value: Any): AnyRef =
+    (kind, value) match {
+      case (_, null)                                        => null
+      case (AttributeType.INTEGER, x: Int)                  => Int.box(x)
+      case (AttributeType.INTEGER, x: Long)                 => Int.box(x.toInt)
+      case (AttributeType.INTEGER, x: Double)               => Int.box(x.toInt)
+      case (AttributeType.LONG, x: Long)                    => Long.box(x)
+      case (AttributeType.LONG, x: Int)                     => Long.box(x.toLong)
+      case (AttributeType.DOUBLE, x: Double)                => Double.box(x)
+      case (AttributeType.DOUBLE, x: Int)                   => Double.box(x.toDouble)
+      case (AttributeType.DOUBLE, x: Long)                  => Double.box(x.toDouble)
+      case (AttributeType.BOOLEAN, x: Boolean)              => Boolean.box(x)
+      case (AttributeType.TIMESTAMP, x: java.sql.Timestamp) => x
+      case (AttributeType.STRING, x)                        => x.toString
+      case (_, x)                                           => x.toString
     }
-    TupleIO.writeTuples(path, tuples.iterator, schema)
-    path
-  }
 
 }
 
@@ -215,12 +210,16 @@ object FileScanTransformHandler extends TransformHandler {
   override def fixture(testRoot: Path): (LogicalOp, Map[PortIdentity, Path]) = {
     // The resource CanonicalFixture reads its rows from.
     val shared = Paths.get(getClass.getResource("/verify/canonical_fixture.json").toURI)
+    (new FileScanOpDesc(), fileInput(testRoot, shared))
+  }
+
+  private def fileInput(dir: Path, file: Path): Map[PortIdentity, Path] = {
     val input = CuratedHandlers.writeFixture(
-      testRoot.resolve("input_port_0.jsonl"),
+      dir.resolve("input_port_0.jsonl"),
       Seq("filename" -> AttributeType.STRING),
-      Seq(Seq(shared.toString))
+      Seq(Seq(file.toString))
     )
-    (new FileScanOpDesc(), Map(PortIdentity(0) -> input))
+    Map(PortIdentity(0) -> input)
   }
 
   /** Timestamp lines the engine reads its own way: digits past the millisecond,
@@ -314,12 +313,7 @@ object FileScanTransformHandler extends TransformHandler {
           classOf[FileScanOpDesc]
         )
         op.attributeType = attributeType
-        val input = CuratedHandlers.writeFixture(
-          dir.resolve("input_port_0.jsonl"),
-          Seq("filename" -> AttributeType.STRING),
-          Seq(Seq(file.toString))
-        )
-        (label, op, Map(PortIdentity(0) -> input))
+        (label, op, fileInput(dir, file))
     }
 
   // The one cell is the path the scan opens, so a hole leaves nothing to read.
@@ -388,8 +382,9 @@ object DistinctTransformHandler extends TransformHandler {
   * Curated handler for [[RegexOpDesc]]. The auto tier only ever feeds it the
   * pattern `"1"`, which asks nothing of either regex engine. Three real ones do:
   *
-  *   - `[a-z]+` over a mixed-case column, with `caseInsensitive` swept. The two
-  *     branches keep DIFFERENT rows, so the flag is shown to reach both paths.
+  *   - `[a-z]+` over a mixed-case column, with `caseInsensitive` swept by the
+  *     derived variants. The two branches keep DIFFERENT rows, so the flag is
+  *     shown to reach both paths.
   *   - `\d+`, a backslash class, which checks the escape survives
   *     `toPyDoubleQuotedLiteral` into Python's engine.
   *   - `\.`, an escaped metachar: an escaping bug turns it into "match any char"
@@ -401,11 +396,10 @@ object DistinctTransformHandler extends TransformHandler {
 object RegexTransformHandler extends TransformHandler {
   override val opDescClass: Class[_ <: LogicalOp] = classOf[RegexOpDesc]
 
-  private def regexOp(attribute: String, regex: String, caseInsensitive: Boolean): RegexOpDesc = {
+  private def regexOp(attribute: String, regex: String): RegexOpDesc = {
     val op = new RegexOpDesc()
     op.attribute = attribute
     op.regex = regex
-    op.caseInsensitive = caseInsensitive
     op
   }
 
@@ -418,7 +412,7 @@ object RegexTransformHandler extends TransformHandler {
   override def fixture(testRoot: Path): (LogicalOp, Map[PortIdentity, Path]) = {
     val inputPath =
       CuratedHandlers.writeFixture(testRoot.resolve("input_port_0.jsonl"), textColumn, caseRows)
-    (regexOp("a\"b\\c_text", "[a-z]+", caseInsensitive = false), Map(PortIdentity(0) -> inputPath))
+    (regexOp("a\"b\\c_text", "[a-z]+"), Map(PortIdentity(0) -> inputPath))
   }
 
   override def extraScenarios(
@@ -464,8 +458,8 @@ object RegexTransformHandler extends TransformHandler {
     )
 
     // The shared table's boolean column, holed. The engine matches "true", where
-    // the hole leaves pandas holding 1.0. Case-sensitive on purpose, since case
-    // is half the difference.
+    // the hole leaves pandas holding 1.0. Case-sensitive on purpose (the descriptor's
+    // default), since case is half the difference.
     val boolInput = CanonicalFixture.write(
       Files.createDirectories(testRoot.resolve("booleans")),
       1,
@@ -475,22 +469,22 @@ object RegexTransformHandler extends TransformHandler {
     Seq(
       (
         "regex=\\d+",
-        regexOp("a\"b\\c_text", "\\d+", caseInsensitive = false),
+        regexOp("a\"b\\c_text", "\\d+"),
         Map(PortIdentity(0) -> digitInput)
       ),
       (
         "regex=\\.",
-        regexOp("a\"b\\c_text", "\\.", caseInsensitive = false),
+        regexOp("a\"b\\c_text", "\\."),
         Map(PortIdentity(0) -> dotInput)
       ),
       (
         "regex=^6$ on an integer column",
-        regexOp("a\"b\\c_n", "^6$", caseInsensitive = false),
+        regexOp("a\"b\\c_n", "^6$"),
         Map(PortIdentity(0) -> numberInput)
       ),
       (
         "regex=^true$ on a boolean column",
-        regexOp("a\"b\\c_high_score", "^true$", caseInsensitive = false),
+        regexOp("a\"b\\c_high_score", "^true$"),
         boolInput
       )
     )
@@ -634,150 +628,114 @@ object HashJoinTransformHandler extends TransformHandler {
   * generated pandas.
   */
 object TypeCastingTransformHandler extends TransformHandler {
+  private case class CastColumn(
+      name: String,
+      source: AttributeType,
+      targets: Seq[AttributeType],
+      values: Seq[Any]
+  )
+
   override val opDescClass: Class[_ <: LogicalOp] = classOf[TypeCastingOpDesc]
 
   override def fixture(testRoot: Path): (LogicalOp, Map[PortIdentity, Path]) = {
+    import AttributeType._
+
+    def ts(text: String) = java.sql.Timestamp.valueOf(text)
+
     // One dedicated source column per target so the casts don't chain.
     val columns = Seq(
-      ("str_to_int", AttributeType.STRING), // numeric string  → INTEGER
-      ("int_to_dbl", AttributeType.INTEGER), // integer         → DOUBLE
-      ("int_to_str", AttributeType.INTEGER), // integer         → STRING
-      ("int_to_lng", AttributeType.INTEGER), // integer         → LONG
-      ("int_to_bool", AttributeType.INTEGER), // 1/0            → BOOLEAN
+      // NumberFormat reads decimals, grouping commas and trailing letters; Python's int refuses them.
+      CastColumn("str_to_int", STRING, Seq(INTEGER), Seq("10", "6.7", "1,234", "12abc", "-6.7")),
+      CastColumn("int_to_dbl", INTEGER, Seq(DOUBLE), Seq(1, 2, 3, 4, 5)),
+      CastColumn("int_to_str", INTEGER, Seq(STRING), Seq(6, 7, 8, 9, 10)),
+      CastColumn("int_to_lng", INTEGER, Seq(LONG), Seq(11, 12, 13, 14, 15)),
+      CastColumn("int_to_bool", INTEGER, Seq(BOOLEAN), Seq(1, 0, 1, 0, 1)),
       // A string is the only source a boolean reads differently on the two
       // sides: Python answers true for every non-empty one, the engine reads
       // the word and then the number. Text the engine refuses cannot go here,
       // since Path A would end before there is anything to compare; that half
       // is pinned in TypeCastingOpDescSpec.
-      ("str_to_bool", AttributeType.STRING), // "true"/"0"     → BOOLEAN
+      CastColumn("str_to_bool", STRING, Seq(BOOLEAN), Seq("true", "false", "0", "1", "TRUE")),
       // The other direction, which the casts above cannot ask: the engine writes
       // "true" where Python's str() writes "True".
-      ("bool_to_str", AttributeType.BOOLEAN), // true/false     → STRING
+      CastColumn("bool_to_str", BOOLEAN, Seq(STRING), Seq(true, false, true, false, true)),
       // Named by two units at once. `tupleCasting` takes a Map, so the second
       // replaces the first and casts the original value; running both would put
       // the column through a datetime on the way.
-      ("twice_cast", AttributeType.STRING), // → TIMESTAMP, then → STRING
+      CastColumn(
+        "twice_cast",
+        STRING,
+        Seq(TIMESTAMP, STRING),
+        Seq(
+          "2024-01-07 00:00:00",
+          "2024-03-15 08:30:00",
+          "2024-06-01 12:00:00",
+          "2024-09-20 23:59:59",
+          "2024-12-31 01:02:03"
+        )
+      ),
       // Long.toInt keeps the low 32 bits rather than raising or saturating, so
       // these straddle the Int bounds on purpose.
-      ("lng_to_int", AttributeType.LONG), // beyond Int range → INTEGER
+      CastColumn(
+        "lng_to_int",
+        LONG,
+        Seq(INTEGER),
+        Seq(2147483648L, 2147483647L, -2147483649L, 0L, -1L)
+      ),
       // `new Timestamp(long)` reads the number as milliseconds; pd.to_datetime
       // defaults to nanoseconds and puts every one of these in 1970.
-      ("ms_to_ts", AttributeType.LONG), // epoch millis → TIMESTAMP
+      CastColumn(
+        "ms_to_ts",
+        LONG,
+        Seq(TIMESTAMP),
+        Seq(1700000000000L, 0L, 1000000000000L, 1893456000000L, 946684800000L)
+      ),
       // Double.toString writes E notation from 1e7 up and below 1e-3, where
       // Python's str() waits until 1e16 and 1e-4.
-      ("dbl_to_str", AttributeType.DOUBLE), // double → STRING
+      CastColumn("dbl_to_str", DOUBLE, Seq(STRING), Seq(1.0e20, 1.0e-4, 1.0e7, 0.1, 3.0)),
       // Timestamp.toString writes every digit of the nanoseconds it holds, and
       // a year past pandas' range as readily as any other. Two columns, since
       // one pandas column holds nanoseconds or those years but not both.
-      ("ts_to_str", AttributeType.TIMESTAMP), // timestamp → STRING
-      ("far_ts_to_str", AttributeType.TIMESTAMP) // timestamp → STRING
-    )
-    def ts(text: String) = java.sql.Timestamp.valueOf(text)
-    // `str_to_int` carries the text NumberFormat reads and Python's int refuses:
-    // a decimal point, a grouping comma, trailing letters.
-    val rows = Seq(
-      Seq[Any](
-        "10",
-        1,
-        6,
-        11,
-        1,
-        "true",
-        true,
-        "2024-01-07 00:00:00",
-        2147483648L,
-        1700000000000L,
-        1.0e20,
-        ts("2024-01-01 00:00:00.123456789"),
-        ts("2500-01-01 00:00:00.5")
+      CastColumn(
+        "ts_to_str",
+        TIMESTAMP,
+        Seq(STRING),
+        Seq(
+          ts("2024-01-01 00:00:00.123456789"),
+          ts("2024-03-05 14:09:07.5"),
+          ts("2024-06-30 23:59:59.999999999"),
+          ts("2024-01-01 00:00:00.000000001"),
+          ts("2024-01-01 00:00:00.0")
+        )
       ),
-      Seq[Any](
-        "6.7",
-        2,
-        7,
-        12,
-        0,
-        "false",
-        false,
-        "2024-03-15 08:30:00",
-        2147483647L,
-        0L,
-        1.0e-4,
-        ts("2024-03-05 14:09:07.5"),
-        ts("1600-06-15 08:30:00.0")
-      ),
-      Seq[Any](
-        "1,234",
-        3,
-        8,
-        13,
-        1,
-        "0",
-        true,
-        "2024-06-01 12:00:00",
-        -2147483649L,
-        1000000000000L,
-        1.0e7,
-        ts("2024-06-30 23:59:59.999999999"),
-        ts("9999-12-31 23:59:59.0")
-      ),
-      Seq[Any](
-        "12abc",
-        4,
-        9,
-        14,
-        0,
-        "1",
-        false,
-        "2024-09-20 23:59:59",
-        0L,
-        1893456000000L,
-        0.1,
-        ts("2024-01-01 00:00:00.000000001"),
-        ts("2024-01-01 00:00:00.0")
-      ),
-      Seq[Any](
-        "-6.7",
-        5,
-        10,
-        15,
-        1,
-        "TRUE",
-        true,
-        "2024-12-31 01:02:03",
-        -1L,
-        946684800000L,
-        3.0,
-        ts("2024-01-01 00:00:00.0"),
-        ts("1677-09-21 00:00:00.0")
+      CastColumn(
+        "far_ts_to_str",
+        TIMESTAMP,
+        Seq(STRING),
+        Seq(
+          ts("2500-01-01 00:00:00.5"),
+          ts("1600-06-15 08:30:00.0"),
+          ts("9999-12-31 23:59:59.0"),
+          ts("2024-01-01 00:00:00.0"),
+          ts("1677-09-21 00:00:00.0")
+        )
       )
     )
-    val inputPath =
-      CuratedHandlers.writeFixture(testRoot.resolve("input_port_0.jsonl"), columns, rows)
-
-    def unit(attr: String, t: AttributeType): TypeCastingUnit = {
-      val u = new TypeCastingUnit()
-      u.attribute = attr
-      u.resultType = t
-      u
-    }
-    val desc = new TypeCastingOpDesc()
-    desc.typeCastingUnits = List(
-      unit("str_to_int", AttributeType.INTEGER),
-      unit("int_to_dbl", AttributeType.DOUBLE),
-      unit("int_to_str", AttributeType.STRING),
-      unit("int_to_lng", AttributeType.LONG),
-      unit("int_to_bool", AttributeType.BOOLEAN),
-      unit("str_to_bool", AttributeType.BOOLEAN),
-      unit("bool_to_str", AttributeType.STRING),
-      unit("twice_cast", AttributeType.TIMESTAMP),
-      unit("twice_cast", AttributeType.STRING),
-      unit("lng_to_int", AttributeType.INTEGER),
-      unit("ms_to_ts", AttributeType.TIMESTAMP),
-      unit("dbl_to_str", AttributeType.STRING),
-      unit("ts_to_str", AttributeType.STRING),
-      unit("far_ts_to_str", AttributeType.STRING)
+    val inputPath = CuratedHandlers.writeFixture(
+      testRoot.resolve("input_port_0.jsonl"),
+      columns.map(c => c.name -> c.source),
+      columns.map(_.values).transpose
     )
+
+    val desc = new TypeCastingOpDesc()
+    desc.typeCastingUnits = columns.toList.flatMap { column =>
+      column.targets.map { target =>
+        val unit = new TypeCastingUnit()
+        unit.attribute = column.name
+        unit.resultType = target
+        unit
+      }
+    }
 
     (desc, Map(PortIdentity(0) -> inputPath))
   }
@@ -908,24 +866,13 @@ object ImageVisualizerVisualizationHandler extends TransformHandler {
   override val opDescClass: Class[_ <: LogicalOp] = classOf[ImageVisualizerOpDesc]
 
   override def fixture(testRoot: Path): (LogicalOp, Map[PortIdentity, Path]) = {
-    val schema = new Schema(new Attribute("a\"b\\c_image_bytes", AttributeType.BINARY))
-
-    def tup(bytes: Array[Byte]): Tuple = {
-      val builder = Tuple.builder(schema)
-      builder.add(schema.getAttribute("a\"b\\c_image_bytes"), bytes)
-      builder.build()
-    }
-
-    val rows = Seq(
-      tup(Array[Byte](1, 2, 3, 4)),
-      tup(Array[Byte](10, 20, 30, 40))
-    )
-    val inputPath = testRoot.resolve("input_port_0.jsonl")
-    TupleIO.writeTuples(inputPath, rows.iterator, schema)
-
     val desc = new ImageVisualizerOpDesc()
     desc.binaryContent = "a\"b\\c_image_bytes"
-
+    val inputPath = TupleIO.writeRows(
+      testRoot.resolve("input_port_0.jsonl"),
+      Seq(desc.binaryContent -> AttributeType.BINARY),
+      Seq(Seq(Array[Byte](1, 2, 3, 4)), Seq(Array[Byte](10, 20, 30, 40)))
+    )
     (desc, Map(PortIdentity(0) -> inputPath))
   }
 }
@@ -1157,14 +1104,10 @@ private object FittedModelFixture {
       .map(java.util.Base64.getDecoder.decode)
       .toSeq
 
-    val modelSchema = new Schema(new Attribute(model, AttributeType.BINARY))
-    val modelPath = dir.resolve("input_port_0.jsonl")
-    TupleIO.writeTuples(
-      modelPath,
-      cells.iterator.map(c =>
-        Tuple.builder(modelSchema).add(modelSchema.getAttribute(model), c).build()
-      ),
-      modelSchema
+    val modelPath = TupleIO.writeRows(
+      dir.resolve("input_port_0.jsonl"),
+      Seq(model -> AttributeType.BINARY),
+      cells.map(cell => Seq(cell))
     )
     Map(PortIdentity(0) -> modelPath, PortIdentity(1) -> data)
   }

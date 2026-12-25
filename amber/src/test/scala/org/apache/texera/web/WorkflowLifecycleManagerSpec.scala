@@ -35,7 +35,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.slf4j.LoggerFactory
 
 import java.time.LocalDateTime
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
 import scala.jdk.CollectionConverters._
 
@@ -77,13 +77,15 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
 
   private def managerWithCallback(
       cleanUpTimeout: Int = 1,
-      id: String = "workflow-lifecycle-manager-spec"
+      id: String = "workflow-lifecycle-manager-spec",
+      hasRunWaiting: () => Boolean = () => false
   ): (WorkflowLifecycleManager, CountDownLatch) = {
     val cleaned = new CountDownLatch(1)
     val manager = new WorkflowLifecycleManager(
       id = id,
       cleanUpTimeout = cleanUpTimeout,
-      cleanUpCallback = () => cleaned.countDown()
+      cleanUpCallback = () => cleaned.countDown(),
+      hasRunWaiting = hasRunWaiting
     )
     (manager, cleaned)
   }
@@ -212,6 +214,52 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
 
     manager.decreaseUserCount(None)
     assertCleanUpWithin(cleaned, seconds = 5)
+  }
+
+  it should "put the clean-up off while the workflow has a run waiting in the queue" in {
+    // The queued run needs the workflow's state when it starts. Once it is no longer queued
+    // (started or cancelled), the clean-up must be re-armed automatically.
+    val id = "run-waiting"
+    val waiting = new AtomicBoolean(true)
+    val (manager, cleaned) = managerWithCallback(id = id, hasRunWaiting = () => waiting.get)
+
+    withInfoLogs(id) { messages =>
+      manager.increaseUserCount()
+      manager.decreaseUserCount(None)
+
+      val logged = awaitMessage(messages, "a run is waiting to start", seconds = 5)
+      assert(cleaned.getCount == 1, "cleaned up while a run waited in the queue")
+      assert(!logged.exists(_.contains("clean up completed")), s"reported a clean-up: $logged")
+
+      waiting.set(false)
+      assertCleanUpWithin(cleaned, seconds = 5)
+    }
+  }
+
+  it should "not clean up a run that started while its clean-up was put off" in {
+    // The clean-up timer fires while the queued run is starting, too late to cancel, and is re-armed
+    // because the run is still starting. RUNNING then finds no timer to cancel, so the next firing
+    // sees a running run and nothing queued, and must not clean up.
+    val id = "running-after-wait"
+    val stateStore = new ExecutionStateStore
+    val firstCheck = new AtomicBoolean(true)
+    val (manager, cleaned) = managerWithCallback(
+      id = id,
+      hasRunWaiting = () =>
+        firstCheck.getAndSet(false) && {
+          stateStore.metadataStore.updateState(_.withState(RUNNING))
+          true
+        }
+    )
+
+    withInfoLogs(id) { messages =>
+      manager.registerCleanUpOnStateChange(stateStore)
+      awaitMessage(messages, "the workflow is running", seconds = 5)
+      assert(cleaned.getCount == 1, "cleaned up a running workflow")
+
+      stateStore.metadataStore.updateState(_.withState(COMPLETED))
+      assertCleanUpWithin(cleaned, seconds = 5)
+    }
   }
 
   it should "cancel cleanup while the workflow is running and resume after completion" in {
@@ -497,6 +545,10 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
       !cleaned.await(3, TimeUnit.SECONDS),
       "the clean-up ran even though a user had reconnected"
     )
+
+    // The declined clean-up must not be the last one.
+    manager.decreaseUserCount(None)
+    assertCleanUpWithin(cleaned, seconds = 5)
   }
 
   it should "arm no replacement deadline after a clean-up has run, because the manager is single-use" in {
@@ -507,8 +559,8 @@ class WorkflowLifecycleManagerSpec extends AnyFlatSpec with BeforeAndAfterAll {
     awaitCleanUpCount(cleanUps, expected = 1, seconds = 5)
 
     // Single-use is not a designed guarantee of this class; it falls out of two facts outside it.
-    // (1) cleanUp leaves cleanUpExecution pointing at the task that just fired -- it never resets
-    // the field. (2) pekko's LightArrayRevolverScheduler reports a fired task as neither cancelled
+    // (1) a clean-up that runs leaves cleanUpExecution pointing at the task that just fired.
+    // (2) pekko's LightArrayRevolverScheduler reports a fired task as neither cancelled
     // nor cancellable, so refreshDeadline's `isCancelled || cancel()` guard is false from then on.
     // Production never notices, because cleanUpCallback drops the WorkflowService from
     // workflowServiceMapping and a reconnect builds a fresh manager.

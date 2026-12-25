@@ -22,7 +22,14 @@ package org.apache.texera.amber.translator.verify
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName, OperatorExecutor}
-import org.apache.texera.amber.core.tuple.{AttributeType, LargeBinary, Schema, Tuple, TupleLike}
+import org.apache.texera.amber.core.tuple.{
+  Attribute,
+  AttributeType,
+  LargeBinary,
+  Schema,
+  Tuple,
+  TupleLike
+}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   PhysicalOpIdentity,
@@ -164,7 +171,6 @@ object OpExecHarness extends LazyLogging {
         phOp,
         opExec,
         externalInputProvider = portId => inputTuples.get(portId).map(_.apply()),
-        upstreamBuffer = producedBuffer,
         plan = planWithSchemas,
         produced = producedBuffer
       )
@@ -211,10 +217,6 @@ object OpExecHarness extends LazyLogging {
       phOp: PhysicalOp,
       opExec: OperatorExecutor,
       externalInputProvider: PortIdentity => Option[Iterator[Tuple]],
-      upstreamBuffer: mutable.Map[
-        (PhysicalOpIdentity, PortIdentity),
-        mutable.ArrayBuffer[Tuple]
-      ],
       plan: PhysicalPlan,
       produced: mutable.Map[
         (PhysicalOpIdentity, PortIdentity),
@@ -261,9 +263,7 @@ object OpExecHarness extends LazyLogging {
 
       portOrder.foreach { portId =>
         val tuples: Iterator[Tuple] =
-          if (externalInputProvider(portId).isDefined) {
-            externalInputProvider(portId).get
-          } else {
+          externalInputProvider(portId).getOrElse {
             // Internal port: stitch upstream PhysicalLinks' buffers together
             val upstream = plan.links
               .filter(l => l.toOpId == phOp.id && l.toPortId == portId)
@@ -271,7 +271,7 @@ object OpExecHarness extends LazyLogging {
               .sortBy(l => (l.fromOpId.toString, l.fromPortId.id))
             upstream.iterator
               .flatMap(l =>
-                upstreamBuffer
+                produced
                   .getOrElse(
                     (l.fromOpId, l.fromPortId),
                     mutable.ArrayBuffer.empty[Tuple]
@@ -316,7 +316,7 @@ object OpExecHarness extends LazyLogging {
     var acc = PhysicalPlan(operators = Set.empty, links = Set.empty)
     plan.topologicalIterator().map(plan.getOperator).foreach { phOp =>
       val updated = phOp.inputPorts.keys.foldLeft(phOp) { (op, portId) =>
-        if (externalPorts.contains((phOp.id, portId)) && schemas.contains(portId)) {
+        if (externalPorts.contains((phOp.id, portId))) {
           op.propagateSchema(Some((portId, schemas(portId))))
         } else op
       }
@@ -357,6 +357,22 @@ object OpExecHarness extends LazyLogging {
   * supported types (STRING / INTEGER / LONG / DOUBLE / BOOLEAN).
   */
 object TupleIO {
+
+  /** Builds tuples of the given typed columns from the rows as they are and writes
+    * them with [[writeTuples]], schema sidecar included. Returns `path`.
+    */
+  def writeRows(path: Path, columns: Seq[(String, AttributeType)], rows: Seq[Seq[Any]]): Path = {
+    val schema = new Schema(columns.map { case (name, kind) => new Attribute(name, kind) }: _*)
+    val tuples = rows.map { row =>
+      val builder = Tuple.builder(schema)
+      columns.zip(row).foreach {
+        case ((name, _), value) => builder.add(schema.getAttribute(name), value)
+      }
+      builder.build()
+    }
+    writeTuples(path, tuples.iterator, schema)
+    path
+  }
 
   private def sidecar(path: Path): Path =
     path.resolveSibling(path.getFileName.toString + ".schema.json")

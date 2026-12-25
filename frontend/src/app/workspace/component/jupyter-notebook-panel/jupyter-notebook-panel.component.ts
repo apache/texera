@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { Component, ElementRef, OnDestroy, OnInit, ViewChild, AfterViewInit } from "@angular/core";
+import { Component, ElementRef, OnDestroy, OnInit, ViewChild } from "@angular/core";
 import { JupyterPanelService } from "../../service/jupyter-panel/jupyter-panel.service";
 import { from, of, Subject } from "rxjs";
 import { catchError, switchMap, takeUntil } from "rxjs/operators";
@@ -34,7 +34,7 @@ import { NzTooltipModule } from "ng-zorro-antd/tooltip";
   styleUrls: ["./jupyter-notebook-panel.component.scss"],
   imports: [CommonModule, DragDropModule, NzIconModule, NzPopconfirmModule, NzTooltipModule],
 })
-export class JupyterNotebookPanelComponent implements OnInit, AfterViewInit, OnDestroy {
+export class JupyterNotebookPanelComponent implements OnInit, OnDestroy {
   @ViewChild("iframeRef", { static: false }) iframeRef!: ElementRef<HTMLIFrameElement>; // Use static: false
 
   isVisible: boolean = false; // Initialize to false, meaning the panel is hidden by default
@@ -73,11 +73,6 @@ export class JupyterNotebookPanelComponent implements OnInit, AfterViewInit, OnD
           this.checkIframeRef();
         }
       });
-  }
-
-  ngAfterViewInit(): void {
-    // Ensure iframe is handled after it's available in the DOM
-    this.checkIframeRef();
   }
 
   checkIframeRef(): void {

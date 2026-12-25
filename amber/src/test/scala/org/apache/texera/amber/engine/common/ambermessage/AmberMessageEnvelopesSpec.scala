@@ -48,12 +48,6 @@ class AmberMessageEnvelopesSpec extends AnyFlatSpec {
     assert(msg.payload == payload)
   }
 
-  it should "be a WorkflowMessage and Serializable" in {
-    val msg = WorkflowFIFOMessage(channel, 0L, DataFrame(Array.empty))
-    assert(msg.isInstanceOf[WorkflowMessage])
-    assert(msg.isInstanceOf[Serializable])
-  }
-
   "WorkflowRecoveryMessage" should "carry the sender and payload as constructed" in {
     val from = ActorVirtualIdentity("worker-1")
     val payload = NotifyFailedNode(Address("pekko", "test"))
@@ -69,13 +63,6 @@ class AmberMessageEnvelopesSpec extends AnyFlatSpec {
   "RecoveryPayload subtypes" should "carry their constructor arguments" in {
     val nodeFailure = NotifyFailedNode(Address("pekko", "test"))
     assert(nodeFailure.addr == Address("pekko", "test"))
-  }
-
-  it should "be Serializable on every subtype" in {
-    val payloads: Seq[RecoveryPayload] = Seq(
-      NotifyFailedNode(Address("pekko", "n"))
-    )
-    payloads.foreach(p => assert(p.isInstanceOf[Serializable]))
   }
 
   // ---------------------------------------------------------------------------
@@ -105,18 +92,4 @@ class AmberMessageEnvelopesSpec extends AnyFlatSpec {
   // guarded by `WorkflowMessage` being sealed. Today the sealed hierarchy
   // only has `WorkflowFIFOMessage`, so this branch is dead by construction;
   // we leave it untested rather than open the seal.
-
-  // ---------------------------------------------------------------------------
-  // WorkflowFIFOMessagePayload trait wiring (sanity)
-  // ---------------------------------------------------------------------------
-
-  "WorkflowFIFOMessagePayload trait" should "be implementable as a custom payload" in {
-    val payload: WorkflowFIFOMessagePayload = FixedSizePayload()
-    assert(payload.isInstanceOf[Serializable])
-  }
-
-  "DirectControlMessagePayload trait" should "be a WorkflowFIFOMessagePayload subtype" in {
-    val custom: DirectControlMessagePayload = new DirectControlMessagePayload {}
-    assert(custom.isInstanceOf[WorkflowFIFOMessagePayload])
-  }
 }

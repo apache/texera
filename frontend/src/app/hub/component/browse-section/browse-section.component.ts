@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { ChangeDetectorRef, Component, Input, OnChanges, OnInit } from "@angular/core";
+import { ChangeDetectorRef, Component, Input, OnChanges } from "@angular/core";
 import { DashboardEntry } from "../../../dashboard/type/dashboard-entry";
 import { EntityType } from "../../service/hub.service";
 import { ResourceRegistryService } from "../../../dashboard/service/user/resource-registry/resource-registry.service";
@@ -46,7 +46,7 @@ import { NzAvatarComponent } from "ng-zorro-antd/avatar";
     DatePipe,
   ],
 })
-export class BrowseSectionComponent implements OnInit, OnChanges {
+export class BrowseSectionComponent implements OnChanges {
   @Input() entities: DashboardEntry[] = [];
   @Input() sectionTitle: string = "";
   @Input() currentUid: number | undefined;
@@ -61,10 +61,6 @@ export class BrowseSectionComponent implements OnInit, OnChanges {
     private resourceRegistry: ResourceRegistryService,
     private cdr: ChangeDetectorRef
   ) {}
-
-  ngOnInit(): void {
-    this.loadCoverImages();
-  }
 
   ngOnChanges(): void {
     // The routes depend on the viewer as well as on the entities, and both arrive as inputs.

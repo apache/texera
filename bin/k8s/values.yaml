@@ -20,6 +20,13 @@ texera:
   # Override these to use a different registry or version
   imageRegistry: docker.io/apache
   imageTag: 1.5.0-incubating-SNAPSHOT
+  # Optional digests that pin each Texera image to exact bytes, keyed by imageName.
+  # A tag such as `latest` or a -SNAPSHOT version can be pushed again; a digest cannot.
+  # When an image has a digest here, it is pulled as <registry>/<imageName>:<tag>@<digest>.
+  # Find a digest with: docker buildx imagetools inspect <registry>/<imageName>:<tag>
+  # Example:
+  #   texera-dashboard-service: sha256:0123...
+  imageDigests: {}
 
 global:
   # If using VMs for texera specific microservices, change this to the desired runtime otherwise leave as "". Recommended: "kata-qemu-runtime-rs"
@@ -66,7 +73,16 @@ persistence:
 postgresql:
   image:
     repository: groonga/pgroonga
-    tag: latest
+    # Pinned to one PostgreSQL major version (18) and an image digest. Do not use `latest`:
+    # when upstream moves `latest` to a new PostgreSQL major version, the new server refuses
+    # to open the existing data directory and the database stops starting. Moving to a new
+    # major version needs a data migration (pg_upgrade, or dump and restore).
+    #
+    # Upgrading a release that used `latest`: check the major version of your data first.
+    # Releases installed after 2026-12-11 may have initialized it on PostgreSQL 19. Run
+    # `SHOW server_version;`, or read PG_VERSION in the data directory. If it is not 18, keep
+    # a pin for that major (for example 4.1.1-debian-19) in your own values file.
+    tag: "4.1.1-debian-18@sha256:ff2103db59bca325b5c82758d9a40dbd4df76ffa559d2beca4aef141ee2aed30"
     debug: true
   auth:
     postgresPassword: root_password  # for executing init script with superuser
@@ -542,6 +558,10 @@ texeraEnvVars:
     value: "true"
   - name: MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB
     value: "1024"
+  # Max concurrent executions per computing unit. Extra executions wait in a FIFO queue.
+  # "0" means no limit.
+  - name: WEB_SERVER_MAX_CONCURRENT_EXECUTIONS
+    value: "0"
   - name: MAX_NUM_OF_RUNNING_COMPUTING_UNITS_PER_USER
     value: "10"
   - name: KUBERNETES_COMPUTING_UNIT_CPU_LIMIT_OPTIONS
@@ -592,6 +612,9 @@ texeraEnvVars:
     value: "true"
   - name: GUI_WORKFLOW_WORKSPACE_COPILOT_ENABLED
     value: "true"
+  # Opt-in flag for serving the experimental React frontend at /experimental; Angular stays at /.
+  - name: WEB_SERVER_EXPERIMENTAL_FRONTEND_ENABLED
+    value: "false"
   - name: COMPUTING_UNIT_SHARING_ENABLED
     value: "true"
   # Only the starting value of Admin > Settings > Invite Only, stored when config-service first
@@ -657,14 +680,20 @@ texeraEnvVars:
 yWebsocketServer:
   name: y-websocket-server
   replicaCount: 1
-  image: texera/y-websocket-server:latest
+  # Pinned by digest to the image `texera/y-websocket-server:latest` served on 2026-12-11, so a
+  # pull cannot change it. This image has no release tag yet (it is built from
+  # bin/y-websocket-server, outside the release workflow), so the digest is the only stable name.
+  image: texera/y-websocket-server@sha256:21bf269ca71e6da87e7e503d0313f86952680203348f72f7e56ba7c964e8e76e
   podAnnotations: {}
 
 
 pythonLanguageServer:
   name: python-language-server
   replicaCount: 1
-  image: texera/pylsp:latest
+  # Pinned by digest to the image `texera/pylsp:latest` served on 2026-12-11, so a
+  # pull cannot change it. This image has no release tag yet (it is built from
+  # bin/pylsp, outside the release workflow), so the digest is the only stable name.
+  image: texera/pylsp@sha256:4c2ac54636a4f82e26ffc2c832ab4488bfe7de6b7360be68e1c62d724b7208d4
   imagePullPolicy: IfNotPresent
   imagePullSecret: regcred
   resources:

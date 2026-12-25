@@ -68,6 +68,8 @@ class WorkflowWebsocketResource extends LazyLogging {
     val workflowState =
       WorkflowService.getOrCreate(WorkflowIdentity(wid), cuid)
     sessionState.subscribe(workflowState)
+    // Sent after the replayed state of the previous run, which a queued run supersedes.
+    workflowState.tellPlaceInLine(sessionState.send)
     sessionState.send(ClusterStatusUpdateEvent(ClusterListener.numWorkerNodesInCluster))
   }
 
@@ -85,7 +87,10 @@ class WorkflowWebsocketResource extends LazyLogging {
 
     val sessionState = SessionState.getState(session.getId)
     val workflowStateOpt = sessionState.getCurrentWorkflowState
-    val executionStateOpt = workflowStateOpt.flatMap(x => Option(x.executionService.getValue))
+    // Waits for any start in progress on another thread, so a command reaches the new run, not the
+    // old one. Lazy, so a kill first tries to remove a queued run; if the run was dequeued
+    // meanwhile, this waits for its execution.
+    lazy val executionStateOpt = workflowStateOpt.flatMap(_.executionAfterStart())
     try {
       // Inside the try on purpose: a frame the mapper cannot bind is an error like any other, and
       // has to travel back to the client through the same reporting path as a handler failure.
@@ -117,16 +122,19 @@ class WorkflowWebsocketResource extends LazyLogging {
           }
           workflowStateOpt match {
             case Some(workflow) =>
-              sessionState.send(WorkflowStateEvent("Initializing"))
+              // The workflow broadcasts Queued or Initializing to every session; an invalid request
+              // throws into the catch below.
               synchronized {
-                workflow.initExecutionService(
-                  workflowExecuteRequest,
-                  userOpt,
-                  session.getRequestURI
-                )
+                workflow.submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
               }
             case None => throw new IllegalStateException("workflow is not initialized")
           }
+        case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
+        // Removed a queued run, which has no execution to kill; the workflow broadcasts Killed.
+        case _: WorkflowKillRequest
+            if workflowStateOpt.isDefined && executionStateOpt.forall(_.hasEnded) =>
+        // Nothing is queued or running (e.g. a second Stop). Forwarding would mark a finished run
+        // as killed, or fail with no execution.
         case other =>
           // `executionStateOpt`, not `workflowStateOpt.map(_.executionService.getValue)`: the latter
           // wraps a null execution into Some(null), which walks past the None arm below and NPEs.
@@ -145,13 +153,25 @@ class WorkflowWebsocketResource extends LazyLogging {
           getStackTraceWithAllCauses(err),
           "unknown operator"
         )
-        if (executionStateOpt.isDefined) {
-          executionStateOpt.get.executionStateStore.metadataStore.updateState { metadataStore =>
+        // Don't write the error into the current execution while a run is queued or starting: an
+        // unrelated request (a page read, another session's invalid request) would make every
+        // session show the new run as failed. Don't write into a torn-down execution either: its
+        // store sends nothing.
+        val reportTo = for {
+          workflow <- workflowStateOpt
+          execution <- workflow.currentExecution
+          if !workflow.hasRunWaiting && !execution.isTornDown
+        } yield execution
+        if (reportTo.isDefined) {
+          reportTo.get.executionStateStore.metadataStore.updateState { metadataStore =>
             metadataStore
               .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
               .addFatalErrors(errEvt)
           }
-        } else {
+        }
+        // Also send directly if a start tore the execution down meanwhile, since its store may
+        // have sent nothing. At worst the client gets the error twice.
+        if (reportTo.forall(_.isTornDown)) {
           sessionState.send(
             WorkflowErrorEvent(
               Seq(errEvt)

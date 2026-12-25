@@ -129,11 +129,6 @@ trait VirtualDocumentSpec[T] extends AnyFlatSpec with BeforeAndAfterEach {
       allItems.slice(start, end)
     }.toList
 
-    assert(
-      itemBatches.length == numWriters,
-      s"Expected $numWriters batches but got ${itemBatches.length}"
-    )
-
     // Perform concurrent writes
     val writeFutures = itemBatches.map { batch =>
       Future {

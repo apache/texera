@@ -20,7 +20,6 @@
 import { Component } from "@angular/core";
 import { UserService } from "../../../../common/service/user/user.service";
 import { User } from "../../../../common/type/user";
-import { UntilDestroy } from "@ngneat/until-destroy";
 import { Router } from "@angular/router";
 import { ABOUT } from "../../../../app-routing.constant";
 import { UserAvatarComponent } from "../user-avatar/user-avatar.component";
@@ -33,7 +32,6 @@ import { NzMenuDirective, NzMenuItemComponent } from "ng-zorro-antd/menu";
  * It includes the button for login/registration/logout
  * It also includes what is shown on the top right
  */
-@UntilDestroy()
 @Component({
   selector: "texera-user-icon",
   templateUrl: "./user-icon.component.html",

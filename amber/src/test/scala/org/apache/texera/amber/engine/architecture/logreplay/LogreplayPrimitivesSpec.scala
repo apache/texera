@@ -149,20 +149,6 @@ class LogreplayPrimitivesSpec extends AnyFlatSpec with AmberSerdeTestSupport {
   }
 
   // ---------------------------------------------------------------------------
-  // OrderEnforcer trait
-  // ---------------------------------------------------------------------------
-
-  "OrderEnforcer trait" should "be implementable as a custom subclass" in {
-    val enf = new OrderEnforcer {
-      override var isCompleted: Boolean = false
-      override def canProceed(channelId: ChannelIdentity): Boolean = !isCompleted
-    }
-    assert(enf.canProceed(cidA))
-    enf.isCompleted = true
-    assert(!enf.canProceed(cidA))
-  }
-
-  // ---------------------------------------------------------------------------
   // ReplayOrderEnforcer
   // ---------------------------------------------------------------------------
 

@@ -173,6 +173,45 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
     text should have length 100
   }
 
+  // Only the read of the one row Row Details shows opts in to keeping media data
+  // URLs whole. Every other caller, such as the result table's pages and the
+  // agent's sync-execution results, still gets the short form rather than
+  // kilobytes of base64.
+  it should "still truncate a media data URL unless the caller asks to keep it" in {
+    val dataUrl = s"data:image/png;base64,${"A" * 500}"
+
+    singleFieldJson("media", AttributeType.STRING, dataUrl).asText() shouldBe
+      dataUrl.take(100) + "..."
+  }
+
+  it should "keep image, audio and video data URLs whole when asked to" in {
+    val mediaUrls = List("data:image/png", "data:audio/wav", "data:video/webm")
+      .map(mediaType => s"$mediaType;base64,${"A" * 500}")
+    val tuples = mediaUrls.map(url => tupleOf(("media", AttributeType.STRING, url)))
+
+    TupleUtils
+      .convertTuplesToJson(tuples, keepMediaDataUrls = true)
+      .map(_.get("media").asText()) shouldBe mediaUrls
+  }
+
+  // The prefixes mirror the result panel's own checks (media-type.util.ts), which are
+  // case-sensitive and look only at the start of the value. A string the panel would
+  // not render as media is cut as before.
+  it should "still truncate other long strings when keeping media data URLs" in {
+    val payload = "A" * 500
+    val others = List(
+      "x" * 500,
+      s"data:text/plain;base64,$payload",
+      s"DATA:IMAGE/png;base64,$payload",
+      s"see data:image/png;base64,$payload"
+    )
+    val tuples = others.map(value => tupleOf(("text", AttributeType.STRING, value)))
+
+    TupleUtils
+      .convertTuplesToJson(tuples, keepMediaDataUrls = true)
+      .map(_.get("text").asText()) shouldBe others.map(_.take(100) + "...")
+  }
+
   it should "handle empty binary data" in {
     val emptyBinaryString =
       singleFieldJson("emptyBinary", AttributeType.BINARY, Array[Byte]()).asText()

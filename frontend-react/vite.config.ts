@@ -17,12 +17,14 @@
  * under the License.
  */
 
+import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-// Base path the app is served under. Written only here: the app reads it as import.meta.env.BASE_URL,
-// and the dev proxy and the tests below derive from it.
+// Base path the app is served under. Within this folder it is written only here: the app reads it as
+// import.meta.env.BASE_URL, and the dev proxy and the tests below derive from it. The Dashboard Service
+// has its own copy, ExperimentalPath in SpaFallbackFilter.scala, which must match.
 const base = "/experimental/";
 
 // Upstream Texera server (defaults to the Angular dev server, which proxies API calls via frontend/proxy.config.json).
@@ -44,6 +46,8 @@ export default defineConfig({
     }),
     // Enables React Fast Refresh on the dev server.
     react(),
+    // Compiles Tailwind CSS: adds a utility class to src/styles/globals.css for each class name the source files use.
+    tailwindcss(),
   ],
   // Resolve "@/..." imports using the paths in tsconfig.app.json.
   resolve: { tsconfigPaths: true },
@@ -71,6 +75,8 @@ export default defineConfig({
     setupFiles: ["src/testing/setup.ts"],
     // Run specs under the app's base path instead of Vitest's default "/".
     env: { BASE_URL: base },
+    // Give a spec the text of a stylesheet that it imports with "?raw". Vitest empties every other stylesheet import.
+    css: { include: /\.css\?raw$/ },
     // junit.xml is uploaded to Codecov as test results.
     reporters: ["default", ["junit", { outputFile: "junit.xml" }]],
     coverage: {
@@ -80,8 +86,8 @@ export default defineConfig({
       reporter: ["text", "lcovonly"],
       // Count every source file, including files no spec imports.
       include: ["src/**"],
-      // Generated code and test helpers are not app code.
-      exclude: ["src/routeTree.gen.ts", "src/testing/**"],
+      // Generated code, the components generated from shadcn/ui and test helpers are not app code.
+      exclude: ["src/routeTree.gen.ts", "src/components/ui/**", "src/testing/**"],
     },
   },
 });
