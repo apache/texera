@@ -40,6 +40,22 @@ data:
             max_recv_msg_size_mib: 4
           http:
             endpoint: 0.0.0.0:{{ .Values.observability.collector.httpPort }}
+      {{- if .Values.observability.metrics.enabled }}
+      # Scrapes the in-cluster Postgres so the pipeline carries a database
+      # health signal; absence of its samples drives the TexeraPostgresDown
+      # alert. Password comes from the postgresql Secret via the collector
+      # Deployment env.
+      postgresql:
+        endpoint: {{ .Release.Name }}-postgresql:5432
+        transport: tcp
+        username: postgres
+        password: ${env:POSTGRES_PASSWORD}
+        databases:
+          - texera_db
+        collection_interval: 30s
+        tls:
+          insecure: true
+      {{- end }}
 
     processors:
       batch:
@@ -86,7 +102,7 @@ data:
         {{- end }}
         {{- if .Values.observability.metrics.enabled }}
         metrics:
-          receivers: [otlp]
+          receivers: [otlp, postgresql]
           processors: [memory_limiter, batch]
           exporters: [prometheusremotewrite]
         {{- end }}
