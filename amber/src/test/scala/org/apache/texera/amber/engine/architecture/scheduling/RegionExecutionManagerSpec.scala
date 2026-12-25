@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
-import com.twitter.util.{Future, Time, Timer}
+import com.twitter.util.{Future, Time}
 import org.apache.pekko.actor.{ActorSystem, Cancellable, Props}
 import org.apache.pekko.pattern.AskTimeoutException
 import org.apache.pekko.testkit.TestKit
@@ -52,7 +52,7 @@ import org.apache.texera.amber.engine.architecture.scheduling.config.{
   WorkerConfig
 }
 import org.apache.texera.amber.engine.architecture.worker.statistics.WorkerState
-import org.apache.texera.amber.engine.common.{AmberRuntime, RecordingInlineTimer}
+import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -86,8 +86,8 @@ class RegionExecutionManagerSpec
   }
 
   // Stand-in backoff for the tests that care about the retry budget (how many attempts it buys)
-  // rather than about the waits themselves. The real backoff values are asserted separately with
-  // `RecordingInlineTimer`.
+  // rather than about the waits themselves. The real backoff values are asserted separately by
+  // recording delays through the test `PekkoActorService` with immediate execution.
   private val fastRetryBackoffMs: Long = 5L
 
   "RegionExecutionManager" should "send gracefulStop only after EndWorker succeeds" in {
@@ -393,7 +393,9 @@ class RegionExecutionManagerSpec
       coordinator.actorRefService,
       maxTerminationAttempts = 1,
       killRetryBaseBackoffMs = fastRetryBackoffMs,
-      terminationTimeoutMs = 50L
+      // Disable `.within` so failure comes from `gracefulStop`'s own timeout, not the attempt timer.
+      terminationTimeoutMs = Long.MaxValue,
+      gracefulStopTimeoutMs = 50L
     )
 
     try {
@@ -403,6 +405,7 @@ class RegionExecutionManagerSpec
       }
 
       assert(failure.getMessage.contains("could not be terminated after 1 attempt"))
+      assert(failure.getCause.isInstanceOf[AskTimeoutException])
       assert(!manager.isCompleted)
       assert(coordinator.actorRefService.hasActorRef(workerId))
       assert(rpcProbe.inputGateway.getAllControlChannels.exists(_.channelId == controlChannelId))
@@ -588,12 +591,10 @@ class RegionExecutionManagerSpec
 
   it should "give up after a single attempt when the budget is one" in {
     // A budget of one means no retries: the first failure is final, and nothing is ever handed to
-    // the retry timer.
-    val timer = new RecordingInlineTimer
+    // the scheduler.
     val fixture = createSingleRegionFixture(
       endWorkerResponse = _ => Some(transientEndWorkerFailure),
-      maxTerminationAttempts = 1,
-      killRetryTimer = Some(timer)
+      maxTerminationAttempts = 1
     )
 
     launchRegion(fixture.manager)
@@ -605,7 +606,7 @@ class RegionExecutionManagerSpec
     assert(failure.getMessage.contains("could not be terminated after 1 attempt"))
     assert(failure.getMessage.contains(fixture.workerId.toString))
     assert(fixture.rpcProbe.endWorkerCalls.size == 1)
-    assert(timer.recordedDelaysInMillis.isEmpty)
+    assert(fixture.scheduledOnceDelays().isEmpty)
   }
 
   it should "complete when EndWorker finally succeeds on the last permitted attempt" in {
@@ -671,16 +672,15 @@ class RegionExecutionManagerSpec
 
   it should "back off exponentially and stop once the retry budget is exhausted" in {
     // Pins what the defaults mean in practice: the manager asks for 200, then 400, then 800 ms,
-    // and makes 4 EndWorker attempts. Asserted through the timer rather than through
-    // `Utils.retry`'s own unit tests, so a wrong base or attempt count here is caught too.
-    // The inline timer runs each wait immediately, so this costs no wall-clock time.
-    val timer = new RecordingInlineTimer
+    // and makes 4 EndWorker attempts. Asserted through `actorService.scheduleOnce` rather than
+    // through `Utils.retry`'s own unit tests, so a wrong base, delay conversion, or attempt count
+    // here is caught too. Running scheduled callbacks immediately avoids wall-clock waits.
     Time.withCurrentTimeFrozen { _ =>
       val fixture = createSingleRegionFixture(
         endWorkerResponse = _ => Some(transientEndWorkerFailure),
-        killRetryTimer = Some(timer),
         // Disable the termination timeout for this frozen-time retry test.
-        terminationTimeoutMs = Long.MaxValue
+        terminationTimeoutMs = Long.MaxValue,
+        runScheduledImmediately = true
       )
 
       launchRegion(fixture.manager)
@@ -690,7 +690,7 @@ class RegionExecutionManagerSpec
 
       assert(failure.getMessage.contains("could not be terminated after 4 attempts"))
       assert(fixture.rpcProbe.endWorkerCalls.size == 4)
-      assert(timer.recordedDelaysInMillis == Seq(200L, 400L, 800L))
+      assert(fixture.scheduledOnceDelays() == Seq(200.millis, 400.millis, 800.millis))
     }
   }
 
@@ -698,15 +698,14 @@ class RegionExecutionManagerSpec
     // A region that terminates on attempt 2 must wait 200 ms once and stop there, rather than
     // walking the rest of the backoff.
     val attempts = new atomic.AtomicInteger(0)
-    val timer = new RecordingInlineTimer
     Time.withCurrentTimeFrozen { _ =>
       val fixture = createSingleRegionFixture(
         endWorkerResponse = _ =>
           if (attempts.incrementAndGet() == 1) Some(transientEndWorkerFailure)
           else Some(EmptyReturn()),
-        killRetryTimer = Some(timer),
         // Disable the termination timeout for this frozen-time retry test.
-        terminationTimeoutMs = Long.MaxValue
+        terminationTimeoutMs = Long.MaxValue,
+        runScheduledImmediately = true
       )
 
       launchRegion(fixture.manager)
@@ -714,7 +713,7 @@ class RegionExecutionManagerSpec
 
       assert(fixture.manager.isCompleted)
       assert(fixture.rpcProbe.endWorkerCalls.size == 2)
-      assert(timer.recordedDelaysInMillis == Seq(200L))
+      assert(fixture.scheduledOnceDelays() == Seq(200.millis))
     }
   }
 
@@ -809,17 +808,18 @@ class RegionExecutionManagerSpec
       actorRefService: PekkoActorRefMappingService,
       isOnCoordinatorThread: () => Boolean,
       runOnCoordinatorCount: () => Int,
-      scheduledOnceCancellables: () => Seq[Cancellable]
+      scheduledOnceCancellables: () => Seq[Cancellable],
+      scheduledOnceDelays: () => Seq[FiniteDuration]
   )
 
   private def createSingleRegionFixture(
       endWorkerResponse: WorkerRpcCall => Option[ControlReturn],
       maxTerminationAttempts: Int = RegionExecutionManager.DefaultMaxTerminationAttempts,
       killRetryBaseBackoffMs: Long = RegionExecutionManager.DefaultKillRetryBaseBackoffMs,
-      killRetryTimer: Option[Timer] = None,
       terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
       physicalOp: PhysicalOp = createSourceOp("test-op"),
-      ensureMounted: Set[String] => Unit = _ => ()
+      ensureMounted: Set[String] => Unit = _ => (),
+      runScheduledImmediately: Boolean = false
   ): SingleRegionFixture = {
     val workerId = createWorkerId(physicalOp)
     val region = createSingleWorkerRegion(1, physicalOp, workerId)
@@ -829,7 +829,7 @@ class RegionExecutionManagerSpec
     workflowExecution.initRegionExecution(region)
 
     val rpcProbe = new CoordinatorRpcProbe(endWorkerResponse)
-    val coordinator = createCoordinatorHarness()
+    val coordinator = createCoordinatorHarness(runScheduledImmediately = runScheduledImmediately)
     val workerRef = registerLiveWorker(coordinator.actorRefService, workerId)
 
     // Seed stale control channels to verify that successful termination removes them.
@@ -848,7 +848,6 @@ class RegionExecutionManagerSpec
       coordinator.actorRefService,
       maxTerminationAttempts,
       killRetryBaseBackoffMs,
-      killRetryTimer,
       terminationTimeoutMs = terminationTimeoutMs,
       ensureMounted = ensureMounted
     )
@@ -865,7 +864,8 @@ class RegionExecutionManagerSpec
       actorRefService = coordinator.actorRefService,
       isOnCoordinatorThread = coordinator.isOnCoordinatorThread,
       runOnCoordinatorCount = coordinator.runOnCoordinatorCount,
-      scheduledOnceCancellables = coordinator.scheduledOnceCancellables
+      scheduledOnceCancellables = coordinator.scheduledOnceCancellables,
+      scheduledOnceDelays = coordinator.scheduledOnceDelays
     )
   }
 

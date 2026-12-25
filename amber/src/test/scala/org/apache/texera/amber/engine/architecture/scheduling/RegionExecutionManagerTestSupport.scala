@@ -60,7 +60,7 @@ import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.util.VirtualIdentityUtils
 
 import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch}
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import scala.collection.mutable
 import scala.concurrent.duration.FiniteDuration
 import scala.jdk.CollectionConverters._
@@ -87,22 +87,37 @@ object RegionExecutionManagerTestSupport {
       actorRefService: PekkoActorRefMappingService,
       isOnCoordinatorThread: () => Boolean,
       runOnCoordinatorCount: () => Int,
-      scheduledOnceCancellables: () => Seq[Cancellable]
+      scheduledOnceCancellables: () => Seq[Cancellable],
+      scheduledOnceDelays: () => Seq[FiniteDuration]
   )
 
   private[scheduling] class RecordingPekkoActorService(
       id: ActorVirtualIdentity,
-      actorContext: ActorContext
+      actorContext: ActorContext,
+      runScheduledImmediately: Boolean = false
   ) extends PekkoActorService(id, actorContext) {
-    private val scheduled = new ConcurrentLinkedQueue[Cancellable]()
+    private val scheduled = new ConcurrentLinkedQueue[(FiniteDuration, Cancellable)]()
 
     override def scheduleOnce(delay: FiniteDuration, callable: () => Unit): Cancellable = {
-      val cancellable = super.scheduleOnce(delay, callable)
-      scheduled.add(cancellable)
-      cancellable
+      if (runScheduledImmediately) {
+        val cancelled = new AtomicBoolean(false)
+        val cancellable = new Cancellable {
+          override def cancel(): Boolean = cancelled.compareAndSet(false, true)
+          override def isCancelled: Boolean = cancelled.get()
+        }
+        scheduled.add((delay, cancellable))
+        callable()
+        cancellable
+      } else {
+        val cancellable = super.scheduleOnce(delay, callable)
+        scheduled.add((delay, cancellable))
+        cancellable
+      }
     }
 
-    def scheduledOnceCancellables: Seq[Cancellable] = scheduled.asScala.toSeq
+    def scheduledOnceCancellables: Seq[Cancellable] = scheduled.asScala.map(_._2).toSeq
+
+    def scheduledOnceDelays: Seq[FiniteDuration] = scheduled.asScala.map(_._1).toSeq
   }
 
   /**
@@ -203,11 +218,13 @@ object RegionExecutionManagerTestSupport {
   class CoordinatorHarness(
       servicesPromise: Promise[
         (RecordingPekkoActorService, PekkoActorRefMappingService, () => Boolean, () => Int)
-      ]
+      ],
+      runScheduledImmediately: Boolean = false
   ) extends WorkflowActor(None, COORDINATOR) {
     private val activeThread = new AtomicReference[Thread](null)
     private val callbackTurns = new AtomicInteger(0)
-    private val recordingActorService = new RecordingPekkoActorService(COORDINATOR, this.context)
+    private val recordingActorService =
+      new RecordingPekkoActorService(COORDINATOR, this.context, runScheduledImmediately)
     servicesPromise.setValue(
       (
         recordingActorService,
@@ -324,11 +341,13 @@ object RegionExecutionManagerTestSupport {
 trait RegionExecutionManagerTestSupport { self: TestKit =>
   import RegionExecutionManagerTestSupport._
 
-  protected def createCoordinatorHarness(): CoordinatorHarnessFixture = {
+  protected def createCoordinatorHarness(
+      runScheduledImmediately: Boolean = false
+  ): CoordinatorHarnessFixture = {
     val servicesPromise =
       Promise[(RecordingPekkoActorService, PekkoActorRefMappingService, () => Boolean, () => Int)]()
     val coordinatorRef =
-      system.actorOf(Props(new CoordinatorHarness(servicesPromise)))
+      system.actorOf(Props(new CoordinatorHarness(servicesPromise, runScheduledImmediately)))
     val (
       harnessActorService,
       harnessActorRefService,
@@ -342,7 +361,8 @@ trait RegionExecutionManagerTestSupport { self: TestKit =>
       actorRefService = harnessActorRefService,
       isOnCoordinatorThread = isOnCoordinatorThread,
       runOnCoordinatorCount = runOnCoordinatorCount,
-      scheduledOnceCancellables = () => harnessActorService.scheduledOnceCancellables
+      scheduledOnceCancellables = () => harnessActorService.scheduledOnceCancellables,
+      scheduledOnceDelays = () => harnessActorService.scheduledOnceDelays
     )
   }
 

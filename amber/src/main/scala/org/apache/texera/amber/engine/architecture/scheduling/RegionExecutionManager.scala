@@ -122,9 +122,6 @@ class RegionExecutionManager(
     // attempts, waiting `killRetryBaseBackoffMs` before the first retry and doubling after each.
     maxTerminationAttempts: Int = RegionExecutionManager.DefaultMaxTerminationAttempts,
     killRetryBaseBackoffMs: Long = RegionExecutionManager.DefaultKillRetryBaseBackoffMs,
-    // Optional custom timer for tests (e.g. `RecordingInlineTimer`); defaults to Pekko's shared
-    // scheduler via `actorService` so each region does not spawn its own timer thread.
-    killRetryTimer: Option[Timer] = None,
     terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
     gracefulStopTimeoutMs: Long = RegionExecutionManager.DefaultGracefulStopTimeoutMs,
     // Loop bookkeeping addresses (Loop Start logical op id -> its input
@@ -154,50 +151,36 @@ class RegionExecutionManager(
   // first's mount rather than repeat it or race past it, hence a shared future, not a flag.
   private val mountFutureRef: AtomicReference[Future[Unit]] = new AtomicReference(null)
 
-  // Schedules delayed tasks on Pekko's shared scheduler (or a test-supplied timer) and dispatches
-  // each callback onto the coordinator actor mailbox so termination retries and timeouts neither
-  // spawn a per-region timer thread nor touch coordinator state off-thread.
+  // Schedules delayed tasks on Pekko's shared scheduler and dispatches each callback onto the
+  // coordinator actor mailbox so termination retries and timeouts neither spawn a per-region
+  // timer thread nor touch coordinator state off-thread.
   private val coordinatorTimer: Timer = new Timer {
     private def toFiniteDelay(when: Time): FiniteDuration = {
       val delayNanos = (when - Time.now).inNanoseconds
       FiniteDuration(math.max(0L, delayNanos), TimeUnit.NANOSECONDS)
     }
 
-    private def dispatchOnCoordinator(
-        schedule: (() => Unit) => () => Unit
-    )(f: => Unit): TimerTask = {
+    override def scheduleOnce(when: Time)(f: => Unit): TimerTask = {
       val cancelled = new AtomicBoolean(false)
       val savedLocals = Local.save()
-      val cancelUnderlying = schedule(() =>
-        if (!cancelled.get()) {
-          actorService.self ! Coordinator.RunOnCoordinatorThread(() =>
-            if (!cancelled.get()) {
-              Local.let(savedLocals)(f)
-            }
-          )
-        }
+      val cancellable = actorService.scheduleOnce(
+        toFiniteDelay(when),
+        () =>
+          if (!cancelled.get()) {
+            actorService.self ! Coordinator.RunOnCoordinatorThread(() =>
+              if (!cancelled.get()) {
+                Local.let(savedLocals)(f)
+              }
+            )
+          }
       )
       new TimerTask {
         override def cancel(): Unit = {
           cancelled.set(true)
-          cancelUnderlying()
+          cancellable.cancel()
         }
       }
     }
-
-    override def scheduleOnce(when: Time)(f: => Unit): TimerTask =
-      killRetryTimer match {
-        case Some(timer) =>
-          dispatchOnCoordinator { task =>
-            val underlying = timer.schedule(when)(task())
-            () => underlying.cancel()
-          }(f)
-        case None =>
-          dispatchOnCoordinator { task =>
-            val cancellable = actorService.scheduleOnce(toFiniteDelay(when), task)
-            () => cancellable.cancel()
-          }(f)
-      }
 
     override def schedulePeriodically(when: Time, period: Duration)(f: => Unit): TimerTask =
       throw new UnsupportedOperationException("coordinatorTimer does not support periodic tasks")
