@@ -70,7 +70,7 @@ class CartesianProductOpDescSpec extends OperatorDescSpec {
     expectJvmExecutor(
       physical,
       "org.apache.texera.amber.operator.cartesianProduct.CartesianProductOpExec"
-    )
+    ) shouldBe empty
     assertDeclaredPorts(d, physical)
   }
 

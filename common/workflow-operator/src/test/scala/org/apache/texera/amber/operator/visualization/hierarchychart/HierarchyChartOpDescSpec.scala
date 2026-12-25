@@ -34,16 +34,6 @@ class HierarchyChartOpDescSpec
     opDesc = new HierarchyChartOpDesc()
   }
 
-  it should "generate a list of hierarchy sections in the python code" in {
-    val attributes = Array.fill(3)(new HierarchySection())
-    attributes(0).attributeName = "column_a"
-    attributes(1).attributeName = "column_b"
-    attributes(2).attributeName = "column_c"
-    opDesc.hierarchy = attributes.toList
-    opDesc.hierarchyChartType = HierarchyChartType.TREEMAP
-    opDesc.hierarchyChartType = HierarchyChartType.SUNBURSTCHART
-  }
-
   it should "throw AssertionError naming the Value Column when value is left empty" in {
     expectEmptyFieldError("value")(opDesc.manipulateTable())
   }

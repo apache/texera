@@ -36,8 +36,8 @@ import java.util.Base64
 
 /**
   * Covers the non-macro public surface of PythonTemplateBuilder that PythonTemplateBuilderSpec
-  * exercises only incidentally: factories, renderer mode constants, render normalization,
-  * concatenation operators, and require/throw preconditions.
+  * exercises only incidentally: factories, render normalization, concatenation operators, and
+  * require/throw preconditions.
   */
 class PythonTemplateBuilderApiSpec extends AnyFunSuite {
 
@@ -87,14 +87,6 @@ class PythonTemplateBuilderApiSpec extends AnyFunSuite {
     val rendered = pyb"x = $literal".encode
     assert(rendered == "x = $i")
     assert(!rendered.contains(decoderExpression("$i")))
-  }
-
-  // -------- RenderMode --------
-
-  test("RenderMode.Plain and RenderMode.Encode are distinct singletons") {
-    assert(Plain != Encode)
-    assert(Plain eq PythonTemplateBuilder.RenderMode.Plain)
-    assert(Encode eq PythonTemplateBuilder.RenderMode.Encode)
   }
 
   // -------- EncodableStringRenderer --------

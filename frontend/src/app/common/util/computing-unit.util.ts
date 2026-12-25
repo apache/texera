@@ -375,10 +375,6 @@ export const unitTypeMessageTemplate = {
     createTitle: "Connect to a Local Computing Unit",
     terminateTitle: "Disconnect from Local Computing Unit",
     terminateWarning: "", // no red warning
-    createSuccess: "Successfully connected to the local computing unit",
-    createFailure: "Failed to connect to the local computing unit",
-    terminateSuccess: "Disconnected from the local computing unit",
-    terminateFailure: "Failed to disconnect from the local computing unit",
     terminateTooltip: "Disconnect from this computing unit",
   },
   kubernetes: {
@@ -386,10 +382,6 @@ export const unitTypeMessageTemplate = {
     terminateTitle: "Terminate Computing Unit",
     terminateWarning:
       "<p style='color: #ff4d4f;'><strong>Warning:</strong> All execution results in this computing unit will be lost.</p>",
-    createSuccess: "Successfully created the Kubernetes computing unit",
-    createFailure: "Failed to create the Kubernetes computing unit",
-    terminateSuccess: "Terminated Kubernetes computing unit",
-    terminateFailure: "Failed to terminate Kubernetes computing unit",
     terminateTooltip: "Terminate this computing unit",
   },
 } as const;

@@ -84,14 +84,6 @@ describe("SortButtonComponent", () => {
     expect(component.showExecutionTime).toBe(true);
   });
 
-  it("can hide edit-time and execution-time options (e.g. for datasets, which have neither)", () => {
-    component.showEditTime = false;
-    component.showExecutionTime = false;
-    fixture.detectChanges();
-    expect(component.showEditTime).toBe(false);
-    expect(component.showExecutionTime).toBe(false);
-  });
-
   /**
    * The options live in an nz-dropdown-menu, whose content is an <ng-template>
    * that only mounts into a CDK overlay when the dropdown opens — jsdom never

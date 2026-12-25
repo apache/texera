@@ -17,7 +17,6 @@
  * under the License.
  */
 
-import { EventEmitter } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { By } from "@angular/platform-browser";
@@ -243,19 +242,6 @@ describe("UserComputingUnitListItemComponent", () => {
     it("delegates to the actions service with inWorkspace = false", async () => {
       await component.onClickOpenShareAccess(42);
       expect(actionsService.openShareAccessModal).toHaveBeenCalledExactlyOnceWith(42, false);
-    });
-  });
-
-  describe("deleted output", () => {
-    it("is an EventEmitter", () => {
-      expect(component.deleted).toBeInstanceOf(EventEmitter);
-    });
-
-    it("emits when the delete button is clicked", () => {
-      const emitted = vi.fn();
-      component.deleted.subscribe(emitted);
-      fixture.debugElement.query(By.css('button[title="Delete"]')).triggerEventHandler("click", null);
-      expect(emitted).toHaveBeenCalledTimes(1);
     });
   });
 

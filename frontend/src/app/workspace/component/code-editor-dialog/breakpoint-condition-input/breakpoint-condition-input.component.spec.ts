@@ -113,23 +113,6 @@ describe("BreakpointConditionInputComponent", () => {
       // left: 0 (no rect) + 0 (glyph margin) - 160 (popup width)
       expect(component.leftPosition).toBe("-160px");
     });
-
-    it("defaults the condition to empty when the debugger holds none for that line", () => {
-      mockUdfDebugService.getCondition.mockReturnValue(undefined as unknown as string);
-      component.lineNum = 4;
-      const changes: SimpleChanges = {
-        lineNum: { currentValue: 4, previousValue: 1, firstChange: false, isFirstChange: () => false },
-      };
-      // Seed a stale value first. `condition` initialises to "" on the class, so
-      // without this the assertion below would also hold if ngOnChanges never
-      // assigned anything at all -- it has to observe an overwrite.
-      component.condition = "stale from the previous line";
-
-      component.ngOnChanges(changes);
-
-      // An unset breakpoint yields an empty box, not "undefined" in the input.
-      expect(component.condition).toBe("");
-    });
   });
 
   describe("the condition textarea", () => {

@@ -20,13 +20,6 @@
 @use "../../section-style" as *;
 @use "../../button-style" as *;
 
-.subsection-grid-container {
-  min-width: 100%;
-  width: 100%;
-  min-height: 100%;
-  height: 100%;
-}
-
 .python-env-name {
   flex: 1 1 auto;
   min-width: 0;

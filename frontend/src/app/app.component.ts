@@ -21,11 +21,9 @@ import { Component } from "@angular/core";
 import { GuiConfigService } from "./common/service/gui-config.service";
 import { DeploymentVersionService } from "./common/service/deployment-version/deployment-version.service";
 import { Version } from "../environments/version";
-import { UntilDestroy } from "@ngneat/until-destroy";
 import { NzIconService } from "ng-zorro-antd/icon";
 import { MODEL_ICON, MODEL_ICON_SVG } from "./common/icon/model-icon";
 
-@UntilDestroy()
 @Component({
   selector: "texera-root",
   template: `

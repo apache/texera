@@ -182,9 +182,14 @@ export class ExecuteWorkflowService {
           case ExecutionState.Failed:
             // for failed state, backend will send an additional message after this status event.
             return undefined;
+          case ExecutionState.Queued:
+            // Handled as a WorkflowQueuedEvent, which carries the queue position.
+            return undefined;
           default:
             return { state: newState };
         }
+      case "WorkflowQueuedEvent":
+        return { state: ExecutionState.Queued, position: event.position };
       case "RecoveryStartedEvent":
         return { state: ExecutionState.Recovering };
       case "OperatorCurrentTuplesUpdateEvent":
@@ -516,6 +521,7 @@ export class ExecuteWorkflowService {
    */
   public isExecutionInFlight(state: ExecutionState = this.currentState.state): boolean {
     switch (state) {
+      case ExecutionState.Queued:
       case ExecutionState.Initializing:
       case ExecutionState.Running:
       case ExecutionState.Pausing:

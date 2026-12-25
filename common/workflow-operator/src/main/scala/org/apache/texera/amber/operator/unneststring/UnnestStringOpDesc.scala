@@ -21,7 +21,6 @@ package org.apache.texera.amber.operator.unneststring
 
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaInject
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.state.NoLoopVariable
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -41,7 +40,6 @@ import org.apache.texera.amber.operator.metadata.annotations.{
   UIWidget
 }
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 import java.util.regex.{Pattern, PatternSyntaxException}
 
@@ -76,18 +74,7 @@ class UnnestStringOpDesc extends FlatMapOpDesc with StandaloneCodeGenerator {
       workflowId: WorkflowIdentity,
       executionId: ExecutionIdentity
   ): PhysicalOp = {
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.unneststring.UnnestStringOpExec",
-          objectMapper.writeValueAsString(this)
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[UnnestStringOpExec])
       .withPropagateSchema(
         SchemaPropagationFunc(inputSchemas => {
           validateDelimiter()

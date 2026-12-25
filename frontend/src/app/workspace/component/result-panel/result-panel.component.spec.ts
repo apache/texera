@@ -180,7 +180,6 @@ describe("ResultPanelComponent", () => {
     it("hands the operator and the input switch to the console", () => {
       workflowActionService.addOperator(mockResultPredicate, mockPoint);
       component.width = DEFAULT_WIDTH;
-      highlightOnly(mockResultPredicate.operatorID);
       fixture.detectChanges();
 
       const console = fixture.debugElement.query(By.directive(ConsoleFrameComponent))
@@ -463,7 +462,6 @@ describe("ResultPanelComponent", () => {
   describe("persistence on unload", () => {
     it("writes the current panel dimensions to localStorage on window beforeunload", () => {
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
-      component.width = 640;
       component.height = 480;
 
       window.dispatchEvent(new Event("beforeunload"));
@@ -475,7 +473,6 @@ describe("ResultPanelComponent", () => {
       // If the container element has already been torn down, only the height is saved.
       vi.spyOn(document, "getElementById").mockReturnValue(null);
       const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
-      component.width = 640;
       component.height = 480;
 
       component.ngOnDestroy();
@@ -614,9 +611,6 @@ describe("ResultPanelComponent", () => {
         cb(0);
         return 1;
       });
-      component.width = DEFAULT_WIDTH;
-      component.returnPosition = { x: 0, y: 0 };
-      fixture.detectChanges();
 
       try {
         fire("#result-container", "cdkDragEnded", {

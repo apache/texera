@@ -414,6 +414,8 @@ describe("MenuComponent", () => {
       [ExecutionState.Running, ComputingUnitState.NoComputingUnit, true, false],
       [ExecutionState.Running, ComputingUnitState.Running, false, true],
       [ExecutionState.Running, ComputingUnitState.Running, true, false],
+      // Kill is the only way to remove a run from the queue.
+      [ExecutionState.Queued, ComputingUnitState.Running, true, false],
       [ExecutionState.Completed, ComputingUnitState.Running, false, true],
       [ExecutionState.Completed, ComputingUnitState.Running, true, true],
     ])(
@@ -667,6 +669,32 @@ describe("MenuComponent", () => {
 
       expect(seen).toEqual(cases.map(([, text]) => [text, "loading", true]));
       expect(runSpy).not.toHaveBeenCalled();
+    });
+
+    it("shows a run waiting in the queue with its place in line, and does not start another", () => {
+      connected();
+      const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({
+        state: ExecutionState.Queued,
+        position: 2,
+      });
+      component.executionState = ExecutionState.Queued;
+
+      const behavior = component.getRunButtonBehavior();
+      behavior.onClick();
+
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued #2", "clock-circle", true]);
+      expect(runSpy).not.toHaveBeenCalled();
+    });
+
+    it("shows a run waiting in the queue as 'Queued' once its place in line is gone", () => {
+      connected();
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({ state: ExecutionState.Uninitialized });
+      component.executionState = ExecutionState.Queued;
+
+      const behavior = component.getRunButtonBehavior();
+
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued", "clock-circle", true]);
     });
 
     it("falls back to 'Run' for a state the switch does not list", () => {

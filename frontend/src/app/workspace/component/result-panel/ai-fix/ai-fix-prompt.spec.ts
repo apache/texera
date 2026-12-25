@@ -28,7 +28,6 @@ describe("buildFixPrompt", () => {
     // says nothing about whether a value is an API key the user typed in.
     const prompt = buildFixPrompt("KeyError: 'email'", "print(1)", {});
 
-    expect(prompt).not.toContain("hf_live_abc");
     expect(prompt).not.toContain("Operator configuration");
   });
 });

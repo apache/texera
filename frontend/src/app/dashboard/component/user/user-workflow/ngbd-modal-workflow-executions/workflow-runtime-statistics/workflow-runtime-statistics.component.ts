@@ -18,7 +18,6 @@
  */
 
 import { Component, inject, OnInit } from "@angular/core";
-import { UntilDestroy } from "@ngneat/until-destroy";
 import { WorkflowRuntimeStatistics } from "../../../../../type/workflow-runtime-statistics";
 import * as Plotly from "plotly.js-basic-dist-min";
 import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
@@ -45,7 +44,6 @@ interface ChartData {
   name: string;
 }
 
-@UntilDestroy()
 @Component({
   selector: "texera-workflow-runtime-statistics",
   templateUrl: "./workflow-runtime-statistics.component.html",

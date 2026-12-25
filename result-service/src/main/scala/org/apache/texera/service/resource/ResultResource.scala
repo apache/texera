@@ -142,7 +142,10 @@ class ResultResource {
       .sortBy(result => (result.operatorId, result.portIndex))
   }
 
-  /** One page of an operator's result. `pageIndex` starts from 1. */
+  /**
+    * One page of an operator's result. `pageIndex` starts from 1. With `wholeMedia`, a page of one
+    * row, as Row Details reads, keeps its image, audio and video data URLs whole.
+    */
   @GET
   @Path("/executions/{eid}/operators/{operatorId}/pages")
   def getPage(
@@ -154,6 +157,7 @@ class ResultResource {
       @QueryParam("columnOffset") @DefaultValue("0") columnOffset: Int,
       @QueryParam("columnLimit") @DefaultValue("2147483647") columnLimit: Int,
       @QueryParam("columnSearch") @DefaultValue("") columnSearch: String,
+      @QueryParam("wholeMedia") @DefaultValue("false") wholeMedia: Boolean,
       @Auth user: SessionUser
   ): ResultPage = {
     requireReadable(eid, user)
@@ -162,6 +166,10 @@ class ResultResource {
       columnLimit < 0 || pageIndex.toLong * pageSize > Int.MaxValue
     ) {
       throw new BadRequestException("the page or column range is out of bounds")
+    }
+    // Media kept whole is held in memory until the page is sent, so it is one row's at most.
+    if (wholeMedia && pageSize != 1) {
+      throw new BadRequestException("only a page of one row can keep its media whole")
     }
 
     val result = storedResult(eid, operatorId, port)
@@ -175,10 +183,15 @@ class ResultResource {
     // push sends it. A result with no recorded output mode is not treated as a visualization.
     val visualization = result.outputMode.contains(OutputModeEnum.SINGLE_SNAPSHOT)
     // Convert one row at a time, so building a page keeps at most one decoded row in memory. The
-    // JSON keeps only a preview of each long value, except in a visualization.
+    // JSON keeps only a preview of each long value, except in a visualization, and for a media
+    // data URL when the page's one row is asked for with its media whole.
     val table = document
       .getRange(from, from + pageSize, Some(columns))
-      .map(row => TupleUtils.convertTuplesToJson(List(row), visualization).head)
+      .map(row =>
+        TupleUtils
+          .convertTuplesToJson(List(row), visualization, keepMediaDataUrls = wholeMedia)
+          .head
+      )
       .toList
     ResultPage(
       table,

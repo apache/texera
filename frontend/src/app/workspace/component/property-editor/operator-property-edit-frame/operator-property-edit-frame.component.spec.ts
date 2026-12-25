@@ -555,11 +555,7 @@ describe("OperatorPropertyEditFrameComponent", () => {
   });
 
   it("should return a task preview for HuggingFace operator with a known task", () => {
-    workflowActionService.addOperator(mockHuggingFacePredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, mockHuggingFacePredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("text-generation", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("text");
@@ -567,15 +563,7 @@ describe("OperatorPropertyEditFrameComponent", () => {
   });
 
   it("should return a fallback preview for HuggingFace operator with an unknown task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "some-unknown-task", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("some-unknown-task", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("text");
@@ -583,57 +571,28 @@ describe("OperatorPropertyEditFrameComponent", () => {
   });
 
   it("should return image kind preview for image-classification task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "image-classification", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("image-classification", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("image");
   });
 
   it("should return audio kind preview for text-to-speech task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "text-to-speech", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("text-to-speech", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("audio");
   });
 
   it("should return video kind preview for text-to-video task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "text-to-video", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("text-to-video", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("video");
   });
 
   it("should return null preview when HuggingFace task is empty", () => {
-    const hfPredicate = { ...cloneDeep(mockHuggingFacePredicate), operatorProperties: { task: "", modelId: "" } };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("", "");
     expect(component.huggingFaceTaskPreview).toBeNull();
   });
 
@@ -647,13 +606,14 @@ describe("OperatorPropertyEditFrameComponent", () => {
 
   let hfOperatorCounter = 0;
 
-  function initHfOperator(task: string): void {
+  /** Adds a Hugging Face operator and opens it; an empty `modelId` means no model is picked for its task yet. */
+  function initHfOperator(task: string, modelId = "org/model"): void {
     currentTask = task;
     hfOperatorCounter++;
     const pred = {
       ...cloneDeep(mockHuggingFacePredicate),
       operatorID: `hf-test-${hfOperatorCounter}`,
-      operatorProperties: { task, modelId: "org/model" },
+      operatorProperties: { task, modelId },
     };
     workflowActionService.addOperator(pred, mockPoint);
     component.ngOnChanges({
@@ -889,30 +849,14 @@ describe("OperatorPropertyEditFrameComponent", () => {
   // ── HuggingFace task preview additional tests ──
 
   it("should return image kind preview for visual-question-answering task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "visual-question-answering", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("visual-question-answering", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("image");
   });
 
   it("should return text kind preview for question-answering task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "question-answering", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("question-answering", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("text");
@@ -1076,87 +1020,43 @@ describe("OperatorPropertyEditFrameComponent", () => {
   // ── Additional task preview tests ──
 
   it("should return audio kind preview for automatic-speech-recognition task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "automatic-speech-recognition", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("automatic-speech-recognition", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("audio");
   });
 
   it("should return image kind preview for image-to-image task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "image-to-image", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("image-to-image", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.kind).toBe("image");
   });
 
   it("should return null huggingFaceTaskPreview when operator is deleted", () => {
-    workflowActionService.addOperator(mockHuggingFacePredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, mockHuggingFacePredicate.operatorID, true),
-    });
-    fixture.detectChanges();
-    workflowActionService.deleteOperator(mockHuggingFacePredicate.operatorID);
+    initHfOperator("text-generation", "");
+    workflowActionService.deleteOperator(component.currentOperatorId!);
     expect(component.huggingFaceTaskPreview).toBeNull();
   });
 
   // ── formatTaskTitle via fallback preview ──
 
   it("should title-case multi-segment unknown task in fallback preview", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "my-custom-pipeline", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("my-custom-pipeline", "");
     const preview = component.huggingFaceTaskPreview;
     expect(preview).toBeTruthy();
     expect(preview!.title).toBe("My Custom Pipeline");
   });
 
   it("should title-case single-word unknown task in fallback preview", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "embeddings", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("embeddings", "");
     expect(component.huggingFaceTaskPreview!.title).toBe("Embeddings");
   });
 
   // ── Task preview content validation ──
 
   it("should include assetSrc and pills in image-classification preview", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "image-classification", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("image-classification", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.assetSrc).toBe("assets/sample-image.png");
     expect(preview.pills).toEqual(["parkour", "cityscape", "action"]);
@@ -1165,11 +1065,7 @@ describe("OperatorPropertyEditFrameComponent", () => {
   });
 
   it("should include outputBody in text-generation preview", () => {
-    workflowActionService.addOperator(mockHuggingFacePredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, mockHuggingFacePredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("text-generation", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.outputBody).toBeDefined();
     expect(preview.body).toBeDefined();
@@ -1178,261 +1074,109 @@ describe("OperatorPropertyEditFrameComponent", () => {
   });
 
   it("should return video kind preview for image-to-video task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "image-to-video", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("image-to-video", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.kind).toBe("video");
     expect(preview.assetSrc).toBe("assets/sample-video.mp4");
   });
 
   it("should return text kind preview for zero-shot-classification task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "zero-shot-classification", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("zero-shot-classification", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.kind).toBe("text");
     expect(preview.pills).toEqual(["business", "operations", "support"]);
   });
 
   it("should return text kind preview for fill-mask task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "fill-mask", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("fill-mask", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.kind).toBe("text");
     expect(preview.pills).toEqual(["city", "day", "crowd"]);
   });
 
   it("should return image kind preview for object-detection task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "object-detection", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("object-detection", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.kind).toBe("image");
     expect(preview.pills).toEqual(["person", "building", "sky"]);
   });
 
   it("should return image kind preview for text-to-image task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "text-to-image", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("text-to-image", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("image");
   });
 
   it("should return text kind preview for text-classification task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "text-classification", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("text-classification", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.kind).toBe("text");
     expect(preview.pills).toEqual(["positive", "announcement"]);
   });
 
   it("should return text kind preview for token-classification task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "token-classification", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("token-classification", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("text");
   });
 
   it("should return text kind preview for table-question-answering task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "table-question-answering", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("table-question-answering", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("text");
   });
 
   it("should return text kind preview for feature-extraction task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "feature-extraction", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("feature-extraction", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("text");
   });
 
   it("should return image kind preview for image-segmentation task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "image-segmentation", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("image-segmentation", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("image");
   });
 
   it("should return image kind preview for image-to-text task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "image-to-text", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("image-to-text", "");
     const preview = component.huggingFaceTaskPreview!;
     expect(preview.kind).toBe("image");
     expect(preview.outputBody).toBeDefined();
   });
 
   it("should return image kind preview for document-question-answering task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "document-question-answering", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("document-question-answering", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("image");
   });
 
   it("should return image kind preview for zero-shot-image-classification task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "zero-shot-image-classification", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("zero-shot-image-classification", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("image");
   });
 
   it("should return image kind preview for image-text-to-text task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "image-text-to-text", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("image-text-to-text", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("image");
   });
 
   it("should return text kind preview for sentence-similarity task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "sentence-similarity", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("sentence-similarity", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("text");
   });
 
   it("should return text kind preview for text-ranking task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "text-ranking", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("text-ranking", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("text");
   });
 
   it("should return text kind preview for translation task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "translation", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("translation", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("text");
   });
 
   it("should return text kind preview for summarization task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "summarization", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("summarization", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("text");
   });
 
   it("should return audio kind preview for audio-classification task", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "audio-classification", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("audio-classification", "");
     expect(component.huggingFaceTaskPreview!.kind).toBe("audio");
   });
 
@@ -1639,15 +1383,7 @@ describe("OperatorPropertyEditFrameComponent", () => {
   // ── Null / undefined preview edge cases ──
 
   it("should return null preview when task is whitespace-only", () => {
-    const hfPredicate = {
-      ...cloneDeep(mockHuggingFacePredicate),
-      operatorProperties: { task: "   ", modelId: "" },
-    };
-    workflowActionService.addOperator(hfPredicate, mockPoint);
-    component.ngOnChanges({
-      currentOperatorId: new SimpleChange(undefined, hfPredicate.operatorID, true),
-    });
-    fixture.detectChanges();
+    initHfOperator("   ", "");
     expect(component.huggingFaceTaskPreview).toBeNull();
   });
 

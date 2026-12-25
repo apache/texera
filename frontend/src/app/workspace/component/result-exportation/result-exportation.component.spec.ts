@@ -94,7 +94,7 @@ async function mountResultExportation(modalData: object, options: MountOptions =
     imports: [ResultExportationComponent],
     providers: [
       { provide: NZ_MODAL_DATA, useValue: modalData },
-      { provide: NzModalRef, useValue: { close: modalClose, getConfig: () => ({}) } },
+      { provide: NzModalRef, useValue: { close: modalClose } },
       { provide: NzModalService, useValue: { create: modalCreate } },
       {
         provide: WorkflowResultExportService,
@@ -111,7 +111,6 @@ async function mountResultExportation(modalData: object, options: MountOptions =
         provide: WorkflowActionService,
         useValue: {
           getTexeraGraph: vi.fn().mockReturnValue({
-            getAllOperators: vi.fn().mockReturnValue(allOperatorIds.map(operatorID => ({ operatorID }))),
             getAllOperatorIDs: vi.fn().mockReturnValue(allOperatorIds),
           }),
           getJointGraphWrapper: vi
@@ -141,7 +140,6 @@ function setAllOperators(ids: string[]): void {
     getTexeraGraph: ReturnType<typeof vi.fn>;
   };
   graph.getTexeraGraph.mockReturnValue({
-    getAllOperators: () => ids.map(id => ({ operatorID: id })),
     getAllOperatorIDs: () => ids,
   });
 }
@@ -257,7 +255,7 @@ describe("ResultExportationComponent", () => {
 
   describe("operator-id resolution and downloadability getters (menu source)", () => {
     // Reconfigure the graph mock so the "menu" branch of getOperatorIdsToCheck
-    // returns concrete operator IDs (drives the `.getAllOperators().map(op => op.operatorID)` branch).
+    // returns concrete operator IDs (drives the `getAllOperatorIDs()` call).
 
     it("exportableOperatorIds maps all operators and filters out restricted ones", () => {
       setAllOperators(["op-a", "op-b", "op-c"]);
@@ -364,7 +362,6 @@ describe("ResultExportationComponent", () => {
 
     it("reports table output when every operator with a result is a table", () => {
       setAllOperators(["t1", "t2"]);
-      setDownloadability(component);
       outputTypes({
         t1: flags({ isTableOutput: true }),
         t2: flags({ isTableOutput: true }),
@@ -543,10 +540,8 @@ describe("ResultExportationComponent", () => {
     it("renders the dataset destination with its list and create button", () => {
       setupRender(["op-a"], {}, { destination: "dataset" });
 
-      // the dataset search input drives the (input) handler
       const search = fixture.debugElement.query(By.css("input[name='datasetName']"));
       expect(search).toBeTruthy();
-      search.triggerEventHandler("input", { target: { value: "" } });
 
       // The nz-auto-option list the *ngFor drives is bound to
       // `filteredUserAccessibleDatasets`; assert the component fed it exactly the
@@ -575,7 +570,6 @@ describe("ResultExportationComponent", () => {
       expect(select).toBeTruthy();
 
       select.triggerEventHandler("ngModelChange", "arrow");
-      fixture.detectChanges();
 
       expect(component.exportType).toBe("arrow");
       // The destination select is bound to a different field and must be untouched.
@@ -607,7 +601,6 @@ describe("ResultExportationComponent", () => {
       expect(filename).toBeTruthy();
 
       filename.triggerEventHandler("ngModelChange", "blob.bin");
-      fixture.detectChanges();
 
       expect(component.inputFileName).toBe("blob.bin");
       // The dataset-name input is the other text field bound in this template.
@@ -645,8 +638,6 @@ describe("ResultExportationComponent", () => {
 
     it("prints each option's dataset id, and prints nothing for a dataset that has none", () => {
       const pending = makeDataset(undefined, "pending");
-      setAllOperators(["op-a"]);
-      setDownloadability(component);
       component.destination = "dataset";
       // An empty search box copies the full WRITE list through, id-less datasets included.
       component.userAccessibleDatasets = [writeDataset, pending];
@@ -664,8 +655,6 @@ describe("ResultExportationComponent", () => {
 
     it("narrows the dataset options to the typed search text and labels each option by its name", () => {
       const other = makeDataset(7, "other");
-      setAllOperators(["op-a"]);
-      setDownloadability(component);
       component.destination = "dataset";
       // Two accessible datasets, so the filtered list and the full list can actually differ.
       component.userAccessibleDatasets = [writeDataset, other];
@@ -680,7 +669,6 @@ describe("ResultExportationComponent", () => {
       search.nativeElement.value = "writ";
       component.inputDatasetName = "writ";
       search.nativeElement.dispatchEvent(new Event("input"));
-      fixture.detectChanges();
 
       // Typing narrowed the list, which only happens if the handler is wired to `input`.
       expect(component.filteredUserAccessibleDatasets.map(dataset => dataset.dataset.name)).toEqual(["writable"]);

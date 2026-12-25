@@ -22,6 +22,8 @@ import { useSyncExternalStore } from "react";
 /** Authenticated user parsed from the JWT access token. */
 export interface Session {
   name: string;
+  /** The role, as UserRoleEnum names it in the backend, such as REGULAR or ADMIN. */
+  role: string;
   /** Expiration timestamp in epoch milliseconds. */
   expiresAt: number;
 }
@@ -35,6 +37,16 @@ const maxTimerDelay = 2 ** 31 - 1;
 /** Returns the current session or null. Updates when another tab signs in or out and when the token expires. */
 export function useSession(): Session | null {
   return useSyncExternalStore(subscribe, getSession);
+}
+
+/** Whether the user is an administrator, who may open the pages under /admin. */
+export function isAdmin(session: Session | null): boolean {
+  return session?.role === "ADMIN";
+}
+
+/** The address of Angular's login page. After the sign-in, it opens returnUrl, the address of an Angular page. */
+export function loginUrl(returnUrl: string): string {
+  return `/login?${new URLSearchParams({ returnUrl })}`;
 }
 
 function subscribe(onChange: () => void): () => void {
@@ -65,7 +77,8 @@ function subscribe(onChange: () => void): () => void {
 // Cache the parsed session per raw token so useSyncExternalStore gets a stable reference.
 let lastRead: { token: string | null; session: Session | null } = { token: null, session: null };
 
-function getSession(): Session | null {
+/** Returns the current session or null, for code outside a component, such as a route's beforeLoad. */
+export function getSession(): Session | null {
   const token = localStorage.getItem(tokenKey);
   if (token !== lastRead.token) lastRead = { token, session: token === null ? null : readToken(token) };
   const { session } = lastRead;
@@ -78,10 +91,10 @@ function readToken(token: string): Session | null {
     const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
     const bytes = Uint8Array.from(atob(payload), char => char.charCodeAt(0));
     const { sub, email, role, exp } = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
-    if (typeof sub !== "string" || typeof exp !== "number") return null;
+    if (typeof sub !== "string" || typeof role !== "string" || typeof exp !== "number") return null;
     // Treat incomplete (missing email) or INACTIVE accounts as signed out, matching Angular AuthService.
     if (!email || role === "INACTIVE") return null;
-    return { name: sub, expiresAt: exp * 1000 };
+    return { name: sub, role, expiresAt: exp * 1000 };
   } catch {
     return null;
   }

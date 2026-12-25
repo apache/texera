@@ -606,19 +606,20 @@ class ComputingUnitManagingResourceSpec extends DatabaseFlatSpec() {
   // Spelled out rather than taken from EnvironmentalVariable, so changing the name the constant
   // holds (the one application.conf reads) fails here.
   private val stateCleanup = "WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS"
+  private val concurrentExecutions = "WEB_SERVER_MAX_CONCURRENT_EXECUTIONS"
 
   "optionalComputingUnitEnv" should "forward every override that is set" in {
-    val set = Map(payloadSize -> "2048", stateCleanup -> "3600")
+    val set = Map(payloadSize -> "2048", stateCleanup -> "3600", concurrentExecutions -> "4")
     ComputingUnitManagingResource.optionalComputingUnitEnv(set.get) shouldBe set
   }
 
   // HOCON refuses " 2048" as an int, and the unit then dies at startup naming nothing.
   it should "trim what it forwards" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some(" 2048\n")) shouldBe
-      Map(payloadSize -> "2048", stateCleanup -> "2048")
+      Map(payloadSize -> "2048", stateCleanup -> "2048", concurrentExecutions -> "2048")
   }
 
-  // application.conf defaults both; forwarding "" would override a default with a value HOCON
+  // application.conf defaults each; forwarding "" would override a default with a value HOCON
   // cannot read as an int.
   it should "forward nothing when unset or blank" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => None) shouldBe empty

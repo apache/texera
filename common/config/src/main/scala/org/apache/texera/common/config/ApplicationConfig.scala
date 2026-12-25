@@ -109,6 +109,7 @@ object ApplicationConfig {
     getConfSource.getInt("web-server.max-workflow-websocket-request-payload-size-kb")
   val experimentalFrontendEnabled: Boolean =
     getConfSource.getBoolean("web-server.experimental-frontend-enabled")
+  val maxConcurrentExecutions: Int = getConfSource.getInt("web-server.max-concurrent-executions")
 
   // AI Assistant
   val aiAssistantConfig: Option[Config] =
