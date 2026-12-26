@@ -20,7 +20,15 @@
 package org.apache.texera.amber.engine.architecture.worker.promisehandlers
 
 import com.twitter.util.{Await, Duration, Future}
+import org.apache.texera.amber.core.tuple.{
+  AttributeType,
+  FinalizeExecutor,
+  Schema,
+  Tuple,
+  TupleLike
+}
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
+import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   AsyncRPCContext,
   EmptyRequest
@@ -38,10 +46,11 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
 }
 import org.apache.texera.amber.engine.architecture.worker.{
   DataProcessor,
-  DataProcessorRPCHandlerInitializer
+  DataProcessorRPCHandlerInitializer,
+  UserPause
 }
 import org.apache.texera.amber.engine.common.actormessage.Backpressure
-import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
+import org.apache.texera.amber.engine.common.ambermessage.{DataFrame, WorkflowFIFOMessage}
 import org.apache.texera.amber.engine.common.rpc.AsyncRPCClient.ControlInvocation
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.scalatest.flatspec.AnyFlatSpec
@@ -69,11 +78,21 @@ class EndHandlerSpec extends AnyFlatSpec {
 
   private def await[T](future: Future[T]): T = Await.result(future, awaitTimeout)
 
-  private def assertEndWorkerFails(handler: DataProcessorRPCHandlerInitializer): Unit = {
+  private def assertEndWorkerFails(handler: DataProcessorRPCHandlerInitializer): String = {
     val exception = intercept[IllegalStateException] {
       await(handler.endWorker(EmptyRequest(), rpcContext))
     }
-    assert(exception.getMessage == "worker still has unprocessed messages")
+    val message = exception.getMessage
+    assert(message.startsWith("worker still has unprocessed messages: "))
+    message
+  }
+
+  private def assertEndWorkerFails(
+      handler: DataProcessorRPCHandlerInitializer,
+      reason: String
+  ): Unit = {
+    val message = assertEndWorkerFails(handler)
+    assert(message.contains(reason))
   }
 
   private def queueWithFifoControlMessage(): LinkedBlockingQueue[DPInputQueueElement] = {
@@ -176,5 +195,137 @@ class EndHandlerSpec extends AnyFlatSpec {
 
     assertEndWorkerFails(handler)
     assert(queue.size() == 1)
+  }
+
+  /**
+    * The DP thread moves the whole arrival queue into per-channel FIFO queues before it processes
+    * anything, and it picks a queued control message ahead of the rest of an unfinished batch, so
+    * when `EndWorker` runs, data can still sit in a data channel or be half processed while the
+    * arrival queue is empty. Control channels are not inspected: a reply to one of this worker's
+    * own requests can legitimately sit behind `EndWorker` there, as the control-channel reply test
+    * below shows.
+    */
+  private val upstreamWorkerId = ActorVirtualIdentity("Worker:WF1-test-upstream-main-0")
+  private val dataChannelId = ChannelIdentity(upstreamWorkerId, workerId, isControl = false)
+  private val schema = Schema().add("field1", AttributeType.INTEGER)
+
+  private def tuple(value: Int): Tuple = TupleLike(value).enforceSchema(schema)
+
+  private def dataMessage(seq: Long): WorkflowFIFOMessage =
+    WorkflowFIFOMessage(dataChannelId, seq, DataFrame(Array(tuple(seq.toInt))))
+
+  private def handlerWithEmptyArrivalQueue(): DataProcessorRPCHandlerInitializer =
+    createEndHandlerForQueue(new LinkedBlockingQueue[DPInputQueueElement]())
+
+  it should "fail when data is queued in a data channel and the arrival queue is empty" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    handler.dp.inputGateway.getChannel(dataChannelId).acceptMessage(dataMessage(0))
+    assert(handler.dp.inputManager.inputMessageQueue.isEmpty)
+
+    assertEndWorkerFails(handler, "queued in data channel")
+  }
+
+  it should "fail when data is stashed out of order in a data channel" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    val channel = handler.dp.inputGateway.getChannel(dataChannelId)
+    // seq 1 arrives while seq 0 is missing, so it is stashed rather than queued.
+    channel.acceptMessage(dataMessage(1))
+    assert(!channel.hasMessage)
+
+    assertEndWorkerFails(handler, "stashed out of order")
+  }
+
+  it should "fail when data is queued in a paused data channel" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    val channel = handler.dp.inputGateway.getChannel(dataChannelId)
+    channel.acceptMessage(dataMessage(0))
+    handler.dp.pauseManager.pause(UserPause)
+    assert(!channel.isEnabled)
+
+    assertEndWorkerFails(handler, "(paused)")
+  }
+
+  it should "fail while an input batch is half consumed" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    // What processDataPayload does with a two-tuple frame before it yields to a control message.
+    handler.dp.inputManager.initBatch(dataChannelId, Array(tuple(0), tuple(1)))
+    handler.dp.inputManager.getNextTuple
+    assert(handler.dp.inputManager.hasUnfinishedInput)
+
+    assertEndWorkerFails(handler, "unfinished input batch")
+  }
+
+  it should "fail while output is unfinished" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    val outputIterator = handler.dp.outputManager.outputIterator
+    outputIterator.setTupleOutput(
+      Iterator[(TupleLike, Option[PortIdentity])]((TupleLike(0), None), (TupleLike(1), None))
+    )
+    outputIterator.next()
+    assert(handler.dp.outputManager.hasUnfinishedOutput)
+
+    assertEndWorkerFails(handler, "unfinished output")
+  }
+
+  it should "reply successfully when a data channel exists but is empty" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    val channel = handler.dp.inputGateway.getChannel(dataChannelId)
+    channel.acceptMessage(dataMessage(0))
+    channel.take
+
+    assert(await(handler.endWorker(EmptyRequest(), rpcContext)) == EmptyReturn())
+  }
+
+  it should "reply successfully when a coordinator reply is queued in the control channel" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    val dataChannel = handler.dp.inputGateway.getChannel(dataChannelId)
+    dataChannel.acceptMessage(dataMessage(0))
+    dataChannel.take
+    val controlChannelId = ChannelIdentity(rpcContext.sender, workerId, isControl = true)
+    val controlChannel = handler.dp.inputGateway.getChannel(controlChannelId)
+    controlChannel.acceptMessage(
+      WorkflowFIFOMessage(controlChannelId, 0, ReturnInvocation(3, EmptyReturn()))
+    )
+
+    assert(await(handler.endWorker(EmptyRequest(), rpcContext)) == EmptyReturn())
+    assert(controlChannel.hasMessage)
+  }
+
+  it should "leave queued data in place when it fails" in {
+    val handler = handlerWithEmptyArrivalQueue()
+    val channel = handler.dp.inputGateway.getChannel(dataChannelId)
+    val message = dataMessage(0)
+    channel.acceptMessage(message)
+
+    assertEndWorkerFails(handler, "queued in data channel")
+    assert(channel.hasMessage)
+    assert(channel.take eq message)
+    assert(!channel.hasMessage)
+  }
+
+  private def handlerWithOnlyFinalizeExecutor(): DataProcessorRPCHandlerInitializer = {
+    val handler = handlerWithEmptyArrivalQueue()
+    val output = handler.dp.outputManager
+    assert(output.isMissingOutputPort)
+    output.finalizeOutput()
+    assert(output.outputIterator.queue.toList == List((FinalizeExecutor(), None)))
+    handler
+  }
+
+  it should "reply successfully when a paused worker holds only `FinalizeExecutor`" in {
+    val handler = handlerWithOnlyFinalizeExecutor()
+    val dp = handler.dp
+    dp.pauseManager.pause(UserPause)
+    assert(dp.outputManager.hasUnfinishedOutput && dp.pauseManager.isPaused)
+
+    assert(await(handler.endWorker(EmptyRequest(), rpcContext)) == EmptyReturn())
+  }
+
+  it should "fail while it holds only `FinalizeExecutor` and is not paused" in {
+    val handler = handlerWithOnlyFinalizeExecutor()
+    val dp = handler.dp
+    assert(dp.outputManager.hasUnfinishedOutput && !dp.pauseManager.isPaused)
+
+    assertEndWorkerFails(handler, "unfinished output")
   }
 }

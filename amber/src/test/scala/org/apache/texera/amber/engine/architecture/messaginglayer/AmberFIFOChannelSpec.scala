@@ -200,4 +200,38 @@ class AmberFIFOChannelSpec extends AnyFlatSpec {
     ch.setPortId(PortIdentity(7))
     assert(ch.getPortId == PortIdentity(7))
   }
+
+  // ---------------------------------------------------------------------------
+  // hasPendingMessage
+  // ---------------------------------------------------------------------------
+
+  "AmberFIFOChannel.hasPendingMessage" should "be false for an empty channel" in {
+    val ch = new AmberFIFOChannel(cid)
+    assert(!ch.hasPendingMessage)
+  }
+
+  it should "be true while a message is queued, whether or not the channel is enabled" in {
+    val ch = new AmberFIFOChannel(cid)
+    ch.acceptMessage(msg(0L))
+    assert(ch.hasPendingMessage)
+    ch.enable(false)
+    assert(ch.hasPendingMessage)
+  }
+
+  it should "be true while a message is only stashed ahead of a gap" in {
+    val ch = new AmberFIFOChannel(cid)
+    ch.acceptMessage(msg(1L))
+    assert(!ch.hasMessage, "seq 1 must stay stashed while seq 0 is missing")
+    assert(ch.hasPendingMessage)
+  }
+
+  it should "be false again once the gap is filled and the queue is taken" in {
+    val ch = new AmberFIFOChannel(cid)
+    ch.acceptMessage(msg(1L))
+    ch.acceptMessage(msg(0L))
+    assert(ch.hasPendingMessage)
+    ch.take
+    ch.take
+    assert(!ch.hasPendingMessage)
+  }
 }
