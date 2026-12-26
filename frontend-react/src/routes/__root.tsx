@@ -17,14 +17,42 @@
  * under the License.
  */
 
-import { createRootRouteWithContext, Link } from "@tanstack/react-router";
+import { createRootRouteWithContext, type ErrorComponentProps, Link, Outlet } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Toaster } from "@/components/ui/sonner";
+import { loadGuiConfig } from "@/lib/gui-config";
+import { loadPublicSettings, usePublicSettings } from "@/lib/public-settings";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
+  // Every page waits for the configuration, as the Angular app does before it starts, and for the public
+  // settings, so that what they turn on or off does not change after the page shows.
+  loader: async ({ context: { queryClient } }) => {
+    await Promise.all([loadGuiConfig(queryClient), loadPublicSettings(queryClient)]);
+  },
+  component: Root,
   notFoundComponent: NotFoundPage,
+  errorComponent: ErrorPage,
 });
+
+/** What every page has: the favicon of the public settings, and the toasts that a page raises with toast(). */
+function Root() {
+  const { favicon } = usePublicSettings();
+  return (
+    <>
+      {/* React puts this element in the head of the document. */}
+      {favicon && (
+        <link
+          rel="icon"
+          href={favicon}
+        />
+      )}
+      <Outlet />
+      <Toaster position="top-center" />
+    </>
+  );
+}
 
 function NotFoundPage() {
   return (
@@ -46,6 +74,24 @@ function NotFoundPage() {
             </Link>
             .
           </p>
+        </CardContent>
+      </Card>
+    </CenteredPage>
+  );
+}
+
+function ErrorPage({ error }: ErrorComponentProps) {
+  return (
+    <CenteredPage>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h1>Texera</h1>
+          </CardTitle>
+          <CardDescription>This page could not be loaded.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <p>{error instanceof Error ? error.message : String(error)}</p>
         </CardContent>
       </Card>
     </CenteredPage>

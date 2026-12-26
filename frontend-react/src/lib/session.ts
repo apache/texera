@@ -44,9 +44,22 @@ export function isAdmin(session: Session | null): boolean {
   return session?.role === "ADMIN";
 }
 
+/**
+ * Signs the user out of both frontends by removing the token they share. Open another page after it, as api.ts does:
+ * in this tab, useSession() does not hear of it.
+ */
+export function signOut(): void {
+  localStorage.removeItem(tokenKey);
+}
+
 /** The address of Angular's login page. After the sign-in, it opens returnUrl, the address of an Angular page. */
 export function loginUrl(returnUrl: string): string {
   return `/login?${new URLSearchParams({ returnUrl })}`;
+}
+
+/** The token to send to the backend: the signed-in user's, or null when nobody is signed in or it has expired. */
+export function getAccessToken(): string | null {
+  return getSession() === null ? null : localStorage.getItem(tokenKey);
 }
 
 function subscribe(onChange: () => void): () => void {
