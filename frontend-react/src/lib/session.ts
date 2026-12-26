@@ -52,9 +52,12 @@ export function signOut(): void {
   localStorage.removeItem(tokenKey);
 }
 
-/** The address of Angular's login page. After the sign-in, it opens returnUrl, the address of an Angular page. */
+/**
+ * The address of Angular's login page. After the sign-in, it opens returnUrl, the address of an Angular page. From the
+ * start page, "/", it opens the workflows page, as Angular does.
+ */
 export function loginUrl(returnUrl: string): string {
-  return `/login?${new URLSearchParams({ returnUrl })}`;
+  return returnUrl === "/" ? "/login" : `/login?${new URLSearchParams({ returnUrl })}`;
 }
 
 /** The token to send to the backend: the signed-in user's, or null when nobody is signed in or it has expired. */

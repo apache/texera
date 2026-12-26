@@ -35,10 +35,10 @@ describe("api", () => {
     expect(await api.get("/dataset/list")).toEqual([{ name: "Iris" }]);
   });
 
-  it("returns undefined for an answer without a body", async () => {
+  it("returns null for an answer without a body", async () => {
     fakeApi({ "PUT /dataset/1": new Response(null, { status: 200 }) });
 
-    expect(await api.put("/dataset/1")).toBeUndefined();
+    expect(await api.put("/dataset/1")).toBeNull();
   });
 
   it.each([
@@ -76,8 +76,11 @@ describe("api", () => {
     expect(sentAuthorization()).toBe(`Bearer ${token()}`);
   });
 
-  it("does not send a token that has expired", async () => {
-    signIn({ exp: secondsFromNow(-1) });
+  it.each([
+    ["that has expired", { exp: secondsFromNow(-1) }],
+    ["of an INACTIVE account", { role: "INACTIVE" }],
+  ])("does not send a token %s", async (_, claims) => {
+    signIn(claims);
     fakeApi({ "GET /dataset/list": [] });
 
     await api.get("/dataset/list");
@@ -107,8 +110,23 @@ describe("api", () => {
     expect(error).toMatchObject({ status: 404, message: "No such dataset" });
   });
 
-  it("names the status in the message when the answer gives none", async () => {
-    fakeApi({ "GET /dataset/9": new Response("<h1>Bad gateway</h1>", { status: 502 }) });
+  // Some endpoints send only the reason, under the Content-Type of their other answers.
+  it("takes an error answer in plain text as the message", async () => {
+    const headers = { "Content-Type": "application/json" };
+    fakeApi({ "GET /dataset/9": new Response("No such dataset", { status: 404, headers }) });
+
+    await expect(api.get("/dataset/9")).rejects.toThrow("No such dataset");
+  });
+
+  it.each([
+    [
+      "a proxy's HTML page",
+      new Response("<h1>502</h1>", { status: 502, headers: { "Content-Type": "text/html; charset=utf-8" } }),
+    ],
+    ["JSON without a message", Response.json({ error: "Bad gateway" }, { status: 502 })],
+    ["no body", new Response(null, { status: 502 })],
+  ])("names the status in the message when the error answer is %s", async (_, answer) => {
+    fakeApi({ "GET /dataset/9": answer });
 
     await expect(api.get("/dataset/9")).rejects.toThrow("HTTP 502");
   });
@@ -123,16 +141,28 @@ describe("api", () => {
     expect(loadPage).not.toHaveBeenCalled();
   });
 
-  // The Angular frontend has the same page at that address, without the base path.
-  it("signs the user out on a 401, and opens the login page with the current address as returnUrl", async () => {
+  // The Angular frontend has the same page at that address, without the base path. Without a returnUrl, its login page
+  // opens the workflows page.
+  it.each([
+    ["/user/dataset?sort=name#top", `/login?returnUrl=${encodeURIComponent("/user/dataset?sort=name#top")}`],
+    ["/", "/login"],
+  ])("signs the user out on a 401 at %s, and opens %s", async (route, loginPage) => {
     signIn();
-    window.history.replaceState(null, "", withBase("/user/dataset?sort=name#top"));
+    window.history.replaceState(null, "", withBase(route));
     fakeApi({ "GET /dataset/list": new Response(null, { status: 401 }) });
 
     await expect(api.get("/dataset/list")).rejects.toMatchObject({ status: 401 });
 
     expect(token()).toBeNull();
-    expect(loadPage).toHaveBeenCalledWith(`/login?returnUrl=${encodeURIComponent("/user/dataset?sort=name#top")}`);
+    expect(loadPage).toHaveBeenCalledWith(loginPage);
+  });
+
+  it("opens no login page on a 401 for a visitor who is not signed in", async () => {
+    fakeApi({ "GET /dataset/list": new Response(null, { status: 401 }) });
+
+    await expect(api.get("/dataset/list")).rejects.toMatchObject({ status: 401 });
+
+    expect(loadPage).not.toHaveBeenCalled();
   });
 
   it("opens the login page once for several 401s", async () => {

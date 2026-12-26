@@ -33,9 +33,9 @@ export class HttpError extends Error {
 }
 
 /**
- * Sends a request to the backend, at /api followed by path, and returns the JSON body of the answer, or undefined
- * when it has none. A body goes out as JSON, as in api.post("/dataset/update/name", { did: 1, name: "Iris" }).
- * An error answer throws an HttpError.
+ * Sends a request to the backend, at /api followed by path, and returns the JSON body of the answer, or null when it
+ * has none. A body goes out as JSON, as in api.post("/dataset/update/name", { did: 1, name: "Iris" }). An error
+ * answer throws an HttpError.
  */
 export const api = {
   get: <T>(path: string) => send<T>("GET", path),
@@ -49,9 +49,14 @@ export const api = {
 const anonymousPaths = new Set(["/config/pre-login", "/config/settings/public"]);
 
 /**
- * Sends the request with the signed-in user's token. A 401 to a request that carried the token means that the
- * session has expired. As Angular's UnauthorizedHttpInterceptor does, this then signs the user out and opens the
- * login page, with the current address as returnUrl.
+ * Sends the request with the signed-in user's token. A 401 to a request that carried the token usually means that the
+ * backend refuses a token that has not expired, for example because its secret has changed. As Angular's
+ * UnauthorizedHttpInterceptor does, this signs the user out on every such 401 and opens the login page, with the
+ * current address as returnUrl. An expired token is never sent, so after a normal expiry a 401 only throws, as in
+ * Angular.
+ *
+ * Two things that the interceptor does are left out: it tells the user that the session has expired, and it ignores a
+ * 401 to a sign-in request, such as /auth/login, where it means a wrong password. React sends no sign-in request yet.
  */
 async function send<T>(method: string, path: string, body?: object): Promise<T> {
   const token = anonymousPaths.has(path) ? null : getAccessToken();
@@ -60,10 +65,9 @@ async function send<T>(method: string, path: string, body?: object): Promise<T> 
   if (body !== undefined) headers.set("Content-Type", "application/json");
 
   const response = await fetch(`/api${path}`, { method, headers, body: JSON.stringify(body) });
-  if (response.ok) {
-    const answer = await response.text();
-    return (answer ? JSON.parse(answer) : undefined) as T;
-  }
+  const answer = await response.text();
+  // No body gives null, as in Angular. TanStack Query takes undefined for an error.
+  if (response.ok) return (answer ? JSON.parse(answer) : null) as T;
 
   // Only while the refused token is still the stored one: not once the first of several such answers has signed the
   // user out, nor once another tab has stored a newer token.
@@ -71,9 +75,21 @@ async function send<T>(method: string, path: string, body?: object): Promise<T> 
     signOut();
     loadPage(loginUrl(currentAddress()));
   }
-  // Dropwizard sends { code, message }. Another server, such as a proxy, may send something else.
-  const error = (await response.json().catch(() => null)) as { message?: string } | null;
-  throw new HttpError(response.status, error?.message ?? `HTTP ${response.status}`);
+  throw new HttpError(response.status, errorMessage(response, answer));
+}
+
+/** The reason that an error answer gives, or its status when it gives none. */
+function errorMessage({ status, headers }: Response, answer: string): string {
+  const noReason = `HTTP ${status}`;
+  // The page of a proxy in front of the backend.
+  if (headers.get("Content-Type")?.startsWith("text/html")) return noReason;
+  try {
+    // Dropwizard sends { code, message }.
+    return (JSON.parse(answer) as { message?: string } | null)?.message ?? noReason;
+  } catch {
+    // Some endpoints send only the reason, as plain text.
+    return answer || noReason;
+  }
 }
 
 /** The current address without the base path, which is the address of the same page in the Angular frontend. */
