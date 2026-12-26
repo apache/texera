@@ -17,12 +17,20 @@
  * under the License.
  */
 
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { describe, expect, it, vi } from "vitest";
+import { loadPage } from "./page-load";
 
-/**
- * Every address under /admin that has no page in the React app. After the check of route.tsx, it opens the same
- * address in the Angular frontend. A page added under /admin takes its own address from this one.
- */
-export const Route = createFileRoute("/admin/$")({
-  beforeLoad: ({ location }) => redirect({ href: location.href, reloadDocument: true, throw: true }),
+// setup.ts replaces loadPage in every other spec; this one tests the real function.
+vi.unmock("./page-load");
+
+describe("loadPage", () => {
+  // jsdom can load only an address on the same page, such as one that differs in its hash.
+  it("loads the address in place of the current entry of the browser history", () => {
+    const entries = window.history.length;
+
+    loadPage("#main");
+
+    expect(window.location.hash).toBe("#main");
+    expect(window.history.length).toBe(entries);
+  });
 });

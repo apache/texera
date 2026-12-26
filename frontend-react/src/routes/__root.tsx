@@ -17,37 +17,63 @@
  * under the License.
  */
 
-import { createRootRouteWithContext, Link } from "@tanstack/react-router";
+import { createRootRouteWithContext, type ErrorComponentProps, Outlet } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { loadGuiConfig } from "@/lib/gui-config";
+import { loadPublicSettings, usePublicSettings } from "@/lib/public-settings";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
-  notFoundComponent: NotFoundPage,
+  // Every page waits for the configuration, as the Angular app does before it starts, and for the public
+  // settings, so that what they turn on or off does not change after the page shows.
+  loader: async ({ context: { queryClient } }) => {
+    await Promise.all([loadGuiConfig(queryClient), loadPublicSettings(queryClient)]);
+  },
+  component: Root,
+  errorComponent: ErrorPage,
 });
 
-function NotFoundPage() {
+/** What every page has: the favicon of the public settings, tooltips, and the toasts that a page raises with toast(). */
+function Root() {
+  const { favicon } = usePublicSettings();
   return (
-    <CenteredPage>
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            <h1>Texera</h1>
-          </CardTitle>
-          <CardDescription>This page does not exist.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <p>
-            Go to the{" "}
-            <Link
-              to="/"
-              className="text-primary underline underline-offset-4">
-              start page
-            </Link>
-            .
-          </p>
-        </CardContent>
-      </Card>
-    </CenteredPage>
+    // A tooltip opens 150 ms after the pointer rests and closes 100 ms after it leaves, as ng-zorro's do in Angular.
+    <TooltipProvider
+      delay={150}
+      closeDelay={100}>
+      {/* React puts this element in the head of the document. */}
+      {favicon && (
+        <link
+          rel="icon"
+          href={favicon}
+        />
+      )}
+      <Outlet />
+      <Toaster position="top-center" />
+    </TooltipProvider>
+  );
+}
+
+/** The page for a failed load. It shows without the frame of the pages, which needs the configuration. */
+function ErrorPage({ error }: ErrorComponentProps) {
+  return (
+    <main className="flex min-h-svh flex-col">
+      <CenteredPage>
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              <h1>Texera</h1>
+            </CardTitle>
+            <CardDescription>This page could not be loaded.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <p>{error instanceof Error ? error.message : String(error)}</p>
+          </CardContent>
+        </Card>
+      </CenteredPage>
+    </main>
   );
 }

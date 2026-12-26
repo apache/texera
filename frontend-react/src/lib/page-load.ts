@@ -17,12 +17,11 @@
  * under the License.
  */
 
-import { createFileRoute, redirect } from "@tanstack/react-router";
-
 /**
- * Every address under /user that has no page in the React app. After the check of route.tsx, it opens the same
- * address in the Angular frontend. A page added under /user takes its own address from this one.
+ * Opens a page of the Angular frontend, such as /login, from code outside a route. A route redirects instead. The
+ * address replaces the current entry of the browser history, so the back button does not return to the page that
+ * sent the user away.
  */
-export const Route = createFileRoute("/user/$")({
-  beforeLoad: ({ location }) => redirect({ href: location.href, reloadDocument: true, throw: true }),
-});
+export function loadPage(href: string): void {
+  window.location.replace(href);
+}

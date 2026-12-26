@@ -38,10 +38,10 @@ describe("StartPage", () => {
     expect(screen.queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
   });
 
-  it("links to /login when signed out", async () => {
+  it("says when no one is signed in", async () => {
     openApp("/");
 
-    expect(await screen.findByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+    expect(await screen.findByText("You are not signed in.")).toBeVisible();
   });
 
   it("links to the main UI", async () => {

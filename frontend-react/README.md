@@ -79,12 +79,12 @@ To turn it on, set `WEB_SERVER_EXPERIMENTAL_FRONTEND_ENABLED=true` for the Dashb
 
 ## Add a page
 
-Create a file in `src/routes/`. Its name is the page's address: `src/routes/datasets.tsx` is the page at `/experimental/datasets`.
+Create a file in `src/routes/_dashboard/`. Its name is the page's address: `src/routes/_dashboard/datasets.tsx` is the page at `/experimental/datasets`.
 
 ```tsx
 import { createFileRoute } from "@tanstack/react-router";
 
-export const Route = createFileRoute("/datasets")({
+export const Route = createFileRoute("/_dashboard/datasets")({
   component: DatasetsPage,
 });
 
@@ -93,16 +93,49 @@ function DatasetsPage() {
 }
 ```
 
+- **The frame.** `src/routes/_dashboard/route.tsx` puts the sidebar and the top bar around every page in its folder, as Angular's dashboard does. `_dashboard` is not part of the address. Only a page that Angular shows without them, such as the login page, goes directly in `src/routes/`.
+- **The sidebar.** `src/lib/sidebar.ts` lists the entries of the sidebar, with the address of each page. A link opens the page in the Angular frontend, with a full page load. When you move a page that the sidebar links to, add `inReact: true` to its entry, and the link opens your page through the router. Unlike Angular's, a submenu whose entries are all hidden does not show, and the title of a submenu has no icon and does not fold the submenu.
 - **Names.** File names are lower case with dashes (`dataset-list.tsx`). The page's function ends in `Page`.
 - **Page list.** `yarn dev`, `yarn build` and `yarn test` add the new page to `src/routeTree.gen.ts`. Commit that file, and do not edit it yourself.
 - **Links.** Use `<Link to="/datasets">` for a React page and `<a href="/login">` for an Angular page. Do not write `/experimental` in code: it is set once, in `vite.config.ts`.
-- **Addresses.** A page that moves from the Angular frontend keeps its address there, as listed in `frontend/src/app/app-routing.constant.ts`: the workflows page is `src/routes/user/workflow.tsx`. An address under `/user` or `/admin` whose page has not moved yet opens the page in the Angular frontend.
-- **Pages that need a sign-in.** A page in `src/routes/user/` needs a signed-in user, and a page in `src/routes/admin/` needs an admin, as in the Angular frontend. `route.tsx` in each folder checks before the page loads. It sends anyone else to the Angular frontend: to the login page, or, for `/admin`, to the workflows page.
+- **Addresses.** A page that moves from the Angular frontend keeps its address there, as listed in `frontend/src/app/app-routing.constant.ts`: the workflows page is `src/routes/_dashboard/user/workflow.tsx`. An address under `/user` or `/admin` whose page has not moved yet opens the page in the Angular frontend.
+- **Pages that need a sign-in.** A page in `src/routes/_dashboard/user/` needs a signed-in user, and a page in `src/routes/_dashboard/admin/` needs an admin, as in the Angular frontend. `route.tsx` in each folder checks before the page loads. It sends anyone else to the Angular frontend: to the login page, or, for `/admin`, to the workflows page.
 - **Shared code.** Code that more than one page uses goes in `src/lib/`. Import it with `@/`, as in `import { useSession } from "@/lib/session"`.
 - **Styles.** Style the page with Tailwind classes and shadcn/ui components. See [Style a page](#style-a-page).
+- **Messages.** Show a short message, such as the result of a save, with `toast()` from `sonner`: `toast.success("Dataset saved.")` or `toast.error(...)`. It shows at the top of the page.
 - **License.** Every new file starts with the license header. Copy it from a file next to it.
 
 For addresses with more parts, such as `/datasets/123`, see TanStack Router's [file naming](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing).
+
+## Load data
+
+A page loads data from the Texera backend with `api.get()` from `src/lib/api.ts`, inside a [TanStack Query](https://tanstack.com/query/latest) query:
+
+```tsx
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+
+interface DashboardDataset {
+  dataset: { did: number; name: string };
+}
+
+function DatasetsPage() {
+  const { data: datasets = [] } = useQuery({
+    queryKey: ["dataset", "list"],
+    queryFn: () => api.get<DashboardDataset[]>("/dataset/list"),
+  });
+  return <h1>{datasets.length} datasets</h1>;
+}
+```
+
+`useQuery` sends the request when the page opens, and updates the page when the answer arrives. It keeps the answer under the `queryKey`, so another component that uses the same key shares it.
+
+- **Requests.** `api` has one method for each kind of request: `api.get(path)`, `api.post(path, body)`, `api.put(path, body)` and `api.delete(path)`. Each sends the request to `/api` followed by `path`, with the token of the signed-in user, as the Angular frontend does. It returns the JSON body of the answer. The `body` is an object, which goes out as JSON: `api.post("/dataset/update/name", { did: 1, name: "Iris" })`.
+- **Errors.** An error answer throws an `HttpError`, which has the HTTP `status` and the backend's `message`.
+- **Expired session.** A 401 to a request that carried the token signs the user out and opens Angular's login page. After the sign-in, Angular opens its own page at the same address.
+- **Where state goes.** Data from the backend is kept by TanStack Query. State that belongs in the address, such as a search or a page number, is a search parameter of the route. The rest, such as whether a dialog is open, is React state in the component. There is no global store.
+- **Who is signed in.** `useSession()` in a component, and `getSession()` elsewhere, return the signed-in user or `null`. `isAdmin(session)` tells whether the user is an admin.
+- **Site config.** The root route loads the configuration and the public settings before any page shows. `useGuiConfig()` and `usePublicSettings()` read them. `GuiConfig` in `src/lib/gui-config.ts` lists only the fields that the app reads: add the one that your page needs.
 
 ## Add a test
 
@@ -124,10 +157,19 @@ describe("DatasetsPage", () => {
 
 - **Open a page.** `openApp("/datasets")` opens the whole app at that page, as a browser would.
 - **Sign in.** `signIn()` from `@/testing/sign-in` signs a test user in. Call it before `openApp`. `signIn({ sub: "Grace Hopper" })` sets the user's name, and `signIn({ role: "ADMIN" })` signs in an admin.
-- **Leaving the app.** `redirectFrom()` from `@/testing/open-app` returns the address in the Angular frontend that a page sends the browser to, as in `expect(await redirectFrom("/admin/user")).toBe("/user/workflow")`. The test browser cannot load that page itself.
+- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. It answers the requests that every page sends, for the configuration and the public settings, as a new Texera does. Give it more answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`. A request that it has no answer for fails the test.
+
+  ```tsx
+  fakeApi({
+    "GET /dataset/list": [{ dataset: { did: 1, name: "Iris" } }],
+    "DELETE /dataset/1": new Response(null, { status: 403 }),
+  });
+  ```
+
+- **Leaving the app.** `redirectFrom()` from `@/testing/open-app` returns the address in the Angular frontend that a page sends the browser to, as in `expect(await redirectFrom("/admin/user")).toBe("/user/workflow")`. Code outside a route leaves with `loadPage()`. `setup.ts` puts a mock in its place, as in `expect(loadPage).toHaveBeenCalledWith("/about")`. The test browser cannot load that page itself. For the same reason, check the `href` of a link to an Angular page rather than click it.
 - **Find things as a user does.** Look for a role or a text, not for a CSS class.
 - **Names.** One `describe` per file, named after what it tests. Each `it` says one thing the code does.
-- **Cleanup.** None needed. `src/testing/setup.ts` resets the page and the sign-in after every test.
+- **Cleanup.** None needed. `src/testing/setup.ts` resets the page, the sign-in and the fake backend after every test.
 
 ## Style a page
 
@@ -165,10 +207,10 @@ yarn shadcn add dialog
 
 Then:
 
-1. **What the command changed.** If it added a package to `package.json`, make the version exact (no `^`). If it added variables to `globals.css`, remove them: they would be tokens for that one component. Step 4 then finds the classes that used them.
+1. **What the command changed.** If it asks to overwrite a component that is already here, such as `button.tsx` when the new one uses it, answer no: the file here has changes of its own. If it added a package to `package.json`, make the version exact (no `^`). If it added variables to `globals.css`, remove them: they would be tokens for that one component. Step 4 then finds the classes that used them. If the new code uses a package for something the app does not have, such as `next-themes` in `sonner.tsx` (the app has one theme), change the code to do without it, leave the package out, and note the change in the header.
 2. **Format.** Run `yarn format:fix`.
-3. **License header.** Put the header of `src/components/ui/button.tsx` at the top of the new file, with the component's name. The file is shadcn/ui's code under the MIT License, so it does not get the Apache header.
-4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, and note the change in the header. If no class fits, the theme needs a new token first, in a PR of its own. For example, a dialog dims the page with `bg-black/10`, and the theme has no color for that yet.
+3. **License header.** Put the header of `src/components/ui/button.tsx` at the top of each new file, with the component's name. The file is shadcn/ui's code under the MIT License, so it does not get the Apache header. A file outside `src/components/ui/`, such as `src/hooks/use-mobile.ts`, also needs a line in `paths-ignore` of `../.licenserc.yaml` and in the shadcn/ui entry of `../LICENSE`, which otherwise name only `src/components/ui/`.
+4. **Lint.** Run `yarn lint`. Replace each class it rejects with a class of the theme, change other code it rejects, such as the state update in an effect of `use-mobile.ts`, and note each change in the header. If no class fits, the theme needs a new token first, in a PR of its own. For example, a dialog dims the page with `bg-black/10`, and the theme has no color for that yet.
 5. **Licenses.** In `LICENSE-binary`, add the file under "Source files derived from third-party MIT-licensed projects" and add the packages that `check_binary_deps.py` reports. A package whose CSS `globals.css` imports, such as `tw-animate-css`, goes under "Third-party assets": its rules are compiled into the stylesheet, and the check reads only the JavaScript.
 
 ### What `yarn lint` rejects
@@ -212,40 +254,51 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 
 ## Files
 
-| File                             | What it does                                                                                                        |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `index.html`                     | The page the browser loads. It starts `src/main.tsx`.                                                               |
-| `src/main.tsx`                   | Starts the app.                                                                                                     |
-| `src/app/router.tsx`             | Creates the router and the cache for backend data.                                                                  |
-| `src/routes/__root.tsx`          | The parent of all pages. Holds the "page not found" page.                                                           |
-| `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
-| `src/routes/user/route.tsx`      | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                      |
-| `src/routes/user/$.tsx`          | Every address under `/user` that has no page in React. Opens the same address in the Angular frontend.              |
-| `src/routes/admin/route.tsx`     | The parent of the pages under `/admin`. Sends a user who is not an admin to the workflows page.                     |
-| `src/routes/admin/$.tsx`         | Every address under `/admin` that has no page in React. Opens the same address in the Angular frontend.             |
-| `src/routeTree.gen.ts`           | The list of all pages. Generated, never edited by hand.                                                             |
-| `src/lib/session.ts`             | `useSession()`, which tells who is signed in.                                                                       |
-| `src/styles/tokens.css`          | The design tokens: every color, corner radius and typeface.                                                         |
-| `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.              |
-| `src/components/ui/`             | Components generated by the shadcn CLI, such as `Button` and `Card`.                                                |
-| `src/components/`                | Components written for Texera that more than one page uses, such as `CenteredPage`.                                 |
-| `src/testing/open-app.tsx`       | `openApp()`, which opens the app in a test, and `redirectFrom()`, which returns where a page sends the browser.     |
-| `src/testing/sign-in.ts`         | `signIn()`, which signs a test user in.                                                                             |
-| `src/testing/setup.ts`           | Runs before each test file and cleans up after each test.                                                           |
-| `*.spec.ts`, `*.spec.tsx`        | The tests of the file with the same name.                                                                           |
-| `vite.config.ts`                 | Settings for the dev server, the build and the tests.                                                               |
-| `tsconfig.json`                  | Points TypeScript to the two files below, and tells the shadcn CLI where `@/` is.                                   |
-| `tsconfig.app.json`              | TypeScript settings for `src/`.                                                                                     |
-| `tsconfig.node.json`             | TypeScript settings for `vite.config.ts` and `eslint.config.spec.ts`.                                               |
-| `eslint.config.js`               | Lint rules.                                                                                                         |
-| `eslint.config.spec.ts`          | The tests of the lint rules for styling.                                                                            |
-| `components.json`                | Settings of the shadcn CLI: the style of the components and where it writes them.                                   |
-| `.prettierrc`, `.prettierignore` | Format rules, and the files the formatter skips.                                                                    |
-| `package.json`, `yarn.lock`      | The commands above, and the packages the app uses, each at an exact version.                                        |
-| `.yarnrc.yml`                    | Yarn settings. Yarn only installs package versions that are at least 7 days old.                                    |
-| `.nvmrc`                         | The Node.js version, for `nvm use`.                                                                                 |
-| `.gitignore`                     | The files git leaves out.                                                                                           |
-| `LICENSE-binary`                 | The licenses of the packages that go into the build. CI compares it with the build, so update it when those change. |
-| `AGENTS.md`                      | Rules for coding agents.                                                                                            |
+| File                                    | What it does                                                                                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.html`                            | The page the browser loads. It starts `src/main.tsx`.                                                                                       |
+| `src/main.tsx`                          | Starts the app.                                                                                                                             |
+| `src/app/router.tsx`                    | Creates the router and the cache for backend data.                                                                                          |
+| `src/routes/__root.tsx`                 | The parent of all pages. Loads the site config, sets the favicon and shows the toasts. Holds the error page, which shows without the frame. |
+| `src/routes/_dashboard/route.tsx`       | The frame around every page in `src/routes/_dashboard/`: the sidebar, and the top bar with the user menu.                                   |
+| `src/routes/_dashboard/index.tsx`       | The start page, at `/experimental/`. Shows who is signed in.                                                                                |
+| `src/routes/_dashboard/$.tsx`           | Every other address that has no page in React. Shows the "page not found" page in the frame.                                                |
+| `src/routes/_dashboard/user/route.tsx`  | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                                              |
+| `src/routes/_dashboard/user/$.tsx`      | Every address under `/user` that has no page in React. Opens the same address in the Angular frontend.                                      |
+| `src/routes/_dashboard/admin/route.tsx` | The parent of the pages under `/admin`. Sends a user who is not an admin to the workflows page.                                             |
+| `src/routes/_dashboard/admin/$.tsx`     | Every address under `/admin` that has no page in React. Opens the same address in the Angular frontend.                                     |
+| `src/routeTree.gen.ts`                  | The list of all pages. Generated, never edited by hand.                                                                                     |
+| `src/lib/session.ts`                    | `useSession()`, which tells who is signed in, and `signOut()`.                                                                              |
+| `src/lib/api.ts`                        | `api`, which sends requests to the backend, and `HttpError`.                                                                                |
+| `src/lib/page-load.ts`                  | `loadPage()`, which opens a page of the Angular frontend from code outside a route.                                                         |
+| `src/lib/gui-config.ts`                 | The configuration of the frontend, from `/api/config/...`, and `useGuiConfig()`.                                                            |
+| `src/lib/public-settings.ts`            | The public settings, such as the logo and the sidebar switches, and `usePublicSettings()`.                                                  |
+| `src/lib/sidebar.ts`                    | The entries of the sidebar: when each shows, the address of its page, and whether that page is in React.                                    |
+| `src/styles/tokens.css`                 | The design tokens: every color, corner radius and typeface.                                                                                 |
+| `src/styles/globals.css`                | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.                                      |
+| `src/components/ui/`                    | Components generated by the shadcn CLI, such as `Button`, `Card` and `Sidebar`.                                                             |
+| `src/components/`                       | Components written for Texera that more than one page uses, such as `CenteredPage`.                                                         |
+| `src/components/dashboard-sidebar.tsx`  | The sidebar of the frame: the logo, the entries of `src/lib/sidebar.ts` that show, and "Powered by Texera".                                 |
+| `src/components/user-icon.tsx`          | The signed-in user's avatar in the top bar, with the menu to sign out.                                                                      |
+| `src/hooks/use-mobile.ts`               | Tells whether the screen is narrow. Generated by the shadcn CLI with the sidebar.                                                           |
+| `src/testing/open-app.tsx`              | `openApp()`, which opens the app in a test, and `redirectFrom()`, which returns where a page sends the browser.                             |
+| `src/testing/sign-in.ts`                | `signIn()`, which signs a test user in.                                                                                                     |
+| `src/testing/fake-api.ts`               | The fake backend of the tests: `fakeApi()` and `apiRequests()`.                                                                             |
+| `src/testing/setup.ts`                  | Runs before each test file. Puts the fake backend and a mock of `loadPage()` in place, gives jsdom a wide screen, and cleans up.            |
+| `*.spec.ts`, `*.spec.tsx`               | The tests of the file with the same name.                                                                                                   |
+| `vite.config.ts`                        | Settings for the dev server, the build and the tests.                                                                                       |
+| `tsconfig.json`                         | Points TypeScript to the two files below, and tells the shadcn CLI where `@/` is.                                                           |
+| `tsconfig.app.json`                     | TypeScript settings for `src/`.                                                                                                             |
+| `tsconfig.node.json`                    | TypeScript settings for `vite.config.ts` and `eslint.config.spec.ts`.                                                                       |
+| `eslint.config.js`                      | Lint rules.                                                                                                                                 |
+| `eslint.config.spec.ts`                 | The tests of the lint rules for styling.                                                                                                    |
+| `components.json`                       | Settings of the shadcn CLI: the style of the components and where it writes them.                                                           |
+| `.prettierrc`, `.prettierignore`        | Format rules, and the files the formatter skips.                                                                                            |
+| `package.json`, `yarn.lock`             | The commands above, and the packages the app uses, each at an exact version.                                                                |
+| `.yarnrc.yml`                           | Yarn settings. Yarn only installs package versions that are at least 7 days old.                                                            |
+| `.nvmrc`                                | The Node.js version, for `nvm use`.                                                                                                         |
+| `.gitignore`                            | The files git leaves out.                                                                                                                   |
+| `LICENSE-binary`                        | The licenses of the packages that go into the build. CI compares it with the build, so update it when those change.                         |
+| `AGENTS.md`                             | Rules for coding agents.                                                                                                                    |
 
 Every setting in the config files has a comment that says why it is there. Add one with each new setting.
