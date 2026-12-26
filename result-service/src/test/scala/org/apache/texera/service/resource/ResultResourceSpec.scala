@@ -46,11 +46,11 @@ import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.{JwtAuth, JwtAuthFilter, SessionUser, UnauthorizedExceptionMapper}
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser, newWorkflow, newWorkflowVersion}
 import org.apache.texera.dao.jooq.generated.Tables.{OPERATOR_PORT_EXECUTIONS, WORKFLOW_EXECUTIONS}
 import org.apache.texera.dao.jooq.generated.enums.{
   OutputModeEnum,
   PrivilegeEnum,
-  UserRoleEnum,
   WorkflowComputingUnitTypeEnum
 }
 import org.apache.texera.dao.jooq.generated.tables.daos.{
@@ -68,17 +68,13 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   ComputingUnitUserAccess,
   OperatorPortExecutions,
   User,
-  Workflow,
-  WorkflowComputingUnit,
   WorkflowExecutions,
   WorkflowOfUser,
-  WorkflowUserAccess,
-  WorkflowVersion
+  WorkflowUserAccess
 }
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 
 import java.net.URI
-import java.sql.Timestamp
 import java.util.Locale
 
 /**
@@ -116,23 +112,14 @@ class ResultResourceSpec extends DatabaseFlatSpec() {
     .addResource(new ResultResource)
     .build()
 
-  private def newUser(uid: Int, name: String): User = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(s"$name@example.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
   // Owns the workflow below and the computing unit its runs use.
-  private val owner = newUser(1, "owner")
+  private val owner = newUser("owner", uid = 1)
   // Granted the workflow, but not the computing unit.
-  private val grantee = newUser(2, "grantee")
+  private val grantee = newUser("grantee", uid = 2)
   // Holds no grant: the workflow below is public, which is all this user has.
-  private val publicViewer = newUser(3, "public-viewer")
+  private val publicViewer = newUser("public-viewer", uid = 3)
   // Shares the owner's computing unit, but not the workflow.
-  private val unitSharer = newUser(4, "unit-sharer")
+  private val unitSharer = newUser("unit-sharer", uid = 4)
 
   private var wid: Integer = _
   private var vid: Integer = _
@@ -146,43 +133,24 @@ class ResultResourceSpec extends DatabaseFlatSpec() {
     val userDao = new UserDao(configuration)
     Seq(owner, grantee, publicViewer, unitSharer).foreach(user => userDao.insert(user))
 
-    val computingUnit = new WorkflowComputingUnit
-    computingUnit.setUid(owner.getUid)
-    computingUnit.setName("owner-unit")
-    computingUnit.setCreationTime(new Timestamp(0L))
-    computingUnit.setType(WorkflowComputingUnitTypeEnum.local)
-    computingUnit.setUri("local://owner-unit")
-    computingUnit.setResource("{}")
+    val computingUnit =
+      newComputingUnit("owner-unit", owner.getUid, unitType = WorkflowComputingUnitTypeEnum.local)
     new WorkflowComputingUnitDao(configuration).insert(computingUnit)
     unit = computingUnit.getCuid
 
-    val unitAccess = new ComputingUnitUserAccess
-    unitAccess.setCuid(unit)
-    unitAccess.setUid(unitSharer.getUid)
-    unitAccess.setPrivilege(PrivilegeEnum.READ)
-    new ComputingUnitUserAccessDao(configuration).insert(unitAccess)
+    new ComputingUnitUserAccessDao(configuration)
+      .insert(new ComputingUnitUserAccess(unit, unitSharer.getUid, PrivilegeEnum.READ))
 
-    val workflow = new Workflow
-    workflow.setName("public-workflow")
-    workflow.setContent("{}")
+    val workflow = newWorkflow("public-workflow")
     workflow.setIsPublic(true)
     new WorkflowDao(configuration).insert(workflow)
     wid = workflow.getWid
 
-    val ownership = new WorkflowOfUser
-    ownership.setUid(owner.getUid)
-    ownership.setWid(wid)
-    new WorkflowOfUserDao(configuration).insert(ownership)
+    new WorkflowOfUserDao(configuration).insert(new WorkflowOfUser(owner.getUid, wid))
+    new WorkflowUserAccessDao(configuration)
+      .insert(new WorkflowUserAccess(grantee.getUid, wid, PrivilegeEnum.READ))
 
-    val grant = new WorkflowUserAccess
-    grant.setUid(grantee.getUid)
-    grant.setWid(wid)
-    grant.setPrivilege(PrivilegeEnum.READ)
-    new WorkflowUserAccessDao(configuration).insert(grant)
-
-    val version = new WorkflowVersion
-    version.setWid(wid)
-    version.setContent("{}")
+    val version = newWorkflowVersion(wid)
     new WorkflowVersionDao(configuration).insert(version)
     vid = version.getVid
   }

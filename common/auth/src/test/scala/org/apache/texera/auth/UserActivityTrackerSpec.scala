@@ -20,9 +20,9 @@
 package org.apache.texera.auth
 
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables.USER_LAST_ACTIVE_TIME
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.scalatest.concurrent.Eventually
 import org.scalatest.time.{Millis, Seconds, Span}
 
@@ -117,10 +117,7 @@ class UserActivityTrackerSpec extends DatabaseFlatSpec() with Eventually {
       delayedUid -> "activity-delayed"
     ).foreach {
       case (uid, name) =>
-        val user = new User
-        user.setUid(uid)
-        user.setName(name)
-        userDao.insert(user)
+        userDao.insert(newUser(name, uid))
     }
     getDSLContext
       .insertInto(USER_LAST_ACTIVE_TIME)

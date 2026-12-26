@@ -23,6 +23,7 @@ import jakarta.ws.rs.core.Response
 import jakarta.ws.rs.{BadRequestException, ForbiddenException}
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
@@ -48,12 +49,7 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
   private val Label = label.capitalize
 
   /** Inserts one resource owned by `ownerUid` and returns its id. */
-  protected def insertResource(
-      name: String,
-      description: String,
-      isPublic: Boolean,
-      ownerUid: Integer
-  ): Integer
+  protected def insertResource(name: String, isPublic: Boolean, ownerUid: Integer): Integer
 
   // the resource's privilege helpers
   protected def resourceIsPublic(ctx: DSLContext, id: Integer): Boolean
@@ -72,18 +68,10 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
   ): java.util.List[ResourceAccess.AccessEntry]
   protected def ownerEmail(id: Integer, user: SessionUser): String
 
-  private def regularUser(name: String): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(s"$name@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
-  private val ownerUser = regularUser(s"${label}_owner")
-  private val readGranteeUser = regularUser("read_grantee")
-  private val writeGranteeUser = regularUser("write_grantee")
-  private val strangerUser = regularUser("stranger")
+  private val ownerUser = newUser(s"${label}_owner")
+  private val readGranteeUser = newUser("read_grantee")
+  private val writeGranteeUser = newUser("write_grantee")
+  private val strangerUser = newUser("stranger")
 
   private var privateId: Integer = _
   private var publicId: Integer = _
@@ -96,18 +84,13 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
 
   // An owner with no email, and a private resource they own; inserted on first use.
   private lazy val emaillessOwner: User = {
-    val user = new User
-    user.setName(s"${label}_emailless_owner")
-    user.setRole(UserRoleEnum.REGULAR)
+    val user = newUser(s"${label}_emailless_owner")
+    user.setEmail(null)
     new UserDao(getDSLContext.configuration()).insert(user)
     user
   }
-  private lazy val emaillessOwnedId: Integer = insertResource(
-    s"emailless-$label",
-    s"$label whose owner has no email",
-    isPublic = false,
-    emaillessOwner.getUid
-  )
+  private lazy val emaillessOwnedId: Integer =
+    insertResource(s"emailless-$label", isPublic = false, emaillessOwner.getUid)
 
   private def grantDirectly(id: Integer, uid: Integer, privilege: PrivilegeEnum): Unit =
     getDSLContext
@@ -138,18 +121,8 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
     userDao.insert(writeGranteeUser)
     userDao.insert(strangerUser)
 
-    privateId = insertResource(
-      s"private-$label",
-      s"private $label for access tests",
-      isPublic = false,
-      ownerUser.getUid
-    )
-    publicId = insertResource(
-      s"public-$label",
-      s"public $label for access tests",
-      isPublic = true,
-      ownerUser.getUid
-    )
+    privateId = insertResource(s"private-$label", isPublic = false, ownerUser.getUid)
+    publicId = insertResource(s"public-$label", isPublic = true, ownerUser.getUid)
   }
 
   // every test starts with no explicit grants
@@ -258,16 +231,12 @@ abstract class AccessResourceBehaviors[R <: Record, A <: Record](tables: Resourc
   }
 
   it should "reject granting to a placeholder account" in {
-    val placeholderEmail = s"$label-placeholder@test.com"
-    val placeholder = new User
-    placeholder.setName(s"${label}_placeholder")
-    placeholder.setEmail(placeholderEmail)
-    placeholder.setRole(UserRoleEnum.INACTIVE)
+    val placeholder = newUser(s"${label}_placeholder", role = UserRoleEnum.INACTIVE)
     placeholder.setIsPlaceholder(true)
     new UserDao(getDSLContext.configuration()).insert(placeholder)
 
     assertThrows[BadRequestException] {
-      grant(privateId, placeholderEmail, "READ", ownerSession)
+      grant(privateId, placeholder.getEmail, "READ", ownerSession)
     }
     accessList(privateId) shouldBe empty
   }

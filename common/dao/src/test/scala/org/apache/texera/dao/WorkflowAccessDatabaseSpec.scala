@@ -29,8 +29,6 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowUserAccess
 }
 
-import java.sql.Timestamp
-
 abstract class WorkflowAccessDatabaseSpec(withTargetUser: Boolean)
     extends DatabaseFlatSpec(cleanupAfterEach = true) {
 
@@ -49,31 +47,14 @@ abstract class WorkflowAccessDatabaseSpec(withTargetUser: Boolean)
     workflowUserAccessDao = new WorkflowUserAccessDao(getDSLContext.configuration())
   }
 
-  protected def newUser(uid: Int, name: String, email: String): User = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(email)
-    user
-  }
-
   protected def newAccessUsers(): (User, User, User) =
     (
-      newUser(ownerUid, "owner", "owner@test.com"),
-      newUser(userWithWriteUid, "user_with_write", "write@test.com"),
-      newUser(userWithReadUid, "user_with_read", "read@test.com")
+      TestRows.newUser("owner", ownerUid),
+      TestRows.newUser("user_with_write", userWithWriteUid, "write@test.com"),
+      TestRows.newUser("user_with_read", userWithReadUid, "read@test.com")
     )
 
-  protected def newWorkflow(): Workflow = {
-    val workflow = new Workflow
-    workflow.setWid(testWorkflowWid)
-    workflow.setName("test_workflow")
-    workflow.setContent("{}")
-    workflow.setDescription("test description")
-    workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    workflow
-  }
+  protected def newWorkflow(): Workflow = TestRows.newWorkflow("test_workflow", testWorkflowWid)
 
   protected def seedOwnerAndGrantees(): Unit = {
     workflowOfUserDao.insert(new WorkflowOfUser(ownerUid, testWorkflowWid))

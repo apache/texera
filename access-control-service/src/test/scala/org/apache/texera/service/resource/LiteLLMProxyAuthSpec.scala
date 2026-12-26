@@ -27,8 +27,8 @@ import io.dropwizard.testing.junit5.ResourceExtension
 import jakarta.ws.rs.client.Entity
 import jakarta.ws.rs.core.MediaType
 import org.apache.texera.auth.{JwtAuth, JwtAuthFilter, UnauthorizedExceptionMapper}
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
@@ -114,14 +114,8 @@ class LiteLLMProxyAuthSpec extends AnyFlatSpec with Matchers with BeforeAndAfter
     mockLiteLLM.stop(0)
   }
 
-  private def token(role: UserRoleEnum): String = {
-    val u = new User()
-    u.setUid(1)
-    u.setName("test")
-    u.setEmail("test@example.com")
-    u.setRole(role)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def token(role: UserRoleEnum): String =
+    JwtAuth.jwtToken(JwtAuth.jwtClaims(newUser("test", uid = 1, role = role)))
 
   private val chatBody = """{"model":"gpt-4o-mini","messages":[]}"""
 

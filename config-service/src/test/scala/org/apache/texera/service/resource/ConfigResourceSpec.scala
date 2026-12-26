@@ -29,9 +29,9 @@ import jakarta.ws.rs.core.MediaType
 import org.apache.texera.auth.{JwtAuth, JwtAuthFilter, SessionUser, UnauthorizedExceptionMapper}
 import org.apache.texera.common.config.{DefaultsConfig, UserSystemConfig}
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
@@ -88,30 +88,13 @@ class ConfigResourceSpec
     shutdownDB()
   }
 
-  private def adminSession(name: String = "test-admin"): SessionUser = {
-    val u = new User()
-    u.setUid(1)
-    u.setName(name)
-    new SessionUser(u)
-  }
+  private def adminSession(name: String = "test-admin"): SessionUser =
+    new SessionUser(newUser(name, uid = 1, role = UserRoleEnum.ADMIN))
 
-  private def regularToken(): String = {
-    val u = new User()
-    u.setUid(2)
-    u.setName("test-regular")
-    u.setEmail("test-regular@example.com")
-    u.setRole(UserRoleEnum.REGULAR)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def regularToken(): String =
+    JwtAuth.jwtToken(JwtAuth.jwtClaims(newUser("test-regular", uid = 2)))
 
-  private def adminToken(): String = {
-    val u = new User()
-    u.setUid(1)
-    u.setName("test-admin")
-    u.setEmail("test-admin@example.com")
-    u.setRole(UserRoleEnum.ADMIN)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def adminToken(): String = JwtAuth.jwtToken(JwtAuth.jwtClaims(adminSession().getUser))
 
   "GET /config/pre-login" should "return 200 without an Authorization header" in {
     val response = resources.target("/config/pre-login").request(MediaType.APPLICATION_JSON).get()
