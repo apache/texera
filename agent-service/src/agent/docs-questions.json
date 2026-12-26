@@ -1,0 +1,130 @@
+[
+  {
+    "group": "platform",
+    "question": "If I share a workflow with someone and give them write access, can they delete it?",
+    "expected": ["security/_index"]
+  },
+  {
+    "group": "platform",
+    "question": "How do I upload a CSV file and use it in my workflow?",
+    "expected": ["tutorials/create-dataset-upload-data"]
+  },
+  {
+    "group": "platform",
+    "question": "Where can I see how much of my quota I've used?",
+    "expected": ["getting-started/ui-overview"]
+  },
+  {
+    "group": "platform",
+    "question": "What's the difference between a local computing unit and a Kubernetes one?",
+    "expected": ["security/_index"]
+  },
+  {
+    "group": "platform",
+    "question": "Where do I see the results after my workflow finishes running?",
+    "expected": ["tutorials/guide-for-how-to-use-texera"]
+  },
+  {
+    "group": "operator",
+    "question": "Is there an operator that removes duplicate rows?",
+    "expected": ["reference/operators/data-cleaning/distinct"]
+  },
+  {
+    "group": "operator",
+    "question": "My CSV file has no header row. Is there a setting for that when I read it?",
+    "expected": ["reference/operators/data-input/csv-file-scan", "reference/operators/data-input/csvold-file-scan"]
+  },
+  {
+    "group": "operator",
+    "question": "Does the Hash Join operator support left outer joins?",
+    "expected": ["reference/operators/data-cleaning/join/hash-join"]
+  },
+  {
+    "group": "operator",
+    "question": "How do I count the number of rows in each group?",
+    "expected": ["reference/operators/data-cleaning/aggregate/aggregate"]
+  },
+  {
+    "group": "operator",
+    "question": "Which operator should I use to keep only the first 100 rows?",
+    "expected": ["reference/operators/data-cleaning/limit"]
+  },
+  {
+    "group": "operator",
+    "question": "Is the Regular Expression operator case sensitive by default?",
+    "expected": ["reference/operators/search/regular-expression"]
+  },
+  {
+    "group": "operator",
+    "question": "How do I write a Python UDF?",
+    "expected": ["tutorials/guide-to-use-python-udf", "reference/operators/user-defined-functions/python/python-udf"]
+  },
+  {
+    "group": "operator",
+    "question": "How do I change a column from string to integer?",
+    "expected": ["reference/operators/data-cleaning/type-casting"]
+  },
+  {
+    "group": "operator",
+    "question": "Can I change how many words the word cloud shows?",
+    "expected": ["reference/operators/visualization/media/word-cloud"]
+  },
+  {
+    "group": "operator",
+    "question": "How do I sort my data in descending order?",
+    "expected": [
+      "reference/operators/data-cleaning/sort/sort",
+      "reference/operators/data-cleaning/sort/stable-merge-sort"
+    ]
+  },
+  {
+    "group": "deploy",
+    "question": "How do I install Texera on my own computer with Docker?",
+    "expected": ["getting-started/installing-using-docker"]
+  },
+  {
+    "group": "deploy",
+    "question": "How do I deploy Texera on Kubernetes?",
+    "expected": ["getting-started/run-on-kubernetes"]
+  },
+  {
+    "group": "deploy",
+    "question": "How do I enable the AI agent? Do I need my own API key?",
+    "expected": ["tutorials/guide-to-enable-llm-agent", "getting-started/installing-using-docker"]
+  },
+  {
+    "group": "deploy",
+    "question": "I started Texera with Docker. How do I stop it and start it again later?",
+    "expected": ["getting-started/installing-using-docker"]
+  },
+  {
+    "group": "platform",
+    "question": "What can an admin do that a regular user can't?",
+    "expected": ["security/_index"]
+  },
+  {
+    "group": "platform",
+    "question": "I have a Jupyter notebook. Can I turn it into a Texera workflow?",
+    "expected": ["tutorials/migrate-jupyter-notebook"]
+  },
+  {
+    "group": "operator",
+    "question": "How do I read a table from my PostgreSQL database?",
+    "expected": ["reference/operators/database-connector/postgresql-source"]
+  },
+  {
+    "group": "operator",
+    "question": "How do I get a list of all the files in a dataset?",
+    "expected": ["reference/operators/data-input/file-lister"]
+  },
+  {
+    "group": "operator",
+    "question": "What does \"Set Snapshot\" mean on an operator's output port?",
+    "expected": ["reference/operators/output-modes"]
+  },
+  {
+    "group": "platform",
+    "question": "What happens behind the scenes when I run a workflow?",
+    "expected": ["overview"]
+  }
+]

@@ -510,16 +510,22 @@ describe("the shipped skills", () => {
     return lines.slice(lines.indexOf("### Important Rules") + 1).filter(line => line !== "");
   };
 
-  test("are the Python and R UDF guides, all valid", () => {
+  test("are the Python and R UDF guides and the guide to the documentation, all valid", () => {
+    // The one test that names every shipped skill: a new skill is added here.
     expect(warned).toEqual([]);
-    expect(skills.map(skill => skill.name)).toEqual(["python-udf", "r-udf"]);
+    expect(skills.map(skill => skill.name)).toEqual(["python-udf", "r-udf", "texera-docs"]);
   });
 
   test("each say in one line what they cover and when to load them", () => {
     for (const skill of skills) {
       expect(skill.description).not.toContain("\n");
-      expect(skill.description).toMatch(/^How to write the code of an? (Python|R) UDF operator/);
-      expect(skill.description).toMatch(/ Load it before you write or change an? (Python|R) UDF's code\.$/);
+      // What it covers, then a last sentence that says when to load it.
+      expect(skill.description).toMatch(/^[A-Z].+\. Load it (before|when) [^.]+\.$/);
+    }
+    for (const name of ["python-udf", "r-udf"]) {
+      const description = skills.find(skill => skill.name === name)!.description;
+      expect(description).toMatch(/^How to write the code of an? (Python|R) UDF operator/);
+      expect(description).toMatch(/ Load it before you write or change an? (Python|R) UDF's code\.$/);
     }
   });
 
@@ -639,7 +645,7 @@ describe("the shipped skills", () => {
 describe("getSkills", () => {
   test("gives the shipped skills", () => {
     expect(getSkills()).toEqual(loadSkills(SHIPPED_SKILLS_DIR));
-    expect(getSkills().map(skill => skill.name)).toEqual(["python-udf", "r-udf"]);
+    expect(getSkills().length).toBeGreaterThan(0);
   });
 
   test("reads the folder once, so every agent in the process gets the same list", () => {

@@ -82,6 +82,11 @@ agent-service:
   - changed-files:
       - any-glob-to-any-file:
           - 'agent-service/**'
+          # The agent's texera-docs skill lists the documentation's pages, and
+          # docs-skill.spec.ts reads docs/ to check that list, so a page that
+          # is added, moved or removed must run the agent-service stack too,
+          # not only get the `docs` label, which runs no stack.
+          - 'docs/**'
 
 engine:
   # Non-Python, non-integration parts of amber/. Pure Python changes

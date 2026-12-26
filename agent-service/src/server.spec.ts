@@ -20,6 +20,7 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { buildApp, start, resolveAgentName, _resetAgentStoreForTests, _getAgentForTests } from "./server";
 import * as skillsModule from "./agent/skills";
+import * as docsPagesModule from "./agent/docs-pages";
 import { TexeraAgent } from "./agent/texera-agent";
 import { WorkflowSystemMetadata } from "./agent/util/workflow-system-metadata";
 import { mintTestToken, signTestToken } from "./api/test-token";
@@ -578,9 +579,10 @@ describe("start()", () => {
     await booted.stop();
   });
 
-  test("reads the skills before it listens, so a skill that is left out is in the startup log", async () => {
-    // No agent is created here, so the call comes from the startup itself.
+  test("reads the skills and the documentation before it listens, so what is left out is in the startup log", async () => {
+    // No agent is created here, so the calls come from the startup itself.
     const read = spyOn(skillsModule, "getSkills");
+    const readDocs = spyOn(docsPagesModule, "getDocsPages");
     // Elysia listens by starting Bun's server.
     const listen = spyOn(Bun, "serve");
     try {
@@ -589,8 +591,11 @@ describe("start()", () => {
       expect(read).toHaveBeenCalled();
       expect(listen).toHaveBeenCalledTimes(1);
       expect(read.mock.invocationCallOrder[0]).toBeLessThan(listen.mock.invocationCallOrder[0]);
+      expect(readDocs).toHaveBeenCalled();
+      expect(readDocs.mock.invocationCallOrder[0]).toBeLessThan(listen.mock.invocationCallOrder[0]);
     } finally {
       read.mockRestore();
+      readDocs.mockRestore();
       listen.mockRestore();
     }
   });
