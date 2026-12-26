@@ -46,7 +46,10 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 
 import java.net.URI
+import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration._
+import scala.jdk.CollectionConverters._
 
 /**
   * Unit coverage for the `Coordinator` actor's recovery, checkpoint-restore and
@@ -335,6 +338,109 @@ class CoordinatorSpec
     val child = coordinator.underlyingActor.context.actorOf(Props(new ExplodingChild))
 
     assert(fatalErrorWorker(parent, child).isEmpty)
+  }
+
+  /** Stays alive until stopped, to verify child shutdown on coordinator failure. */
+  private class IdleChild extends Actor {
+    override def receive: Receive = { case _ => () }
+  }
+
+  it should "serialize RunOnCoordinatorThread callbacks on the coordinator actor mailbox" in {
+    val parent = TestProbe()
+    val (context, plan) = newPhysicalPlan()
+    val coordinator = parent.childActorOf(
+      Coordinator.props(context, plan, CoordinatorConfig.default),
+      "coordinator-run-on-thread"
+    )
+    parent.expectMsgType[RegisterActorRef]
+
+    val firstEntered = new CountDownLatch(1)
+    val releaseFirst = new CountDownLatch(1)
+    val secondDone = new CountDownLatch(1)
+    val executedOn = new AtomicReference[Thread](null)
+    val order = new ConcurrentLinkedQueue[String]()
+    val callerThread = Thread.currentThread()
+
+    try {
+      coordinator ! Coordinator.RunOnCoordinatorThread(() => {
+        executedOn.set(Thread.currentThread())
+        order.add("first")
+        firstEntered.countDown()
+        releaseFirst.await()
+      })
+      assert(firstEntered.await(5, TimeUnit.SECONDS))
+
+      // Queue a regular Coordinator message and a second callback behind the blocked turn.
+      // Neither may run until the first callback returns, proving execution is serialized on
+      // the Coordinator actor's own mailbox rather than on an unrelated background thread.
+      coordinator ! ReplayStatusUpdate(workerA, status = true)
+      coordinator ! Coordinator.RunOnCoordinatorThread(() => {
+        order.add("second")
+        secondDone.countDown()
+      })
+
+      parent.expectNoMessage(200.millis)
+      assert(secondDone.getCount == 1)
+
+      releaseFirst.countDown()
+      parent.expectMsg(WorkflowRecoveryStatus(true))
+      assert(secondDone.await(5, TimeUnit.SECONDS))
+      assert(executedOn.get() ne null)
+      assert(executedOn.get() ne callerThread)
+      assert(order.asScala.toSeq == Seq("first", "second"))
+    } finally {
+      releaseFirst.countDown()
+      system.stop(coordinator)
+    }
+  }
+
+  it should "report FatalError and stop child actors without restarting when RunOnCoordinatorThread throws" in {
+    val parent = TestProbe()
+    val coordinator = newCoordinator(parent, CoordinatorConfig.default, "coordinator-callback-fail")
+    parent.expectMsgType[RegisterActorRef]
+
+    val originalProcessor = coordinator.underlyingActor.cp
+    val child = coordinator.underlyingActor.context.actorOf(Props(new IdleChild), "live-worker")
+    watch(child)
+
+    val failure = new IllegalStateException("callback boom")
+    coordinator ! Coordinator.RunOnCoordinatorThread(() => throw failure)
+
+    expectTerminated(child, 5.seconds)
+    parent.fishForMessage(5.seconds) {
+      case NetworkMessage(_, WorkflowFIFOMessage(_, _, FatalError(e, fromActor))) =>
+        (e eq failure) && fromActor.isEmpty
+      case _ => false
+    }
+    assert(coordinator.underlyingActor.cp eq originalProcessor)
+    // No second RegisterActorRef means the coordinator was not restarted.
+    parent.expectNoMessage(200.millis)
+  }
+
+  it should "attribute a RunOnCoordinatorThread WorkflowRuntimeException to its related worker without restarting" in {
+    val parent = TestProbe()
+    val (context, plan) = newPhysicalPlan()
+    val coordinator = parent.childActorOf(
+      Coordinator.props(context, plan, CoordinatorConfig.default),
+      "coordinator-callback-worker-fail"
+    )
+    parent.expectMsgType[RegisterActorRef]
+
+    try {
+      val failure = new WorkflowRuntimeException("worker teardown failed", Some(workerA))
+      coordinator ! Coordinator.RunOnCoordinatorThread(() => throw failure)
+
+      parent.fishForMessage(5.seconds) {
+        case NetworkMessage(_, WorkflowFIFOMessage(_, _, FatalError(e, fromActor))) =>
+          (e eq failure) && fromActor.contains(workerA)
+        case _ => false
+      }
+      // On an uncaught exception Pekko's default strategy would restart the actor and re-send
+      // RegisterActorRef from preStart().
+      parent.expectNoMessage(200.millis)
+    } finally {
+      system.stop(coordinator)
+    }
   }
 
 }

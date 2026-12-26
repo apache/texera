@@ -28,7 +28,6 @@ import org.apache.texera.amber.core.virtualidentity.ChannelIdentity
 import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor.NetworkAck
 import org.apache.texera.amber.engine.architecture.common.{ExecutorDeployment, WorkflowActor}
-import org.apache.texera.amber.engine.architecture.common.PekkoActorRefMappingService
 import org.apache.texera.amber.engine.architecture.coordinator.execution.OperatorExecution
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   ControlInvocation,
@@ -43,14 +42,12 @@ import org.apache.texera.amber.engine.common.ambermessage.{
   DirectControlMessagePayload,
   WorkflowFIFOMessage
 }
-import org.apache.texera.amber.engine.common.rpc.AsyncRPCClient
 import org.apache.texera.amber.engine.common.virtualidentity.util.{CLIENT, COORDINATOR, SELF}
 import org.apache.texera.amber.engine.common.{CheckpointState, SerializedState}
 import org.apache.texera.web.SessionState
-import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
-import com.twitter.util.Promise
 
 import scala.concurrent.duration.DurationInt
+import scala.util.control.NonFatal
 
 object CoordinatorConfig {
   def default: CoordinatorConfig =
@@ -71,29 +68,11 @@ final case class CoordinatorConfig(
 )
 
 object Coordinator {
-  // Removing a worker's actorRef stops other actors from reaching it. Restarted regions reuse
-  // actorId, so the control channels must go too: otherwise the coordinator resumes the old
-  // control-message sequence numbers and the new worker discards its commands as duplicates.
-  //
-  // `forceTerminateWorkers` must run on the coordinator thread because it mutates worker state,
-  // which can otherwise race with concurrent worker state updates.
-  case class CleanupWorkerChannels(
-      workerIds: Seq[ActorVirtualIdentity],
-      forceTerminateWorkers: () => Unit,
-      completionPromise: Promise[Unit]
-  )
-
-  def cleanupWorkerChannels(
-      workerIds: Seq[ActorVirtualIdentity],
-      asyncRPCClient: AsyncRPCClient,
-      actorRefService: PekkoActorRefMappingService
-  ): Unit = {
-    workerIds.foreach { workerId =>
-      asyncRPCClient.inputGateway.removeControlChannel(workerId)
-      asyncRPCClient.outputGateway.removeControlChannel(workerId)
-      actorRefService.removeActorRef(workerId)
-    }
-  }
+  // Runs a callback on the coordinator actor's serialized thread so off-thread continuations
+  // (such as region-termination retries, timeouts, and gracefulStop completions) do not touch
+  // coordinator RPC or execution state concurrently with the actor thread.
+  // Bypasses `processMessages()`, so callbacks are not recorded in the coordinator's replay log.
+  private[architecture] final case class RunOnCoordinatorThread(action: () => Unit)
 
   def props(
       workflowContext: WorkflowContext,
@@ -217,19 +196,24 @@ class Coordinator(
       globalReplayManager.markRecoveryStatus(id, status)
   }
 
-  private def handleCleanupWorkerChannels: Receive = {
-    case Coordinator.CleanupWorkerChannels(workerIds, forceTerminateWorkers, completionPromise) =>
-      forceTerminateWorkers()
-      Coordinator.cleanupWorkerChannels(
-        workerIds,
-        cp.asyncRPCClient,
-        cp.actorRefService
-      )
-      completionPromise.setDone()
+  private def handleRunOnCoordinatorThread: Receive = {
+    case Coordinator.RunOnCoordinatorThread(action) =>
+      try {
+        action()
+      } catch {
+        case NonFatal(e) =>
+          val failedWorker = e match {
+            case error: WorkflowRuntimeException => error.relatedWorkerId
+            case _                               => None
+          }
+          logger.error("Uncaught exception in coordinator callback, shutting down workers.", e)
+          cp.asyncRPCClient.sendToClient(FatalError(e, failedWorker))
+          context.children.foreach(context.stop)
+      }
   }
 
   override def receive: Receive =
-    handleCleanupWorkerChannels orElse
+    handleRunOnCoordinatorThread orElse
       super.receive orElse
       handleDirectInvocation orElse
       handleReplayMessages
