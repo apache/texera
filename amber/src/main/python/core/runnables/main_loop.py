@@ -573,13 +573,17 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # callers on the end-channel path check has_exception and hold the
         # region so the reported error is not a silent, false success.
         try:
+            # Serialize once, here: over a pipelined link the state goes on to
+            # the network sender's thread, so a value JSON cannot hold must fail
+            # on this thread, and the frame carries the state as it was now.
+            content = state.to_json()
             self._emit_batches(
                 self.context.output_manager.emit_state(
-                    state, loop_counter, loop_start_id
+                    state, loop_counter, loop_start_id, content=content
                 )
             )
             self.context.output_manager.save_state_to_storage_if_needed(
-                state, loop_counter, loop_start_id
+                state, loop_counter, loop_start_id, content=content
             )
         except Exception as err:
             self.context.report_exception(err)

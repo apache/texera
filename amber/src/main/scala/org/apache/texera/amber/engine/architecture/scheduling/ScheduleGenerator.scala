@@ -63,7 +63,7 @@ abstract class ScheduleGenerator(
       "skip regions must not have region links"
     )
 
-    val loops = plan.loopIterations
+    val loops = plan.loopIterations(physicalPlan.loops)
     val regionPlan = plan.withLoopBarriers(loops)
 
     val tmpLevelSets = mutable.Map.empty[Int, Set[RegionIdentity]]

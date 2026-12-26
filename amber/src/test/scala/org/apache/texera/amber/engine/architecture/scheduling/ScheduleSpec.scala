@@ -26,6 +26,15 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
 
+  /** One operator per region: a physical plan whose links mirror the region plan's links. */
+  private def physicalPlanOf(plan: RegionPlan): PhysicalPlan = {
+    val opOf = plan.regions.map(r => r.id -> r.getOperators.head.id.logicalOpId.id).toMap
+    PhysicalPlan(
+      plan.regions.flatMap(_.getOperators),
+      plan.regionLinks.map(l => link(opOf(l.fromRegionId), opOf(l.toRegionId)))
+    )
+  }
+
   "Schedule.getRegions" should "return all regions across all levels" in {
     val r0 = region(0, "a")
     val r1a = region(1, "b")
@@ -135,7 +144,8 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
         outerEnd -> report
       ).map { case (from, to) => RegionLink(from.id, to.id) }.toSet
     )
-    val members = plan.loopIterations.map(loop => loop.start -> loop.members).toMap
+    val members =
+      plan.loopIterations(physicalPlanOf(plan).loops).map(loop => loop.start -> loop.members).toMap
     val outId = outer.getOperators.head.id.logicalOpId
     val inId = inner.getOperators.head.id.logicalOpId
     assert(members(inId) == Set(inner.id, innerEnd.id, side.id))
@@ -213,10 +223,7 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
         source -> independent
       ).map { case (from, to) => RegionLink(from.id, to.id) }.toSet
     )
-    val generator = new ScheduleGenerator(
-      new WorkflowContext(),
-      PhysicalPlan(Set.empty, Set.empty)
-    ) {
+    val generator = new ScheduleGenerator(new WorkflowContext(), physicalPlanOf(plan)) {
       override def generate(): (Schedule, PhysicalPlan) = (Schedule(Map.empty), physicalPlan)
     }
     val schedule = generator.generateScheduleFromRegionPlan(plan, maxConcurrentRegions = 3)
@@ -311,5 +318,32 @@ class ScheduleSpec extends AnyFlatSpec with BarePhysicalPlanFixture {
         RegionPlan(Set(skipRegion, activeRegion), Set(RegionLink(activeRegion.id, skipRegion.id)))
       )
     }
+  }
+
+  it should "schedule Loop End's consumer when a skip region holds a side branch of the loop" in {
+    val start = region(0, "start").copy(physicalOps = Set(op("start").copy(isLoopStart = true)))
+    val body = region(1, "body")
+    val end = region(2, "end").copy(physicalOps = Set(op("end").copy(isLoopEnd = true)))
+    val report = region(3, "report")
+    val side = region(4, "side").copy(skipped = true)
+    val plan = RegionPlan(
+      Set(start, body, end, report, side),
+      Seq(start -> body, body -> end, end -> report).map {
+        case (from, to) => RegionLink(from.id, to.id)
+      }.toSet
+    )
+    // The skip region has no region links, but the physical plan still links body to side.
+    val physical = PhysicalPlan(
+      plan.regions.flatMap(_.getOperators),
+      Set(link("start", "body"), link("body", "end"), link("end", "report"), link("body", "side"))
+    )
+    val generator = new ScheduleGenerator(new WorkflowContext(), physical) {
+      override def generate(): (Schedule, PhysicalPlan) = (Schedule(Map.empty), physicalPlan)
+    }
+
+    val schedule = generator.generateScheduleFromRegionPlan(plan)
+    assert(schedule.levelSets(0) == Set(side))
+    assert(schedule.getRegions.toSet == plan.regions)
+    assert(schedule.loopMembers.values.flatten.toSet == Set(start.id, body.id, end.id))
   }
 }

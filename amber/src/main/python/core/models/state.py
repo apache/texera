@@ -66,9 +66,15 @@ class State(dict):
         self,
         loop_counter: int = 0,
         loop_start_id: str = "",
+        content: Optional[str] = None,
     ) -> Tuple:
+        """``content``: this state's JSON when already serialized."""
         return Tuple(
-            State.to_columns(self.to_json(), loop_counter, loop_start_id),
+            State.to_columns(
+                self.to_json() if content is None else content,
+                loop_counter,
+                loop_start_id,
+            ),
             schema=State.SCHEMA,
         )
 

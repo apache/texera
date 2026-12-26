@@ -128,10 +128,9 @@ class StateReferenceBindingSpec extends AnyFlatSpec {
   it should "take copies that carry NaN as one value, and keep a boolean apart from a number" in {
     // An operator with two inputs registers a copy of the loop's state from each. Two boxed NaNs
     // differ under `==`, but a copy repeats the value, as the worker's own check takes it
-    // (`State.sameValue`); a number is another value. No loop's state brings a JVM operator a
-    // Double NaN yet: State.fromJson rejects the bare NaN Python writes, and State.toJson writes the
-    // JVM's own NaN as the text "NaN"; this pins the rule. A boolean and a number are two values, as
-    // JSON and Python's runtime keep them.
+    // (`State.sameValue`); a number is another value. A loop's state brings a JVM operator the NaN
+    // Python writes as a Double NaN. A boolean and a number are two values, as JSON and Python's
+    // runtime keep them.
     def conflict(name: String, earlier: Any, later: Any): String =
       s"loop variable $name got two different values in one iteration, $earlier and $later: " +
         "a loop's variables must not change inside its body"

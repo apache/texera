@@ -23,7 +23,8 @@ from time import sleep
 from loguru import logger
 
 from core.models.internal_queue import InternalQueue, InternalQueueElement
-from core.models.payload import DataFrame
+from core.models.payload import DataFrame, StateFrame
+from core.models.state import State
 from core.runnables.network_receiver import NetworkReceiver
 from core.runnables.network_sender import NetworkSender
 from proto.org.apache.texera.amber.core import (
@@ -133,6 +134,32 @@ class TestNetworkSender:
         with muted_catch_logs():
             with pytest.raises(TypeError, match="Unexpected payload <not-a-payload>"):
                 network_sender._send_data(channel_id, NotAPayload())
+
+    @pytest.mark.timeout(5)
+    def test_send_data_sends_the_json_a_state_frame_carries(
+        self, network_sender, channel_id, monkeypatch
+    ):
+        # The frame carries the state's JSON as the main loop thread serialized
+        # it; a change made to the state afterwards is not what is sent.
+        sent = []
+        monkeypatch.setattr(
+            network_sender._proxy_client,
+            "send_data",
+            lambda header, table: sent.append(table),
+        )
+        state = State({"i": 1})
+        frame = StateFrame(
+            state, loop_counter=2, loop_start_id="S", content=state.to_json()
+        )
+        state["i"] = 5
+
+        network_sender._send_data(channel_id, frame)
+
+        assert sent[0].to_pydict() == {
+            State.CONTENT: ['{"i":1}'],
+            State.LOOP_COUNTER: [2],
+            State.LOOP_START_ID: ["S"],
+        }
 
     @pytest.mark.timeout(5)
     def test_send_control_invokes_control_action_and_discards_reply(
