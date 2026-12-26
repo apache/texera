@@ -154,7 +154,8 @@ final class EncodableInspector[C <: blackbox.Context](val c: C) {
     *
     * Priority:
     * 1) If it's already a StringRenderer, keep it (cast).
-    * 2) Else if Encodable-marked, wrap as EncodableStringRenderer.
+    * 2) Else if Encodable-marked, wrap as EncodableStringRenderer. A null passes through, because
+    *    quoted mode writes it as an empty literal.
     * 3) Else wrap as PyLiteralStringRenderer.
     */
   def wrapArg(argExpr: c.Expr[Any]): Tree = {
@@ -164,9 +165,14 @@ final class EncodableInspector[C <: blackbox.Context](val c: C) {
     if (argType != null && (argType.dealias.widen <:< stringRendererTpe)) {
       q"$argTree.asInstanceOf[_root_.org.apache.texera.amber.pybuilder.PythonTemplateBuilder.StringRenderer]"
     } else if (treeHasEncodableString(argTree)) {
-      q"_root_.org.apache.texera.amber.pybuilder.PythonTemplateBuilder.EncodableStringRenderer($argTree.toString)"
+      q"_root_.org.apache.texera.amber.pybuilder.PythonTemplateBuilder.EncodableStringRenderer(_root_.java.util.Objects.toString($argTree, null), ${nameOf(argTree)})"
     } else {
       q"_root_.org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PyLiteralStringRenderer($argTree.toString)"
     }
   }
+
+  /** The name an argument has in the source, for the error of a value that is not set. */
+  private def nameOf(argTree: Tree): String =
+    if (argTree.symbol == null || argTree.symbol == NoSymbol) "value"
+    else argTree.symbol.name.decodedName.toString.trim
 }

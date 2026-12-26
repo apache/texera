@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.operator.visualization
 
+import org.apache.texera.amber.pybuilder.PythonLexerUtils.commentStart
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 private[visualization] object StandaloneChartCode {
@@ -27,6 +29,25 @@ private[visualization] object StandaloneChartCode {
        |    return '''<h1>$title</h1>
        |                  <p>${if (plural) "Reasons are" else "Reason is"}: {} </p>
        |               '''.format(error_msg)""".stripMargin
+
+  /**
+    * A chart's runtime fragment as lines of the exported script: what stands at indent 8 moves to
+    * `indent`, deeper lines keep their distance, values are quoted, and comments and blank lines are
+    * dropped. Each line is handled on its own, so no string in `code` may span several lines.
+    *
+    * A chart can be exported before its settings are filled in. An assertion in `code` stops the
+    * export of the whole workflow then.
+    *
+    * `table` can be the script's input frame itself, which other branches read too. A script whose
+    * `code` changes `table` in place has to start from `in1df.copy()`.
+    */
+  def standaloneBody(code: PythonTemplateBuilder, indent: Int = 8): String =
+    code.quoted
+      .split("\n")
+      .map(line => line.take(commentStart(line)).stripTrailing)
+      .filterNot(_.isBlank)
+      .map(line => " " * indent + line.stripPrefix(" " * 8))
+      .mkString("\n")
 
   def standaloneFigure(label: String, indent: Int = 8, bothOutputs: Boolean = false): String =
     PythonCodeFragment.render(

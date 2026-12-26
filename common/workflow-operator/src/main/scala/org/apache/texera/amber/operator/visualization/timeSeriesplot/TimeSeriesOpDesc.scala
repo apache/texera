@@ -22,13 +22,16 @@ import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
+  PythonTemplateBuilderStringContext,
+  join
+}
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.{AutofillAttributeName, SampleColumn}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 
 import javax.validation.constraints.{NotBlank, NotNull}
 
@@ -101,17 +104,35 @@ class TimeSeriesOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
       OperatorGroupConstants.VISUALIZATION_BASIC_GROUP
     )
 
-  override def generatePythonCode(): String = {
-    val dropnaCols = List(timeColumn, valueColumn) ++
-      (if (CategoryColumn != "No Selection") Some(CategoryColumn) else None) ++
-      (if (facetColumn != "No Selection") Some(facetColumn) else None)
-    val dropnaStr = dropnaCols.map(c => pyb"$c").mkString("[", ", ", "]")
+  private def rowsCode: PythonTemplateBuilder = {
+    val dropnaCols = List(pyb"$timeColumn", pyb"$valueColumn") ++
+      Option.when(CategoryColumn != "No Selection")(pyb"$CategoryColumn") ++
+      Option.when(facetColumn != "No Selection")(pyb"$facetColumn")
+    val dropnaList = join(dropnaCols, ", ")
+    pyb"""table[$timeColumn] = pd.to_datetime(table[$timeColumn], errors='coerce')
+         |            table = table.dropna(subset=[$dropnaList]).sort_values(by=$timeColumn)"""
+  }
 
-    val colorArg = if (CategoryColumn != "No Selection") pyb", color=$CategoryColumn" else ""
-    val facetArg = if (facetColumn != "No Selection") pyb", facet_col=$facetColumn" else ""
+  private def figureCode: PythonTemplateBuilder = {
+    val colorArg = if (CategoryColumn != "No Selection") pyb", color=$CategoryColumn" else pyb""
+    val facetArg = if (facetColumn != "No Selection") pyb", facet_col=$facetColumn" else pyb""
     val plotFunc = if (plotType == "area") "px.area" else "px.line"
     val showSlider = if (showRangeSlider) "True" else "False"
+    pyb"""fig = $plotFunc(table, x=$timeColumn, y=$valueColumn$colorArg$facetArg)
+         |
+         |            if $showSlider:
+         |                fig.update_xaxes(rangeslider_visible=True)
+         |
+         |            fig.update_layout(
+         |                margin=dict(l=0, r=0, t=30, b=0),
+         |                title=dict(text="Time Series Plot", x=0.5),
+         |                xaxis_title=$timeColumn,
+         |                yaxis_title=$valueColumn,
+         |                template="plotly_white"
+         |            )"""
+  }
 
+  override def generatePythonCode(): String =
     pyb"""
        |from pytexera import *
        |import plotly.express as px
@@ -128,46 +149,19 @@ class TimeSeriesOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |${emptyTableGuard("Input table is empty.", bodyIndent = 4)}
        |
        |        try:
-       |            table[$timeColumn] = pd.to_datetime(table[$timeColumn], errors='coerce')
-       |            table = table.dropna(subset=$dropnaStr).sort_values(by=$timeColumn)
+       |            $rowsCode
        |
        |${emptyTableGuard("Table became empty after filtering.", indent = 12, bodyIndent = 4)}
        |
-       |            fig = $plotFunc(table, x=$timeColumn, y=$valueColumn$colorArg$facetArg)
-       |
-       |            if $showSlider:
-       |                fig.update_xaxes(rangeslider_visible=True)
-       |
-       |            fig.update_layout(
-       |                margin=dict(l=0, r=0, t=30, b=0),
-       |                title=dict(text="Time Series Plot", x=0.5),
-       |                xaxis_title=$timeColumn,
-       |                yaxis_title=$valueColumn,
-       |                template="plotly_white"
-       |            )
+       |            $figureCode
        |
        |${plotlyHtmlYield(indent = 12, extraArgs = "full_html=False")}
        |
        |        except Exception as e:
        |            yield {'html-content': self.render_error(str(e))}
        |""".encode
-  }
 
-  override def generateStandaloneCode(): String = {
-    val dropnaCols = List(timeColumn, valueColumn) ++
-      (if (CategoryColumn != "No Selection") Some(CategoryColumn) else None) ++
-      (if (facetColumn != "No Selection") Some(facetColumn) else None)
-    val dropnaStr = dropnaCols.map(pyStringLiteral).mkString("[", ", ", "]")
-    val colorArg =
-      if (CategoryColumn != "No Selection") s""", color=${pyStringLiteral(CategoryColumn)}"""
-      else ""
-    val facetArg =
-      if (facetColumn != "No Selection") s""", facet_col=${pyStringLiteral(facetColumn)}""" else ""
-    val timeLit = pyStringLiteral(timeColumn)
-    val valueLit = pyStringLiteral(valueColumn)
-    val plotFunc = if (plotType == "area") "px.area" else "px.line"
-    val showSlider = if (showRangeSlider) "True" else "False"
-
+  override def generateStandaloneCode(): String =
     s"""def render_error(msg):
        |    return f"<h1>Time Series Plot is not available.</h1><p>Reason: {msg}</p>"
        |
@@ -176,25 +170,14 @@ class TimeSeriesOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |else:
        |    try:
        |        table = in1df.copy()
-       |        table[$timeLit] = pd.to_datetime(table[$timeLit], errors='coerce')
-       |        table = table.dropna(subset=$dropnaStr).sort_values(by=$timeLit)
+       |${standaloneBody(pyb"            $rowsCode", indent = 4)}
        |        if table.empty:
        |${standaloneErrorPage("Table became empty after filtering.", indent = 12)}
        |        else:
-       |            fig = $plotFunc(table, x=$timeLit, y=$valueLit$colorArg$facetArg)
-       |            if $showSlider:
-       |                fig.update_xaxes(rangeslider_visible=True)
-       |            fig.update_layout(
-       |                margin=dict(l=0, r=0, t=30, b=0),
-       |                title=dict(text="Time Series Plot", x=0.5),
-       |                xaxis_title=$timeLit,
-       |                yaxis_title=$valueLit,
-       |                template="plotly_white"
-       |            )
+       |${standaloneBody(pyb"            $figureCode")}
        |${standaloneFigure("Time series plot", indent = 12)}
        |    except Exception as e:
        |        with open(outputHtml, "w", encoding="utf-8") as output:
        |            output.write(render_error(str(e)))""".stripMargin
-  }
 
 }

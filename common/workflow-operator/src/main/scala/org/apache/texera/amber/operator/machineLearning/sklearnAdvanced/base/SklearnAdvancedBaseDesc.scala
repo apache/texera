@@ -37,7 +37,7 @@ import org.apache.texera.amber.operator.metadata.{
   OperatorInfo
 }
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{join, pyStringLiteral}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import java.lang.reflect.{ParameterizedType, Type}
@@ -340,48 +340,10 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
 
   }
 
-  /** Standalone-safe parameter strings: the parameter-table column name is
-    * emitted as a quoted Python string literal (`table["col"]`). The shared
-    * [[getParameter]]/[[getLoopTimes]] rely on EncodableString auto-encoding for
-    * the native path; the standalone `.plain` path would otherwise drop the
-    * quotes (`table[col]`) and raise NameError. Returns (model-args, para_str).
-    */
-  private def getParameterStandalone(paraList: List[HyperParameters[T]]): (String, String) = {
-    requireDistinctParameters(paraList)
-    val workflowParam = new StringBuilder
-    val portParam = new StringBuilder
-    val paramString = new StringBuilder
-    for (ele <- paraList) {
-      val name = ele.parameter.getName
-      val typ = ele.parameter.getType
-      workflowParam.append(s"$name = {},")
-      if (ele.parametersSource) {
-        val attrLit = pyStringLiteral(ele.attribute)
-        portParam.append(s"""$typ(table[$attrLit].values[i]),""")
-        paramString.append(s"""$name = $typ(table[$attrLit].values[i]),""")
-      } else {
-        // The value is written by the user as text and converted by `typ` in the
-        // emitted code, so it has to arrive as a Python string literal. Numeric
-        // hyperparameters survived without this because `float(1.0)` happens to
-        // parse; a string one emitted `str(rbf)` and raised NameError.
-        val valueLit = pyStringLiteral(ele.value)
-        portParam.append(s"$typ ($valueLit),")
-        paramString.append(s"$name = $typ ($valueLit),")
-      }
-    }
-    (paramString.toString, s"""${pyStringLiteral(workflowParam.toString)}.format($portParam)""")
-  }
-
-  private def getLoopTimesStandalone(paraList: List[HyperParameters[T]]): String =
-    paraList
-      .collectFirst {
-        case ele if ele.parametersSource =>
-          s"""table[${pyStringLiteral(ele.attribute)}].values.shape[0]"""
-      }
-      .getOrElse("1")
+  private def featureList: PythonTemplateBuilder =
+    join(selectedFeatures.map(feature => pyb"$feature"), ",")
 
   override def generatePythonCode(): String = {
-    val listFeatures = selectedFeatures.map(feature => pyb"""$feature""").mkString(",")
     val trainingName = getImportStatements.split(" ").last
     val stringList = getParameter(paraList)
     val trainingParam = stringList(1)
@@ -403,7 +365,7 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
          |  def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
          |    model_list = []
          |    para_list = []
-         |    features = [$listFeatures]
+         |    features = [$featureList]
          |
          |    if port == 0:
          |      self.dataset = table
@@ -481,10 +443,9 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
   }
 
   override def generateStandaloneCode(): String = {
-    val listFeatures = selectedFeatures.map(pyStringLiteral).mkString(",")
     val trainingName = getImportStatements.split(" ").last
-    val (trainingParamPlain, paramStringPlain) = getParameterStandalone(paraList)
-    val loopTimesPlain = getLoopTimesStandalone(paraList)
+    val List(paramString, trainingParam) = getParameter(paraList).map(_.quoted)
+    val loopTimes = getLoopTimes(paraList).quoted
 
     // Imported for the same reason the operator path imports it: a hyperparameter
     // declaring `json.loads` as its converter names it in the emitted code.
@@ -494,21 +455,21 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
        |
        |dataset = in1df
        |table = in2df
-       |features = [$listFeatures]
+       |features = [${featureList.quoted}]
        |rows_read = len(dataset)
        |dataset = dataset.dropna(subset=features + [${pyStringLiteral(groundTruthAttribute)}])
        |if len(dataset) < rows_read:
        |    print("Skipped", rows_read - len(dataset), "of", rows_read, "rows with missing values")
        |y_train = dataset[${pyStringLiteral(groundTruthAttribute)}]
        |X_train = dataset[features]
-       |loop_times = $loopTimesPlain
+       |loop_times = $loopTimes
        |model_list = []
        |para_list = []
        |for i in range(loop_times):
-       |    model = $trainingName($trainingParamPlain)
+       |    model = $trainingName($trainingParam)
        |    model.fit(X_train, y_train)
        |    model_list.append(model)
-       |    para_str = $paramStringPlain
+       |    para_str = $paramString
        |    para_list.append(para_str)
        |out1df = pd.DataFrame({"Model": model_list, "Parameters": para_list})""".stripMargin
   }

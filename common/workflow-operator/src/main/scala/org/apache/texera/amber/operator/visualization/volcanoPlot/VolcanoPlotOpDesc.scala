@@ -148,12 +148,8 @@ class VolcanoPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
          |"""
     else pyb""
 
-  // The exported script's twins of the two helpers above, with the column name as a
-  // Python literal rather than decoded. The check is one more `elif` in the script's
+  // The exported script's form of the check above: one more `elif` in the script's
   // chain, so it ends with its own newline and the template puts `else:` right after it.
-  private def standaloneHoverColumn: String =
-    if (hoverColumnSet) pyStringLiteral(hoverName) else "table.columns[0]"
-
   private def standaloneHoverColumnCheck: String =
     if (hoverColumnSet)
       s"""elif ${pyStringLiteral(hoverName)} not in in1df.columns:
@@ -221,32 +217,6 @@ class VolcanoPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
       pyb"""color=$effectColumn,
          |            color_continuous_scale="RdBu","""
 
-  // The exported script's twins of the two helpers above: the same Python with the
-  // column names as literals rather than decoded, and the very same threshold literals.
-  private def standaloneSignificanceCategories: String =
-    if (colorByCategory) {
-      val sig = significanceCutoff.get
-      val eff = effectCutoff.get
-      val pvalueLit = pyStringLiteral(pvalueColumn)
-      val effectLit = pyStringLiteral(effectColumn)
-      s"""significant = table[$pvalueLit] < $sig
-         |        significance_column = "Significance"
-         |        while significance_column in table.columns:
-         |            significance_column += "_"
-         |        table[significance_column] = np.select(
-         |            [significant & (table[$effectLit] > $eff), significant & (table[$effectLit] < -$eff)],
-         |            ["Up", "Down"],
-         |            default="Not significant",
-         |        )
-         |""".stripMargin
-    } else ""
-
-  private def standaloneColorArgs: String =
-    if (colorByCategory) categoryColorArgs
-    else
-      s"""color=${pyStringLiteral(effectColumn)},
-         |            color_continuous_scale="RdBu",""".stripMargin
-
   /** One dashed line per cut-off that is set: horizontal at -log10 of the p-value
     * cut-off, vertical at plus and minus the effect-size cut-off.
     */
@@ -271,6 +241,25 @@ class VolcanoPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
   private def titleText: EncodableString = if (title.trim.nonEmpty) title else "Volcano Plot"
   private def xAxisTitle: EncodableString = if (xLabel.trim.nonEmpty) xLabel else effectColumn
   private def yAxisTitle: EncodableString = if (yLabel.trim.nonEmpty) yLabel else yColumn
+
+  /** The scatter with its threshold lines, for both code paths. */
+  private def figureCode: PythonTemplateBuilder =
+    pyb"""table[$yColumn] = -np.log10(table[$pvalueColumn])
+         |        $significanceCategories
+         |        fig = px.scatter(
+         |            table,
+         |            x=$effectColumn,
+         |            y=$yColumn,
+         |            hover_name=$hoverColumn,
+         |            $colorArgs
+         |            title=$titleText
+         |        )
+         |        fig.update_layout(
+         |            xaxis_title=$xAxisTitle,
+         |            yaxis_title=$yAxisTitle,
+         |            coloraxis_colorbar_title_text=$xAxisTitle
+         |        )
+         |        $thresholdLines"""
 
   override def generatePythonCode(): String = {
     pyb"""
@@ -300,34 +289,16 @@ class VolcanoPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
        |            yield {"html-content": self.render_error("No rows with valid p-values.")}
        |            return
        |
-       |        table[$yColumn] = -np.log10(table[$pvalueColumn])
-       |        $significanceCategories
-       |        fig = px.scatter(
-       |            table,
-       |            x=$effectColumn,
-       |            y=$yColumn,
-       |            hover_name=$hoverColumn,
-       |            $colorArgs
-       |            title=$titleText
-       |        )
-       |        fig.update_layout(
-       |            xaxis_title=$xAxisTitle,
-       |            yaxis_title=$yAxisTitle,
-       |            coloraxis_colorbar_title_text=$xAxisTitle
-       |        )
-       |        $thresholdLines
+       |        $figureCode
        |
        |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
        |        yield {"html-content": html}
        |""".encode
   }
 
-  // The exported script draws the same figure as the engine, so it labels it the same
-  // way; the only difference is that the text is a Python literal rather than decoded.
   override def generateStandaloneCode(): String = {
     val pvalueLit = pyStringLiteral(pvalueColumn)
     val effectLit = pyStringLiteral(effectColumn)
-    val yLit = pyStringLiteral(yColumn)
     s"""import numpy as np
        |
        |def render_error(msg):
@@ -345,22 +316,7 @@ class VolcanoPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
        |        with open(outputHtml, "w", encoding="utf-8") as output:
        |            output.write(render_error("No rows with valid p-values."))
        |    else:
-       |        table[$yLit] = -np.log10(table[$pvalueLit])
-       |        $standaloneSignificanceCategories
-       |        fig = px.scatter(
-       |            table,
-       |            x=$effectLit,
-       |            y=$yLit,
-       |            hover_name=$standaloneHoverColumn,
-       |            $standaloneColorArgs
-       |            title=${pyStringLiteral(titleText)}
-       |        )
-       |        fig.update_layout(
-       |            xaxis_title=${pyStringLiteral(xAxisTitle)},
-       |            yaxis_title=${pyStringLiteral(yAxisTitle)},
-       |            coloraxis_colorbar_title_text=${pyStringLiteral(xAxisTitle)}
-       |        )
-       |        $thresholdLines
+       |        ${figureCode.quoted}
        |        fig.write_json(outputJson)
        |        fig.write_html(outputHtml)
        |        print("Volcano plot saved to " + outputHtml)""".stripMargin
