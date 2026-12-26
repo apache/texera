@@ -17,13 +17,21 @@
  * under the License.
  */
 
-import { createRootRouteWithContext, Link } from "@tanstack/react-router";
+import { createRootRouteWithContext, type ErrorComponentProps, Link } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { loadGuiConfig } from "@/lib/gui-config";
+import { loadPublicSettings } from "@/lib/public-settings";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
+  // Every page waits for the configuration, as the Angular app does before it starts, and for the public
+  // settings, so that what they turn on or off does not change after the page shows.
+  loader: async ({ context: { queryClient } }) => {
+    await Promise.all([loadGuiConfig(queryClient), loadPublicSettings(queryClient)]);
+  },
   notFoundComponent: NotFoundPage,
+  errorComponent: ErrorPage,
 });
 
 function NotFoundPage() {
@@ -46,6 +54,24 @@ function NotFoundPage() {
             </Link>
             .
           </p>
+        </CardContent>
+      </Card>
+    </CenteredPage>
+  );
+}
+
+function ErrorPage({ error }: ErrorComponentProps) {
+  return (
+    <CenteredPage>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h1>Texera</h1>
+          </CardTitle>
+          <CardDescription>This page could not be loaded.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <p>{error instanceof Error ? error.message : String(error)}</p>
         </CardContent>
       </Card>
     </CenteredPage>
