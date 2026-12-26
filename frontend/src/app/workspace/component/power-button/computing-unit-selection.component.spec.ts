@@ -552,7 +552,7 @@ describe("PowerButtonComponent", () => {
 
     beforeEach(() => {
       pveService = TestBed.inject(WorkflowPveService);
-      component.selectedComputingUnit = selectedUnit;
+      component.pveComputingUnit = selectedUnit;
       component.systemPackagesLoading = false;
       component.pves = [];
       component.systemPackages = [];
@@ -670,8 +670,8 @@ describe("PowerButtonComponent", () => {
       sockets = FakeSocket.opened;
       vi.stubGlobal("WebSocket", FakeSocket as unknown as typeof WebSocket);
       errorSpy = vi.spyOn((component as any).notificationService, "error").mockImplementation(() => {});
-      // The socket URL is built from the selected unit's cuid, so a unit has to be selected.
-      component.selectedComputingUnit = makeComputingUnit({ name: "unit" });
+      // The socket URL is built from the cuid of the unit the dialog was opened for.
+      component.pveComputingUnit = makeComputingUnit({ name: "unit" });
     });
 
     afterEach(() => {
@@ -2255,8 +2255,22 @@ describe("PowerButtonComponent", () => {
       click(rows[1].querySelector(".anticon-plus"));
 
       expect(component.pveModalVisible).toBe(true);
-      expect(component.selectedComputingUnit?.computingUnit.cuid).toBe(2);
+      expect(component.selectedComputingUnit).toBeNull();
       expect(selectSpy).not.toHaveBeenCalled();
+    });
+
+    it("keeps the python-environment modal on its unit when a status poll resets the selected unit", async () => {
+      const pveService = TestBed.inject(WorkflowPveService);
+      vi.spyOn(pveService, "fetchPVEs").mockReturnValue(of([{ pveName: "env", userPackages: ["numpy==1.0"] }]));
+      const deleteSpy = vi.spyOn(pveService, "deletePackage").mockReturnValue(of([]));
+      const rows = await openDropdown();
+
+      click(rows[1].querySelector(".anticon-plus"));
+      component.selectedComputingUnit = component.allComputingUnits[0]; // what each status poll does
+      component.togglePackageDelete(0, component.pves[0].userPackages[0]);
+      component.createVirtualEnvironment(0);
+
+      expect(deleteSpy).toHaveBeenCalledWith(2, "env", "numpy");
     });
 
     it("opens share access from the share icon without selecting the row", async () => {
