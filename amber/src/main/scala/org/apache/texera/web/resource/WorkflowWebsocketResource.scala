@@ -164,8 +164,14 @@ class WorkflowWebsocketResource extends LazyLogging {
         } yield execution
         if (reportTo.isDefined) {
           reportTo.get.executionStateStore.metadataStore.updateState { metadataStore =>
+            // Replaces the error of an earlier failed request, which names no operator either. The
+            // errors of a run that does not compile name theirs, and stay.
             metadataStore
-              .withFatalErrors(metadataStore.fatalErrors.filter(e => e.`type` != COMPILATION_ERROR))
+              .withFatalErrors(
+                metadataStore.fatalErrors.filterNot(e =>
+                  e.`type` == COMPILATION_ERROR && e.operatorId == errEvt.operatorId
+                )
+              )
               .addFatalErrors(errEvt)
           }
         }
