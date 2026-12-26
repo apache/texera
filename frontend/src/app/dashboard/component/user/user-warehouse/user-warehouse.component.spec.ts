@@ -48,7 +48,6 @@ describe("UserWarehouseComponent", () => {
     info: ReturnType<typeof vi.fn>;
     warning: ReturnType<typeof vi.fn>;
   };
-  let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
   const warehouse = (whid: number, name: string): DashboardWarehouse => ({
     whid,
@@ -72,7 +71,7 @@ describe("UserWarehouseComponent", () => {
       info: vi.fn(),
       warning: vi.fn(),
     };
-    consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await TestBed.configureTestingModule({
       imports: [UserWarehouseComponent, NzIconModule.forChild([FileAddOutline, CloudServerOutline, DeleteOutline])],
@@ -90,11 +89,6 @@ describe("UserWarehouseComponent", () => {
 
     fixture = TestBed.createComponent(UserWarehouseComponent);
     component = fixture.componentInstance;
-  });
-
-  afterEach(() => {
-    consoleErrorSpy?.mockRestore();
-    fixture?.destroy();
   });
 
   it("shows the disabled notice when the deployment reports the feature off", () => {

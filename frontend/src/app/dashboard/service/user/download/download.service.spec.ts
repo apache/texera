@@ -607,22 +607,19 @@ describe("DownloadService", () => {
 
   describe("exportWorkflowResultToLocal", () => {
     let submitSpy: ReturnType<typeof vi.spyOn>;
-    let setTimeoutSpy: ReturnType<typeof vi.spyOn>;
     let cleanup: (() => void) | undefined;
 
     beforeEach(() => {
       // Stub form.submit (jsdom does not implement it) so we can assert it fired, and
       // capture the 10s cleanup callback instead of scheduling a real timer that could
-      // fire during a later test (a leaked timer is flaky). Fake timers are avoided
-      // because they make localStorage unavailable in this environment.
+      // fire during a later test (a leaked timer is flaky).
       submitSpy = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
       cleanup = undefined;
-      setTimeoutSpy = vi.spyOn(window, "setTimeout").mockImplementation((handler: TimerHandler) => {
+      vi.spyOn(window, "setTimeout").mockImplementation((handler: TimerHandler) => {
         cleanup = handler as () => void;
         return 0 as unknown as ReturnType<typeof setTimeout>;
       });
-      // localStorage is not available in this jsdom service-test environment; stub it so
-      // the method can read the auth token deterministically.
+      // Stub localStorage so the method reads a known auth token.
       vi.stubGlobal("localStorage", {
         getItem: vi.fn().mockReturnValue("tok-123"),
         setItem: vi.fn(),
@@ -631,9 +628,6 @@ describe("DownloadService", () => {
     });
 
     afterEach(() => {
-      submitSpy.mockRestore();
-      setTimeoutSpy.mockRestore();
-      vi.unstubAllGlobals();
       document
         .querySelectorAll('form[target="download-iframe"], iframe[name="download-iframe"]')
         .forEach(el => el.remove());

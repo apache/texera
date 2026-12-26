@@ -107,7 +107,6 @@ describe("WorkflowCoverService", () => {
     afterEach(() => {
       (globalThis as any).Image = realImage;
       (globalThis as any).FileReader = realFileReader;
-      vi.restoreAllMocks();
     });
 
     it("downscales a large image along its longest edge and re-encodes it as jpeg", async () => {

@@ -87,10 +87,6 @@ describe("formatRelativeTime", () => {
     vi.setSystemTime(new Date(NOW));
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it('returns "Unknown" when timestamp is undefined', () => {
     expect(formatRelativeTime(undefined)).toBe("Unknown");
   });

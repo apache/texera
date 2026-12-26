@@ -147,8 +147,6 @@ describe("WorkflowRuntimeStatisticsComponent", () => {
 
   afterEach(() => {
     document.getElementById("chart")?.remove();
-    vi.restoreAllMocks();
-    fixture?.destroy();
   });
 
   it("should create", async () => {

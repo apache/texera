@@ -516,10 +516,6 @@ describe("ListItemComponent", () => {
       component.ngOnChanges({ entry: {} as any });
     }
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("refuses to be read before an entry is supplied", () => {
       const bare = TestBed.createComponent(ListItemComponent).componentInstance;
 
@@ -642,7 +638,6 @@ describe("ListItemComponent", () => {
 
     describe("editing", () => {
       it("focuses the name box once it exists, and copes when it does not", () => {
-        vi.useRealTimers();
         feed(entryOf({ type: "workflow", workflow: { isOwner: true }, name: "before" }));
 
         // No view child yet: entering edit mode must not throw.
@@ -801,7 +796,6 @@ describe("ListItemComponent", () => {
 
     afterEach(() => {
       fixture.destroy();
-      vi.restoreAllMocks();
     });
 
     it("renames through the inline input, confirming on blur and on enter", () => {

@@ -36,7 +36,6 @@ describe("GmailService", () => {
 
   afterEach(() => {
     httpTestingController.verify();
-    vi.restoreAllMocks();
   });
 
   it("should show a success toast when the backend accepts the send request", () => {

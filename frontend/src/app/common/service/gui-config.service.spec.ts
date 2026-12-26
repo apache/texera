@@ -50,13 +50,11 @@ describe("GuiConfigService", () => {
   let http: HttpTestingController;
 
   beforeEach(() => {
-    localStorage.removeItem(TOKEN_KEY);
     ({ service, httpMock: http } = setupHttpServiceTest(GuiConfigService));
     vi.spyOn(AppSettings, "getApiEndpoint").mockReturnValue(API);
   });
 
   afterEach(() => {
-    localStorage.removeItem(TOKEN_KEY);
     http.verify();
   });
 

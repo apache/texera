@@ -60,7 +60,6 @@ describe("OrcidCallbackComponent", () => {
     signedIn = true
   ) => {
     TestBed.resetTestingModule();
-    sessionStorage.clear();
     if (storedState !== null) {
       sessionStorage.setItem(ORCID_STATE_KEY, storedState);
     }
@@ -95,8 +94,6 @@ describe("OrcidCallbackComponent", () => {
     fixture = TestBed.createComponent(OrcidCallbackComponent);
     fixture.detectChanges();
   };
-
-  afterEach(() => sessionStorage.clear());
 
   // ─── the happy path ───────────────────────────────────────────────────────
 

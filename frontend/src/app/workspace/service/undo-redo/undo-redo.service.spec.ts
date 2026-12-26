@@ -111,8 +111,6 @@ describe("UndoRedoService", () => {
       undoRedo.setUndoManager(manager as unknown as Y.UndoManager);
     });
 
-    afterEach(() => vi.restoreAllMocks()); // guarantees any console spy is restored even if an assertion throws
-
     it("undoAction / redoAction delegate to the manager and toggle the joint-command guard back on", () => {
       undoRedo.undoAction();
       undoRedo.redoAction();
@@ -134,7 +132,7 @@ describe("UndoRedoService", () => {
     });
 
     it("undoAction / redoAction are no-ops while workflow modification is disabled", () => {
-      vi.spyOn(console, "error").mockImplementation(() => {}); // restored by afterEach
+      vi.spyOn(console, "error").mockImplementation(() => {});
       undoRedo.disableWorkFlowModification();
 
       undoRedo.undoAction();

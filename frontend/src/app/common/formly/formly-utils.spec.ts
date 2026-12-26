@@ -78,14 +78,10 @@ describe("createShouldHideFieldFunc", () => {
   const fieldWithModel = (model: any): FormlyFieldConfig => ({ parent: { model } }) as FormlyFieldConfig;
 
   it("returns false when the parent model is missing", () => {
-    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
-    try {
-      const hide = createShouldHideFieldFunc("target", "equals", "x", false);
-      expect(hide(undefined)).toBe(false);
-      expect(hide({} as FormlyFieldConfig)).toBe(false);
-    } finally {
-      debugSpy.mockRestore();
-    }
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    const hide = createShouldHideFieldFunc("target", "equals", "x", false);
+    expect(hide(undefined)).toBe(false);
+    expect(hide({} as FormlyFieldConfig)).toBe(false);
   });
 
   it("returns hideOnNull when the target value is null/undefined", () => {
@@ -166,10 +162,6 @@ describe("setChildTypeDependency", () => {
 describe("createOutputFormChangeEventStream", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
   });
 
   it("debounces bursts, emitting only the latest value once the debounce window elapses", () => {

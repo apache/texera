@@ -194,7 +194,6 @@ describe("WarehouseActionsService", () => {
     expect(notificationService.success).toHaveBeenCalledWith("Warehouse deleted.");
     expect(notificationService.error).not.toHaveBeenCalled();
     expect(consoleErrorSpy).toHaveBeenCalled();
-    consoleErrorSpy.mockRestore();
   });
 
   it("surfaces the backend message and skips onDeleted when the delete fails", async () => {

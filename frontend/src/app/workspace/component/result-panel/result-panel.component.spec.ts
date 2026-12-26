@@ -78,19 +78,6 @@ describe("ResultPanelComponent", () => {
     fixture.detectChanges();
   });
 
-  afterEach(() => {
-    // Several added tests install spies on the global `window` / shared service
-    // instances and drive real streams; restore everything and tear the fixture
-    // down so state never leaks into the next test.
-    vi.restoreAllMocks();
-    fixture.destroy();
-    // fixture.destroy() runs ngOnDestroy, which persists the panel dimensions/style
-    // into localStorage; those keys are read back in the constructor/ngOnInit and would
-    // otherwise leak across specs. Remove only the keys this component writes.
-    localStorage.removeItem("result-panel-height");
-    localStorage.removeItem("result-panel-style");
-  });
-
   // An overlay opened inside follows this panel's scrolling only once the scroller is registered
   // with the CDK's ScrollDispatcher -- the registration, not the directive's presence, is what a
   // reposition strategy consults. The console's selects also close once their control is out of
@@ -406,24 +393,18 @@ describe("ResultPanelComponent", () => {
 
     it("onResize applies the new size and notifies the resize service", () => {
       // Run the requestAnimationFrame callback synchronously so the assertion is deterministic.
-      // These spies patch the global `window`, so restore them locally to avoid leaking across tests.
-      const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-      const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => {
+      vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => {
         cb(0);
         return 1;
       });
       const resizeSpy = vi.spyOn(resizeService, "changePanelSize");
 
-      try {
-        component.onResize({ width: 900, height: 600 } as NzResizeEvent);
+      component.onResize({ width: 900, height: 600 } as NzResizeEvent);
 
-        expect(component.width).toBe(900);
-        expect(component.height).toBe(600);
-        expect(resizeSpy).toHaveBeenCalledWith(900, 600);
-      } finally {
-        rafSpy.mockRestore();
-        cancelSpy.mockRestore();
-      }
+      expect(component.width).toBe(900);
+      expect(component.height).toBe(600);
+      expect(resizeSpy).toHaveBeenCalledWith(900, 600);
     });
 
     it("handleEndDrag records the final free-drag position", () => {
@@ -606,35 +587,30 @@ describe("ResultPanelComponent", () => {
     it("routes the container's drag and resize outputs to the component handlers", () => {
       // onResize defers its assignment through requestAnimationFrame; run the callback
       // synchronously so the width/height assertions are deterministic.
-      const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-      const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => {
+      vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => {
         cb(0);
         return 1;
       });
 
-      try {
-        fire("#result-container", "cdkDragEnded", {
-          source: { getFreeDragPosition: () => ({ x: 11, y: 22 }) },
-        });
-        fire("#result-container", "nzResize", { width: 700, height: 400 });
+      fire("#result-container", "cdkDragEnded", {
+        source: { getFreeDragPosition: () => ({ x: 11, y: 22 }) },
+      });
+      fire("#result-container", "nzResize", { width: 700, height: 400 });
 
-        expect(component.dragPosition).toEqual({ x: 11, y: 22 });
-        expect(component.width).toBe(700);
-        expect(component.height).toBe(400);
+      expect(component.dragPosition).toEqual({ x: 11, y: 22 });
+      expect(component.width).toBe(700);
+      expect(component.height).toBe(400);
 
-        // Recording the fields is only half the wiring: push a change-detection pass and
-        // assert the recorded values actually reach the DOM, i.e. that the container is
-        // sized from width/height and keeps the dropped position rather than snapping back.
-        fixture.detectChanges();
-        const container = fixture.debugElement.query(By.css("#result-container"));
-        expect(container.injector.get(CdkDrag).freeDragPosition).toEqual({ x: 11, y: 22 });
-        const host = container.nativeElement as HTMLElement;
-        expect(host.style.width).toBe("700px");
-        expect(host.style.height).toBe("400px");
-      } finally {
-        rafSpy.mockRestore();
-        cancelSpy.mockRestore();
-      }
+      // Recording the fields is only half the wiring: push a change-detection pass and
+      // assert the recorded values actually reach the DOM, i.e. that the container is
+      // sized from width/height and keeps the dropped position rather than snapping back.
+      fixture.detectChanges();
+      const container = fixture.debugElement.query(By.css("#result-container"));
+      expect(container.injector.get(CdkDrag).freeDragPosition).toEqual({ x: 11, y: 22 });
+      const host = container.nativeElement as HTMLElement;
+      expect(host.style.width).toBe("700px");
+      expect(host.style.height).toBe("400px");
     });
   });
 });

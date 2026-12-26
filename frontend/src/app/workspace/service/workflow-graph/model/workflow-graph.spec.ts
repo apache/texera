@@ -877,16 +877,10 @@ describe("WorkflowGraph", () => {
     });
 
     it("should match a sink type even when the runtime locale folds uppercase I to dotless ı", () => {
-      const turkishFolding = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
-        this: string
-      ) {
+      vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string) {
         return this.replace(/I/g, "ı").toLowerCase();
       });
-      try {
-        expect(isSink(buildPredicate("SINK"))).toBe(true);
-      } finally {
-        turkishFolding.mockRestore();
-      }
+      expect(isSink(buildPredicate("SINK"))).toBe(true);
     });
   });
 });

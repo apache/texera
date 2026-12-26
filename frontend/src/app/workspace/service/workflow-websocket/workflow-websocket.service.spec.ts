@@ -190,8 +190,6 @@ describe("WorkflowWebsocketService", () => {
   describe("handshake URL and reconnection", () => {
     afterEach(() => {
       service.closeWebsocket();
-      AuthService.removeAccessToken();
-      vi.restoreAllMocks();
     });
 
     it("defaults the user id to 1 and says so when openWebsocket is called without one", () => {

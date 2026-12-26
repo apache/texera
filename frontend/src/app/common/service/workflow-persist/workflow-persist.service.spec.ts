@@ -161,7 +161,6 @@ describe("WorkflowPersistService", () => {
 
     afterEach(() => {
       httpTestingController.verify();
-      vi.restoreAllMocks();
     });
 
     it("persistWorkflow POSTs the serialized body and parses the response content", () => {

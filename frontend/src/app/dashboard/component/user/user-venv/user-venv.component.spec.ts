@@ -96,8 +96,6 @@ describe("UserVenvComponent", () => {
   });
 
   afterEach(() => {
-    consoleErrorSpy?.mockRestore();
-    confirmSpy?.mockRestore();
     fixture?.destroy();
     document.querySelectorAll(".cdk-overlay-container").forEach(c => (c.innerHTML = ""));
   });

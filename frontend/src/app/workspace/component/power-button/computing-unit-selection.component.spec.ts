@@ -136,12 +136,6 @@ describe("PowerButtonComponent", () => {
       ],
     }).compileComponents();
 
-    // Selecting a unit now remembers it per workflow in localStorage, which survives
-    // between tests and would let one spec's selection steer another's auto-select.
-    Object.keys(localStorage)
-      .filter(key => key.startsWith("computing-unit-of-workflow-"))
-      .forEach(key => localStorage.removeItem(key));
-
     fixture = TestBed.createComponent(ComputingUnitSelectionComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
@@ -232,7 +226,6 @@ describe("PowerButtonComponent", () => {
       failedFixture.detectChanges();
       expect(failedFixture.componentInstance.showGpuSelection()).toBe(true);
       expect(errorSpy).toHaveBeenCalled();
-      errorSpy.mockRestore();
     });
   });
 
@@ -303,10 +296,6 @@ describe("PowerButtonComponent", () => {
       // routing + the state the method writes onto the cards.
       vi.spyOn(component, "createVirtualEnvironment").mockImplementation(() => {});
       vi.useFakeTimers();
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
     });
 
     it("pushes a new unlocked card and schedules create when no matching locked card exists", () => {
@@ -672,13 +661,6 @@ describe("PowerButtonComponent", () => {
       errorSpy = vi.spyOn((component as any).notificationService, "error").mockImplementation(() => {});
       // The socket URL is built from the selected unit's cuid, so a unit has to be selected.
       component.selectedComputingUnit = makeComputingUnit({ name: "unit" });
-    });
-
-    afterEach(() => {
-      vi.unstubAllGlobals();
-      // console is global, and the suite has no blanket restore, so a spy installed on it here
-      // would otherwise outlive the test that made it and swallow later output.
-      vi.restoreAllMocks();
     });
 
     it("opens a socket for the environment and locks the card while it runs", () => {
@@ -1439,8 +1421,7 @@ describe("PowerButtonComponent", () => {
         units: [makeComputingUnit({ cuid: 55, status: "Running" })],
         latest: { cuId: 55 },
       });
-      // Only the component's one removeItem call throws; the storage keeps working for the
-      // afterEach clean-up and the tests that follow.
+      // Only the component's one removeItem call throws.
       const removeSpy = vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => {
         throw new Error("storage unavailable");
       });
@@ -1449,7 +1430,6 @@ describe("PowerButtonComponent", () => {
 
       expect(removeSpy).toHaveBeenCalledWith("computing-unit-of-workflow-100");
       expect(selectSpy).toHaveBeenCalledWith(100, 55);
-      removeSpy.mockRestore();
     });
 
     // Deciding on an empty list would throw the choice away before the list has loaded, so the
@@ -1653,7 +1633,6 @@ describe("PowerButtonComponent", () => {
 
       expect(deleteEnvSpy).toHaveBeenCalledWith(5);
       expect(consoleSpy).toHaveBeenCalled();
-      consoleSpy.mockRestore();
     });
   });
 
@@ -1670,16 +1649,12 @@ describe("PowerButtonComponent", () => {
 
     it("enters the edit state for an owned unit", () => {
       vi.useFakeTimers();
-      try {
-        component.startEditingUnitName(makeComputingUnit({ cuid: 3, name: "Env", isOwner: true }));
-        expect(component.editingNameOfUnit).toBe(3);
-        expect(component.editingUnitName).toBe("Env");
-        // Flush the deferred focus() setTimeout; the input is not in the main DOM
-        // tree here, so the guarded focus call is a no-op.
-        vi.runAllTimers();
-      } finally {
-        vi.useRealTimers();
-      }
+      component.startEditingUnitName(makeComputingUnit({ cuid: 3, name: "Env", isOwner: true }));
+      expect(component.editingNameOfUnit).toBe(3);
+      expect(component.editingUnitName).toBe("Env");
+      // Flush the deferred focus() setTimeout; the input is not in the main DOM
+      // tree here, so the guarded focus call is a no-op.
+      vi.runAllTimers();
     });
 
     it("focuses and selects the rename box once it is in the document", () => {
@@ -1698,7 +1673,6 @@ describe("PowerButtonComponent", () => {
         expect(select).toHaveBeenCalledTimes(1);
       } finally {
         input.remove();
-        vi.useRealTimers();
       }
     });
   });
@@ -2039,20 +2013,16 @@ describe("PowerButtonComponent", () => {
     it("opens the metadata modal with the unit as nzData", () => {
       const unit = makeComputingUnit({ cuid: 9 });
       const createSpy = vi.spyOn(TestBed.inject(NzModalService), "create").mockReturnValue({} as any);
-      try {
-        component.openComputingUnitMetadataModal(unit);
+      component.openComputingUnitMetadataModal(unit);
 
-        expect(createSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            nzTitle: "Computing Unit Information",
-            nzContent: ComputingUnitMetadataComponent,
-            nzData: unit,
-            nzFooter: null,
-          })
-        );
-      } finally {
-        createSpy.mockRestore();
-      }
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nzTitle: "Computing Unit Information",
+          nzContent: ComputingUnitMetadataComponent,
+          nzData: unit,
+          nzFooter: null,
+        })
+      );
     });
   });
 
@@ -2064,30 +2034,20 @@ describe("PowerButtonComponent", () => {
       vi.useFakeTimers();
       const el = { scrollTop: 0, scrollHeight: 500 } as unknown as HTMLElement;
       const getByIdSpy = vi.spyOn(document, "getElementById").mockReturnValue(el);
-      try {
-        component.scrollToBottomOfPipModal(2);
-        expect(el.scrollTop).toBe(0); // deferred; not applied yet
-        vi.runAllTimers();
-        expect(getByIdSpy).toHaveBeenCalledWith("pip-log-2");
-        expect(el.scrollTop).toBe(500);
-      } finally {
-        getByIdSpy.mockRestore();
-        vi.useRealTimers();
-      }
+      component.scrollToBottomOfPipModal(2);
+      expect(el.scrollTop).toBe(0); // deferred; not applied yet
+      vi.runAllTimers();
+      expect(getByIdSpy).toHaveBeenCalledWith("pip-log-2");
+      expect(el.scrollTop).toBe(500);
     });
 
     it("is a safe no-op when the pip log element is absent", () => {
       vi.useFakeTimers();
-      const getByIdSpy = vi.spyOn(document, "getElementById").mockReturnValue(null);
-      try {
-        expect(() => {
-          component.scrollToBottomOfPipModal(9);
-          vi.runAllTimers();
-        }).not.toThrow();
-      } finally {
-        getByIdSpy.mockRestore();
-        vi.useRealTimers();
-      }
+      vi.spyOn(document, "getElementById").mockReturnValue(null);
+      expect(() => {
+        component.scrollToBottomOfPipModal(9);
+        vi.runAllTimers();
+      }).not.toThrow();
     });
   });
 
@@ -2144,7 +2104,6 @@ describe("PowerButtonComponent", () => {
       TestBed.inject(GuiConfigService).env.sharingComputingUnitEnabled = sharingDefault;
       // Clear the overlay contents rather than the container itself, which CDK caches.
       document.querySelectorAll(".cdk-overlay-container").forEach(el => (el.innerHTML = ""));
-      vi.restoreAllMocks();
     });
 
     it("selects the unit whose row is clicked", async () => {
@@ -2334,7 +2293,6 @@ describe("PowerButtonComponent", () => {
 
     afterEach(() => {
       document.querySelectorAll(".cdk-overlay-container").forEach(el => (el.innerHTML = ""));
-      vi.restoreAllMocks();
     });
 
     it("renders the CPU and RAM rows with their value, limit and percentage", async () => {
@@ -2450,15 +2408,13 @@ describe("PowerButtonComponent", () => {
       const setItem = vi.spyOn(Storage.prototype, "setItem");
       (component as any).rememberComputingUnit(undefined, 5);
       expect(setItem).not.toHaveBeenCalled();
-      setItem.mockRestore();
     });
 
     it("recalls nothing when storage cannot be read", () => {
-      const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
         throw new Error("storage blocked");
       });
       expect((component as any).recallComputingUnit(100)).toBeUndefined();
-      getItem.mockRestore();
     });
   });
 
@@ -2694,13 +2650,12 @@ describe("PowerButtonComponent", () => {
       vi.spyOn(TestBed.inject(WarehouseService), "getStatus").mockReturnValue(
         throwError(() => new Error("status unavailable"))
       );
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "error").mockImplementation(() => {});
 
       const failedFixture = TestBed.createComponent(ComputingUnitSelectionComponent);
       failedFixture.detectChanges();
 
       expect(failedFixture.componentInstance.warehouseRequiredButMissing).toBe(true);
-      errorSpy.mockRestore();
       TestBed.inject(GuiConfigService).env.warehouseEnabled = false;
     });
 

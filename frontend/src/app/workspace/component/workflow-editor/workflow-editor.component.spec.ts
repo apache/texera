@@ -497,22 +497,17 @@ describe("WorkflowEditorComponent", () => {
 
     // With the hover card off there is no Pin button, so the right-click menu is the way to a result window.
     it("pins an operator's result from the right-click menu while Result preview is off", () => {
-      const wrapper = TestBed.inject(WorkflowActionService).getJointGraphWrapper();
-      wrapper.setResultPreviewEnabled(false);
-      try {
-        addLinkedPair();
+      TestBed.inject(WorkflowActionService).getJointGraphWrapper().setResultPreviewEnabled(false);
+      addLinkedPair();
 
-        pinScanFromContextMenu();
-        pinScanFromContextMenu();
+      pinScanFromContextMenu();
+      pinScanFromContextMenu();
 
-        // pinning the same operator twice keeps one window
-        expect(component.pinnedResults.map(pinned => pinned.operatorId)).toEqual([mockScanPredicate.operatorID]);
-        const windows = fixture.debugElement.queryAll(By.css("texera-pinned-result-window"));
-        expect(windows.length).toBe(1);
-        expect(windows[0].nativeElement.getAttribute("data-operator-id")).toBe(mockScanPredicate.operatorID);
-      } finally {
-        wrapper.setResultPreviewEnabled(true);
-      }
+      // pinning the same operator twice keeps one window
+      expect(component.pinnedResults.map(pinned => pinned.operatorId)).toEqual([mockScanPredicate.operatorID]);
+      const windows = fixture.debugElement.queryAll(By.css("texera-pinned-result-window"));
+      expect(windows.length).toBe(1);
+      expect(windows[0].nativeElement.getAttribute("data-operator-id")).toBe(mockScanPredicate.operatorID);
     });
 
     it("pins an operator's result from the right-click menu while the heat-map is on", () => {
@@ -1938,15 +1933,11 @@ describe("WorkflowEditorComponent", () => {
         it("repaints an operator when it is disabled and again when it is re-enabled", () => {
           workflowActionService.addOperator(mockScanPredicate, mockPoint);
           const changeSpy = vi.spyOn(jointUIService, "changeOperatorDisableStatus");
-          try {
-            workflowActionService.disableOperators([mockScanPredicate.operatorID]);
-            expect(changeSpy).toHaveBeenCalledTimes(1);
+          workflowActionService.disableOperators([mockScanPredicate.operatorID]);
+          expect(changeSpy).toHaveBeenCalledTimes(1);
 
-            workflowActionService.enableOperators([mockScanPredicate.operatorID]);
-            expect(changeSpy).toHaveBeenCalledTimes(2);
-          } finally {
-            changeSpy.mockRestore();
-          }
+          workflowActionService.enableOperators([mockScanPredicate.operatorID]);
+          expect(changeSpy).toHaveBeenCalledTimes(2);
         });
       });
 
@@ -1962,34 +1953,22 @@ describe("WorkflowEditorComponent", () => {
 
         it("caches the highlighted elements on copy", () => {
           const saveSpy = vi.spyOn(operatorMenu, "saveHighlightedElements").mockImplementation(() => {});
-          try {
-            dispatchOnBody(new Event("copy"));
-            expect(saveSpy).toHaveBeenCalledTimes(1);
-            expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(true);
-          } finally {
-            saveSpy.mockRestore();
-          }
+          dispatchOnBody(new Event("copy"));
+          expect(saveSpy).toHaveBeenCalledTimes(1);
+          expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(true);
         });
 
         it("caches and then deletes the highlighted elements on cut", () => {
           const saveSpy = vi.spyOn(operatorMenu, "saveHighlightedElements").mockImplementation(() => {});
-          try {
-            dispatchOnBody(new Event("cut"));
-            expect(saveSpy).toHaveBeenCalledTimes(1);
-            expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(false);
-          } finally {
-            saveSpy.mockRestore();
-          }
+          dispatchOnBody(new Event("cut"));
+          expect(saveSpy).toHaveBeenCalledTimes(1);
+          expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(false);
         });
 
         it("pastes the cached elements on paste", () => {
           const pasteSpy = vi.spyOn(operatorMenu, "performPasteOperation").mockImplementation(() => {});
-          try {
-            dispatchOnBody(new Event("paste"));
-            expect(pasteSpy).toHaveBeenCalledTimes(1);
-          } finally {
-            pasteSpy.mockRestore();
-          }
+          dispatchOnBody(new Event("paste"));
+          expect(pasteSpy).toHaveBeenCalledTimes(1);
         });
       });
     });
