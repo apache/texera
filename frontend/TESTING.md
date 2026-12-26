@@ -103,7 +103,7 @@ Consequences:
 - A single `fixture.detectChanges()` runs the creation pass and the first update pass; most ordinary `.component.html` files jump to 70 – 90 % from this one call.
 - Branches gated by `*ngIf="cond"` need a second `detectChanges()` with `cond` toggled to cover the other side. The same applies to `*ngFor` over an empty vs non-empty array, and to `[ngSwitch]` cases.
 
-If `.component.html` shows 0 % after your spec runs, you almost certainly hit one of the [anti-patterns](#anti-patterns) — most often the constructor compiled and "should create" passed but `detectChanges` was never reached.
+If `.component.html` shows 0 % after your spec runs, you almost certainly hit one of the [anti-patterns](#anti-patterns) — most often `detectChanges` was never reached, or the spec called `TestBed.overrideComponent` on the component under test (see [Coverage troubleshooting](#coverage-troubleshooting)).
 
 ## Recipes
 
@@ -253,12 +253,14 @@ beforeEach(async () => {
 });
 ```
 
-The parent's template still renders — the `<texera-heavy-child>` tag now resolves to the stub. Coverage of the parent's `.component.html` is unaffected.
+The parent's template still renders — the `<texera-heavy-child>` tag now resolves to the stub, so DOM and binding assertions still run. **However, any `TestBed.overrideComponent(ParentComponent, ...)` call forces Angular to re-JIT `ParentComponent` from its retained decorator metadata.** The re-compiled template function executes without a source map back to `parent.component.html`, which pins that template to 0 % coverage even while `parent.component.ts` reports normal coverage.
+
+Because of that attribution loss, prefer expanding the child's service stubs so the real child can instantiate without `overrideComponent`. When a suite still needs an override to isolate existing unit tests on lightweight service mocks, pair it with a sibling `describe` block (starting with `TestBed.resetTestingModule()` and no `overrideComponent`) that renders the component with its real children so template coverage is attributed. Working references: `src/app/hub/component/workflow/detail/hub-workflow-detail.component.spec.ts` and `src/app/workspace/component/workspace.component.spec.ts`.
 
 Two patterns to **avoid** even when a child is awkward:
 
-- `overrideComponent({ set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] } })` — the `set` form for imports has known Angular bugs ([angular/angular#48432](https://github.com/angular/angular/issues/48432)), and the schema escape hatch quietly hides real template errors. Use `remove + add` instead.
-- `overrideComponent({ set: { template: ... } })` — substituting the parent's template (empty or stub) pins the real `.component.html` to 0 % coverage forever. See Anti-pattern 3.
+- `overrideComponent({ set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] } })` — the `set` form for imports has known Angular bugs ([angular/angular#48432](https://github.com/angular/angular/issues/48432)), the schema escape hatch quietly hides real template errors, and like any override it drops `.component.html` source maps. Expand service stubs instead, or use `remove + add` paired with an un-overridden sibling render block.
+- `overrideComponent({ set: { template: ... } })` — substituting the parent's template (empty or stub) skips testing template-to-class bindings altogether and pins the real `.component.html` to 0 % coverage. See Anti-pattern 3.
 
 ## Standalone components
 
@@ -271,17 +273,7 @@ TestBed.configureTestingModule({
 });
 ```
 
-To replace heavy or hard-to-instantiate child components with stubs while keeping the parent template under test, use the `set / remove / add` form of `overrideComponent` **before** `compileComponents()`:
-
-```ts
-TestBed.overrideComponent(WorkspaceComponent, {
-  set: { imports: [], providers: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
-});
-```
-
-Working reference: `src/app/workspace/component/workspace.component.spec.ts`.
-
-This drops the children's transitive dependency tree but leaves the parent template rendering — `<ng-template>` tags, `@ViewChild` queries, and event bindings still work because the template itself is unchanged. Do **not** use `set: { template: "" }` — that erases the template and guarantees 0 % HTML coverage.
+A standalone component's `imports:` array pulls its template children in transitively, so TestBed renders the real children once their service dependencies are provided or stubbed. Avoid calling `TestBed.overrideComponent` on the component under test unless a child genuinely cannot run in jsdom or unit tests need heavily mocked services — any override re-JITs the component without template source maps and zeroes its `.component.html` coverage unless a sibling block renders it un-overridden (see Recipe F and Anti-pattern 8).
 
 ## jsdom vs browser mode
 
@@ -342,7 +334,7 @@ For standalone components the schema is also almost always unnecessary. A standa
 **Fix**: remove `NO_ERRORS_SCHEMA` and let the test run. The typical failure modes and how to handle them:
 
 - _A child component's `ngOnInit` throws because a service method is missing on the mock._ Extend the service stub — that's where the real coupling lives, not in the template. (Example: the menu spec needed `getAllComputingUnits: () => of([])` added to its `ComputingUnitStatusService` stub once the child's `ngOnInit` started running.)
-- _A child component genuinely cannot be instantiated in jsdom (WebGL, native module, etc.)._ Stub it via the additive override — see Recipe F.
+- _A child component genuinely cannot be instantiated in jsdom (WebGL, native module, etc.)._ Stub it via the additive override and pair it with an un-overridden sibling render block so template coverage stays attributed — see Recipe F.
 
 ESLint enforces this rule on `*.spec.ts` files; importing `NO_ERRORS_SCHEMA` from `@angular/core` is a lint error.
 
@@ -350,7 +342,7 @@ ESLint enforces this rule on `*.spec.ts` files; importing `NO_ERRORS_SCHEMA` fro
 
 Erases the parent's template at test time. `fixture.detectChanges()` then renders an empty `<div>`, the original `.component.html` is permanently pinned at 0 %, and every `*ngIf` / `(click)` / `{{ binding }}` in the file is silently uncovered.
 
-**Fix**: delete the `overrideComponent({ set: { template: ... } })` block. If the spec then errors because of a child, address it the same way as Anti-pattern 2 — extend the service stub, or stub the child via Recipe F. Do not replace the template with an empty-imports override either (see Anti-pattern 8).
+**Fix**: delete the `overrideComponent({ set: { template: ... } })` block. If the spec then errors because of a child, address it the same way as Anti-pattern 2 — prefer extending the service stub so the real child instantiates, or if you must stub the child via Recipe F, pair it with an un-overridden sibling render block so `.component.html` coverage is still recorded. Do not replace the template with an empty-imports override either (see Anti-pattern 8).
 
 ESLint enforces this rule on `*.spec.ts` files; the literal `template: ""` inside `overrideComponent` is a lint error.
 
@@ -382,7 +374,7 @@ Drift: spec A invents a partial mock for `OperatorMetadataService`, spec B inven
 
 Strips the parent's transitive imports and combines that with a permissive schema so the template renders against unknown tags. The pattern looks clean but has two problems: the `set` form for `imports` has documented bugs in Angular standalone components ([angular/angular#48432](https://github.com/angular/angular/issues/48432)) where the override silently fails when the same component has been compiled by an earlier spec, and the schema escape hatch hides real template errors just like Anti-pattern 2.
 
-**Fix**: use the additive `remove + add` form to swap specific heavy children for stubs — see Recipe F. If only one or two children are problematic, name them explicitly rather than blanket-stripping the whole import list.
+**Fix**: prefer expanding service stubs so the real children instantiate without `overrideComponent`. If specific heavy children still need to be stubbed for unit-test isolation, swap them explicitly with the additive `remove + add` form and add a sibling block that renders the component with its real children so template coverage is not zeroed — see Recipe F.
 
 ESLint enforces this rule on `*.spec.ts` files; any `template` or `imports` key inside `overrideComponent({ set: ... })` is a lint error.
 
@@ -392,7 +384,7 @@ ESLint enforces this rule on `*.spec.ts` files; any `template` or `imports` key 
 
 1. **Did `compileComponents()` actually resolve?** A missing provider makes `TestBed.configureTestingModule(...).compileComponents()` reject; Vitest reports the spec as failed but coverage still says 0 %. Run the spec locally, read the actual error in the output, and add the missing provider (commonly `HttpClient`, `Router`, `ActivatedRoute`, or a service that pulls in `GuiConfigService`).
 2. **Is `fixture.detectChanges()` actually called?** Step through `beforeEach`; an early-throw or a typo means the line is dead code.
-3. **Has the template been overridden to `""`**? See Anti-pattern 3.
+3. **Does the spec call `TestBed.overrideComponent` on the component under test?** Any override — including `set: { template: "" }` (Anti-pattern 3) and the additive `remove` / `add` imports form — makes Angular re-JIT the component from its decorator metadata. The re-compiled template executes, so `.component.ts` shows normal coverage while `.component.html` stays at 0 % because the JIT output has no source map back to the HTML file. Expand the children's service stubs to drop the override, or add a sibling `describe` block (calling `TestBed.resetTestingModule()` with no override) that renders the real component — see Recipe F.
 4. **Does the spec use `NO_ERRORS_SCHEMA` to silence missing children, and then assert nothing about the rendered children**? Coverage will reflect that the children's branches were never reached. See Anti-pattern 2.
 5. **Is the build source-map-enabled?** `angular.json` `gui:test` inherits from `build.test`. Confirm `sourceMap: true` (the default). A custom builder swap can silently turn it off; without source maps, v8 hits land on the compiled JS, not on the `.html`.
 6. **Is the file on the exclusion list?** Check `angular.json` for `unit-test` `polyfills` / `include` / `exclude` patterns. Some files in `common/formly/*.type.ts` are intentionally excluded (their license header file mentions TypeFox).

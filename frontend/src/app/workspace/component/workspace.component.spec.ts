@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { Location } from "@angular/common";
+import { DatePipe, Location } from "@angular/common";
 // TODO(coverage): this spec was set up in #5037 to render the workspace with
 // stripped child imports + CUSTOM_ELEMENTS_SCHEMA so the @ViewChild on
 // #codeEditor resolves while the deep child tree stays out of the bundle.
@@ -27,8 +27,10 @@ import { Location } from "@angular/common";
 import { CUSTOM_ELEMENTS_SCHEMA, NO_ERRORS_SCHEMA } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
+import { By } from "@angular/platform-browser";
 import { ActivatedRoute, Router } from "@angular/router";
 import { NzMessageService } from "ng-zorro-antd/message";
+import { MarkdownModule } from "ngx-markdown";
 import { EMPTY, of, Subject, throwError } from "rxjs";
 
 import { NotificationService } from "../../common/service/notification/notification.service";
@@ -46,8 +48,19 @@ import { ResultRestoreService } from "../service/workflow-result/result-restore.
 import { WorkflowActionService } from "../service/workflow-graph/model/workflow-action.service";
 import { OperatorReuseCacheStatusService } from "../service/workflow-status/operator-reuse-cache-status.service";
 import { ComputingUnitStatusService } from "../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
+import { MockComputingUnitStatusService } from "../../common/service/computing-unit/computing-unit-status/mock-computing-unit-status.service";
+import { ComputingUnitState } from "../../common/type/computing-unit-connection.interface";
+import { GuiConfigService } from "../../common/service/gui-config.service";
+import { MockGuiConfigService } from "../../common/service/gui-config.service.mock";
 import { EntityType, HubService } from "../../hub/service/hub.service";
 import { commonTestProviders } from "../../common/testing/test-utils";
+import { WorkflowMetadata } from "../../dashboard/type/workflow-metadata.interface";
+import { AgentService } from "../service/agent/agent.service";
+import { JupyterPanelService } from "../service/jupyter-panel/jupyter-panel.service";
+import { AgentPanelComponent } from "./agent/agent-panel/agent-panel.component";
+import { JupyterNotebookPanelComponent } from "./jupyter-notebook-panel/jupyter-notebook-panel.component";
+import { MenuComponent } from "./menu/menu.component";
+import { workflowEditorTestImports, workflowEditorTestProviders } from "./workflow-editor/workflow-editor.test-utils";
 import { WorkspaceComponent } from "./workspace.component";
 import { WorkflowVersionService } from "../../dashboard/service/user/workflow-version/workflow-version.service";
 import { USER_WORKSPACE, workspaceFormUrl } from "../../app-routing.constant";
@@ -183,9 +196,10 @@ describe("WorkspaceComponent", () => {
     // Drop the standalone component's child imports and allow unknown elements via
     // CUSTOM_ELEMENTS_SCHEMA. The template still renders, so `<ng-template #codeEditor>`
     // is wired up and the @ViewChild query resolves to a real ViewContainerRef, while
-    // the children's transitive dependencies stay out of the test build.
-    // TODO(coverage): rewrite using stub child components via remove/add so the
-    // template participates in coverage. See TESTING.md anti-pattern #9.
+    // the children's transitive dependencies stay out of these isolated unit tests.
+    // Because any overrideComponent re-JITs WorkspaceComponent without template source
+    // maps (issue #7458), workspace.component.html is covered by the un-overridden
+    // rendered-template suite below.
     /* eslint-disable no-restricted-syntax */
     TestBed.overrideComponent(WorkspaceComponent, {
       set: { imports: [], providers: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
@@ -753,5 +767,169 @@ describe("WorkspaceComponent", () => {
       expect(codeEditorService.vc).toBe(component.codeEditorViewRef);
       expect(typeof codeEditorService.vc.createEmbeddedView).toBe("function");
     });
+  });
+});
+
+// The suite above strips WorkspaceComponent's child imports via `TestBed.overrideComponent`,
+// and any override makes Angular re-JIT WorkspaceComponent from its retained decorator
+// metadata; the recompiled template loses its source map back to workspace.component.html,
+// so every binding still executes but none is attributed (issue #7458). This suite stands up
+// its own TestBed with the real children and asserts on the rendered DOM and child inputs,
+// leaving the 40 isolated unit tests above untouched.
+describe("WorkspaceComponent rendered template", () => {
+  let fixture: ComponentFixture<WorkspaceComponent>;
+  let component: WorkspaceComponent;
+  let guiConfigService: MockGuiConfigService;
+  let workflowActionService: WorkflowActionService;
+  let codeEditorService: CodeEditorService;
+
+  const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
+
+  async function render(opts: { copilotEnabled?: boolean; agentIdToActivate?: string } = {}): Promise<void> {
+    TestBed.resetTestingModule();
+    localStorage.clear();
+
+    await TestBed.configureTestingModule({
+      imports: [WorkspaceComponent, ...workflowEditorTestImports, MarkdownModule.forRoot()],
+      providers: [
+        ...workflowEditorTestProviders,
+        DatePipe,
+        {
+          provide: ComputingUnitStatusService,
+          useValue: Object.assign(new MockComputingUnitStatusService(), {
+            getStatus: () => of(ComputingUnitState.NoComputingUnit),
+            getConnectionResetStream: () => EMPTY,
+            disconnect: vi.fn(),
+          }),
+        },
+        {
+          // Stubbed so the debounced compile request of the real service does not outlive the test injector.
+          provide: WorkflowCompilingService,
+          useValue: { getCompilationStateInfoChangedStream: () => EMPTY },
+        },
+        { provide: HubService, useValue: { postView: vi.fn(() => of(0)) } },
+        {
+          provide: JupyterPanelService,
+          useValue: {
+            jupyterNotebookPanelVisible$: new Subject<boolean>(),
+            setIframeRef: vi.fn(),
+            deleteJupyterNotebook: vi.fn(),
+            minimizeJupyterNotebookPanel: vi.fn(),
+            getJupyterIframeURLForWorkflow: vi.fn().mockResolvedValue(""),
+          },
+        },
+        {
+          provide: AgentService,
+          useValue: {
+            agentChange$: EMPTY,
+            operatorExecutionSummaries$: EMPTY,
+            getActivelyConnectedAgentIds: vi.fn(() => []),
+            getAllAgents: vi.fn(() => of([])),
+            activateAgent: vi.fn(() => true),
+            deactivateAgent: vi.fn(),
+            deleteAgent: vi.fn(() => of(true)),
+            fetchModelTypes: vi.fn(() => of([])),
+            createAgent: vi.fn(),
+            nextDefaultAgentName: vi.fn(() => "Agent 1"),
+          },
+        },
+        { provide: ActivatedRoute, useValue: { snapshot: { params: {}, queryParams: {}, fragment: null } } },
+      ],
+    }).compileComponents();
+
+    guiConfigService = TestBed.inject(GuiConfigService) as unknown as MockGuiConfigService;
+    if (opts.copilotEnabled !== undefined) {
+      guiConfigService.setConfig({ copilotEnabled: opts.copilotEnabled });
+    }
+    workflowActionService = TestBed.inject(WorkflowActionService);
+    codeEditorService = TestBed.inject(CodeEditorService);
+
+    fixture = TestBed.createComponent(WorkspaceComponent);
+    component = fixture.componentInstance;
+    if (opts.agentIdToActivate !== undefined) {
+      component.agentIdToActivate = opts.agentIdToActivate;
+    }
+    // ngAfterViewInit calls resetAsNewWorkflow(), which synchronously pushes the default
+    // metadata to MenuComponent (workflowId: undefined -> 0) after the child view has been
+    // checked, triggering dev-mode NG0100 on the first pass; skip checkNoChanges on mount.
+    fixture.detectChanges(false);
+    fixture.detectChanges();
+  }
+
+  afterEach(() => {
+    fixture?.destroy();
+    localStorage.clear();
+  });
+
+  it("renders the real workspace children and wires the code-editor outlet", async () => {
+    await render();
+
+    // Inner child elements confirm each real child component rendered rather than an empty stub.
+    expect(host().querySelector("#result texera-result-panel #result-buttons")).not.toBeNull();
+    expect(host().querySelector("texera-workflow-editor #workflow-editor")).not.toBeNull();
+    expect(host().querySelector("texera-menu input.workflow-name")).not.toBeNull();
+    expect(host().querySelector("texera-mini-map.box #minimap-button")).not.toBeNull();
+    expect(host().querySelector("texera-left-panel #docked-buttons")).not.toBeNull();
+    expect(host().querySelector("texera-property-editor #docked-buttons")).not.toBeNull();
+    expect(fixture.debugElement.query(By.directive(JupyterNotebookPanelComponent))).not.toBeNull();
+    expect(codeEditorService.vc).toBe(component.codeEditorViewRef);
+    expect(typeof codeEditorService.vc?.createEmbeddedView).toBe("function");
+  });
+
+  it("shows a large loading spinner with the workflow tip only while isLoading is true", async () => {
+    await render();
+
+    expect(host().querySelector(".spinner-container .ant-spin-spinning")).toBeNull();
+
+    component.isLoading = true;
+    fixture.detectChanges();
+
+    const spinner = host().querySelector(".spinner-container .ant-spin-spinning");
+    expect(spinner).not.toBeNull();
+    expect(spinner!.classList.contains("ant-spin-lg")).toBe(true);
+    expect(host().querySelector(".spinner-container .ant-spin-text")?.textContent?.trim()).toBe("Loading workflow...");
+
+    component.isLoading = false;
+    fixture.detectChanges();
+    expect(host().querySelector(".spinner-container .ant-spin-spinning")).toBeNull();
+  });
+
+  it("forwards writeAccess to the menu when workflow metadata changes", async () => {
+    await render();
+    const menu = fixture.debugElement.query(By.directive(MenuComponent)).componentInstance as MenuComponent;
+    expect(menu.writeAccess).toBe(false);
+
+    workflowActionService.setWorkflowMetadata({
+      wid: 42,
+      name: "test",
+      description: "",
+      readonly: false,
+    } as WorkflowMetadata);
+    fixture.detectChanges();
+    expect(menu.writeAccess).toBe(true);
+
+    workflowActionService.setWorkflowMetadata({
+      wid: 42,
+      name: "test",
+      description: "",
+      readonly: true,
+    } as WorkflowMetadata);
+    fixture.detectChanges();
+    expect(menu.writeAccess).toBe(false);
+  });
+
+  it("hides the agent panel when copilotEnabled is false", async () => {
+    await render({ copilotEnabled: false });
+
+    expect(host().querySelector("texera-agent-panel")).toBeNull();
+  });
+
+  it("renders the real agent panel with agentIdToActivate when copilotEnabled is true", async () => {
+    await render({ copilotEnabled: true, agentIdToActivate: "agent-42" });
+
+    expect(host().querySelector("texera-agent-panel #agent-container")).not.toBeNull();
+    const agentPanel = fixture.debugElement.query(By.directive(AgentPanelComponent))
+      .componentInstance as AgentPanelComponent;
+    expect(agentPanel.agentIdToActivate).toBe("agent-42");
   });
 });
