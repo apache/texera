@@ -104,6 +104,39 @@ function DatasetsPage() {
 
 For addresses with more parts, such as `/datasets/123`, see TanStack Router's [file naming](https://tanstack.com/router/latest/docs/framework/react/routing/file-based-routing).
 
+## Load data
+
+A page loads data from the Texera backend with `api.get()` from `src/lib/api.ts`, inside a [TanStack Query](https://tanstack.com/query/latest) query:
+
+```tsx
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+
+interface DashboardDataset {
+  dataset: { did: number; name: string };
+}
+
+function DatasetsPage() {
+  const { data: datasets, error } = useQuery({
+    queryKey: ["dataset", "list"],
+    queryFn: () => api.get<DashboardDataset[]>("/dataset/list"),
+  });
+  if (datasets) return <h1>{datasets.length} datasets</h1>;
+  if (error) return <p>{error.message}</p>;
+  return <p>Loading…</p>;
+}
+```
+
+`useQuery` sends the request when the page opens, and updates the page when the answer arrives. If the request fails, `error` says why. When the user comes back to the browser tab, `useQuery` sends the request again. If that one fails, `data` still holds the last answer, so the page checks `datasets` before `error`. The answer is kept under the `queryKey`, so another component that uses the same key shares it.
+
+- **Requests.** `api` has one method for each kind of request: `api.get(path)`, `api.post(path, body)`, `api.put(path, body)` and `api.delete(path)`. Each sends the request to `/api` followed by `path`, with the token of the signed-in user, as the Angular frontend does. It returns the JSON body of the answer. The `body` is an object, which goes out as JSON: `api.post("/dataset/update/name", { did: 1, name: "Iris" })`.
+- **Only JSON.** An endpoint that takes or answers plain text or a file, such as `/workflow/owner_name`, does not work with these methods. The first page that needs one adds a method for it.
+- **Errors.** An error answer throws an `HttpError`, which has the HTTP `status` and the backend's `message`.
+- **Refused token.** The backend can refuse a token that has not expired, for example because its secret has changed. A 401 to a request that carried the token then signs the user out and opens Angular's login page. After the sign-in, Angular opens its own page at the same address.
+- **Expired token.** An expired token is not sent, so a request that needs one only throws an `HttpError`. The login page opens when the user reloads a page under `/user` or opens another one there.
+- **Where state goes.** Data from the backend is kept by TanStack Query. State that belongs in the address, such as a search or a page number, is a search parameter of the route. The rest, such as whether a dialog is open, is React state in the component. There is no global store.
+- **Who is signed in.** `useSession()` in a component, and `getSession()` elsewhere, return the signed-in user or `null`. `isAdmin(session)` tells whether the user is an admin.
+
 ## Add a test
 
 The tests of a file sit next to it: `datasets.tsx` is tested in `datasets.spec.tsx`. Write the test first, then the code that makes it pass.
@@ -124,10 +157,19 @@ describe("DatasetsPage", () => {
 
 - **Open a page.** `openApp("/datasets")` opens the whole app at that page, as a browser would.
 - **Sign in.** `signIn()` from `@/testing/sign-in` signs a test user in. Call it before `openApp`. `signIn({ sub: "Grace Hopper" })` sets the user's name, and `signIn({ role: "ADMIN" })` signs in an admin.
-- **Leaving the app.** `redirectFrom()` from `@/testing/open-app` returns the address in the Angular frontend that a page sends the browser to, as in `expect(await redirectFrom("/admin/user")).toBe("/user/workflow")`. The test browser cannot load that page itself.
+- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. Give it answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`. A request that it has no answer for fails the test.
+
+  ```tsx
+  fakeApi({
+    "GET /dataset/list": [{ dataset: { did: 1, name: "Iris" } }],
+    "DELETE /dataset/1": new Response(null, { status: 403 }),
+  });
+  ```
+
+- **Leaving the app.** `redirectFrom()` from `@/testing/open-app` returns the address in the Angular frontend that a page sends the browser to, as in `expect(await redirectFrom("/admin/user")).toBe("/user/workflow")`. Code outside a route leaves with `loadPage()`. `setup.ts` puts a mock in its place, as in `expect(loadPage).toHaveBeenCalledWith("/about")`. The test browser cannot load that page itself.
 - **Find things as a user does.** Look for a role or a text, not for a CSS class.
 - **Names.** One `describe` per file, named after what it tests. Each `it` says one thing the code does.
-- **Cleanup.** None needed. `src/testing/setup.ts` resets the page and the sign-in after every test.
+- **Cleanup.** None needed. `src/testing/setup.ts` resets the page, the sign-in and the fake backend after every test.
 
 ## Style a page
 
@@ -224,14 +266,17 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/routes/admin/route.tsx`     | The parent of the pages under `/admin`. Sends a user who is not an admin to the workflows page.                     |
 | `src/routes/admin/$.tsx`         | Every address under `/admin` that has no page in React. Opens the same address in the Angular frontend.             |
 | `src/routeTree.gen.ts`           | The list of all pages. Generated, never edited by hand.                                                             |
-| `src/lib/session.ts`             | `useSession()`, which tells who is signed in.                                                                       |
+| `src/lib/session.ts`             | `useSession()`, which tells who is signed in, and `signOut()`.                                                      |
+| `src/lib/api.ts`                 | `api`, which sends requests to the backend, and `HttpError`.                                                        |
+| `src/lib/page-load.ts`           | `loadPage()`, which opens a page of the Angular frontend from code outside a route.                                 |
 | `src/styles/tokens.css`          | The design tokens: every color, corner radius and typeface.                                                         |
 | `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.              |
 | `src/components/ui/`             | Components generated by the shadcn CLI, such as `Button` and `Card`.                                                |
 | `src/components/`                | Components written for Texera that more than one page uses, such as `CenteredPage`.                                 |
 | `src/testing/open-app.tsx`       | `openApp()`, which opens the app in a test, and `redirectFrom()`, which returns where a page sends the browser.     |
 | `src/testing/sign-in.ts`         | `signIn()`, which signs a test user in.                                                                             |
-| `src/testing/setup.ts`           | Runs before each test file and cleans up after each test.                                                           |
+| `src/testing/fake-api.ts`        | The fake backend of the tests: `fakeApi()` and `apiRequests()`.                                                     |
+| `src/testing/setup.ts`           | Runs before each test file. Puts the fake backend and a mock of `loadPage()` in place, and cleans up.               |
 | `*.spec.ts`, `*.spec.tsx`        | The tests of the file with the same name.                                                                           |
 | `vite.config.ts`                 | Settings for the dev server, the build and the tests.                                                               |
 | `tsconfig.json`                  | Points TypeScript to the two files below, and tells the shadcn CLI where `@/` is.                                   |
