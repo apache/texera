@@ -157,6 +157,10 @@ export function conditionalRequiredRules(schema: unknown): Map<string, Condition
  * We use library `@ngx-formly` to generate form from json schema
  * https://github.com/ngx-formly/ngx-formly
  */
+
+// Array properties longer than this are edited one page at a time.
+const PAGINATED_ARRAY_FIELD_THRESHOLD = 20;
+
 @UntilDestroy()
 @Component({
   selector: "texera-formly-form-frame",
@@ -911,6 +915,12 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
     // undefined outside every block, where the form keeps today's controls untouched.
     const loopVariableNames = this.loopVariableNamesInScope();
     this.loopVariableScope = loopVariableNames;
+    // The operator's current properties from the graph, when it is registered.
+    const graph = this.workflowActionService.getTexeraGraph();
+    const currentOperatorProperties =
+      this.currentOperatorId !== undefined && graph.hasOperator(this.currentOperatorId)
+        ? graph.getOperator(this.currentOperatorId).operatorProperties
+        : undefined;
     // intercept JsonSchema -> FormlySchema process, adding custom options
     // this requires a one-to-one mapping.
     // for relational custom options, have to do it after FormlySchema is generated.
@@ -918,20 +928,36 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
       mappedField: FormlyFieldConfig,
       mapSource: CustomJSONSchema7
     ): FormlyFieldConfig => {
-      // apply the overridden css style if applicable
-      mappedField.expressions = {
-        "templateOptions.attributes": () => {
-          if (
-            isDefined(mappedField) &&
-            typeof mappedField.key === "string" &&
-            this.fieldStyleOverride.has(mappedField.key)
-          ) {
-            return { style: this.fieldStyleOverride.get(mappedField.key) };
-          } else {
-            return {};
-          }
-        },
-      };
+      // Swap an oversized array field to the paginated editor, passing it the row template.
+      const currentFieldValue =
+        typeof mappedField.key === "string" ? currentOperatorProperties?.[mappedField.key] : undefined;
+      if (
+        (mapSource.type === "array" || mappedField.type === "array") &&
+        Array.isArray(currentFieldValue) &&
+        currentFieldValue.length > PAGINATED_ARRAY_FIELD_THRESHOLD
+      ) {
+        mappedField.props = { ...mappedField.props, itemFieldArray: mappedField.fieldArray };
+        mappedField.type = "paginated-array";
+        mappedField.fieldArray = undefined;
+        mappedField.fieldGroup = undefined;
+        return mappedField;
+      }
+      // Apply the overridden css style when any override exists.
+      if (this.fieldStyleOverride.size > 0) {
+        mappedField.expressions = {
+          "templateOptions.attributes": () => {
+            if (
+              isDefined(mappedField) &&
+              typeof mappedField.key === "string" &&
+              this.fieldStyleOverride.has(mappedField.key)
+            ) {
+              return { style: this.fieldStyleOverride.get(mappedField.key) };
+            } else {
+              return {};
+            }
+          },
+        };
+      }
 
       // Disable dummy operator for user
       if (mappedField.key === "dummyOperator") {
