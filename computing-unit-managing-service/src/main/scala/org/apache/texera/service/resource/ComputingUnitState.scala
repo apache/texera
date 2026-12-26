@@ -22,8 +22,9 @@ package org.apache.texera.service.resource
   * Status vocabulary of a computing unit, mirroring the Kubernetes pod lifecycle: `Failed`,
   * `Unknown` and `Terminating` map from the pod's phase / deletion timestamp so a dead unit is
   * reported as dead instead of forever `Pending`.
+  * `Stopped` is a unit without a pod that can be started again.
   */
 object ComputingUnitState extends Enumeration {
   type ComputingUnitState = Value
-  val Running, Pending, Failed, Unknown, Terminating = Value
+  val Running, Pending, Failed, Unknown, Terminating, Stopped = Value
 }

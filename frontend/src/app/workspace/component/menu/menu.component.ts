@@ -463,7 +463,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     }
 
     // Checked before the "Connecting" branch below, which would otherwise spin forever:
-    // these units are not coming back.
+    // these units accept no connection.
     const unavailableReason = unavailableComputingUnitReason(this.computingUnitStatus);
     if (unavailableReason === "terminating") {
       return {
@@ -483,9 +483,14 @@ export class MenuComponent implements OnInit, OnDestroy {
     }
 
     // This handles the case where a unit exists but we're not connected to it
-    if (this.computingUnitStatus !== ComputingUnitState.NoComputingUnit && !this.workflowWebsocketService.isConnected) {
+    // (a stopped unit is not connected either, but a run starts it)
+    if (
+      this.computingUnitStatus !== ComputingUnitState.NoComputingUnit &&
+      this.computingUnitStatus !== ComputingUnitState.Stopped &&
+      !this.workflowWebsocketService.isConnected
+    ) {
       return {
-        text: "Connecting",
+        text: this.executeWorkflowService.hasPendingRun ? "Starting" : "Connecting",
         icon: "loading",
         disable: true,
         onClick: () => {},

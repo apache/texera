@@ -1205,6 +1205,7 @@ describe("PowerButtonComponent", () => {
 
     const pending = { cuid: 1, status: "Pending" };
     const running = { cuid: 2, status: "Running" };
+    const stopped = { cuid: 3, status: "Stopped" };
     const runningReadOnly = { status: "Running", isOwner: false, accessPrivilege: "READ" } as const;
 
     it.each([
@@ -1252,6 +1253,14 @@ describe("PowerButtonComponent", () => {
         55,
         2,
       ],
+      ["falls back to a stopped unit when no unit is Running", [pending, stopped], 55, 3],
+      ["prefers a Running unit over a stopped one", [stopped, running], 55, 2],
+      [
+        "skips a stopped unit the user cannot start when falling back",
+        [{ cuid: 1, ...runningReadOnly, status: "Stopped" }, stopped],
+        55,
+        3,
+      ],
     ] as const)("%s", (_title, units, latest, expected) => {
       const { selectSpy } = bootWithMetaStream({
         workflowId: 100,
@@ -1260,6 +1269,34 @@ describe("PowerButtonComponent", () => {
       });
 
       expect(selectSpy.mock.calls).toEqual(expected === null ? [] : [[100, expected]]);
+    });
+
+    // Else the connection would stay on the previous workflow, or a run would start a second unit.
+    it.each([
+      ["is starting", { status: "Pending" }, 1],
+      ["is stopped", { status: "Stopped" }, 1],
+      ["cannot run workflows", { status: "Pending", accessPrivilege: "READ" }, 3],
+      ["failed", { status: "Failed" }, 3],
+    ] as const)("picks for a new workflow when the selected unit %s", (_title, selected, expected) => {
+      const selectedUnit = makeComputingUnit({ cuid: 1, ...selected });
+      vi.spyOn(TestBed.inject(ComputingUnitStatusService), "getSelectedComputingUnit").mockReturnValue(
+        of(selectedUnit)
+      );
+      const { selectSpy } = bootWithMetaStream({
+        workflowId: 100,
+        units: [makeComputingUnit(stopped), selectedUnit],
+        latest: "error",
+      });
+
+      expect(selectSpy.mock.calls).toEqual([[100, expected]]);
+    });
+
+    it("keeps the selected unit for a new workflow when there is no other choice", () => {
+      const failed = makeComputingUnit({ cuid: 1, status: "Failed" });
+      vi.spyOn(TestBed.inject(ComputingUnitStatusService), "getSelectedComputingUnit").mockReturnValue(of(failed));
+      const { selectSpy } = bootWithMetaStream({ workflowId: 100, units: [failed], latest: "error" });
+
+      expect(selectSpy.mock.calls).toEqual([[100, 1]]);
     });
 
     it("does not fetch again when the workflow id is unchanged", () => {
@@ -1587,10 +1624,13 @@ describe("PowerButtonComponent", () => {
       expect(component.computeStatus()).toBe("warning");
       component.selectedComputingUnit = makeComputingUnit({ status: "Failed" });
       expect(component.computeStatus()).toBe("error");
+      component.selectedComputingUnit = makeComputingUnit({ status: "Stopped" });
+      expect(component.computeStatus()).toBe("default");
     });
 
-    it("cannotSelectUnit only allows Running units", () => {
+    it("cannotSelectUnit only allows Running and Stopped units", () => {
       expect(component.cannotSelectUnit(makeComputingUnit({ status: "Running" }))).toBe(false);
+      expect(component.cannotSelectUnit(makeComputingUnit({ status: "Stopped" }))).toBe(false);
       expect(component.cannotSelectUnit(makeComputingUnit({ status: "Pending" }))).toBe(true);
     });
 
@@ -1779,6 +1819,23 @@ describe("PowerButtonComponent", () => {
       const refreshSpy = vi.spyOn(TestBed.inject(ComputingUnitStatusService), "refreshComputingUnitList");
       component.onDropdownVisibilityChange(true);
       expect(refreshSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Only the selected unit is polled, so a start or stop of another one would never show.
+    it("keeps refreshing the list while the dropdown is open", () => {
+      vi.useFakeTimers();
+      try {
+        const refreshSpy = vi.spyOn(TestBed.inject(ComputingUnitStatusService), "refreshComputingUnitList");
+        component.onDropdownVisibilityChange(true);
+        vi.advanceTimersByTime(10000);
+        expect(refreshSpy).toHaveBeenCalledTimes(3);
+
+        component.onDropdownVisibilityChange(false);
+        vi.advanceTimersByTime(10000);
+        expect(refreshSpy).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("does nothing when the dropdown closes", () => {
@@ -2177,6 +2234,34 @@ describe("PowerButtonComponent", () => {
         expect(Object.keys(localStorage)).not.toContain("computing-unit-of-workflow-5");
       }
     );
+
+    it("offers to stop a running unit and to start a stopped one", async () => {
+      const actions = TestBed.inject(ComputingUnitActionsService);
+      const stopSpy = vi.spyOn(actions, "confirmAndStop").mockImplementation(() => {});
+      const startSpy = vi.spyOn(actions, "start").mockImplementation(() => {});
+      const [running, stopped] = [
+        makeComputingUnit({ cuid: 1, status: "Running" }),
+        makeComputingUnit({ cuid: 2, status: "Stopped" }),
+      ];
+      component.allComputingUnits = [running, stopped];
+      fixture.detectChanges();
+      const rows = await openDropdown();
+
+      expect(rows[1].querySelector(".ant-badge-status-dot")?.classList).toContain("ant-badge-status-default");
+      expect(rows[1].textContent).toContain("Stopped");
+      expect(rows[0].textContent).not.toContain("Running");
+      expect(rows[0].querySelector(".anticon-play-circle")).toBeNull();
+      expect(rows[1].querySelector(".anticon-poweroff")).toBeNull();
+      // Python environments live in the pod.
+      expect(rows[0].querySelector(".anticon-plus")).not.toBeNull();
+      expect(rows[1].querySelector(".anticon-plus")).toBeNull();
+      click(rows[0].querySelector(".anticon-poweroff"));
+      click(rows[1].querySelector(".anticon-play-circle"));
+
+      expect(stopSpy).toHaveBeenCalledWith(running);
+      expect(startSpy).toHaveBeenCalledWith(stopped);
+      expect(selectSpy).not.toHaveBeenCalled();
+    });
 
     it("still selects a Running row, and remembers it", async () => {
       const rememberSpy = vi.spyOn(component as any, "rememberComputingUnit");

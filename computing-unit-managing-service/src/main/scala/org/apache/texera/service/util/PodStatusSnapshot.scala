@@ -21,12 +21,14 @@ package org.apache.texera.service.util
 
 import io.fabric8.kubernetes.api.model.Pod
 
+import java.time.Instant
 import scala.jdk.CollectionConverters._
 
 /** The slice of one container's status that the state mapping needs. */
 case class ContainerStatusSnapshot(
     waitingReason: Option[String],
     lastTerminatedReason: Option[String],
+    runningSince: Option[Instant],
     restartCount: Int
 )
 
@@ -47,6 +49,7 @@ case class PodStatusSnapshot(
     podReason: Option[String],
     podMessage: Option[String],
     unschedulable: Boolean,
+    createdAt: Option[Instant] = None,
     containers: Seq[ContainerStatusSnapshot]
 )
 
@@ -67,6 +70,8 @@ object PodStatusSnapshot {
   def fromPod(pod: Pod): PodStatusSnapshot = {
     val terminating =
       Option(pod.getMetadata).flatMap(m => Option(m.getDeletionTimestamp)).isDefined
+    val createdAt =
+      Option(pod.getMetadata).flatMap(m => Option(m.getCreationTimestamp)).map(Instant.parse)
     Option(pod.getStatus) match {
       case None => empty.copy(terminating = terminating)
       case Some(status) =>
@@ -89,6 +94,10 @@ object PodStatusSnapshot {
               lastTerminatedReason = Option(containerStatus.getLastState)
                 .flatMap(state => Option(state.getTerminated))
                 .flatMap(terminated => Option(terminated.getReason)),
+              runningSince = Option(containerStatus.getState)
+                .flatMap(state => Option(state.getRunning))
+                .flatMap(running => Option(running.getStartedAt))
+                .map(Instant.parse),
               restartCount = Option(containerStatus.getRestartCount).map(_.intValue()).getOrElse(0)
             )
           )
@@ -98,6 +107,7 @@ object PodStatusSnapshot {
           podReason = Option(status.getReason),
           podMessage = Option(status.getMessage),
           unschedulable = unschedulable,
+          createdAt = createdAt,
           containers = containers
         )
     }

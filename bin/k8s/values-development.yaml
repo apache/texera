@@ -398,14 +398,18 @@ texeraEnvVars:
     value: "false"
   - name: KUBERNETES_COMPUTING_UNIT_ENABLED
     value: "true"
-  # Periodic termination of idle Kubernetes computing units. Off by default; set the timeout to
+  # Periodic stopping of idle Kubernetes computing units. Off by default; set the timeouts to
   # match how long a deployment's users expect an untouched unit to stay alive before enabling.
+  # Only workflow runs count as activity. A stopped unit loses its Python environments.
   - name: KUBERNETES_COMPUTING_UNIT_IDLE_CLEANUP_ENABLED
     value: "false"
   - name: KUBERNETES_COMPUTING_UNIT_IDLE_TIMEOUT_MINUTES
-    value: "1440"
+    value: "15"
+  # The same for units that hold a GPU.
+  - name: KUBERNETES_COMPUTING_UNIT_GPU_IDLE_TIMEOUT_MINUTES
+    value: "1"
   - name: KUBERNETES_COMPUTING_UNIT_IDLE_CHECK_INTERVAL_MINUTES
-    value: "60"
+    value: "1"
   - name: KUBERNETES_IMAGE_PULL_POLICY
     value: "IfNotPresent"
   - name: GUI_WORKFLOW_WORKSPACE_PYTHON_LANGUAGE_SERVER_PORT

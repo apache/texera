@@ -43,6 +43,10 @@ import { WorkflowUtilService } from "../workflow-graph/util/workflow-util.servic
 import { WorkflowSettings } from "src/app/common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
+import {
+  makeDashboardComputingUnit,
+  makeLocalComputingUnit,
+} from "../../../common/testing/computing-unit-test-fixtures";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { AuthService } from "src/app/common/service/user/auth.service";
 import { StubAuthService } from "src/app/common/service/user/stub-auth.service";
@@ -103,6 +107,7 @@ describe("ExecuteWorkflowService", () => {
     vi.spyOn(TestBed.inject(WorkflowWebsocketService), "getConnectionStatusStream").mockReturnValue(
       connected$.asObservable()
     );
+    vi.spyOn(TestBed.inject(WorkflowWebsocketService), "isConnected", "get").mockImplementation(() => connected$.value);
     service = TestBed.inject(ExecuteWorkflowService);
   });
 
@@ -287,15 +292,22 @@ describe("ExecuteWorkflowService", () => {
       expect(service.getExecutionState().state).toBe(ExecutionState.Uninitialized);
     });
 
-    // An evicted or crash-looping unit stays selected and reports Failed instead of leaving the list.
-    it("ends the run when the selected unit reports Failed with the socket down", () => {
+    // An evicted, crash-looping or stopped unit stays selected instead of leaving the list.
+    // Only the stop needs a message: a failed unit shows its own.
+    it.each([
+      ["Failed", []],
+      ["Stopped", [["The computing unit is stopped. See the execution history for how the last run ended."]]],
+    ] as const)("ends the run when the unit reports %s with the socket down", (status, messages) => {
+      const infoSpy = vi.spyOn(TestBed.inject(NotificationService), "info").mockReturnValue(undefined as never);
       emitWsEvent({ type: "WorkflowStateEvent", state: ExecutionState.Running });
       selectedUnit$.next(unit(7));
       connected$.next(false);
 
-      selectedUnit$.next(unit(7, "Failed"));
+      selectedUnit$.next(unit(7, status));
+      selectedUnit$.next(unit(7, status));
 
       expect(service.getExecutionState().state).toBe(ExecutionState.Uninitialized);
+      expect(infoSpy.mock.calls).toEqual(messages);
     });
 
     it("keeps the run when the selected unit reports Failed with the socket still up", () => {
@@ -712,6 +724,148 @@ describe("ExecuteWorkflowService", () => {
       expect.objectContaining({ computingUnitId: 99, emailNotificationEnabled: true, executionName: "exec" })
     );
   }));
+
+  describe("running on a stopped computing unit", () => {
+    const unit = (cuid: number, status: DashboardWorkflowComputingUnit["status"]) =>
+      makeDashboardComputingUnit({ status, computingUnit: { cuid, type: "kubernetes" } });
+    let connectionReset$: Subject<void>;
+    let started$: Subject<Response>;
+    let startUnit: ReturnType<typeof vi.spyOn>;
+    let wsSendSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      connectionReset$ = new Subject();
+      started$ = new Subject();
+      const statusService = TestBed.inject(ComputingUnitStatusService);
+      startUnit = vi.spyOn(statusService, "startComputingUnit").mockImplementation(cuid => {
+        selectedUnit$.next(unit(cuid, "Pending"));
+        return started$;
+      });
+      vi.spyOn(statusService, "getConnectionResetStream").mockReturnValue(connectionReset$);
+      vi.spyOn(statusService, "getSelectedComputingUnitValue").mockImplementation(() => selectedUnit$.value);
+      wsSendSpy = vi.spyOn(service["workflowWebsocketService"], "send");
+      connected$.next(false);
+      selectedUnit$.next(unit(7, "Stopped"));
+    });
+
+    const sentRuns = (): unknown[] => {
+      tick(FORM_DEBOUNCE_TIME_MS + 1);
+      return (wsSendSpy.mock.calls as [string, unknown][])
+        .filter(([type]) => type === "WorkflowExecuteRequest")
+        .map(([, request]) => request);
+    };
+
+    it("starts the unit, and sends the run once the unit accepts connections", fakeAsync(() => {
+      expect(service.executeWorkflow("exec")).toBe(true);
+      expect(startUnit).toHaveBeenCalledWith(7);
+
+      started$.next({} as Response);
+      selectedUnit$.next(unit(7, "Running"));
+      expect(sentRuns()).toEqual([]);
+
+      connected$.next(true);
+      expect(sentRuns()).toEqual([expect.objectContaining({ executionName: "exec", computingUnitId: 7 })]);
+
+      // A later reconnect must not send it again.
+      connected$.next(false);
+      connected$.next(true);
+      expect(sentRuns()).toHaveLength(1);
+    }));
+
+    it("sends only the latest run when another one is submitted while the unit starts", fakeAsync(() => {
+      service.executeWorkflow("first");
+      started$.next({} as Response);
+      service.executeWorkflow("second");
+      started$.next({} as Response);
+
+      connected$.next(true);
+
+      expect(sentRuns()).toEqual([expect.objectContaining({ executionName: "second" })]);
+    }));
+
+    it("says why the unit did not start, and drops the run", fakeAsync(() => {
+      const errorSpy = vi.spyOn(TestBed.inject(NotificationService), "error").mockReturnValue(undefined as never);
+      service.executeWorkflow("exec");
+
+      started$.error(new Error("no GPU left"));
+      connected$.next(true);
+
+      expect(errorSpy).toHaveBeenCalledWith("Failed to start computing unit: no GPU left");
+      expect(sentRuns()).toEqual([]);
+    }));
+
+    // Run-up-to and Form View do not wait for the socket as the Run button does.
+    for (const status of ["Pending", "Running"] as const) {
+      it(`sends a run on a ${status} unit once it accepts connections, without starting it`, fakeAsync(() => {
+        selectedUnit$.next(unit(7, status));
+        service.executeWorkflow("exec");
+        expect(sentRuns()).toEqual([]);
+
+        connected$.next(true);
+
+        expect(sentRuns()).toHaveLength(1);
+        expect(startUnit).not.toHaveBeenCalled();
+      }));
+    }
+
+    // It always reads as Running, so nothing would end the wait if its process is gone.
+    it("does not wait for a local unit", fakeAsync(() => {
+      selectedUnit$.next(makeLocalComputingUnit(7));
+      service.executeWorkflow("exec");
+
+      expect(sentRuns()).toHaveLength(1);
+    }));
+
+    // The plan was taken when the run was submitted, so a later edit would not be part of it.
+    it("locks the graph while the run waits", fakeAsync(() => {
+      const enable = vi.spyOn(service["workflowActionService"], "enableWorkflowModification");
+      const disable = vi.spyOn(service["workflowActionService"], "disableWorkflowModification");
+      service.executeWorkflow("exec");
+      expect(disable).toHaveBeenCalled();
+
+      enable.mockClear();
+      service.reapplyExecutionLock();
+      expect(enable).not.toHaveBeenCalled();
+    }));
+
+    const failed = [["Failed to start computing unit: it stopped or failed, so the workflow was not run"]];
+    const losses: [string, () => void, string[][]][] = [
+      ["the unit is stopped again", () => selectedUnit$.next(unit(7, "Stopped")), failed],
+      ["the unit fails", () => selectedUnit$.next(unit(7, "Failed")), failed],
+      ["the unit is terminated", () => selectedUnit$.next(unit(7, "Terminating")), failed],
+      ["another unit or workflow is opened", () => connectionReset$.next(), []],
+      // The next workflow's socket must not get this workflow's run.
+      ["the user leaves", () => [null, unit(8, "Running")].forEach(next => selectedUnit$.next(next)), []],
+      ["the user presses Kill", () => service.killWorkflow(), []],
+    ];
+    for (const [loss, happen, messages] of losses) {
+      for (const answered of [true, false]) {
+        it(`drops the run when ${loss} ${answered ? "after" : "before"} the start is answered`, fakeAsync(() => {
+          const notifications = TestBed.inject(NotificationService);
+          const errorSpy = vi.spyOn(notifications, "error").mockReturnValue(undefined as never);
+          const infoSpy = vi.spyOn(notifications, "info").mockReturnValue(undefined as never);
+          const enable = vi.spyOn(service["workflowActionService"], "enableWorkflowModification");
+          service.executeWorkflow("exec");
+          if (answered) {
+            started$.next({} as Response);
+          }
+          expect(service.isExecutionInFlight()).toBe(true);
+          enable.mockClear();
+
+          happen();
+          started$.next({} as Response);
+          connected$.next(true);
+
+          expect(service.isExecutionInFlight()).toBe(false);
+          expect(enable).toHaveBeenCalled();
+          expect(sentRuns()).toEqual([]);
+          expect(errorSpy.mock.calls).toEqual(messages);
+          expect(infoSpy).not.toHaveBeenCalled();
+          expect(wsSendSpy).not.toHaveBeenCalledWith("WorkflowKillRequest", expect.anything());
+        }));
+      }
+    }
+  });
 
   it("a refused run leaves the previous execution's state untouched (#7817)", () => {
     TestBed.inject(GuiConfigService).env.warehouseEnabled = true;

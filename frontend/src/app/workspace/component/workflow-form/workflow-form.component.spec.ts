@@ -2839,6 +2839,16 @@ describe("WorkflowFormComponent", () => {
       }
     );
 
+    it("offers Run on a stopped unit, since the run starts it", () => {
+      build(formViewWorkflow).ngOnInit();
+      makeReady();
+      h.workflowWebsocketService.isConnected = false;
+      h.statusStream.next(ComputingUnitState.Stopped);
+
+      expect(component.isConnecting).toBe(false);
+      expect(component.runButtonState).toEqual({ label: "Run", icon: "caret-right", disabled: false });
+    });
+
     it.each([false, true])(
       "disables and says Shutting Down for a terminating unit, with the socket connected %s",
       isConnected => {
@@ -2962,6 +2972,22 @@ describe("WorkflowFormComponent", () => {
       build(formViewWorkflow).ngOnInit();
       h.executionStateStream.next({ current: { state: ExecutionState.Queued } });
 
+      expect(component.runButtonState).toEqual({ label: "Stop", icon: "stop", disabled: false });
+      component.onRun();
+
+      expect(h.executeWorkflowService.killWorkflow).toHaveBeenCalled();
+      expect(h.executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
+    });
+
+    it("stops a run that waits for its unit, and keeps the graph locked until then", () => {
+      build(formViewWorkflow).ngOnInit();
+      makeReady();
+      h.workflowWebsocketService.isConnected = false;
+      h.statusStream.next(ComputingUnitState.Pending);
+      h.executeWorkflowService.hasPendingRun = true;
+
+      component.toggleAuthoring();
+      expect(component.panelLive).toBe(false);
       expect(component.runButtonState).toEqual({ label: "Stop", icon: "stop", disabled: false });
       component.onRun();
 

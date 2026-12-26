@@ -209,7 +209,9 @@
             [style.opacity]="0.7">
           </texera-user-avatar>
           <div class="computing-unit-name">
-            <nz-badge [nzColor]="getBadgeColor(unit.status)"></nz-badge>
+            <nz-badge
+              [nzStatus]="unit.status === 'Stopped' ? 'default' : undefined"
+              [nzColor]="getBadgeColor(unit.status)"></nz-badge>
             <span *ngIf="editingNameOfUnit !== unit.computingUnit.cuid; else editableUnitName">
               {{ unit.computingUnit.name }}
             </span>
@@ -226,6 +228,11 @@
                 (click)="$event.stopPropagation()"
                 autofocus />
             </ng-template>
+            <span
+              *ngIf="unit.status === 'Stopped'"
+              class="stopped-label"
+              >Stopped</span
+            >
           </div>
           <i
             nz-icon
@@ -240,7 +247,7 @@
             nz-icon
             nzType="plus"
             nz-tooltip
-            *ngIf="unit.isOwner"
+            *ngIf="unit.isOwner && unit.status !== 'Stopped'"
             [nzTooltipTitle]="'Python Environment'"
             (click)="selectedComputingUnit = unit; showPVEmodalVisible(); $event.stopPropagation()">
           </i>
@@ -262,6 +269,26 @@
             (click)="openComputingUnitMetadataModal(unit); $event.stopPropagation()"
             role="button"
             aria-label="View logs">
+          </i>
+          <i
+            nz-icon
+            nzType="play-circle"
+            nz-tooltip
+            *ngIf="canStart(unit)"
+            nzTooltipTitle="Start this computing unit"
+            (click)="startComputingUnit(unit); $event.stopPropagation()"
+            role="button"
+            aria-label="Start computing unit">
+          </i>
+          <i
+            nz-icon
+            nzType="poweroff"
+            nz-tooltip
+            *ngIf="canStop(unit)"
+            nzTooltipTitle="Stop this computing unit"
+            (click)="stopComputingUnit(unit); $event.stopPropagation()"
+            role="button"
+            aria-label="Stop computing unit">
           </i>
           <i
             nz-icon

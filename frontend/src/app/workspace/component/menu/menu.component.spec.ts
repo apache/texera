@@ -62,6 +62,7 @@ import { CompilationState } from "../../types/workflow-compiling.interface";
 import type { Mocked } from "vitest";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { Privilege } from "../../../dashboard/type/share-access.interface";
+import { makeDashboardComputingUnit } from "../../../common/testing/computing-unit-test-fixtures";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 
 describe("MenuComponent", () => {
@@ -387,6 +388,31 @@ describe("MenuComponent", () => {
       expect(runButton().disabled).toBe(false);
     });
 
+    it.each([
+      [ComputingUnitState.Stopped, "Run", false],
+      [ComputingUnitState.Pending, "Connecting", true],
+    ])("on a %s unit without a connection, says %s with disabled %s", (status, text, disabled) => {
+      vi.spyOn(component.workflowWebsocketService, "isConnected", "get").mockReturnValue(false);
+      component.computingUnitStatus = status;
+      component.selectedComputingUnit = makeDashboardComputingUnit();
+
+      render();
+
+      expect(runButton().textContent?.trim()).toBe(text);
+      expect(runButton().disabled).toBe(disabled);
+    });
+
+    it("says Starting while a run waits for its unit", () => {
+      vi.spyOn(component.workflowWebsocketService, "isConnected", "get").mockReturnValue(false);
+      vi.spyOn(executeWorkflowService, "hasPendingRun", "get").mockReturnValue(true);
+      component.computingUnitStatus = ComputingUnitState.Pending;
+
+      render();
+
+      expect(runButton().textContent?.trim()).toBe("Starting");
+      expect(runButton().disabled).toBe(true);
+    });
+
     it("still refuses to run on a unit the user may only read", () => {
       component.computingUnitStatus = ComputingUnitState.Running;
       component.selectedComputingUnit = {
@@ -430,6 +456,16 @@ describe("MenuComponent", () => {
         expect(killButton().disabled).toBe(disabled);
       }
     );
+
+    it("is enabled while a run waits for its unit, which has no socket yet", () => {
+      vi.spyOn(executeWorkflowService, "hasPendingRun", "get").mockReturnValue(true);
+      component.executionState = ExecutionState.Uninitialized;
+      setConnected(false);
+
+      fixture.detectChanges();
+
+      expect(killButton().disabled).toBe(false);
+    });
   });
 
   describe("getRunButtonBehavior", () => {

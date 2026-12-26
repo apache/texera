@@ -24,6 +24,8 @@ import { ComputingUnitState } from "../type/computing-unit-connection.interface"
 import { ComputingUnitFixtureOverrides, makeDashboardComputingUnit } from "../testing/computing-unit-test-fixtures";
 import {
   ComputingUnitMetadataComponent,
+  canStartComputingUnit,
+  canStopComputingUnit,
   unavailableComputingUnitReason,
   parseResourceUnit,
   parseResourceNumber,
@@ -186,6 +188,10 @@ describe("getComputingUnitBadgeColor", () => {
     expect(getComputingUnitBadgeColor("Terminating")).toBe("gold");
   });
 
+  it("should give a stopped unit no color, since its badge uses nzStatus instead", () => {
+    expect(getComputingUnitBadgeColor("Stopped")).toBe("");
+  });
+
   it("should mark failure states red", () => {
     expect(getComputingUnitBadgeColor("Failed")).toBe("red");
     expect(getComputingUnitBadgeColor("Unknown")).toBe("red");
@@ -210,6 +216,8 @@ describe("unavailableComputingUnitReason", () => {
     expect(unavailableComputingUnitReason(ComputingUnitState.Running)).toBeUndefined();
     // Pending is still starting up, so it must not be blocked.
     expect(unavailableComputingUnitReason(ComputingUnitState.Pending)).toBeUndefined();
+    // A run starts a stopped unit.
+    expect(unavailableComputingUnitReason(ComputingUnitState.Stopped)).toBeUndefined();
     expect(unavailableComputingUnitReason(ComputingUnitState.NoComputingUnit)).toBeUndefined();
     expect(unavailableComputingUnitReason(undefined)).toBeUndefined();
   });
@@ -277,11 +285,42 @@ describe("getComputingUnitStatusTooltip", () => {
   });
 });
 
+describe("canStartComputingUnit and canStopComputingUnit", () => {
+  const unit = (status: DashboardWorkflowComputingUnit["status"], overrides: ComputingUnitFixtureOverrides = {}) =>
+    makeUnit({ status, isOwner: true, accessPrivilege: "WRITE", ...overrides });
+
+  it("lets anyone who can run on a stopped unit start it", () => {
+    expect(canStartComputingUnit(unit("Stopped"))).toBe(true);
+    expect(canStartComputingUnit(unit("Stopped", { isOwner: false }))).toBe(true);
+    expect(canStartComputingUnit(unit("Stopped", { isOwner: false, accessPrivilege: "READ" }))).toBe(false);
+    expect(canStartComputingUnit(unit("Running"))).toBe(false);
+  });
+
+  it("lets only the owner stop a unit, and only while it has a pod to stop", () => {
+    for (const status of ["Running", "Pending", "Failed", "Unknown"] as const) {
+      expect(canStopComputingUnit(unit(status))).toBe(true);
+    }
+    expect(canStopComputingUnit(unit("Stopped"))).toBe(false);
+    expect(canStopComputingUnit(unit("Terminating"))).toBe(false);
+    expect(canStopComputingUnit(unit("Running", { isOwner: false }))).toBe(false);
+  });
+
+  it("does not offer to stop a local unit, which has no pod", () => {
+    expect(canStopComputingUnit(unit("Running", { computingUnit: { type: "local" } }))).toBe(false);
+  });
+});
+
 describe("getComputingUnitRowTooltip", () => {
   it("should show only the status tooltip for a selectable running unit", () => {
     expect(getComputingUnitRowTooltip(makeUnit({ status: "Running" }))).toBe("Ready to use");
     expect(getComputingUnitRowTooltip(makeUnit({ status: "Running", statusReason: "OOM warning." }))).toBe(
       "OOM warning."
+    );
+  });
+
+  it("should not say that a stopped unit cannot be selected", () => {
+    expect(getComputingUnitRowTooltip(makeUnit({ status: "Stopped" }))).toBe(
+      "Stopped. Starts again when a workflow runs on it."
     );
   });
 

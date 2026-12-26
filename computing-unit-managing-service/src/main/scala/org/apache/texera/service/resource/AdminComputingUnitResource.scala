@@ -70,6 +70,7 @@ class AdminComputingUnitResource {
       ctx
         .selectFrom(WORKFLOW_COMPUTING_UNIT)
         .where(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
+        .orderBy(WORKFLOW_COMPUTING_UNIT.CUID)
         .fetchInto(classOf[WorkflowComputingUnit])
         .asScala
         .toList
@@ -77,8 +78,7 @@ class AdminComputingUnitResource {
     val podSnapshots = ComputingUnitHelpers.podSnapshotsFor(activeUnits)
 
     // Wrap only the reconcile write, not the Kubernetes round trips above: keeps a pooled
-    // connection from being held open across them, while the transaction makes the batchUpdate
-    // all-or-nothing (autocommit would retire only some vanished units on a mid-batch failure).
+    // connection from being held open across them.
 
     val liveUnits = SqlServer.withTransaction(ctx) { txCtx =>
       ComputingUnitHelpers.reconcileVanishedKubernetesUnits(

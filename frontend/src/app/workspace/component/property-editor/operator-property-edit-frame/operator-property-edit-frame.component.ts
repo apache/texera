@@ -691,7 +691,7 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
           take(1),
           switchMap(unit => {
             const cuid = unit?.computingUnit?.cuid;
-            return cuid !== undefined
+            return cuid !== undefined && unit?.status === "Running"
               ? this.workflowPveService.fetchPVEs(cuid).pipe(map(pves => pves.map(p => p.pveName)))
               : of<string[]>([]);
           }),

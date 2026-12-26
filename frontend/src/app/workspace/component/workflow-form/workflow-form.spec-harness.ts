@@ -328,6 +328,7 @@ export function setupHarness() {
     getExecutionDurationStream: () => durationTicks.asObservable(),
     executeWorkflow: vi.fn(),
     killWorkflow: vi.fn(),
+    hasPendingRun: false,
     resetExecutionAndWorkers: vi.fn(),
   };
   // Results: `anyResultIds` marks which operators produced a non-empty result; `snapshotById`

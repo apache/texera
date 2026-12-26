@@ -19,8 +19,8 @@
 # with a new IP. The gateway keeps pooled upstream connections to the old address for the
 # default idle hour, and requests handed one of those hang until the route timeout, since a
 # departed pod IP is unrouted rather than refused. Retiring idle connections quickly bounds
-# that window. Computing units on this route are unaffected either way: their pods are keyed
-# on a never-reused cuid, so no hostname of theirs ever moves.
+# that window. Computing units on this route are unaffected either way: a restarted unit reuses
+# its hostname too, but its old pod shuts down gracefully, which closes its connections.
 #
 # Active requests hold the connection out of idle, so a running kernel's websocket is not cut.
 {{- if .Values.notebookMigrationService.enabled }}

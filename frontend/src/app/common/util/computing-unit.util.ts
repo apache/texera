@@ -217,6 +217,26 @@ export function unavailableComputingUnitReason(
   }
 }
 
+/** A stopped unit can be selected too, since running a workflow on it starts it. */
+export function isComputingUnitSelectable(
+  status: ComputingUnitState | DashboardWorkflowComputingUnit["status"]
+): boolean {
+  return status === ComputingUnitState.Running || status === ComputingUnitState.Stopped;
+}
+
+export function canStartComputingUnit(unit: DashboardWorkflowComputingUnit): boolean {
+  return unit.status === "Stopped" && unit.accessPrivilege === "WRITE";
+}
+
+export function canStopComputingUnit(unit: DashboardWorkflowComputingUnit): boolean {
+  return (
+    unit.isOwner &&
+    unit.computingUnit.type === "kubernetes" &&
+    unit.status !== "Stopped" &&
+    unit.status !== "Terminating"
+  );
+}
+
 export function getComputingUnitBadgeColor(status: string): string {
   switch (status) {
     case "Running":
@@ -225,6 +245,9 @@ export function getComputingUnitBadgeColor(status: string): string {
     case "Pending":
     case "Terminating":
       return "gold";
+    // No color: nz-badge would keep it after the unit starts. Use nzStatus="default" instead.
+    case "Stopped":
+      return "";
     // Failed / Unknown and anything unrecognized.
     default:
       return "red";
@@ -248,6 +271,8 @@ export function getComputingUnitStatusTooltip(entry: DashboardWorkflowComputingU
       return "This computing unit is unavailable.";
     case "Terminating":
       return "Computing unit is shutting down";
+    case "Stopped":
+      return "Stopped. Starts again when a workflow runs on it.";
     default:
       return entry.status;
   }
@@ -255,7 +280,7 @@ export function getComputingUnitStatusTooltip(entry: DashboardWorkflowComputingU
 
 export function getComputingUnitRowTooltip(entry: DashboardWorkflowComputingUnit): string {
   const statusTooltip = getComputingUnitStatusTooltip(entry);
-  if (entry.status === "Running") {
+  if (isComputingUnitSelectable(entry.status)) {
     return statusTooltip;
   }
   return `${statusTooltip.replace(/\.$/, "")}. Cannot select.`;

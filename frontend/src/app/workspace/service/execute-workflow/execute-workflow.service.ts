@@ -18,7 +18,8 @@
  */
 
 import { Inject, Injectable, DOCUMENT } from "@angular/core";
-import { BehaviorSubject, combineLatest, interval, Observable, Subject, Subscription } from "rxjs";
+import { BehaviorSubject, combineLatest, interval, merge, Observable, of, Subject, Subscription } from "rxjs";
+import { filter, finalize, map, switchMap, take, takeUntil } from "rxjs/operators";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { WorkflowGraphReadonly } from "../workflow-graph/model/workflow-graph";
 import {
@@ -45,9 +46,11 @@ import { NotificationService } from "src/app/common/service/notification/notific
 import { exhaustiveGuard } from "../../../common/util/switch";
 import { WorkflowStatusService } from "../workflow-status/workflow-status.service";
 import { intersection } from "../../../common/util/set";
+import { extractErrorMessage } from "../../../common/util/error";
 import { WorkflowSettings } from "../../../common/type/workflow";
 
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
+import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 import { unavailableComputingUnitReason } from "../../../common/util/computing-unit.util";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
@@ -106,6 +109,9 @@ export class ExecuteWorkflowService {
   /** Ticks while a run is going; replays the current value to a view that mounts mid-run. */
   private readonly executionDuration = new BehaviorSubject<number>(0);
   private durationTicker?: Subscription;
+  /** Sends the run that waits for its computing unit, if there is one. */
+  private sendPendingRun?: () => void;
+  private pendingRun?: Subscription;
 
   constructor(
     private workflowActionService: WorkflowActionService,
@@ -141,13 +147,18 @@ export class ExecuteWorkflowService {
       }
     });
 
-    // Ends an in-flight run once its unit is gone or Failed and the socket is down; console and results are kept.
+    // Ends an in-flight run once its unit is gone, Failed or Stopped and the socket is down; console and results are kept.
     combineLatest([
       computingUnitStatusService.getSelectedComputingUnit(),
       workflowWebsocketService.getConnectionStatusStream(),
     ]).subscribe(([unit, connected]) => {
-      const unitLost = unit === null || unit.status === "Failed";
+      const unitLost = unit === null || unit.status === "Failed" || unit.status === "Stopped";
       if (!connected && unitLost && this.isExecutionInFlight(this.currentState.state)) {
+        if (unit?.status === "Stopped" && !this.hasPendingRun) {
+          this.notificationService.info(
+            "The computing unit is stopped. See the execution history for how the last run ended."
+          );
+        }
         this.resetExecutionAndWorkers();
       }
     });
@@ -278,7 +289,7 @@ export class ExecuteWorkflowService {
    * Returns whether the request was sent, so a caller that reports on it does not have to
    * repeat the refusal conditions. False means this method turned the run down locally --
    * no computing unit, no warehouse -- and showed its own toast. True only means the request
-   * left the browser: the deployment can still reject it, which arrives on the execution
+   * left the browser, or waits for its unit: the deployment can still reject it, which arrives on the execution
    * state stream. Callers that only fire and forget can keep ignoring the result.
    */
   public executeWorkflowWithEmailNotification(
@@ -398,9 +409,19 @@ export class ExecuteWorkflowService {
       warehouseId: warehouseId,
     };
     // wait for the form debounce to complete, then send
-    window.setTimeout(() => {
-      this.workflowWebsocketService.send("WorkflowExecuteRequest", workflowExecuteRequest);
-    }, FORM_DEBOUNCE_TIME_MS);
+    const send = () => {
+      window.setTimeout(() => {
+        this.workflowWebsocketService.send("WorkflowExecuteRequest", workflowExecuteRequest);
+      }, FORM_DEBOUNCE_TIME_MS);
+    };
+    if (this.sendPendingRun) {
+      // The newer run replaces the one that still waits.
+      this.sendPendingRun = send;
+    } else if (selectedUnit?.computingUnit.type === "kubernetes" && !this.workflowWebsocketService.isConnected) {
+      this.sendOnceConnected(selectedUnit, send);
+    } else {
+      send();
+    }
 
     // add flag for new execution of workflow
     // so when next time the result panel is displayed, it will use new data
@@ -414,6 +435,49 @@ export class ExecuteWorkflowService {
     }
   }
 
+  /**
+   * Starts the unit if it is stopped, and calls `send` once the unit accepts connections. The run is
+   * dropped if the unit fails or stops, or if the user leaves it. The graph is locked meanwhile.
+   */
+  private sendOnceConnected(unit: DashboardWorkflowComputingUnit, send: () => void): void {
+    this.sendPendingRun = send;
+    const unit$ = this.computingUnitStatusService.getSelectedComputingUnit();
+    const unitLost$ = unit$.pipe(
+      filter(current => ["Stopped", "Terminating", "Failed"].includes(current?.status ?? "")),
+      map(() => {
+        throw new Error("it stopped or failed, so the workflow was not run");
+      })
+    );
+    const started$: Observable<unknown> =
+      unit.status === "Stopped"
+        ? this.computingUnitStatusService.startComputingUnit(unit.computingUnit.cuid)
+        : of(null);
+    this.pendingRun = started$
+      .pipe(
+        switchMap(() => merge(this.workflowWebsocketService.getConnectionStatusStream(), unitLost$)),
+        filter(connected => connected),
+        take(1),
+        takeUntil(
+          merge(unit$.pipe(filter(current => !current)), this.computingUnitStatusService.getConnectionResetStream())
+        ),
+        finalize(() => {
+          this.sendPendingRun = undefined;
+          this.reapplyExecutionLock();
+        })
+      )
+      .subscribe({
+        next: () => this.sendPendingRun?.(),
+        error: (err: unknown) =>
+          this.notificationService.error(`Failed to start computing unit: ${extractErrorMessage(err)}`),
+      });
+    this.reapplyExecutionLock();
+  }
+
+  /** Whether a run waits for its computing unit. */
+  public get hasPendingRun(): boolean {
+    return this.sendPendingRun !== undefined;
+  }
+
   public pauseWorkflow(): void {
     if (this.currentState === undefined || this.currentState.state !== ExecutionState.Running) {
       throw new Error("cannot pause workflow, the current execution state is " + this.currentState?.state);
@@ -422,6 +486,10 @@ export class ExecuteWorkflowService {
   }
 
   public killWorkflow(): void {
+    if (this.hasPendingRun) {
+      this.pendingRun?.unsubscribe();
+      return;
+    }
     if (
       this.currentState.state === ExecutionState.Uninitialized ||
       this.currentState.state === ExecutionState.Completed
@@ -519,6 +587,10 @@ export class ExecuteWorkflowService {
    * edit mode) cannot read it off that flag.
    */
   public isExecutionInFlight(state: ExecutionState = this.currentState.state): boolean {
+    // A waiting run already has its plan, so the graph must not change.
+    if (this.hasPendingRun) {
+      return true;
+    }
     switch (state) {
       case ExecutionState.Queued:
       case ExecutionState.Initializing:

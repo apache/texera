@@ -101,6 +101,7 @@
         <td>{{ unit.computingUnit.type }}</td>
         <td>
           <nz-badge
+            [nzStatus]="unit.status === 'Stopped' ? 'default' : undefined"
             [nzColor]="getBadgeColor(unit.status)"
             [nz-tooltip]="getStatusTooltip(unit)"
             [nzText]="unit.status"></nz-badge>

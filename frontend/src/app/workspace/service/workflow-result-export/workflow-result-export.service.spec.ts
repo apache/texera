@@ -34,6 +34,7 @@ import { WorkflowGraph } from "../workflow-graph/model/workflow-graph";
 import { HttpResponse } from "@angular/common/http";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { MockGuiConfigService } from "../../../common/service/gui-config.service.mock";
+import { makeLocalComputingUnit } from "../../../common/testing/computing-unit-test-fixtures";
 import { DashboardWorkflowComputingUnit } from "../../../common/type/workflow-computing-unit";
 describe("WorkflowResultExportService", () => {
   let service: WorkflowResultExportService;
@@ -167,7 +168,7 @@ describe("WorkflowResultExportService", () => {
   }
 
   function makeUnit(): DashboardWorkflowComputingUnit {
-    return { computingUnit: { cuid: 1, type: "local" } } as unknown as DashboardWorkflowComputingUnit;
+    return makeLocalComputingUnit();
   }
 
   function setCanvasOperators(ids: string[], highlighted: string[] = []): void {
@@ -310,10 +311,11 @@ describe("WorkflowResultExportService", () => {
       expectExportAborted(download);
     });
 
-    it("errors when the computing unit is null", () => {
+    // The export runs in the unit's pod, which a stopped unit does not have.
+    it.each([null, { ...makeUnit(), status: "Stopped" as const }])("errors when the computing unit is %o", unit => {
       const download = setupExportScenario();
 
-      service.exportWorkflowExecutionResult("csv", "wf", [1], 0, 0, "file", "dataset", null, ["op1"]);
+      service.exportWorkflowExecutionResult("csv", "wf", [1], 0, 0, "file", "dataset", unit, ["op1"]);
 
       expectExportAborted(download, "Cannot export result: computing unit is not available");
     });

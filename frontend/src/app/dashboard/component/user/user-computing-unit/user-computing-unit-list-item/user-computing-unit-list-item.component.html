@@ -69,8 +69,14 @@
         (click)="openComputingUnitMetadataModal(entry)">
         {{ unit.name }}
         <nz-badge
+          [nzStatus]="entry.status === 'Stopped' ? 'default' : undefined"
           [nzColor]="getBadgeColor(entry.status)"
           [nz-tooltip]="getUnitStatusTooltip(entry)"></nz-badge>
+        <span
+          *ngIf="entry.status === 'Stopped'"
+          class="stopped-label"
+          >Stopped</span
+        >
       </div>
       <ng-template #editableUnitName>
         <input
@@ -98,6 +104,26 @@
         <span
           nz-icon
           nzType="share-alt"></span>
+      </button>
+      <button
+        *ngIf="canStart(entry)"
+        nz-button
+        nzType="text"
+        title="Start"
+        (click)="startUnit()">
+        <i
+          nz-icon
+          nzType="play-circle"></i>
+      </button>
+      <button
+        *ngIf="canStop(entry)"
+        nz-button
+        nzType="text"
+        title="Stop"
+        (click)="stopUnit()">
+        <i
+          nz-icon
+          nzType="poweroff"></i>
       </button>
       <button
         nz-button

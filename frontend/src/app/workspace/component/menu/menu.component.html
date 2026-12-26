@@ -448,11 +448,12 @@
           (click)="handleKill()"
           title="Stop this run. A stopped run can't be resumed."
           [disabled]="
+        !executeWorkflowService.hasPendingRun && (
         executionState === ExecutionState.Uninitialized ||
         executionState === ExecutionState.Completed ||
         executionState === ExecutionState.Killed ||
         executionState === ExecutionState.Failed ||
-        !workflowWebsocketService.isConnected
+        !workflowWebsocketService.isConnected)
       "
           nz-button
           nzDanger
@@ -468,7 +469,7 @@
           [nzPopoverTrigger]="'hover'"
           [nzPopoverContent]="executionSettings"
           nzPopoverPlacement="bottom"
-          [disabled]="runDisable || (!workflowWebsocketService.isConnected && computingUnitStatus !== ComputingUnitState.NoComputingUnit) || displayParticularWorkflowVersion || (selectedComputingUnit !== null && selectedComputingUnit.accessPrivilege !== Privilege.WRITE)"
+          [disabled]="runDisable || (!workflowWebsocketService.isConnected && computingUnitStatus !== ComputingUnitState.NoComputingUnit && computingUnitStatus !== ComputingUnitState.Stopped) || displayParticularWorkflowVersion || (selectedComputingUnit !== null && selectedComputingUnit.accessPrivilege !== Privilege.WRITE)"
           id="run-button"
           nz-button
           nzType="primary">

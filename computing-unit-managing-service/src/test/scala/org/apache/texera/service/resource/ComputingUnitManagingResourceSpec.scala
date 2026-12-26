@@ -51,6 +51,7 @@ import org.apache.texera.service.resource.ComputingUnitManagingResource.{
   WorkflowComputingUnitMetrics,
   WorkflowComputingUnitResourceLimit
 }
+import org.jooq.DSLContext
 
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.CollectionHasAsScala
@@ -59,7 +60,12 @@ import scala.jdk.CollectionConverters.CollectionHasAsScala
 // local units (so no Kubernetes calls are made).
 class ComputingUnitManagingResourceSpec extends DatabaseFlatSpec() {
 
-  import ComputingUnitManagingResourceSpec.{accessGrant, localUnitOwnedBy, testUser}
+  import ComputingUnitManagingResourceSpec.{
+    accessGrant,
+    localUnitOwnedBy,
+    moveStopTimeLast,
+    testUser
+  }
 
   private val uid = 800
   private lazy val user: SessionUser =
@@ -204,6 +210,7 @@ class ComputingUnitManagingResourceSpec extends DatabaseFlatSpec() {
   }
 
   it should "exclude terminated owned or shared units and preserve WRITE precedence when both owned and shared" in {
+    moveStopTimeLast(getDSLContext)
     val lister = new SessionUser(makeUser(904, "lister", UserRoleEnum.REGULAR))
     val userDao = new UserDao(getDSLContext.configuration())
     userDao.insert(lister.getUser)
@@ -666,6 +673,12 @@ class ComputingUnitManagingResourceSpec extends DatabaseFlatSpec() {
 }
 
 object ComputingUnitManagingResourceSpec {
+
+  /** What the migration does. The generated classes have stop_time in the middle. */
+  private[resource] def moveStopTimeLast(ctx: DSLContext): Unit = {
+    ctx.execute("ALTER TABLE texera_db.workflow_computing_unit DROP COLUMN stop_time")
+    ctx.execute("ALTER TABLE texera_db.workflow_computing_unit ADD COLUMN stop_time TIMESTAMP")
+  }
 
   // No credentials: they live in auth_provider now, and these specs exercise computing units
   // rather than login, so the users need none.

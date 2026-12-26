@@ -64,6 +64,9 @@ spec:
             # computing unit id at request time.
             - name: EXECUTION_ENDPOINT_TEMPLATE
               value: http://computing-unit-{cuid}.{{ .Values.workflowComputingUnitPool.name }}-svc.{{ .Values.workflowComputingUnitPool.namespace }}.svc.cluster.local:{{ .Values.workflowComputingUnitPool.service.port }}
+            # Called to start a stopped computing unit before a run.
+            - name: COMPUTING_UNIT_MANAGING_SERVICE_ENDPOINT
+              value: http://{{ .Values.workflowComputingUnitManager.name }}-svc:{{ .Values.workflowComputingUnitManager.service.port }}
             # The secret the dashboard service signs login tokens with: the agent
             # service verifies every token with it, so it must be the same value.
             {{- range .Values.texeraEnvVars }}
