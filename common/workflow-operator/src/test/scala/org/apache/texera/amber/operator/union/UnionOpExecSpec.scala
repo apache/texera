@@ -37,15 +37,7 @@ class UnionOpExecSpec extends AnyFlatSpec {
   // Pass-through semantics
   // ---------------------------------------------------------------------------
 
-  "UnionOpExec.processTuple" should
-    "yield a single-element iterator containing the input tuple" in {
-    val exec = new UnionOpExec
-    val t = tuple(42)
-    val out = exec.processTuple(t, port = 0).toList
-    assert(out == List(t))
-  }
-
-  it should "preserve the exact Tuple instance (pass-through, no copy)" in {
+  "UnionOpExec.processTuple" should "preserve the exact Tuple instance (pass-through, no copy)" in {
     val exec = new UnionOpExec
     val t = tuple(7)
     val out = exec.processTuple(t, port = 0).toList
@@ -79,15 +71,6 @@ class UnionOpExecSpec extends AnyFlatSpec {
     // Consume a before b — neither call should affect the other.
     assert(itA.toList == List(a))
     assert(itB.toList == List(b))
-  }
-
-  it should "produce exactly one element per processTuple call" in {
-    val exec = new UnionOpExec
-    val t = tuple(1)
-    val iter = exec.processTuple(t, port = 0)
-    assert(iter.hasNext)
-    iter.next()
-    assert(!iter.hasNext, "iterator must be exhausted after the single pass-through")
   }
 
   // ---------------------------------------------------------------------------

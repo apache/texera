@@ -220,21 +220,11 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   // mark/reset Tests
-  test("markSupported() should delegate to underlying stream") {
+  test("mark and reset should be unsupported, as they are on the S3 response stream") {
     withStream(createTestObject("test/mark.txt", "data")) { stream =>
-      val supported = stream.markSupported()
-      assert(!supported || supported) // Just verify it's callable
-    }
-  }
-
-  test("mark() and reset() should delegate to underlying stream") {
-    withStream(createTestObject("test/mark-reset.txt", "data")) { stream =>
-      if (stream.markSupported()) {
-        stream.mark(100)
-        stream.read()
-        stream.reset()
-      }
-    // If not supported, methods should still be callable
+      assert(!stream.markSupported())
+      stream.mark(100)
+      intercept[IOException] { stream.reset() }
     }
   }
 

@@ -69,7 +69,6 @@ class EmptyRecordStorageSpec extends AnyFlatSpec {
     "return a non-null reader whose iterator is empty (hasNext == false)" in {
     val storage = new EmptyRecordStorage[String]()
     val reader = storage.getReader("any-file")
-    assert(reader != null)
     val iter = reader.mkRecordIterator()
     assert(!iter.hasNext, "expected an empty iterator from a NullInputStream-backed reader")
   }

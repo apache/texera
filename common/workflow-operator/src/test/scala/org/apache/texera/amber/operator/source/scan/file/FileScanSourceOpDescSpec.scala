@@ -41,7 +41,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     fileScanSourceOpDesc.setResolvedFileName(
       TestOperators.localFileUri(TestOperators.TestTextFilePath)
     )
-    fileScanSourceOpDesc.encoding = FileDecodingMethod.UTF_8
   }
 
   it should "infer schema with single column representing each line of text in normal text scan mode" in {
