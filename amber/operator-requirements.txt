@@ -27,7 +27,7 @@ torch==2.13.0+cpu ; platform_system == "Linux"
 torch==2.13.0 ; platform_system != "Linux"
 
 scikit-learn==1.7.2
-transformers==5.10.1
+transformers==5.25.0
 # Not imported by any operator template: plotly's create_ternary_contour
 # (ternary contour operator, #4193) requires scikit-image at runtime.
 scikit-image==0.25.2
