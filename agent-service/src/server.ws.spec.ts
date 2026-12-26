@@ -422,6 +422,35 @@ describe(`WS ${API}/agents/:id/react`, () => {
     expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
   });
 
+  test("a prompt moves the agent to the computing unit it carries, and one without a unit keeps it", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)! as any;
+    agent.setDelegateConfig({ userToken: "t", workflowId: 1, computingUnitId: 3 });
+
+    // The unit each run works on, as the run finds it when it starts.
+    const unitsRunOn: (number | undefined)[] = [];
+    agent.sendMessage = async function (this: any) {
+      unitsRunOn.push(this.getDelegateConfig()?.computingUnitId);
+      return { response: "done", messages: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
+    };
+    agent.getReActSteps = () => [];
+    const runs = async (count: number) => {
+      for (let waited = 0; unitsRunOn.length < count && waited < 2000; waited += 5) await Bun.sleep(5);
+    };
+
+    const { ws, messages } = connect(id);
+    await waitOpen(ws);
+    await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+
+    // The user switched to unit 4 after the agent was created on unit 3.
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "first", computingUnitId: 4 }));
+    await runs(1);
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "second" }));
+    await runs(2);
+
+    expect(unitsRunOn).toEqual([4, 4]);
+  });
+
   test("deleting an agent mid-run aborts the run and sends nothing more to its open sockets", async () => {
     const id = await createAgent();
     const agent = _getAgentForTests(id)! as any;

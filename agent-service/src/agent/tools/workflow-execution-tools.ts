@@ -21,8 +21,7 @@ import { z } from "zod";
 import { tool } from "ai";
 import { createErrorResult, formatOperatorOutput, getOperatorErrorText } from "./tools-utility";
 import type { WorkflowState } from "../workflow-state";
-import { getBackendConfig } from "../../api/backend-api";
-import { env } from "../../config/env";
+import { executionUrlFor } from "../../api/backend-api";
 import { adaptLegacySyncExecutionResult, type LogicalPlan, type LogicalLink } from "../../api/execution-api";
 import {
   OperatorState,
@@ -39,6 +38,9 @@ import { createLogger } from "../../logger";
 const log = createLogger("ExecutionTools");
 
 export const TOOL_NAME_EXECUTE_OPERATOR = "executeOperator";
+
+/** The name every execution an agent starts is recorded under. */
+export const AGENT_EXECUTION_NAME = "agent-execution";
 
 export interface ExecutionConfig {
   userToken: string;
@@ -272,24 +274,14 @@ async function executeWorkflowHttp(
   logicalPlan: LogicalPlan,
   options: { abortSignal?: AbortSignal } = {}
 ): Promise<WorkflowExecutionSummary> {
-  const backendConfig = getBackendConfig();
-
-  const workflowId = config.workflowId;
-  const computingUnitId = config.computingUnitId ?? 0;
-
-  // In k8s each computing unit is a separate pod, so the endpoint varies per cuid.
-  const executionEndpoint = env.EXECUTION_ENDPOINT_TEMPLATE
-    ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(computingUnitId))
-    : backendConfig.executionEndpoint;
-
-  const url = `${executionEndpoint}/api/execution/${workflowId}/${computingUnitId}/run`;
+  const url = `${executionUrlFor(config.workflowId, config.computingUnitId)}/run`;
 
   const timeoutSeconds = config.executionTimeoutMs
     ? Math.ceil(config.executionTimeoutMs / 1000)
     : Math.ceil(DEFAULT_AGENT_SETTINGS.executionTimeoutMs / 1000);
 
   const request = {
-    executionName: "agent-execution",
+    executionName: AGENT_EXECUTION_NAME,
     logicalPlan: {
       operators: logicalPlan.operators,
       links: logicalPlan.links,

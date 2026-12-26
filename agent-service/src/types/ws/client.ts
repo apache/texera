@@ -32,7 +32,12 @@ export class WsClientPromptCommand {
     // than fixed at agent creation: an agent created before the picker loaded
     // would otherwise carry no warehouse for its whole life and every run would
     // be refused, with nothing in the agent panel able to fix it (#7751).
-    readonly warehouseId?: number
+    readonly warehouseId?: number,
+    // The computing unit selected in the workspace right now. Sent per prompt
+    // like the warehouse: the user can switch to another unit after the agent
+    // exists, and the agent has to execute on, and read executions from, the
+    // unit they are on now.
+    readonly computingUnitId?: number
   ) {}
 }
 

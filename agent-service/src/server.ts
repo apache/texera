@@ -644,7 +644,7 @@ export function buildApp() {
 
             // Reject a prompt that arrives while a run is already in flight
             // instead of re-pointing that run's warehouse mid-execution (#8711).
-            // Checked before setDelegateWarehouse so a busy agent's delegate
+            // Checked before the delegate is updated so a busy agent's delegate
             // config is left untouched.
             if (agent.getState() !== AgentState.AVAILABLE) {
               sendEventToClient(ws, new WsServerErrorEvent("Agent is busy processing another message"));
@@ -658,6 +658,14 @@ export function buildApp() {
             // than leaving a stale id to be sent (and refused while the feature
             // is off) forever (#7751).
             agent.setDelegateWarehouse(typeof msg.warehouseId === "number" ? msg.warehouseId : undefined);
+
+            // The prompt also carries the computing unit selected now, so the
+            // agent follows the user to another unit. A prompt without one
+            // keeps the unit the agent already has: the user has none selected,
+            // and there is no other unit to move to.
+            if (typeof msg.computingUnitId === "number") {
+              agent.setDelegateComputingUnit(msg.computingUnitId);
+            }
 
             agent.setStepCallback((step: ReActStep) => {
               broadcastToAgentClients(agentId, new WsServerStepEvent(step));
