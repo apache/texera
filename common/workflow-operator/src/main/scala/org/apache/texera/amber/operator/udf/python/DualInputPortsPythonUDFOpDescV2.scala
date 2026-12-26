@@ -104,7 +104,8 @@ class DualInputPortsPythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParamete
 
   override def getPhysicalOp(
       workflowId: WorkflowIdentity,
-      executionId: ExecutionIdentity
+      executionId: ExecutionIdentity,
+      locators: Map[String, String]
   ): PhysicalOp = {
     Preconditions.checkArgument(workers >= 1, "Need at least 1 worker.", Array())
 
@@ -118,7 +119,7 @@ class DualInputPortsPythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParamete
           )
         trimmed
       }
-    val codeWithParameters = injectUiParameters(code)
+    val codeWithParameters = injectUiParameters(code, locators)
 
     val physicalOp = if (workers > 1) {
       PhysicalOp
@@ -141,7 +142,7 @@ class DualInputPortsPythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParamete
         .withParallelizable(false)
     }
     physicalOp
-      .withDerivePartition(_ => UnknownPartition())
+      .withOutputPartitionRule(PartitionRule.Fixed(UnknownPartition()))
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
       .withPropagateSchema(
@@ -168,7 +169,7 @@ class DualInputPortsPythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParamete
         })
       )
       .withPveName(pveName)
-      .withExecutionTimeBinding(executionBinding(code))
+      .withRepositoryMounts(repositoryMounts(locators))
   }
 
   override def operatorInfo: OperatorInfo =

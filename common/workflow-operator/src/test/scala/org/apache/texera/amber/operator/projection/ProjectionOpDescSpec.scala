@@ -20,11 +20,11 @@
 package org.apache.texera.amber.operator.projection
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{
   HashPartition,
+  PartitionRule,
   PortIdentity,
-  RangePartition,
-  SinglePartition,
   UnknownPartition
 }
 import org.scalatest.BeforeAndAfter
@@ -134,31 +134,14 @@ class ProjectionOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     }
   }
 
-  it should "preserve a HashPartition when its attributes are non-empty" in {
-    val out = projectionOpDesc.derivePartition()(List(HashPartition(List("field1"))))
-    assert(out == HashPartition(List("field1")))
-  }
-
-  it should "downgrade an empty HashPartition to UnknownPartition" in {
-    val out = projectionOpDesc.derivePartition()(List(HashPartition(List.empty)))
-    assert(out == UnknownPartition())
-  }
-
-  it should "preserve a RangePartition when its attributes are non-empty" in {
-    val out = projectionOpDesc.derivePartition()(List(RangePartition(List("field2"), 0L, 100L)))
-    assert(out == RangePartition(List("field2"), 0L, 100L))
-  }
-
-  it should "downgrade an empty RangePartition to UnknownPartition" in {
-    // RangePartition's companion apply already rewrites empty attributes to UnknownPartition,
-    // so an empty range never reaches the range arm; either way the result is UnknownPartition.
-    val out = projectionOpDesc.derivePartition()(List(RangePartition(List.empty, 0L, 100L)))
-    assert(out == UnknownPartition())
-  }
-
-  it should "pass through partitions that are neither hash nor range" in {
-    val out = projectionOpDesc.derivePartition()(List(SinglePartition()))
-    assert(out == SinglePartition())
+  // Even if the input is partitioned on `field1`: the output may have no such column, or another
+  // one under that name.
+  it should "not say how its output is partitioned" in {
+    val rule = projectionOpDesc
+      .getPhysicalOp(WorkflowIdentity(1L), ExecutionIdentity(1L))
+      .outputPartitionRule
+    assert(rule == PartitionRule.Fixed(UnknownPartition()))
+    assert(rule.outputPartition(List(HashPartition(List("field1")))) == UnknownPartition())
   }
 
   // Drop mode names the columns to remove; keep mode names the ones to hold on to,

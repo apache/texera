@@ -30,6 +30,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext, WorkflowSettings}
+import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
@@ -40,6 +41,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
+import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.{
   OPERATOR_EXECUTIONS,
@@ -813,13 +815,15 @@ class WorkflowServiceSpec
     val service = new TestWorkflowService(testWid.toLong, otherCuid)
     val scan = new CSVScanSourceOpDesc()
     scan.setOperatorId("scan-op")
+    val otherScan = new CSVScanSourceOpDesc()
+    otherScan.setOperatorId("other-scan-op")
     val request = WorkflowExecuteRequest(
       executionName = "cleanup-spec-run",
       engineVersion = "test",
-      // A CSV scan with no file selected: compilation rejects it, so this reaches the clean-up
-      // and the execution insert for real, then stops inside executeWorkflow without needing a
-      // coordinator to come up.
-      logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
+      // Two CSV scans with no file selected: compilation rejects them, so this reaches the
+      // clean-up and the execution insert for real, then stops inside executeWorkflow without
+      // needing a coordinator to come up.
+      logicalPlan = LogicalPlanPojo(List(scan, otherScan), List.empty, List.empty, List.empty),
       replayFromExecution = None,
       workflowSettings = WorkflowSettings(),
       emailNotificationEnabled = false,
@@ -834,11 +838,16 @@ class WorkflowServiceSpec
     submit(service, request)
 
     val execution = service.executionService.getValue
-    // Stopped exactly where the header says it stops: one fatal error, the compiler's. A second
-    // one would mean the run fell through into `createAmberRuntime` on a null workflow.
+    // Stopped exactly where the header says it stops: the compiler's errors, and no other. One
+    // more would mean the run fell through into `createAmberRuntime` on a null workflow.
     val fatalErrors = execution.executionStateStore.metadataStore.getState.fatalErrors
-    fatalErrors should have size 1
-    fatalErrors.head.message should include("No file selected")
+    // Each operator has its own error, so that the user sees it there.
+    fatalErrors.map(_.operatorId) should contain theSameElementsAs
+      List("scan-op", "other-scan-op")
+    fatalErrors.foreach { error =>
+      error.`type` shouldBe COMPILATION_ERROR
+      error.message should include("No file selected")
+    }
 
     // The clean-up deadline is armed, with this execution's own store. Nothing else in the method
     // touches `lifeCycleManager`, so without this the one statement that wires deferred clean-up
@@ -959,7 +968,15 @@ class WorkflowServiceSpec
       val service = new TestWorkflowService(queueWid.toLong, otherCuid, queue)
       service.results.attachFailure = Some(new IllegalStateException("the storage is down"))
 
-      submit(service, emptyRequest.copy(computingUnitId = otherCuid)).isDone shouldBe true
+      // A plan without operators would be refused before the engine is created.
+      val text = new TextInputSourceOpDesc()
+      text.setOperatorId("text-op")
+      text.textInput = "one line"
+      val request = emptyRequest.copy(
+        logicalPlan = LogicalPlanPojo(List(text), List.empty, List.empty, List.empty),
+        computingUnitId = otherCuid
+      )
+      submit(service, request).isDone shouldBe true
 
       val execution = service.executionService.getValue
       execution.client.isShutDown shouldBe true

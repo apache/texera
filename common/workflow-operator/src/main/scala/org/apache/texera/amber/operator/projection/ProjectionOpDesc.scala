@@ -63,7 +63,8 @@ class ProjectionOpDesc extends MapOpDesc with StandaloneCodeGenerator {
     )
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)
-      .withDerivePartition(derivePartition())
+      // The columns that the input is partitioned on may be dropped or renamed.
+      .withOutputPartitionRule(PartitionRule.Fixed(UnknownPartition()))
       .withPropagateSchema(SchemaPropagationFunc(inputSchemas => {
         require(attributes.nonEmpty, "Please select at least one attribute to project.")
 
@@ -81,21 +82,6 @@ class ProjectionOpDesc extends MapOpDesc with StandaloneCodeGenerator {
 
         Map(operatorInfo.outputPorts.head.id -> outputSchema)
       }))
-  }
-
-  def derivePartition()(partition: List[PartitionInfo]): PartitionInfo = {
-    val inputPartitionInfo = partition.head
-
-    val outputPartitionInfo = inputPartitionInfo match {
-      case HashPartition(hashAttributeNames) =>
-        if (hashAttributeNames.nonEmpty) HashPartition(hashAttributeNames) else UnknownPartition()
-      case RangePartition(rangeAttributeNames, min, max) =>
-        if (rangeAttributeNames.nonEmpty) RangePartition(rangeAttributeNames, min, max)
-        else UnknownPartition()
-      case _ => inputPartitionInfo
-    }
-
-    outputPartitionInfo
   }
 
   override def operatorInfo: OperatorInfo = {

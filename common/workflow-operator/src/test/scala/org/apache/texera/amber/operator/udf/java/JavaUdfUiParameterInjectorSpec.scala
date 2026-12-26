@@ -212,7 +212,7 @@ class JavaUdfUiParameterInjectorSpec extends AnyFlatSpec with Matchers {
       d.uiParameters = List(parameter("count", AttributeType.INTEGER, value.toString))
       val OpExecWithCode(compiled, language) = d
         .getPhysicalOp(WorkflowIdentity(1), ExecutionIdentity(1))
-        .executableOpExecInitInfo: @unchecked
+        .opExecInitInfo: @unchecked
       language shouldBe "java"
       ExecFactory.newExecFromJavaCode(compiled)
     }

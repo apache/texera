@@ -189,7 +189,7 @@ class DefaultResourceAllocator(
 
           if (inputPartitionInfos.length == physicalOp.inputPorts.size) {
             // derive the output partition info with all the input partition infos
-            Some(physicalOp.derivePartition(inputPartitionInfos))
+            Some(physicalOp.outputPartitionRule.outputPartition(inputPartitionInfos))
           } else {
             None
           }

@@ -19,9 +19,12 @@
 
 package org.apache.texera.web.service
 
+import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
-import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithClassName}
+import org.apache.texera.amber.core.executor.{OpExecWithClassName, OpExecWithCode}
+import org.apache.texera.amber.core.storage.RepositoryVersionResolver
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.{
   ActorVirtualIdentity,
   ExecutionIdentity,
@@ -30,12 +33,12 @@ import org.apache.texera.amber.core.virtualidentity.{
   WorkflowIdentity
 }
 import org.apache.texera.amber.core.workflow.{
-  ExecutionTimeBinding,
   InputPort,
   OutputPort,
   PhysicalOp,
   PhysicalPlan,
   PortIdentity,
+  RepositoryMounts,
   WorkflowContext
 }
 import org.apache.texera.amber.engine.architecture.coordinator.{UpdateExecutorCompleted, Workflow}
@@ -49,6 +52,9 @@ import org.apache.texera.amber.operator.filter.{
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
+import org.apache.texera.amber.operator.udf.UiUDFParameter
+import org.apache.texera.amber.operator.udf.python.source.PythonUDFSourceOpDescV2
+import org.apache.texera.amber.operator.udf.python.{PythonUDFOpDescV2, PythonUdfUiParameterInjector}
 import org.apache.texera.amber.operator.{LogicalOp, StateTransferFunc}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlan}
@@ -223,12 +229,20 @@ class ExecutionReconfigurationServiceSpec
       PhysicalPlan(physicalOps, Set.empty)
     )
 
+  private val noRepositoryVersions: RepositoryVersionResolver =
+    versionPath => throw new FileNotFoundException(versionPath)
+
   /** Service variant that records dispatched requests and skips the AmberClient
     * registration / workflow-dependent diff handler so it can be constructed
     * without a live engine.
     */
   private class RecordingService(stateStore: ExecutionStateStore)
-      extends ExecutionReconfigurationService(client = null, stateStore, workflow = null) {
+      extends ExecutionReconfigurationService(
+        client = null,
+        stateStore,
+        workflow = null,
+        noRepositoryVersions
+      ) {
     val captured: mutable.ArrayBuffer[WorkflowReconfigureRequest] = mutable.ArrayBuffer.empty
     val mounted: mutable.ArrayBuffer[Set[String]] = mutable.ArrayBuffer.empty
     override protected def dispatch(request: WorkflowReconfigureRequest): Unit =
@@ -241,8 +255,16 @@ class ExecutionReconfigurationServiceSpec
   /** Service over a real workflow, with only the client-dependent seam disabled: the diff
     * handler stays live because it needs the workflow, not the client.
     */
-  private class WorkflowOnlyService(stateStore: ExecutionStateStore, workflow: Workflow)
-      extends ExecutionReconfigurationService(client = null, stateStore, workflow) {
+  private class WorkflowOnlyService(
+      stateStore: ExecutionStateStore,
+      workflow: Workflow,
+      repositoryVersionResolver: RepositoryVersionResolver = noRepositoryVersions
+  ) extends ExecutionReconfigurationService(
+        client = null,
+        stateStore,
+        workflow,
+        repositoryVersionResolver
+      ) {
     override protected def registerWorkerCompletionCallback(): Unit = ()
   }
 
@@ -264,7 +286,8 @@ class ExecutionReconfigurationServiceSpec
     val service = new ExecutionReconfigurationService(
       sharedClient,
       stateStore,
-      mkWorkflow(logicalOps, physicalOps)
+      mkWorkflow(logicalOps, physicalOps),
+      noRepositoryVersions
     )
     try body(new LiveFixture(sharedClient, stateStore, service))
     finally service.unsubscribeAll()
@@ -448,6 +471,94 @@ class ExecutionReconfigurationServiceSpec
   }
 
   // ---------------------------------------------------------------------------
+  // A UDF that names a dataset
+  // ---------------------------------------------------------------------------
+
+  private val udfCode =
+    """from pytexera import *
+      |
+      |class ProcessTupleOperator(UDFOperatorV2):
+      |    def process_tuple(self, tuple_, port):
+      |        yield tuple_
+      |""".stripMargin
+
+  private def datasetParameter(value: String): UiUDFParameter = {
+    val parameter = new UiUDFParameter
+    parameter.attribute = new Attribute("DATA", AttributeType.STRING)
+    parameter.inputType = "dataset"
+    parameter.value = value
+    parameter
+  }
+
+  private def udfReading(versionPath: String): PythonUDFOpDescV2 = {
+    val udf = new PythonUDFOpDescV2
+    udf.setOperatorId("udf")
+    udf.code = udfCode
+    udf.uiParameters = List(datasetParameter(versionPath))
+    udf
+  }
+
+  "modifyOperatorLogic" should "look up the dataset that an edited UDF names" in {
+    val stateStore = new ExecutionStateStore
+    val service = new WorkflowOnlyService(
+      stateStore,
+      mkWorkflow(List(udfReading("/dataset/a@x.com/ds/v1"))),
+      { case "/dataset/a@x.com/ds/v2" => ("dataset-1", "v2hash") }
+    )
+
+    val response =
+      service.modifyOperatorLogic(ModifyLogicRequest(udfReading("/dataset/a@x.com/ds/v2")))
+
+    response shouldBe ModifyLogicResponse("udf", isValid = true, "")
+    val List((op, _)) = queuedReconfigs(stateStore): @unchecked
+    op.repositoryMounts shouldBe Some(RepositoryMounts(Set("dataset-1:v2hash")))
+    op.opExecInitInfo shouldBe OpExecWithCode(
+      PythonUdfUiParameterInjector.inject(
+        udfCode,
+        List(datasetParameter("/dataset/a@x.com/ds/v2")),
+        Map("DATA" -> "dataset-1/v2hash")
+      ),
+      "python"
+    )
+  }
+
+  it should "reject an edited UDF that cannot change while the workflow runs" in {
+    val source = new PythonUDFSourceOpDescV2
+    source.setOperatorId("source")
+    source.uiParameters = List(datasetParameter("/dataset/a@x.com/ds/v1"))
+    val stateStore = new ExecutionStateStore
+    val service = new WorkflowOnlyService(
+      stateStore,
+      mkWorkflow(List(source)),
+      _ => fail("the dataset of a rejected UDF is not looked up")
+    )
+
+    service.modifyOperatorLogic(ModifyLogicRequest(source)) shouldBe ModifyLogicResponse(
+      "source",
+      isValid = false,
+      "operator PythonUDFSourceOpDescV2 does not support reconfiguration"
+    )
+    queuedReconfigs(stateStore) shouldBe empty
+  }
+
+  it should "reject an edited UDF whose dataset does not resolve" in {
+    val stateStore = new ExecutionStateStore
+    val service =
+      new WorkflowOnlyService(stateStore, mkWorkflow(List(udfReading("/dataset/a@x.com/ds/v1"))))
+
+    service.modifyOperatorLogic(
+      ModifyLogicRequest(udfReading("/dataset/a@x.com/ds/v9"))
+    ) match {
+      case ModifyLogicResponse(opId, isValid, errorMessage) =>
+        opId shouldBe "udf"
+        isValid shouldBe false
+        errorMessage should include("/dataset/a@x.com/ds/v9")
+      case other => fail(s"unexpected response: $other")
+    }
+    queuedReconfigs(stateStore) shouldBe empty
+  }
+
+  // ---------------------------------------------------------------------------
   // An operator that refers to loop variables
   // ---------------------------------------------------------------------------
 
@@ -565,20 +676,17 @@ class ExecutionReconfigurationServiceSpec
       ops.map(_.opExecInitInfo)
   }
 
-  it should "mount what an edited operator names and send its bound code" in {
+  it should "mount what an edited operator names and send its code" in {
     val stateStore = new ExecutionStateStore()
     val service = new RecordingService(stateStore)
-    val bound = OpExecWithClassName("bound.Class", "")
-    val op = mkPhysicalOp("op-1").withExecutionTimeBinding(Some(new ExecutionTimeBinding {
-      override def opExecInitInfo: OpExecInitInfo = bound
-      override def mountLocators: Set[String] = Set("dataset-1:abc123")
-    }))
+    val op = mkPhysicalOp("op-1")
+      .withRepositoryMounts(Some(RepositoryMounts(Set("dataset-1:abc123"))))
     enqueueReconfigs(stateStore, (op, None))
 
     service.performReconfigurationOnResume()
 
     service.mounted shouldBe Seq(Set("dataset-1:abc123"))
-    service.captured.head.reconfiguration.map(_.newExecInitInfo) shouldBe Seq(bound)
+    assertDispatchedOps(service.captured.head, op)
   }
 
   it should "dispatch one request carrying every pending reconfiguration and reset the store" in {

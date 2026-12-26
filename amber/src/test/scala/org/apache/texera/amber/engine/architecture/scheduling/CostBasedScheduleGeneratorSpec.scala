@@ -782,7 +782,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       GlobalPortIdentity(link.fromOpId, link.fromPortId)
     )
-    val generator = new CostBasedScheduleGenerator(context, fullPlan, COORDINATOR)
+    val generator = new CostBasedScheduleGenerator(workflow.context, fullPlan, COORDINATOR)
 
     val withCacheRead = scheduleSubPlan(
       generator,
@@ -837,7 +837,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       GlobalPortIdentity(skippedLink.fromOpId, skippedLink.fromPortId)
     )
-    val generator = new CostBasedScheduleGenerator(context, fullPlan, COORDINATOR)
+    val generator = new CostBasedScheduleGenerator(workflow.context, fullPlan, COORDINATOR)
     val schedule = scheduleSubPlan(
       generator,
       retainedPart,
@@ -891,7 +891,8 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       new WorkflowContext(WorkflowIdentity(3L), ExecutionIdentity(2L), warehouse = Some("wh1"))
     val workflow = csvKeywordWorkflow(context)
     val (schedule, _) =
-      new CostBasedScheduleGenerator(context, workflow.physicalPlan, COORDINATOR).generate()
+      new CostBasedScheduleGenerator(workflow.context, workflow.physicalPlan, COORDINATOR)
+        .generate()
     val outputUris = schedule.getRegions.flatMap(_.resourceConfig.get.portConfigs.values).collect {
       case config: OutputPortConfig => config.storageURIBase.toString
     }
@@ -965,7 +966,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     val context = new WorkflowContext(WorkflowIdentity(3L), ExecutionIdentity(2L))
     val workflow = csvKeywordWorkflow(context)
     val generator =
-      new CostBasedScheduleGenerator(context, workflow.physicalPlan, COORDINATOR)
+      new CostBasedScheduleGenerator(workflow.context, workflow.physicalPlan, COORDINATOR)
     val emptyPlan = PhysicalPlan(Set.empty, Set.empty)
     val regionDAG = generator.tryConnectRegionDAG(emptyPlan, Set.empty, Map.empty) match {
       case Left(dag)    => dag
@@ -979,7 +980,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     val context = new WorkflowContext(WorkflowIdentity(3L), ExecutionIdentity(2L))
     val workflow = csvKeywordWorkflow(context)
     val generator =
-      new CostBasedScheduleGenerator(context, workflow.physicalPlan, COORDINATOR)
+      new CostBasedScheduleGenerator(workflow.context, workflow.physicalPlan, COORDINATOR)
     val outputPort =
       GlobalPortIdentity(PhysicalOpIdentity(OperatorIdentity("x"), "main"), PortIdentity(0))
     assertThrows[IllegalArgumentException](
@@ -1006,9 +1007,10 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       terminalOut
     )
-    context.matchedResults = Map(terminalOut -> CachedResult(savedUri, Some(12L)))
+    workflow.context.matchedResults = Map(terminalOut -> CachedResult(savedUri, Some(12L)))
 
-    val generator = new CostBasedScheduleGenerator(context, workflow.physicalPlan, COORDINATOR)
+    val generator =
+      new CostBasedScheduleGenerator(workflow.context, workflow.physicalPlan, COORDINATOR)
     List(
       generator.getFullyMaterializedSearchState,
       generator.bottomUpSearch(globalSearch = true),
@@ -1084,9 +1086,9 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       scanOut
     )
-    context.matchedResults = Map(scanOut -> CachedResult(savedUri, Some(8L)))
+    workflow.context.matchedResults = Map(scanOut -> CachedResult(savedUri, Some(8L)))
 
-    val generator = new CostBasedScheduleGenerator(context, plan, COORDINATOR)
+    val generator = new CostBasedScheduleGenerator(workflow.context, plan, COORDINATOR)
     val results = List(
       generator.bottomUpSearch(globalSearch = true),
       generator.bottomUpSearch(globalSearch = false),
@@ -1165,9 +1167,9 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       csvOut
     )
-    context.matchedResults = Map(csvOut -> CachedResult(savedUri, Some(7L)))
+    workflow.context.matchedResults = Map(csvOut -> CachedResult(savedUri, Some(7L)))
 
-    val generator = new CostBasedScheduleGenerator(context, plan, COORDINATOR)
+    val generator = new CostBasedScheduleGenerator(workflow.context, plan, COORDINATOR)
     assert(!generator.allowPipelined)
 
     val (schedule, returnedPlan) = generator.generate()
@@ -1215,7 +1217,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       GlobalPortIdentity(isoLink.fromOpId, isoLink.fromPortId)
     )
     val isoReaderMap = Map(isoInputPort -> List(isoUri))
-    val isoGenerator = new CostBasedScheduleGenerator(isoContext, isoPlan, COORDINATOR)
+    val isoGenerator = new CostBasedScheduleGenerator(isoWorkflow.context, isoPlan, COORDINATOR)
     val cache1 = isoGenerator.newSearchEvaluationCache()
     val cache2 = isoGenerator.newSearchEvaluationCache()
 
@@ -1314,9 +1316,12 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       csv1Out
     )
-    unionContext.matchedResults = Map(csv1Out -> CachedResult(csv1SavedUri, Some(5L)))
-    val unionGen =
-      new CostBasedScheduleGenerator(unionContext, unionWorkflow.physicalPlan, COORDINATOR)
+    unionWorkflow.context.matchedResults = Map(csv1Out -> CachedResult(csv1SavedUri, Some(5L)))
+    val unionGen = new CostBasedScheduleGenerator(
+      unionWorkflow.context,
+      unionWorkflow.physicalPlan,
+      COORDINATOR
+    )
     val expectedUnionBottomUp = unionGen.bottomUpSearch(globalSearch = true)
     val expectedUnionTopDown = unionGen.topDownSearch(globalSearch = true)
     val unionFutures: IndexedSeq[Future[(Boolean, unionGen.SearchResult)]] =
@@ -1345,9 +1350,13 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       ExecutionIdentity(1L),
       terminalOut
     )
-    allSkipContext.matchedResults = Map(terminalOut -> CachedResult(terminalSavedUri, Some(12L)))
-    val allSkipGen =
-      new CostBasedScheduleGenerator(allSkipContext, allSkipWorkflow.physicalPlan, COORDINATOR)
+    allSkipWorkflow.context.matchedResults =
+      Map(terminalOut -> CachedResult(terminalSavedUri, Some(12L)))
+    val allSkipGen = new CostBasedScheduleGenerator(
+      allSkipWorkflow.context,
+      allSkipWorkflow.physicalPlan,
+      COORDINATOR
+    )
     val allSkipFutures: IndexedSeq[Future[allSkipGen.SearchResult]] =
       (0 until 16).map { i =>
         Future {

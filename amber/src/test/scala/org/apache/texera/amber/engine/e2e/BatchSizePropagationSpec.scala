@@ -98,7 +98,7 @@ class BatchSizePropagationSpec
         workflowSettings = WorkflowSettings(dataTransferBatchSize = expectedBatchSize)
       )
     val workflow = buildWorkflow(operators, links, context)
-    val workflowScheduler = new WorkflowScheduler(context, COORDINATOR)
+    val workflowScheduler = new WorkflowScheduler(workflow.context, COORDINATOR)
     workflowScheduler.updateSchedule(workflow.physicalPlan)
     verifyBatchSizeInPartitioning(workflowScheduler, expectedBatchSize)
   }

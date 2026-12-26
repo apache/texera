@@ -343,7 +343,12 @@ class WorkflowWebsocketResourceSpec
     * live `AmberClient` (see `ExecutionReconfigurationServiceSpec`).
     */
   private class CapturingReconfigurationService(stateStore: ExecutionStateStore)
-      extends ExecutionReconfigurationService(client = null, stateStore, workflow = null) {
+      extends ExecutionReconfigurationService(
+        client = null,
+        stateStore,
+        workflow = null,
+        repositoryVersionResolver = null
+      ) {
     var captured: Option[ModifyLogicRequest] = None
 
     override protected def registerWorkerCompletionCallback(): Unit = ()
@@ -1013,9 +1018,9 @@ class WorkflowWebsocketResourceSpec
 
   // -- the error mapper's metadata-store arm ------------------------------------
 
-  it should "record a failure in the execution's metadata store, replacing the stale compilation error" in {
+  it should "record a failure in the execution's metadata store, replacing that of an earlier request" in {
     // With an execution attached the mapper writes into its metadata store instead of the socket,
-    // and drops any earlier COMPILATION_ERROR so the panel shows one compilation failure at a time.
+    // and drops the error of an earlier failed request, so the panel shows one of them at a time.
     val (session, sent) = mockSession(uid = Some(42))
     val workflow = new TestWorkflowService(9105L)
     val execution = newExecution()
@@ -1029,9 +1034,9 @@ class WorkflowWebsocketResourceSpec
         WorkflowFatalError(
           COMPILATION_ERROR,
           Timestamp(Instant.now),
-          "stale compilation",
+          "earlier request",
           "",
-          "op-a"
+          "unknown operator"
         ),
         WorkflowFatalError(EXECUTION_FAILURE, Timestamp(Instant.now), "runtime failure", "", "op-b")
       )
@@ -1043,9 +1048,9 @@ class WorkflowWebsocketResourceSpec
     }
 
     val errors = store.getState.fatalErrors
-    // The unrelated execution failure survives; only the compilation error is superseded.
+    // The unrelated execution failure survives; only the earlier request's error is superseded.
     errors.map(_.message) should contain("runtime failure")
-    errors.map(_.message) should not contain "stale compilation"
+    errors.map(_.message) should not contain "earlier request"
     val compilationErrors = errors.filter(_.`type` == COMPILATION_ERROR)
     compilationErrors should have size 1
     compilationErrors.head.message should include("write access")
@@ -1059,6 +1064,34 @@ class WorkflowWebsocketResourceSpec
 
     // Nothing reaches the socket: this is the arm that replaces the WorkflowErrorEvent send.
     sent shouldBe empty
+  }
+
+  it should "keep the compile errors of the run's operators when a later request fails" in {
+    // Each error of a run that does not compile names its operator, and the editor shows it there.
+    // A failed request says nothing about them, so it must not take their place.
+    val (session, _) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9124L)
+    val execution = newExecution()
+    attach(session, PrivilegeEnum.READ, workflow, Some(execution))
+    val store = execution.executionStateStore.metadataStore
+    val compileErrors = Seq("scan-op", "udf-op").map(operatorId =>
+      WorkflowFatalError(
+        COMPILATION_ERROR,
+        Timestamp(Instant.now),
+        s"$operatorId does not compile",
+        "",
+        operatorId
+      )
+    )
+    store.updateState(_.addAllFatalErrors(compileErrors))
+
+    intercept[IllegalStateException] {
+      resource.myOnMsg(session, frameOf(executeRequest))
+    }
+
+    val errors = store.getState.fatalErrors
+    errors.map(_.operatorId) shouldBe Seq("scan-op", "udf-op", "unknown operator")
+    errors.last.message should include("write access")
   }
 
   it should "report a failure on the socket when the execution was torn down" in {

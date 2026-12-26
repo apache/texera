@@ -35,10 +35,10 @@ import org.apache.texera.amber.core.state.StateReferencing.{
   literalReferences,
   noLoopVariableReferences
 }
-import org.apache.texera.amber.core.storage.ScanFileResolver
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
+  ExecutablePhysicalPlan,
   GlobalPortIdentity,
   PhysicalLink,
   PhysicalOp,
@@ -48,11 +48,13 @@ import org.apache.texera.amber.core.workflow.{
 }
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.operator.udf.UdfUiParameterSupport
 import org.apache.texera.amber.operator.{LogicalOp, LoopVariableBinding, PythonOperatorDescriptor}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.amber.util.StackTraceUtils.getStackTraceWithAllCauses
 
 import java.time.Instant
+import scala.collection.immutable.VectorMap
 import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters.IteratorHasAsScala
@@ -275,40 +277,59 @@ object WorkflowCompiler {
 
 }
 
+/**
+  * @param physicalPlan           None if an operator has an error
+  * @param executablePhysicalPlan the physical plan as the engine gets it. Only a compile for an
+  *                               execution makes one: while a workflow is edited, the datasets and
+  *                               models of its UDFs are not looked up, so its plan cannot be
+  *                               executed.
+  * @param operatorIdToError      the first error of each operator that has one, an operator before
+  *                               those downstream of it, so that the cause of a chain of errors
+  *                               comes first
+  */
 case class WorkflowCompilationResult(
     logicalPlan: LogicalPlan,
-    physicalPlan: Option[PhysicalPlan], // if physicalPlan is None, compilation failed
+    physicalPlan: Option[PhysicalPlan],
+    executablePhysicalPlan: Option[ExecutablePhysicalPlan],
     operatorIdToOutputSchemas: Map[OperatorIdentity, Map[PortIdentity, Option[Schema]]],
-    operatorIdToError: Map[OperatorIdentity, WorkflowFatalError],
-    outputPortsNeedingStorage: Set[GlobalPortIdentity]
-)
+    operatorIdToError: Map[OperatorIdentity, WorkflowFatalError]
+) {
+
+  /**
+    * @throws WorkflowCompilationException if an operator has an error
+    * @throws IllegalStateException if the workflow was compiled for editing
+    */
+  def executablePhysicalPlanOrThrow: ExecutablePhysicalPlan = {
+    if (operatorIdToError.nonEmpty) throw new WorkflowCompilationException(operatorIdToError)
+    executablePhysicalPlan.getOrElse(
+      throw new IllegalStateException("The workflow was not compiled for an execution.")
+    )
+  }
+}
 
 /**
   * The single workflow compiler shared in-process by both compilation call sites:
-  * workflow-compiling-service (editing path, [[CompilationErrorHandling.Lenient]] — accumulate
-  * per-operator errors so the UI can render them, `physicalPlan = None` when any exist) and
-  * amber (execution path, [[CompilationErrorHandling.Strict]] — fail fast before a run).
+  * workflow-compiling-service ([[CompilationMode.Editing]]) and amber
+  * ([[CompilationMode.Execution]]).
   *
   * This module depends only on WorkflowOperator, so neither service leaks its HTTP stack into
-  * the other; the engine `Workflow` wrapper stays in amber as a thin adapter over
-  * [[WorkflowCompilationResult]]. `outputPortsNeedingStorage` is always computed — the
-  * editing-path caller simply ignores it — keeping both paths on one code path.
+  * the other; the engine `Workflow` wrapper stays in amber.
   *
-  * @param fileResolver resolves scan source file names to URIs.
+  * @param context the workflow and execution that the plan is made for, which is not changed
   */
-class WorkflowCompiler(
-    context: WorkflowContext,
-    fileResolver: ScanFileResolver
-) extends LazyLogging {
+class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends LazyLogging {
 
   /**
-    * Expands the logical plan to a physical plan.
+    * Expands the logical plan to a physical plan. The error of an operator is appended to
+    * `errorList`, and the expansion goes on with the others.
+    * @param locators the repositories of the datasets and models that were looked up for UDFs
     * @return the expanded physical plan and a set of output ports that need storage
     */
   private def expandLogicalPlan(
       logicalPlan: LogicalPlan,
+      locators: Map[String, String],
       logicalOpsToViewResult: List[String],
-      errorList: Option[ArrayBuffer[(OperatorIdentity, Throwable)]]
+      errorList: ArrayBuffer[(OperatorIdentity, Throwable)]
   ): (PhysicalPlan, Set[GlobalPortIdentity]) = {
     val terminalLogicalOps = logicalPlan.getTerminalOperatorIds
     val logicalOpsNeedingStorage =
@@ -321,11 +342,7 @@ class WorkflowCompiler(
         val logicalOp = logicalPlan.getOperator(logicalOpId)
         val upstreamLinks = logicalPlan.getUpstreamLinks(logicalOp.operatorIdentifier)
 
-        def report(error: Throwable): Unit =
-          errorList match {
-            case Some(list) => list.append((logicalOpId, error))
-            case None       => throw error
-          }
+        def report(error: Throwable): Unit = errorList.append((logicalOpId, error))
         inputsFromDifferentLoops(logicalOp, logicalPlan).foreach(report)
         // Before the physical plan: the descriptor serializes its sidecar into its descString.
         normalizeStateReferences(logicalOp, logicalPlan).foreach(report)
@@ -339,6 +356,8 @@ class WorkflowCompiler(
               generator.getPhysicalPlan(context.workflowId, context.executionId, binding),
               Some(binding)
             )
+          case udf: UdfUiParameterSupport =>
+            (udf.getPhysicalPlan(context.workflowId, context.executionId, locators), None)
           case _ =>
             (logicalOp.getPhysicalPlan(context.workflowId, context.executionId), None)
         }
@@ -404,72 +423,74 @@ class WorkflowCompiler(
               }
           }
       } match {
-        case Success(_) =>
-
-        case Failure(err) =>
-          errorList match {
-            case Some(list) => list.append((logicalOpId, err))
-            case None       => throw err
-          }
+        case Success(_)   =>
+        case Failure(err) => errorList.append((logicalOpId, err))
       }
     )
     (physicalPlan, outputPortsNeedingStorage.toSet)
   }
 
+  /** `physicalPlan` with what the engine needs to execute it. */
+  private def executable(
+      physicalPlan: PhysicalPlan,
+      outputPortsNeedingStorage: Set[GlobalPortIdentity]
+  ): ExecutablePhysicalPlan =
+    ExecutablePhysicalPlan(
+      workflowId = context.workflowId,
+      executionId = context.executionId,
+      workflowSettings =
+        context.workflowSettings.copy(outputPortsNeedingStorage = outputPortsNeedingStorage),
+      warehouse = context.warehouse,
+      matchedResults = context.matchedResults,
+      physicalPlan = physicalPlan
+    )
+
   /**
     * Compiles a workflow to a physical plan, along with the schema propagation result and
-    * errors (if any).
+    * errors (if any). An error of an operator is not thrown, so that the errors of all operators
+    * are found.
     *
     * @param logicalPlanPojo the POJO parsed from the workflow string provided by the user
-    * @param errorHandling   Lenient (editing-time, collect all errors) or Strict (pre-execution, throw)
-    * @return WorkflowCompilationResult, containing the logical plan, physical plan, output schemas per
-    *         op, errors per op, and the output ports that need storage
     */
-  def compile(
-      logicalPlanPojo: LogicalPlanPojo,
-      errorHandling: CompilationErrorHandling = CompilationErrorHandling.Lenient
-  ): WorkflowCompilationResult = {
-    // Lenient collects into a buffer; Strict passes None so the first error is thrown.
-    val errorList: Option[ArrayBuffer[(OperatorIdentity, Throwable)]] =
-      errorHandling match {
-        case CompilationErrorHandling.Lenient =>
-          Some(new ArrayBuffer[(OperatorIdentity, Throwable)]())
-        case CompilationErrorHandling.Strict => None
-      }
+  def compile(logicalPlanPojo: LogicalPlanPojo): WorkflowCompilationResult = {
+    val errorList = new ArrayBuffer[(OperatorIdentity, Throwable)]()
 
     // 1. convert the pojo to logical plan
     val logicalPlan: LogicalPlan = LogicalPlan(logicalPlanPojo)
 
-    // 2. resolve the file name in each scan source operator
-    logicalPlan.resolveScanSourceOpFileName(fileResolver, errorList)
+    // 2. look up what the operators name
+    logicalPlan.resolveScanSourceOpFileName(mode.fileResolver, errorList)
+    val locators = mode match {
+      case execution: CompilationMode.Execution =>
+        logicalPlan.resolveUdfRepositoryVersions(execution.repositoryVersionResolver, errorList)
+      case _: CompilationMode.Editing => Map.empty[String, String]
+    }
 
     // 3. expand the logical plan to the physical plan, and get the output ports that need storage
     val (physicalPlan, outputPortsNeedingStorage) =
-      expandLogicalPlan(logicalPlan, logicalPlanPojo.opsToViewResult, errorList)
+      expandLogicalPlan(logicalPlan, locators, logicalPlanPojo.opsToViewResult, errorList)
 
     // 4. collect the output schema for each logical op
     // even if an error is encountered during logical => physical expansion, we still want to
-    // collect the output schemas of the remaining no-error operators. In Lenient mode
-    // schema-propagation failures land in
-    // the shared buffer alongside the other errors; in Strict mode they must fail fast too (e.g. a
-    // Projection on a missing column would otherwise be launched and only fail at runtime).
-    val schemaErrorList = errorList.getOrElse(new ArrayBuffer[(OperatorIdentity, Throwable)]())
-    val opIdToOutputSchema = collectOutputSchemaFromPhysicalPlan(physicalPlan, schemaErrorList)
-    if (errorHandling == CompilationErrorHandling.Strict && schemaErrorList.nonEmpty) {
-      throw schemaErrorList.head._2
-    }
+    // collect the output schemas of the remaining no-error operators. A schema that could not be
+    // propagated is an error too (e.g. a Projection on a missing column).
+    val opIdToOutputSchema = collectOutputSchemaFromPhysicalPlan(physicalPlan, errorList)
 
-    val hasErrors = errorList.exists(_.nonEmpty)
+    // map each error from OpId to WorkflowFatalError, and report them via logger
+    val opIdToError = convertErrorListToWorkflowFatalErrorMap(logger, errorList.toList)
+    val completePlan = Option.when(errorList.isEmpty)(physicalPlan)
     WorkflowCompilationResult(
       logicalPlan = logicalPlan,
-      physicalPlan = if (hasErrors) None else Some(physicalPlan),
+      physicalPlan = completePlan,
+      executablePhysicalPlan = mode match {
+        case _: CompilationMode.Execution =>
+          completePlan.map(executable(_, outputPortsNeedingStorage))
+        case _: CompilationMode.Editing => None
+      },
       operatorIdToOutputSchemas = opIdToOutputSchema,
-      // map each error from OpId to WorkflowFatalError, and report them via logger
-      operatorIdToError = convertErrorListToWorkflowFatalErrorMap(
-        logger,
-        errorList.map(_.toList).getOrElse(List.empty)
-      ),
-      outputPortsNeedingStorage = outputPortsNeedingStorage
+      operatorIdToError = VectorMap.from(
+        logicalPlan.getTopologicalOpIds.asScala.flatMap(id => opIdToError.get(id).map(id -> _))
+      )
     )
   }
 }

@@ -32,7 +32,7 @@ class DifferenceOpDesc extends LogicalOp with StandaloneCodeGenerator {
   ): PhysicalOp = {
     executorPhysicalOp(workflowId, executionId, classOf[DifferenceOpExec], descString = "")
       .withPartitionRequirement(List(Option(HashPartition()), Option(HashPartition())))
-      .withDerivePartition(_ => HashPartition())
+      .withOutputPartitionRule(PartitionRule.Fixed(HashPartition()))
       .withPropagateSchema(SchemaPropagationFunc(inputSchemas => {
         Preconditions.checkArgument(inputSchemas.values.toSet.size == 1)
         val outputSchema = inputSchemas.values.head

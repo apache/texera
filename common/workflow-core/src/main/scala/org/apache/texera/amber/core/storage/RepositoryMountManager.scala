@@ -21,6 +21,7 @@ package org.apache.texera.amber.core.storage
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.texera.amber.core.workflow.RepositoryMounts
 import org.apache.texera.common.config.EnvironmentalVariable
 
 import java.net.{HttpURLConnection, URI}
@@ -60,25 +61,13 @@ class RepositoryMountManager(
         )
     )
 
-  private def parseLocator(locator: String): (String, String) =
-    Option(locator).getOrElse("").split(":", 2) match {
-      case Array(repository, commit) if repository.nonEmpty && commit.nonEmpty =>
-        (repository, commit)
-      case _ =>
-        throw new IllegalArgumentException(
-          s"Invalid mount locator '$locator'; expected <repositoryName>:<commitHash>."
-        )
-    }
-
   /**
     * Where `locator` is, or will be, readable in this pod. Pure — it neither mounts nor checks
-    * anything, because an operator is given this path while its execution is being set up,
-    * before the region is launched and the mount actually happens.
+    * anything. The code of a UDF finds the same directory by itself, from the same environment
+    * variable and `RepositoryMounts.mountPath`.
     */
-  def mountPointOf(locator: String): Path = {
-    val (repository, commit) = parseLocator(locator)
-    inPodMountRoot.resolve(repository).resolve(commit)
-  }
+  def mountPointOf(locator: String): Path =
+    inPodMountRoot.resolve(RepositoryMounts.mountPath(locator))
 
   /**
     * Mount every locator, deduplicated, in one place rather than once per worker.
@@ -93,7 +82,7 @@ class RepositoryMountManager(
   /** Mount `locator` if it is not already mounted, and return its in-pod path. */
   def ensureMounted(locator: String): Path =
     synchronized {
-      val (repository, commit) = parseLocator(locator)
+      val (repository, commit) = RepositoryMounts.parseLocator(locator)
       val mountPoint = mountPointOf(locator)
 
       if (isMounted(mountPoint)) {

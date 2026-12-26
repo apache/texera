@@ -28,6 +28,8 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import java.nio.charset.StandardCharsets.UTF_8
+
 class RUdfUiParameterInjectorSpec extends AnyFlatSpec with Matchers {
   private def parameter(name: String, kind: AttributeType, value: String): UiUDFParameter = {
     val result = new UiUDFParameter
@@ -72,6 +74,23 @@ class RUdfUiParameterInjectorSpec extends AnyFlatSpec with Matchers {
     code should include("attribute_types=list(")
     code should not include "UiParameter <- function"
     code should not include "stop('injected')"
+  }
+
+  it should "ask the computing unit for the directory of a dataset, and of nothing else" in {
+    val mountPath = "dataset-1/d4t4"
+    val encoded =
+      mountPath.getBytes(UTF_8).map(byte => f"0x$byte%02x").mkString(".texera_decode(c(", ",", "))")
+    val code = RUdfUiParameterInjector.inject(
+      "function() {}",
+      List(
+        parameter("data", AttributeType.STRING, "/dataset/owner@test.com/sales/v1"),
+        parameter("label", AttributeType.STRING, mountPath)
+      ),
+      Map("data" -> mountPath)
+    )
+    val values = "value=(.*?), inputType=".r.findAllMatchIn(code).map(_.group(1)).toList
+    values shouldBe
+      List(s"""file.path(Sys.getenv("TEXERA_MOUNT_IN_POD_ROOT"), $encoded)""", encoded)
   }
 
   it should "normalize CRLF and bare CR line endings and sort manifest entries deterministically" in {

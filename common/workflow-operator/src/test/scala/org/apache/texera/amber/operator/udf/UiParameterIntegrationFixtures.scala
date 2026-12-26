@@ -78,9 +78,11 @@ object UiParameterIntegrationFixtures {
       parameter("score", "DOUBLE", "2.5"),
       parameter("long_value", "LONG", "+0009223372036854775807"),
       parameter("created", "TIMESTAMP", "2026-11-03T14:30+02:00"),
-      parameter("data", "STRING", "/tmp/texera-r-ui-contract-data", "dataset"),
-      parameter("model", "STRING", "/tmp/texera-r-ui-contract-model", "model")
+      parameter("data", "STRING", "/dataset/owner@test.com/sales/v1", "dataset"),
+      parameter("model", "STRING", "/model/owner@test.com/iris/v2", "model")
     )
+    // Below the directory in TEXERA_MOUNT_IN_POD_ROOT, which the integration suite sets.
+    val mountPaths = Map("data" -> "dataset-1/d4t4", "model" -> "model-1/m0d3l")
     val declarations = parameters
       .map { p =>
         val token = UiUdfParameterContract.types(p.attribute.getType).head
@@ -118,7 +120,7 @@ object UiParameterIntegrationFixtures {
       item.put("source", source)
       item.put("tuple", tuple)
       val sourceCode = if (source && !tuple) expression.replace("\n", "\r\n") else expression
-      item.put("code", RUdfUiParameterInjector.inject(sourceCode, parameters))
+      item.put("code", RUdfUiParameterInjector.inject(sourceCode, parameters, mountPaths))
       operators.add(item)
     }
     val path = Paths.get(args(0))

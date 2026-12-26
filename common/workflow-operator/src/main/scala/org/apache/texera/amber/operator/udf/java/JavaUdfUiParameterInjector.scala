@@ -23,6 +23,7 @@ import com.sun.source.tree._
 import com.sun.source.util.{JavacTask, Trees}
 import org.apache.texera.amber.core.tuple.AttributeType
 import org.apache.texera.amber.operator.udf.{UiUDFParameter, UiUdfParameterContract}
+import org.apache.texera.common.config.EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -74,6 +75,10 @@ object JavaUdfUiParameterInjector {
     val encoded = Base64.getEncoder.encodeToString(text.getBytes(StandardCharsets.UTF_8))
     s"""new String(java.util.Base64.getDecoder().decode("$encoded"), java.nio.charset.StandardCharsets.UTF_8)"""
   }
+  private def mountPoint(mountPath: String): String = {
+    val path = stringExpression(mountPath)
+    s"""java.nio.file.Path.of(System.getenv("$ENV_MOUNT_IN_POD_ROOT"), $path).toString()"""
+  }
   private def number(raw: String): Double =
     raw.toLowerCase(Locale.ROOT) match {
       case "nan" | "+nan" | "-nan"                   => Double.NaN
@@ -117,7 +122,15 @@ object JavaUdfUiParameterInjector {
     }.get
   }
 
-  def inject(code: String, uiParameters: List[UiUDFParameter]): String = {
+  /**
+    * @param mountPaths the mount path of each dataset or model that was looked up, by the name of
+    *                   its parameter (see `UdfUiParameterSupport.injectParameterValues`)
+    */
+  def inject(
+      code: String,
+      uiParameters: List[UiUDFParameter],
+      mountPaths: Map[String, String] = Map.empty
+  ): String = {
     val parameters = Option(uiParameters).getOrElse(Nil)
     UiUdfParameterContract.validate(parameters)
     val source = Option(code).getOrElse("")
@@ -127,7 +140,7 @@ object JavaUdfUiParameterInjector {
       if (parameters.isEmpty) return source
       refuse("declarations require a JDK with javac on the workflow compiling service.")
     }
-    Javac.inject(source, parameters, compiler)
+    Javac.inject(source, parameters, mountPaths, compiler)
   }
 
   // Keep javac's tree classes unloaded on JRE hosts, even for a bare template's comment.
@@ -135,7 +148,12 @@ object JavaUdfUiParameterInjector {
     private val sourceUri = URI.create("string:///JavaUDFOpExec.java")
     private val options = Collections.singletonList("-proc:none")
 
-    def inject(source: String, parameters: List[UiUDFParameter], compiler: JavaCompiler): String = {
+    def inject(
+        source: String,
+        parameters: List[UiUDFParameter],
+        mountPaths: Map[String, String],
+        compiler: JavaCompiler
+    ): String = {
       val diagnostics = new DiagnosticCollector[JavaFileObject]()
       Using.resource(
         compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)
@@ -210,7 +228,7 @@ object JavaUdfUiParameterInjector {
               ) != values.getOrElse("resource", "")
             )
               refuse(s"'$name' metadata does not match its field declaration.")
-            Some((end - 1, initializer(parameter)))
+            Some((end - 1, mountPaths.get(name).fold(initializer(parameter))(mountPoint)))
           }
         }
         if (used != supplied.keySet) refuse("saved values do not match the declared fields.")
