@@ -132,7 +132,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     val (session, sent) = mockSession(id, uId = Some(uId))
     resource.myOnOpen(session)
     resource.myOnMsg(session, send(WIdRequest(accessWid)))
-    sent.clear()
     (session, sent)
   }
 
@@ -284,9 +283,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
 
   "CommandRequest" should "reach only the peers on the same workflow" in {
     val ((sender, senderSent), (peer, peerSent), (other, otherSent)) = threeSessions()
-    senderSent.clear()
-    peerSent.clear()
-    otherSent.clear()
 
     resource.myOnMsg(sender, send(CommandRequest("do-something")))
 
@@ -301,9 +297,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
 
   "RestoreVersionRequest" should "reach only the peers on the same workflow" in {
     val ((sender, senderSent), (_, peerSent), (_, otherSent)) = threeSessions()
-    senderSent.clear()
-    peerSent.clear()
-    otherSent.clear()
 
     resource.myOnMsg(sender, send(RestoreVersionRequest()))
 
@@ -317,8 +310,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
 
   "HeartBeatRequest" should "answer the sender only" in {
     val ((sender, senderSent), (_, peerSent), _) = threeSessions()
-    senderSent.clear()
-    peerSent.clear()
 
     resource.myOnMsg(sender, send(HeartBeatRequest()))
 
@@ -334,7 +325,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     resource.myOnOpen(session)
     resource.myOnMsg(session, send(WIdRequest(7)))
     sessionIdWIdMap("s1") shouldBe DUMMY_WID
-    sent.clear()
 
     resource.myOnMsg(session, send(TryLockRequest()))
 
@@ -356,8 +346,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     resource.myOnMsg(holder, send(WIdRequest(1)))
     resource.myOnMsg(requester, send(WIdRequest(1)))
     wIdLockHolderSessionIdMap(1) = "s1"
-    holderSent.clear()
-    requesterSent.clear()
 
     resource.myOnMsg(requester, send(AcquireLockRequest()))
 
@@ -373,7 +361,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     resource.myOnOpen(session)
     resource.myOnMsg(session, send(WIdRequest(1)))
     wIdLockHolderSessionIdMap(1) = "s1"
-    sent.clear()
 
     resource.myOnMsg(session, send(AcquireLockRequest()))
 
@@ -511,7 +498,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     val (session, _) = lockingSession("s1")
     val (_, peerSent) = lockingSession("s2")
     wIdLockHolderSessionIdMap(accessWid) = null
-    peerSent.clear()
 
     noException should be thrownBy resource.myOnClose(session)
 
@@ -526,7 +512,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     val (holder, _) = lockingSession("s1")
     val (_, peerSent) = lockingSession("s2")
     wIdLockHolderSessionIdMap(accessWid) = "s1"
-    peerSent.clear()
 
     resource.myOnClose(holder)
 
@@ -543,7 +528,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     // The only session left behind belongs to a user with READ only.
     val (_, readerSent) = lockingSession("s2", uId = readOnlyUid)
     wIdLockHolderSessionIdMap(accessWid) = "s1"
-    readerSent.clear()
 
     resource.myOnClose(holder)
 
@@ -560,8 +544,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     val (_, peer2Sent) = lockingSession("s2")
     val (_, peer3Sent) = lockingSession("s3")
     wIdLockHolderSessionIdMap(accessWid) = "s1"
-    peer2Sent.clear()
-    peer3Sent.clear()
 
     resource.myOnClose(holder)
 
@@ -585,7 +567,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     resource.myOnOpen(other)
     resource.myOnMsg(other, send(WIdRequest(9999)))
     wIdLockHolderSessionIdMap(accessWid) = "s1"
-    otherSent.clear()
 
     resource.myOnClose(holder)
 
@@ -600,7 +581,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     resource.myOnOpen(session)
     resource.myOnMsg(session, send(WIdRequest(7)))
     wIdLockHolderSessionIdMap(7) = "s1"
-    sent.clear()
 
     resource.myOnClose(session)
 
@@ -617,7 +597,6 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
     resource.myOnMsg(first, send(WIdRequest(7)))
     resource.myOnMsg(second, send(WIdRequest(7)))
     wIdLockHolderSessionIdMap(7) = "s2"
-    secondSent.clear()
 
     resource.myOnClose(first)
 

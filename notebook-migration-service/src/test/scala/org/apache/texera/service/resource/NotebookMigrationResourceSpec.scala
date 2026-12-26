@@ -683,6 +683,8 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
 
     f.pods.created.map(_._1) shouldBe List(writerUid.intValue())
     registeredUids() shouldBe List(writerUid)
+    // Jupyter serves /api under its base path too, so an address without the prefix would
+    // make every later probe and contents call 404.
     result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
@@ -714,15 +716,6 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     result shouldBe None
     f.pods.deleted shouldBe List(writerUid.intValue())
     registeredUids() shouldBe empty
-  }
-
-  it should "record the user's own base path in the internal address" in {
-    // Jupyter serves /api under its base path too, so an address without the prefix would
-    // make every later probe and contents call 404.
-    val f = new Provisioning
-    val result = f.ensure()
-
-    result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
   it should "build the public URL from the configured template" in {

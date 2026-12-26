@@ -71,7 +71,6 @@ class RUDFSourceOpDescSpec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     // evaluates it, so the physical op could hand an empty schema downstream for a
     // fully configured column list and every other assertion here would still hold.
     val d = new RUDFSourceOpDesc
-    d.code = "data.frame(a=1)"
     d.columns = List(new Attribute("a", AttributeType.STRING))
     val physical = buildPhysicalOp(d)
     physical.propagateSchema.func(Map.empty) shouldBe Map(
@@ -91,7 +90,6 @@ class RUDFSourceOpDescSpec extends AnyFlatSpec with UdfDescriptorSpecSupport {
 
   it should "parallelize at the requested worker count only when more than one worker is asked for" in {
     val many = new RUDFSourceOpDesc
-    many.code = "x"
     many.workers = 3
     val parallel = many.getPhysicalOp(workflowId, executionId)
     parallel.parallelizable shouldBe true
@@ -104,7 +102,6 @@ class RUDFSourceOpDescSpec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     // catch is the boundary moving -- `workers > 1` widened to `workers >= 1` sends
     // a one-worker op down the parallel arm and both assertions fail.
     val one = new RUDFSourceOpDesc
-    one.code = "x"
     one.workers = 1
     val serial = one.getPhysicalOp(workflowId, executionId)
     serial.parallelizable shouldBe false
@@ -112,9 +109,7 @@ class RUDFSourceOpDescSpec extends AnyFlatSpec with UdfDescriptorSpecSupport {
   }
 
   it should "reject a non-positive worker count" in {
-    val d = new RUDFSourceOpDesc
-    d.code = "x"
-    expectInvalidWorkerCount(d)(_.workers = 0)
+    expectInvalidWorkerCount(new RUDFSourceOpDesc)(_.workers = 0)
   }
 
   "RUDFSourceOpDesc" should "round-trip its config fields through the polymorphic base" in {

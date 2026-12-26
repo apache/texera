@@ -84,7 +84,6 @@ class WorkflowMetricsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterE
   }
 
   it should "record a completion and duration sample on recordCompletion" in {
-    WorkflowMetrics.recordStart(WorkflowMetrics.WorkflowKind.Interactive)
     WorkflowMetrics.recordCompletion(WorkflowMetrics.WorkflowKind.Interactive, durationSec = 2.5)
 
     val metrics = collectAll()
@@ -103,7 +102,6 @@ class WorkflowMetricsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterE
   }
 
   it should "record a failure as a non-success completion (so failure-rate queries work)" in {
-    WorkflowMetrics.recordStart(WorkflowMetrics.WorkflowKind.Scheduled)
     WorkflowMetrics.recordFailure(WorkflowMetrics.WorkflowKind.Scheduled, durationSec = 12.0)
 
     val metrics = collectAll()
@@ -176,7 +174,6 @@ class WorkflowMetricsSpec extends AnyFlatSpec with Matchers with BeforeAndAfterE
   // ----- histogram buckets are constants --------------------------------
 
   it should "use the hard-coded explicit bucket boundaries for duration" in {
-    WorkflowMetrics.recordStart(WorkflowMetrics.WorkflowKind.Interactive)
     // Hit a few bucket bounds.
     Seq(0.05, 0.6, 7.0, 65.0, 400.0).foreach { d =>
       WorkflowMetrics.recordCompletion(WorkflowMetrics.WorkflowKind.Interactive, durationSec = d)

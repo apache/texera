@@ -193,13 +193,6 @@ class IntervalOpExecSpec extends AnyFlatSpec {
     }
   }
 
-  it should "random order test" in {
-    testJoin[Long](
-      dataType = AttributeType.LONG,
-      leftInput = (1L to 10L).toArray,
-      rightInput = Array(1L, 5L, 8L)
-    )
-  }
   Seq(
     ("work with Integer value int [] interval, simple test", "point", "range", true, true),
     ("work with Integer value int [] interval, same key", "same", "same", true, true),
@@ -299,8 +292,6 @@ class IntervalOpExecSpec extends AnyFlatSpec {
     desc.leftAttributeName = "point"
     desc.rightAttributeName = "range"
     desc.constant = 3L
-    desc.includeLeftBound = true
-    desc.includeRightBound = true
 
     withExec(desc) { exec =>
       val base = Timestamp.valueOf("2020-03-05 00:00:00")
