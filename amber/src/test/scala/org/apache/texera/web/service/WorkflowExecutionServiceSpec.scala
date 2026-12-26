@@ -69,13 +69,12 @@ import scala.collection.mutable.ListBuffer
   *
   *   - `executeWorkflow`'s compilation-failure arm, driven for real (not simulated
   *     through `errorHandler`) with a CSV scan that has no file selected -- the
-  *     recipe `SyncExecutionResourceSpec` establishes and `WorkflowServiceSpec`
-  *     reuses. Compilation rejects it inside `LogicalPlan.resolveScanSourceOpFileName`
-  *     before `FileResolver` is reached, so no storage is involved, and the early
-  *     `return` stops the method before `ComputingUnitMaster.createAmberRuntime`,
-  *     which would build an `AmberClient` on `AmberRuntime.actorSystem` -- null
-  *     outside a started coordinator, and whatever another suite left behind inside
-  *     the shared serial JVM.
+  *     recipe `WorkflowServiceSpec` reuses. Compilation rejects it inside
+  *     `LogicalPlan.resolveScanSourceOpFileName` before `FileResolver` is reached,
+  *     so no storage is involved, and the early `return` stops the method before
+  *     `ComputingUnitMaster.createAmberRuntime`, which would build an `AmberClient`
+  *     on `AmberRuntime.actorSystem` -- null outside a started coordinator, and
+  *     whatever another suite left behind inside the shared serial JVM.
   *
   *   - `unsubscribeAll`, the session-teardown contract. This is what makes the
   *     suite carry a TestKit `ActorSystem` and `MockTexeraDB`: the method walks the

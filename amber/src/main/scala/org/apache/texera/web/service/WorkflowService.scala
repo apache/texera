@@ -320,17 +320,13 @@ class WorkflowService(
     // Check the queue first: a run moves from queued to starting atomically under the queue's lock.
     executionQueue.isInLine(workflowId) || executionQueue.startUnderWay(workflowId).isDefined
 
-  /**
-    * Removes this workflow's waiting run from the queue. With `run`, removes it only if it is that
-    * run. Returns false if no such run is waiting.
-    */
-  def cancelQueuedExecution(run: Option[CompletableFuture[Unit]] = None): Boolean =
+  /** Removes this workflow's waiting run from the queue. Returns false if none is waiting. */
+  def cancelQueuedExecution(): Boolean =
     // Send the kill before `placesMoved` emits, since a newer run's position may follow. Emitting
     // under this lock cannot deadlock; see `ExecutionQueue.placesMovedSubject`.
     placeInLineLock.synchronized {
       executionQueue.cancel(
         workflowId,
-        run,
         onRemoved = () => publish(WorkflowStateEvent(aggregatedStateToString(KILLED)))
       )
     }

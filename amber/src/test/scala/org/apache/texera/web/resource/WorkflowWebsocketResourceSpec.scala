@@ -76,7 +76,7 @@ import io.reactivex.rxjava3.disposables.Disposable
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.{CompletableFuture, ConcurrentLinkedQueue, Future => JFuture}
+import java.util.concurrent.{ConcurrentLinkedQueue, Future => JFuture}
 import javax.websocket.{RemoteEndpoint, Session}
 import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters.{
@@ -283,9 +283,9 @@ class WorkflowWebsocketResourceSpec
     }
     override def disconnect(): Unit = ()
 
-    override def cancelQueuedExecution(run: Option[CompletableFuture[Unit]]): Boolean = {
+    override def cancelQueuedExecution(): Boolean = {
       beforeCancel()
-      super.cancelQueuedExecution(run)
+      super.cancelQueuedExecution()
     }
 
     override def initExecutionService(

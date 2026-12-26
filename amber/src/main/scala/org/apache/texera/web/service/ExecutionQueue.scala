@@ -102,20 +102,11 @@ class ExecutionQueue[K](limit: Int, deferredStarts: Executor) {
   }
 
   /**
-    * Removes `key`'s waiting run from the queue and cancels it. With `run`, removes it only if it is
-    * that run, not a newer one. Returns false if no such run is waiting. `onRemoved` runs after the
-    * cancel and before `placesMoved` emits.
+    * Removes `key`'s waiting run from the queue and cancels it. Returns false if no run of `key` is
+    * waiting. `onRemoved` runs after the cancel and before `placesMoved` emits.
     */
-  def cancel(
-      key: K,
-      run: Option[CompletableFuture[Unit]] = None,
-      onRemoved: () => Unit = () => ()
-  ): Boolean = {
-    val removed = synchronized {
-      val entry = waiting.get(key).filter(entry => run.forall(_ eq entry.started))
-      entry.foreach(_ => waiting.remove(key))
-      entry
-    }
+  def cancel(key: K, onRemoved: () => Unit = () => ()): Boolean = {
+    val removed = synchronized(waiting.remove(key))
     removed.foreach { entry =>
       entry.started.cancel(false)
       onRemoved()
