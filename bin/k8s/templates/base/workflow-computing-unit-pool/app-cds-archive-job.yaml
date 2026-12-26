@@ -1,0 +1,100 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+{{- if .Values.workflowComputingUnitPool.appCds.enabled }}
+{{- $image := include "texera.image" (dict "root" $ "name" .Values.workflowComputingUnitPool.imageName) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # An archive only fits the image it was built with. The image, digest included, is part
+  # of the name, so a new image makes a new Job and rebuilds the archive.
+  name: {{ .Release.Name }}-app-cds-{{ $image | sha256sum | trunc 8 }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      {{- if .Values.global.texeraMicroServiceRuntimeClass }}
+      runtimeClassName: {{ .Values.global.texeraMicroServiceRuntimeClass | quote }}
+      {{- end }}
+      restartPolicy: Never
+      initContainers:
+        # The hostPath directory is created owned by root; the image runs as uid 1001.
+        - name: own-archive-dir
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.texeraImages.pullPolicy }}
+          command: ["chown", "1001:1001", "/app-cds"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: app-cds
+              mountPath: /app-cds
+      containers:
+        - name: app-cds-trainer
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.texeraImages.pullPolicy }}
+          # Records the classes a training run loads, then dumps them into a static archive.
+          # Lambda proxy classes are left out: archiving them crashes the JDK 17 VM.
+          # The dump goes through the same launcher, so it uses the classpath the units use,
+          # and the JVM exits once the dump is done.
+          # Written aside and moved into place, so a unit never maps a half-written archive.
+          command:
+            - sh
+            - -c
+            - >-
+              JAVA_OPTS="-XX:DumpLoadedClassList=/tmp/classes.lst" bin/app-cds-trainer
+              && grep -v '^@lambda-proxy' /tmp/classes.lst > /tmp/classes-no-lambda.lst
+              && JAVA_OPTS="-Xshare:dump -XX:SharedClassListFile=/tmp/classes-no-lambda.lst
+              -XX:SharedArchiveFile=/app-cds/computing-unit.jsa.tmp" bin/app-cds-trainer
+              && mv -f /app-cds/computing-unit.jsa.tmp /app-cds/computing-unit.jsa
+              || { rm -f /app-cds/computing-unit.jsa.tmp; exit 1; }
+          env:
+            - name: STORAGE_S3_ENDPOINT
+              value: {{ include "texera.s3.endpoint" . }}
+            {{- if .Values.storage.s3.endpoint }}
+            - name: STORAGE_S3_REGION
+              value: {{ .Values.storage.s3.region | quote }}
+            {{- end }}
+            - name: STORAGE_S3_AUTH_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "texera.s3.secretName" . }}
+                  key: {{ include "texera.s3.accessKeyIdKey" . }}
+            - name: STORAGE_S3_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "texera.s3.secretName" . }}
+                  key: {{ include "texera.s3.secretAccessKeyKey" . }}
+            - name: STORAGE_ICEBERG_CATALOG_TYPE
+              value: rest
+            - name: STORAGE_ICEBERG_CATALOG_REST_URI
+              value: http://{{ .Release.Name }}-lakekeeper:{{ .Values.lakekeeper.catalog.service.externalPort }}/catalog
+            - name: STORAGE_ICEBERG_CATALOG_REST_WAREHOUSE_NAME
+              value: {{ .Values.lakekeeperInit.warehouse.name | quote }}
+            - name: STORAGE_ICEBERG_CATALOG_REST_REGION
+              value: {{ .Values.lakekeeperInit.warehouse.region | quote }}
+            - name: STORAGE_ICEBERG_CATALOG_REST_S3_BUCKET
+              value: {{ .Values.lakekeeperInit.warehouse.s3Bucket | quote }}
+          volumeMounts:
+            - name: app-cds
+              mountPath: /app-cds
+      volumes:
+        - name: app-cds
+          hostPath:
+            path: {{ .Values.workflowComputingUnitPool.appCds.hostPath }}
+            type: DirectoryOrCreate
+{{- end }}

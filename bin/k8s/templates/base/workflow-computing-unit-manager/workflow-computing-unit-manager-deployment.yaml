@@ -86,6 +86,10 @@ spec:
               value: {{ .Values.workflowComputingUnitPool.namespace }}
             - name: KUBERNETES_IMAGE_NAME
               value: {{ include "texera.image" (dict "root" $ "name" .Values.workflowComputingUnitPool.imageName) }}
+            - name: KUBERNETES_APP_CDS_ENABLED
+              value: "{{ .Values.workflowComputingUnitPool.appCds.enabled }}"
+            - name: KUBERNETES_APP_CDS_HOST_PATH
+              value: "{{ .Values.workflowComputingUnitPool.appCds.hostPath }}"
             - name: KUBERNETES_MOUNTER_ENABLED
               value: "{{ .Values.mounter.enabled }}"
             {{- if .Values.mounter.enabled }}

@@ -41,8 +41,14 @@ class KubernetesClient(
     // By-name: only a deployment that opted into mounting has to supply these.
     accessControlServiceUrl: => String =
       MountingEnv.required(EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL),
-    podMountRoot: => String = MountingEnv.required(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT)
+    podMountRoot: => String = MountingEnv.required(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT),
+    // A constructor parameter for the same reason as mountingEnabled: it adds a hostPath.
+    appCdsEnabled: Boolean = KubernetesConfig.appCdsEnabled
 ) {
+
+  // Where a unit sees the archive directory, and the file the chart's Job writes into it.
+  private val appCdsMountPath = "/app-cds"
+  private val appCdsArchive = s"$appCdsMountPath/computing-unit.jsa"
 
   private val namespace: String = KubernetesConfig.computeUnitPoolNamespace
   private val podNamePrefix = KubernetesConfig.computeUnitPodNamePrefix
@@ -162,7 +168,22 @@ class KubernetesClient(
       throw new Exception(s"Pod with cuid $cuid already exists")
     }
 
-    val baseEnv = envVars.map {
+    // The archive is built from the deployment's own image and fits no other, so a curated
+    // image goes without it. -Xshare:auto starts the JVM as before when the archive is
+    // missing on this node or was built from another image.
+    val useAppCds = appCdsEnabled && curatedImage.isEmpty
+    val podEnvVars =
+      if (!useAppCds) envVars
+      else {
+        val javaOpts = envVars.get(EnvironmentalVariable.ENV_JAVA_OPTS).map(_.toString).toList
+        envVars.updated(
+          EnvironmentalVariable.ENV_JAVA_OPTS,
+          (javaOpts :+ s"-XX:SharedArchiveFile=$appCdsArchive -Xshare:auto")
+            .mkString(" ")
+        )
+      }
+
+    val baseEnv = podEnvVars.map {
       case (key, value) =>
         new EnvVarBuilder().withName(key).withValue(value.toString).build()
     }.toList
@@ -276,6 +297,15 @@ class KubernetesClient(
         .endVolumeMount()
     }
 
+    if (useAppCds) {
+      containerBuilder
+        .addNewVolumeMount()
+        .withName("app-cds")
+        .withMountPath(appCdsMountPath)
+        .withReadOnly(true)
+        .endVolumeMount()
+    }
+
     containerBuilder.endContainer()
 
     // Add tmpfs volume if needed
@@ -307,6 +337,18 @@ class KubernetesClient(
         .endVolume()
     }
 
+    // DirectoryOrCreate, so a unit still schedules on a node the archive Job never ran on.
+    if (useAppCds) {
+      specBuilder
+        .addNewVolume()
+        .withName("app-cds")
+        .withNewHostPath()
+        .withPath(KubernetesConfig.appCdsHostPath)
+        .withType("DirectoryOrCreate")
+        .endHostPath()
+        .endVolume()
+    }
+
     val pod = specBuilder
       .withHostname(podName)
       .withSubdomain(KubernetesConfig.computeUnitServiceName)
@@ -329,7 +371,8 @@ object KubernetesClient
       // the class's default constructor arguments.
       KubernetesConfig.mounterEnabled,
       MountingEnv.required(EnvironmentalVariable.ENV_ACCESS_CONTROL_SERVICE_URL),
-      MountingEnv.required(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT)
+      MountingEnv.required(EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT),
+      KubernetesConfig.appCdsEnabled
     )
 
 private object MountingEnv {
