@@ -86,5 +86,10 @@ libraryDependencies ++= Seq(
   "jakarta.ws.rs" % "jakarta.ws.rs-api" % "3.1.0", // Ensure Jakarta JAX-RS API is available
   "org.bitbucket.b_c" % "jose4j" % "0.9.6",
   "org.playframework" %% "play-json" % "3.0.6",
-  "com.typesafe" % "config" % "1.4.9" // For configuration management
+  "com.typesafe" % "config" % "1.4.9", // For configuration management
+  // Checks configurable pages. The excludes keep the Jackson and slf4j versions used here.
+  ("com.networknt" % "json-schema-validator" % "2.0.8")
+    .exclude("com.fasterxml.jackson.core", "jackson-databind")
+    .exclude("com.fasterxml.jackson.dataformat", "jackson-dataformat-yaml")
+    .exclude("org.slf4j", "slf4j-api")
 ) 
