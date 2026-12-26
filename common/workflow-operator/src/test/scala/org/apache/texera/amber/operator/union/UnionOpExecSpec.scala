@@ -37,15 +37,7 @@ class UnionOpExecSpec extends AnyFlatSpec {
   // Pass-through semantics
   // ---------------------------------------------------------------------------
 
-  "UnionOpExec.processTuple" should
-    "yield a single-element iterator containing the input tuple" in {
-    val exec = new UnionOpExec
-    val t = tuple(42)
-    val out = exec.processTuple(t, port = 0).toList
-    assert(out == List(t))
-  }
-
-  it should "preserve the exact Tuple instance (pass-through, no copy)" in {
+  "UnionOpExec.processTuple" should "preserve the exact Tuple instance (pass-through, no copy)" in {
     val exec = new UnionOpExec
     val t = tuple(7)
     val out = exec.processTuple(t, port = 0).toList
@@ -81,15 +73,6 @@ class UnionOpExecSpec extends AnyFlatSpec {
     assert(itB.toList == List(b))
   }
 
-  it should "produce exactly one element per processTuple call" in {
-    val exec = new UnionOpExec
-    val t = tuple(1)
-    val iter = exec.processTuple(t, port = 0)
-    assert(iter.hasNext)
-    iter.next()
-    assert(!iter.hasNext, "iterator must be exhausted after the single pass-through")
-  }
-
   // ---------------------------------------------------------------------------
   // Null tuple — pass-through is unconditional
   // ---------------------------------------------------------------------------
@@ -101,14 +84,5 @@ class UnionOpExecSpec extends AnyFlatSpec {
     val exec = new UnionOpExec
     val out = exec.processTuple(null, port = 0).toList
     assert(out == List(null))
-  }
-
-  // ---------------------------------------------------------------------------
-  // Type contract — UnionOpExec is an OperatorExecutor
-  // ---------------------------------------------------------------------------
-
-  "UnionOpExec" should "be an OperatorExecutor (compile-time enforced)" in {
-    val exec: org.apache.texera.amber.core.executor.OperatorExecutor = new UnionOpExec
-    assert(exec.processTuple(tuple(1), port = 0).toList.size == 1)
   }
 }

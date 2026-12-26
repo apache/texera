@@ -38,11 +38,6 @@ class SleepOpExecSpec extends AnyFlatSpec {
     objectMapper.writeValueAsString(desc)
   }
 
-  "SleepOpExec" should "construct from a serialized SleepOpDesc" in {
-    val exec = new SleepOpExec(descString(0))
-    assert(exec != null)
-  }
-
   "SleepOpExec.processTuple" should "return the input tuple unchanged" in {
     // sleepTime = 0 -> Thread.sleep(0), instant
     val exec = new SleepOpExec(descString(0))

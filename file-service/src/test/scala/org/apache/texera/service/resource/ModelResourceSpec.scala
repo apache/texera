@@ -21,25 +21,15 @@ package org.apache.texera.service.resource
 
 import jakarta.ws.rs._
 import org.apache.texera.auth.SessionUser
+import org.apache.texera.dao.TestRows.newModel
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.ModelDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.{Model, User}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 
 class ModelResourceSpec extends ModelResourceTestSupport("model_user") {
 
   private val otherUser: User = mkUser("model_user2")
   override protected def extraUsers: Seq[User] = Seq(otherUser)
-
-  private val baseModel: Model = {
-    val model = new Model
-    model.setName("test-model")
-    model.setRepositoryName("test-model")
-    model.setIsPublic(true)
-    model.setIsDownloadable(true)
-    model.setDescription("model for test")
-    model.setFramework("pytorch")
-    model
-  }
 
   private lazy val modelDao = new ModelDao(getDSLContext.configuration())
 
@@ -50,8 +40,7 @@ class ModelResourceSpec extends ModelResourceTestSupport("model_user") {
 
   override protected def beforeAll(): Unit = {
     super.beforeAll()
-    baseModel.setOwnerUid(ownerUser.getUid)
-    modelDao.insert(baseModel)
+    modelDao.insert(newModel("test-model", ownerUser.getUid, isPublic = true))
   }
 
   // ===========================================================================
@@ -201,14 +190,7 @@ class ModelResourceSpec extends ModelResourceTestSupport("model_user") {
   }
 
   it should "surface a LakeFS 404 as NotFoundException when deleting a model whose repo is missing" in {
-    val model = new Model
-    model.setName("delete-model-no-repo")
-    model.setRepositoryName("delete-model-no-repo")
-    model.setDescription("for lakefs 404 mapping test")
-    model.setOwnerUid(ownerUser.getUid)
-    model.setIsPublic(true)
-    model.setIsDownloadable(true)
-    model.setFramework("pytorch")
+    val model = newModel("delete-model-no-repo", ownerUser.getUid, isPublic = true)
     modelDao.insert(model)
     // intentionally no repo created in LakeFS
 

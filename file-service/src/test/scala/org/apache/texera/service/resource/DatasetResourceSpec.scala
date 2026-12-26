@@ -88,9 +88,6 @@ class DatasetResourceSpec
     resp.getEntity match {
       case m: scala.collection.Map[_, _] =>
         m.asInstanceOf[scala.collection.Map[String, Any]].toMap
-      case m: java.util.Map[_, _] =>
-        m.asScala.toMap.asInstanceOf[Map[String, Any]]
-      case null => Map.empty
       case other =>
         fail(s"Unexpected response entity type: ${other.getClass}")
     }
@@ -98,16 +95,14 @@ class DatasetResourceSpec
 
   private def mapListOfInts(x: Any): List[Int] =
     x match {
-      case l: java.util.List[_]       => l.asScala.map(_.toString.toInt).toList
-      case l: scala.collection.Seq[_] => l.map(_.toString.toInt).toList
-      case other                      => fail(s"Expected list, got: ${other.getClass}")
+      case l: java.util.List[_] => l.asScala.map(_.toString.toInt).toList
+      case other                => fail(s"Expected list, got: ${other.getClass}")
     }
 
   private def mapListOfStrings(x: Any): List[String] =
     x match {
-      case l: java.util.List[_]       => l.asScala.map(_.toString).toList
-      case l: scala.collection.Seq[_] => l.map(_.toString).toList
-      case other                      => fail(s"Expected list, got: ${other.getClass}")
+      case l: java.util.List[_] => l.asScala.map(_.toString).toList
+      case other                => fail(s"Expected list, got: ${other.getClass}")
     }
 
   private def listUploads(
@@ -1761,25 +1756,22 @@ class DatasetResourceSpec
   // ---------- site_settings helpers (max upload size) ----------
   private val MaxUploadKey = "dataset_single_file_upload_max_size_mib"
 
-  private def upsertSiteSetting(key: String, value: String): Unit = {
+  private def setMaxUploadMiB(mib: Long): Unit = {
     val table = DSL.table(DSL.name("texera_db", "site_settings"))
     val keyField = DSL.field(DSL.name("key"), classOf[String])
     val valField = DSL.field(DSL.name("value"), classOf[String])
 
     // Keep it simple + compatible across jOOQ versions: delete then insert.
     val ctx = getDSLContext
-    ctx.deleteFrom(table).where(keyField.eq(key)).execute()
-    ctx.insertInto(table).columns(keyField, valField).values(key, value).execute()
+    ctx.deleteFrom(table).where(keyField.eq(MaxUploadKey)).execute()
+    ctx.insertInto(table).columns(keyField, valField).values(MaxUploadKey, mib.toString).execute()
   }
 
-  private def deleteSiteSetting(key: String): Boolean = {
+  private def clearMaxUploadMiB(): Unit = {
     val table = DSL.table(DSL.name("texera_db", "site_settings"))
     val keyField = DSL.field(DSL.name("key"), classOf[String])
-    getDSLContext.deleteFrom(table).where(keyField.eq(key)).execute() > 0
+    getDSLContext.deleteFrom(table).where(keyField.eq(MaxUploadKey)).execute()
   }
-
-  private def setMaxUploadMiB(mib: Long): Unit = upsertSiteSetting(MaxUploadKey, mib.toString)
-  private def clearMaxUploadMiB(): Unit = deleteSiteSetting(MaxUploadKey)
 
   /**
     * Convenience helper that adapts legacy "numParts" tests to the new init API:

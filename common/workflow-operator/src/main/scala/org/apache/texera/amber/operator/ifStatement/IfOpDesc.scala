@@ -21,13 +21,11 @@ package org.apache.texera.amber.operator.ifStatement
 
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow._
 import org.apache.texera.amber.operator.{LogicalOp, StandaloneCodeGenerator}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 class IfOpDesc extends LogicalOp with StandaloneCodeGenerator {
   @JsonProperty(required = true)
@@ -39,18 +37,7 @@ class IfOpDesc extends LogicalOp with StandaloneCodeGenerator {
       workflowId: WorkflowIdentity,
       executionId: ExecutionIdentity
   ): PhysicalOp = {
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.ifStatement.IfOpExec",
-          objectMapper.writeValueAsString(this)
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[IfOpExec])
       .withParallelizable(false)
       .withPropagateSchema(
         SchemaPropagationFunc(inputSchemas =>

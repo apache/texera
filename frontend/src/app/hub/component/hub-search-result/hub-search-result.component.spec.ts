@@ -77,9 +77,7 @@ class StubSortButtonComponent {
 class StubFiltersComponent {
   @Input() entityType?: EntityType;
   @Input() ownerScope?: string;
-  masterFilterList: ReadonlyArray<string> = [];
   masterFilterListChange = new Subject<ReadonlyArray<string>>();
-  getSearchFilterParameters = vi.fn(() => ({}));
 }
 
 @Component({

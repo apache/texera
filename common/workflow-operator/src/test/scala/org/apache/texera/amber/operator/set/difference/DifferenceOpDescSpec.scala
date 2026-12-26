@@ -70,7 +70,10 @@ class DifferenceOpDescSpec extends OperatorDescSpec {
   "DifferenceOpDesc.getPhysicalOp" should
     "wire the DifferenceOpExec class name into the OpExecInitInfo" in {
     val physical = (new DifferenceOpDesc).getPhysicalOp(workflowId, executionId)
-    expectJvmExecutor(physical, "org.apache.texera.amber.operator.set.difference.DifferenceOpExec")
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.set.difference.DifferenceOpExec"
+    ) shouldBe empty
   }
 
   it should "require HashPartition on BOTH input ports" in {

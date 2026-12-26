@@ -41,7 +41,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     fileScanSourceOpDesc.setResolvedFileName(
       TestOperators.localFileUri(TestOperators.TestTextFilePath)
     )
-    fileScanSourceOpDesc.encoding = FileDecodingMethod.UTF_8
   }
 
   it should "infer schema with single column representing each line of text in normal text scan mode" in {
@@ -60,7 +59,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "infer schema with user-specified output schema attribute" in {
-    fileScanSourceOpDesc.attributeType = FileAttributeType.STRING
     val customOutputAttributeName: String = "testing"
     fileScanSourceOpDesc.attributeName = customOutputAttributeName
     val inferredSchema: Schema = fileScanSourceOpDesc.sourceSchema()
@@ -78,7 +76,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "read first 5 lines of the input text file into corresponding output tuples" in {
-    fileScanSourceOpDesc.attributeType = FileAttributeType.STRING
     fileScanSourceOpDesc.fileScanLimit = Option(5)
     val FileScanSourceOpExec =
       new FileScanSourceOpExec(objectMapper.writeValueAsString(fileScanSourceOpDesc))
@@ -99,7 +96,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "read the lines after a 5-line offset when no limit is set" in {
-    fileScanSourceOpDesc.attributeType = FileAttributeType.STRING
     fileScanSourceOpDesc.fileScanOffset = Option(5)
     val FileScanSourceOpExec =
       new FileScanSourceOpExec(objectMapper.writeValueAsString(fileScanSourceOpDesc))
@@ -123,7 +119,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     fileScanSourceOpDesc.setResolvedFileName(
       TestOperators.localFileUri(TestOperators.TestCRLFTextFilePath)
     )
-    fileScanSourceOpDesc.attributeType = FileAttributeType.STRING
     fileScanSourceOpDesc.fileScanLimit = Option(5)
     val FileScanSourceOpExec =
       new FileScanSourceOpExec(objectMapper.writeValueAsString(fileScanSourceOpDesc))
@@ -195,7 +190,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
       Paths.get(TestOperators.TestCRLFTextFilePath),
       """"encoding":"US_ASCII""""
     )
-    fileScanSourceOpDesc.attributeType = FileAttributeType.STRING
     fileScanSourceOpDesc.fileScanLimit = Option(5)
     val FileScanSourceOpExec =
       new FileScanSourceOpExec(objectMapper.writeValueAsString(fileScanSourceOpDesc))
@@ -236,7 +230,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
 
       fileScanSourceOpDesc.setResolvedFileName(TestOperators.localFileUri(utf16File.toString))
       fileScanSourceOpDesc.encoding = FileDecodingMethod.UTF_16
-      fileScanSourceOpDesc.attributeType = FileAttributeType.STRING
 
       val fileScanSourceOpExec =
         new FileScanSourceOpExec(objectMapper.writeValueAsString(fileScanSourceOpDesc))
@@ -307,7 +300,6 @@ class FileScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
 
       // What the decoder mirrors: the engine reads the same bytes as big-endian.
       val desc = describing(utf16BeFile, """"encoding":"UTF_16"""")
-      desc.attributeType = FileAttributeType.STRING
       val exec = new FileScanSourceOpExec(objectMapper.writeValueAsString(desc))
       exec.open()
       assert(exec.produceTuple().toList.map(_.getFields.head) == List("line1", "line2"))

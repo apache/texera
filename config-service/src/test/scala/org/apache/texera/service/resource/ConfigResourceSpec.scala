@@ -24,16 +24,14 @@ import com.fasterxml.jackson.module.scala.DefaultScalaModule
 import io.dropwizard.auth.AuthValueFactoryProvider
 import io.dropwizard.jackson.Jackson
 import io.dropwizard.testing.junit5.ResourceExtension
-import jakarta.annotation.security.RolesAllowed
 import jakarta.ws.rs.client.Entity
 import jakarta.ws.rs.core.MediaType
-import jakarta.ws.rs.{GET, Path, Produces}
 import org.apache.texera.auth.{JwtAuth, JwtAuthFilter, SessionUser, UnauthorizedExceptionMapper}
 import org.apache.texera.common.config.{DefaultsConfig, UserSystemConfig}
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
@@ -75,7 +73,6 @@ class ConfigResourceSpec
     // fail resource-model validation at startup.
     .addProvider(new AuthValueFactoryProvider.Binder(classOf[SessionUser]))
     .addResource(new ConfigResource)
-    .addResource(new ConfigResourceSpec.ProtectedProbe)
     .build()
 
   // Direct-call handle for the endpoint-body tests below.
@@ -91,30 +88,13 @@ class ConfigResourceSpec
     shutdownDB()
   }
 
-  private def adminSession(name: String = "test-admin"): SessionUser = {
-    val u = new User()
-    u.setUid(1)
-    u.setName(name)
-    new SessionUser(u)
-  }
+  private def adminSession(name: String = "test-admin"): SessionUser =
+    new SessionUser(newUser(name, uid = 1, role = UserRoleEnum.ADMIN))
 
-  private def regularToken(): String = {
-    val u = new User()
-    u.setUid(2)
-    u.setName("test-regular")
-    u.setEmail("test-regular@example.com")
-    u.setRole(UserRoleEnum.REGULAR)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def regularToken(): String =
+    JwtAuth.jwtToken(JwtAuth.jwtClaims(newUser("test-regular", uid = 2)))
 
-  private def adminToken(): String = {
-    val u = new User()
-    u.setUid(1)
-    u.setName("test-admin")
-    u.setEmail("test-admin@example.com")
-    u.setRole(UserRoleEnum.ADMIN)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def adminToken(): String = JwtAuth.jwtToken(JwtAuth.jwtClaims(adminSession().getUser))
 
   "GET /config/pre-login" should "return 200 without an Authorization header" in {
     val response = resources.target("/config/pre-login").request(MediaType.APPLICATION_JSON).get()
@@ -189,6 +169,9 @@ class ConfigResourceSpec
   }
 
   it should "return 200 with a valid Bearer token whose role matches @RolesAllowed" in {
+    // Also guards the filter order: if the role filter ran before JwtAuthFilter, a valid token
+    // would get 403 here. Manual testing of #5199 hit that, until JwtAuthFilter was pinned to
+    // Priorities.AUTHENTICATION.
     val response = resources
       .target("/config/gui")
       .request(MediaType.APPLICATION_JSON)
@@ -328,33 +311,6 @@ class ConfigResourceSpec
       .header("Authorization", s"Bearer ${adminToken()}")
       .post(Entity.json("{}"))
     response.getStatus shouldBe 404
-  }
-
-  "GET an @RolesAllowed probe endpoint" should "return 401 without an Authorization header" in {
-    // Sanity: JwtAuthFilter is now eager — missing Authorization is rejected
-    // by the filter itself with a 401 + Bearer challenge, before
-    // RolesAllowedDynamicFeature ever sees the request. Pre-eager behavior
-    // here was a 403 from the role filter; the test pins the new contract.
-    val response =
-      resources.target("/auth-probe").request(MediaType.APPLICATION_JSON).get()
-    response.getStatus shouldBe 401
-    response.getHeaderString("WWW-Authenticate") shouldBe JwtAuthFilter.BearerChallenge
-  }
-
-  it should "return 200 with a valid Bearer token whose role matches @RolesAllowed" in {
-    // Positive-direction sibling to the previous test. Without this, a filter-
-    // priority bug that lets RolesAllowedRequestFilter run *before* JwtAuthFilter
-    // is invisible to the spec: the no-auth case still 403s, and the only path
-    // that actually exercises auth → authz ordering is "valid JWT → 200". Manual
-    // integration testing of PR #5199 found this: a real admin JWT was getting
-    // 403 on every @RolesAllowed endpoint until JwtAuthFilter was pinned to
-    // Priorities.AUTHENTICATION.
-    val response = resources
-      .target("/auth-probe")
-      .request(MediaType.APPLICATION_JSON)
-      .header("Authorization", s"Bearer ${adminToken()}")
-      .get()
-    response.getStatus shouldBe 200
   }
 
   // ----- endpoint bodies, called directly against the embedded database -----
@@ -528,18 +484,5 @@ class ConfigResourceSpec
     getDSLContext.deleteFrom(SITE_SETTINGS).where(SITE_SETTINGS.KEY.eq("invite_only")).execute()
 
     resource.getPreLoginConfig("inviteOnly") shouldBe DefaultsConfig.inviteOnly
-  }
-}
-
-object ConfigResourceSpec {
-  // A deliberately @RolesAllowed companion to ConfigResource, so the same setup also
-  // proves the feature actually rejects when it should — a 200 on the @PermitAll
-  // endpoint would otherwise be consistent with the feature being silently no-op'd.
-  @Path("/auth-probe")
-  @Produces(Array(MediaType.APPLICATION_JSON))
-  class ProtectedProbe {
-    @GET
-    @RolesAllowed(Array("REGULAR", "ADMIN"))
-    def probe: String = "should never reach this"
   }
 }

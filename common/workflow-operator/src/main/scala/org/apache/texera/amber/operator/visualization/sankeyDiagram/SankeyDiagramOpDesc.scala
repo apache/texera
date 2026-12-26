@@ -30,7 +30,6 @@ import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.{AutofillAttributeName, SampleColumn}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 import javax.validation.constraints.NotNull
 
@@ -78,11 +77,16 @@ class SankeyDiagramOpDesc extends PythonVisualizationOpDesc with PlotlyStandalon
       OperatorGroupConstants.VISUALIZATION_BASIC_GROUP
     )
 
-  def createPlotlyFigure(): PythonTemplateBuilder = {
+  def createPlotlyFigure(): PythonTemplateBuilder = tableCode + figureCode
+
+  private def tableCode: PythonTemplateBuilder =
     pyb"""
          |        # Grouping source, target, and summing value for the Sankey diagram
          |        table = table.groupby([$sourceAttribute, $targetAttribute])[$valueAttribute].sum().reset_index(name='value')
-         |
+         |"""
+
+  private def figureCode: PythonTemplateBuilder =
+    pyb"""
          |        # Create a list of unique labels from both source and target
          |        labels = pd.concat([table[$sourceAttribute], table[$targetAttribute]]).unique().tolist()
          |
@@ -108,7 +112,6 @@ class SankeyDiagramOpDesc extends PythonVisualizationOpDesc with PlotlyStandalon
          |
          |        fig.update_layout(title_text="Sankey Diagram", font_size=10)
          |"""
-  }
 
   override def generatePythonCode(): String = {
     val finalCode =
@@ -136,41 +139,21 @@ class SankeyDiagramOpDesc extends PythonVisualizationOpDesc with PlotlyStandalon
     finalCode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val sourceLit = pyStringLiteral(sourceAttribute)
-    val targetLit = pyStringLiteral(targetAttribute)
-    val valueLit = pyStringLiteral(valueAttribute)
+  override def generateStandaloneCode(): String =
     s"""${standaloneError("Sankey Diagram is not available.", plural = true)}
        |
        |if in1df.empty:
        |${standaloneErrorPage("Input table is empty.")}
        |else:
-       |    table = in1df.groupby([$sourceLit, $targetLit])[$valueLit].sum().reset_index(name="value")
+       |    table = in1df
+       |${standaloneBody(tableCode, indent = 4)}
        |    if table.empty:
        |${standaloneErrorPage(
       "No valid rows left (every row has at least 1 missing value).",
       indent = 8
     )}
        |    else:
-       |        labels = pd.concat([table[$sourceLit], table[$targetLit]]).unique().tolist()
-       |        table["source_index"] = table[$sourceLit].apply(lambda x: labels.index(x))
-       |        table["target_index"] = table[$targetLit].apply(lambda x: labels.index(x))
-       |        fig = go.Figure(data=[go.Sankey(
-       |            node=dict(
-       |                pad=15,
-       |                thickness=20,
-       |                line=dict(color="black", width=0.5),
-       |                label=labels,
-       |                color="blue"
-       |            ),
-       |            link=dict(
-       |                source=table["source_index"].tolist(),
-       |                target=table["target_index"].tolist(),
-       |                value=table["value"].tolist()
-       |            )
-       |        )])
-       |        fig.update_layout(title_text="Sankey Diagram", font_size=10)
+       |${standaloneBody(figureCode)}
        |${standaloneFigure("Sankey diagram")}""".stripMargin
-  }
 
 }

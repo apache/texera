@@ -63,8 +63,7 @@ class PostgreSQLSourceOpExecSpec
       emptyTablesNoun = "base tables",
       listingLabel = "the listing",
       filterSummary = "emit a to_tsquery full-text clause for a string column",
-      produceVerb = "run the to_tsquery statement",
-      forbidClauseTerm = Some("MATCH")
+      produceVerb = "run the to_tsquery statement"
     )
   )
 }

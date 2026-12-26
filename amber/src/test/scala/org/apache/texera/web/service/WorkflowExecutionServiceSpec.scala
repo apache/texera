@@ -102,13 +102,8 @@ import scala.collection.mutable.ListBuffer
   * The runtime half of `executeWorkflow` (everything from `createAmberRuntime` on) is
   * out of reach here for the reason above and is exercised by the integration suites.
   *
-  * Three further gaps are deliberately described and NOT pinned, because a test that
+  * Two further gaps are deliberately described and NOT pinned, because a test that
   * froze the current behaviour would cement it:
-  *
-  *   - Partial construction. `executeWorkflow` assigns `client` first and the four
-  *     services after it, and `WorkflowService` catches whatever they throw while
-  *     leaving the half-built service published. `unsubscribeAll` then passes its
-  *     `client != null` guard and NPEs on the first null service, aborting teardown.
   *
   *   - A recovery that ends in failure. `createStateEvent` carves out COMPLETED only,
   *     while the flag itself is lowered only by a `WorkflowRecoveryStatus(false)` from
@@ -186,7 +181,8 @@ class WorkflowExecutionServiceSpec
       errorHandler: Throwable => Unit = (_: Throwable) => (),
       logicalPlan: LogicalPlanPojo =
         LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
-      settings: WorkflowSettings = WorkflowSettings()
+      settings: WorkflowSettings = WorkflowSettings(),
+      releaseSlot: () => Unit = () => ()
   ): WorkflowExecutionService = {
     val request = WorkflowExecuteRequest(
       executionName = "test",
@@ -207,7 +203,8 @@ class WorkflowExecutionServiceSpec
       errorHandler,
       Integer.valueOf(1), // uid; these tests never resolve a file
       None,
-      new URI("vfs:///test")
+      new URI("vfs:///test"),
+      releaseSlot
     )
   }
 
@@ -551,16 +548,59 @@ class WorkflowExecutionServiceSpec
     events shouldBe empty
   }
 
+  it should "stop the engine of a run that fails to start before reporting it, freeing its slot" in {
+    // FAILED frees the slot only once the engine has stopped. If FAILED were reported first, it
+    // would be ignored, and the idle engine never emits another state, so the slot would leak.
+    val store = new ExecutionStateStore()
+    var released = 0
+    val service = buildService(
+      store,
+      errorHandler =
+        (_: Throwable) => store.metadataStore.updateState(updateWorkflowState(FAILED, _)),
+      releaseSlot = () => released += 1
+    )
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+
+    service.failToStart(new IllegalStateException("the first region failed to start"))
+
+    client.shutdownCount shouldBe 1
+    released shouldBe 1
+  }
+
+  it should "count a failed run as ended only once its engine has stopped" in {
+    // FAILED from a callback error leaves the engine running: a kill must still reach it, and
+    // the slot stays held.
+    val store = new ExecutionStateStore()
+    val service = buildService(store)
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+    store.metadataStore.updateState(_.withState(FAILED))
+
+    service.hasEnded shouldBe false
+    client.shutdown()
+    service.hasEnded shouldBe true
+  }
+
+  it should "count a run as ended once it completes, with its engine still up" in {
+    val store = new ExecutionStateStore()
+    val service = buildService(store)
+    val client = new RecordingExecutionClient(system)
+    service.client = client
+
+    service.hasEnded shouldBe false
+    store.metadataStore.updateState(_.withState(COMPLETED))
+    service.hasEnded shouldBe true
+    client.dispose()
+  }
+
   it should "leave a never-started execution alone on teardown" in {
     // `unsubscribeAll` also runs for an execution that failed to compile, where the client and all
     // four service fields are still null: teardown of that execution must not throw, and its own
     // subscriptions must still be let go.
     //
-    // Which field the guard reads is NOT observed here, and cannot honestly be. The two states
-    // that would separate the five candidates are (client set, services null) -- whose current
-    // behaviour is an NPE, so pinning it would cement the partial-construction defect noted in the
-    // class header -- and (client null, services set), which the assignment order in
-    // `executeWorkflow` makes unreachable.
+    // A client with no services is the next case. The reverse cannot happen, given the assignment
+    // order in `executeWorkflow`.
     val store = new ExecutionStateStore()
     val service = buildService(store)
     val events = collectEvents(store)
@@ -573,6 +613,30 @@ class WorkflowExecutionServiceSpec
     events.clear()
     store.metadataStore.updateState(_.withState(RUNNING))
     events shouldBe empty
+  }
+
+  it should "tear down a run whose setup failed before all its services were created" in {
+    val store = new ExecutionStateStore()
+    var released = 0
+    val service = buildService(store, releaseSlot = () => released += 1)
+    val client = new RecordingExecutionClient(system)
+    val reconfigurationService =
+      new ExecutionReconfigurationService(
+        client,
+        store,
+        workflow = null,
+        repositoryVersionResolver = null
+      )
+    val tracker = new Tracker
+    reconfigurationService.addSubscription(tracker.disposable)
+    service.client = client
+    service.executionReconfigurationService = reconfigurationService
+
+    noException should be thrownBy service.unsubscribeAll()
+
+    client.shutdownCount shouldBe 1
+    tracker.disposed shouldBe true
+    released shouldBe 1
   }
 
   // The companion's one expression, exercised directly rather than only through the two result

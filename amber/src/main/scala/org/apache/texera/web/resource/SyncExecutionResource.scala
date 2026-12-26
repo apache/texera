@@ -20,6 +20,7 @@
 package org.apache.texera.web.resource
 
 import com.fasterxml.jackson.databind.node.ObjectNode
+import com.google.common.util.concurrent.Uninterruptibles
 import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.auth.Auth
 import org.apache.texera.amber.core.storage.{
@@ -56,15 +57,22 @@ import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.{WorkflowExecutionService, WorkflowService}
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{
+  CancellationException,
+  CompletableFuture,
+  ExecutionException,
+  TimeUnit,
+  TimeoutException
+}
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs._
 import javax.ws.rs.core.MediaType
 import scala.collection.mutable
+import scala.concurrent.duration.{Deadline, DurationInt}
 import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.texera.observability.{SpanAttrs, TexeraTracer}
@@ -162,21 +170,9 @@ class SyncExecutionResource extends LazyLogging {
       .setAttribute(SpanAttrs.OperatorCount, Long.box(request.logicalPlan.operators.size.toLong))
       .startSpan()
     val scope = span.makeCurrent()
-    def runExecution(): SyncExecutionResult = {
-      val workflowService = WorkflowService.getOrCreate(
-        WorkflowIdentity(workflowId),
-        computingUnitId
-      )
-
-      // Same rule as initExecutionService: check the pick before anything
-      // destructive, or an agent request that is going to be refused takes the
-      // execution in flight down with it. Resolved again inside the init call —
-      // one indexed single-row read, against a request that already writes
-      // several rows.
-      WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, user.getUser.getUid)
-
-      shutdownPreviousExecution(workflowService)
-
+    // This request's run, once started.
+    var run: Option[WorkflowExecutionService] = None
+    def runExecution(workflowService: WorkflowService): SyncExecutionResult = {
       // "Execute To" semantics: when a single target is given, run only its upstream sub-DAG.
       val effectiveLogicalPlan =
         computeSubDAGIfNeeded(request.logicalPlan, request.targetOperatorIds)
@@ -195,11 +191,35 @@ class SyncExecutionResource extends LazyLogging {
         warehouseId = request.warehouseId
       )
 
-      workflowService.initExecutionService(
+      val submitted = Deadline.now
+      val started = workflowService.submitExecution(
         executeRequest,
         Some(user.getUser),
         new URI(s"sync-execution://$workflowId")
       )
+      // A run admitted at once gets the full timeout after it starts, as before the queue. For a
+      // queued run, the timeout also covers the time in the queue.
+      val deadline = (if (started.isDone) Deadline.now else submitted) + timeoutSeconds.seconds
+      if (
+        !awaitStart(
+          started,
+          () => workflowService.cancelQueuedExecution(Some(started)),
+          deadline.timeLeft.toNanos
+        )
+      ) {
+        return SyncExecutionResult(
+          success = false,
+          state = "Error",
+          operators = Map.empty,
+          compilationErrors = None,
+          errors = Some(
+            List(
+              s"Timeout after $timeoutSeconds seconds while waiting for other executions " +
+                "in the computing unit to finish"
+            )
+          )
+        )
+      }
 
       val executionService = workflowService.executionService.getValue
       if (executionService == null) {
@@ -211,6 +231,7 @@ class SyncExecutionResource extends LazyLogging {
           errors = Some(List("Failed to initialize execution service"))
         )
       }
+      run = Some(executionService)
 
       // Snapshot before subscribing — handles the race where a fast execution finishes
       // before the Observable below sees any state change.
@@ -276,7 +297,7 @@ class SyncExecutionResource extends LazyLogging {
                 )
               )
               .firstOrError()
-              .timeout(timeoutSeconds.toLong, TimeUnit.SECONDS)
+              .timeout(math.max(0L, deadline.timeLeft.toNanos), TimeUnit.NANOSECONDS)
               .blockingGet()
           } catch {
             case e: Exception if isCausedByTimeout(e) =>
@@ -365,15 +386,26 @@ class SyncExecutionResource extends LazyLogging {
     }
 
     try {
+      val workflowService = WorkflowService.getOrCreate(
+        WorkflowIdentity(workflowId),
+        computingUnitId
+      )
+      // Count this request as a session: when it ends, clean-up is scheduled even if its run never
+      // started.
+      workflowService.lifeCycleManager.increaseUserCount()
       // A failed run (an early return or a caught exception) must mark the span ERROR, or
       // Jaeger's error filter skips it; set it once from the single result.
       val result =
-        try runExecution()
+        try runExecution(workflowService)
         catch {
           case e: Exception =>
             logger.error(s"Sync execution error: ${e.getMessage}", e)
             span.recordException(e)
             handleExecutionError(e)
+        } finally {
+          // No caller is waiting for the run any more; kill it to free its slot.
+          run.filterNot(_.hasEnded).foreach(killExecution)
+          workflowService.disconnect()
         }
       if (!result.success) span.setStatus(StatusCode.ERROR)
       result
@@ -388,18 +420,35 @@ class SyncExecutionResource extends LazyLogging {
     }
   }
 
-  private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
+  /**
+    * Waits up to `timeoutNanos` for a queued run to start. On timeout, removes the run from the
+    * queue and returns false.
+    */
+  private def awaitStart(
+      started: CompletableFuture[Unit],
+      cancelIfWaiting: () => Boolean,
+      timeoutNanos: Long
+  ): Boolean =
     try {
-      val previousEs = workflowService.executionService.getValue
-      if (previousEs != null && previousEs.client != null) {
-        logger.info(s"Shutting down previous execution client")
-        previousEs.client.shutdown()
+      try started.get(timeoutNanos, TimeUnit.NANOSECONDS)
+      catch {
+        case _: TimeoutException if cancelIfWaiting() => return false
+        // Dequeued just as the timeout hit: its start is in progress, so let it finish.
+        case _: TimeoutException               => Uninterruptibles.getUninterruptibly(started)
+        case interrupted: InterruptedException =>
+          // No caller is waiting any more, so the run must not start later.
+          if (cancelIfWaiting()) throw interrupted
+          // Already dequeued: let the start finish and restore the interrupt flag, so the
+          // caller's wait fails and kills the run.
+          Uninterruptibles.getUninterruptibly(started)
+          Thread.currentThread().interrupt()
       }
+      true
     } catch {
-      case e: Exception =>
-        logger.warn(s"Error shutting down previous execution client: ${e.getMessage}")
+      case _: CancellationException =>
+        throw new IllegalStateException("The run was replaced or killed before it started")
+      case e: ExecutionException => throw e.getCause
     }
-  }
 
   private def killExecution(
       executionService: org.apache.texera.web.service.WorkflowExecutionService
@@ -412,7 +461,9 @@ class SyncExecutionResource extends LazyLogging {
         stats.withEndTimeStamp(System.currentTimeMillis())
       )
       executionService.executionStateStore.metadataStore.updateState(metadataStore =>
-        updateWorkflowState(KILLED, metadataStore)
+        // A failed run stays FAILED. The update still frees its slot, now that the engine stopped.
+        if (metadataStore.state == FAILED) metadataStore
+        else updateWorkflowState(KILLED, metadataStore)
       )
     } catch {
       case e: Exception =>

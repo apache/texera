@@ -64,7 +64,6 @@ def _gateway_with_data_channels(*data_channels: ChannelIdentity):
     """Stub InputManager that exposes only `get_all_data_channel_ids`."""
     gw = MagicMock()
     gw.get_all_data_channel_ids.return_value = set(data_channels)
-    gw.get_all_channel_ids.return_value = set(data_channels)
     return gw
 
 
@@ -81,7 +80,6 @@ def _gateway_with_ports(port_layout: dict, all_channels: set):
         get_channels=lambda chs=port_layout[pid]: chs
     )
     gw.get_all_data_channel_ids.return_value = set(all_channels)
-    gw.get_all_channel_ids.return_value = set(all_channels)
     return gw
 
 
@@ -176,7 +174,6 @@ class TestEcmScope:
 
         gw = MagicMock()
         gw.get_all_channel_ids.return_value = {c_in_scope, c_other_target}
-        gw.get_all_data_channel_ids.return_value = {c_in_scope, c_other_target}
         mgr = EmbeddedControlMessageManager(SELF_ID, gw)
 
         ecm = _make_ecm(

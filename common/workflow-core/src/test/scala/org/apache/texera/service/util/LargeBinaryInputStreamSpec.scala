@@ -68,10 +68,6 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
     assert(exception.getMessage.contains("LargeBinary cannot be null"))
   }
 
-  test("constructor should accept valid LargeBinary") {
-    withStream(createTestObject("test/valid.txt", "test data")) { _ => }
-  }
-
   // read() Tests
   test("read() should read single bytes correctly") {
     withStream(createTestObject("test/single-byte.txt", "Hello")) { stream =>
@@ -211,22 +207,6 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
     stream.close() // Should not throw
   }
 
-  test("close() should prevent further operations") {
-    val stream = new LargeBinaryInputStream(createTestObject("test/close-prevents.txt", "data"))
-    stream.close()
-
-    intercept[IOException] { stream.read() }
-    intercept[IOException] { stream.readAllBytes() }
-    intercept[IOException] { stream.readNBytes(10) }
-    intercept[IOException] { stream.skip(10) }
-    intercept[IOException] { stream.available() }
-  }
-
-  test("close() should work without reading (lazy initialization)") {
-    val stream = new LargeBinaryInputStream(createTestObject("test/close-lazy.txt", "data"))
-    stream.close() // Should not throw
-  }
-
   // Closed stream tests - consolidated
   test("operations should throw IOException when stream is closed") {
     assertThrowsIOExceptionWhenClosed(_.read())
@@ -240,33 +220,11 @@ class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
   }
 
   // mark/reset Tests
-  test("markSupported() should delegate to underlying stream") {
+  test("mark and reset should be unsupported, as they are on the S3 response stream") {
     withStream(createTestObject("test/mark.txt", "data")) { stream =>
-      val supported = stream.markSupported()
-      assert(!supported || supported) // Just verify it's callable
-    }
-  }
-
-  test("mark() and reset() should delegate to underlying stream") {
-    withStream(createTestObject("test/mark-reset.txt", "data")) { stream =>
-      if (stream.markSupported()) {
-        stream.mark(100)
-        stream.read()
-        stream.reset()
-      }
-    // If not supported, methods should still be callable
-    }
-  }
-
-  // Lazy initialization Tests
-  test("lazy initialization should not download until first read") {
-    val stream = new LargeBinaryInputStream(createTestObject("test/lazy-init.txt", "data"))
-    // Creating the stream should not trigger download
-    // Reading should trigger download
-    try {
-      assert(stream.read() == 'd'.toByte)
-    } finally {
-      stream.close()
+      assert(!stream.markSupported())
+      stream.mark(100)
+      intercept[IOException] { stream.reset() }
     }
   }
 

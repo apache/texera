@@ -2957,6 +2957,18 @@ describe("WorkflowFormComponent", () => {
       expect(h.executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
     });
 
+    // A queued run is stopped the same way.
+    it("stops a queued workflow instead of starting another", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.executionStateStream.next({ current: { state: ExecutionState.Queued } });
+
+      expect(component.runButtonState).toEqual({ label: "Stop", icon: "stop", disabled: false });
+      component.onRun();
+
+      expect(h.executeWorkflowService.killWorkflow).toHaveBeenCalled();
+      expect(h.executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
+    });
+
     it("does nothing when the button is disabled", () => {
       build(formViewWorkflow).ngOnInit();
       // Default state is "Computing Unit" (disabled): no unit chosen.

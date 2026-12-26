@@ -318,22 +318,6 @@ class S3StorageClientSpec extends AnyFunSuite with S3BucketTestBase {
   // Integration Tests (combining methods)
   // ========================================
 
-  test("upload, download, and delete workflow should work correctly") {
-    val testData = "Complete workflow test data"
-    val objectKey = "test/workflow-test.txt"
-
-    // Upload
-    val eTag = S3StorageClient.uploadObject(testBucketName, objectKey, createInputStream(testData))
-    assert(eTag != null)
-
-    // Download
-    val downloadedData = new String(downloadBytes(objectKey))
-    assert(downloadedData == testData)
-
-    // Delete
-    S3StorageClient.deleteObject(testBucketName, objectKey)
-  }
-
   test("multiple objects can be managed independently") {
     val objects = Map(
       "test/object1.txt" -> "Data for object 1",

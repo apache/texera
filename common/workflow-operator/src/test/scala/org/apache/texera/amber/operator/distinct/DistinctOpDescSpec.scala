@@ -64,7 +64,10 @@ class DistinctOpDescSpec extends OperatorDescSpec {
     "wire the DistinctOpExec class name into the OpExecInitInfo" in {
     val op = new DistinctOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    expectJvmExecutor(physical, "org.apache.texera.amber.operator.distinct.DistinctOpExec")
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.distinct.DistinctOpExec"
+    ) shouldBe empty
   }
 
   it should "require HashPartition on the single input port" in {

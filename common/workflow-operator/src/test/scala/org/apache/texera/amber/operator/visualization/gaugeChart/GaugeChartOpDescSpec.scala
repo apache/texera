@@ -55,7 +55,6 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
 
   "GaugeChartOpDesc.generatePythonCode" should "emit a Plotly Indicator figure" in {
     val d = new GaugeChartOpDesc
-    d.value = "score"
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("plotly.graph_objects")
@@ -89,7 +88,6 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
   "GaugeChartOpDesc.generatePythonCode" should
     "assign delta and threshold as numbers, and None when they are unset" in {
     val d = new GaugeChartOpDesc
-    d.value = "score"
     d.generatePythonCode() should include("delta_ref = None")
     d.generatePythonCode() should include("threshold_val = None")
     d.delta = Some(40)
@@ -101,7 +99,6 @@ class GaugeChartOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks
 
   it should "emit only the steps whose bounds are both filled in" in {
     val d = new GaugeChartOpDesc
-    d.value = "score"
     val complete = new GaugeChartSteps
     complete.start = Some(0)
     complete.end = Some(50)

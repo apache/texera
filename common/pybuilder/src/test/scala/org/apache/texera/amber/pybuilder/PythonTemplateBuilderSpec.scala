@@ -23,7 +23,8 @@ import org.apache.texera.amber.pybuilder.PyStringTypes.{EncodableString, PythonL
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
   EncodableStringRenderer,
   PyLiteralStringRenderer,
-  PythonTemplateBuilderStringContext
+  PythonTemplateBuilderStringContext,
+  join
 }
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -175,6 +176,24 @@ class PythonTemplateBuilderSpec extends AnyFunSuite {
     val rawText = "abc"
     val uiText = EncodableStringRenderer(rawText)
     assert(uiText.render(PythonTemplateBuilder.RenderMode.Encode) == decodeExpr(rawText))
+  }
+
+  test("EncodableString renders an escaped Python literal in quoted mode") {
+    val column: EncodableString = "a\"b\\c"
+    assert(pyb"table[$column].head(${3})".quoted == "table[\"a\\\"b\\\\c\"].head(3)")
+  }
+
+  test("quoted mode keeps the line breaks and margin bars of a value") {
+    val text: EncodableString = "a\n   |b\r\nc"
+    assert(pyb"x = $text".quoted == "x = \"a\\n   |b\\r\\nc\"")
+  }
+
+  test("a value that is not set is an empty literal in quoted mode and an error in the others") {
+    val column: EncodableString = null
+    val builder = pyb"table[$column]"
+    assert(builder.quoted == "table[\"\"]")
+    assert(intercept[NullPointerException](builder.encode).getMessage == "column is not set")
+    assert(intercept[NullPointerException](builder.plain).getMessage == "column is not set")
   }
 
   test("EncodableString base64 uses UTF-8 and handles unicode") {
@@ -614,6 +633,20 @@ class PythonTemplateBuilderSpec extends AnyFunSuite {
     val inner = pyb"X=$uiText"
     val outer = pyb"pre $inner post"
     assert(outer.plain == "pre X=Z post")
+  }
+
+  test("nested PythonTemplateBuilder with UI propagates mode (quoted)") {
+    val column: EncodableString = "id"
+    val inner = pyb"table[$column]"
+    assert(pyb"px.line($inner)".quoted == "px.line(table[\"id\"])")
+  }
+
+  test("join puts the separator between builders and keeps their values encodable") {
+    val parts = List[EncodableString]("a", "b", "c").map(column => pyb"$column")
+    assert(join(parts, ", ").quoted == "\"a\", \"b\", \"c\"")
+    assert(join(parts, "\n").encode == List("a", "b", "c").map(decodeExpr).mkString("\n"))
+    assert(join(parts.take(1), ", ").quoted == "\"a\"")
+    assert(join(Nil, ", ").quoted.isEmpty)
   }
 
   test("nested PythonTemplateBuilder with UI propagates mode (encoded)") {

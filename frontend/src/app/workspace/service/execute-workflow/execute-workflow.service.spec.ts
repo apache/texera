@@ -323,6 +323,7 @@ describe("ExecuteWorkflowService", () => {
     });
 
     it.each([
+      ExecutionState.Queued,
       ExecutionState.Initializing,
       ExecutionState.Running,
       ExecutionState.Pausing,
@@ -383,6 +384,10 @@ describe("ExecuteWorkflowService", () => {
       const disable = vi.spyOn(actionService, "disableWorkflowModification");
 
       expect(service.isExecutionInFlight()).toBe(false); // Uninitialized
+
+      emitWsEvent({ type: "WorkflowQueuedEvent", position: 1 });
+      expect(service.isExecutionInFlight(), ExecutionState.Queued).toBe(true);
+      expect(disable, ExecutionState.Queued).toHaveBeenCalled();
 
       for (const state of [
         ExecutionState.Initializing,
@@ -582,6 +587,18 @@ describe("ExecuteWorkflowService", () => {
 
   it("handleExecutionEvent defers the Failed state to the follow-up error event", () => {
     const result = service.handleExecutionEvent({ type: "WorkflowStateEvent", state: ExecutionState.Failed });
+    expect(result).toBeUndefined();
+  });
+
+  it("handleExecutionEvent enters Queued with the run's place in line", () => {
+    expect(service.handleExecutionEvent({ type: "WorkflowQueuedEvent", position: 3 })).toEqual({
+      state: ExecutionState.Queued,
+      position: 3,
+    });
+  });
+
+  it("handleExecutionEvent ignores a Queued state that comes without a place in line", () => {
+    const result = service.handleExecutionEvent({ type: "WorkflowStateEvent", state: ExecutionState.Queued });
     expect(result).toBeUndefined();
   });
 

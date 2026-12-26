@@ -20,7 +20,7 @@
 package org.apache.texera.amber.pybuilder
 
 import org.apache.texera.amber.pybuilder.PyStringTypes.{EncodableString, PythonLiteral}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.RenderMode.{Encode, Plain}
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.RenderMode.{Encode, Plain, Quoted}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
   EncodableStringRenderer,
   PyLiteralStringRenderer,
@@ -36,8 +36,8 @@ import java.util.Base64
 
 /**
   * Covers the non-macro public surface of PythonTemplateBuilder that PythonTemplateBuilderSpec
-  * exercises only incidentally: factories, renderer mode constants, render normalization,
-  * concatenation operators, and require/throw preconditions.
+  * exercises only incidentally: factories, render normalization, concatenation operators, and
+  * require/throw preconditions.
   */
 class PythonTemplateBuilderApiSpec extends AnyFunSuite {
 
@@ -89,14 +89,6 @@ class PythonTemplateBuilderApiSpec extends AnyFunSuite {
     assert(!rendered.contains(decoderExpression("$i")))
   }
 
-  // -------- RenderMode --------
-
-  test("RenderMode.Plain and RenderMode.Encode are distinct singletons") {
-    assert(Plain != Encode)
-    assert(Plain eq PythonTemplateBuilder.RenderMode.Plain)
-    assert(Encode eq PythonTemplateBuilder.RenderMode.Encode)
-  }
-
   // -------- EncodableStringRenderer --------
 
   test("EncodableStringRenderer.render(Plain) returns the raw stringValue") {
@@ -110,10 +102,16 @@ class PythonTemplateBuilderApiSpec extends AnyFunSuite {
     assert(r.render(Encode) == s"self.decode_python_template('${b64("abc")}')")
   }
 
-  test("EncodableStringRenderer handles empty string in both modes") {
+  test("EncodableStringRenderer.render(Quoted) returns an escaped Python string literal") {
+    val r = EncodableStringRenderer("a\"b\\c")
+    assert(r.render(Quoted) == "\"a\\\"b\\\\c\"")
+  }
+
+  test("EncodableStringRenderer handles empty string in every mode") {
     val r = EncodableStringRenderer("")
     assert(r.render(Plain) == "")
     assert(r.render(Encode) == "self.decode_python_template('')")
+    assert(r.render(Quoted) == "\"\"")
   }
 
   test("EncodableStringRenderer uses UTF-8 base64 for non-ASCII content") {
@@ -128,6 +126,7 @@ class PythonTemplateBuilderApiSpec extends AnyFunSuite {
     val r = PyLiteralStringRenderer("print('x')")
     assert(r.render(Plain) == "print('x')")
     assert(r.render(Encode) == "print('x')")
+    assert(r.render(Quoted) == "print('x')")
   }
 
   // -------- PyStringTypes factories --------

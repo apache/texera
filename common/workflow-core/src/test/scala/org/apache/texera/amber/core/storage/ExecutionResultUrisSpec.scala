@@ -28,6 +28,7 @@ import org.apache.texera.amber.core.virtualidentity.{
 import org.apache.texera.amber.core.workflow.{GlobalPortIdentity, PortIdentity}
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newUser, newWorkflow, newWorkflowVersion}
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   UserDao,
@@ -35,16 +36,9 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   WorkflowExecutionsDao,
   WorkflowVersionDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  Workflow,
-  WorkflowExecutions,
-  WorkflowVersion
-}
+import org.apache.texera.dao.jooq.generated.tables.pojos.{WorkflowExecutions, WorkflowVersion}
 
 import java.net.URI
-import java.sql.Timestamp
-import java.util.UUID
 
 class ExecutionResultUrisSpec extends DatabaseFlatSpec(cleanupAfterEach = true) {
 
@@ -55,24 +49,11 @@ class ExecutionResultUrisSpec extends DatabaseFlatSpec(cleanupAfterEach = true) 
 
   override protected def onBeforeEach(): Unit = {
 
-    val testUser = new User
-    testUser.setUid(testUserId)
-    testUser.setName("test_user")
-    testUser.setEmail("test@example.com")
-    new UserDao(getDSLContext.configuration()).insert(testUser)
+    new UserDao(getDSLContext.configuration()).insert(newUser("test_user", testUserId))
+    new WorkflowDao(getDSLContext.configuration())
+      .insert(newWorkflow("test_workflow", testWorkflowWid))
 
-    val testWorkflow = new Workflow
-    testWorkflow.setWid(testWorkflowWid)
-    testWorkflow.setName("test_workflow_" + UUID.randomUUID().toString.substring(0, 8))
-    testWorkflow.setContent("{}")
-    testWorkflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    testWorkflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowDao(getDSLContext.configuration()).insert(testWorkflow)
-
-    testVersion = new WorkflowVersion
-    testVersion.setWid(testWorkflowWid)
-    testVersion.setContent("{}")
-    testVersion.setCreationTime(new Timestamp(System.currentTimeMillis()))
+    testVersion = newWorkflowVersion(testWorkflowWid)
     new WorkflowVersionDao(getDSLContext.configuration()).insert(testVersion)
   }
 

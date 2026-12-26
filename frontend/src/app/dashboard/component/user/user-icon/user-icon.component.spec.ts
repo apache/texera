@@ -23,9 +23,7 @@ import { UserIconComponent } from "./user-icon.component";
 import { UserService } from "../../../../common/service/user/user.service";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { StubUserService } from "../../../../common/service/user/stub-user.service";
-import { NzDropDownModule } from "ng-zorro-antd/dropdown";
 import { RouterTestingModule } from "@angular/router/testing";
-import { AboutComponent } from "../../../../hub/component/about/about.component";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { ABOUT } from "../../../../app-routing.constant";
 
@@ -36,12 +34,7 @@ describe("UserIconComponent", () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       providers: [{ provide: UserService, useClass: StubUserService }, ...commonTestProviders],
-      imports: [
-        UserIconComponent,
-        RouterTestingModule.withRoutes([{ path: "home", component: AboutComponent }]),
-        HttpClientTestingModule,
-        NzDropDownModule,
-      ],
+      imports: [UserIconComponent, RouterTestingModule, HttpClientTestingModule],
     }).compileComponents();
   });
 

@@ -375,12 +375,11 @@ class LargeBinaryManagerSpec extends AnyFunSuite with S3StorageTestBase with Bef
   // ========================================
 
   test("baseUriForExecution scopes binaries to the configured bucket and the execution") {
+    // The trailing slash is what keeps execution 4242 and 42421 in separate prefixes.
     assert(
       LargeBinaryManager.baseUriForExecution(4242L) ==
         s"s3://${LargeBinaryManager.DEFAULT_BUCKET}/objects/4242/"
     )
-    // The trailing slash is what keeps execution 4242 and 42421 in separate prefixes.
-    assert(LargeBinaryManager.baseUriForExecution(4242L).endsWith("/"))
     assert(LargeBinaryManager.DEFAULT_BUCKET == "texera-large-binaries")
   }
 

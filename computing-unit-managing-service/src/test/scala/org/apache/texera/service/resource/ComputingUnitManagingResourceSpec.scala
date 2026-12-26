@@ -30,6 +30,7 @@ import org.apache.texera.common.config.EnvironmentalVariable
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.KubernetesConfig.maxNumOfRunningComputingUnitsPerUser
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser}
 import org.apache.texera.dao.jooq.generated.tables.ComputingUnitUserAccess.COMPUTING_UNIT_USER_ACCESS
 import org.apache.texera.dao.jooq.generated.enums.{
   PrivilegeEnum,
@@ -606,19 +607,20 @@ class ComputingUnitManagingResourceSpec extends DatabaseFlatSpec() {
   // Spelled out rather than taken from EnvironmentalVariable, so changing the name the constant
   // holds (the one application.conf reads) fails here.
   private val stateCleanup = "WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS"
+  private val concurrentExecutions = "WEB_SERVER_MAX_CONCURRENT_EXECUTIONS"
 
   "optionalComputingUnitEnv" should "forward every override that is set" in {
-    val set = Map(payloadSize -> "2048", stateCleanup -> "3600")
+    val set = Map(payloadSize -> "2048", stateCleanup -> "3600", concurrentExecutions -> "4")
     ComputingUnitManagingResource.optionalComputingUnitEnv(set.get) shouldBe set
   }
 
   // HOCON refuses " 2048" as an int, and the unit then dies at startup naming nothing.
   it should "trim what it forwards" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => Some(" 2048\n")) shouldBe
-      Map(payloadSize -> "2048", stateCleanup -> "2048")
+      Map(payloadSize -> "2048", stateCleanup -> "2048", concurrentExecutions -> "2048")
   }
 
-  // application.conf defaults both; forwarding "" would override a default with a value HOCON
+  // application.conf defaults each; forwarding "" would override a default with a value HOCON
   // cannot read as an int.
   it should "forward nothing when unset or blank" in {
     ComputingUnitManagingResource.optionalComputingUnitEnv(_ => None) shouldBe empty
@@ -674,15 +676,7 @@ object ComputingUnitManagingResourceSpec {
       role: UserRoleEnum = UserRoleEnum.REGULAR,
       uid: Integer = null,
       avatar: String = null
-  ): User = {
-    val user = new User()
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(email)
-    user.setRole(role)
-    user.setAvatar(avatar)
-    user
-  }
+  ): User = newUser(name, uid, email, role, avatar)
 
   private[resource] def localUnitOwnedBy(
       cuid: Int,
@@ -696,24 +690,11 @@ object ComputingUnitManagingResourceSpec {
       ownerUid: Int,
       unitType: WorkflowComputingUnitTypeEnum,
       name: String = null
-  ): WorkflowComputingUnit = {
-    val unit = new WorkflowComputingUnit()
-    unit.setCuid(cuid)
-    unit.setUid(ownerUid)
-    unit.setName(name)
-    unit.setType(unitType)
-    unit
-  }
+  ): WorkflowComputingUnit = newComputingUnit(name, ownerUid, cuid, unitType)
 
   private[resource] def accessGrant(
       cuid: Integer,
       granteeUid: Integer,
       privilege: PrivilegeEnum
-  ): ComputingUnitUserAccess = {
-    val access = new ComputingUnitUserAccess()
-    access.setCuid(cuid)
-    access.setUid(granteeUid)
-    access.setPrivilege(privilege)
-    access
-  }
+  ): ComputingUnitUserAccess = new ComputingUnitUserAccess(cuid, granteeUid, privilege)
 }

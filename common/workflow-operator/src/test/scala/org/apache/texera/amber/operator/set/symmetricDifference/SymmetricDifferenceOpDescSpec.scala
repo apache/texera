@@ -55,7 +55,7 @@ class SymmetricDifferenceOpDescSpec extends OperatorDescSpec {
     expectJvmExecutor(
       physical,
       "org.apache.texera.amber.operator.set.symmetricDifference.SymmetricDifferenceOpExec"
-    )
+    ) shouldBe empty
     assertDeclaredPorts(op, physical)
     physical.partitionRequirement shouldBe List(Option(HashPartition()), Option(HashPartition()))
   }

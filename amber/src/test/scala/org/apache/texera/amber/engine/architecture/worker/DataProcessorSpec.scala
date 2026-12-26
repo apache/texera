@@ -85,6 +85,8 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     upstreamOpId,
     0
   )
+  private val senderChannel = ChannelIdentity(senderWorkerId, testWorkerId, isControl = false)
+  private val coordinatorChannel = ChannelIdentity(COORDINATOR, testWorkerId, isControl = true)
 
   private val executor = mock[OperatorExecutor]
   private val inputPortId = PortIdentity()
@@ -113,133 +115,119 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
   )
 
-  def mkDataProcessor: DataProcessor = {
-    val dp: DataProcessor = new DataProcessor(
+  /** A data processor that hands what it sends to `handler`. */
+  private def mkDataProcessor(
+      handler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit = outputHandler
+  ): DataProcessor = {
+    val dp = new DataProcessor(
       testWorkerId,
-      outputHandler,
+      handler,
       inputMessageQueue = new LinkedBlockingQueue[DPInputQueueElement]()
     )
     dp.initTimerService(adaptiveBatchingMonitor)
     dp
   }
 
-  "data processor" should "process data messages" in {
-    val dp = mkDataProcessor
-    dp.executor = executor
+  /** A ready data processor with one input and one output port, and no executor yet. */
+  private def processorWithPorts(): DataProcessor = {
+    val dp = mkDataProcessor()
     dp.stateManager.transitTo(READY)
+    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
+    dp.inputGateway.getChannel(senderChannel).setPortId(inputPortId)
+    dp.outputManager.addPort(outputPortId, schema, None)
+    dp
+  }
+
+  /** Links the output port `port` to the worker `receiver`, in batches of one tuple. */
+  private def linkOutput(
+      dp: DataProcessor,
+      port: PortIdentity,
+      receiver: ActorVirtualIdentity
+  ): Unit =
+    dp.outputManager.addPartitionerWithPartitioning(
+      PhysicalLink(testOpId, port, upstreamOpId, inputPortId),
+      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, receiver, isControl = false)))
+    )
+
+  /** Lets the worker send anything, and collects the messages it sends to other actors. */
+  private def captureOutput(): ArrayBuffer[WorkflowFIFOMessage] = {
+    val sent = ArrayBuffer[WorkflowFIFOMessage]()
+    (outputHandler.apply _)
+      .expects(*)
+      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
+        m.foreach(sent += _); ()
+      }
+      .anyNumberOfTimes()
+    sent
+  }
+
+  /** A worker running the mock `executor`, its output port linked downstream, and what it sends. */
+  private def mockWorker(): (DataProcessor, ArrayBuffer[WorkflowFIFOMessage]) = {
+    val dp = processorWithPorts()
+    dp.executor = executor
+    linkOutput(dp, outputPortId, senderWorkerId)
+    (dp, captureOutput())
+  }
+
+  /** Expects the mock `executor` to get each tuple of `batch` and to finish without a state. */
+  private def expectBatchAndFinish(batch: Array[Tuple]): Unit = {
+    batch.foreach { row =>
+      ((tuple: Tuple, input: Int) => executor.processTupleMultiPort(tuple, input)).expects(row, 0)
+    }
+    ((input: Int) => executor.produceStateOnFinish(input)).expects(0).returning(None)
+    ((input: Int) => executor.onFinishMultiPort(input)).expects(0)
+  }
+
+  private def openExecutor(dp: DataProcessor): Unit =
+    dp.processDCM(
+      coordinatorChannel,
+      ControlInvocation(
+        METHOD_OPEN_EXECUTOR,
+        EmptyRequest(),
+        AsyncRPCContext(COORDINATOR, testWorkerId),
+        1
+      )
+    )
+
+  private def drain(dp: DataProcessor): Unit =
+    while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
+      dp.continueDataProcessing()
+    }
+
+  /** The state frames a worker sent. */
+  private def framesSent(sent: ArrayBuffer[WorkflowFIFOMessage]): List[StateFrame] =
+    sent.map(_.payload).collect { case frame: StateFrame => frame }.toList
+
+  "data processor" should "process data messages" in {
+    val dp = processorWithPorts()
+    dp.executor = executor
     (outputHandler.apply _).expects(*).once()
     (executor.open _).expects().once()
-    tuples.foreach { x =>
-      (
-          (
-              tuple: Tuple,
-              input: Int
-          ) => executor.processTupleMultiPort(tuple, input)
-      )
-        .expects(x, 0)
-    }
-    (
-        (
-          input: Int
-        ) => executor.produceStateOnFinish(input)
-    )
-      .expects(0)
-      .returning(None)
-    (
-        (
-          input: Int
-        ) => executor.onFinishMultiPort(input)
-    )
-      .expects(
-        0
-      )
+    expectBatchAndFinish(tuples)
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
     (adaptiveBatchingMonitor.stopAdaptiveBatching _).expects().once()
     (() => executor.getWarnings).expects().returning(Seq.empty)
     (executor.close _).expects().once()
     (outputHandler.apply _).expects(*).anyNumberOfTimes()
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.processDCM(
-      ChannelIdentity(COORDINATOR, testWorkerId, isControl = true),
-      ControlInvocation(
-        METHOD_OPEN_EXECUTOR,
-        EmptyRequest(),
-        AsyncRPCContext(COORDINATOR, testWorkerId),
-        0
-      )
-    )
-    dp.processDataPayload(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      DataFrame(tuples)
-    )
-    while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
-      dp.continueDataProcessing()
-    }
-    dp.processECM(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      endChannelPayload,
-      logManager
-    )
-
-    while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
-      dp.continueDataProcessing()
-    }
+    openExecutor(dp)
+    dp.processDataPayload(senderChannel, DataFrame(tuples))
+    drain(dp)
+    dp.processECM(senderChannel, endChannelPayload, logManager)
+    drain(dp)
   }
 
   "data processor" should "process control messages during data processing" in {
-    val dp = mkDataProcessor
+    val dp = processorWithPorts()
     dp.executor = executor
-    dp.stateManager.transitTo(READY)
     (outputHandler.apply _).expects(*).anyNumberOfTimes()
     (executor.open _).expects().once()
-    tuples.foreach { x =>
-      (
-          (
-              tuple: Tuple,
-              input: Int
-          ) => executor.processTupleMultiPort(tuple, input)
-      )
-        .expects(x, 0)
-    }
-    (
-        (
-          input: Int
-        ) => executor.produceStateOnFinish(input)
-    )
-      .expects(0)
-      .returning(None)
-    (
-        (
-          input: Int
-        ) => executor.onFinishMultiPort(input)
-    )
-      .expects(0)
+    expectBatchAndFinish(tuples)
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.processDCM(
-      ChannelIdentity(COORDINATOR, testWorkerId, isControl = true),
-      ControlInvocation(
-        METHOD_OPEN_EXECUTOR,
-        EmptyRequest(),
-        AsyncRPCContext(COORDINATOR, testWorkerId),
-        0
-      )
-    )
-    dp.processDataPayload(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      DataFrame(tuples)
-    )
+    openExecutor(dp)
+    dp.processDataPayload(senderChannel, DataFrame(tuples))
     while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
       dp.processDCM(
-        ChannelIdentity(COORDINATOR, testWorkerId, isControl = true),
+        coordinatorChannel,
         ControlInvocation(
           METHOD_FLUSH_NETWORK_BUFFER,
           EmptyRequest(),
@@ -252,27 +240,14 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     (adaptiveBatchingMonitor.stopAdaptiveBatching _).expects().once()
     (() => executor.getWarnings).expects().returning(Seq.empty)
     (executor.close _).expects().once()
-    dp.processECM(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      endChannelPayload,
-      logManager
-    )
-    while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
-      dp.continueDataProcessing()
-    }
+    dp.processECM(senderChannel, endChannelPayload, logManager)
+    drain(dp)
   }
 
   "data processor" should "process a state frame and emit the produced state" in {
-    val dp = mkDataProcessor
-    dp.executor = executor
-    dp.stateManager.transitTo(READY)
-    val emitted = scala.collection.mutable.ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(emitted += _); ()
-      }
-      .anyNumberOfTimes()
+    // The link downstream makes emitState observable: the produced state is sent as a
+    // StateFrame, captured via the output handler.
+    val (dp, emitted) = mockWorker()
     val inputState = State(Map("field1" -> 1))
     (
         (
@@ -282,21 +257,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
       .expects(inputState, 0)
       .returning(Some(inputState))
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    // A downstream partitioner makes emitState observable: the produced state is sent
-    // downstream as a StateFrame, captured via the output handler.
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
-    dp.processDataPayload(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      StateFrame(inputState)
-    )
+    dp.processDataPayload(senderChannel, StateFrame(inputState))
     assert(emitted.exists(_.payload.isInstanceOf[StateFrame]))
   }
 
@@ -308,16 +269,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     // the matching LoopEnd's back-jump ("no loop-back state URI configured
     // for LoopStart ''") -- so pin exact envelope equality on the emitted
     // frame, not just that a StateFrame came out.
-    val dp = mkDataProcessor
-    dp.executor = executor
-    dp.stateManager.transitTo(READY)
-    val emitted = scala.collection.mutable.ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(emitted += _); ()
-      }
-      .anyNumberOfTimes()
+    val (dp, emitted) = mockWorker()
     val inputState = State(Map("i" -> 1))
     (
         (
@@ -327,37 +279,21 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
       .expects(inputState, 0)
       .returning(Some(inputState))
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
     dp.processDataPayload(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
+      senderChannel,
       StateFrame(inputState, loopCounter = 2L, loopStartId = "outer-loop")
     )
-    val stateFrames = emitted.map(_.payload).collect { case sf: StateFrame => sf }
+    val stateFrames = framesSent(emitted)
     assert(
-      stateFrames.toList == List(StateFrame(inputState, 2L, "outer-loop")),
+      stateFrames == List(StateFrame(inputState, 2L, "outer-loop")),
       s"envelope must ride through unchanged, got: $stateFrames"
     )
   }
 
   "data processor" should "not emit when processState yields None" in {
-    val dp = mkDataProcessor
-    dp.executor = executor
-    dp.stateManager.transitTo(READY)
-    val emitted = scala.collection.mutable.ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(emitted += _); ()
-      }
-      .anyNumberOfTimes()
+    // The output port is linked as in the emit test; because processState returns None,
+    // no StateFrame must be emitted.
+    val (dp, emitted) = mockWorker()
     val inputState = State(Map("field1" -> 2))
     (
         (
@@ -367,21 +303,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
       .expects(inputState, 0)
       .returning(None)
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    // Same downstream partitioner as the emit test; because processState returns None,
-    // no StateFrame must be emitted.
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
-    dp.processDataPayload(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      StateFrame(inputState)
-    )
+    dp.processDataPayload(senderChannel, StateFrame(inputState))
     assert(!emitted.exists(_.payload.isInstanceOf[StateFrame]))
   }
 
@@ -389,16 +311,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     // Body operators send their loop's state on: a processState that returns None for a state
     // stamped with its Loop Start still has that state sent on unchanged, at the depth it arrived
     // at. A state without the stamp is not sent on.
-    val dp = mkDataProcessor
-    dp.executor = executor
-    dp.stateManager.transitTo(READY)
-    val emitted = ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(emitted += _); ()
-      }
-      .anyNumberOfTimes()
+    val (dp, emitted) = mockWorker()
     val loopState = State(Map("i" -> 0L))
     val ownState = State(Map("score" -> 1L))
     ((state: State, port: Int) => executor.processState(state, port))
@@ -407,46 +320,22 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     ((state: State, port: Int) => executor.processState(state, port))
       .expects(ownState, 0)
       .returning(None)
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway.getChannel(senderChannel).setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
     dp.processDataPayload(senderChannel, StateFrame(loopState, 1L, "loop"))
     dp.processDataPayload(senderChannel, StateFrame(ownState))
 
-    val forwarded = emitted.map(_.payload).collect { case frame: StateFrame => frame }.toList
-    assert(forwarded == List(StateFrame(loopState, 1L, "loop")))
+    assert(framesSent(emitted) == List(StateFrame(loopState, 1L, "loop")))
     assert(!dp.pauseManager.isPaused)
   }
 
   "data processor" should "send nothing on for a loop's state whose processState throws" in {
     // A processState that throws hands nothing back: the error is reported, the worker pauses, and
     // the loop's state it got is not sent on.
-    val dp = mkDataProcessor
-    dp.executor = executor
-    dp.stateManager.transitTo(READY)
-    val emitted = ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(emitted += _); ()
-      }
-      .anyNumberOfTimes()
+    val (dp, emitted) = mockWorker()
     val loopState = State(Map("i" -> 0L))
     val error = new RuntimeException("boom on a loop's state")
     ((state: State, port: Int) => executor.processState(state, port))
       .expects(loopState, 0)
       .throwing(error)
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway.getChannel(senderChannel).setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
     dp.processDataPayload(senderChannel, StateFrame(loopState, 1L, "loop"))
     dp.outputManager.flush()
 
@@ -456,9 +345,8 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   }
 
   "data processor" should "handle an exception thrown while processing a state frame" in {
-    val dp = mkDataProcessor
+    val dp = processorWithPorts()
     dp.executor = executor
-    dp.stateManager.transitTo(READY)
     (outputHandler.apply _).expects(*).anyNumberOfTimes()
     val inputState = State(Map("field1" -> 3))
     (
@@ -469,25 +357,16 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
       .expects(inputState, 0)
       .throwing(new RuntimeException("boom on state"))
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
     noException should be thrownBy {
-      dp.processDataPayload(
-        ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-        StateFrame(inputState)
-      )
+      dp.processDataPayload(senderChannel, StateFrame(inputState))
     }
     // handleExecutorException must engage an operator-logic pause.
     dp.pauseManager.isPaused shouldBe true
   }
 
   "data processor" should "handle an exception thrown while processing an input tuple" in {
-    val dp = mkDataProcessor
+    val dp = processorWithPorts()
     dp.executor = executor
-    dp.stateManager.transitTo(READY)
     (outputHandler.apply _).expects(*).anyNumberOfTimes()
     (
         (
@@ -498,16 +377,8 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
       .expects(tuples.head, 0)
       .throwing(new RuntimeException("boom on tuple"))
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
     noException should be thrownBy {
-      dp.processDataPayload(
-        ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-        DataFrame(Array(tuples.head))
-      )
+      dp.processDataPayload(senderChannel, DataFrame(Array(tuples.head)))
     }
     // handleExecutorException must engage an operator-logic pause.
     dp.pauseManager.isPaused shouldBe true
@@ -516,9 +387,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   // ---------------------------------------------------------------------------
   // An operator whose setting refers to a loop variable
   // ---------------------------------------------------------------------------
-
-  private val senderChannel = ChannelIdentity(senderWorkerId, testWorkerId, isControl = false)
-  private val coordinatorChannel = ChannelIdentity(COORDINATOR, testWorkerId, isControl = true)
 
   private val startChannelPayload = EmbeddedControlMessage(
     EmbeddedControlMessageIdentity("StartChannel"),
@@ -542,23 +410,10 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   private def initializedWith(
       descString: String
   ): (DataProcessor, LoopLimitExec, ArrayBuffer[WorkflowFIFOMessage]) = {
-    val dp = mkDataProcessor
-    val sent = ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(sent += _); ()
-      }
-      .anyNumberOfTimes()
+    val dp = processorWithPorts()
+    val sent = captureOutput()
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
-    dp.stateManager.transitTo(READY)
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway.getChannel(senderChannel).setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
+    linkOutput(dp, outputPortId, senderWorkerId)
     dp.processDCM(
       coordinatorChannel,
       ControlInvocation(
@@ -577,24 +432,8 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     (dp, dp.executor.asInstanceOf[LoopLimitExec], sent)
   }
 
-  private def openExecutor(dp: DataProcessor): Unit =
-    dp.processDCM(
-      coordinatorChannel,
-      ControlInvocation(
-        METHOD_OPEN_EXECUTOR,
-        EmptyRequest(),
-        AsyncRPCContext(COORDINATOR, testWorkerId),
-        1
-      )
-    )
-
-  private def drain(dp: DataProcessor): Unit =
-    while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
-      dp.continueDataProcessing()
-    }
-
   private def statesSent(sent: ArrayBuffer[WorkflowFIFOMessage]): List[State] =
-    sent.map(_.payload).collect { case frame: StateFrame => frame.frame }.toList
+    framesSent(sent).map(_.frame)
 
   private def tuplesSent(sent: ArrayBuffer[WorkflowFIFOMessage]): List[Tuple] =
     sent.map(_.payload).collect { case DataFrame(frame) => frame.toList }.flatten.toList
@@ -691,32 +530,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   // no name new to its input port is a copy and is dropped. A body operator sends its loop's state on
   // with the names its processState adds, and fails when processState changes one.
   // ---------------------------------------------------------------------------
-
-  /** A worker running the mock `executor`, with one input and one output port, and what it sends. */
-  private def mockWorker(): (DataProcessor, ArrayBuffer[WorkflowFIFOMessage]) = {
-    val dp = mkDataProcessor
-    dp.executor = executor
-    dp.stateManager.transitTo(READY)
-    val sent = ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(sent += _); ()
-      }
-      .anyNumberOfTimes()
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway.getChannel(senderChannel).setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
-    (dp, sent)
-  }
-
-  /** The state frames a worker sent. */
-  private def framesSent(sent: ArrayBuffer[WorkflowFIFOMessage]): List[StateFrame] =
-    sent.map(_.payload).collect { case frame: StateFrame => frame }.toList
 
   /** The console title of the error for loop variable `name` getting two values in one iteration. */
   private def conflict(name: String, earlier: Any, later: Any): String =
@@ -943,13 +756,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
       exec: OperatorExecutor
   ): DataProcessor = {
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
-    val dp = new DataProcessor(
-      testWorkerId,
-      (message: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        message.foreach(sent += _),
-      inputMessageQueue = new LinkedBlockingQueue[DPInputQueueElement]()
-    )
-    dp.initTimerService(adaptiveBatchingMonitor)
+    val dp = mkDataProcessor(_.foreach(sent += _))
     dp.stateManager.transitTo(READY)
     dp.executor = exec
     for (
@@ -967,10 +774,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
       (port, receiver) <- List(PortIdentity() -> falseReceiver, PortIdentity(1) -> trueReceiver)
     ) {
       dp.outputManager.addPort(port, schema, None)
-      dp.outputManager.addPartitionerWithPartitioning(
-        PhysicalLink(testOpId, port, upstreamOpId, inputPortId),
-        OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, receiver, isControl = false)))
-      )
+      linkOutput(dp, port, receiver)
     }
 
   /** The tuples a worker sent, each with the receiver it went to. */
@@ -996,28 +800,11 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     // output port, and its data port gets it again and then the tuples. A worker running the
     // built-in If takes the route it sets, sends the tuples to the True port, and sends the state
     // on once to each port's receiver.
-    (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
-    val addingSent = ArrayBuffer[WorkflowFIFOMessage]()
-    val adding = new DataProcessor(
-      testWorkerId,
-      (message: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        message.foreach(addingSent += _),
-      inputMessageQueue = new LinkedBlockingQueue[DPInputQueueElement]()
-    )
-    adding.initTimerService(adaptiveBatchingMonitor)
-    adding.stateManager.transitTo(READY)
-    adding.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    adding.inputGateway.getChannel(senderChannel).setPortId(inputPortId)
-    adding.executor = executor
+    val (adding, addingSent) = mockWorker()
     val loopState = State(Map("i" -> 0L))
     ((state: State, port: Int) => executor.processState(state, port))
       .expects(loopState, 0)
       .returning(Some(State(Map("even" -> true))))
-    adding.outputManager.addPort(outputPortId, schema, None)
-    adding.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
     adding.processDataPayload(senderChannel, StateFrame(loopState, 0L, "loop"))
     val toIf = framesSent(addingSent)
     assert(toIf == List(StateFrame(State(Map("i" -> 0L, "even" -> true)), 0L, "loop")))
@@ -1110,10 +897,7 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     dp.processDataPayload(conditionChannel, StateFrame(loopState, 0L, "loop"))
     assert(sent.isEmpty)
     dp.outputManager.addPort(outputPortId, schema, None)
-    dp.outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(testOpId, outputPortId, upstreamOpId, inputPortId),
-      OneToOnePartitioning(1, Seq(ChannelIdentity(testWorkerId, senderWorkerId, isControl = false)))
-    )
+    linkOutput(dp, outputPortId, senderWorkerId)
     dp.processDataPayload(dataChannel, StateFrame(loopState, 0L, "loop"))
     dp.outputManager.flush()
 
@@ -1182,16 +966,10 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   }
 
   "data processor" should "handle an exception thrown while advancing the output iterator" in {
-    val dp = mkDataProcessor
+    val dp = processorWithPorts()
     dp.executor = executor
-    dp.stateManager.transitTo(READY)
     (outputHandler.apply _).expects(*).anyNumberOfTimes()
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
     // Poison the output iterator: hasNext is true so continueDataProcessing routes
     // into outputOneTuple, but next() throws to exercise the catch branch.
     dp.outputManager.outputIterator.setTupleOutput(
@@ -1211,71 +989,21 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
   }
 
   "data processor" should "emit executor warnings as PRINT console messages at finalize without pausing" in {
-    val dp = mkDataProcessor
+    val dp = processorWithPorts()
     dp.executor = executor
-    dp.stateManager.transitTo(READY)
-    val emitted = scala.collection.mutable.ArrayBuffer[WorkflowFIFOMessage]()
-    (outputHandler.apply _)
-      .expects(*)
-      .onCall { (m: Either[MainThreadDelegateMessage, WorkflowFIFOMessage]) =>
-        m.foreach(emitted += _); ()
-      }
-      .anyNumberOfTimes()
+    val emitted = captureOutput()
     (executor.open _).expects().once()
-    (
-        (
-            tuple: Tuple,
-            input: Int
-        ) => executor.processTupleMultiPort(tuple, input)
-    )
-      .expects(tuples.head, 0)
-    (
-        (
-          input: Int
-        ) => executor.produceStateOnFinish(input)
-    )
-      .expects(0)
-      .returning(None)
-    (
-        (
-          input: Int
-        ) => executor.onFinishMultiPort(input)
-    )
-      .expects(0)
+    expectBatchAndFinish(Array(tuples.head))
     val warningText = "WARNING: skipped row 3 - value 'oops' cannot be read as INTEGER"
     (() => executor.getWarnings).expects().returning(Seq(warningText))
     (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
     (adaptiveBatchingMonitor.stopAdaptiveBatching _).expects().once()
     (executor.close _).expects().once()
-    dp.inputManager.addPort(inputPortId, schema, List.empty, List.empty)
-    dp.inputGateway
-      .getChannel(ChannelIdentity(senderWorkerId, testWorkerId, isControl = false))
-      .setPortId(inputPortId)
-    dp.outputManager.addPort(outputPortId, schema, None)
-    dp.processDCM(
-      ChannelIdentity(COORDINATOR, testWorkerId, isControl = true),
-      ControlInvocation(
-        METHOD_OPEN_EXECUTOR,
-        EmptyRequest(),
-        AsyncRPCContext(COORDINATOR, testWorkerId),
-        0
-      )
-    )
-    dp.processDataPayload(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      DataFrame(Array(tuples.head))
-    )
-    while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
-      dp.continueDataProcessing()
-    }
-    dp.processECM(
-      ChannelIdentity(senderWorkerId, testWorkerId, isControl = false),
-      endChannelPayload,
-      logManager
-    )
-    while (dp.inputManager.hasUnfinishedInput || dp.outputManager.hasUnfinishedOutput) {
-      dp.continueDataProcessing()
-    }
+    openExecutor(dp)
+    dp.processDataPayload(senderChannel, DataFrame(Array(tuples.head)))
+    drain(dp)
+    dp.processECM(senderChannel, endChannelPayload, logManager)
+    drain(dp)
 
     // The warning must reach the coordinator as a PRINT console message carrying the
     // executor's warning line as its title, and it must not pause the run.

@@ -42,7 +42,6 @@ class SleepOpDescSpec extends OperatorDescSpec {
     // sleep path serially so the delay is observable as a back-pressure
     // signal upstream. The descriptor pins both flags explicitly.
     val op = new SleepOpDesc
-    op.sleepTime = 5
     val physical = op.getPhysicalOp(workflowId, executionId)
     physical.parallelizable shouldBe false
     physical.suggestedWorkerNum shouldBe Some(1)
@@ -54,7 +53,6 @@ class SleepOpDescSpec extends OperatorDescSpec {
     // Pattern-match on OpExecWithClassName instead of substring-matching the
     // toString output, which is brittle to scalapb formatting changes.
     val op = new SleepOpDesc
-    op.sleepTime = 1
     val physical = op.getPhysicalOp(workflowId, executionId)
     expectJvmExecutor(
       physical,
@@ -64,7 +62,6 @@ class SleepOpDescSpec extends OperatorDescSpec {
 
   it should "carry forward the operatorInfo input/output ports onto the PhysicalOp" in {
     val op = new SleepOpDesc
-    op.sleepTime = 1
     val physical = op.getPhysicalOp(workflowId, executionId)
     physical.inputPorts.size shouldBe op.operatorInfo.inputPorts.size
     physical.outputPorts.size shouldBe op.operatorInfo.outputPorts.size

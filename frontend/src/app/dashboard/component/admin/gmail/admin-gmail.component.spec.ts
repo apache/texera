@@ -54,7 +54,6 @@ describe("AdminGmailComponent", () => {
 
   afterEach(() => {
     fixture?.destroy();
-    document.querySelectorAll(".cdk-overlay-container").forEach(c => (c.innerHTML = ""));
     vi.restoreAllMocks();
   });
 
