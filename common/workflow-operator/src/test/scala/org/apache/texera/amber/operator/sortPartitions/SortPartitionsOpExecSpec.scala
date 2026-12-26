@@ -29,16 +29,7 @@ class SortPartitionsOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     .add(new Attribute("field2", AttributeType.INTEGER))
     .add(new Attribute("field3", AttributeType.BOOLEAN))
 
-  val tuple: Int => Tuple = i =>
-    Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), "hello")
-      .add(new Attribute("field2", AttributeType.INTEGER), i)
-      .add(
-        new Attribute("field3", AttributeType.BOOLEAN),
-        true
-      )
-      .build()
+  val tuple: Int => Tuple = i => Tuple(tupleSchema, Array[Any]("hello", i, true))
 
   val opDesc: SortPartitionsOpDesc = new SortPartitionsOpDesc()
   opDesc.sortAttributeName = "field2"

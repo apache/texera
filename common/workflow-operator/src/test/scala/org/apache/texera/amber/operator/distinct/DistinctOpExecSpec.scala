@@ -28,27 +28,9 @@ class DistinctOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     .add(new Attribute("field2", AttributeType.INTEGER))
     .add(new Attribute("field3", AttributeType.BOOLEAN))
 
-  val tuple: () => Tuple = () =>
-    Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), "hello")
-      .add(new Attribute("field2", AttributeType.INTEGER), 1)
-      .add(
-        new Attribute("field3", AttributeType.BOOLEAN),
-        true
-      )
-      .build()
+  val tuple: () => Tuple = () => Tuple(tupleSchema, Array[Any]("hello", 1, true))
 
-  val tuple2: () => Tuple = () =>
-    Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), "hello")
-      .add(new Attribute("field2", AttributeType.INTEGER), 2)
-      .add(
-        new Attribute("field3", AttributeType.BOOLEAN),
-        false
-      )
-      .build()
+  val tuple2: () => Tuple = () => Tuple(tupleSchema, Array[Any]("hello", 2, false))
 
   var opExec: DistinctOpExec = _
   before {

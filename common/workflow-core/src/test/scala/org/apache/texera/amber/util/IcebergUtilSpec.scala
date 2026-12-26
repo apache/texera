@@ -71,7 +71,7 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
     * against `expected` in order, then converts the record back to the same tuple.
     */
   private def verifyTupleRecordRoundTrip(fields: Array[Any], expected: Any*): Unit = {
-    val tuple = Tuple.builder(texeraSchema).addSequentially(fields).build()
+    val tuple = Tuple(texeraSchema, fields)
     val record = IcebergUtil.toGenericRecord(toIcebergSchema(tuple.schema), tuple)
     assert(expected.size == texeraSchema.getAttributes.size)
     expected.zipWithIndex.foreach {
@@ -169,7 +169,7 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
       val schema = Schema().add("ts", AttributeType.TIMESTAMP)
       Seq("1600-06-15 08:30:00", "1677-09-21 00:00:00").foreach { text =>
         val ts = Timestamp.valueOf(text)
-        val tuple = Tuple.builder(schema).addSequentially(Array(ts)).build()
+        val tuple = Tuple(schema, Array[Any](ts))
         val record = IcebergUtil.toGenericRecord(toIcebergSchema(schema), tuple)
         assert(record.getField("ts") == ts.toLocalDateTime)
         assert(IcebergUtil.fromRecord(record, schema) == tuple)
@@ -281,10 +281,7 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
       .add("id", AttributeType.INTEGER)
       .add("large_data", AttributeType.LARGE_BINARY)
 
-    val tuple = Tuple
-      .builder(schema)
-      .addSequentially(Array(Int.box(42), new LargeBinary("s3://bucket/object/key.data")))
-      .build()
+    val tuple = Tuple(schema, Array[Any](42, new LargeBinary("s3://bucket/object/key.data")))
 
     val record = IcebergUtil.toGenericRecord(toIcebergSchema(schema), tuple)
 
@@ -306,7 +303,7 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
   it should "handle null LARGE_BINARY values correctly" in {
     val schema = Schema().add("data", AttributeType.LARGE_BINARY)
 
-    val tupleWithNull = Tuple.builder(schema).addSequentially(Array(null)).build()
+    val tupleWithNull = Tuple(schema, Array[Any](null))
     val record = IcebergUtil.toGenericRecord(toIcebergSchema(schema), tupleWithNull)
 
     assert(record.getField("data__texera_large_binary_ptr") == null)
@@ -320,17 +317,8 @@ class IcebergUtilSpec extends AnyFlatSpec with MockFactory {
       .add("string_field", AttributeType.STRING)
       .add("large_binary_2", AttributeType.LARGE_BINARY)
 
-    val tuple = Tuple
-      .builder(schema)
-      .addSequentially(
-        Array(
-          Int.box(123),
-          new LargeBinary("s3://bucket1/file1.dat"),
-          "normal string",
-          null // null LARGE_BINARY
-        )
-      )
-      .build()
+    val largeBinary = new LargeBinary("s3://bucket1/file1.dat")
+    val tuple = Tuple(schema, Array[Any](123, largeBinary, "normal string", null))
 
     val record = IcebergUtil.toGenericRecord(toIcebergSchema(schema), tuple)
 

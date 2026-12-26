@@ -81,14 +81,8 @@ object IcebergDocumentTestSupport {
       timestampVal: Timestamp,
       binaryVal: Array[Byte]
   ): Tuple =
-    Tuple
-      .builder(allTypesSchema)
-      .add("col-string", AttributeType.STRING, strVal)
-      .add("col-int", AttributeType.INTEGER, intVal)
-      .add("col-bool", AttributeType.BOOLEAN, boolVal)
-      .add("col-long", AttributeType.LONG, longVal)
-      .add("col-double", AttributeType.DOUBLE, doubleVal)
-      .add("col-timestamp", AttributeType.TIMESTAMP, timestampVal)
-      .add("col-binary", AttributeType.BINARY, binaryVal)
-      .build()
+    Tuple(
+      allTypesSchema,
+      Array[Any](strVal, intVal, boolVal, longVal, doubleVal, timestampVal, binaryVal)
+    )
 }

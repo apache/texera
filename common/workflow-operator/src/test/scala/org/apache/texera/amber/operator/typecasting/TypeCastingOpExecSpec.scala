@@ -45,19 +45,7 @@ class TypeCastingOpExecSpec extends AnyFlatSpec {
 
   val opDesc: TypeCastingOpDesc = new TypeCastingOpDesc()
   opDesc.typeCastingUnits = castingUnits
-  val tuple: Tuple = Tuple
-    .builder(tupleSchema)
-    .add(new Attribute("field1", AttributeType.STRING), "hello")
-    .add(new Attribute("field2", AttributeType.INTEGER), 1)
-    .add(
-      new Attribute("field3", AttributeType.BOOLEAN),
-      true
-    )
-    .add(
-      new Attribute("field4", AttributeType.LONG),
-      3L
-    )
-    .build()
+  val tuple: Tuple = Tuple(tupleSchema, Array[Any]("hello", 1, true, 3L))
 
   it should "open" in {
 

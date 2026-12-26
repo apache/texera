@@ -19,17 +19,12 @@
 
 package org.apache.texera.amber.operator.limit
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.tuple.Tuple
+import org.apache.texera.amber.testsupport.IntTuples
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
-class LimitOpExecSpec extends AnyFlatSpec {
-
-  private val schema: Schema =
-    Schema().add(new Attribute("v", AttributeType.INTEGER))
-
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(new Attribute("v", AttributeType.INTEGER), Integer.valueOf(v)).build()
+class LimitOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // LogicalOp is registered for polymorphic Jackson deserialization via the
   // `operatorType` discriminator, so a hand-rolled `{"limit":N}` string would

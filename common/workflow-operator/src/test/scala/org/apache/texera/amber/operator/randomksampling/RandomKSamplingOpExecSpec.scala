@@ -19,20 +19,15 @@
 
 package org.apache.texera.amber.operator.randomksampling
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.testsupport.IntTuples
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
-class RandomKSamplingOpExecSpec extends AnyFlatSpec {
+class RandomKSamplingOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // ---------------------------------------------------------------------------
   // Fixture builders
   // ---------------------------------------------------------------------------
-
-  private val attr = new Attribute("v", AttributeType.INTEGER)
-  private val schema: Schema = Schema().add(attr)
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(attr, Integer.valueOf(v)).build()
 
   private def descJson(percentage: Int): String = {
     val desc = new RandomKSamplingOpDesc

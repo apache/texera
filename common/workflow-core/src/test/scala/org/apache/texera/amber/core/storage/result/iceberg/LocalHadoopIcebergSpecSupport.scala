@@ -95,10 +95,7 @@ private[iceberg] trait LocalHadoopIcebergSpecSupport extends AnyFlatSpec with Be
     IcebergUtil.loadTableMetadata(catalog, tableNamespace, tableName).get
 
   protected def tuple(id: Int): Tuple =
-    Tuple
-      .builder(amberSchema)
-      .addSequentially(Array(Int.box(id), s"name-$id"))
-      .build()
+    Tuple(amberSchema, Array[Any](id, s"name-$id"))
 
   protected def readTuples(tableName: String): List[Tuple] = {
     val records = IcebergGenerics.read(loadTable(tableName)).build()

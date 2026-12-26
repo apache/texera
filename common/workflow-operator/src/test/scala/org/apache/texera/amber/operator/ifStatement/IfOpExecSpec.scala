@@ -20,18 +20,12 @@
 package org.apache.texera.amber.operator.ifStatement
 
 import org.apache.texera.amber.core.state.State
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
 import org.apache.texera.amber.core.workflow.PortIdentity
+import org.apache.texera.amber.testsupport.IntTuples
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
-class IfOpExecSpec extends AnyFlatSpec {
-
-  private val schema: Schema =
-    Schema().add(new Attribute("v", AttributeType.INTEGER))
-
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(new Attribute("v", AttributeType.INTEGER), Integer.valueOf(v)).build()
+class IfOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // The IfOpDesc requires polymorphic Jackson (operatorType discriminator),
   // so build a real instance and serialize it.

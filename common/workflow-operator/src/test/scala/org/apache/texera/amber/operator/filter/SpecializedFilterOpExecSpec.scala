@@ -31,12 +31,7 @@ class SpecializedFilterOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     AttributeType
       .values()
       .map(attributeType =>
-        Tuple
-          .builder(
-            Schema().add(new Attribute(attributeType.name(), attributeType))
-          )
-          .add(new Attribute(attributeType.name(), attributeType), null)
-          .build()
+        Tuple(Schema().add(new Attribute(attributeType.name(), attributeType)), Array[Any](null))
       )
 
   val tupleSchema: Schema = Schema()
@@ -45,21 +40,9 @@ class SpecializedFilterOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     .add(new Attribute("bool", AttributeType.BOOLEAN))
     .add(new Attribute("long", AttributeType.LONG))
 
-  val allNullTuple: Tuple = Tuple
-    .builder(tupleSchema)
-    .add(new Attribute("string", AttributeType.STRING), null)
-    .add(new Attribute("int", AttributeType.INTEGER), null)
-    .add(new Attribute("bool", AttributeType.BOOLEAN), null)
-    .add(new Attribute("long", AttributeType.LONG), null)
-    .build()
+  val allNullTuple: Tuple = Tuple(tupleSchema, Array[Any](null, null, null, null))
 
-  val nonNullTuple: Tuple = Tuple
-    .builder(tupleSchema)
-    .add(new Attribute("string", AttributeType.STRING), "hello")
-    .add(new Attribute("int", AttributeType.INTEGER), 0)
-    .add(new Attribute("bool", AttributeType.BOOLEAN), false)
-    .add(new Attribute("long", AttributeType.LONG), Long.MaxValue)
-    .build()
+  val nonNullTuple: Tuple = Tuple(tupleSchema, Array[Any]("hello", 0, false, Long.MaxValue))
 
   it should "open and close" in {
     opDesc.predicates = List()

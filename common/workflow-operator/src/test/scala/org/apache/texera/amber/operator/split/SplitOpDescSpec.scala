@@ -19,15 +19,12 @@
 
 package org.apache.texera.amber.operator.split
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
+import org.apache.texera.amber.testsupport.IntTuples
 
-class SplitOpDescSpec extends OperatorDescSpec {
-
-  private val schema: Schema =
-    Schema().add(new Attribute("v", AttributeType.INTEGER))
+class SplitOpDescSpec extends OperatorDescSpec with IntTuples {
 
   // ---------------------------------------------------------------------------
   // operatorInfo

@@ -85,13 +85,7 @@ class ReservoirSamplingOpDescSpec extends AnyFlatSpec with Matchers {
     val exec = new ReservoirSamplingOpExec(objectMapper.writeValueAsString(d), 0, 1)
     exec.open()
     ids.foreach { id =>
-      exec.processTuple(
-        Tuple
-          .builder(schema)
-          .add(new Attribute("id", AttributeType.INTEGER), Integer.valueOf(id))
-          .build(),
-        0
-      )
+      exec.processTuple(Tuple(schema, Array[Any](id)), 0)
     }
     exec.onFinish(0).map(_.asInstanceOf[Tuple].getField[Integer]("id").intValue).toList
   }

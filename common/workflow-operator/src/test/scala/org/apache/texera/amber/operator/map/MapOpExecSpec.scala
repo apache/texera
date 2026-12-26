@@ -20,17 +20,10 @@
 package org.apache.texera.amber.operator.map
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.testsupport.IntTuples
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MapOpExecSpec extends AnyFlatSpec {
-
-  private val vAttr = new Attribute("v", AttributeType.INTEGER)
-  private val schema: Schema = Schema().add(vAttr)
-
-  // Use the schema's Attribute when adding fields so the helper stays
-  // consistent with the schema under test.
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(schema.getAttribute("v"), Integer.valueOf(v)).build()
+class MapOpExecSpec extends AnyFlatSpec with IntTuples {
 
   private class TestMap extends MapOpExec
 
@@ -74,10 +67,7 @@ class MapOpExecSpec extends AnyFlatSpec {
       Schema().add(new Attribute("name", AttributeType.STRING))
     val exec = new TestMap()
     exec.setMapFunc { (t: Tuple) =>
-      Tuple
-        .builder(outSchema)
-        .add(outSchema.getAttribute("name"), s"v=${t.getField[Int]("v")}")
-        .build()
+      Tuple(outSchema, Array[Any](s"v=${t.getField[Int]("v")}"))
     }
     val out = exec.processTuple(tuple(7), 0).toList
     assert(out.size == 1)

@@ -34,9 +34,7 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
 
   private def tupleOf(fields: (String, AttributeType, Any)*): Tuple = {
     val schema = schemaOf(fields.map { case (n, t, _) => n -> t }: _*)
-    fields
-      .foldLeft(Tuple.builder(schema)) { case (b, (n, t, v)) => b.add(n, t, v) }
-      .build()
+    Tuple(schema, fields.map(_._3).toArray)
   }
 
   private def singleFieldJson(
@@ -361,16 +359,10 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
     </html>"""
 
     // Test case 1: With a simple long string
-    val tuple1 = Tuple
-      .builder(schema)
-      .add("longStringCol", AttributeType.STRING, longString)
-      .build()
+    val tuple1 = Tuple(schema, Array[Any](longString))
 
     // Test case 2: With HTML visualization content
-    val tuple2 = Tuple
-      .builder(schema)
-      .add("longStringCol", AttributeType.STRING, htmlVisualizationString)
-      .build()
+    val tuple2 = Tuple(schema, Array[Any](htmlVisualizationString))
 
     // When isVisualization is false (default)
     val resultsDefault = TupleUtils.convertTuplesToJson(List(tuple1, tuple2))
@@ -440,10 +432,10 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
 
     // Create a collection with both short and long strings
     val tuples = List(
-      Tuple.builder(schema).add("value", AttributeType.STRING, "short").build(),
-      Tuple.builder(schema).add("value", AttributeType.STRING, "a" * 150).build(),
-      Tuple.builder(schema).add("value", AttributeType.STRING, "medium length").build(),
-      Tuple.builder(schema).add("value", AttributeType.STRING, "b" * 200).build()
+      Tuple(schema, Array[Any]("short")),
+      Tuple(schema, Array[Any]("a" * 150)),
+      Tuple(schema, Array[Any]("medium length")),
+      Tuple(schema, Array[Any]("b" * 200))
     )
 
     // Test with visualization flag true

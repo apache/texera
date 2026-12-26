@@ -19,16 +19,11 @@
 
 package org.apache.texera.amber.operator.flatmap
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple, TupleLike}
+import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
+import org.apache.texera.amber.testsupport.IntTuples
 import org.scalatest.flatspec.AnyFlatSpec
 
-class FlatMapOpExecSpec extends AnyFlatSpec {
-
-  private val schema: Schema =
-    Schema().add(new Attribute("v", AttributeType.INTEGER))
-
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(new Attribute("v", AttributeType.INTEGER), Integer.valueOf(v)).build()
+class FlatMapOpExecSpec extends AnyFlatSpec with IntTuples {
 
   "FlatMapOpExec.processTuple" should "delegate to the configured flatMapFunc" in {
     val exec = new FlatMapOpExec()
