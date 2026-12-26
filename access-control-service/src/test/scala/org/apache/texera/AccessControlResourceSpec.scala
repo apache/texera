@@ -132,11 +132,9 @@ class AccessControlResourceSpec
     // Grant testUser1 WRITE access to every test computing unit so the routing
     // logic (not the access check) is what each routing test exercises.
     Seq(testCU, testCUNoUri, testCUBlankUri).foreach { cu =>
-      val cuAccess = new ComputingUnitUserAccess()
-      cuAccess.setUid(testUser1.getUid)
-      cuAccess.setCuid(cu.getCuid)
-      cuAccess.setPrivilege(PrivilegeEnum.WRITE)
-      computingUnitOfUserDao.insert(cuAccess)
+      computingUnitOfUserDao.insert(
+        new ComputingUnitUserAccess(cu.getCuid, testUser1.getUid, PrivilegeEnum.WRITE)
+      )
     }
 
     computingUnitOfUserDao.insert(

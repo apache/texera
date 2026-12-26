@@ -45,7 +45,6 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   WorkflowExecutions,
   WorkflowVersion
 }
-import org.apache.texera.service.resource.ComputingUnitManagingResourceSpec.testUser
 import org.apache.texera.service.util.KubernetesClient
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.Mockito.{doThrow, mock, never, verify, verifyNoInteractions}
@@ -74,14 +73,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     workflowComputingUnitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
     workflowExecutionsDao = new WorkflowExecutionsDao(getDSLContext.configuration())
 
-    userDao.insert(
-      testUser(
-        "idle-cu-owner",
-        s"idle-cu-${UUID.randomUUID()}@example.com",
-        role = null,
-        uid = testUserId
-      )
-    )
+    userDao.insert(newUser("idle-cu-owner", testUserId))
 
     workflowDao.insert(newWorkflow("idle-cu-workflow", testWorkflowId))
     testVersion = newWorkflowVersion(testWorkflowId)
