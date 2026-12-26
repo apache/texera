@@ -17,15 +17,75 @@
  * under the License.
  */
 
-import { screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { openApp, withBase } from "@/testing/open-app";
+import { act, screen, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
+import { apiRequests, fakeApi, fakeFetch } from "@/testing/fake-api";
+import { openApp } from "@/testing/open-app";
+import { signIn } from "@/testing/sign-in";
 
-describe("NotFoundPage", () => {
-  it.each(["/no-such-page", "/no/such/page"])("renders 404 message for %s", async route => {
-    openApp(route);
+const sentPaths = () => apiRequests().map(request => request.path);
 
-    expect(await screen.findByText("This page does not exist.")).toBeVisible();
-    expect(screen.getByRole("link", { name: "start page" })).toHaveAttribute("href", withBase("/"));
+const startPageText = "Welcome to the experimental React UI.";
+
+const favicon = () => document.querySelector("link[rel=icon]");
+
+describe("the root route", () => {
+  it("shows a page only once the configuration has been loaded", async () => {
+    signIn();
+    let answerGuiConfig = () => {};
+    const guiConfigAnswered = new Promise<void>(resolve => {
+      answerGuiConfig = resolve;
+    });
+    vi.stubGlobal("fetch", async (address: string, init?: RequestInit) => {
+      if (address === "/api/config/gui") await guiConfigAnswered;
+      return fakeFetch(address, init);
+    });
+    openApp("/");
+
+    await waitFor(() => expect(sentPaths()).toContain("/config/settings/public"));
+    expect(screen.queryByText(startPageText)).not.toBeInTheDocument();
+
+    answerGuiConfig();
+
+    expect(await screen.findByText(startPageText)).toBeVisible();
+  });
+
+  it("gives the page the favicon of the public settings", async () => {
+    openApp("/");
+
+    await screen.findByText(startPageText);
+    expect(favicon()).toHaveAttribute("href", `${window.location.origin}/assets/logos/favicon-32x32.png`);
+  });
+
+  it("gives the page no icon when no favicon is set", async () => {
+    fakeApi({ "GET /config/settings/public": { favicon: "" } });
+    openApp("/");
+
+    await screen.findByText(startPageText);
+    expect(favicon()).toBeNull();
+  });
+
+  it("shows the toasts that a page raises", async () => {
+    openApp("/");
+
+    await screen.findByText(startPageText);
+    act(() => {
+      toast.success("The workflow is saved.");
+    });
+
+    expect(await screen.findByText("The workflow is saved.")).toBeVisible();
+  });
+
+  it("shows why a page could not be loaded", async () => {
+    // React and TanStack Router report the error that the page shows.
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    fakeApi({ "GET /config/pre-login": Response.json({ message: "Texera is down." }, { status: 503 }) });
+    openApp("/");
+
+    expect(await screen.findByText("This page could not be loaded.")).toBeVisible();
+    expect(screen.getByRole("main")).toContainElement(screen.getByText("Texera is down."));
+    expect(screen.queryByText(startPageText)).not.toBeInTheDocument();
   });
 });
