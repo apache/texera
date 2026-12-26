@@ -279,6 +279,8 @@ object HubResource {
           // The view too: a hub card that opened the frozen copy in the author's live view would
           // offer a Form View over a graph carrying no form.
           entry.workflow.setDefaultView(listing.defaultView)
+          // And the date: the version on show, as the detail page and search date it.
+          entry.workflow.setLastModifiedTime(listing.pinnedVersionTime)
           // Carried like the search listing carries it: a card advertising the pinned copy has to
           // open that copy, and without this flag the author's own card would open their editor and
           // show them something else.

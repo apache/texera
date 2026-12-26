@@ -27,6 +27,8 @@ import org.apache.texera.web.resource.dashboard.FulltextSearchQueryUtils._
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowPublishService
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource.DashboardWorkflow
 import org.jooq.impl.DSL
+
+import java.sql.Timestamp
 import org.jooq.{Condition, Field, GroupField, Record, TableLike}
 
 import scala.jdk.CollectionConverters.CollectionHasAsScala
@@ -74,6 +76,18 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       // the author's live view would offer a Form View over a graph that carries no form.
       workflowPublishedDefaultView =
         DSL.max(WORKFLOW.PUBLISHED_DEFAULT_VIEW).as("workflow_published_default_view"),
+      // The date such a viewer is shown: that of the pinned version, as the detail page dates it.
+      // NULL while following, like the three above; aggregated for the same reason.
+      workflowPublishedVersionTime = DSL
+        .max(
+          DSL.field(
+            DSL
+              .select(WORKFLOW_VERSION.CREATION_TIME)
+              .from(WORKFLOW_VERSION)
+              .where(WORKFLOW_VERSION.VID.eq(WORKFLOW.PUBLISHED_VERSION_ID))
+          )
+        )
+        .as("workflow_published_version_time"),
       // The access join is already restricted to the caller, so this needs no user id of its own.
       viewerHasGrantedAccess = DSL
         .boolOr(WORKFLOW_USER_ACCESS.UID.isNotNull)
@@ -240,6 +254,8 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
         .foreach(workflow.setDescription)
       Option(record.get("workflow_published_default_view", classOf[DefaultViewEnum]))
         .foreach(workflow.setDefaultView)
+      Option(record.get("workflow_published_version_time", classOf[Timestamp]))
+        .foreach(workflow.setLastModifiedTime)
     }
 
     val dw = DashboardWorkflow(
