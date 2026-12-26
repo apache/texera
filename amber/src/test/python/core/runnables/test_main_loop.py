@@ -4885,11 +4885,11 @@ class TestMainLoop:
     def test_loopstart_continuation_keeps_what_initialization_defines(
         self, main_loop, monkeypatch, mock_raw_schema
     ):
-        # Opening this worker re-ran Initialization, which imports a module and
-        # defines a function and a class for the output expression. None of
-        # them is a loop variable, so the checkpoint never holds them: they
-        # stay while the checkpoint replaces the variables, and the name the
-        # previous Update deleted stays deleted.
+        # This worker runs Initialization again once D is complete; it imports
+        # a module and defines a function and a class for the output cell.
+        # None of them is a loop variable, so the checkpoint never holds them:
+        # they stay while the checkpoint replaces the variables, and the name
+        # the previous Update deleted stays deleted.
         executor = self._continued_loop_start(
             main_loop,
             "import math\n"
@@ -4900,6 +4900,7 @@ class TestMainLoop:
             "x = 1\n"
             "i = 0",
         )
+        executor.run_output("j = pick(i) + math.floor(2.5)")
         self._give_one_finished_port(main_loop, mock_raw_schema)
         self._patch_open_document(monkeypatch, [State({"i": 1}).to_tuple(0)], [])
         self._capture_end_channel_effects(main_loop, monkeypatch)
@@ -4913,12 +4914,10 @@ class TestMainLoop:
         main_loop._process_end_channel()
 
         (state,) = emitted
-        assert sorted(state) == ["Box", "i", "math", "pick"]
-        assert state["i"] == 1
-        assert executor.eval_output("pick(i) + math.floor(2.5)", None) == 3
-        assert executor.produce_state_on_finish(0) == State(
-            {"i": 1, "__loop_variables__": ["i"]}
-        )
+        assert state == State({"i": 1})
+        produced = executor.produce_state_on_finish(0)
+        assert produced == State({"i": 1, "j": 3, "__loop_variables__": ["i", "j"]})
+        assert sorted(executor.state) == ["Box", "i", "j", "math", "pick"]
 
     @pytest.mark.timeout(2)
     @pytest.mark.parametrize(
@@ -4963,7 +4962,9 @@ class TestMainLoop:
         assert error in reported.title
         assert emitted == [], "the Loop Start must not emit its variables"
         assert (ports, closed, completed) == ([], [], [])
-        assert executor.state == State({"i": 0})
+        # Initialization runs once D is complete, so the failed read found
+        # nothing set, and replaced nothing.
+        assert executor.state == State()
 
     def _end_the_loop_at_end_channel(self, main_loop, monkeypatch, mock_raw_schema):
         """Finish the only input port of the Loop End of loop "loop-start",
