@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.engine.architecture.scheduling
 
-import com.twitter.util.{Future, Time}
+import com.twitter.util.{Future, Time, TimeoutException}
 import org.apache.pekko.actor.{ActorSystem, Cancellable, Props}
 import org.apache.pekko.pattern.AskTimeoutException
 import org.apache.pekko.testkit.TestKit
@@ -362,55 +362,43 @@ class RegionExecutionManagerSpec
 
   it should "leave the actor ref and control channels in place when gracefulStop itself times out" in {
     // Block the worker so gracefulStop times out. Cleanup should not happen on failure.
-    val blockGate = new CountDownLatch(1)
-    val physicalOp = createSourceOp("test-op")
-    val workerId = createWorkerId(physicalOp)
-    val region = createSingleWorkerRegion(1, physicalOp, workerId)
-
-    val workflowExecution = WorkflowExecution()
-    seedReusableWorkerExecution(workflowExecution, seedRegionId = 0, physicalOp, workerId)
-    workflowExecution.initRegionExecution(region)
-
-    val rpcProbe = new CoordinatorRpcProbe(_ => Some(EmptyReturn()))
-    val coordinator = createCoordinatorHarness()
-    val workerRef = system.actorOf(Props(new BlockingActor(blockGate)))
-    coordinator.actorRefService.registerActorRef(workerId, workerRef)
-    workerRef ! BlockingActor.Block
-
-    val controlChannelId = ChannelIdentity(workerId, COORDINATOR, isControl = true)
-    rpcProbe.inputGateway.getChannel(controlChannelId)
-    rpcProbe.outputGateway.getSequenceNumber(
-      ChannelIdentity(COORDINATOR, workerId, isControl = true)
-    )
-
-    val manager = new RegionExecutionManager(
-      region,
-      isRestart = false,
-      workflowExecution,
-      rpcProbe.asyncRPCClient,
-      CoordinatorConfig(None, None, None, None),
-      coordinator.actorService,
-      coordinator.actorRefService,
-      maxTerminationAttempts = 1,
-      killRetryBaseBackoffMs = fastRetryBackoffMs,
+    withBlockedGracefulStopFixture(
       // Disable `.within` so failure comes from `gracefulStop`'s own timeout, not the attempt timer.
       terminationTimeoutMs = Long.MaxValue,
       gracefulStopTimeoutMs = 50L
-    )
-
-    try {
-      await(manager.syncStatusAndTransitionRegionExecutionPhase())
+    ) { fixture =>
+      launchRegion(fixture.manager)
       val failure = intercept[IllegalStateException] {
-        await(manager.syncStatusAndTransitionRegionExecutionPhase())
+        await(requestRegionCompletion(fixture.manager))
       }
 
       assert(failure.getMessage.contains("could not be terminated after 1 attempt"))
       assert(failure.getCause.isInstanceOf[AskTimeoutException])
-      assert(!manager.isCompleted)
-      assert(coordinator.actorRefService.hasActorRef(workerId))
-      assert(rpcProbe.inputGateway.getAllControlChannels.exists(_.channelId == controlChannelId))
-    } finally {
-      blockGate.countDown()
+      assert(!fixture.manager.isCompleted)
+      assert(workerState(fixture) != WorkerState.TERMINATED)
+      assert(fixture.actorRefService.hasActorRef(fixture.workerId))
+      assertControlChannelsAreIntact(fixture)
+    }
+  }
+
+  it should "leave the actor ref and control channels in place when the termination deadline expires during gracefulStop" in {
+    // EndWorker completes, then the worker blocks in gracefulStop so the overall attempt deadline
+    // (`.within`) expires before gracefulStop's own timeout does.
+    withBlockedGracefulStopFixture(
+      terminationTimeoutMs = 50L,
+      gracefulStopTimeoutMs = RegionExecutionManager.DefaultGracefulStopTimeoutMs
+    ) { fixture =>
+      launchRegion(fixture.manager)
+      val failure = intercept[IllegalStateException] {
+        await(requestRegionCompletion(fixture.manager))
+      }
+
+      assert(failure.getMessage.contains("could not be terminated after 1 attempt"))
+      assert(failure.getCause.isInstanceOf[TimeoutException])
+      assert(!fixture.manager.isCompleted)
+      assert(workerState(fixture) != WorkerState.TERMINATED)
+      assert(fixture.actorRefService.hasActorRef(fixture.workerId))
+      assertControlChannelsAreIntact(fixture)
     }
   }
 
@@ -587,6 +575,7 @@ class RegionExecutionManagerSpec
     assert(!fixture.manager.isCompleted)
     assert(fixture.rpcProbe.endWorkerCalls.size == 3)
     assert(fixture.actorRefService.hasActorRef(fixture.workerId))
+    assertControlChannelsAreIntact(fixture)
   }
 
   it should "give up after a single attempt when the budget is one" in {
@@ -817,9 +806,11 @@ class RegionExecutionManagerSpec
       maxTerminationAttempts: Int = RegionExecutionManager.DefaultMaxTerminationAttempts,
       killRetryBaseBackoffMs: Long = RegionExecutionManager.DefaultKillRetryBaseBackoffMs,
       terminationTimeoutMs: Long = RegionExecutionManager.DefaultTerminationTimeoutMs,
+      gracefulStopTimeoutMs: Long = RegionExecutionManager.DefaultGracefulStopTimeoutMs,
       physicalOp: PhysicalOp = createSourceOp("test-op"),
       ensureMounted: Set[String] => Unit = _ => (),
-      runScheduledImmediately: Boolean = false
+      runScheduledImmediately: Boolean = false,
+      workerProps: Option[Props] = None
   ): SingleRegionFixture = {
     val workerId = createWorkerId(physicalOp)
     val region = createSingleWorkerRegion(1, physicalOp, workerId)
@@ -830,7 +821,14 @@ class RegionExecutionManagerSpec
 
     val rpcProbe = new CoordinatorRpcProbe(endWorkerResponse)
     val coordinator = createCoordinatorHarness(runScheduledImmediately = runScheduledImmediately)
-    val workerRef = registerLiveWorker(coordinator.actorRefService, workerId)
+    val workerRef = workerProps match {
+      case Some(props) =>
+        val ref = system.actorOf(props)
+        coordinator.actorRefService.registerActorRef(workerId, ref)
+        ref
+      case None =>
+        registerLiveWorker(coordinator.actorRefService, workerId)
+    }
 
     // Seed stale control channels to verify that successful termination removes them.
     rpcProbe.inputGateway.getChannel(ChannelIdentity(workerId, COORDINATOR, isControl = true))
@@ -849,6 +847,7 @@ class RegionExecutionManagerSpec
       maxTerminationAttempts,
       killRetryBaseBackoffMs,
       terminationTimeoutMs = terminationTimeoutMs,
+      gracefulStopTimeoutMs = gracefulStopTimeoutMs,
       ensureMounted = ensureMounted
     )
 
@@ -867,6 +866,27 @@ class RegionExecutionManagerSpec
       scheduledOnceCancellables = coordinator.scheduledOnceCancellables,
       scheduledOnceDelays = coordinator.scheduledOnceDelays
     )
+  }
+
+  private def withBlockedGracefulStopFixture(
+      terminationTimeoutMs: Long,
+      gracefulStopTimeoutMs: Long
+  )(testBody: SingleRegionFixture => Unit): Unit = {
+    val blockGate = new CountDownLatch(1)
+    val fixture = createSingleRegionFixture(
+      endWorkerResponse = _ => Some(EmptyReturn()),
+      maxTerminationAttempts = 1,
+      killRetryBaseBackoffMs = fastRetryBackoffMs,
+      terminationTimeoutMs = terminationTimeoutMs,
+      gracefulStopTimeoutMs = gracefulStopTimeoutMs,
+      workerProps = Some(Props(new BlockingActor(blockGate)))
+    )
+    fixture.workerRef ! BlockingActor.Block
+    try {
+      testBody(fixture)
+    } finally {
+      blockGate.countDown()
+    }
   }
 
   private case class MultiWorkerFixture(
@@ -934,6 +954,19 @@ class RegionExecutionManagerSpec
     )
     assert(
       !fixture.rpcProbe.outputGateway.getActiveChannels.exists(
+        _ == ChannelIdentity(COORDINATOR, fixture.workerId, isControl = true)
+      )
+    )
+  }
+
+  private def assertControlChannelsAreIntact(fixture: SingleRegionFixture): Unit = {
+    assert(
+      fixture.rpcProbe.inputGateway.getAllControlChannels.exists(
+        _.channelId == ChannelIdentity(fixture.workerId, COORDINATOR, isControl = true)
+      )
+    )
+    assert(
+      fixture.rpcProbe.outputGateway.getActiveChannels.exists(
         _ == ChannelIdentity(COORDINATOR, fixture.workerId, isControl = true)
       )
     )
