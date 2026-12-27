@@ -24,14 +24,12 @@ export interface WorkflowExecutionsEntry {
   cuId: number;
   /** null for runs on the shared default storage, and after the warehouse is deleted. */
   whId: number | null;
-  sId: number;
   userName: string;
   avatar: string;
   name: string;
   startingTime: number;
   completionTime: number;
   status: number;
-  result: string;
   bookmarked: boolean;
   logLocation: string;
 }

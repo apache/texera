@@ -20,7 +20,6 @@
 <nz-table
   id="versions-list"
   nzSize="small"
-  [nzSimple]="true"
   [nzFrontPagination]="false"
   nzTableLayout="auto"
   *ngIf="versionsList"
@@ -37,7 +36,7 @@
   <tbody>
     <ng-container *ngFor="let row of versionsList; let i=index; let l=count;">
       <tr
-        *ngIf="(!row.importance && row.expand) || row.importance"
+        *ngIf="row.importance || row.expand"
         [ngClass]="{'selected-row': selectedRowIndex === i}">
         <td
           nzAlign="right"

@@ -412,9 +412,7 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
           this.detachYCodeListener();
         }
 
-        if (this.code) {
-          this.detachYCodeListener = this.uiUdfParametersSyncService.attachToYCode(this.currentOperatorId, this.code);
-        }
+        this.detachYCodeListener = this.uiUdfParametersSyncService.attachToYCode(this.currentOperatorId, this.code);
       });
   }
 
@@ -531,7 +529,7 @@ export class CodeEditorComponent implements AfterViewInit, SafeStyle, OnDestroy 
                     const variableLineNumber = currVariable.startLine;
 
                     // Update range
-                    if (lastLine !== undefined && lastLine === variableLineNumber) {
+                    if (lastLine === variableLineNumber) {
                       offset += this.currentSuggestion.length;
                     } else {
                       offset = 0;

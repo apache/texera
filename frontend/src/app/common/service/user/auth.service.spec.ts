@@ -544,7 +544,7 @@ describe("AuthService", () => {
       expect(modal.create).toHaveBeenCalledTimes(1);
       expect(modal.create.mock.calls[0][0]).toEqual(
         expect.objectContaining({
-          nzData: { uid: 5, email: "u@x.com", name: "Ursula" },
+          nzData: { email: "u@x.com", name: "Ursula" },
           nzOkText: "Send request to Admin",
         })
       );

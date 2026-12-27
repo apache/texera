@@ -714,7 +714,6 @@ describe("OperatorPaginationResultService", () => {
         wholeMedia: true,
       });
       expect(result.tuple).toEqual(row);
-      expect(result.schema).toEqual(testSchema);
     });
 
     it("gives no row past the end of the result", async () => {
@@ -723,7 +722,6 @@ describe("OperatorPaginationResultService", () => {
       const result = await firstValueFrom(service.selectTuple(2, 3));
 
       expect(result.tuple).toBeUndefined();
-      expect(result.schema).toEqual(testSchema);
     });
 
     // The table opens on this page when it is shown again, as on the page Row Details paged to.

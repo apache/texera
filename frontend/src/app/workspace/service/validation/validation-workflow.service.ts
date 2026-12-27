@@ -299,15 +299,9 @@ export class ValidationWorkflowService {
    */
   private validateJsonSchema(operatorID: string): Validation {
     const operator = this.workflowActionService.getTexeraGraph().getOperator(operatorID);
-    if (operator === undefined) {
-      throw new Error(`operator with ID ${operatorID} doesn't exist`);
-    }
 
     // try to fetch dynamic schema first
     const operatorSchema = this.dynamicSchemaService.getDynamicSchema(operatorID);
-    if (operatorSchema === undefined) {
-      throw new Error("operatorSchema doesn't exist");
-    }
 
     const properties = operator.operatorProperties;
     const isValid = this.ajv.validate(operatorSchema.jsonSchema, properties);
@@ -346,9 +340,6 @@ export class ValidationWorkflowService {
    */
   private validateOperatorConnection(operatorID: string): Validation {
     const operator = this.workflowActionService.getTexeraGraph().getOperator(operatorID);
-    if (operator === undefined) {
-      throw new Error(`operator with ID ${operatorID} doesn't exist`);
-    }
 
     const operatorSchema = this.operatorSchemaList.find(schema => schema.operatorType === operator.operatorType);
     if (operatorSchema === undefined) {
@@ -389,9 +380,7 @@ export class ValidationWorkflowService {
       return { isValid: true };
     } else {
       const messages: Record<string, string> = {};
-      if (!satisfyInput) {
-        messages[ValidationWorkflowService.VALIDATION_OPERATOR_INPUT_MESSAGE] = inputPortsViolationMessage;
-      }
+      messages[ValidationWorkflowService.VALIDATION_OPERATOR_INPUT_MESSAGE] = inputPortsViolationMessage;
       return { isValid: false, messages: messages };
     }
   }
