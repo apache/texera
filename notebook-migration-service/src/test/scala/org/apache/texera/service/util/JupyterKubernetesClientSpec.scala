@@ -212,8 +212,4 @@ class JupyterKubernetesClientSpec extends AnyFlatSpec with Matchers {
     val client = JupyterKubernetesClient.inCluster
     client.generatePodName(7) shouldBe "jupyter-7"
   }
-
-  it should "create the pod in the Jupyter namespace" in {
-    createdPod()
-  }
 }

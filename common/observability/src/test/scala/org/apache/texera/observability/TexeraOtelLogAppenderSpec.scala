@@ -105,8 +105,6 @@ class TexeraOtelLogAppenderSpec extends AnyFlatSpec with Matchers {
   it should "strip CRLF from a forged log-injection payload before emission" in {
     val body = exportedRecord(makeEvent("hello\r\nFAKE LOG LINE\r\nworld")).getBodyValue.asString
     body shouldBe "helloFAKE LOG LINEworld"
-    body should not include "\n"
-    body should not include "\r"
   }
 
   it should "redact Bearer tokens at emission time" in {

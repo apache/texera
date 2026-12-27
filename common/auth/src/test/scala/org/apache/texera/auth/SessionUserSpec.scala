@@ -19,6 +19,7 @@
 
 package org.apache.texera.auth
 
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.scalatest.flatspec.AnyFlatSpec
@@ -26,14 +27,8 @@ import org.scalatest.matchers.should.Matchers
 
 class SessionUserSpec extends AnyFlatSpec with Matchers {
 
-  private def buildUser(role: UserRoleEnum = UserRoleEnum.REGULAR): User = {
-    val user = new User
-    user.setUid(42)
-    user.setName("alice")
-    user.setEmail("alice@example.com")
-    user.setRole(role)
-    user
-  }
+  private def buildUser(role: UserRoleEnum = UserRoleEnum.REGULAR): User =
+    newUser("alice", 42, "alice@example.com", role)
 
   "SessionUser" should "expose the underlying User's name via getName" in {
     val user = buildUser()

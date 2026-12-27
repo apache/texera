@@ -24,11 +24,9 @@ import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
-  PythonTemplateBuilderStringContext,
-  pyStringLiteral
-}
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
 import org.apache.texera.amber.pybuilder.PyStringTypes.{EncodableString, PythonLiteral}
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
@@ -97,39 +95,24 @@ class ContourPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
       OperatorGroupConstants.VISUALIZATION_SCIENTIFIC_GROUP
     )
 
-  override def generatePythonCode(): String = {
-    // A number in the generated code, so it needs no int() around it.
-    val gridSizeLiteral: PythonLiteral =
-      gridSize.getOrElse(ContourPlotOpDesc.DefaultGridSize).toString
-    pyb"""from pytexera import *
-       |import numpy as np
-       |import plotly.graph_objects as go
-       |from scipy.interpolate import griddata
-       |import plotly.io as pio
-       |
-       |class ProcessTableOperator(UDFTableOperator):
-       |${runtimeError("Contour plot is not available.", typed = true)}
-       |
-       |    @overrides
-       |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-       |        # A row missing any of the three has no point to contribute, and
-       |        # griddata refuses a NaN coordinate outright.
-       |        table = table.dropna(subset=[$x, $y, $z])
-       |${emptyTableGuard("Table should not have any empty/null values or fields.", bodyIndent = 4)}
-       |
-       |        x = table[$x].values
+  private def completeRows: PythonTemplateBuilder =
+    pyb"table = table.dropna(subset=[$x, $y, $z])"
+
+  private def pointsCode: PythonTemplateBuilder =
+    pyb"""x = table[$x].values
        |        y = table[$y].values
        |        z = table[$z].values
        |
        |        # Cubic interpolation triangulates the points before it interpolates,
        |        # which needs them to span a plane. Points that all fall on one line
        |        # leave Qhull without a simplex to start from and it raises instead.
-       |        points = np.unique(np.column_stack((x, y)), axis=0)
-       |        if np.linalg.matrix_rank(points - points.mean(axis=0)) < 2:
-       |            yield {'html-content': self.render_error("The x and y values all fall on one line, so there is no area to contour.")}
-       |            return
-       |
-       |        grid_size = $gridSizeLiteral
+       |        points = np.unique(np.column_stack((x, y)), axis=0)"""
+
+  private def figureCode: PythonTemplateBuilder = {
+    // A number in the generated code, so it needs no int() around it.
+    val gridSizeLiteral: PythonLiteral =
+      gridSize.getOrElse(ContourPlotOpDesc.DefaultGridSize).toString
+    pyb"""grid_size = $gridSizeLiteral
        |        connGaps = True if '$connectGaps' == 'true' else False
        |
        |        grid_x, grid_y = np.meshgrid(np.linspace(min(x), max(x), grid_size), np.linspace(min(y), max(y), grid_size))
@@ -143,15 +126,39 @@ class ContourPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
        |            contours_coloring ='${coloringMethod.getColoringMethod}',
        |            colorbar_title=$z
        |        ))
-       |        fig.update_layout(title='Contour Plot')
+       |        fig.update_layout(title='Contour Plot')"""
+  }
+
+  override def generatePythonCode(): String =
+    pyb"""from pytexera import *
+       |import numpy as np
+       |import plotly.graph_objects as go
+       |from scipy.interpolate import griddata
+       |import plotly.io as pio
+       |
+       |class ProcessTableOperator(UDFTableOperator):
+       |${runtimeError("Contour plot is not available.", typed = true)}
+       |
+       |    @overrides
+       |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
+       |        # A row missing any of the three has no point to contribute, and
+       |        # griddata refuses a NaN coordinate outright.
+       |        $completeRows
+       |${emptyTableGuard("Table should not have any empty/null values or fields.", bodyIndent = 4)}
+       |
+       |        $pointsCode
+       |        if np.linalg.matrix_rank(points - points.mean(axis=0)) < 2:
+       |            yield {'html-content': self.render_error("The x and y values all fall on one line, so there is no area to contour.")}
+       |            return
+       |
+       |        $figureCode
        |${plotlyHtmlYield(module = "pio", extraArgs = "full_html=False")}
        |""".encode
-  }
 
   override def generateStandaloneCode(): String =
     // render_error's continuation line keeps the runtime path's indentation — the
     // HTML is triple-quoted, so those spaces reach the browser. griddata refuses a NaN, so
-    // chart_df drops it and keeps the input whole; collinear points get an error page, not an exit.
+    // `table` drops it and in1df stays whole; collinear points get an error page, not an exit.
     s"""import numpy as np
        |from scipy.interpolate import griddata
        |
@@ -161,37 +168,16 @@ class ContourPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
        |    with open(outputHtml, "w", encoding="utf-8") as output:
        |        output.write(render_error(message))
        |
-       |chart_df = in1df.dropna(subset=[${pyStringLiteral(x)}, ${pyStringLiteral(
-      y
-    )}, ${pyStringLiteral(
-      z
-    )}])
-       |if chart_df.empty:
+       |table = in1df
+       |${completeRows.quoted}
+       |if table.empty:
        |    _write_error("Table should not have any empty/null values or fields.")
        |else:
-       |    x = chart_df[${pyStringLiteral(x)}].values
-       |    y = chart_df[${pyStringLiteral(y)}].values
-       |    z = chart_df[${pyStringLiteral(z)}].values
-       |
-       |    points = np.unique(np.column_stack((x, y)), axis=0)
+       |${standaloneBody(pyb"        $pointsCode", indent = 4)}
        |    if np.linalg.matrix_rank(points - points.mean(axis=0)) < 2:
        |        _write_error("The x and y values all fall on one line, so there is no area to contour.")
        |    else:
-       |        grid_size = ${gridSize.getOrElse(ContourPlotOpDesc.DefaultGridSize)}
-       |        connGaps = True if ${pyStringLiteral(connectGaps.toString)} == "true" else False
-       |
-       |        grid_x, grid_y = np.meshgrid(np.linspace(min(x), max(x), grid_size), np.linspace(min(y), max(y), grid_size))
-       |        grid_z = griddata((x, y), z, (grid_x, grid_y), method='cubic')
-       |
-       |        fig = go.Figure(data=go.Contour(
-       |            x=np.linspace(min(x), max(x), grid_size),
-       |            y=np.linspace(min(y), max(y), grid_size),
-       |            z=grid_z,
-       |            connectgaps=connGaps,
-       |            contours_coloring='${coloringMethod.getColoringMethod}',
-       |            colorbar_title=${pyStringLiteral(z)}
-       |        ))
-       |        fig.update_layout(title='Contour Plot')
+       |        ${figureCode.quoted}
        |${standaloneFigure("Contour plot", bothOutputs = true)}""".stripMargin
 }
 

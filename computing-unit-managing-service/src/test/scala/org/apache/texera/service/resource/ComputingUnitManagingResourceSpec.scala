@@ -30,6 +30,7 @@ import org.apache.texera.common.config.EnvironmentalVariable
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.KubernetesConfig.maxNumOfRunningComputingUnitsPerUser
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser}
 import org.apache.texera.dao.jooq.generated.tables.ComputingUnitUserAccess.COMPUTING_UNIT_USER_ACCESS
 import org.apache.texera.dao.jooq.generated.enums.{
   PrivilegeEnum,
@@ -675,15 +676,7 @@ object ComputingUnitManagingResourceSpec {
       role: UserRoleEnum = UserRoleEnum.REGULAR,
       uid: Integer = null,
       avatar: String = null
-  ): User = {
-    val user = new User()
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(email)
-    user.setRole(role)
-    user.setAvatar(avatar)
-    user
-  }
+  ): User = newUser(name, uid, email, role, avatar)
 
   private[resource] def localUnitOwnedBy(
       cuid: Int,
@@ -697,24 +690,11 @@ object ComputingUnitManagingResourceSpec {
       ownerUid: Int,
       unitType: WorkflowComputingUnitTypeEnum,
       name: String = null
-  ): WorkflowComputingUnit = {
-    val unit = new WorkflowComputingUnit()
-    unit.setCuid(cuid)
-    unit.setUid(ownerUid)
-    unit.setName(name)
-    unit.setType(unitType)
-    unit
-  }
+  ): WorkflowComputingUnit = newComputingUnit(name, ownerUid, cuid, unitType)
 
   private[resource] def accessGrant(
       cuid: Integer,
       granteeUid: Integer,
       privilege: PrivilegeEnum
-  ): ComputingUnitUserAccess = {
-    val access = new ComputingUnitUserAccess()
-    access.setCuid(cuid)
-    access.setUid(granteeUid)
-    access.setPrivilege(privilege)
-    access
-  }
+  ): ComputingUnitUserAccess = new ComputingUnitUserAccess(cuid, granteeUid, privilege)
 }

@@ -34,7 +34,7 @@ import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
   PythonTemplateBuilderStringContext,
-  pyStringLiteral
+  join
 }
 
 import javax.validation.constraints.NotEmpty
@@ -117,26 +117,28 @@ class RadarPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCod
       case None      => pyb"None"
     }
 
+  private def axes: PythonTemplateBuilder =
+    join(Option(selectedAttributes).getOrElse(Nil).map(attr => pyb"$attr"), ", ")
+
+  private def settings: PythonTemplateBuilder =
+    pyb"""trace_name_col = ${optionalColumnExpr(traceNameAttribute)}
+         |        trace_color_col = ${optionalColumnExpr(traceColorAttribute)}
+         |        line_pattern = "${linePattern.getLinePattern}"
+         |        max_normalize = ${toPythonBool(maxNormalize)}
+         |        fill_trace = ${toPythonBool(fillTrace)}
+         |        show_markers = ${toPythonBool(showMarkers)}
+         |        show_legend = ${toPythonBool(showLegend)}"""
+
   def generateRadarPlotCode(): PythonTemplateBuilder = {
     require(linePattern != null, "Line pattern must be specified")
-    val attributes = Option(selectedAttributes).getOrElse(Nil)
-    val attrList = attributes.map(attr => pyb"$attr").mkString(", ")
-    val traceNameCol = optionalColumnExpr(traceNameAttribute)
-    val traceColorCol = optionalColumnExpr(traceColorAttribute)
 
     pyb"""
-       |        categories = [$attrList]
+       |        categories = [$axes]
        |        if not categories:
        |            yield {'html-content': self.render_error("No columns selected as axes.")}
        |            return
        |
-       |        trace_name_col = $traceNameCol
-       |        trace_color_col = $traceColorCol
-       |        line_pattern = "${linePattern.getLinePattern}"
-       |        max_normalize = ${toPythonBool(maxNormalize)}
-       |        fill_trace = ${toPythonBool(fillTrace)}
-       |        show_markers = ${toPythonBool(showMarkers)}
-       |        show_legend = ${toPythonBool(showLegend)}
+       |        $settings
        |
        |${RadarPlotPython.body(8)}
        |"""
@@ -166,17 +168,7 @@ class RadarPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCod
     finalCode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val attributes = Option(selectedAttributes).getOrElse(Nil)
-    val attrList = attributes.map(pyStringLiteral).mkString(", ")
-    def optionalColumn(column: EncodableString): String =
-      Option(column).filterNot(col => col.isEmpty || col == "No Selection") match {
-        case Some(col) => pyStringLiteral(col)
-        case None      => "None"
-      }
-    val traceNameCol = optionalColumn(traceNameAttribute)
-    val traceColorCol = optionalColumn(traceColorAttribute)
-
+  override def generateStandaloneCode(): String =
     // render_error's continuation line keeps the runtime path's indentation — the
     // HTML is triple-quoted, so those spaces reach the browser.
     s"""import numpy as np
@@ -186,22 +178,15 @@ class RadarPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCod
        |if in1df.empty:
        |${standaloneErrorPage("Input table is empty.")}
        |else:
-       |    categories = [$attrList]
+       |    categories = [${axes.quoted}]
        |    if not categories:
        |${standaloneErrorPage("No columns selected as axes.", indent = 8)}
        |    else:
        |        table = in1df
-       |        trace_name_col = $traceNameCol
-       |        trace_color_col = $traceColorCol
-       |        line_pattern = "${linePattern.getLinePattern}"
-       |        max_normalize = ${toPythonBool(maxNormalize)}
-       |        fill_trace = ${toPythonBool(fillTrace)}
-       |        show_markers = ${toPythonBool(showMarkers)}
-       |        show_legend = ${toPythonBool(showLegend)}
+       |        ${settings.quoted}
        |
        |${RadarPlotPython.body(8)}
        |${standaloneFigure("Radar plot")}""".stripMargin
-  }
 }
 
 private object RadarPlotPython {

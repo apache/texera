@@ -26,7 +26,7 @@ import org.apache.texera.auth.SessionUser
 import org.apache.texera.auth.util.WorkflowAccess
 import org.apache.texera.common.config.UserSystemConfig
 import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW_VERSION
+import org.apache.texera.dao.jooq.generated.Tables.{WORKFLOW, WORKFLOW_VERSION}
 import org.apache.texera.dao.jooq.generated.tables.daos.{WorkflowDao, WorkflowVersionDao}
 import org.apache.texera.dao.jooq.generated.tables.pojos.{Workflow, WorkflowVersion}
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource.{
@@ -53,8 +53,15 @@ object WorkflowVersionResource {
     SqlServer
       .getInstance()
       .createDSLContext()
-  private def workflowVersionDao = new WorkflowVersionDao(context.configuration)
   private def workflowDao = new WorkflowDao(context.configuration)
+
+  /**
+    * The delta a pin leaves in the history (WorkflowPublishService.pinLatest): an empty JSON Patch, so
+    * replaying the row returns the content exactly as it stood when the row was written. A brand-new
+    * empty workflow starts with the same row. Only [[insertNewVersion]] writes it, always in this
+    * spelling, so rows are told apart by plain string comparison.
+    */
+  val IDENTITY_PATCH = "[]"
 
   /**
     * Whether this user may read the workflow's revision history.
@@ -76,27 +83,32 @@ object WorkflowVersionResource {
   private final val SNAPSHOT_UNIMPORTANCE_RULES = List("replace")
 
   /**
-    * This function does the check of the difference between the current workflow and its previous version if it exists and inserts a new version
-    *
-    * @param workflow
-    * @param insertingNewWorkflow indicates if the workflow didn't exist before
+    * Records the first version of a new workflow: its delta from an empty document, written even
+    * when the content is itself empty, so every workflow has a row its history starts from.
     */
-  def insertVersion(workflow: Workflow, insertingNewWorkflow: Boolean): Unit = {
-    val wid = workflow.getWid
-    // retrieve current workflow from DB
-    val currentWorkflow = workflowDao.fetchOneByWid(wid)
-    // if the workflow is new then previous workflow is empty
-    val existingWorkflowContent = if (insertingNewWorkflow) "{}" else currentWorkflow.getContent
-    // compute diff
-    val patch = JsonDiff.asJson(
-      objectMapper.readTree(workflow.getContent),
-      objectMapper.readTree(existingWorkflowContent)
+  def insertFirstVersion(workflow: Workflow): Unit =
+    insertNewVersion(
+      workflow.getWid,
+      JsonDiff
+        .asJson(objectMapper.readTree(workflow.getContent), objectMapper.readTree("{}"))
+        .toString
     )
 
-    // if we are creating a new workflow, even if it is empty, create a new version
-    // otherwise, only when there is a diff we would create a new version
-    if (insertingNewWorkflow || !patch.isEmpty) {
-      insertNewVersion(wid, patch.toString)
+  /**
+    * Records a save's delta: the patch that takes the content about to be written back to `stored`,
+    * the row as the save read it under its lock. Diffing from that read rather than from a read of
+    * our own is what keeps the history and the content consistent: a pin landing between two reads
+    * would otherwise freeze the old content yet mark a row that replays to the new one (see
+    * WorkflowResource.saveUnderLock). No row when nothing changed, so a save that only re-sends the
+    * same content leaves no trace.
+    */
+  def insertVersion(stored: Workflow, incoming: Workflow, ctx: DSLContext): Unit = {
+    val patch = JsonDiff.asJson(
+      objectMapper.readTree(incoming.getContent),
+      objectMapper.readTree(stored.getContent)
+    )
+    if (!patch.isEmpty) {
+      insertNewVersion(stored.getWid, patch.toString, ctx)
     }
   }
 
@@ -128,11 +140,15 @@ object WorkflowVersionResource {
     *
     * @param wid
     */
-  def insertNewVersion(wid: Integer, content: String = "[]"): WorkflowVersion = {
+  def insertNewVersion(
+      wid: Integer,
+      content: String = IDENTITY_PATCH,
+      ctx: DSLContext = context
+  ): WorkflowVersion = {
     val workflowVersion = new WorkflowVersion()
     workflowVersion.setContent(content)
     workflowVersion.setWid(wid)
-    workflowVersionDao.insert(workflowVersion)
+    new WorkflowVersionDao(ctx.configuration).insert(workflowVersion)
     workflowVersion
   }
 
@@ -196,42 +212,46 @@ object WorkflowVersionResource {
     * @return
     */
   private def encodeVersionImportance(
-      currentVersions: List[WorkflowVersion]
+      currentVersions: List[WorkflowVersion],
+      publicVersionId: Option[Integer]
   ): List[VersionEntry] = {
-    var impEncodedVersions: List[VersionEntry] = List()
+    // A pin's anchor is not a save the author made: it carries the identity patch and appears the
+    // moment they pin. The one in force is always shown, so they can find the public copy and
+    // restore its graph. Whether in force or superseded -- the pin has moved on, or was dropped --
+    // such a row is transparent to the aggregation window: the save it was taken from lands seconds
+    // before it, and letting the row open a window would fold that save away behind a row the
+    // author never made.
+    def isAnchor(version: WorkflowVersion): Boolean = publicVersionId.contains(version.getVid)
+    def isIdentityPatch(version: WorkflowVersion): Boolean =
+      version.getContent == IDENTITY_PATCH
 
-    val lastVersion = currentVersions.head
-    var lastVersionTime = lastVersion.getCreationTime
-    impEncodedVersions = impEncodedVersions :+ VersionEntry(
-      lastVersion.getVid,
-      lastVersion.getCreationTime,
-      lastVersion.getContent,
-      true
-    ) // the first (latest)
-    // version is important even if it is positional
-    var versionImportance: Boolean = true
-    for (version <- currentVersions.tail) {
-      if (
-        isWithinTimeLimit(
-          lastVersionTime,
-          version.getCreationTime
+    var lastVersionTime: Option[Timestamp] = None
+    currentVersions.zipWithIndex.map {
+      case (version, index) =>
+        val importance =
+          if (isAnchor(version)) true
+          // A superseded anchor is shown only as the newest row, which is always shown.
+          else if (isIdentityPatch(version)) index == 0
+          // The first (latest) version is important even if it is positional.
+          else if (index == 0) {
+            lastVersionTime = Some(version.getCreationTime)
+            true
+          } else if (lastVersionTime.exists(isWithinTimeLimit(_, version.getCreationTime))) {
+            // try reducing unnecessary check of positional versions
+            // because parsing the Json string is expensive
+            false
+          } else {
+            lastVersionTime = Some(version.getCreationTime)
+            isVersionImportant(version.getContent)
+          }
+        VersionEntry(
+          version.getVid,
+          version.getCreationTime,
+          version.getContent,
+          importance,
+          isAnchor(version)
         )
-      ) {
-        versionImportance = false
-      } // try reducing unnecessary check of positional versions
-      // because parsing the Json string is expensive
-      else {
-        lastVersionTime = version.getCreationTime
-        versionImportance = isVersionImportant(version.getContent)
-      }
-      impEncodedVersions = impEncodedVersions :+ VersionEntry(
-        version.getVid,
-        version.getCreationTime,
-        version.getContent,
-        versionImportance
-      )
     }
-    impEncodedVersions
   }
 
   /**
@@ -327,7 +347,11 @@ object WorkflowVersionResource {
       vId: Integer,
       creationTime: Timestamp,
       content: String,
-      importance: Boolean
+      importance: Boolean,
+      // True for the row the Hub is serving while a version is pinned, so the author can tell at a
+      // glance where the public copy sits relative to what they are editing. No row is marked while
+      // a public workflow follows the author's latest.
+      isCurrentlyPublic: Boolean
   )
 
 }
@@ -353,15 +377,24 @@ class WorkflowVersionResource {
     if (!canReadHistory(wid, user.getUid)) {
       List()
     } else {
+      // The pinned id travels in the same statement as the rows it marks: read separately, a pin
+      // committing between the two would leave no row marked, or mark one the list does not carry.
+      val rows = context
+        .select(
+          WORKFLOW_VERSION.VID,
+          WORKFLOW_VERSION.CREATION_TIME,
+          WORKFLOW_VERSION.CONTENT,
+          WORKFLOW.PUBLISHED_VERSION_ID
+        )
+        .from(WORKFLOW_VERSION)
+        .join(WORKFLOW)
+        .on(WORKFLOW.WID.eq(WORKFLOW_VERSION.WID))
+        .where(WORKFLOW_VERSION.WID.eq(wid))
+        .orderBy(WORKFLOW_VERSION.CREATION_TIME.desc())
+        .fetch()
       encodeVersionImportance(
-        context
-          .select(WORKFLOW_VERSION.VID, WORKFLOW_VERSION.CREATION_TIME, WORKFLOW_VERSION.CONTENT)
-          .from(WORKFLOW_VERSION)
-          .where(WORKFLOW_VERSION.WID.eq(wid))
-          .orderBy(WORKFLOW_VERSION.CREATION_TIME.desc())
-          .fetchInto(classOf[WorkflowVersion])
-          .asScala
-          .toList
+        rows.into(WORKFLOW_VERSION).into(classOf[WorkflowVersion]).asScala.toList,
+        rows.asScala.headOption.flatMap(row => Option(row.get(WORKFLOW.PUBLISHED_VERSION_ID)))
       )
     }
   }

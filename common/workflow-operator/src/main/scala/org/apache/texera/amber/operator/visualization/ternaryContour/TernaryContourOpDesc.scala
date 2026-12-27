@@ -24,10 +24,7 @@ import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.core.workflow.OutputPort.OutputMode
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
-  PythonTemplateBuilderStringContext,
-  pyStringLiteral
-}
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.core.workflow.{InputPort, OutputPort}
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
@@ -111,6 +108,10 @@ class TernaryContourOpDesc extends PythonVisualizationOpDesc {
     assert(secondVariable.nonEmpty, "Variable 2 cannot be empty")
     assert(thirdVariable.nonEmpty, "Variable 3 cannot be empty")
     assert(fourthVariable.nonEmpty, "Measured Value cannot be empty")
+    tableCode
+  }
+
+  private def tableCode: PythonTemplateBuilder =
     pyb"""
        |        # Remove any tuples that contain missing values
        |        table.dropna(subset=[$firstVariable, $secondVariable, $thirdVariable, $fourthVariable], inplace = True)
@@ -122,7 +123,6 @@ class TernaryContourOpDesc extends PythonVisualizationOpDesc {
        |        s = table[$firstVariable] + table[$secondVariable] + table[$thirdVariable]
        |        table = table[s > 0]
        |"""
-  }
 
   /** Returns a Python string that creates the ternary contour plot figure */
   def createPlotlyFigure(): PythonTemplateBuilder = {
@@ -169,11 +169,7 @@ class TernaryContourOpDesc extends PythonVisualizationOpDesc {
     finalCode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val firstLit = pyStringLiteral(firstVariable)
-    val secondLit = pyStringLiteral(secondVariable)
-    val thirdLit = pyStringLiteral(thirdVariable)
-    val fourthLit = pyStringLiteral(fourthVariable)
+  override def generateStandaloneCode(): String =
     s"""import plotly.figure_factory as ff
        |import numpy as np
        |
@@ -183,27 +179,14 @@ class TernaryContourOpDesc extends PythonVisualizationOpDesc {
        |${standaloneErrorPage("Input table is empty.")}
        |else:
        |    table = in1df.copy()
-       |    table.dropna(subset=[$firstLit, $secondLit, $thirdLit, $fourthLit], inplace=True)
-       |    table = table[(table[[$firstLit, $secondLit, $thirdLit]] >= 0).all(axis=1)]
-       |    s = table[$firstLit] + table[$secondLit] + table[$thirdLit]
-       |    table = table[s > 0]
+       |${standaloneBody(tableCode, indent = 4)}
        |    if table.empty:
        |${standaloneErrorPage(
       "No valid rows left (every row has at least 1 missing value).",
       indent = 8
     )}
        |    else:
-       |        A = table[$firstLit].to_numpy()
-       |        B = table[$secondLit].to_numpy()
-       |        C = table[$thirdLit].to_numpy()
-       |        Z = table[$fourthLit].to_numpy()
-       |        fig = ff.create_ternary_contour(
-       |            np.array([A, B, C]),
-       |            Z,
-       |            pole_labels=[$firstLit, $secondLit, $thirdLit],
-       |            interp_mode='cartesian'
-       |        )
+       |${standaloneBody(createPlotlyFigure())}
        |${standaloneFigure("Ternary contour")}""".stripMargin
-  }
 
 }

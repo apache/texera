@@ -26,11 +26,11 @@ import org.apache.texera.amber.core.storage.util.{
 }
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.{newDataset, newUser}
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.DatasetUploadSession.DATASET_UPLOAD_SESSION
 import org.apache.texera.dao.jooq.generated.tables.DatasetUploadSessionPart.DATASET_UPLOAD_SESSION_PART
 import org.apache.texera.dao.jooq.generated.tables.daos.{DatasetDao, UserDao}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{Dataset, User}
 import org.apache.texera.service.MockLakeFS
 import org.apache.texera.service.resource.DatasetResource
 import org.scalatest.flatspec.AnyFlatSpec
@@ -83,27 +83,14 @@ class StagedFileCleanupJobSpec
     OffsetDateTime.now().plusHours(RetentionHours.toLong + 1L)
 
   // ---------------------------------------------------------------------------
-  // Fixtures (minimal copies of the DatasetResourceSpec idioms)
+  // Fixtures
   // ---------------------------------------------------------------------------
-  private val ownerUser: User = {
-    val user = new User
-    user.setName("cleanup_test_user")
-    user.setEmail("cleanup_test_user@test.com")
-    user.setRole(UserRoleEnum.ADMIN)
-    user
-  }
+  private val ownerUser = newUser("cleanup_test_user", role = UserRoleEnum.ADMIN)
 
   private val repoName: String = s"cleanup-ds-${System.nanoTime()}"
 
-  private val cleanupDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setName("cleanup-ds")
-    dataset.setRepositoryName(repoName)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    dataset.setDescription("dataset for staged-file cleanup tests")
-    dataset
-  }
+  private val cleanupDataset =
+    newDataset("cleanup-ds", repositoryName = repoName, isPublic = true)
 
   /** Object committed once up-front; must survive every cleanup run (safety pin). */
   private val PinnedCommittedPath = "pinned/committed-pin.bin"
@@ -543,13 +530,8 @@ class StagedFileCleanupJobSpec
   it should "delete an orphan session whose dataset has a NULL repository_name, without error" in {
     // A second dataset with NO repository_name: such a did never appears in repoNameByDid,
     // so the cleanup hits the `case None` branch (no multipart abort) and still deletes the row.
-    val nullRepoDataset = new Dataset
-    nullRepoDataset.setName(s"null-repo-ds-${System.nanoTime()}")
+    val nullRepoDataset = newDataset("null-repo-ds", ownerUser.getUid, isPublic = true)
     nullRepoDataset.setRepositoryName(null)
-    nullRepoDataset.setIsPublic(true)
-    nullRepoDataset.setIsDownloadable(true)
-    nullRepoDataset.setDescription("dataset with no LakeFS repo for orphan-session test")
-    nullRepoDataset.setOwnerUid(ownerUser.getUid)
     val datasetDao = new DatasetDao(getDSLContext.configuration())
     datasetDao.insert(nullRepoDataset)
 
@@ -617,13 +599,9 @@ class StagedFileCleanupJobSpec
   it should "skip a dataset whose LakeFS repository does not exist, without error" in {
     // A dataset row whose repository was never created in LakeFS. retrieveUncommittedObjects
     // is reported with status 404, which the job catches and skips.
-    val ghostDataset = new Dataset
-    ghostDataset.setName(s"ghost-ds-${System.nanoTime()}")
-    ghostDataset.setRepositoryName(s"ghost-repo-${System.nanoTime()}")
-    ghostDataset.setIsPublic(true)
-    ghostDataset.setIsDownloadable(true)
-    ghostDataset.setDescription("dataset pointing at a non-existent LakeFS repo")
-    ghostDataset.setOwnerUid(ownerUser.getUid)
+    val ghostRepo = s"ghost-repo-${System.nanoTime()}"
+    val ghostDataset =
+      newDataset("ghost-ds", ownerUser.getUid, repositoryName = ghostRepo, isPublic = true)
     val datasetDao = new DatasetDao(getDSLContext.configuration())
     datasetDao.insert(ghostDataset)
 
@@ -678,13 +656,8 @@ class StagedFileCleanupJobSpec
   it should "reset expired staged objects across multiple datasets, keyed per-dataset" in {
     // A second dataset with its own LakeFS repo, initialized like the suite's.
     val repo2 = s"cleanup-ds2-${System.nanoTime()}"
-    val dataset2 = new Dataset
-    dataset2.setName(s"cleanup-ds2-${System.nanoTime()}")
-    dataset2.setRepositoryName(repo2)
-    dataset2.setIsPublic(true)
-    dataset2.setIsDownloadable(true)
-    dataset2.setDescription("second dataset for multi-repo cleanup test")
-    dataset2.setOwnerUid(ownerUser.getUid)
+    val dataset2 =
+      newDataset("cleanup-ds2", ownerUser.getUid, repositoryName = repo2, isPublic = true)
     val datasetDao = new DatasetDao(getDSLContext.configuration())
     datasetDao.insert(dataset2)
 

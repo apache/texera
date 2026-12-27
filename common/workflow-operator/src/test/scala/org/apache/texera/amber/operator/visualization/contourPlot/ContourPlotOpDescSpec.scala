@@ -102,9 +102,6 @@ class ContourPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionCheck
   "ContourPlotOpDesc.generatePythonCode" should
     "assign the grid size as a number and fall back to the form's default" in {
     val d = new ContourPlotOpDesc
-    d.x = "lon"
-    d.y = "lat"
-    d.z = "elev"
     d.coloringMethod = ContourPlotColoringFunction.HEATMAP
     d.generatePythonCode() should include("grid_size = 10")
     d.gridSize = Some(25)

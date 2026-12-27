@@ -32,7 +32,6 @@ import java.util.concurrent.atomic.AtomicInteger
   */
 class CountingCatalog(delegate: Catalog) extends Catalog {
   val loadTableCalls = new AtomicInteger()
-  override def name(): String = "counting"
   override def loadTable(identifier: TableIdentifier): Table = {
     loadTableCalls.incrementAndGet()
     delegate.loadTable(identifier)

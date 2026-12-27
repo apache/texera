@@ -19,7 +19,8 @@
 
 package org.apache.texera.amber.pybuilder
 
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.RenderMode.{Encode, Plain}
+import org.apache.texera.amber.pybuilder.PyStringTypes.PythonLiteral
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.RenderMode.{Encode, Plain, Quoted}
 
 import java.nio.charset.StandardCharsets
 import java.util.Base64
@@ -101,8 +102,8 @@ object PyStringTypes {
   * The core idea is that every value spliced into a `pyb"..."` template is first classified into one of two buckets:
   *
   *  - '''Python literals''' (ordinary Scala strings or already-safe fragments) are inserted as-is.
-  *  - '''Encodable strings''' (typically UI-provided text) are base64-encoded at build time and rendered as a *Python
-  *    expression* that decodes at runtime, rather than being embedded as a Python string literal.
+  *  - '''Encodable strings''' (typically UI-provided text) are rendered as a *Python expression*: one that decodes
+  *    their base64 at runtime, or an escaped string literal in an exported script.
   *
   * This classification is driven by a TYPE_USE annotation: `String @EncodableStringAnnotation`. The annotation is defined
   * with a runtime retention and is allowed on fields, parameters, local variables, and type uses, so it survives many
@@ -111,12 +112,13 @@ object PyStringTypes {
   *
   * ==Render modes==
   *
-  * A `PythonTemplateBuilder` can be rendered in two modes:
+  * A `PythonTemplateBuilder` can be rendered in three modes:
   *
   *  - `plain`: emit everything as raw text (useful for debugging or when you know all content is safe).
   *  - `encode`: emit encodable chunks as Python decode expressions (the default `toString` behavior).
+  *  - `quoted`: emit encodable chunks as escaped Python string literals (for scripts that run without the operator).
   *
-  * Internally this is represented as a small sealed trait enum (`RenderMode.Plain` / `RenderMode.Encode`) rather than an
+  * Internally this is represented as a small sealed trait enum (`RenderMode.Plain` / `Encode` / `Quoted`) rather than an
   * integer flag, to keep call sites self-documenting and avoid “magic numbers”.
   *
   * ==Chunk model (immutable, composable)==
@@ -128,12 +130,14 @@ object PyStringTypes {
   *
   * Two concrete renderers are provided:
   *
-  *  - `EncodableStringRenderer`: pre-encodes `stringValue` as base64 (UTF-8) once, and in `Encode` mode produces a Python
-  *    expression like `self.decode_python_template('<b64>')` given by [[decoderExpression]].
+  *  - `EncodableStringRenderer`: in `Encode` mode produces a Python expression like
+  *    `self.decode_python_template('<b64>')` given by [[decoderExpression]], which it encodes once, and in `Quoted` mode
+  *    the Python string literal given by [[pyStringLiteral]].
   *  - `PyLiteralStringRenderer`: always emits the raw string value unchanged.
   *
   * Builders can be concatenated with `+` (builder + builder), which merges adjacent `Text` chunks for compactness.
   * Direct concatenation with a plain `String` is intentionally unsupported to prevent bypassing the macro’s safety checks.
+  * `join` inserts its separator without these checks, so a separator has to be a constant.
   *
   * ==How the `pyb"..."` macro works==
   *
@@ -161,7 +165,7 @@ object PyStringTypes {
   *       - the splice must not occur after a `#` comment marker
   *       - the splice must not be immediately adjacent to identifier characters or quote characters on either side
   *
-  * These restrictions exist because an Encodable string renders as a Python *expression*, not a Python string literal.
+  * These restrictions exist because an Encodable string renders as a whole Python *expression*, not as bare text.
   * Putting an expression inside quotes, inside a comment, or glued to an identifier would either be invalid Python or
   * silently change tokenization in surprising ways.
   *
@@ -249,6 +253,7 @@ object PythonTemplateBuilder {
   object RenderMode {
     case object Plain extends RenderMode
     case object Encode extends RenderMode
+    case object Quoted extends RenderMode
   }
 
   // ===== wrappers =====
@@ -265,13 +270,21 @@ object PythonTemplateBuilder {
 
   /**
     * Encodable string: encoded-mode is its [[decoderExpression]],
-    * plain-mode is raw `stringValue`.
+    * quoted-mode its [[pyStringLiteral]], plain-mode is raw `stringValue`.
+    *
+    * A `null` value is an empty literal in quoted-mode. The other modes reject it with an error that names `source`.
     */
-  final case class EncodableStringRenderer(stringValue: String) extends StringRenderer {
-    private val encoded: String = decoderExpression(stringValue)
+  final case class EncodableStringRenderer(stringValue: String, source: String = "value")
+      extends StringRenderer {
+    private lazy val encoded: String = decoderExpression(stringValue)
 
     override def render(mode: RenderMode): String =
-      if (mode == Encode) encoded else stringValue
+      mode match {
+        case Quoted                   => pyStringLiteral(stringValue)
+        case _ if stringValue == null => throw new NullPointerException(s"$source is not set")
+        case Plain                    => stringValue
+        case Encode                   => encoded
+      }
   }
 
   /**
@@ -314,6 +327,16 @@ object PythonTemplateBuilder {
 
     new PythonTemplateBuilder(compact(chunkBuilder.result()))
   }
+
+  /**
+    * `parts` in order with the Python source `separator` between them. The result is a builder that
+    * can be rendered in any mode, while `mkString` would render the parts for the platform.
+    */
+  def join(
+      parts: Iterable[PythonTemplateBuilder],
+      separator: PythonLiteral
+  ): PythonTemplateBuilder =
+    new PythonTemplateBuilder(compact(parts.toList.flatMap(Text(separator) :: _.chunks).drop(1)))
 
   /** Merge adjacent text chunks. */
   private def compact(chunksToCompact: List[Chunk]): List[Chunk] =
@@ -504,6 +527,9 @@ final class PythonTemplateBuilder private[pybuilder] (
   def plain: String = render(Plain)
 
   def encode: String = render(Encode)
+
+  /** The source with every encodable value as an escaped Python literal, for exported scripts. */
+  def quoted: String = render(Quoted)
 
   override def toString: String = encode
 

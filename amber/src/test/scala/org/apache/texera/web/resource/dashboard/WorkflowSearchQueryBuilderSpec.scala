@@ -25,6 +25,8 @@ import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource.D
 import org.jooq.impl.{DSL => JDSL}
 import org.jooq.{Record, SQLDialect}
 
+import java.sql.Timestamp
+
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -71,6 +73,8 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     JDSL.field(JDSL.name("workflow_published_description"), classOf[String])
   private val grantedField =
     JDSL.field(JDSL.name("viewer_has_granted_access"), classOf[java.lang.Boolean])
+  private val publishedVersionTimeField =
+    JDSL.field(JDSL.name("workflow_published_version_time"), classOf[Timestamp])
 
   private val ownerUid: Integer = Integer.valueOf(42)
   private val viewerUid: Integer = Integer.valueOf(43)
@@ -95,7 +99,8 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
       grantedAccess: java.lang.Boolean = java.lang.Boolean.TRUE,
       publishedName: String = null,
       publishedDescription: String = null,
-      publishedDefaultView: DefaultViewEnum = null
+      publishedDefaultView: DefaultViewEnum = null,
+      publishedVersionTime: Timestamp = null
   ): Record = {
     val record = ctx.newRecord(
       WORKFLOW.WID,
@@ -110,6 +115,7 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
       publishedNameField,
       publishedDescriptionField,
       publishedDefaultViewField,
+      publishedVersionTimeField,
       grantedField
     )
     record.set(WORKFLOW.WID, wid)
@@ -124,6 +130,7 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     record.set(publishedNameField, publishedName)
     record.set(publishedDescriptionField, publishedDescription)
     record.set(publishedDefaultViewField, publishedDefaultView)
+    record.set(publishedVersionTimeField, publishedVersionTime)
     record.set(grantedField, grantedAccess)
     record
   }
@@ -162,6 +169,20 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     )
 
     workflowOf(record, viewerUid).workflow.getDefaultView shouldBe DefaultViewEnum.CANVAS
+  }
+
+  it should "date the listing by the pinned version for a viewer without granted access" in {
+    // The same copy the detail page serves carries the same date: that of the pinned version, not
+    // of an edit the viewer cannot see. The row's own modification time is left alone for a viewer
+    // who was granted access, since they are shown the working copy.
+    val pinnedAt = new Timestamp(1_700_000_000_000L)
+    val viewer =
+      translatedRecord(grantedAccess = java.lang.Boolean.FALSE, publishedVersionTime = pinnedAt)
+    val collaborator =
+      translatedRecord(grantedAccess = java.lang.Boolean.TRUE, publishedVersionTime = pinnedAt)
+
+    workflowOf(viewer, viewerUid).workflow.getLastModifiedTime shouldBe pinnedAt
+    workflowOf(collaborator, ownerUid).workflow.getLastModifiedTime shouldBe null
   }
 
   it should "leave the author's live name and description for a viewer who was granted access" in {

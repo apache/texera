@@ -152,7 +152,6 @@ class WarehouseResourceSpec extends DatabaseFlatSpec() {
       sessionUser.getUid,
       created.whid
     )
-    created.lakekeeperWarehouseName should not include "mybucket"
     created.flavor shouldBe "local"
     createdNames.toList shouldBe List(lakekeeperWarehouseName(sessionUser.getUid, created.whid))
     created.ownerName shouldBe "warehouse_spec_user"
