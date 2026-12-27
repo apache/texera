@@ -190,6 +190,7 @@ public class SentimentAnalysisOpDesc extends MapOpDesc {
 
     @JsonProperty(value = "result attribute", required = true, defaultValue = "sentiment")
     @JsonPropertyDescription("column name of the sentiment analysis result")
+    @NoLoopVariable
     public String resultAttribute;
 
     @Override
@@ -264,7 +265,7 @@ public class SentimentAnalysisOpDesc extends MapOpDesc {
 }
 ```
 
-You'll notice that `getPhysicalOp` configures schema propagation with `.withPropagateSchema(SchemaPropagationFunc.apply(...))`. This is because the operator adds a new `STRING` column named `resultAttribute` (default value is `"sentiment"`). The regular expression operator relies on the default pass-through schema propagation instead because a `filter()` operation does not add or remove any columns.
+You'll notice that `getPhysicalOp` configures schema propagation with `.withPropagateSchema(SchemaPropagationFunc.apply(...))`. This is because the operator adds a new `STRING` column named `resultAttribute` (default value is `"sentiment"`). Because `resultAttribute` determines the output schema, it is marked with `@NoLoopVariable` (`org.apache.texera.amber.core.state.NoLoopVariable`) so loop-variable placeholders are rejected at compile time rather than becoming a literal column name such as `"$i"`. The regular expression operator relies on the default pass-through schema propagation instead because a `filter()` operation does not add or remove any columns.
 
 In Java, the lambda passed to `SchemaPropagationFunc.apply(...)` is cast to `java.util.function.Function<...> & java.io.Serializable` so it is both serializable and unambiguous against the `scala.Function1` overload. Returning a Scala immutable map via `scala.collection.immutable.Map.from(scala.jdk.javaapi.CollectionConverters.asScala(...))` avoids deprecated converter APIs under `-Xlint:deprecation -Werror`. If `resultAttribute` is null or blank, the lambda throws an exception so `PhysicalOp.propagateSchema` records the validation error on the output port rather than failing with a `NullPointerException` on a `null` map.
 
