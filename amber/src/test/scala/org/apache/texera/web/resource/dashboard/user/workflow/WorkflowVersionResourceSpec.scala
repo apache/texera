@@ -588,6 +588,34 @@ class WorkflowVersionResourceSpec
     encoded.map(_.isCurrentlyPublic) shouldBe List(false, true, false)
   }
 
+  it should "keep the save a pin was taken from visible even when it only moved an operator" in {
+    // The latest save is always shown, whatever it holds. With the anchor above it that save is no
+    // longer the first row, and judged on content a positional-only patch would fold away.
+    val base = 1_700_000_000_000L
+    def version(vid: Int, offsetMillis: Long, content: String): WorkflowVersion = {
+      val v = new WorkflowVersion
+      v.setVid(vid)
+      v.setWid(testWorkflowWid)
+      v.setContent(content)
+      v.setCreationTime(new Timestamp(base - offsetMillis))
+      v
+    }
+    val positional = """[{"op":"replace","path":"/operatorPositions/op-1/x","value":5}]"""
+    val meaningful = """[{"op":"replace","path":"/operators/op-1/type","value":"Filter"}]"""
+
+    val encoded = WorkflowVersionResource invokePrivate encodeVersionImportance(
+      List(
+        version(3, 0L, WorkflowVersionResource.IDENTITY_PATCH), // the anchor, live
+        version(2, TimeUnit.SECONDS.toMillis(5), positional), // the save it was taken from
+        version(1, TimeUnit.SECONDS.toMillis(10), meaningful) // inside its window
+      ),
+      Option(Integer.valueOf(3))
+    )
+
+    encoded.map(_.importance) shouldBe List(true, true, false)
+    encoded.map(_.isCurrentlyPublic) shouldBe List(true, false, false)
+  }
+
   it should "not let a superseded anchor at the head fold the save it was taken from" in {
     // After unpin the anchor is still the newest row. It is shown, as the newest row always is,
     // but it opens no folding window: the save seconds older stays visible.
