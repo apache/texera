@@ -36,6 +36,40 @@ import org.apache.texera.dao.jooq.generated.enums.{DefaultViewEnum, PrivilegeEnu
 
 object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
 
+  /**
+    * The caller's own `workflow_of_user` row, when the workflow is theirs. Joined under its own
+    * name because the select list is built once, without a user id: the owner join beside it names
+    * the author of every row, and cannot say whether that author is the caller.
+    */
+  private val callerOwnership = WORKFLOW_OF_USER.as("caller_ownership")
+
+  /**
+    * Granted access, per row, as `grantedAccessCondition` reads once the joins are restricted to
+    * the caller: an access row of their own, or the workflow is theirs.
+    */
+  private val grantedToCaller: Condition =
+    WORKFLOW_USER_ACCESS.UID.isNotNull.or(callerOwnership.UID.isNotNull)
+
+  /** When the version on public show was taken; NULL while following. */
+  private val pinnedVersionTime: Field[Timestamp] = DSL.field(
+    DSL
+      .select(WORKFLOW_VERSION.CREATION_TIME)
+      .from(WORKFLOW_VERSION)
+      .where(WORKFLOW_VERSION.VID.eq(WORKFLOW.PUBLISHED_VERSION_ID))
+  )
+
+  /**
+    * The date a row is listed, sorted and filtered by. A viewer with granted access reaches the
+    * working copy and is dated by it; anyone else is shown the pinned version, so its date -- the
+    * one the detail page shows them -- and the working copy's while nothing is pinned. Per row, so
+    * the date filter can take it; the select list aggregates it, like every other column that
+    * depends on the caller.
+    */
+  private val shownModifiedTime: Field[Timestamp] =
+    DSL
+      .when(grantedToCaller, WORKFLOW.LAST_MODIFIED_TIME)
+      .otherwise(DSL.nvl(pinnedVersionTime, WORKFLOW.LAST_MODIFIED_TIME))
+
   override val mappedResourceSchema: UnifiedResourceSchema = {
     UnifiedResourceSchema(
       resourceType = DSL.inline(SearchQueryBuilder.WORKFLOW_RESOURCE_TYPE),
@@ -43,7 +77,9 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       description = WORKFLOW.DESCRIPTION,
       creationTime = WORKFLOW.CREATION_TIME,
       wid = WORKFLOW.WID,
-      lastModifiedTime = WORKFLOW.LAST_MODIFIED_TIME,
+      // Not the stored column: the date of the copy the caller is shown, so a listing sorts by the
+      // date it prints. Read back by alias, like the default view.
+      lastModifiedTime = DSL.max(shownModifiedTime).as("workflow_shown_modified_time"),
       executionTime = DSL.field(
         DSL
           .select(DSL.max(WORKFLOW_EXECUTIONS.STARTING_TIME))
@@ -76,22 +112,8 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       // the author's live view would offer a Form View over a graph that carries no form.
       workflowPublishedDefaultView =
         DSL.max(WORKFLOW.PUBLISHED_DEFAULT_VIEW).as("workflow_published_default_view"),
-      // The date such a viewer is shown: that of the pinned version, as the detail page dates it.
-      // NULL while following, like the three above; aggregated for the same reason.
-      workflowPublishedVersionTime = DSL
-        .max(
-          DSL.field(
-            DSL
-              .select(WORKFLOW_VERSION.CREATION_TIME)
-              .from(WORKFLOW_VERSION)
-              .where(WORKFLOW_VERSION.VID.eq(WORKFLOW.PUBLISHED_VERSION_ID))
-          )
-        )
-        .as("workflow_published_version_time"),
-      // The access join is already restricted to the caller, so this needs no user id of its own.
-      viewerHasGrantedAccess = DSL
-        .boolOr(WORKFLOW_USER_ACCESS.UID.isNotNull)
-        .as("viewer_has_granted_access")
+      // The joins are already restricted to the caller, so this needs no user id of its own.
+      viewerHasGrantedAccess = DSL.boolOr(grantedToCaller).as("viewer_has_granted_access")
     )
   }
 
@@ -104,6 +126,9 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       .leftJoin(WORKFLOW_USER_ACCESS)
       .on(WORKFLOW_USER_ACCESS.WID.eq(WORKFLOW.WID))
       .and(if (uid == null) DSL.falseCondition() else WORKFLOW_USER_ACCESS.UID.eq(uid))
+      .leftJoin(callerOwnership)
+      .on(callerOwnership.WID.eq(WORKFLOW.WID))
+      .and(if (uid == null) DSL.falseCondition() else callerOwnership.UID.eq(uid))
       .leftJoin(WORKFLOW_OF_USER)
       .on(WORKFLOW_OF_USER.WID.eq(WORKFLOW.WID))
       .leftJoin(USER)
@@ -185,12 +210,12 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       params.creationEndDate,
       WORKFLOW.CREATION_TIME
     )
-      // Apply lastModified_time date filter
+      // The modification-date filter, on the date the caller is shown
       .and(
         getDateFilter(
           params.modifiedStartDate,
           params.modifiedEndDate,
-          WORKFLOW.LAST_MODIFIED_TIME
+          shownModifiedTime
         )
       )
       // Apply workflowID filter
@@ -236,9 +261,11 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
       record: Record
   ): DashboardResource.DashboardClickableFileEntry = {
     val workflow = record.into(WORKFLOW).into(classOf[Workflow])
-    // The select lists specific columns, so the POJO built from the record does not carry this one.
-    // Without it the listing forgets the default-view preference on every refresh.
+    // The select lists specific columns, so the POJO built from the record does not carry these
+    // two: the view, which the listing would otherwise forget on every refresh, and the date, which
+    // is that of the copy the caller is shown rather than the stored column.
     workflow.setDefaultView(record.get("workflow_default_view", classOf[DefaultViewEnum]))
+    workflow.setLastModifiedTime(record.get("workflow_shown_modified_time", classOf[Timestamp]))
 
     // A viewer here only because the workflow is public sees the pinned name and description, the
     // same copy the detail page serves -- otherwise a listing would advertise a title that opening it
@@ -254,8 +281,6 @@ object WorkflowSearchQueryBuilder extends SearchQueryBuilder {
         .foreach(workflow.setDescription)
       Option(record.get("workflow_published_default_view", classOf[DefaultViewEnum]))
         .foreach(workflow.setDefaultView)
-      Option(record.get("workflow_published_version_time", classOf[Timestamp]))
-        .foreach(workflow.setLastModifiedTime)
     }
 
     val dw = DashboardWorkflow(
