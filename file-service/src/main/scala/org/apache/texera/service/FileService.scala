@@ -27,7 +27,7 @@ import io.dropwizard.core.Application
 import io.dropwizard.core.setup.{Bootstrap, Environment}
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.util.RetryUtil
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.VersionedFileStorageClient
 import org.apache.texera.auth.{AuthFeatures, RequestLoggingFilter, RoleAnnotationEnforcer}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.service.`type`.LakeFSFileNode
@@ -83,10 +83,9 @@ class FileService extends Application[FileServiceConfiguration] with LazyLogging
     awaitDependency("reach the large-binary bucket") {
       S3StorageClient.createBucketIfNotExist(LargeBinaryManager.DEFAULT_BUCKET)
     }
-    // check if we can connect to the lakeFS service
-    LakeFSStorageClient.healthCheck()
+    // check if we can connect to the versioned file storage
+    VersionedFileStorageClient.getInstance().healthCheck()
 
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[HealthCheckResource])

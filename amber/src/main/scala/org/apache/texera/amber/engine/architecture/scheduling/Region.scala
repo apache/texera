@@ -30,12 +30,18 @@ import scala.jdk.CollectionConverters.IteratorHasAsScala
 case class RegionLink(fromRegionId: RegionIdentity, toRegionId: RegionIdentity)
 
 case class RegionIdentity(id: Long)
+
+/**
+  * A sub-plan scheduled as a unit. When `skipped` is true, its operators are not launched on
+  * workers; their saved outputs are carried in `resourceConfig` for reuse by later regions.
+  */
 case class Region(
     id: RegionIdentity,
     physicalOps: Set[PhysicalOp],
     physicalLinks: Set[PhysicalLink],
     ports: Set[GlobalPortIdentity] = Set.empty,
-    resourceConfig: Option[ResourceConfig] = None
+    resourceConfig: Option[ResourceConfig] = None,
+    skipped: Boolean = false
 ) {
 
   private val operators: Map[PhysicalOpIdentity, PhysicalOp] =
@@ -73,14 +79,8 @@ case class Region(
     * The effective source contains operators that have 0 input links in this region.
     */
   def getSourceOperators: Set[PhysicalOp] = {
-    getOperators
-      .filter(physicalOp =>
-        physicalOp
-          .getInputLinks()
-          .map(link => link.fromOpId)
-          .forall(upstreamOpId => !getOperators.map(_.id).contains(upstreamOpId))
-      )
-
+    val operatorsWithInputLink = getLinks.map(_.toOpId)
+    getOperators.filterNot(op => operatorsWithInputLink.contains(op.id))
   }
 
   /**
@@ -90,16 +90,13 @@ case class Region(
   def getStarterOperators: Set[PhysicalOp] = {
     val opsReadingFromMaterialization = resourceConfig match {
       case Some(config) =>
-        config.portConfigs
-          .filter {
-            case (globalPortId, config) =>
-              globalPortId.input && config.storageURIs.nonEmpty
-          }
-          .map {
-            case (globalPortId, _) => globalPortId.opId
+        config.portConfigs.iterator
+          .collect {
+            case (globalPortId, portCfg) if globalPortId.input && portCfg.storageURIs.nonEmpty =>
+              globalPortId.opId
           }
           .toSet
-          .map(opId => getOperator(opId))
+          .map(getOperator)
       case None => Set.empty
     }
     opsReadingFromMaterialization ++ getSourceOperators

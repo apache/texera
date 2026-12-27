@@ -19,7 +19,6 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { Subject } from "rxjs";
 import { WorkflowCompilingService } from "../../../service/compile-workflow/workflow-compiling.service";
 
@@ -48,7 +47,7 @@ describe("TypecastingDisplayComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [TypeCastingDisplayComponent, HttpClientTestingModule],
+      imports: [TypeCastingDisplayComponent],
       providers: [
         {
           provide: OperatorMetadataService,

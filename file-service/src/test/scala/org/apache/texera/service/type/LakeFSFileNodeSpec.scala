@@ -19,15 +19,15 @@
 
 package org.apache.texera.service.`type`
 
-import io.lakefs.clients.sdk.model.ObjectStats
 import org.apache.texera.amber.core.storage.ResourceType
+import org.apache.texera.amber.core.storage.util.RepositoryFile
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 // Unit tests for LakeFSFileNode: the instance helpers getFilePath, the
 // constructor's nodeType require guard, and the companion helpers
 // calculateTotalSize / fromLakeFSRepositoryCommittedObjects. The LakeFS
-// factory is fixtured with lightweight ObjectStats POJOs.
+// factory is fixtured with lightweight RepositoryFile values.
 class LakeFSFileNodeSpec extends AnyFlatSpec with Matchers {
 
   // -- constructor require guard ----------------------------------------------
@@ -87,8 +87,8 @@ class LakeFSFileNodeSpec extends AnyFlatSpec with Matchers {
 
   // -- fromLakeFSRepositoryCommittedObjects -----------------------------------
 
-  private def objStats(path: String, size: Long): ObjectStats =
-    new ObjectStats().path(path).sizeBytes(size)
+  private def objStats(path: String, size: Long): RepositoryFile =
+    RepositoryFile(path, size)
 
   "fromLakeFSRepositoryCommittedObjects" should "build a sorted owner/dataset/version tree" in {
     val objects = List(

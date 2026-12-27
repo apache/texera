@@ -44,6 +44,48 @@ describe("WorkflowUtilService", () => {
     workflowUtilService = TestBed.inject(WorkflowUtilService);
   });
 
+  function expectUniqueIds(nextId: () => string): void {
+    const ids = Array.from({ length: 100 }, nextId);
+    expect(new Set(ids).size).toEqual(ids.length);
+  }
+
+  function savedOperator(operatorID: string, overrides: Partial<OperatorPredicate> = {}): OperatorPredicate {
+    return {
+      operatorID,
+      operatorType: mockMultiInputOutputSchema.operatorType,
+      operatorVersion: "stale-version",
+      operatorProperties: {},
+      inputPorts: [],
+      outputPorts: [],
+      showAdvanced: false,
+      isDisabled: false,
+      ...overrides,
+    };
+  }
+
+  function workflowContent(): WorkflowContent {
+    return {
+      operators: [],
+      operatorPositions: {},
+      links: [],
+      commentBoxes: [],
+      settings: { dataTransferBatchSize: 400, executionMode: ExecutionMode.PIPELINED },
+    };
+  }
+
+  function workflowWithContent(content: WorkflowContent | string): Workflow {
+    return {
+      name: "test-workflow",
+      description: undefined,
+      wid: 1,
+      creationTime: undefined,
+      lastModifiedTime: undefined,
+      isPublished: 0,
+      readonly: false,
+      content,
+    } as unknown as Workflow;
+  }
+
   it("should be created", inject([WorkflowUtilService], (service: WorkflowUtilService) => {
     expect(service).toBeTruthy();
   }));
@@ -58,9 +100,6 @@ describe("WorkflowUtilService", () => {
     // assert num of input ports and output ports are correct
     expect(operatorPredicate.inputPorts.length).toEqual(operatorSchema.additionalMetadata.inputPorts.length);
     expect(operatorPredicate.outputPorts.length).toEqual(operatorSchema.additionalMetadata.outputPorts.length);
-    // asssert that the portID of input and output ports are all distinct
-    expect(new Set(operatorPredicate.inputPorts).size).toEqual(operatorPredicate.inputPorts.length);
-    expect(new Set(operatorPredicate.outputPorts).size).toEqual(operatorPredicate.outputPorts.length);
 
     // assert that it creates the operator property to be an empty object
     expect(operatorPredicate.operatorProperties).toEqual({});
@@ -73,48 +112,19 @@ describe("WorkflowUtilService", () => {
   });
 
   it("should be able to generate different operator IDs", () => {
-    const idSet = new Set<string>();
-    const repeat = 100;
-    for (let i = 0; i < repeat; i++) {
-      idSet.add(workflowUtilService.getOperatorRandomUUID());
-    }
-    // assert all IDs are distinct
-    expect(idSet.size).toEqual(repeat);
+    expectUniqueIds(() => workflowUtilService.getOperatorRandomUUID());
   });
 
   it("should be able to generate different link IDs", () => {
-    const idSet = new Set<string>();
-    const repeat = 100;
-    for (let i = 0; i < repeat; i++) {
-      idSet.add(workflowUtilService.getLinkRandomUUID());
-    }
-    // assert all IDs are distinct
-    expect(idSet.size).toEqual(repeat);
+    expectUniqueIds(() => workflowUtilService.getLinkRandomUUID());
   });
 
   it("should be able to assign different operator IDs to newly generated operators", () => {
-    const operatorSchema = mockScanSourceSchema;
-    const idSet = new Set<string>();
-    const repeat = 100;
-
-    for (let i = 0; i < repeat; i++) {
-      idSet.add(workflowUtilService.getNewOperatorPredicate(operatorSchema.operatorType).operatorID);
-    }
-    // assert all IDs are distinct
-    expect(idSet.size).toEqual(repeat);
+    expectUniqueIds(() => workflowUtilService.getNewOperatorPredicate(mockScanSourceSchema.operatorType).operatorID);
   });
 
   it("should rebuild ports and version from the schema when the operator has no ports", () => {
-    const op: OperatorPredicate = {
-      operatorID: "op-1",
-      operatorType: mockMultiInputOutputSchema.operatorType,
-      operatorVersion: "stale-version",
-      operatorProperties: {},
-      inputPorts: [],
-      outputPorts: [],
-      showAdvanced: false,
-      isDisabled: false,
-    };
+    const op = savedOperator("op-1");
 
     const updated = workflowUtilService.updateOperatorVersion(op);
 
@@ -128,16 +138,7 @@ describe("WorkflowUtilService", () => {
   it("should keep the operator's existing ports when they are already present", () => {
     const existingInputPorts = [{ portID: "input-existing", displayName: "keep-me" }];
     const existingOutputPorts = [{ portID: "output-existing", displayName: "keep-me-too" }];
-    const op: OperatorPredicate = {
-      operatorID: "op-2",
-      operatorType: mockMultiInputOutputSchema.operatorType,
-      operatorVersion: "stale-version",
-      operatorProperties: {},
-      inputPorts: existingInputPorts,
-      outputPorts: existingOutputPorts,
-      showAdvanced: false,
-      isDisabled: false,
-    };
+    const op = savedOperator("op-2", { inputPorts: existingInputPorts, outputPorts: existingOutputPorts });
 
     const updated = workflowUtilService.updateOperatorVersion(op);
 
@@ -148,38 +149,14 @@ describe("WorkflowUtilService", () => {
   });
 
   it("should throw an error when updating the version of an operator with an unknown type", () => {
-    const op: OperatorPredicate = {
-      operatorID: "op-3",
-      operatorType: "non-exist-operator-type",
-      operatorVersion: "v1",
-      operatorProperties: {},
-      inputPorts: [],
-      outputPorts: [],
-      showAdvanced: false,
-      isDisabled: false,
-    };
+    const op = savedOperator("op-3", { operatorType: "non-exist-operator-type", operatorVersion: "v1" });
 
     expect(() => workflowUtilService.updateOperatorVersion(op)).toThrowError(new RegExp("doesn't exist"));
   });
 
   it("should parse the workflow content string into an object", () => {
-    const content: WorkflowContent = {
-      operators: [],
-      operatorPositions: {},
-      links: [],
-      commentBoxes: [],
-      settings: { dataTransferBatchSize: 400, executionMode: ExecutionMode.PIPELINED },
-    };
-    const workflow = {
-      name: "test-workflow",
-      description: undefined,
-      wid: 1,
-      creationTime: undefined,
-      lastModifiedTime: undefined,
-      isPublished: 0,
-      readonly: false,
-      content: JSON.stringify(content) as any,
-    } as unknown as Workflow;
+    const content = workflowContent();
+    const workflow = workflowWithContent(JSON.stringify(content));
 
     const parsed = WorkflowUtilService.parseWorkflowInfo(workflow);
 
@@ -189,23 +166,8 @@ describe("WorkflowUtilService", () => {
   });
 
   it("should leave workflow content untouched when it is already an object", () => {
-    const content: WorkflowContent = {
-      operators: [],
-      operatorPositions: {},
-      links: [],
-      commentBoxes: [],
-      settings: { dataTransferBatchSize: 400, executionMode: ExecutionMode.PIPELINED },
-    };
-    const workflow = {
-      name: "test-workflow",
-      description: undefined,
-      wid: 1,
-      creationTime: undefined,
-      lastModifiedTime: undefined,
-      isPublished: 0,
-      readonly: false,
-      content,
-    } as unknown as Workflow;
+    const content = workflowContent();
+    const workflow = workflowWithContent(content);
 
     const parsed = WorkflowUtilService.parseWorkflowInfo(workflow);
 

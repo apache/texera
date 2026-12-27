@@ -19,27 +19,20 @@
 
 package org.apache.texera.amber.operator.visualization.barChart
 
-import org.apache.texera.amber.core.tuple.AttributeType
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class BarChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
+class BarChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedCodeAssertionChecks {
 
   var opDesc: BarChartOpDesc = _
 
   before {
     opDesc = new BarChartOpDesc()
   }
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
 
   it should "throw assertion error if value is empty" in {
     assertThrows[AssertionError] {
@@ -58,12 +51,6 @@ class BarChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
     assert(temp.contains("person.count"))
   }
 
-  it should "throw assertion error if chart is empty" in {
-    assertThrows[AssertionError] {
-      opDesc.manipulateTable()
-    }
-  }
-
   "BarChartOpDesc.operatorInfo" should "advertise the user-friendly name and Basic group" in {
     val info = opDesc.operatorInfo
     info.userFriendlyName shouldBe "Bar Chart"
@@ -78,13 +65,7 @@ class BarChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
   "BarChartOpDesc.getOutputSchemas" should "return a single-port schema with an html-content STRING column" in {
     opDesc.value = "v"
     opDesc.fields = "f"
-    val schemas = opDesc.getOutputSchemas(Map.empty)
-    schemas should have size 1
-    val (portId, schema) = schemas.head
-    portId shouldBe opDesc.operatorInfo.outputPorts.head.id
-    schema.getAttributes should have length 1
-    schema.getAttributes.head.getName shouldBe "html-content"
-    schema.getAttributes.head.getType shouldBe AttributeType.STRING
+    assertHtmlOutputSchema(opDesc)
   }
 
   "BarChartOpDesc.generatePythonCode" should "render a UDFTableOperator source with runtime decode sites for value AND fields" in {

@@ -78,7 +78,10 @@ services:
     env_file:
       - .env
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "texera", "-d", "texera_db"]
+      # Check over TCP. On first start the image runs the init scripts on a
+      # temporary server that listens only on the Unix socket, so a socket
+      # check would pass before the databases exist.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "texera", "-d", "texera_db"]
       interval: 10s
       retries: 5
       start_period: 5s
@@ -89,7 +92,7 @@ services:
 
   # lakeFS is the underlying storage of Texera's dataset service
   lakefs:
-    image: treeverse/lakefs:1.51
+    image: treeverse/lakefs:1.80
     container_name: texera-lakefs
     restart: unless-stopped
     depends_on:
@@ -337,6 +340,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # ConfigService provides endpoints for configuration management
   config-service:
@@ -353,6 +357,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # AccessControlService handles user permissions and proxies LLM API traffic
   access-control-service:
@@ -369,6 +374,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # WorkflowComputingUnitManagingService provides endpoints for managing computing units
   workflow-computing-unit-managing-service:
@@ -385,6 +391,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # WorkflowCompilingService provides endpoints for sanity check and schema propagation while workflows are being edited
   workflow-compiling-service:
@@ -401,6 +408,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # WorkflowRuntimeCoordinatorService provides endpoints for executing workflows and interactions during executions.
   workflow-runtime-coordinator-service:
@@ -440,10 +448,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # LLM API proxy for different providers
   litellm:
-    image: ghcr.io/berriai/litellm:v1.83.10-stable
+    image: ghcr.io/berriai/litellm:v1.108.17
     container_name: litellm
     restart: unless-stopped
     # Keys read from shell first, falling back to .env.
@@ -501,6 +510,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 120s
 
   # JupyterLab instance that the notebook migration tool embeds in an iframe.
   # Its port is published because the browser loads it directly, not through nginx
@@ -529,6 +539,29 @@ services:
       retries: 5
       start_period: 15s
 
+  # ResultService serves the results of executions, so they can be read without a computing unit.
+  # It reads them through Lakekeeper, so it needs STORAGE_ICEBERG_CATALOG_TYPE=rest (the default).
+  # With postgres, result tables are the computing unit's local files, which this does not mount.
+  result-service:
+    image: ${IMAGE_REGISTRY:-ghcr.io/apache}/texera-result-service:${IMAGE_TAG:-latest}
+    container_name: result-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      lakekeeper:
+        condition: service_healthy
+      lakekeeper-init:
+        condition: service_completed_successfully
+    env_file:
+      - .env
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9102/api/healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 120s
+
   # Part 3: reverse proxy service for Texera's micro services
   nginx:
     image: nginx:1.30.5-alpine
@@ -543,6 +576,7 @@ services:
       - workflow-computing-unit-managing-service
       - agent-service
       - notebook-migration-service
+      - result-service
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
@@ -781,6 +815,9 @@ services:
     command:
       - "/parca"
       - "--config-path=/parca.yaml"
+      # The default 5s HTTP read timeout cuts off multi-MB debuginfo (symbol) uploads mid-stream;
+      # allow the whole debuginfo-upload-max-duration so symbolized flame graphs actually arrive.
+      - "--http-read-timeout=15m"
     ports:
       - "127.0.0.1:7070:7070"
     deploy:
@@ -802,8 +839,6 @@ services:
     depends_on:
       parca:
         condition: service_started
-    env_file:
-      - ../observability/parca/parca-agent.env
     # eBPF requires CAP_SYS_ADMIN-class privileges. macOS / Windows
     # developers cannot run this, they should drop the
     # observability-profiles profile from COMPOSE_PROFILES.
@@ -816,14 +851,15 @@ services:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
     # parca-agent ships as a distroless image (no /bin/sh), so flags
-    # are passed directly. env_file values above are kept as the
-    # source of truth, edit both if you change a value.
+    # are passed directly and are the source of truth.
     command:
       - "--remote-store-address=parca:7070"
       - "--remote-store-insecure=true"
       - "--node=texera-dev"
       - "--metadata-external-labels=deployment=texera;cluster=local"
+      # Keep the 19 Hz policy explicit across upstream upgrades.
       - "--profiling-cpu-sampling-frequency=19"
+      # Switch to warn to reduce agent logs in production.
       - "--log-level=info"
     deploy:
       resources:

@@ -24,10 +24,7 @@ import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { NzModalComponent } from "ng-zorro-antd/modal";
 import { NzSelectComponent, NzOptionComponent } from "ng-zorro-antd/select";
 import { NzInputDirective } from "ng-zorro-antd/input";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconButtonImports } from "../ng-zorro-imports";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { NzSliderComponent } from "ng-zorro-antd/slider";
 import { NzAlertComponent } from "ng-zorro-antd/alert";
@@ -74,10 +71,7 @@ const DEPLOYMENT_IMAGE = 0;
     NzSelectComponent,
     NzOptionComponent,
     NzInputDirective,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconButtonImports,
     NzTooltipDirective,
     NzSliderComponent,
     NzAlertComponent,

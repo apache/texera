@@ -69,6 +69,7 @@ SUBSECTION_ORDER = [
     "Scala/Java jars:",
     "Python packages:",
     "Angular / npm packages:",
+    "React / npm packages:",
     "Agent service npm packages:",
 ]
 
@@ -101,7 +102,7 @@ class Group:
     # Keyed by (sub_license, header). Two subsections with the same header
     # (e.g. "Scala/Java jars:") under different sub-licenses (CDDL 1.0 vs
     # CDDL 1.1) are distinct entries — that's why we key on the tuple.
-    subsections: "OrderedDict[tuple[str | None, str], Subsection]" = field(default_factory=OrderedDict)
+    subsections: OrderedDict[tuple[str | None, str], Subsection] = field(default_factory=OrderedDict)
 
     def has_entries(self) -> bool:
         return any(s.entries for s in self.subsections.values())
@@ -116,7 +117,7 @@ def entry_id(entry: list[str]) -> str:
 
 def parse(path: Path) -> tuple[str, list[Group]]:
     """Parse a per-module LICENSE-binary into (apache_header, groups)."""
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
 
     third_party_idx = next(
@@ -201,7 +202,7 @@ def parse(path: Path) -> tuple[str, list[Group]]:
 
 def merge(parsed: list[tuple[str, list[Group]]]) -> tuple[str, list[Group]]:
     apache_header = parsed[0][0]
-    merged: "OrderedDict[str, Group]" = OrderedDict()
+    merged: OrderedDict[str, Group] = OrderedDict()
     for _, groups in parsed:
         for g in groups:
             if g.title not in merged:
@@ -229,7 +230,7 @@ def merge(parsed: list[tuple[str, list[Group]]]) -> tuple[str, list[Group]]:
     # order by SUBSECTION_ORDER.
     for mg in merged.values():
         sub_license_order: list[str | None] = []
-        by_sub_license: "OrderedDict[str | None, list[tuple[tuple[str | None, str], Subsection]]]" = OrderedDict()
+        by_sub_license: OrderedDict[str | None, list[tuple[tuple[str | None, str], Subsection]]] = OrderedDict()
         for key, sub in mg.subsections.items():
             sl = sub.sub_license
             if sl not in by_sub_license:
@@ -237,7 +238,7 @@ def merge(parsed: list[tuple[str, list[Group]]]) -> tuple[str, list[Group]]:
                 sub_license_order.append(sl)
             by_sub_license[sl].append((key, sub))
 
-        ordered: "OrderedDict[tuple[str | None, str], Subsection]" = OrderedDict()
+        ordered: OrderedDict[tuple[str | None, str], Subsection] = OrderedDict()
         for sl in sub_license_order:
             bucket = by_sub_license[sl]
             placed: set[tuple[str | None, str]] = set()
@@ -307,7 +308,7 @@ def main() -> int:
 
     apache_header, groups = merge(parsed)
     text = emit(apache_header, groups)
-    Path(args.output).write_text(text)
+    Path(args.output).write_text(text, encoding="utf-8")
 
     n_entries = sum(len(s.entries) for g in groups for s in g.subsections.values())
     print(f"Wrote {args.output}: {len(groups)} groups, {n_entries} entries "

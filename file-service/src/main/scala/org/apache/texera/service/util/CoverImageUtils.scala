@@ -23,7 +23,7 @@ import jakarta.ws.rs.BadRequestException
 import org.apache.commons.io.FilenameUtils
 import org.apache.commons.vfs2.FileNotFoundException
 import org.apache.texera.amber.core.storage.model.OnVersionedFileResource
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.VersionedFileStorageClient
 import org.apache.texera.amber.core.storage.{DocumentFactory, FileResolver, ResourceType}
 import org.apache.texera.service.resource.ResourceNaming
 import org.apache.texera.service.util.LakeFSExceptionHandler.withLakeFSErrorHandling
@@ -117,20 +117,24 @@ object CoverImageUtils {
 
   def fileSizeOf(document: OnVersionedFileResource, normalized: String): Long =
     withLakeFSErrorHandling(s"reading the size of cover image '$normalized'") {
-      LakeFSStorageClient.getFileSize(
-        document.getRepositoryName(),
-        document.getVersionHash(),
-        document.getFileRelativePath()
-      )
+      VersionedFileStorageClient
+        .getInstance()
+        .getFileSize(
+          document.getRepositoryName(),
+          document.getVersionHash(),
+          document.getFileRelativePath()
+        )
     }
 
   /** Presigned S3 URL for an already-authorized cover image. */
   def presignedUrl(document: OnVersionedFileResource, normalized: String): String =
     withLakeFSErrorHandling(s"generating a presigned URL for cover image '$normalized'") {
-      LakeFSStorageClient.getFilePresignedUrl(
-        document.getRepositoryName(),
-        document.getVersionHash(),
-        document.getFileRelativePath()
-      )
+      VersionedFileStorageClient
+        .getInstance()
+        .getFilePresignedUrl(
+          document.getRepositoryName(),
+          document.getVersionHash(),
+          document.getFileRelativePath()
+        )
     }
 }

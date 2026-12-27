@@ -57,10 +57,7 @@ import { formatRelativeTime } from "../../../../../common/util/format.util";
 import { ComputingUnitActionsService } from "../../../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import { NzCardComponent } from "ng-zorro-antd/card";
 import { NzRowDirective, NzColDirective } from "ng-zorro-antd/grid";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
+import { iconImports, compactButtonBaseImports } from "../../../../../common/component/ng-zorro-imports";
 import { NgIf, DecimalPipe } from "@angular/common";
 import { NzBadgeComponent } from "ng-zorro-antd/badge";
 import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
@@ -77,10 +74,8 @@ import { NzProgressComponent } from "ng-zorro-antd/progress";
     NzCardComponent,
     NzRowDirective,
     NzColDirective,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
+    ...iconImports,
+    ...compactButtonBaseImports,
     NgIf,
     NzBadgeComponent,
     NzTooltipDirective,

@@ -27,10 +27,6 @@ import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, Operat
 
 abstract class SklearnClassifierOpDesc extends SklearnModelOpDesc with StandaloneCodeGenerator {
 
-  override def getImportStatements = ""
-
-  override def getUserFriendlyModelName = ""
-
   override def generatePythonCode(): String =
     pyb"""$getImportStatements
        |from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score

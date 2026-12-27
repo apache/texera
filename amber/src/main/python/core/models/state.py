@@ -17,7 +17,9 @@
 
 import base64
 import json
-from typing import Any
+import math
+import numpy
+from typing import Any, Optional
 
 from .schema import Schema
 from .tuple import Tuple
@@ -79,9 +81,58 @@ class State(dict):
         return cls.from_json(row[cls.CONTENT])
 
 
+def same_value(earlier: Any, later: Any) -> bool:
+    """Whether a loop variable that holds ``earlier`` keeps its value as
+    ``later``: Python's ``==``, so 2 equals 2.0, except that a boolean (numpy's
+    too) equals only a boolean, or an array or a tensor of one boolean, as
+    JSON and the JVM keep true apart from 1; NaN (numpy's too) equals NaN,
+    which it never does under ``==``; and a list equals a tuple with the same
+    items, which JSON writes as one array; also inside lists, tuples and
+    dicts. A worker's write-once check and ``Operator.register_state`` compare
+    with it; the JVM's ``State.sameValue`` is its counterpart."""
+    if earlier is later:
+        return True
+    if _is_bool(earlier) or _is_bool(later):
+        first, second = _as_bool(earlier), _as_bool(later)
+        return first is not None and first == second
+    if _is_nan(earlier) or _is_nan(later):
+        return _is_nan(earlier) and _is_nan(later)
+    if isinstance(earlier, (list, tuple)) and isinstance(later, (list, tuple)):
+        return len(earlier) == len(later) and all(map(same_value, earlier, later))
+    if isinstance(earlier, dict) and isinstance(later, dict):
+        return earlier.keys() == later.keys() and all(
+            same_value(value, later[key]) for key, value in earlier.items()
+        )
+    return earlier == later
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, (bool, numpy.bool_))
+
+
+def _as_bool(value: Any) -> Optional[bool]:
+    """``value`` as a boolean where it is one: a boolean, numpy's too, or an
+    array or a tensor (numpy's, torch's) of one boolean; otherwise None."""
+    if _is_bool(value):
+        return bool(value)
+    if hasattr(value, "item") and hasattr(value, "dtype"):
+        try:
+            item = value.item()
+        except (ValueError, RuntimeError, TypeError):
+            return None
+        if isinstance(item, bool):
+            return item
+    return None
+
+
+def _is_nan(value: Any) -> bool:
+    return isinstance(value, (float, numpy.floating)) and math.isnan(value)
+
+
 _TYPE_MARKER = "__texera_type__"
 _PAYLOAD_MARKER = "payload"
 _BYTES_TYPE = "bytes"
+_DICT_TYPE = "dict"
 
 
 def _to_json_value(value: Any) -> Any:
@@ -95,7 +146,10 @@ def _to_json_value(value: Any) -> Any:
     if isinstance(value, dict):
         if any(not isinstance(key, str) for key in value):
             raise TypeError("State dictionary keys must be strings")
-        return {key: _to_json_value(inner) for key, inner in value.items()}
+        encoded = {key: _to_json_value(inner) for key, inner in value.items()}
+        if _TYPE_MARKER in encoded:
+            return {_TYPE_MARKER: _DICT_TYPE, _PAYLOAD_MARKER: encoded}
+        return encoded
     if isinstance(value, (list, tuple)):
         return [_to_json_value(inner) for inner in value]
     raise TypeError(
@@ -107,7 +161,13 @@ def _from_json_value(value: Any) -> Any:
     if isinstance(value, list):
         return [_from_json_value(inner) for inner in value]
     if isinstance(value, dict):
-        if value.get(_TYPE_MARKER) == _BYTES_TYPE:
+        marker_keys = {_TYPE_MARKER, _PAYLOAD_MARKER}
+        if set(value) == marker_keys and value.get(_TYPE_MARKER) == _BYTES_TYPE:
             return base64.b64decode(value[_PAYLOAD_MARKER])
+        if set(value) == marker_keys and value.get(_TYPE_MARKER) == _DICT_TYPE:
+            return {
+                key: _from_json_value(inner)
+                for key, inner in value[_PAYLOAD_MARKER].items()
+            }
         return {key: _from_json_value(inner) for key, inner in value.items()}
     return value

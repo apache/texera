@@ -25,7 +25,7 @@ Angular (standalone components) · Vitest (unit tests) · `@angular/build` build
 
 ## Setup
 
-Requires Node.js and Yarn — see the `engines` field in `package.json` for the supported versions. Yarn ships in-repo via `.yarn/`, no separate install.
+Requires Node.js and Yarn — see the `engines` field in `package.json` for the supported versions. Run `corepack enable` once (Corepack ships with Node 24); it provides the Yarn version pinned by `packageManager` in `package.json`.
 
 ```bash
 cd frontend

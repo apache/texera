@@ -22,12 +22,14 @@ package org.apache.texera.web.resource.dashboard.user.workflow
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW
+import org.apache.texera.dao.jooq.generated.Tables.{WORKFLOW, WORKFLOW_VERSION}
 import org.apache.texera.dao.jooq.generated.enums.DefaultViewEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.WorkflowDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.Workflow
+import org.jooq.impl.DSL
 import org.jooq.{Condition, DSLContext}
 
+import java.sql.Timestamp
 import javax.ws.rs.{BadRequestException, NotFoundException}
 import scala.jdk.CollectionConverters.CollectionHasAsScala
 import scala.util.Try
@@ -54,10 +56,14 @@ object WorkflowPublishService extends LazyLogging {
     * What the share dialog asks about: whether the workflow is public, whether a version is pinned,
     * and whether that pin is holding edits back -- the last is true when pinning again would publish
     * something, and always false while following.
+    *
+    * @param pinnedVersionTime the date naming the pinned version in both the dialog and the
+    *                           revision panel.
     */
   case class PublishStatus(
       isPublished: Boolean,
       isPinned: Boolean,
+      pinnedVersionTime: Option[Timestamp],
       hasUnpublishedChanges: Boolean
   )
 
@@ -108,15 +114,19 @@ object WorkflowPublishService extends LazyLogging {
     * before it -- which would leave them looking at "you have unpublished changes" the instant
     * after they pinned.
     *
-    * Publishing is a condition, not something this writes: asking to be published and pinning are
-    * two statements, so a `/private` landing between them would otherwise be undone here, putting a
-    * workflow the author had just taken down back on show under a frozen copy.
+    * Publishing is a condition, not something this writes. The caller holds the row's lock and has
+    * already checked `is_public` under it, so the same condition in the WHERE is a second line of
+    * defence rather than the only one: nothing can take the workflow down between that check and
+    * this write.
     *
-    * @return how many rows it matched -- zero for a workflow that is missing or not published.
+    * @param ctx       the caller's transaction, so the write lands under its lock
+    * @param versionId the row in the revision history that replays to this copy, so the history can
+    *                  mark which version is the published one
     */
-  private def writePin(wid: Integer): Int =
-    context
+  private def writePin(ctx: DSLContext, wid: Integer, versionId: Integer): Unit =
+    ctx
       .update(WORKFLOW)
+      .set(WORKFLOW.PUBLISHED_VERSION_ID, versionId)
       .set(WORKFLOW.PUBLISHED_CONTENT, WORKFLOW.CONTENT)
       .set(WORKFLOW.PUBLISHED_NAME, WORKFLOW.NAME)
       .set(WORKFLOW.PUBLISHED_DESCRIPTION, WORKFLOW.DESCRIPTION)
@@ -129,9 +139,6 @@ object WorkflowPublishService extends LazyLogging {
     * row only with every frozen column set on a public workflow, or with every one of them NULL, so
     * clearing them one at a time -- or clearing them after `is_public` -- would be rejected.
     *
-    * `published_version_id` is named by that constraint as well but is not touched here, for the
-    * same reason [[writePin]] does not set it: nothing writes it yet, so it is NULL on every row.
-    *
     * Dropping a pin is offered on a published workflow only, so that condition travels in the same
     * statement: a `/private` landing between the guard and here cannot be answered with "unpinned,
     * following latest" about a workflow that is now down. Unpublishing carries no such condition --
@@ -142,6 +149,7 @@ object WorkflowPublishService extends LazyLogging {
   private def clearPin(wid: Integer, alsoUnpublish: Boolean = false): Int = {
     val cleared = context
       .update(WORKFLOW)
+      .set(WORKFLOW.PUBLISHED_VERSION_ID, null.asInstanceOf[Integer])
       .set(WORKFLOW.PUBLISHED_CONTENT, null.asInstanceOf[String])
       .set(WORKFLOW.PUBLISHED_NAME, null.asInstanceOf[String])
       .set(WORKFLOW.PUBLISHED_DESCRIPTION, null.asInstanceOf[String])
@@ -157,13 +165,55 @@ object WorkflowPublishService extends LazyLogging {
   /**
     * Pins the current content as the public copy. Moving a pin forward is the same operation.
     *
-    * Only a published workflow can be pinned, and that is decided by the write itself. Nothing
-    * matching means one of two things, and the caller is told which.
+    * Only a published workflow can be pinned, and that is decided under the row lock taken below: a
+    * `/private` arriving at the same time waits for this transaction rather than slipping in between
+    * the check and the write.
     */
   def pinLatest(wid: Integer): PublishStatus = {
-    if (writePin(wid) == 0) {
-      requireWorkflow(wid) // 404s if it is gone
-      throw new BadRequestException(s"Workflow $wid is not published")
+    context.transaction { txConfig =>
+      val ctx = DSL.using(txConfig)
+      // Locked, not merely read: two pins racing would both read before either wrote, and both
+      // insert an anchor. A save takes the same lock (WorkflowResource.saveUnderLock), so the content
+      // read here is never one a save is halfway through replacing. NO KEY UPDATE rather than UPDATE:
+      // it still serialises against every writer of this row -- saves, renames, pins, `/private` --
+      // without blocking inserts that merely reference the workflow (version rows, likes, grants).
+      val workflow = ctx
+        .selectFrom(WORKFLOW)
+        .where(WORKFLOW.WID.eq(wid))
+        .forNoKeyUpdate()
+        .fetchOneInto(classOf[Workflow])
+      if (workflow == null) {
+        throw new NotFoundException(s"Workflow $wid not found")
+      }
+      // Before the anchor, not after: a pin that cannot land must not leave a version row behind.
+      if (!workflow.getIsPublic) {
+        throw new BadRequestException(s"Workflow $wid is not published")
+      }
+
+      // An anchor in the revision history for the copy being pinned: its delta is the identity patch,
+      // so replaying this row returns what was published however many edits pile up later. A save's
+      // row cannot stand in, since it replays to the content as it was *before* the change it
+      // records. The newest row is reused when it already is such an anchor -- no save has landed
+      // since it was written, so it replays to the current content; this is what keeps pinning
+      // again, or unpinning and pinning, from leaving twins -- unless the pin is about to freeze
+      // more than that row's date names: a title or description changed since (no version row
+      // records those) gets an anchor of its own, dated now.
+      val newest = ctx
+        .select(WORKFLOW_VERSION.VID, WORKFLOW_VERSION.CONTENT)
+        .from(WORKFLOW_VERSION)
+        .where(WORKFLOW_VERSION.WID.eq(wid))
+        .orderBy(WORKFLOW_VERSION.VID.desc())
+        .limit(1)
+        .fetchOne()
+      val reusable =
+        newest != null &&
+          newest.get(WORKFLOW_VERSION.CONTENT) == WorkflowVersionResource.IDENTITY_PATCH &&
+          !differs(publicCopyOf(workflow), workingCopyOf(workflow))
+      val anchorVid =
+        if (reusable) newest.get(WORKFLOW_VERSION.VID)
+        else WorkflowVersionResource.insertNewVersion(wid, ctx = ctx).getVid
+
+      writePin(ctx, wid, anchorVid)
     }
     logger.info(s"Workflow $wid pinned to its latest content")
     statusOf(wid)
@@ -193,6 +243,26 @@ object WorkflowPublishService extends LazyLogging {
     logger.info(s"Workflow $wid unpublished")
   }
 
+  /** Read from the version row, so the dialog and the revision panel print one date rather than two. */
+  private def pinnedVersionTimeOf(versionId: Integer): Option[Timestamp] =
+    Option(
+      context
+        .select(WORKFLOW_VERSION.CREATION_TIME)
+        .from(WORKFLOW_VERSION)
+        .where(WORKFLOW_VERSION.VID.eq(versionId))
+        .fetchOneInto(classOf[Timestamp])
+    )
+
+  /**
+    * The date a public viewer is shown: that of the version on show while a pin is in place, the
+    * stored modification time otherwise. Every public surface -- the detail page, the hub, search --
+    * dates a workflow by this rule, so one copy carries one date.
+    */
+  def publicModifiedTime(workflow: Workflow): Timestamp =
+    Option(workflow.getPublishedVersionId)
+      .flatMap(pinnedVersionTimeOf)
+      .getOrElse(workflow.getLastModifiedTime)
+
   /** Whether a version is pinned, and whether it is holding edits back. */
   def statusOf(wid: Integer): PublishStatus = {
     val workflow = requireWorkflow(wid)
@@ -200,6 +270,7 @@ object WorkflowPublishService extends LazyLogging {
     PublishStatus(
       isPublished = workflow.getIsPublic,
       isPinned = pinned,
+      pinnedVersionTime = Option(workflow.getPublishedVersionId).flatMap(pinnedVersionTimeOf),
       // Literally "what the public sees is not what you have": whatever [[publicCopyOf]] freezes is
       // what this compares, on values rather than version ids, so an edit and its undo cancel out.
       hasUnpublishedChanges = differs(publicCopyOf(workflow), workingCopyOf(workflow))
@@ -270,6 +341,9 @@ object WorkflowPublishService extends LazyLogging {
       name: String,
       description: String,
       defaultView: DefaultViewEnum,
+      // The date of the version on show, shown in place of the author's last edit; see
+      // [[publicModifiedTime]].
+      pinnedVersionTime: Timestamp,
       hasUnpublishedChanges: Boolean
   )
 
@@ -284,15 +358,20 @@ object WorkflowPublishService extends LazyLogging {
     if (wids.isEmpty) Map()
     else {
       val drifted = pinDiffersFromWorkingCopy
+      val pinnedVersionTime =
+        DSL.nvl(WORKFLOW_VERSION.CREATION_TIME, WORKFLOW.LAST_MODIFIED_TIME)
       context
         .select(
           WORKFLOW.WID,
           WORKFLOW.PUBLISHED_NAME,
           WORKFLOW.PUBLISHED_DESCRIPTION,
           WORKFLOW.PUBLISHED_DEFAULT_VIEW,
+          pinnedVersionTime,
           drifted
         )
         .from(WORKFLOW)
+        .leftJoin(WORKFLOW_VERSION)
+        .on(WORKFLOW_VERSION.VID.eq(WORKFLOW.PUBLISHED_VERSION_ID))
         .where(WORKFLOW.WID.in(wids: _*).and(WORKFLOW.PUBLISHED_CONTENT.isNotNull))
         .fetch()
         .asScala
@@ -301,6 +380,7 @@ object WorkflowPublishService extends LazyLogging {
             row.get(WORKFLOW.PUBLISHED_NAME),
             row.get(WORKFLOW.PUBLISHED_DESCRIPTION),
             row.get(WORKFLOW.PUBLISHED_DEFAULT_VIEW),
+            row.get(pinnedVersionTime),
             row.get(drifted)
           )
         )

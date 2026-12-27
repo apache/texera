@@ -19,7 +19,13 @@
 
 import { of } from "rxjs";
 import * as joint from "jointjs";
-import { JointUIService, operatorNameClass, operatorStateClass, operatorPortMetricsClass } from "./joint-ui.service";
+import {
+  heatmapStripClass,
+  JointUIService,
+  operatorNameClass,
+  operatorStateClass,
+  operatorPortMetricsClass,
+} from "./joint-ui.service";
 import { CommentBox, OperatorPredicate } from "../../types/workflow-common.interface";
 import { OperatorState } from "../../types/execute-workflow.interface";
 import { Coeditor } from "../../../common/type/user";
@@ -646,17 +652,27 @@ describe("JointUIService", () => {
   });
 
   describe("applyHeatmapColor", () => {
-    it("paints the body fill with the ramp color for a given score", () => {
+    const strip = `.${heatmapStripClass}`;
+
+    it("paints the strip with the ramp color for a given score and shows it", () => {
       const { paper, attrSpy } = makePaperWithModel();
       const service = new JointUIService(emptyMetadataStub as never);
       service.applyHeatmapColor(paper, "op-1", 1);
-      expect(attrSpy).toHaveBeenCalledWith("rect.body/fill", scoreToColor(1));
+      expect(attrSpy).toHaveBeenCalledWith({ [strip]: { fill: scoreToColor(1), visibility: "visible" } });
     });
     it("paints the neutral no-data color when the score is undefined", () => {
       const { paper, attrSpy } = makePaperWithModel();
       const service = new JointUIService(emptyMetadataStub as never);
       service.applyHeatmapColor(paper, "op-1", undefined);
-      expect(attrSpy).toHaveBeenCalledWith("rect.body/fill", HEATMAP_NO_DATA_COLOR);
+      expect(attrSpy).toHaveBeenCalledWith({ [strip]: { fill: HEATMAP_NO_DATA_COLOR, visibility: "visible" } });
+    });
+    it("leaves the body fill to the enabled/disabled state", () => {
+      // The overlay owns the strip alone, so a disable repaint and a heat repaint can no
+      // longer overwrite one another.
+      const { paper, attrSpy } = makePaperWithModel();
+      const service = new JointUIService(emptyMetadataStub as never);
+      service.applyHeatmapColor(paper, "op-1", 1);
+      expect(JSON.stringify(attrSpy.mock.calls)).not.toContain("rect.body");
     });
     it("no-ops when the model is missing", () => {
       const paper = { getModelById: vi.fn(() => null) } as unknown as joint.dia.Paper;
@@ -666,17 +682,25 @@ describe("JointUIService", () => {
   });
 
   describe("restoreOperatorFill", () => {
-    it("restores the default white fill for an enabled operator", () => {
+    const strip = `.${heatmapStripClass}`;
+
+    it("hides the strip and restores the default white fill for an enabled operator", () => {
       const { paper, attrSpy } = makePaperWithModel();
       const service = new JointUIService(emptyMetadataStub as never);
       service.restoreOperatorFill(paper, { operatorID: "op-1" } as OperatorPredicate);
-      expect(attrSpy).toHaveBeenCalledWith("rect.body/fill", "#FFFFFF");
+      expect(attrSpy).toHaveBeenCalledWith({
+        [strip]: { visibility: "hidden" },
+        "rect.body": { fill: "#FFFFFF" },
+      });
     });
     it("restores the disabled grey fill for a disabled operator", () => {
       const { paper, attrSpy } = makePaperWithModel();
       const service = new JointUIService(emptyMetadataStub as never);
       service.restoreOperatorFill(paper, { operatorID: "op-1", isDisabled: true } as OperatorPredicate);
-      expect(attrSpy).toHaveBeenCalledWith("rect.body/fill", "#E0E0E0");
+      expect(attrSpy).toHaveBeenCalledWith({
+        [strip]: { visibility: "hidden" },
+        "rect.body": { fill: "#E0E0E0" },
+      });
     });
     it("no-ops when the model is missing", () => {
       const paper = { getModelById: vi.fn(() => null) } as unknown as joint.dia.Paper;

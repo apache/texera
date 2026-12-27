@@ -24,9 +24,12 @@ import io.dropwizard.auth.Auth
 import jakarta.annotation.security.{PermitAll, RolesAllowed}
 import jakarta.ws.rs._
 import jakarta.ws.rs.core._
-import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.util.EmailUtil
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{
+  Diff,
+  VersionedFileStorageClient,
+  VersionedFileStorageException
+}
 import org.apache.texera.amber.core.storage.ResourceType
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.SqlServer
@@ -42,13 +45,12 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
   DatasetUserAccess,
   DatasetVersion
 }
-import org.apache.texera.service.`type`.{Diff, ExistingUploadFilesRequest, LakeFSFileNode}
+import org.apache.texera.service.`type`.{ExistingUploadFilesRequest, LakeFSFileNode}
 import org.apache.texera.service.resource.DatasetAccessResource._
 import org.apache.texera.service.resource.ResourceTables.{Dataset => DATASET_RESOURCE}
 import org.apache.texera.service.resource.DatasetResource.{context, _}
 import org.apache.texera.service.util.CoverImageUtils
 import org.apache.texera.service.util.CoverImageUtils.CoverImageRequest
-import org.apache.texera.service.util.S3StorageClient
 import org.jooq.impl.DSL
 import org.jooq.{DSLContext, EnumType}
 
@@ -170,7 +172,7 @@ object DatasetResource {
   private def contributorEmail(contributor: Contributor): Option[String] =
     Option(contributor.email).map(EmailUtil.normalize).filter(_.nonEmpty)
 
-  def insertContributors(ctx: DSLContext, did: Integer, contributors: List[Contributor]): Unit = {
+  def validateContributors(contributors: List[Contributor]): Unit = {
     contributors.foreach { contributor =>
       if (contributor == null || contributor.name == null || contributor.name.trim.isEmpty) {
         throw new BadRequestException("Each contributor must have a name")
@@ -193,7 +195,10 @@ object DatasetResource {
     if (emails.distinct.size != emails.size) {
       throw new BadRequestException("Each contributor of a dataset must have a distinct email")
     }
+  }
 
+  def insertContributors(ctx: DSLContext, did: Integer, contributors: List[Contributor]): Unit = {
+    validateContributors(contributors)
     val records = contributors.map { contributor =>
       val record = ctx.newRecord(DATASET_CONTRIBUTOR)
       record.setDid(did)
@@ -261,10 +266,9 @@ object DatasetResource {
 
 @Produces(Array(MediaType.APPLICATION_JSON, "image/jpeg", "application/pdf"))
 @Path("/dataset")
-class DatasetResource extends LazyLogging {
+class DatasetResource extends LazyLogging with ResourceUploadSupport {
   private val ERR_USER_HAS_NO_ACCESS_TO_DATASET_MESSAGE = "User has no access to this dataset"
   private val ERR_DATASET_VERSION_NOT_FOUND_MESSAGE = "The version of the dataset not found"
-  private val EXPIRATION_MINUTES = 5
 
   // varchar(246) on DBs upgraded through sql/updates/18.sql, narrower than model's.
   private val COVER_IMAGE_MAX_PATH_LENGTH = 246
@@ -273,6 +277,8 @@ class DatasetResource extends LazyLogging {
   private val MAX_VERSION_NAME_LENGTH = 128
 
   private val resourceType = ResourceType.Dataset
+
+  override protected def resourceStorage = ResourceStorage.Dataset
 
   /**
     * The single read rule for a dataset: anonymous callers get public datasets only, a
@@ -311,11 +317,13 @@ class DatasetResource extends LazyLogging {
 
     DashboardDataset(
       targetDataset,
-      getOwner(ctx, did).getEmail,
+      getOwnerEmail(ctx, did),
       userAccessPrivilege,
       isOwner,
       withLakeFSErrorHandling(s"retrieving the size of dataset '${targetDataset.getName}'") {
-        LakeFSStorageClient.retrieveRepositorySize(targetDataset.getRepositoryName)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveRepositorySize(targetDataset.getRepositoryName)
       },
       contributors = DatasetResource.getContributorsByDid(ctx, did)
     )
@@ -341,6 +349,9 @@ class DatasetResource extends LazyLogging {
 
       validateDatasetName(datasetName)
       ResourceNaming.requireNameAvailable(ctx, DATASET_RESOURCE, uid, datasetName)
+      // Checked before anything is created, so a bad contributor leaves no row or repository behind.
+      val savedContributors = request.contributors.getOrElse(Nil)
+      DatasetResource.validateContributors(savedContributors)
 
       // insert the dataset into the database
       val dataset = new Dataset()
@@ -359,15 +370,15 @@ class DatasetResource extends LazyLogging {
           .fetchOne()
       }
 
-      // Initialize the repository in LakeFS
+      // Initialize the repository in the versioned file storage
       val repositoryName = s"dataset-${createdDataset.getDid}"
       try {
         withLakeFSErrorHandling(s"creating the repository of dataset '${dataset.getName}'") {
-          LakeFSStorageClient.initRepo(repositoryName)
+          VersionedFileStorageClient.getInstance().initRepo(repositoryName)
         }
       } catch {
         case e: Exception =>
-          // roll back the dataset record so a failed LakeFS init leaves no orphan row
+          // roll back the dataset record so a failed repository init leaves no orphan row
           ctx
             .deleteFrom(DATASET)
             .where(DATASET.DID.eq(createdDataset.getDid))
@@ -381,29 +392,30 @@ class DatasetResource extends LazyLogging {
           }
       }
 
-      // After the LakeFS call so placeholder inserts don't hold user-table locks across it.
-      val savedContributors = request.contributors.getOrElse(Nil)
-      DatasetResource.insertContributors(ctx, createdDataset.getDid, savedContributors)
+      VersionedFileStorageClient.getInstance().withRepoRollback(repositoryName) {
+        // After the LakeFS call so placeholder inserts don't hold user-table locks across it.
+        DatasetResource.insertContributors(ctx, createdDataset.getDid, savedContributors)
 
-      // update repository name of the created dataset
-      createdDataset.setRepositoryName(repositoryName)
-      createdDataset.update()
+        // update repository name of the created dataset
+        createdDataset.setRepositoryName(repositoryName)
+        createdDataset.update()
 
-      // Insert the requester as the WRITE access user for this dataset
-      val datasetUserAccess = new DatasetUserAccess()
-      datasetUserAccess.setDid(createdDataset.getDid)
-      datasetUserAccess.setUid(uid)
-      datasetUserAccess.setPrivilege(PrivilegeEnum.WRITE)
-      datasetUserAccessDao.insert(datasetUserAccess)
+        // Insert the requester as the WRITE access user for this dataset
+        val datasetUserAccess = new DatasetUserAccess()
+        datasetUserAccess.setDid(createdDataset.getDid)
+        datasetUserAccess.setUid(uid)
+        datasetUserAccess.setPrivilege(PrivilegeEnum.WRITE)
+        datasetUserAccessDao.insert(datasetUserAccess)
 
-      DashboardDataset(
-        createdDataset.into(classOf[Dataset]),
-        user.getEmail,
-        PrivilegeEnum.WRITE,
-        isOwner = true,
-        0,
-        savedContributors
-      )
+        DashboardDataset(
+          createdDataset.into(classOf[Dataset]),
+          user.getEmail,
+          PrivilegeEnum.WRITE,
+          isOwner = true,
+          0,
+          savedContributors
+        )
+      }
     }
   }
 
@@ -428,9 +440,11 @@ class DatasetResource extends LazyLogging {
       val datasetName = dataset.getName
       val repositoryName = dataset.getRepositoryName
 
-      // Check if there are any changes in LakeFS before creating a new version
+      // Check if there are any staged changes before creating a new version
       val diffs = withLakeFSErrorHandling {
-        LakeFSStorageClient.retrieveUncommittedObjects(repoName = repositoryName)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveUncommittedObjects(repoName = repositoryName)
       }
 
       if (diffs.isEmpty) {
@@ -465,28 +479,23 @@ class DatasetResource extends LazyLogging {
         )
       }
 
-      // Create a commit in LakeFS
-      val commit = withLakeFSErrorHandling {
-        LakeFSStorageClient.createCommit(
-          repoName = repositoryName,
-          branch = "main",
-          commitMessage = s"Created dataset version: $newVersionName"
-        )
-      }
-
-      if (commit == null || commit.getId == null) {
-        throw new WebApplicationException(
-          "Failed to create commit in LakeFS. Version creation aborted.",
-          Response.Status.INTERNAL_SERVER_ERROR
-        )
-      }
+      // Commit the staged changes. `call =` names the overload that takes no operation label:
+      // the block is a String, which would otherwise be read as that label.
+      val versionHash = withLakeFSErrorHandling(call =
+        VersionedFileStorageClient
+          .getInstance()
+          .createCommit(
+            repoName = repositoryName,
+            commitMessage = s"Created dataset version: $newVersionName"
+          )
+      )
 
       // Create a new dataset version entry in the database
       val datasetVersion = new DatasetVersion()
       datasetVersion.setDid(did)
       datasetVersion.setCreatorUid(uid)
       datasetVersion.setName(newVersionName)
-      datasetVersion.setVersionHash(commit.getId) // Store LakeFS version hash
+      datasetVersion.setVersionHash(versionHash)
 
       val insertedVersion = ctx
         .insertInto(DATASET_VERSION)
@@ -497,7 +506,9 @@ class DatasetResource extends LazyLogging {
 
       // Retrieve committed file structure
       val fileNodes = withLakeFSErrorHandling {
-        LakeFSStorageClient.retrieveObjectsOfVersion(repositoryName, commit.getId)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveObjectsOfVersion(repositoryName, versionHash)
       }
 
       DashboardDatasetVersion(
@@ -505,7 +516,7 @@ class DatasetResource extends LazyLogging {
         LakeFSFileNode
           .fromLakeFSRepositoryCommittedObjects(
             resourceType,
-            Map((getOwner(ctx, did).getEmail, datasetName, newVersionName) -> fileNodes)
+            Map((getOwnerEmail(ctx, did), datasetName, newVersionName) -> fileNodes)
           )
       )
     }
@@ -524,13 +535,7 @@ class DatasetResource extends LazyLogging {
         throw new ForbiddenException(ERR_USER_HAS_NO_ACCESS_TO_DATASET_MESSAGE)
       }
       withLakeFSErrorHandling(s"deleting the repository of dataset '${dataset.getName}'") {
-        LakeFSStorageClient.deleteRepo(dataset.getRepositoryName)
-      }
-      // delete the directory on S3
-      if (
-        S3StorageClient.directoryExists(StorageConfig.lakefsBucketName, dataset.getRepositoryName)
-      ) {
-        S3StorageClient.deleteDirectory(StorageConfig.lakefsBucketName, dataset.getRepositoryName)
+        VersionedFileStorageClient.getInstance().deleteRepo(dataset.getRepositoryName)
       }
 
       // delete the dataset from the DB
@@ -898,13 +903,15 @@ class DatasetResource extends LazyLogging {
                 dataset = dataset,
                 accessPrivilege = PrivilegeEnum.READ,
                 ownerEmail = ownerEmail,
-                size = LakeFSStorageClient.retrieveRepositorySize(dataset.getRepositoryName)
+                size = VersionedFileStorageClient
+                  .getInstance()
+                  .retrieveRepositorySize(dataset.getRepositoryName)
               )
             )
           } catch {
-            case e: io.lakefs.clients.sdk.ApiException =>
+            case e: VersionedFileStorageException =>
               logger.error(
-                s"LakeFS ApiException for dataset repository '${dataset.getRepositoryName}': ${e.getMessage}",
+                s"Storage error for dataset repository '${dataset.getRepositoryName}': ${e.getMessage}",
                 e
               )
               None
@@ -966,7 +973,7 @@ class DatasetResource extends LazyLogging {
         ResourceUploadService
           .versionRootFileNodes(
             resourceType,
-            getOwner(ctx, did).getEmail,
+            getOwnerEmail(ctx, did),
             dataset.getName,
             latestVersion.getName,
             dataset.getRepositoryName,
@@ -1117,20 +1124,6 @@ class DatasetResource extends LazyLogging {
     DatasetVersionRootFileNodesResponse(nodes, size)
   }
 
-  private def generatePresignedResponse(
-      encodedUrl: String,
-      repositoryName: String,
-      commitHash: String,
-      uid: Integer
-  ): Response =
-    ResourceUploadService.presignedUrlResponse(
-      ResourceStorage.Dataset,
-      encodedUrl,
-      repositoryName,
-      commitHash,
-      uid
-    )
-
   // === Multipart helpers ===
 
   private def getDatasetBy(ownerEmail: String, datasetName: String) = {
@@ -1147,33 +1140,6 @@ class DatasetResource extends LazyLogging {
     }
     dataset
   }
-
-  private def listMultipartUploads(did: Integer, requesterUid: Int): Response =
-    ResourceUploadService.listUploads(ResourceStorage.Dataset, did, requesterUid)
-
-  private def initMultipartUpload(
-      did: Integer,
-      encodedFilePath: String,
-      fileSizeBytes: Optional[java.lang.Long],
-      partSizeBytes: Optional[java.lang.Long],
-      restart: Optional[java.lang.Boolean],
-      uid: Integer
-  ): Response =
-    ResourceUploadService.initUpload(
-      ResourceStorage.Dataset,
-      did,
-      encodedFilePath,
-      fileSizeBytes,
-      partSizeBytes,
-      restart,
-      uid
-    )
-
-  private def finishMultipartUpload(did: Integer, encodedFilePath: String, uid: Int): Response =
-    ResourceUploadService.finishUpload(ResourceStorage.Dataset, did, encodedFilePath, uid)
-
-  private def abortMultipartUpload(did: Integer, encodedFilePath: String, uid: Int): Response =
-    ResourceUploadService.abortUpload(ResourceStorage.Dataset, did, encodedFilePath, uid)
 
   /**
     * Updates the cover image for a dataset.
@@ -1206,7 +1172,7 @@ class DatasetResource extends LazyLogging {
 
       val document = CoverImageUtils.openCoverOrBadRequest(
         resourceType,
-        getOwner(ctx, did).getEmail,
+        getOwnerEmail(ctx, did),
         dataset.getName,
         normalized
       )
@@ -1240,7 +1206,7 @@ class DatasetResource extends LazyLogging {
       )
 
       val document = CoverImageUtils
-        .openCover(resourceType, getOwner(ctx, did).getEmail, dataset.getName, coverImage)
+        .openCover(resourceType, getOwnerEmail(ctx, did), dataset.getName, coverImage)
         .getOrElse(throw new NotFoundException("No cover image"))
 
       Response
@@ -1270,7 +1236,7 @@ class DatasetResource extends LazyLogging {
           Response.ok(Map("url" -> null)).build()
         case Some(coverImage) =>
           val url = CoverImageUtils
-            .openCover(resourceType, getOwner(ctx, did).getEmail, dataset.getName, coverImage)
+            .openCover(resourceType, getOwnerEmail(ctx, did), dataset.getName, coverImage)
             .map(CoverImageUtils.presignedUrl(_, coverImage))
           Response.ok(Map("url" -> url.orNull)).build()
       }

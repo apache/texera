@@ -21,7 +21,6 @@ import { ComponentFixture, TestBed, fakeAsync, tick } from "@angular/core/testin
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { BrowserAnimationsModule } from "@angular/platform-browser/animations";
 import { By } from "@angular/platform-browser";
-import { FormsModule, ReactiveFormsModule } from "@angular/forms";
 import { FormlyModule } from "@ngx-formly/core";
 import { TEXERA_FORMLY_CONFIG } from "../../../../common/formly/formly-config";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
@@ -65,9 +64,7 @@ describe("TimeTravelComponent", () => {
       imports: [
         TimeTravelComponent,
         BrowserAnimationsModule,
-        FormsModule,
         FormlyModule.forRoot(TEXERA_FORMLY_CONFIG),
-        ReactiveFormsModule,
         HttpClientTestingModule,
       ],
     }).compileComponents();

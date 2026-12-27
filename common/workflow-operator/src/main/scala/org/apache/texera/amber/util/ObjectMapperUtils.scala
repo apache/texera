@@ -33,7 +33,7 @@ object ObjectMapperUtils {
     val thread = new Thread(
       new Runnable {
         override def run(): Unit = {
-          OperatorMetadataGenerator.generateAllOperatorMetadata()
+          val _ = OperatorMetadataGenerator.allOperatorMetadata
         }
       },
       "ObjectMapperWarmupForOperatorsThread"

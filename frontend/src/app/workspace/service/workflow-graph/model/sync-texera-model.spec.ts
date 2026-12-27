@@ -31,6 +31,7 @@ import {
 } from "./mock-workflow-data";
 import { TestBed } from "@angular/core/testing";
 import { marbles } from "rxjs-marbles";
+import { Observable } from "rxjs";
 import * as joint from "jointjs";
 import { JointUIService } from "../../joint-ui/joint-ui.service";
 import { WorkflowUtilService } from "../util/workflow-util.service";
@@ -103,6 +104,36 @@ describe("SyncTexeraModel", () => {
     jointGraphWrapper = new JointGraphWrapper(jointGraph);
   });
 
+  const linkStreams = {
+    add: "getJointLinkCellAddStream",
+    delete: "getJointLinkCellDeleteStream",
+    change: "getJointLinkCellChangeStream",
+  } as const;
+
+  function addScanAndResult(): void {
+    texeraGraph.addOperator(mockScanPredicate);
+    texeraGraph.addOperator(mockResultPredicate);
+  }
+
+  /**
+   * Replays `events` on the JointJS link streams, builds the synchronizer, and runs `assertGraph` when the `observe`
+   * stream completes. A stream left out of `events` stays the real one, which never completes, so `observe` must name
+   * a replayed stream.
+   */
+  function replayLinkEvents(
+    events: Partial<Record<keyof typeof linkStreams, Observable<joint.dia.Link>>>,
+    observe: keyof typeof linkStreams,
+    assertGraph: () => void
+  ): void {
+    if (!events[observe]) throw new Error(`replayLinkEvents observes the "${observe}" stream without replaying it`);
+    for (const kind of Object.keys(linkStreams) as (keyof typeof linkStreams)[]) {
+      const stream = events[kind];
+      if (stream) vi.spyOn(jointGraphWrapper, linkStreams[kind]).mockReturnValue(stream);
+    }
+    new SyncTexeraModel(texeraGraph, jointGraphWrapper);
+    jointGraphWrapper[linkStreams[observe]]().subscribe({ complete: assertGraph });
+  }
+
   /**
    * Test JointJS add link `getJointLinkCellAddStream` event stream handled properly
    *
@@ -118,30 +149,13 @@ describe("SyncTexeraModel", () => {
   it(
     "should add a link when link add event happen from JointJS",
     marbles(m => {
-      // add operators
-      texeraGraph.addOperator(mockScanPredicate);
-      texeraGraph.addOperator(mockResultPredicate);
-
-      // prepare add link
-      const addLinkMarbleString = "-----p-|";
-      const addLinkMarbleValues = {
-        p: getJointLinkValue(mockScanResultLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellAddStream").mockReturnValue(
-        m.hot(addLinkMarbleString, addLinkMarbleValues)
-      );
-
-      // construct the texera sync model with spied dependencies
-      const syncTexeraModel = new SyncTexeraModel(texeraGraph, jointGraphWrapper);
-
-      jointGraphWrapper.getJointLinkCellAddStream().subscribe({
-        complete: () => {
-          expect(texeraGraph.getAllOperators().length).toEqual(2);
-          expect(texeraGraph.getAllLinks().length).toEqual(1);
-          expect(texeraGraph.hasLinkWithID(mockScanResultLink.linkID)).toBeTruthy();
-          expect(texeraGraph.getLinkWithID(mockScanResultLink.linkID)).toEqual(mockScanResultLink);
-          expect(texeraGraph.hasLink(mockScanResultLink.source, mockScanResultLink.target)).toBeTruthy();
-        },
+      addScanAndResult();
+      replayLinkEvents({ add: m.hot("-----p-|", { p: getJointLinkValue(mockScanResultLink) }) }, "add", () => {
+        expect(texeraGraph.getAllOperators().length).toEqual(2);
+        expect(texeraGraph.getAllLinks().length).toEqual(1);
+        expect(texeraGraph.hasLinkWithID(mockScanResultLink.linkID)).toBeTruthy();
+        expect(texeraGraph.getLinkWithID(mockScanResultLink.linkID)).toEqual(mockScanResultLink);
+        expect(texeraGraph.hasLink(mockScanResultLink.source, mockScanResultLink.target)).toBeTruthy();
       });
     })
   );
@@ -165,26 +179,9 @@ describe("SyncTexeraModel", () => {
   it(
     "should not create a link when an incomplete link is added in JointJS",
     marbles(m => {
-      // add operators
-      texeraGraph.addOperator(mockScanPredicate);
-      texeraGraph.addOperator(mockResultPredicate);
-
-      // prepare add link (incomplete link)
-      const addLinkMarbleString = "-----q-|";
-      const addLinkMarbleValues = {
-        q: getIncompleteJointLink(mockScanResultLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellAddStream").mockReturnValue(
-        m.hot(addLinkMarbleString, addLinkMarbleValues)
-      );
-
-      // construct the texera sync model with spied dependencies
-      const syncTexeraModel = new SyncTexeraModel(texeraGraph, jointGraphWrapper);
-
-      jointGraphWrapper.getJointLinkCellDeleteStream().subscribe({
-        complete: () => {
-          expect(texeraGraph.getAllLinks().length).toEqual(0);
-        },
+      addScanAndResult();
+      replayLinkEvents({ add: m.hot("-----q-|", { q: getIncompleteJointLink(mockScanResultLink) }) }, "add", () => {
+        expect(texeraGraph.getAllLinks().length).toEqual(0);
       });
     })
   );
@@ -204,29 +201,12 @@ describe("SyncTexeraModel", () => {
   it(
     "should delete a link when link delete event happens from JointJS",
     marbles(m => {
-      // add operators
-      texeraGraph.addOperator(mockScanPredicate);
-      texeraGraph.addOperator(mockResultPredicate);
-
+      addScanAndResult();
       // add links
       texeraGraph.addLink(mockScanResultLink);
 
-      // prepare delete link
-      const deleteLinkMarbleString = "-------r-|";
-      const deleteLinkMarbleValues = {
-        r: getJointLinkValue(mockScanResultLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellDeleteStream").mockReturnValue(
-        m.hot(deleteLinkMarbleString, deleteLinkMarbleValues)
-      );
-
-      // construct the texera sync model with spied dependencies
-      const syncTexeraModel = new SyncTexeraModel(texeraGraph, jointGraphWrapper);
-
-      jointGraphWrapper.getJointLinkCellDeleteStream().subscribe({
-        complete: () => {
-          expect(texeraGraph.getAllLinks().length).toEqual(0);
-        },
+      replayLinkEvents({ delete: m.hot("-------r-|", { r: getJointLinkValue(mockScanResultLink) }) }, "delete", () => {
+        expect(texeraGraph.getAllLinks().length).toEqual(0);
       });
     })
   );
@@ -253,36 +233,17 @@ describe("SyncTexeraModel", () => {
   it(
     "should ignore JointJS link delete event of an incomplete link",
     marbles(m => {
-      // add operators
-      texeraGraph.addOperator(mockScanPredicate);
-      texeraGraph.addOperator(mockResultPredicate);
-
-      // prepare add link (incomplete link)
-      const addLinkMarbleString = "-----q-|";
-      const addLinkMarbleValues = {
-        q: getIncompleteJointLink(mockScanResultLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellAddStream").mockReturnValue(
-        m.hot(addLinkMarbleString, addLinkMarbleValues)
-      );
-
-      // prepare delete link (incomplete link)
-      const deleteLinkMarbleString = "-------r-|";
-      const deleteLinkMarbleValues = {
-        r: getIncompleteJointLink(mockScanResultLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellDeleteStream").mockReturnValue(
-        m.hot(deleteLinkMarbleString, deleteLinkMarbleValues)
-      );
-
-      // construct the texera sync model with spied dependencies
-      const syncTexeraModel = new SyncTexeraModel(texeraGraph, jointGraphWrapper);
-
-      jointGraphWrapper.getJointLinkCellAddStream().subscribe({
-        complete: () => {
-          expect(texeraGraph.getAllLinks().length).toEqual(0);
+      addScanAndResult();
+      replayLinkEvents(
+        {
+          add: m.hot("-----q-|", { q: getIncompleteJointLink(mockScanResultLink) }),
+          delete: m.hot("-------r-|", { r: getIncompleteJointLink(mockScanResultLink) }),
         },
-      });
+        "delete",
+        () => {
+          expect(texeraGraph.getAllLinks().length).toEqual(0);
+        }
+      );
     })
   );
 
@@ -304,30 +265,17 @@ describe("SyncTexeraModel", () => {
   it(
     "should delete the link when a link is detached from the target port",
     marbles(m => {
-      // add operators
-      texeraGraph.addOperator(mockScanPredicate);
-      texeraGraph.addOperator(mockResultPredicate);
-
+      addScanAndResult();
       // add links
       texeraGraph.addLink(mockScanResultLink);
 
-      // prepare change link (link detached from target port)
-      const changeLinkMarbleString = "-------q-|";
-      const changeLinkMarbleValues = {
-        q: getIncompleteJointLink(mockScanResultLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellChangeStream").mockReturnValue(
-        m.hot(changeLinkMarbleString, changeLinkMarbleValues)
-      );
-
-      // construct the texera sync model with spied dependencies
-      const syncTexeraModel = new SyncTexeraModel(texeraGraph, jointGraphWrapper);
-
-      jointGraphWrapper.getJointLinkCellChangeStream().subscribe({
-        complete: () => {
+      replayLinkEvents(
+        { change: m.hot("-------q-|", { q: getIncompleteJointLink(mockScanResultLink) }) },
+        "change",
+        () => {
           expect(texeraGraph.getAllLinks().length).toEqual(0);
-        },
-      });
+        }
+      );
     })
   );
 
@@ -353,19 +301,9 @@ describe("SyncTexeraModel", () => {
   it(
     "should delete and then re-add the link if link target is changed from one port to another",
     marbles(m => {
-      // add operators
       texeraGraph.addOperator(mockScanPredicate);
       texeraGraph.addOperator(mockSentimentPredicate);
       texeraGraph.addOperator(mockResultPredicate);
-
-      // prepare add link
-      const addLinkMarbleString = "-------p-|";
-      const addLinkMarbleValues = {
-        p: getJointLinkValue(mockScanResultLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellAddStream").mockReturnValue(
-        m.hot(addLinkMarbleString, addLinkMarbleValues)
-      );
 
       // create a mock changed link using another link's source/target
       // but the link ID remains the same
@@ -374,27 +312,20 @@ describe("SyncTexeraModel", () => {
         linkID: mockScanResultLink.linkID,
       };
 
-      // prepare change link (link detached from target port)
-      const changeLinkMarbleString = "---------t-|";
-      const changeLinkMarbleValues = {
-        t: getJointLinkValue(mockChangedLink),
-      };
-      vi.spyOn(jointGraphWrapper, "getJointLinkCellChangeStream").mockReturnValue(
-        m.hot(changeLinkMarbleString, changeLinkMarbleValues)
-      );
-
-      // construct the texera sync model with spied dependencies
-      const syncTexeraModel = new SyncTexeraModel(texeraGraph, jointGraphWrapper);
-
-      jointGraphWrapper.getJointLinkCellChangeStream().subscribe({
-        complete: () => {
+      replayLinkEvents(
+        {
+          add: m.hot("-------p-|", { p: getJointLinkValue(mockScanResultLink) }),
+          change: m.hot("---------t-|", { t: getJointLinkValue(mockChangedLink) }),
+        },
+        "change",
+        () => {
           expect(texeraGraph.getAllLinks().length).toEqual(1);
           expect(texeraGraph.hasLinkWithID(mockChangedLink.linkID)).toBeTruthy();
           expect(texeraGraph.getLinkWithID(mockChangedLink.linkID)).toEqual(mockChangedLink);
           expect(texeraGraph.hasLink(mockScanResultLink.source, mockScanResultLink.target)).toBeFalsy();
           expect(texeraGraph.hasLink(mockChangedLink.source, mockChangedLink.target)).toBeTruthy();
-        },
-      });
+        }
+      );
     })
   );
 

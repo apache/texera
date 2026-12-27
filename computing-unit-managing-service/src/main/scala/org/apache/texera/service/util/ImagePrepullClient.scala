@@ -207,6 +207,9 @@ object ImagePrepullClient extends LazyLogging {
       .withNewTemplate()
       .withNewMetadata()
       .withLabels(labels)
+      // Keep out of a Linkerd mesh enabled on the namespace: the pod makes no connections,
+      // and an injected proxy would take quota from computing units on every node.
+      .withAnnotations(Map("linkerd.io/inject" -> "disabled").asJava)
       .endMetadata()
       .withNewSpec()
       // No tolerations: computing-unit pods declare none, so a tainted node is one no unit

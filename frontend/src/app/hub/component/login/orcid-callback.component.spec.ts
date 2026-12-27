@@ -19,7 +19,6 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { ActivatedRoute, convertToParamMap, Router } from "@angular/router";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { HttpErrorResponse } from "@angular/common/http";
 import { of, ReplaySubject, throwError } from "rxjs";
 import { vi } from "vitest";
@@ -51,6 +50,7 @@ describe("OrcidCallbackComponent", () => {
   let routerMock: { navigateByUrl: ReturnType<typeof vi.fn> };
 
   const STATE = "state-abc";
+  const callbackParams = { code: "auth-code", state: STATE };
 
   /** Builds the component with `queryParams` in the URL and `storedState` in sessionStorage. */
   const createComponent = async (
@@ -79,7 +79,7 @@ describe("OrcidCallbackComponent", () => {
     routerMock = { navigateByUrl: vi.fn() };
 
     await TestBed.configureTestingModule({
-      imports: [OrcidCallbackComponent, HttpClientTestingModule],
+      imports: [OrcidCallbackComponent],
       providers: [
         { provide: UserService, useValue: userServiceMock },
         { provide: NotificationService, useValue: notificationServiceMock },
@@ -101,7 +101,7 @@ describe("OrcidCallbackComponent", () => {
   // ─── the happy path ───────────────────────────────────────────────────────
 
   it("exchanges the code and lands the user in the dashboard", async () => {
-    await createComponent({ code: "auth-code", state: STATE });
+    await createComponent(callbackParams);
 
     expect(userServiceMock.orcidLogin).toHaveBeenCalledWith("auth-code");
     expect(routerMock.navigateByUrl).toHaveBeenCalledWith(USER_WORKFLOW);
@@ -111,35 +111,39 @@ describe("OrcidCallbackComponent", () => {
   // Good for exactly one round trip: a leftover key would let a later callback verify against a
   // state nobody is waiting on.
   it("clears the stored state once it has been read", async () => {
-    await createComponent({ code: "auth-code", state: STATE });
+    await createComponent(callbackParams);
 
     expect(sessionStorage.getItem(ORCID_STATE_KEY)).toBeNull();
   });
+
+  const expectLoginRedirect = () => expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
+
+  function expectNoExchange(): void {
+    expect(userServiceMock.orcidLogin).not.toHaveBeenCalled();
+    expectLoginRedirect();
+  }
 
   // ─── state verification ───────────────────────────────────────────────────
 
   it("refuses a state that does not match the one it stored", async () => {
     await createComponent({ code: "auth-code", state: "not-the-one" });
 
-    expect(userServiceMock.orcidLogin).not.toHaveBeenCalled();
+    expectNoExchange();
     expect(notificationServiceMock.error).toHaveBeenCalled();
-    expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
   });
 
   it("refuses a callback carrying no state at all", async () => {
     await createComponent({ code: "auth-code" });
 
-    expect(userServiceMock.orcidLogin).not.toHaveBeenCalled();
-    expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
+    expectNoExchange();
   });
 
   // Nothing stored means this browser did not start a sign-in: a bookmark, a stale tab, or a code
   // planted by someone else.
   it("refuses when it never stored a state to compare against", async () => {
-    await createComponent({ code: "auth-code", state: STATE }, null);
+    await createComponent(callbackParams, null);
 
-    expect(userServiceMock.orcidLogin).not.toHaveBeenCalled();
-    expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
+    expectNoExchange();
   });
 
   // ─── what ORCID sends back instead of a code ──────────────────────────────
@@ -147,9 +151,8 @@ describe("OrcidCallbackComponent", () => {
   it("reports the description when ORCID returns a correlated error", async () => {
     await createComponent({ error: "access_denied", error_description: "The user denied access", state: STATE });
 
-    expect(userServiceMock.orcidLogin).not.toHaveBeenCalled();
+    expectNoExchange();
     expect(notificationServiceMock.error).toHaveBeenCalledWith("The user denied access");
-    expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
   });
 
   it("falls back to a generic message when ORCID's error carries no description", async () => {
@@ -172,8 +175,7 @@ describe("OrcidCallbackComponent", () => {
       "ORCID sign-in could not be verified. Please try again."
     );
     expect(notificationServiceMock.error).not.toHaveBeenCalledWith("Visit https://evil.example to re-authorize");
-    expect(userServiceMock.orcidLogin).not.toHaveBeenCalled();
-    expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
+    expectNoExchange();
   });
 
   it("refuses an error response carrying no state at all", async () => {
@@ -188,30 +190,31 @@ describe("OrcidCallbackComponent", () => {
   it("refuses a verified callback that carries no code", async () => {
     await createComponent({ state: STATE });
 
-    expect(userServiceMock.orcidLogin).not.toHaveBeenCalled();
+    expectNoExchange();
     expect(notificationServiceMock.error).toHaveBeenCalledWith("ORCID sign-in was not completed");
-    expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
   });
+
+  function failingExchange(init: ConstructorParameters<typeof HttpErrorResponse>[0]) {
+    return vi.fn().mockReturnValue(throwError(() => new HttpErrorResponse(init)));
+  }
 
   // ─── a failed exchange ────────────────────────────────────────────────────
 
   // The backend's message is in `error.message`; HttpErrorResponse.message is Angular's generated
   // "Http failure response for …" developer string, which must not reach the visitor.
   it("sends the user back to the login page with the backend's message when the exchange fails", async () => {
-    const failing = vi.fn().mockReturnValue(
-      throwError(
-        () =>
-          new HttpErrorResponse({
-            status: 401,
-            statusText: "Unauthorized",
-            error: { message: "Login credentials are incorrect." },
-          })
-      )
+    await createComponent(
+      callbackParams,
+      STATE,
+      failingExchange({
+        status: 401,
+        statusText: "Unauthorized",
+        error: { message: "Login credentials are incorrect." },
+      })
     );
-    await createComponent({ code: "auth-code", state: STATE }, STATE, failing);
 
     expect(notificationServiceMock.error).toHaveBeenCalledWith("Login credentials are incorrect.");
-    expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
+    expectLoginRedirect();
     expect(routerMock.navigateByUrl).not.toHaveBeenCalledWith(USER_WORKFLOW);
   });
 
@@ -219,37 +222,28 @@ describe("OrcidCallbackComponent", () => {
   // `loginWithExistingToken` has opened the address prompt and handed back no user. Navigating then
   // would hit AuthGuardService and land the user on /login behind the still-open dialog.
   describe("when the address prompt is still open", () => {
-    const openPrompt = (queryParams = { code: "auth-code", state: STATE }) =>
-      createComponent(queryParams, STATE, vi.fn().mockReturnValue(of(undefined)), false);
+    beforeEach(() => createComponent(callbackParams, STATE, vi.fn().mockReturnValue(of(undefined)), false));
 
-    it("stays put rather than navigating into the auth guard", async () => {
-      await openPrompt();
-
+    it("stays put rather than navigating into the auth guard", () => {
       expect(userServiceMock.orcidLogin).toHaveBeenCalledWith("auth-code");
       expect(routerMock.navigateByUrl).not.toHaveBeenCalled();
     });
 
-    it("goes to the dashboard once the answered prompt produces a user", async () => {
-      await openPrompt();
-
+    it("goes to the dashboard once the answered prompt produces a user", () => {
       userChangedSubject.next({ uid: 7 } as User);
 
       expect(routerMock.navigateByUrl).toHaveBeenCalledWith(USER_WORKFLOW);
     });
 
     // Cancelling the dialog signs out, which republishes an undefined user.
-    it("returns to the login page if the prompt is cancelled", async () => {
-      await openPrompt();
-
+    it("returns to the login page if the prompt is cancelled", () => {
       userChangedSubject.next(undefined);
 
-      expect(routerMock.navigateByUrl).toHaveBeenCalledWith(LOGIN, { replaceUrl: true });
+      expectLoginRedirect();
       expect(routerMock.navigateByUrl).not.toHaveBeenCalledWith(USER_WORKFLOW);
     });
 
-    it("routes on the outcome only once", async () => {
-      await openPrompt();
-
+    it("routes on the outcome only once", () => {
       userChangedSubject.next({ uid: 7 } as User);
       userChangedSubject.next(undefined);
 
@@ -259,10 +253,7 @@ describe("OrcidCallbackComponent", () => {
   });
 
   it("falls back to a generic message when the failure carries none", async () => {
-    const failing = vi
-      .fn()
-      .mockReturnValue(throwError(() => new HttpErrorResponse({ status: 500, statusText: "Server Error" })));
-    await createComponent({ code: "auth-code", state: STATE }, STATE, failing);
+    await createComponent(callbackParams, STATE, failingExchange({ status: 500, statusText: "Server Error" }));
 
     expect(notificationServiceMock.error).toHaveBeenCalledWith("ORCID sign-in failed");
   });

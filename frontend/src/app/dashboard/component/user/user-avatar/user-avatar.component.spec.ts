@@ -20,7 +20,6 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { UserAvatarComponent } from "./user-avatar.component";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
-import { NzAvatarModule } from "ng-zorro-antd/avatar";
 import { UserService } from "../../../../common/service/user/user.service";
 import { StubUserService } from "../../../../common/service/user/stub-user.service";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
@@ -31,7 +30,7 @@ describe("UserAvatarComponent", () => {
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
-      imports: [UserAvatarComponent, HttpClientTestingModule, NzAvatarModule],
+      imports: [UserAvatarComponent, HttpClientTestingModule],
       providers: [{ provide: UserService, useClass: StubUserService }, ...commonTestProviders],
     }).compileComponents();
   });

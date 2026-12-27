@@ -17,14 +17,12 @@
  * under the License.
  */
 
-import { TestBed } from "@angular/core/testing";
-import { ActivatedRouteSnapshot, Router, RouterStateSnapshot } from "@angular/router";
+import { ActivatedRouteSnapshot, RouterStateSnapshot } from "@angular/router";
 
 import { AuthGuardService } from "./auth-guard.service";
-import { UserService } from "./user.service";
 import { MOCK_USER, StubUserService } from "./stub-user.service";
 import { LOGIN } from "../../../app-routing.constant";
-import { commonTestProviders } from "../../testing/test-utils";
+import { setupUserGuardTest } from "./user-access-test-fixtures";
 
 describe("AuthGuardService", () => {
   let guard: AuthGuardService;
@@ -35,17 +33,7 @@ describe("AuthGuardService", () => {
   const stateAt = (url: string): RouterStateSnapshot => ({ url }) as RouterStateSnapshot;
 
   beforeEach(() => {
-    routerSpy = { navigate: vi.fn() };
-    TestBed.configureTestingModule({
-      providers: [
-        AuthGuardService,
-        { provide: UserService, useClass: StubUserService },
-        { provide: Router, useValue: routerSpy },
-        ...commonTestProviders,
-      ],
-    });
-    guard = TestBed.inject(AuthGuardService);
-    userService = TestBed.inject(UserService) as unknown as StubUserService;
+    ({ guard, userService, routerSpy } = setupUserGuardTest(AuthGuardService));
   });
 
   it("allows navigation and does not redirect when the user is logged in", () => {

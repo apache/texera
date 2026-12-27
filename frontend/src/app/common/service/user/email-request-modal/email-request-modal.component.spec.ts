@@ -17,22 +17,12 @@
  * under the License.
  */
 
-import { ViewContainerRef } from "@angular/core";
-import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
+import { ComponentFixture } from "@angular/core/testing";
 import { EmailRequestModalComponent } from "./email-request-modal.component";
-import { commonTestProviders } from "../../../testing/test-utils";
+import { modalFixtureFor, expectRequestModalTitle, typeIntoRequestField } from "../user-access-test-fixtures";
 
 describe("EmailRequestModalComponent", () => {
-  async function createFixture(
-    data: { name: string } | undefined
-  ): Promise<ComponentFixture<EmailRequestModalComponent>> {
-    await TestBed.configureTestingModule({
-      imports: [EmailRequestModalComponent],
-      providers: [{ provide: NZ_MODAL_DATA, useValue: data }, ...commonTestProviders],
-    }).compileComponents();
-    return TestBed.createComponent(EmailRequestModalComponent);
-  }
+  const createFixture = modalFixtureFor(EmailRequestModalComponent);
 
   it("should create and render the template", async () => {
     const fixture = await createFixture({ name: "Sofia Garcia" });
@@ -64,23 +54,9 @@ describe("EmailRequestModalComponent", () => {
     expect(component.getValues()).toEqual({ email: "", code: "" });
   });
 
-  // `modalTitle` is an <ng-template> handed to nz-modal as its title, so nothing
-  // renders it during a plain component render -- instantiate it explicitly.
   it("renders the modal-title template with the label and the logo", async () => {
     const fixture = await createFixture({ name: "Sofia Garcia" });
-    fixture.detectChanges();
-
-    const view = fixture.debugElement.injector
-      .get(ViewContainerRef)
-      .createEmbeddedView(fixture.componentInstance.modalTitle);
-    view.detectChanges();
-
-    const root = view.rootNodes.find((n: HTMLElement) => n.classList?.contains("email-modal-title"));
-    expect(root).toBeTruthy();
-    expect(root.querySelector("span")?.textContent?.trim()).toBe("One more thing");
-    const logo = root.querySelector("img.email-modal-logo") as HTMLImageElement;
-    expect(logo.getAttribute("src")).toBe("assets/logos/full_logo_small.png");
-    expect(logo.getAttribute("alt")).toBe("Texera logo");
+    expectRequestModalTitle(fixture, "email-modal", "One more thing");
   });
 
   /**
@@ -107,8 +83,7 @@ describe("EmailRequestModalComponent", () => {
     expect(input.value).toBe("");
 
     // Typed rather than assigned -- the [(ngModel)] write-back is the untested direction.
-    input.value = "hub-user@example.com";
-    input.dispatchEvent(new Event("input"));
+    typeIntoRequestField(input, "hub-user@example.com");
     fixture.detectChanges();
 
     expect(fixture.componentInstance.email).toBe("hub-user@example.com");
@@ -128,11 +103,7 @@ describe("EmailRequestModalComponent", () => {
   });
 
   it("shows a second field once the step advances, and freezes the address", async () => {
-    const fixture = await createFixture({ name: "Sofia" });
-    fixture.detectChanges();
-    fixture.componentInstance.email = "sofia@example.com";
-    fixture.componentInstance.step = "code";
-    fixture.detectChanges();
+    const fixture = await renderCodeStep();
 
     const [address, code] = inputs(fixture);
     expect(code).toBeDefined();
@@ -147,15 +118,10 @@ describe("EmailRequestModalComponent", () => {
    * no visible symptom on screen.
    */
   it("writes the typed verification code back through ngModel", async () => {
-    const fixture = await createFixture({ name: "Sofia" });
-    fixture.detectChanges();
-    fixture.componentInstance.email = "sofia@example.com";
-    fixture.componentInstance.step = "code";
-    fixture.detectChanges();
+    const fixture = await renderCodeStep();
 
     const [, code] = inputs(fixture);
-    code.value = "246810";
-    code.dispatchEvent(new Event("input"));
+    typeIntoRequestField(code, "246810");
     fixture.detectChanges();
 
     expect(fixture.componentInstance.code).toBe("246810");
@@ -168,6 +134,15 @@ describe("EmailRequestModalComponent", () => {
     expect(label?.textContent).toContain("sofia@example.com");
     expect(label?.textContent).not.toContain("246810");
   });
+
+  async function renderCodeStep() {
+    const fixture = await createFixture({ name: "Sofia" });
+    fixture.detectChanges();
+    fixture.componentInstance.email = "sofia@example.com";
+    fixture.componentInstance.step = "code";
+    fixture.detectChanges();
+    return fixture;
+  }
 
   function inputs(fixture: ComponentFixture<EmailRequestModalComponent>): HTMLInputElement[] {
     return Array.from(fixture.nativeElement.querySelectorAll("input"));

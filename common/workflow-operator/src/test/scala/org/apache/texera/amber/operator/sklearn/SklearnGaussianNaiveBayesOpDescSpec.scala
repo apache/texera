@@ -24,10 +24,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 class SklearnGaussianNaiveBayesOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
 
   sklearnClassifier(
-    new SklearnGaussianNaiveBayesOpDesc,
+    SklearnModelCases.gaussianNaiveBayes.classifier,
     "SklearnGaussianNaiveBayes",
-    "Gaussian Naive Bayes",
-    "from sklearn.naive_bayes import GaussianNB",
     estimatorTestName = "import and instantiate the GaussianNB estimator"
   )
 
@@ -36,12 +34,13 @@ class SklearnGaussianNaiveBayesOpDescSpec extends AnyFlatSpec with SklearnModelO
     // GaussianNB is fitted on a mean and a variance per feature, which a sparse
     // matrix cannot supply without being densified, so this used to end the run
     // from inside scikit-learn. It stops at compile time now.
-    val d = new SklearnGaussianNaiveBayesOpDesc
+    val classifier = SklearnModelCases.gaussianNaiveBayes.classifier
+    val d = classifier.create()
     d.target = "y"
     d.text = List("note")
     d.countVectorizer = true
     val thrown = intercept[RuntimeException](d.getOutputSchemas(Map.empty))
-    thrown.getMessage should include("Gaussian Naive Bayes")
+    thrown.getMessage should include(classifier.name)
     thrown.getMessage should include("Count Vectorizer")
     thrown.getMessage should include("Multinomial, Bernoulli or Complement Naive Bayes")
   }

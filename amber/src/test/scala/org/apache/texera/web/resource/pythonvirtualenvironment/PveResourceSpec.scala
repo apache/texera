@@ -19,12 +19,10 @@
 
 package org.apache.texera.web.resource.pythonvirtualenvironment
 
-import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.VIRTUAL_ENVIRONMENTS
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
-import org.apache.texera.web.resource.pythonvirtualenvironment.PveResource.SavePvePayload
 import org.apache.commons.lang3.SystemUtils
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
@@ -101,9 +99,10 @@ class PveResourceSpec
   // install/uninstall/freeze) so the spec is hermetic — no real venv, no pip,
   // no network. ScalaMock expectations are per-test, so expectProcessCalls() is
   // called at the top of each test that exercises a process. The single handler
-  // dispatches on the command: a venv create fabricates <dir>/bin/{python,pip},
-  // freeze emits the system set, install/uninstall just return the configured
-  // exit code. PveManager still owns the metadata files and queue messages.
+  // dispatches on the command: a venv create fabricates python and pip where this
+  // platform's venv keeps them (see venvExecutable), freeze emits the system set,
+  // install/uninstall just return the configured exit code. PveManager still owns
+  // the metadata files and queue messages.
   private val runProcessMock =
     mockFunction[Seq[String], Seq[(String, String)], ProcessLogger, Int]
 
@@ -114,10 +113,10 @@ class PveResourceSpec
         recordedCommands += command
         if (command.contains("venv")) {
           if (venvExit == 0) {
-            val bin = Paths.get(command.last).resolve("bin")
-            Files.createDirectories(bin)
+            val venv = Paths.get(command.last)
             Seq("python", "pip").foreach { exe =>
-              val f = bin.resolve(exe)
+              val f = venvExecutable(venv, exe)
+              Files.createDirectories(f.getParent)
               Files.write(f, Array.emptyByteArray)
               f.toFile.setExecutable(true)
             }
@@ -177,12 +176,17 @@ class PveResourceSpec
     PveManager.deleteEnvironments(testCuid)
   }
 
+  /**
+    * Where a venv keeps an executable on this platform: `<venv>/bin/<name>` on POSIX,
+    * `<venv>/Scripts/<name>.exe` on Windows. For `python` this is PveManager's own rule.
+    */
+  private def venvExecutable(venv: Path, name: String): Path =
+    if (SystemUtils.IS_OS_WINDOWS) venv.resolve("Scripts").resolve(s"$name.exe")
+    else venv.resolve("bin").resolve(name)
+
   /** Where PveManager looks for a venv's interpreter on this platform. */
-  private def pythonBinFor(pveName: String): Path = {
-    val venv = testRoot.resolve(pveName).resolve("pve")
-    if (SystemUtils.IS_OS_WINDOWS) venv.resolve("Scripts").resolve("python.exe")
-    else venv.resolve("bin").resolve("python")
-  }
+  private def pythonBinFor(pveName: String): Path =
+    venvExecutable(testRoot.resolve(pveName).resolve("pve"), "python")
 
   private def queueText(): String = {
     queue.iterator().asScala.toList.mkString("\n")
@@ -190,9 +194,7 @@ class PveResourceSpec
 
   /**
     * Puts just the interpreter where PveManager looks for it, without going through
-    * `createNewPve`. The mocked venv creation fabricates a POSIX `bin/python` layout,
-    * so the create flow cannot stand a PVE up on a platform whose interpreter lives
-    * somewhere else; `pythonBinFor` asks PveManager's own question instead.
+    * `createNewPve`: no process is run and no metadata file is written.
     */
   private def fabricatePve(pveName: String): Path = {
     val python = pythonBinFor(pveName)
@@ -245,8 +247,8 @@ class PveResourceSpec
     logs should include(s"[PVE] Created new environment for cuid = $testCuid")
 
     val pvePath = testRoot.resolve(testPveName).resolve("pve")
-    val pythonPath = pvePath.resolve("bin").resolve("python")
-    val pipPath = pvePath.resolve("bin").resolve("pip")
+    val pythonPath = venvExecutable(pvePath, "python")
+    val pipPath = venvExecutable(pvePath, "pip")
 
     Files.exists(pvePath) shouldBe true
     Files.exists(pythonPath) shouldBe true
@@ -400,7 +402,7 @@ class PveResourceSpec
 
     val result = PveManager.getPythonBin(testCuid, testPveName)
     result shouldBe defined
-    result.get.toString should endWith(s"$testPveName/pve/bin/python")
+    result.get.toString should endWith(testRoot.relativize(pythonBinFor(testPveName)).toString)
   }
 
   it should "return None when the venv does not exist" in {
@@ -469,76 +471,6 @@ class PveResourceSpec
     PveManager.deletePveFromDb(-1, testUid) shouldBe false
   }
 
-  // Builds a SessionUser carrying testUid so resource-layer methods can read
-  // the owning user without going through real JWT auth.
-  private def sessionUser: SessionUser = {
-    val user = new User
-    user.setUid(testUid)
-    new SessionUser(user)
-  }
-
-  "PveResource.listPves" should "return every row owned by the current user" in {
-    PveManager.savePve(testUid, "env-1", """{"numpy":"==1.26.0"}""")
-    PveManager.savePve(testUid, "env-2", "{}")
-
-    val items = new PveResource().listPves(sessionUser).asScala
-    items.map(_.name).toSet shouldBe Set("env-1", "env-2")
-  }
-
-  "PveResource.savePve" should "create a new row and return 201" in {
-    val resp =
-      new PveResource().savePve(SavePvePayload("env-new", Map("numpy" -> "==1.26.0")), sessionUser)
-    resp.getStatus shouldBe Response.Status.CREATED.getStatusCode
-  }
-
-  it should "return 400 for an invalid name" in {
-    val resp =
-      new PveResource().savePve(SavePvePayload("bad name with spaces", Map.empty), sessionUser)
-    resp.getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-  }
-
-  it should "return 409 when the user already has an env with that name" in {
-    PveManager.savePve(testUid, "env-dup", "{}")
-    val resp = new PveResource().savePve(SavePvePayload("env-dup", Map.empty), sessionUser)
-    resp.getStatus shouldBe Response.Status.CONFLICT.getStatusCode
-  }
-
-  "PveResource.updatePve" should "rename an owned row and return 200" in {
-    val veid = PveManager.savePve(testUid, "env-original", "{}")
-    val resp =
-      new PveResource().updatePve(veid, SavePvePayload("env-renamed", Map.empty), sessionUser)
-    resp.getStatus shouldBe Response.Status.OK.getStatusCode
-  }
-
-  it should "return 400 for an invalid name" in {
-    val resp = new PveResource().updatePve(1, SavePvePayload("bad name", Map.empty), sessionUser)
-    resp.getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
-  }
-
-  it should "return 404 for a veid the user doesn't own" in {
-    val resp = new PveResource().updatePve(-1, SavePvePayload("env-x", Map.empty), sessionUser)
-    resp.getStatus shouldBe Response.Status.NOT_FOUND.getStatusCode
-  }
-
-  it should "return 409 when renaming onto a name the user already uses" in {
-    PveManager.savePve(testUid, "env-existing", "{}")
-    val target = PveManager.savePve(testUid, "env-other", "{}")
-    val resp =
-      new PveResource().updatePve(target, SavePvePayload("env-existing", Map.empty), sessionUser)
-    resp.getStatus shouldBe Response.Status.CONFLICT.getStatusCode
-  }
-
-  "PveResource.deletePveFromDb" should "delete an owned row and return 204" in {
-    val veid = PveManager.savePve(testUid, "env-todelete", "{}")
-    val resp = new PveResource().deletePveFromDb(veid, sessionUser)
-    resp.getStatus shouldBe Response.Status.NO_CONTENT.getStatusCode
-  }
-
-  it should "return 404 for a veid the user doesn't own" in {
-    val resp = new PveResource().deletePveFromDb(-1, sessionUser)
-    resp.getStatus shouldBe Response.Status.NOT_FOUND.getStatusCode
-  }
-
   "PveResource.getSystemPackages" should "wrap the manager's list under a 'system' key" in {
     // PveManager.systemPackages is a lazy val resolved via a (mocked) `pip freeze`,
     // so allow the process call in case this test is the first to force resolution.
@@ -603,48 +535,10 @@ class PveResourceSpec
     resp.getStatus shouldBe Response.Status.BAD_REQUEST.getStatusCode
   }
 
-  // ─── duplicate-name conflicts ──────────────────────────────────────────────
-  // The unique index on (uid, name) is what surfaces a duplicate as SQLSTATE 23505,
-  // so these drive real constraint violations rather than mocking the DAO.
-  // The resources' 500 handlers are not covered here: PveManager.getSystemPackages
-  // returns a cached value and never throws, and the generic `case e: Exception` arms
-  // would need the DAO mocked out to reach.
-
-  "PveResource.savePve" should "return 409 when the user already has an environment with that name" in {
-    PveManager.savePve(testUid, "env-dup", "{}")
-
-    val resp = new PveResource().savePve(SavePvePayload("env-dup", Map.empty), sessionUser)
-
-    resp.getStatus shouldBe Response.Status.CONFLICT.getStatusCode
-    resp.getEntity shouldBe """An environment named "env-dup" already exists."""
-  }
-
-  it should "still accept the same name for a different user" in {
-    val otherUid = testUid + 1
-    val otherUser = new User
-    otherUser.setUid(otherUid)
-    otherUser.setName(s"pve_other_$otherUid")
-    otherUser.setEmail(s"other_${UUID.randomUUID()}@example.com")
-    val userDao = new UserDao(getDSLContext.configuration())
-    userDao.insert(otherUser)
-    try {
-      PveManager.savePve(otherUid, "env-shared", "{}")
-
-      val resp = new PveResource().savePve(SavePvePayload("env-shared", Map.empty), sessionUser)
-
-      resp.getStatus shouldBe Response.Status.CREATED.getStatusCode
-    } finally {
-      getDSLContext
-        .deleteFrom(VIRTUAL_ENVIRONMENTS)
-        .where(VIRTUAL_ENVIRONMENTS.UID.eq(otherUid))
-        .execute()
-      userDao.deleteById(otherUid)
-    }
-  }
-
-  "PveResource.listPves" should "return an empty list when the user owns nothing" in {
-    new PveResource().listPves(sessionUser).asScala shouldBe empty
-  }
+  // The resource's 500 handlers are not covered here: PveManager.getSystemPackages returns a
+  // cached value and never throws, and fetchPVEs' generic `case e: Exception` arm would need
+  // the DAO mocked out to reach. The account's saved environments (`/pve/db`) are
+  // UserPveResourceSpec's.
 
   /*
    * PveManager's two pure guards. Everything above reaches them incidentally through the

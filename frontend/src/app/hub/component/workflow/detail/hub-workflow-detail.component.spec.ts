@@ -43,7 +43,6 @@ import { MarkdownDescriptionComponent } from "../../../../dashboard/component/us
 import { WorkflowEditorComponent } from "../../../../workspace/component/workflow-editor/workflow-editor.component";
 import { MiniMapComponent } from "../../../../workspace/component/workflow-editor/mini-map/mini-map.component";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
-import { DragDropModule } from "@angular/cdk/drag-drop";
 import { MarkdownService } from "ngx-markdown";
 import {
   workflowEditorTestImports,
@@ -600,7 +599,6 @@ describe("HubWorkflowDetailComponent rendered with its real children", () => {
       imports: [
         HubWorkflowDetailComponent,
         NzIconModule.forChild([ArrowLeftOutline, EyeOutline, LikeOutline, UserOutline]),
-        DragDropModule,
         ...workflowEditorTestImports,
       ],
       providers: [

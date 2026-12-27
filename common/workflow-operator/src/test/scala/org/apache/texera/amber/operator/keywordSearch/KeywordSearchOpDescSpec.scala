@@ -19,25 +19,17 @@
 
 package org.apache.texera.amber.operator.keywordSearch
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorMetadataGenerator}
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.lucene.analysis.standard.StandardAnalyzer
 import org.apache.lucene.queryparser.classic.QueryParser
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import java.util.regex.Pattern
 import scala.util.Try
 
-class KeywordSearchOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class KeywordSearchOpDescSpec extends OperatorDescSpec {
 
   private def newDesc(attr: String, kw: String, caseSensitive: Boolean): KeywordSearchOpDesc = {
     val d = new KeywordSearchOpDesc
@@ -69,12 +61,10 @@ class KeywordSearchOpDescSpec extends AnyFlatSpec with Matchers {
   "KeywordSearchOpDesc.getPhysicalOp" should "wire the KeywordSearchOpExec class name" in {
     val physical =
       newDesc("col", "needle", caseSensitive = false).getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.keywordSearch.KeywordSearchOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.keywordSearch.KeywordSearchOpExec"
+    ) should not be empty
   }
 
   it should "carry forward the operatorInfo input/output port identities" in {
@@ -82,8 +72,7 @@ class KeywordSearchOpDescSpec extends AnyFlatSpec with Matchers {
     val physical = op.getPhysicalOp(workflowId, executionId)
     // Pin the actual port identities (not just counts), so a drift in port
     // wiring is caught even when the number of ports is unchanged.
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    assertDeclaredPorts(op, physical)
   }
 
   /** The `pattern` the keyword field injects into its schema, read from the schema
@@ -140,10 +129,7 @@ class KeywordSearchOpDescSpec extends AnyFlatSpec with Matchers {
 
   "KeywordSearchOpDesc JSON round-trip" should
     "preserve attribute, keyword, and isCaseSensitive via the polymorphic base" in {
-    val json = objectMapper.writeValueAsString(newDesc("title", "apache", caseSensitive = true))
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[KeywordSearchOpDesc]
-    val kw = restored.asInstanceOf[KeywordSearchOpDesc]
+    val kw = roundTrip(newDesc("title", "apache", caseSensitive = true))
     kw.attribute shouldBe "title"
     kw.keyword shouldBe "apache"
     kw.isCaseSensitive shouldBe true
@@ -160,5 +146,19 @@ class KeywordSearchOpDescSpec extends AnyFlatSpec with Matchers {
       newDesc("Title", "apache", caseSensitive = false).generateStandaloneCode(inputSchemas)
     code should include("""in1df["title"]""")
     code should not include "Title"
+  }
+
+  it should "emit a passthrough frame on blank keywords and escape regex metacharacters otherwise" in {
+    val inputSchemas =
+      Map(PortIdentity() -> Schema().add(new Attribute("title", AttributeType.STRING)))
+    newDesc("title", "", caseSensitive = false).generateStandaloneCode(inputSchemas) shouldBe
+      "out1df = in1df"
+    newDesc("title", "   \t ", caseSensitive = true).generateStandaloneCode(inputSchemas) shouldBe
+      "out1df = in1df"
+
+    val escaped =
+      newDesc("title", "a.b+c (foo)", caseSensitive = true).generateStandaloneCode(inputSchemas)
+    escaped should include("""\\b(?:a\\.b\\+c|\\(foo\\))\\b""")
+    escaped should include("case=True")
   }
 }

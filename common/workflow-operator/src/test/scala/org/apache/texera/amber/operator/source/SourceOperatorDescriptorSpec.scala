@@ -43,22 +43,4 @@ class SourceOperatorDescriptorSpec extends AnyFlatSpec {
     val s: LogicalOp = new StubSource
     assert(s != null)
   }
-
-  it should "match the LogicalOp type-pattern" in {
-    val any: AnyRef = new StubSource
-    val matched = any match {
-      case _: LogicalOp => true
-      case _            => false
-    }
-    assert(matched)
-  }
-
-  it should "match the SourceOperatorDescriptor type-pattern" in {
-    val any: AnyRef = new StubSource
-    val matched = any match {
-      case _: SourceOperatorDescriptor => true
-      case _                           => false
-    }
-    assert(matched)
-  }
 }

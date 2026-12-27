@@ -37,7 +37,7 @@ import org.apache.texera.amber.operator.metadata.{
   OperatorInfo
 }
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{join, pyStringLiteral}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
 import java.lang.reflect.{ParameterizedType, Type}
@@ -49,10 +49,45 @@ import scala.util.Try
   * decide which values the estimator can be given. The two below state that so the form can
   * hold the user to it, rather than leaving it to be discovered when `fit` raises.
   */
-trait ParamClass {
-  def getName: String
+final case class ParamSpec(
+    name: String,
+    valueType: String,
+    sampleValue: String = "",
+    allowedValues: Array[String] = Array.empty,
+    pattern: String = "",
+    minimum: String = ""
+) {
+  def withPattern(pattern: String): ParamSpec = copy(pattern = pattern)
 
-  def getType: String
+  def withMinimum(minimum: String): ParamSpec = copy(minimum = minimum)
+}
+
+object ParamSpec {
+  // Shared pattern for SVM gamma ("scale", "auto", or floating-point literal).
+  final val GammaPattern: String =
+    "^\\s*(?:scale|auto|[-+]?(?:(?:[0-9]+(?:_[0-9]+)*)?\\.(?:[0-9]+(?:_[0-9]+)*)" +
+      "|(?:[0-9]+(?:_[0-9]+)*)\\.?)(?:[eE][-+]?[0-9]+(?:_[0-9]+)*)?)\\s*$"
+
+  @scala.annotation.varargs
+  def of(
+      name: String,
+      valueType: String,
+      sampleValue: String,
+      allowedValues: String*
+  ): ParamSpec =
+    ParamSpec(name, valueType, sampleValue, allowedValues.toArray)
+}
+
+trait ParamClass {
+
+  /** Left abstract, so a parameter enum that does not declare its spec fails to compile
+    * instead of passing the estimator an empty keyword.
+    */
+  def paramSpec: ParamSpec
+
+  def getName: String = paramSpec.name
+
+  def getType: String = paramSpec.valueType
 
   /** One value this parameter accepts, offered as an example rather than imposed as a
     * default: what the estimator itself documents as its default is the obvious choice, but
@@ -61,26 +96,26 @@ trait ParamClass {
     * estimator's own default is a value `getType` cannot convert, since an example the
     * operator would then reject is worse than none.
     */
-  def getSampleValue: String
+  def getSampleValue: String = paramSpec.sampleValue
 
   /** The values the estimator accepts, where it accepts a fixed set rather than a range, the
     * estimator's own default first. Empty for a parameter taking any number, which its
     * converter already constrains.
     */
-  def getAllowedValues: Array[String]
+  def getAllowedValues: Array[String] = paramSpec.allowedValues.clone()
 
   /** The shape the value takes, for a parameter that accepts neither a fixed set nor a plain
     * number but a choice between them. Empty for every parameter one of the other two
     * describes, which is most of them.
     */
-  def getPattern: String = ""
+  def getPattern: String = paramSpec.pattern
 
   /** How low the value may go, written the way the estimator's own range reads: `">0"` where
     * zero itself is refused and `">=1"` where the bound is included. Empty for a parameter
     * bounded by nothing, which a number alone cannot be told from one whose bound nobody
     * looked up.
     */
-  def getMinimum: String = ""
+  def getMinimum: String = paramSpec.minimum
 }
 
 // Every selected column goes into `fit` untouched, so each has to be one that
@@ -305,48 +340,10 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
 
   }
 
-  /** Standalone-safe parameter strings: the parameter-table column name is
-    * emitted as a quoted Python string literal (`table["col"]`). The shared
-    * [[getParameter]]/[[getLoopTimes]] rely on EncodableString auto-encoding for
-    * the native path; the standalone `.plain` path would otherwise drop the
-    * quotes (`table[col]`) and raise NameError. Returns (model-args, para_str).
-    */
-  private def getParameterStandalone(paraList: List[HyperParameters[T]]): (String, String) = {
-    requireDistinctParameters(paraList)
-    val workflowParam = new StringBuilder
-    val portParam = new StringBuilder
-    val paramString = new StringBuilder
-    for (ele <- paraList) {
-      val name = ele.parameter.getName
-      val typ = ele.parameter.getType
-      workflowParam.append(s"$name = {},")
-      if (ele.parametersSource) {
-        val attrLit = pyStringLiteral(ele.attribute)
-        portParam.append(s"""$typ(table[$attrLit].values[i]),""")
-        paramString.append(s"""$name = $typ(table[$attrLit].values[i]),""")
-      } else {
-        // The value is written by the user as text and converted by `typ` in the
-        // emitted code, so it has to arrive as a Python string literal. Numeric
-        // hyperparameters survived without this because `float(1.0)` happens to
-        // parse; a string one emitted `str(rbf)` and raised NameError.
-        val valueLit = pyStringLiteral(ele.value)
-        portParam.append(s"$typ ($valueLit),")
-        paramString.append(s"$name = $typ ($valueLit),")
-      }
-    }
-    (paramString.toString, s"""${pyStringLiteral(workflowParam.toString)}.format($portParam)""")
-  }
-
-  private def getLoopTimesStandalone(paraList: List[HyperParameters[T]]): String =
-    paraList
-      .collectFirst {
-        case ele if ele.parametersSource =>
-          s"""table[${pyStringLiteral(ele.attribute)}].values.shape[0]"""
-      }
-      .getOrElse("1")
+  private def featureList: PythonTemplateBuilder =
+    join(selectedFeatures.map(feature => pyb"$feature"), ",")
 
   override def generatePythonCode(): String = {
-    val listFeatures = selectedFeatures.map(feature => pyb"""$feature""").mkString(",")
     val trainingName = getImportStatements.split(" ").last
     val stringList = getParameter(paraList)
     val trainingParam = stringList(1)
@@ -368,7 +365,7 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
          |  def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
          |    model_list = []
          |    para_list = []
-         |    features = [$listFeatures]
+         |    features = [$featureList]
          |
          |    if port == 0:
          |      self.dataset = table
@@ -446,10 +443,9 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
   }
 
   override def generateStandaloneCode(): String = {
-    val listFeatures = selectedFeatures.map(pyStringLiteral).mkString(",")
     val trainingName = getImportStatements.split(" ").last
-    val (trainingParamPlain, paramStringPlain) = getParameterStandalone(paraList)
-    val loopTimesPlain = getLoopTimesStandalone(paraList)
+    val List(paramString, trainingParam) = getParameter(paraList).map(_.quoted)
+    val loopTimes = getLoopTimes(paraList).quoted
 
     // Imported for the same reason the operator path imports it: a hyperparameter
     // declaring `json.loads` as its converter names it in the emitted code.
@@ -459,21 +455,21 @@ abstract class SklearnMLOperatorDescriptor[T <: ParamClass]
        |
        |dataset = in1df
        |table = in2df
-       |features = [$listFeatures]
+       |features = [${featureList.quoted}]
        |rows_read = len(dataset)
        |dataset = dataset.dropna(subset=features + [${pyStringLiteral(groundTruthAttribute)}])
        |if len(dataset) < rows_read:
        |    print("Skipped", rows_read - len(dataset), "of", rows_read, "rows with missing values")
        |y_train = dataset[${pyStringLiteral(groundTruthAttribute)}]
        |X_train = dataset[features]
-       |loop_times = $loopTimesPlain
+       |loop_times = $loopTimes
        |model_list = []
        |para_list = []
        |for i in range(loop_times):
-       |    model = $trainingName($trainingParamPlain)
+       |    model = $trainingName($trainingParam)
        |    model.fit(X_train, y_train)
        |    model_list.append(model)
-       |    para_str = $paramStringPlain
+       |    para_str = $paramString
        |    para_list.append(para_str)
        |out1df = pd.DataFrame({"Model": model_list, "Parameters": para_list})""".stripMargin
   }

@@ -18,13 +18,12 @@
  */
 
 import { Component } from "@angular/core";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconImports } from "../../../../common/component/ng-zorro-imports";
 import { NzPopoverDirective } from "ng-zorro-antd/popover";
 
 @Component({
   selector: "texera-filters-instructions",
   templateUrl: "./filters-instructions.component.html",
-  imports: [ɵNzTransitionPatchDirective, NzIconDirective, NzPopoverDirective],
+  imports: [...iconImports, NzPopoverDirective],
 })
 export class FiltersInstructionsComponent {}

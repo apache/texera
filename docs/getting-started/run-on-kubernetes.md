@@ -154,3 +154,32 @@ spec:
       - name: texera-webserver
         image: ...
 ```
+
+## 7. Encrypting Traffic with Linkerd (Optional)
+
+The chart marks its pods for the [Linkerd](https://linkerd.io) service mesh, which encrypts traffic between pods with mTLS and accepts only meshed clients. Without Linkerd in the cluster these settings do nothing, so this section is optional.
+
+### Install order
+
+Requires Linkerd 2.20 or later. Envoy Gateway (Texera's ingress) and Linkerd both use the Gateway API CRDs, which the whole cluster shares. Texera's chart installs the version Envoy Gateway needs (v1.4.1), and Linkerd 2.20 supports it, so let Texera install them:
+
+1. [Install Linkerd](https://linkerd.io/2/getting-started/), but **skip its "Install the Gateway API" step**. Linkerd's own installer leaves the Gateway API alone by default (`installGatewayAPI=false`). Installing the version from Linkerd's documentation first would stop Texera's chart from installing the one Envoy Gateway expects.
+2. Install Texera as in section 2. Pods start with a `linkerd-proxy` sidecar.
+3. Restart Linkerd's policy controller once. It looks for the Gateway API CRDs only when it starts, so it misses the ones Texera just installed:
+   ```bash
+   kubectl -n linkerd rollout restart deploy/linkerd-destination
+   ```
+
+Check that the pods are meshed with:
+
+```bash
+linkerd check --proxy -n texera-dev
+```
+
+### Turning the mesh off
+
+In `bin/k8s/values.yaml`, set `linkerd.io/inject` under `global.linkerd.podAnnotations` to `"disabled"`. Every pod the chart creates, and the third-party charts it installs, take their Linkerd annotations from there. Change it in `values.yaml` itself: the third-party charts reuse it through a YAML anchor, which `--set` and separate values files do not reach.
+
+### Kata containers
+
+If the services or computing units use a Kata runtime class, the `linkerd-init` container fails with `Permission denied (you must be root)`. Kata's virtio-fs drops the file capabilities `linkerd-init` relies on. Configure virtiofsd to pass through only `security.capability`, for example with `--xattrmap=:ok:all:security.capability:::bad:all:::` in the Kata hypervisor's `virtio_fs_extra_args`.

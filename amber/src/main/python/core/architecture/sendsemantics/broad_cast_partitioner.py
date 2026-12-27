@@ -22,20 +22,18 @@ from typing import Iterator
 from core.architecture.sendsemantics.partitioner import Partitioner
 from core.models import Tuple
 from core.models.state import State
-from core.util import set_one_of
 from proto.org.apache.texera.amber.core import ActorVirtualIdentity
 from proto.org.apache.texera.amber.engine.architecture.rpc import EmbeddedControlMessage
 from proto.org.apache.texera.amber.engine.architecture.sendsemantics import (
-    Partitioning,
     BroadcastPartitioning,
 )
 
 
 class BroadcastPartitioner(Partitioner):
     def __init__(self, partitioning: BroadcastPartitioning):
-        super().__init__(set_one_of(Partitioning, partitioning))
+        super().__init__(partitioning)
         self.batch_size = partitioning.batch_size
-        self.batch: list[Tuple] = list()
+        self.batch: list[Tuple] = []
         self.receivers = list(
             {channel.to_worker_id for channel in partitioning.channels}
         )
@@ -79,4 +77,4 @@ class BroadcastPartitioner(Partitioner):
 
     @overrides
     def reset(self) -> None:
-        self.batch = list()
+        self.batch = []

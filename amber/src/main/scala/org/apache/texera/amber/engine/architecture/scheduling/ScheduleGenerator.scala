@@ -45,24 +45,47 @@ abstract class ScheduleGenerator(
   def generate(): (Schedule, PhysicalPlan)
 
   /**
-    * A schedule is a ranking on the regions of a region plan.
-    * Regions are dispatched in batches of up to ApplicationConfig.maxConcurrentRegions, respecting the DAG dependencies.
-    * When maxConcurrentRegions == 1, this is equivalent to a total order (fully sequential execution).
+    * A schedule is a ranking on the regions of a region plan. Skip regions (`Region.skipped`)
+    * share level 0 so they complete together without worker allocation; active regions follow in
+    * topological batches of up to maxConcurrentRegions (ApplicationConfig.maxConcurrentRegions by
+    * default), respecting the DAG dependencies. When maxConcurrentRegions == 1, the active levels
+    * form a total order.
     */
-  def generateScheduleFromRegionPlan(regionPlan: RegionPlan): Schedule = {
-    val inDegree = mutable.Map.empty[RegionIdentity, Int]
-    regionPlan.topologicalIterator().foreach { rid =>
-      inDegree(rid) = regionPlan.dag.incomingEdgesOf(rid).asScala.size
+  def generateScheduleFromRegionPlan(
+      plan: RegionPlan,
+      maxConcurrentRegions: Int = ApplicationConfig.maxConcurrentRegions
+  ): Schedule = {
+    val skippedIds = plan.regions.filter(_.skipped).map(_.id)
+    require(
+      plan.regionLinks.forall(link =>
+        !skippedIds.contains(link.fromRegionId) && !skippedIds.contains(link.toRegionId)
+      ),
+      "skip regions must not have region links"
+    )
+
+    val loops = plan.loopIterations
+    val regionPlan = plan.withLoopBarriers(loops)
+
+    val tmpLevelSets = mutable.Map.empty[Int, Set[RegionIdentity]]
+    var level = 0
+    if (skippedIds.nonEmpty) {
+      tmpLevelSets(0) = skippedIds
+      level = 1
     }
+
+    val inDegree = mutable.Map.empty[RegionIdentity, Int]
+    regionPlan
+      .topologicalIterator()
+      .filterNot(skippedIds.contains)
+      .foreach { rid =>
+        inDegree(rid) = regionPlan.dag.inDegreeOf(rid)
+      }
 
     val readyRegionsQueue = mutable.Queue(
       inDegree.collect { case (rid, 0) => rid }.toSeq: _*
     )
 
-    val tmpLevelSets = mutable.Map.empty[Int, Set[RegionIdentity]]
-    var level = 0
-
-    // While there are ready regions:
+    // While there are ready active regions:
     // 1. Dequeue up to maxConcurrentRegions regions to form the current batch.
     // 2. Record this batch under the current level.
     // 3. For each region in the batch:
@@ -70,9 +93,13 @@ abstract class ScheduleGenerator(
     //      b. If a successor's in-degree reaches zero, enqueue it to the readyRegionsQueue.
     // 4. Increment level and repeat.
     while (readyRegionsQueue.nonEmpty) {
-      val batchIds = (1 to ApplicationConfig.maxConcurrentRegions).flatMap { _ =>
-        if (readyRegionsQueue.nonEmpty) Some(readyRegionsQueue.dequeue()) else None
-      }.toSet
+      val batch = Set.newBuilder[RegionIdentity]
+      var remaining = maxConcurrentRegions
+      while (remaining > 0 && readyRegionsQueue.nonEmpty) {
+        batch += readyRegionsQueue.dequeue()
+        remaining -= 1
+      }
+      val batchIds = batch.result()
 
       tmpLevelSets(level) = batchIds
       batchIds.foreach { rid =>
@@ -91,6 +118,6 @@ abstract class ScheduleGenerator(
       case (lvl, idSet) =>
         lvl -> idSet.iterator.map(regionPlan.getRegion).toSet
     }.toMap
-    Schedule(levelSets)
+    Schedule(levelSets, loopMembers = loops.map(loop => loop.start -> loop.members).toMap)
   }
 }

@@ -20,9 +20,7 @@
 import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
+import { buttonImports } from "../ng-zorro-imports";
 import { NzInputDirective } from "ng-zorro-antd/input";
 import { NzModalComponent } from "ng-zorro-antd/modal";
 import { WarehouseActionsService } from "../../service/warehouse/warehouse-actions.service";
@@ -39,14 +37,7 @@ import { DashboardWarehouse } from "../../type/warehouse";
   selector: "texera-warehouse-create-modal",
   templateUrl: "./warehouse-create-modal.component.html",
   styleUrls: ["./warehouse-create-modal.component.scss"],
-  imports: [
-    FormsModule,
-    NzModalComponent,
-    NzButtonComponent,
-    NzWaveDirective,
-    ɵNzTransitionPatchDirective,
-    NzInputDirective,
-  ],
+  imports: [FormsModule, NzModalComponent, ...buttonImports, NzInputDirective],
 })
 export class WarehouseCreateModalComponent implements OnChanges {
   // Must be bound two-way ([(visible)]): the modal closes itself.

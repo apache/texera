@@ -19,6 +19,7 @@
 
 package org.apache.texera.amber.operator.visualization.stripChart
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
@@ -27,7 +28,7 @@ import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 
 import javax.validation.constraints.NotNull
 
@@ -66,20 +67,12 @@ class StripChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
       OperatorGroupConstants.VISUALIZATION_STATISTICAL_GROUP
     )
 
-  override def generatePythonCode(): String = {
-    val colorByParam = if (colorBy != null && colorBy.nonEmpty) pyb", color=$colorBy" else ""
+  private def figureCode: PythonTemplateBuilder = {
+    val colorByParam = if (colorBy != null && colorBy.nonEmpty) pyb", color=$colorBy" else pyb""
     val facetColParam =
-      if (facetColumn != null && facetColumn.nonEmpty) pyb", facet_col=$facetColumn" else ""
+      if (facetColumn != null && facetColumn.nonEmpty) pyb", facet_col=$facetColumn" else pyb""
 
-    pyb"""from pytexera import *
-       |import plotly.express as px
-       |import plotly.io as pio
-       |
-       |class ProcessTableOperator(UDFTableOperator):
-       |
-       |    @overrides
-       |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-       |        x_values = table[$x]
+    pyb"""        x_values = table[$x]
        |        y_values = table[$y]
        |
        |        # Create data dictionary
@@ -107,40 +100,27 @@ class StripChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |            yaxis_title=$y,
        |            hovermode='closest'
        |        )
+       |"""
+  }
+
+  override def generatePythonCode(): String =
+    pyb"""from pytexera import *
+       |import plotly.express as px
+       |import plotly.io as pio
        |
+       |class ProcessTableOperator(UDFTableOperator):
+       |
+       |    @overrides
+       |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
+       |$figureCode
        |        # Convert to HTML
        |        html = pio.to_html(fig, include_plotlyjs='cdn', full_html=False)
        |        yield {'html-content': html}
        |""".encode
-  }
 
-  override def generateStandaloneCode(): String = {
-    val xLit = pyStringLiteral(x)
-    val yLit = pyStringLiteral(y)
-    val colorByLit = pyStringLiteral(colorBy)
-    val facetColumnLit = pyStringLiteral(facetColumn)
-    val colorByParam = if (colorBy != null && colorBy.nonEmpty) s""", color=$colorByLit""" else ""
-    val facetColParam =
-      if (facetColumn != null && facetColumn.nonEmpty) s""", facet_col=$facetColumnLit""" else ""
-    s"""data = {
-       |    $xLit: in1df[$xLit],
-       |    $yLit: in1df[$yLit]
-       |}
-       |if $colorByLit:
-       |    data[$colorByLit] = in1df[$colorByLit]
-       |if $facetColumnLit:
-       |    data[$facetColumnLit] = in1df[$facetColumnLit]
-       |
-       |fig = px.strip(data, x=$xLit, y=$yLit$colorByParam$facetColParam)
-       |fig.update_traces(marker=dict(size=8, line=dict(width=0.5, color='DarkSlateGrey')))
-       |fig.update_layout(
-       |    xaxis_title=$xLit,
-       |    yaxis_title=$yLit,
-       |    hovermode='closest'
-       |)
-       |fig.write_json(outputJson)
-       |fig.write_html(outputHtml)
-       |print("Strip chart saved to " + outputHtml)""".stripMargin
-  }
+  override def generateStandaloneCode(): String =
+    s"""table = in1df
+       |${standaloneBody(figureCode, indent = 0)}
+       |${standaloneFigure("Strip chart", indent = 0)}""".stripMargin
 
 }

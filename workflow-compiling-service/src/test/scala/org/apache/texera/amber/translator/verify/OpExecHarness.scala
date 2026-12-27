@@ -22,7 +22,14 @@ package org.apache.texera.amber.translator.verify
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName, OperatorExecutor}
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple, TupleLike}
+import org.apache.texera.amber.core.tuple.{
+  Attribute,
+  AttributeType,
+  LargeBinary,
+  Schema,
+  Tuple,
+  TupleLike
+}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   PhysicalOpIdentity,
@@ -164,7 +171,6 @@ object OpExecHarness extends LazyLogging {
         phOp,
         opExec,
         externalInputProvider = portId => inputTuples.get(portId).map(_.apply()),
-        upstreamBuffer = producedBuffer,
         plan = planWithSchemas,
         produced = producedBuffer
       )
@@ -211,10 +217,6 @@ object OpExecHarness extends LazyLogging {
       phOp: PhysicalOp,
       opExec: OperatorExecutor,
       externalInputProvider: PortIdentity => Option[Iterator[Tuple]],
-      upstreamBuffer: mutable.Map[
-        (PhysicalOpIdentity, PortIdentity),
-        mutable.ArrayBuffer[Tuple]
-      ],
       plan: PhysicalPlan,
       produced: mutable.Map[
         (PhysicalOpIdentity, PortIdentity),
@@ -261,9 +263,7 @@ object OpExecHarness extends LazyLogging {
 
       portOrder.foreach { portId =>
         val tuples: Iterator[Tuple] =
-          if (externalInputProvider(portId).isDefined) {
-            externalInputProvider(portId).get
-          } else {
+          externalInputProvider(portId).getOrElse {
             // Internal port: stitch upstream PhysicalLinks' buffers together
             val upstream = plan.links
               .filter(l => l.toOpId == phOp.id && l.toPortId == portId)
@@ -271,7 +271,7 @@ object OpExecHarness extends LazyLogging {
               .sortBy(l => (l.fromOpId.toString, l.fromPortId.id))
             upstream.iterator
               .flatMap(l =>
-                upstreamBuffer
+                produced
                   .getOrElse(
                     (l.fromOpId, l.fromPortId),
                     mutable.ArrayBuffer.empty[Tuple]
@@ -283,6 +283,9 @@ object OpExecHarness extends LazyLogging {
         tuples.foreach { t =>
           bucket(opExec.processTupleMultiPort(t, portId.id))
         }
+        // As the worker's EndChannelHandler does: a HashJoin probe that received
+        // no build rows names its columns from this.
+        phOp.inputPorts(portId)._3.foreach(schema => opExec.inputSchemas(portId.id) = schema)
         bucket(opExec.onFinishMultiPort(portId.id))
       }
 
@@ -313,7 +316,7 @@ object OpExecHarness extends LazyLogging {
     var acc = PhysicalPlan(operators = Set.empty, links = Set.empty)
     plan.topologicalIterator().map(plan.getOperator).foreach { phOp =>
       val updated = phOp.inputPorts.keys.foldLeft(phOp) { (op, portId) =>
-        if (externalPorts.contains((phOp.id, portId)) && schemas.contains(portId)) {
+        if (externalPorts.contains((phOp.id, portId))) {
           op.propagateSchema(Some((portId, schemas(portId))))
         } else op
       }
@@ -355,6 +358,22 @@ object OpExecHarness extends LazyLogging {
   */
 object TupleIO {
 
+  /** Builds tuples of the given typed columns from the rows as they are and writes
+    * them with [[writeTuples]], schema sidecar included. Returns `path`.
+    */
+  def writeRows(path: Path, columns: Seq[(String, AttributeType)], rows: Seq[Seq[Any]]): Path = {
+    val schema = new Schema(columns.map { case (name, kind) => new Attribute(name, kind) }: _*)
+    val tuples = rows.map { row =>
+      val builder = Tuple.builder(schema)
+      columns.zip(row).foreach {
+        case ((name, _), value) => builder.add(schema.getAttribute(name), value)
+      }
+      builder.build()
+    }
+    writeTuples(path, tuples.iterator, schema)
+    path
+  }
+
   private def sidecar(path: Path): Path =
     path.resolveSibling(path.getFileName.toString + ".schema.json")
 
@@ -383,12 +402,15 @@ object TupleIO {
               case AttributeType.BOOLEAN => Boolean.box(fieldNode.asBoolean())
               case AttributeType.BINARY =>
                 Base64.getDecoder.decode(fieldNode.asText())
+              // The bytes live in S3 and the field is the reference to them, so
+              // the s3:// URI is the whole value on either side of the file.
+              case AttributeType.LARGE_BINARY =>
+                new LargeBinary(fieldNode.asText())
               // Timestamps round-trip through the JDBC string form
               // ("yyyy-mm-dd hh:mm:ss[.f]"), the exact inverse of Timestamp.toString
               // below — timezone-free, so no shift across write/read. The Python
-              // side reads this column with convert_dates=False (see
-              // StandaloneRunner) and treats it as an opaque string, so both paths
-              // agree on pass-through.
+              // side parses it back into a datetime and writes it out in this same
+              // form (see StandaloneRunner), so both paths agree on pass-through.
               case AttributeType.TIMESTAMP =>
                 Timestamp.valueOf(fieldNode.asText())
               case other =>
@@ -425,6 +447,8 @@ object TupleIO {
                     attr.getName,
                     Base64.getEncoder.encodeToString(v.asInstanceOf[Array[Byte]])
                   )
+                case AttributeType.LARGE_BINARY =>
+                  node.put(attr.getName, v.asInstanceOf[LargeBinary].getUri)
                 case AttributeType.TIMESTAMP =>
                   node.put(attr.getName, v.asInstanceOf[Timestamp].toString)
                 case other =>

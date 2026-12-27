@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/library/node:24.19.0-bookworm@sha256:4196d66a565c6f195728d9952f161f4adfe2ad753052a08b7ec7f1c5a6bda42b AS build-frontend
+FROM docker.io/library/node:24.22.3-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623 AS build-frontend
 
 ARG PACKAGE_SNAPSHOT
 RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
@@ -33,7 +33,8 @@ RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
 WORKDIR /frontend
 COPY frontend /frontend
 COPY common/workflow-operator/src/main/resources/udf/ui-parameter-types.json /common/workflow-operator/src/main/resources/udf/ui-parameter-types.json
-# The repo's .yarnrc.yml pins Yarn (yarnPath) and the node-modules linker;
+# package.json pins Yarn (packageManager, fetched by Corepack) and .yarnrc.yml
+# the node-modules linker;
 # --immutable fails rather than re-resolving anything yarn.lock does not pin.
 RUN corepack enable && corepack prepare yarn@4.14.1 --activate
 
@@ -42,7 +43,15 @@ RUN corepack enable && corepack prepare yarn@4.14.1 --activate
 ARG SOURCE_DATE_EPOCH
 RUN yarn install --immutable && yarn run build
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-jammy-17.0.5_8_1.9.3_2.13.11@sha256:c20fad6183112843d6c87fd54bb9b507a424ab7893c6a570b1624acf2e0324c4 AS build
+# The React frontend, served at /experimental when the Dashboard Service enables it.
+FROM docker.io/library/node:24.22.3-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623 AS build-frontend-react
+
+WORKDIR /frontend-react
+COPY frontend-react /frontend-react
+RUN corepack enable && corepack prepare yarn@4.14.1 --activate
+RUN yarn install --immutable && yarn build
+
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:b309b0b3ca79b88ecd533f6acd49e83a4f7e234d68403c2574a82e3b249adc13 AS build
 
 # Set working directory
 WORKDIR /texera
@@ -55,10 +64,10 @@ COPY build.sbt build.sbt
 COPY .jvmopts .jvmopts
 
 # python3-minimal is needed by bin/licensing/concat_license_binary.py;
-# python3-pip installs the betterproto plugin; unzip + curl fetch protoc.
+# python3-venv hosts the betterproto plugin; unzip + curl fetch protoc.
 ARG PACKAGE_SNAPSHOT
 RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
-    bash /snapshot/install.sh apt netcat unzip curl libpq-dev python3-minimal python3-pip
+    bash /snapshot/install.sh apt netcat-openbsd unzip curl libpq-dev python3-minimal python3-venv
 
 # Install protoc (version pinned in bin/protoc-version.txt) and the
 # betterproto plugin (version pinned via amber/requirements.txt as a
@@ -68,6 +77,9 @@ RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
 # is packaged.
 COPY bin/protoc-version.txt bin/protoc-version.txt
 COPY bin/python-proto-gen.sh bin/python-proto-gen.sh
+# The distribution's python3 is externally managed (PEP 668), so the betterproto
+# compiler goes into a venv, whose bin/ leads PATH for python-proto-gen.sh.
+ENV PATH=/opt/venv/bin:$PATH
 RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
     PROTOC_VERSION=$(cat bin/protoc-version.txt) \
     && case "$(uname -m)" in \
@@ -79,6 +91,7 @@ RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
     && unzip -o /tmp/protoc.zip -d /usr/local \
     && chmod +x /usr/local/bin/protoc \
     && rm /tmp/protoc.zip \
+    && /usr/bin/python3 -m venv /opt/venv \
     && bash /snapshot/install.sh pip -c amber/requirements.txt 'betterproto[compiler]' \
     && bash bin/python-proto-gen.sh
 
@@ -86,9 +99,11 @@ COPY LICENSE NOTICE DISCLAIMER ./
 COPY licenses/ licenses/
 COPY bin/licensing/ bin/licensing/
 
-# Bring frontend/LICENSE-binary into this build stage so the per-image
-# LICENSE merge below can union it with amber/LICENSE-binary-java.
+# Bring frontend/LICENSE-binary and frontend-react/LICENSE-binary into this
+# build stage so the per-image LICENSE merge below can union them with
+# amber/LICENSE-binary-java.
 COPY --from=build-frontend /frontend/LICENSE-binary amber/LICENSE-binary-frontend
+COPY --from=build-frontend-react /frontend-react/LICENSE-binary amber/LICENSE-binary-frontend-react
 
 # Pins jar and dist-zip entry timestamps; pass the commit time
 # (git log -1 --format=%ct) for a reproducible build.
@@ -98,20 +113,22 @@ RUN sbt clean WorkflowExecutionService/dist
 # Unzip the texera binary
 RUN unzip amber/target/universal/amber-*.zip -d amber/target/
 
-# Merge per-aspect LICENSE-binary files (java jars + frontend npm) into a
-# single LICENSE-binary-combined keyed by license group, for the runtime
-# image. Per-license-group merge keeps Scala/Java jars and Angular npm
+# Merge per-aspect LICENSE-binary files (java jars + Angular and React npm)
+# into a single LICENSE-binary-combined keyed by license group, for the
+# runtime image. Per-license-group merge keeps Scala/Java jars and npm
 # packages inside the same Apache-2.0 / MIT / BSD / ... section instead
 # of stacking the inputs end-to-end.
 RUN python3 bin/licensing/concat_license_binary.py amber/LICENSE-binary-combined \
         amber/LICENSE-binary-java \
-        amber/LICENSE-binary-frontend
+        amber/LICENSE-binary-frontend \
+        amber/LICENSE-binary-frontend-react
 
-FROM docker.io/library/eclipse-temurin:17-jre-jammy@sha256:97137382c6f0c30427d9b7c44ad8b2d55ac823b0768c171d81a643ed219023c5 AS runtime
+FROM docker.io/library/eclipse-temurin:17-jre-jammy@sha256:fd8fcfc0a08450cb9989b780d5c2d4e62d10d94bb7a0624e41d5431dc09fbaf9 AS runtime
 
 WORKDIR /texera/amber
 # Copy built frontend files from the build-frontend stage to match FileAssetsBundle path (../../frontend/dist from /texera/amber)
 COPY --from=build-frontend /frontend/dist /frontend/dist
+COPY --from=build-frontend-react /frontend-react/dist /frontend-react/dist
 # Copy the built texera binary from the build phase
 COPY --from=build /texera/amber/target/amber-* /texera/amber/
 # Copy resources directories from build phase
@@ -131,7 +148,7 @@ COPY --from=build /texera/DISCLAIMER /texera/
 ARG SOURCE_DATE_EPOCH
 RUN groupadd --system --gid 1001 texera \
  && useradd --system --uid 1001 --gid texera --home-dir /texera --no-create-home texera \
- && chown -R texera:texera /texera /frontend
+ && chown -R texera:texera /texera /frontend /frontend-react
 USER texera
 
 CMD ["bin/texera-web-application"]

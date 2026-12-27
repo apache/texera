@@ -26,6 +26,14 @@ from core.architecture.managers.state_manager import (
 from proto.org.apache.texera.amber.engine.architecture.worker import WorkerState
 
 
+def _assert_transitions(state_manager, *states):
+    state_manager.assert_state(WorkerState.UNINITIALIZED)
+    for state in states:
+        state_manager.transit_to(state)
+        assert state_manager.confirm_state(state)
+        state_manager.assert_state(state)
+
+
 class TestStateManager:
     @pytest.fixture
     def state_manager(self):
@@ -35,16 +43,13 @@ class TestStateManager:
         pass
 
     def test_it_can_transit_to_defined_state(self, state_manager):
-        state_manager.assert_state(WorkerState.UNINITIALIZED)
-        for state in [
+        _assert_transitions(
+            state_manager,
             WorkerState.READY,
             WorkerState.PAUSED,
             WorkerState.RUNNING,
             WorkerState.COMPLETED,
-        ]:
-            state_manager.transit_to(state)
-            assert state_manager.confirm_state(state)
-            state_manager.assert_state(state)
+        )
 
     def test_get_current_state_reflects_the_latest_transition(self, state_manager):
         # get_current_state must report the state itself, not the version
@@ -62,20 +67,12 @@ class TestStateManager:
         assert state_manager.get_current_state() != state_manager.get_state_version()
 
     def test_it_raises_exception_when_transit_to_undefined_state(self, state_manager):
-        state_manager.assert_state(WorkerState.UNINITIALIZED)
-        for state in [WorkerState.READY, WorkerState.PAUSED]:
-            state_manager.transit_to(state)
-            assert state_manager.confirm_state(state)
-            state_manager.assert_state(state)
+        _assert_transitions(state_manager, WorkerState.READY, WorkerState.PAUSED)
         with pytest.raises(InvalidTransitionException):
             state_manager.transit_to(WorkerState.READY)
 
     def test_it_raises_exception_when_asserting_a_different_state(self, state_manager):
-        state_manager.assert_state(WorkerState.UNINITIALIZED)
-        for state in [WorkerState.READY, WorkerState.PAUSED]:
-            state_manager.transit_to(state)
-            assert state_manager.confirm_state(state)
-            state_manager.assert_state(state)
+        _assert_transitions(state_manager, WorkerState.READY, WorkerState.PAUSED)
 
         with pytest.raises(InvalidStateException):
             state_manager.assert_state(WorkerState.COMPLETED)

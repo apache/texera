@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.operator.visualization.ecdfPlot
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
@@ -29,7 +31,7 @@ import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
   PythonTemplateBuilderStringContext,
-  pyStringLiteral
+  join
 }
 
 import javax.validation.constraints.NotNull
@@ -105,16 +107,19 @@ class ECDFPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode
 
   def manipulateTable(): PythonTemplateBuilder = {
     assert(valueColumn.nonEmpty, "Value Column cannot be empty")
+    tableCode
+  }
+
+  private def tableCode: PythonTemplateBuilder = {
     val requiredCols =
       List(
-        Some(pyb"$valueColumn"),
+        Option.when(valueColumn.nonEmpty)(pyb"$valueColumn"),
         Option.when(colorColumn.nonEmpty)(pyb"$colorColumn"),
         Option.when(separateBy.nonEmpty)(pyb"$separateBy")
       ).flatten
-    val requiredColsExpr = requiredCols.mkString(", ")
 
     pyb"""
-       |        required_cols = [$requiredColsExpr]
+       |        required_cols = [${join(requiredCols, ", ")}]
        |        table.dropna(subset=required_cols, inplace=True)
        |        table[$valueColumn] = pd.to_numeric(table[$valueColumn], errors='coerce')
        |        table.dropna(subset=[$valueColumn], inplace=True)
@@ -123,7 +128,10 @@ class ECDFPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode
 
   def createPlotlyFigure(): PythonTemplateBuilder = {
     assert(valueColumn.nonEmpty, "Value Column cannot be empty")
+    figureCode
+  }
 
+  private def figureCode: PythonTemplateBuilder = {
     val args = scala.collection.mutable.ArrayBuffer[PythonTemplateBuilder](
       pyb"table",
       pyb"x=$valueColumn"
@@ -141,9 +149,8 @@ class ECDFPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode
     if (showMarkers) args += pyb"markers=True"
     if (marginal != "none") args += pyb"marginal=$marginal"
 
-    val joinedArgs = args.mkString(", ")
     pyb"""
-       |        fig = px.ecdf($joinedArgs)
+       |        fig = px.ecdf(${join(args, ", ")})
        |        fig.update_layout(margin=dict(l=0, r=0, t=30, b=0))
        |"""
   }
@@ -158,69 +165,37 @@ class ECDFPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCode
          |import plotly.io
          |
          |class ProcessTableOperator(UDFTableOperator):
-         |    def render_error(self, error_msg):
-         |        return '''<h1>Empirical cumulative distribution plot is not available.</h1>
-         |                  <p>Reason is: {} </p>
-         |               '''.format(error_msg)
+         |${runtimeError("Empirical cumulative distribution plot is not available.")}
          |
          |    @overrides
          |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-         |        if table.empty:
-         |            yield {'html-content': self.render_error("input table is empty.")}
-         |            return
+         |${emptyTableGuard("input table is empty.", bodyIndent = 4)}
          |        ${manipulateTable()}
-         |        if table.empty:
-         |            yield {'html-content': self.render_error("no valid rows left after removing missing or non-numeric values.")}
-         |            return
+         |${emptyTableGuard(
+        "no valid rows left after removing missing or non-numeric values.",
+        bodyIndent = 4
+      )}
          |        ${createPlotlyFigure()}
-         |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-         |        yield {'html-content': html}
+         |${plotlyHtmlYield()}
          |"""
     finalCode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val requiredCols = List(valueColumn, colorColumn, separateBy).filter(_.nonEmpty)
-    val requiredColsLiteral = requiredCols.map(pyStringLiteral).mkString("[", ", ", "]")
-    val valueLit = pyStringLiteral(valueColumn)
-    val args = scala.collection.mutable.ArrayBuffer[String](
-      "table",
-      s"""x=$valueLit"""
-    )
-    if (colorColumn.nonEmpty) args += s"""color=${pyStringLiteral(colorColumn)}"""
-    if (separateBy.nonEmpty) args += s"""facet_col=${pyStringLiteral(separateBy)}"""
-    yAxisMode match {
-      case "count" => args += "ecdfnorm=None"
-      case "sum"   => args += "ecdfnorm=None"
-      case _       =>
-    }
-    if (yAxisMode == "sum") args += s"""y=$valueLit"""
-    if (cdfMode != "standard") args += s"""ecdfmode=${pyStringLiteral(cdfMode)}"""
-    if (orientation == "horizontal") args += "orientation='h'"
-    if (showMarkers) args += "markers=True"
-    if (marginal != "none") args += s"""marginal=${pyStringLiteral(marginal)}"""
-
-    s"""def render_error(error_msg):
-       |    return '''<h1>Empirical cumulative distribution plot is not available.</h1>
-       |                  <p>Reason is: {} </p>
-       |               '''.format(error_msg)
+  override def generateStandaloneCode(): String =
+    s"""${standaloneError("Empirical cumulative distribution plot is not available.")}
        |
        |if in1df.empty:
-       |    with open(outputHtml, "w", encoding="utf-8") as output:
-       |        output.write(render_error("input table is empty."))
+       |${standaloneErrorPage("input table is empty.")}
        |else:
-       |    table = in1df.dropna(subset=$requiredColsLiteral).copy()
-       |    table[$valueLit] = pd.to_numeric(table[$valueLit], errors='coerce')
-       |    table.dropna(subset=[$valueLit], inplace=True)
+       |    table = in1df.copy()
+       |${standaloneBody(tableCode, indent = 4)}
        |    if table.empty:
-       |        with open(outputHtml, "w", encoding="utf-8") as output:
-       |            output.write(render_error("no valid rows left after removing missing or non-numeric values."))
+       |${standaloneErrorPage(
+      "no valid rows left after removing missing or non-numeric values.",
+      indent = 8
+    )}
        |    else:
-       |        fig = px.ecdf(${args.mkString(", ")})
-       |        fig.update_layout(margin=dict(l=0, r=0, t=30, b=0))
-       |        fig.write_json(outputJson)
-       |        fig.write_html(outputHtml)
-       |        print("ECDF plot saved to " + outputHtml)""".stripMargin
-  }
+       |${standaloneBody(figureCode)}
+       |${standaloneFigure("ECDF plot")}""".stripMargin
 
 }

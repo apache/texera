@@ -24,16 +24,14 @@ import com.fasterxml.jackson.module.scala.DefaultScalaModule
 import io.dropwizard.auth.AuthValueFactoryProvider
 import io.dropwizard.jackson.Jackson
 import io.dropwizard.testing.junit5.ResourceExtension
-import jakarta.annotation.security.RolesAllowed
 import jakarta.ws.rs.client.Entity
 import jakarta.ws.rs.core.MediaType
-import jakarta.ws.rs.{GET, Path, Produces}
 import org.apache.texera.auth.{JwtAuth, JwtAuthFilter, SessionUser, UnauthorizedExceptionMapper}
-import org.apache.texera.common.config.DefaultsConfig
+import org.apache.texera.common.config.{DefaultsConfig, UserSystemConfig}
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpec
@@ -75,7 +73,6 @@ class ConfigResourceSpec
     // fail resource-model validation at startup.
     .addProvider(new AuthValueFactoryProvider.Binder(classOf[SessionUser]))
     .addResource(new ConfigResource)
-    .addResource(new ConfigResourceSpec.ProtectedProbe)
     .build()
 
   // Direct-call handle for the endpoint-body tests below.
@@ -91,30 +88,13 @@ class ConfigResourceSpec
     shutdownDB()
   }
 
-  private def adminSession(name: String = "test-admin"): SessionUser = {
-    val u = new User()
-    u.setUid(1)
-    u.setName(name)
-    new SessionUser(u)
-  }
+  private def adminSession(name: String = "test-admin"): SessionUser =
+    new SessionUser(newUser(name, uid = 1, role = UserRoleEnum.ADMIN))
 
-  private def regularToken(): String = {
-    val u = new User()
-    u.setUid(2)
-    u.setName("test-regular")
-    u.setEmail("test-regular@example.com")
-    u.setRole(UserRoleEnum.REGULAR)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def regularToken(): String =
+    JwtAuth.jwtToken(JwtAuth.jwtClaims(newUser("test-regular", uid = 2)))
 
-  private def adminToken(): String = {
-    val u = new User()
-    u.setUid(1)
-    u.setName("test-admin")
-    u.setEmail("test-admin@example.com")
-    u.setRole(UserRoleEnum.ADMIN)
-    JwtAuth.jwtToken(JwtAuth.jwtClaims(u))
-  }
+  private def adminToken(): String = JwtAuth.jwtToken(JwtAuth.jwtClaims(adminSession().getUser))
 
   "GET /config/pre-login" should "return 200 without an Authorization header" in {
     val response = resources.target("/config/pre-login").request(MediaType.APPLICATION_JSON).get()
@@ -144,6 +124,44 @@ class ConfigResourceSpec
     )
   }
 
+  it should "hide the Google button when no Google client ID is configured" in {
+    // gui.login.google-login defaults on while user-sys.google.clientId defaults to "", so a
+    // default deployment showed a button that Google answers with "Missing required parameter:
+    // client_id". CI sets no client ID; the guard keeps one exported in a developer's shell from
+    // failing this.
+    if (UserSystemConfig.googleClientId.isBlank) {
+      val payload = resources
+        .target("/config/pre-login")
+        .request(MediaType.APPLICATION_JSON)
+        .get(classOf[Map[String, Any]])
+      payload("googleLogin") shouldBe false
+    }
+  }
+
+  // The endpoint test above sees only the configuration this JVM resolved, since GuiConfig and
+  // UserSystemConfig are read once; these pin the decision itself, with its inputs passed in.
+  "ConfigResource.googleLoginShown" should "show the button when the flag is on and a client ID is set" in {
+    ConfigResource.googleLoginShown(true, "123-abc.apps.googleusercontent.com") shouldBe true
+  }
+
+  it should "hide it when the client ID is empty, blank or absent" in {
+    ConfigResource.googleLoginShown(true, "") shouldBe false
+    ConfigResource.googleLoginShown(true, "   ") shouldBe false
+    ConfigResource.googleLoginShown(true, "\t\n") shouldBe false
+    ConfigResource.googleLoginShown(true, null) shouldBe false
+  }
+
+  it should "hide it when the flag is off, whether or not a client ID is set" in {
+    ConfigResource.googleLoginShown(false, "123-abc.apps.googleusercontent.com") shouldBe false
+    ConfigResource.googleLoginShown(false, "") shouldBe false
+  }
+
+  it should "leave checking the client ID's format to Google" in {
+    // Only presence is checked: a malformed ID still shows the button, and Google's own error page
+    // then names the problem more precisely than this check could.
+    ConfigResource.googleLoginShown(true, "not-a-client-id") shouldBe true
+  }
+
   "GET /config/gui" should "return 401 with a Bearer challenge without an Authorization header" in {
     val response = resources.target("/config/gui").request(MediaType.APPLICATION_JSON).get()
     response.getStatus shouldBe 401
@@ -151,6 +169,9 @@ class ConfigResourceSpec
   }
 
   it should "return 200 with a valid Bearer token whose role matches @RolesAllowed" in {
+    // Also guards the filter order: if the role filter ran before JwtAuthFilter, a valid token
+    // would get 403 here. Manual testing of #5199 hit that, until JwtAuthFilter was pinned to
+    // Priorities.AUTHENTICATION.
     val response = resources
       .target("/config/gui")
       .request(MediaType.APPLICATION_JSON)
@@ -176,22 +197,6 @@ class ConfigResourceSpec
       "defaultLocalUser",
       "attributionEnabled"
     )
-  }
-
-  "GET /config/user-system" should "return 401 with a Bearer challenge without an Authorization header" in {
-    val response =
-      resources.target("/config/user-system").request(MediaType.APPLICATION_JSON).get()
-    response.getStatus shouldBe 401
-    response.getHeaderString("WWW-Authenticate") shouldBe JwtAuthFilter.BearerChallenge
-  }
-
-  it should "return 200 with a valid Bearer token whose role matches @RolesAllowed" in {
-    val response = resources
-      .target("/config/user-system")
-      .request(MediaType.APPLICATION_JSON)
-      .header("Authorization", s"Bearer ${regularToken()}")
-      .get()
-    response.getStatus shouldBe 200
   }
 
   "GET /config/amber" should "return 401 with a Bearer challenge without an Authorization header" in {
@@ -306,33 +311,6 @@ class ConfigResourceSpec
       .header("Authorization", s"Bearer ${adminToken()}")
       .post(Entity.json("{}"))
     response.getStatus shouldBe 404
-  }
-
-  "GET an @RolesAllowed probe endpoint" should "return 401 without an Authorization header" in {
-    // Sanity: JwtAuthFilter is now eager — missing Authorization is rejected
-    // by the filter itself with a 401 + Bearer challenge, before
-    // RolesAllowedDynamicFeature ever sees the request. Pre-eager behavior
-    // here was a 403 from the role filter; the test pins the new contract.
-    val response =
-      resources.target("/auth-probe").request(MediaType.APPLICATION_JSON).get()
-    response.getStatus shouldBe 401
-    response.getHeaderString("WWW-Authenticate") shouldBe JwtAuthFilter.BearerChallenge
-  }
-
-  it should "return 200 with a valid Bearer token whose role matches @RolesAllowed" in {
-    // Positive-direction sibling to the previous test. Without this, a filter-
-    // priority bug that lets RolesAllowedRequestFilter run *before* JwtAuthFilter
-    // is invisible to the spec: the no-auth case still 403s, and the only path
-    // that actually exercises auth → authz ordering is "valid JWT → 200". Manual
-    // integration testing of PR #5199 found this: a real admin JWT was getting
-    // 403 on every @RolesAllowed endpoint until JwtAuthFilter was pinned to
-    // Priorities.AUTHENTICATION.
-    val response = resources
-      .target("/auth-probe")
-      .request(MediaType.APPLICATION_JSON)
-      .header("Authorization", s"Bearer ${adminToken()}")
-      .get()
-    response.getStatus shouldBe 200
   }
 
   // ----- endpoint bodies, called directly against the embedded database -----
@@ -475,17 +453,36 @@ class ConfigResourceSpec
     resource.getSetting("csv_parser_max_columns").settingValue shouldBe
       DefaultsConfig.allDefaults("csv_parser_max_columns")
   }
-}
 
-object ConfigResourceSpec {
-  // A deliberately @RolesAllowed companion to ConfigResource, so the same setup also
-  // proves the feature actually rejects when it should — a 200 on the @PermitAll
-  // endpoint would otherwise be consistent with the feature being silently no-op'd.
-  @Path("/auth-probe")
-  @Produces(Array(MediaType.APPLICATION_JSON))
-  class ProtectedProbe {
-    @GET
-    @RolesAllowed(Array("REGULAR", "ADMIN"))
-    def probe: String = "should never reach this"
+  it should "restore the invite-only switch to its default.conf value" in {
+    // Write the opposite of the default, so the reset shows whichever way the default is set.
+    val opposite = (!DefaultsConfig.inviteOnly).toString
+    resource.updateSetting(
+      adminSession(),
+      "invite_only",
+      ConfigSettingPojo("invite_only", opposite)
+    )
+    resource.getSetting("invite_only").settingValue shouldBe opposite
+
+    resource.resetSetting(adminSession(), "invite_only").getStatus shouldBe 200
+    resource.getSetting("invite_only").settingValue shouldBe
+      DefaultsConfig.allDefaults("invite_only")
+  }
+
+  // The sign-up form reads this payload to say whether a new account has to wait for an admin, and
+  // the switch is now edited on the admin settings page. A value frozen at service start would keep
+  // the form out of step with the role the next sign-up gets.
+  "getPreLoginConfig" should "report invite-only as the admin settings page last wrote it" in {
+    resource.updateSetting(adminSession(), "invite_only", ConfigSettingPojo("invite_only", "true"))
+    resource.getPreLoginConfig("inviteOnly") shouldBe true
+
+    resource.updateSetting(adminSession(), "invite_only", ConfigSettingPojo("invite_only", "false"))
+    resource.getPreLoginConfig("inviteOnly") shouldBe false
+  }
+
+  it should "fall back to the default.conf value while no invite_only row is stored" in {
+    getDSLContext.deleteFrom(SITE_SETTINGS).where(SITE_SETTINGS.KEY.eq("invite_only")).execute()
+
+    resource.getPreLoginConfig("inviteOnly") shouldBe DefaultsConfig.inviteOnly
   }
 }

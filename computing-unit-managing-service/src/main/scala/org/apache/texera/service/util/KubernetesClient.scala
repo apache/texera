@@ -47,6 +47,10 @@ class KubernetesClient(
   private val namespace: String = KubernetesConfig.computeUnitPoolNamespace
   private val podNamePrefix = KubernetesConfig.computeUnitPodNamePrefix
 
+  // The unit's own container. A pod can carry others, such as a Linkerd proxy sidecar, so
+  // usage and limits are read from this one by name.
+  val ComputeUnitContainerName: String = "computing-unit-master"
+
   def generatePodURI(cuid: Int): String = {
     s"${generatePodName(cuid)}.${KubernetesConfig.computeUnitServiceName}.$namespace.svc.cluster.local:${KubernetesConfig.computeUnitPortNumber}"
   }
@@ -75,13 +79,12 @@ class KubernetesClient(
       .map(pod => pod.getMetadata.getName -> PodStatusSnapshot.fromPod(pod))
       .toMap
 
-  // Flatten a pod's per-container resource usage into a single metric -> value map.
+  // The computing unit container's resource usage as a metric -> value map.
   private def containerUsage(podMetrics: PodMetrics): Map[String, String] =
-    podMetrics.getContainers.asScala.flatMap { container =>
-      container.getUsage.asScala.map {
-        case (metric, value) => metric -> value.toString
-      }
-    }.toMap
+    podMetrics.getContainers.asScala
+      .find(_.getName == ComputeUnitContainerName)
+      .map(_.getUsage.asScala.map { case (metric, value) => metric -> value.toString }.toMap)
+      .getOrElse(Map.empty)
 
   /** Pure fabric8 -> map transform over the raw per-pod metrics items. */
   private[util] def metricsByPodName(
@@ -132,12 +135,13 @@ class KubernetesClient(
   def getPodLimits(cuid: Int): Map[String, String] = {
     getPodByName(generatePodName(cuid))
       .flatMap { pod =>
-        pod.getSpec.getContainers.asScala.headOption.map { container =>
-          val limitsMap = container.getResources.getLimits.asScala.map {
-            case (key, value) => key -> value.toString
-          }.toMap
+        pod.getSpec.getContainers.asScala.find(_.getName == ComputeUnitContainerName).map {
+          container =>
+            val limitsMap = container.getResources.getLimits.asScala.map {
+              case (key, value) => key -> value.toString
+            }.toMap
 
-          limitsMap
+            limitsMap
         }
       }
       .getOrElse(Map.empty[String, String])
@@ -225,7 +229,7 @@ class KubernetesClient(
 
     val containerBuilder = specBuilder
       .addNewContainer()
-      .withName("computing-unit-master")
+      .withName(ComputeUnitContainerName)
       .withImage(curatedImage.getOrElse(KubernetesConfig.computeUnitImageName))
       .withImagePullPolicy(KubernetesConfig.computingUnitImagePullPolicy)
       .addNewPort()

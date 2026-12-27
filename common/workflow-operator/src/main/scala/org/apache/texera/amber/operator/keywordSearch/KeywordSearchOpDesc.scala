@@ -21,7 +21,6 @@ package org.apache.texera.amber.operator.keywordSearch
 
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.Schema
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{InputPort, OutputPort, PhysicalOp, PortIdentity}
@@ -30,7 +29,6 @@ import org.apache.texera.amber.operator.filter.FilterOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 class KeywordSearchOpDesc extends FilterOpDesc with StandaloneCodeGenerator {
 
@@ -64,18 +62,7 @@ class KeywordSearchOpDesc extends FilterOpDesc with StandaloneCodeGenerator {
       workflowId: WorkflowIdentity,
       executionId: ExecutionIdentity
   ): PhysicalOp = {
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.keywordSearch.KeywordSearchOpExec",
-          objectMapper.writeValueAsString(this)
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[KeywordSearchOpExec])
   }
 
   override def operatorInfo: OperatorInfo =
@@ -95,11 +82,12 @@ class KeywordSearchOpDesc extends FilterOpDesc with StandaloneCodeGenerator {
     // themselves, so a query that uses the syntax — a phrase, a boolean, a
     // wildcard, a fuzzy match — reads here as the words it is written with.
     val raw = Option(keyword).getOrElse("")
-    val terms = raw.trim.split("\\s+").filter(_.nonEmpty).toList
-    if (terms.isEmpty) return "out1df = in1df"
+    val terms = raw.trim.split("\\s+").iterator.filter(_.nonEmpty)
+    if (!terms.hasNext) return "out1df = in1df"
 
-    val regexSpecials = Set('.', '^', '$', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '\\')
-    val escaped = terms.map(_.flatMap(c => if (regexSpecials.contains(c)) s"\\$c" else c.toString))
+    val regexSpecials = ".^$*+?()[]{}|\\"
+    val escaped =
+      terms.map(_.flatMap(c => if (regexSpecials.indexOf(c) >= 0) s"\\$c" else c.toString))
     val pattern = escaped.mkString("\\b(?:", "|", ")\\b")
     val pyLiteral = pyStringLiteral(pattern)
     // The engine reads the field through Schema, which ignores case. See [[columnAsStored]].

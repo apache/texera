@@ -53,13 +53,16 @@ import org.apache.texera.dao.jooq.generated.Tables.{
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
-import org.apache.texera.web.resource.pythonvirtualenvironment.{PveResource, PveWebsocketResource}
+import org.apache.texera.web.resource.pythonvirtualenvironment.{
+  PveResource,
+  PveWebsocketResource,
+  UserPveResource
+}
 import org.apache.texera.web.resource.{
   SyncExecutionResource,
   WebsocketPayloadSizeTuner,
   WorkflowWebsocketResource
 }
-import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.eclipse.jetty.websocket.server.WebSocketUpgradeFilter
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
@@ -592,9 +595,17 @@ class ComputingUnitMasterSpec
       classOf[PveResource],
       classOf[WorkflowExecutionsResource],
       classOf[SyncExecutionResource],
-      classOf[SessionHandler],
       classOf[RolesAllowedDynamicFeature]
     )
+  }
+
+  it should "leave the account's saved Python environments to the web application" in {
+    // On Kubernetes every request routed to a unit has to name one to pass the gateway's
+    // authorization, and the Environments page has no unit to name: served from here, the
+    // saved environments were unreachable (#9767). They are the web application's.
+    ranEnvironment.jersey.getResourceConfig.getClasses.asScala should not contain classOf[
+      UserPveResource
+    ]
   }
 
   it should "install the JWT auth feature and the session-user value factory" in {

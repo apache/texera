@@ -75,13 +75,13 @@ import java.time.Instant
   * `WorkflowErrorEvent`, `ConsoleUpdateEvent`, `PaginatedResultEvent`,
   * `PythonExpressionEvaluateResponse`,
   * `WorkerAssignmentUpdateEvent`, `ModifyLogicResponse`, `ModifyLogicCompletedEvent`,
-  * `ExecutionDurationUpdateEvent`, `ClusterStatusUpdateEvent`, `RegionUpdateEvent` and
-  * `RegionStateEvent`. Renaming a Scala event class compiles fine on both sides and
+  * `ExecutionDurationUpdateEvent`, `ClusterStatusUpdateEvent`, `RegionUpdateEvent`,
+  * `RegionStateEvent` and `WorkflowQueuedEvent`. Renaming a Scala event class compiles fine on both sides and
   * silently drops the corresponding UI update -- that is what this spec guards.
   *
-  * Deliberate asymmetry: events are tested SERIALIZE-first. Five live event classes
+  * Deliberate asymmetry: events are tested SERIALIZE-first. Six live event classes
   * (`ExecutionDurationUpdateEvent`, `RegionStateEvent`, `ModifyLogicCompletedEvent`,
-  * `ClusterStatusUpdateEvent`, `RegionUpdateEvent`) are NOT listed in `@JsonSubTypes`.
+  * `ClusterStatusUpdateEvent`, `RegionUpdateEvent`, `WorkflowQueuedEvent`) are NOT listed in `@JsonSubTypes`.
   * They serialize correctly through the simple-name fallback, but `typeFromId` cannot
   * resolve them, so a blanket read-back loop would throw `InvalidTypeIdException`.
   * That is harmless today because those events are outbound only -- and it is pinned
@@ -138,6 +138,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     "WorkflowStateEvent" -> WorkflowStateEvent("Running"),
     "OperatorStatisticsUpdateEvent" -> OperatorStatisticsUpdateEvent(Map("op-stats" -> metrics)),
     "WebResultUpdateEvent" -> WebResultUpdateEvent(
+      26L,
       Map("op-page" -> WebPaginationUpdate(PaginationMode(), 7L, List(1, 3))),
       Map("op-page" -> Map("city" -> Map[String, Any]("distinct" -> 2)))
     ),
@@ -166,14 +167,16 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     * Live events with a real producer that are NOT in `@JsonSubTypes`. The producers are
     * `ExecutionStatsService` (duration), `RegionExecutionManager` (region state),
     * `ExecutionReconfigurationService` (modify-logic completed), `ClusterListener` /
-    * `WorkflowWebsocketResource` (cluster status) and `Coordinator` (region update).
+    * `WorkflowWebsocketResource` (cluster status), `Coordinator` (region update) and
+    * `WorkflowService` (a run's place in the computing unit's queue).
     */
   private val outboundOnlyEvents: List[(String, TexeraWebSocketEvent)] = List(
     "ExecutionDurationUpdateEvent" -> ExecutionDurationUpdateEvent(1234L, isRunning = true),
     "RegionStateEvent" -> RegionStateEvent(21L, "RUNNING"),
     "ModifyLogicCompletedEvent" -> ModifyLogicCompletedEvent(List("op-22")),
     "ClusterStatusUpdateEvent" -> ClusterStatusUpdateEvent(23),
-    "RegionUpdateEvent" -> RegionUpdateEvent(List((24L, List("op-25"))))
+    "RegionUpdateEvent" -> RegionUpdateEvent(List((24L, List("op-25")))),
+    "WorkflowQueuedEvent" -> WorkflowQueuedEvent(26)
   )
 
   // The backend's registered set, spelled out rather than derived so a class rename
@@ -232,7 +235,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  // Deliberately NOT asserted: that these five fail to deserialize through the base
+  // Deliberately NOT asserted: that these six fail to deserialize through the base
   // trait. They do today (InvalidTypeIdException, since @JsonSubTypes has no entry
   // for them), but nothing in main ever reads an event back — the consumer is
   // TypeScript — so pinning the failure would only make a future maintainer's
@@ -268,7 +271,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     // subsumes NON_NULL but is NOT NON_EMPTY.
     // The Angular WorkflowResultUpdateEvent reads `updates` and `tableStats`
     // unconditionally, so tightening the inclusion rule would break the result panel.
-    val json = objectMapper.readTree(write(WebResultUpdateEvent(Map.empty, Map.empty)))
+    val json = objectMapper.readTree(write(WebResultUpdateEvent(27L, Map.empty, Map.empty)))
     json.get("type").asText() shouldBe "WebResultUpdateEvent"
     json.has("updates") shouldBe true
     json.get("updates").isObject shouldBe true
@@ -277,12 +280,21 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     json.get("tableStats").size() shouldBe 0
   }
 
+  it should "carry the id of the execution its updates belong to" in {
+    // The browser reads that execution's pages from result-service by this id, under the name the
+    // Angular WorkflowResultUpdateEvent declares.
+    val json = objectMapper.readTree(write(WebResultUpdateEvent(28L, Map.empty, Map.empty)))
+    json.get("executionId").isIntegralNumber shouldBe true
+    json.get("executionId").asLong() shouldBe 28L
+  }
+
   it should "tag each nested WebResultUpdate mode with its @JsonTypeName" in {
     // WebOutputMode has its own @JsonTypeInfo(Id.NAME) with @JsonTypeName on each
     // subtype, so the nested "type" is the annotated name, not the class name.
     val paginated = objectMapper.readTree(
       write(
         WebResultUpdateEvent(
+          29L,
           Map("op-page" -> WebPaginationUpdate(PaginationMode(), 7L, List(1, 3))),
           Map.empty
         )
@@ -296,6 +308,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     val delta = objectMapper.readTree(
       write(
         WebResultUpdateEvent(
+          30L,
           Map("op-delta" -> WebDataUpdate(SetDeltaMode(), List.empty)),
           Map.empty
         )

@@ -19,30 +19,13 @@
 
 package org.apache.texera.amber.operator.regex
 
-import com.typesafe.config.ConfigFactory
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.FilterSearchSpecSupport
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.apache.texera.amber.operator.tags.IntegrationTest
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.Tag
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.util.PythonTestSupport.NeedsPythonPackages
 
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
-import scala.util.Try
-
-class RegexOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val NeedsPythonPackages = Tag(classOf[IntegrationTest].getName)
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class RegexOpDescSpec extends FilterSearchSpecSupport {
 
   private def newDesc(attr: String, re: String, caseInsensitive: Boolean): RegexOpDesc = {
     val d = new RegexOpDesc
@@ -64,25 +47,15 @@ class RegexOpDescSpec extends AnyFlatSpec with Matchers {
   }
 
   "RegexOpDesc.getPhysicalOp" should "wire the RegexOpExec class name and carry ports" in {
-    val op = newDesc("col", ".*foo.*", caseInsensitive = false)
-    val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.regex.RegexOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    // Pin the actual port identities (not just counts).
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    assertPhysicalOpWired(
+      newDesc("col", ".*foo.*", caseInsensitive = false),
+      "org.apache.texera.amber.operator.regex.RegexOpExec"
+    )
   }
 
   "RegexOpDesc JSON round-trip" should
     "preserve attribute, regex, and caseInsensitive via the polymorphic base" in {
-    val json = objectMapper.writeValueAsString(newDesc("url", "^https?://", caseInsensitive = true))
-    val restored = objectMapper.readValue(json, classOf[LogicalOp])
-    restored shouldBe a[RegexOpDesc]
-    val re = restored.asInstanceOf[RegexOpDesc]
+    val re = roundTrip(newDesc("url", "^https?://", caseInsensitive = true))
     re.attribute shouldBe "url"
     re.regex shouldBe "^https?://"
     re.caseInsensitive shouldBe true
@@ -106,6 +79,9 @@ class RegexOpDescSpec extends AnyFlatSpec with Matchers {
       """(?u:(?a:\w)(?a:[\s])(?:[é]|(?a:[\d]))(?a:[^\W])(?:(?![é])(?a:[^\S]))(?:[\^]|(?a:[\w])))"""
     RegexOpDesc.unicodeCase("""x(?iu:é)\d\\w""") shouldBe """x(?iu:é)(?a:\d)\\w"""
     RegexOpDesc.unicodeCase("(?iux)é # note") shouldBe "(?ix)(?u:é # note\n)"
+    RegexOpDesc.unicodeCase("(?i-u)é") shouldBe "(?i-u)é"
+    RegexOpDesc.unicodeCase("(?u-i)é") shouldBe "(?-i)(?u:é)"
+    RegexOpDesc.unicodeCase("(?x)(?u)é # cmt") shouldBe "(?x)(?u:é # cmt\n)"
   }
 
   // Pattern without UNICODE_CASE ignores case for ASCII letters only, and its
@@ -114,9 +90,6 @@ class RegexOpDescSpec extends AnyFlatSpec with Matchers {
   // export, and the rows each keeps are named by their input position.
   "RegexOpDesc.generateStandaloneCode" should
     "keep the rows the engine keeps on non-ASCII text" taggedAs NeedsPythonPackages in {
-    val python = resolvePython().getOrElse(cancel("No runnable python executable"))
-    if (!canImportPandas(python)) cancel(s"'$python' cannot import pandas")
-
     val cases = Seq(
       ("é", true, Seq("É", "é", "e")),
       ("σ", true, Seq("Σ", "σ", "ς")),
@@ -138,75 +111,12 @@ class RegexOpDescSpec extends AnyFlatSpec with Matchers {
       ("""x(?iu:é)\d""", false, Seq("xÉ3", "xÉ\u0663", "XÉ3")),
       ("(?iux)é # note", false, Seq("É", "x"))
     )
-    val schema = Schema().add("v", AttributeType.STRING).add("i", AttributeType.INTEGER)
-    val runs = cases.map {
-      case (pattern, caseInsensitive, values) =>
-        val desc = newDesc("v", pattern, caseInsensitive)
-        val exec = new RegexOpExec(objectMapper.writeValueAsString(desc))
-        exec.open()
-        val kept = values.zipWithIndex.flatMap {
-          case (v, i) => exec.processTuple(Tuple(schema, Array[Any](v, i)), 0)
-        }
-        exec.close()
-        val label = s"'$pattern' caseInsensitive=$caseInsensitive"
-        val engine = s"$label: ${kept.map(_.getFields(1)).mkString(" ")}"
-        val code = (desc.standaloneHelpers() :+
-          desc.generateStandaloneCode(Map(PortIdentity() -> schema))).mkString("\n")
-        val script =
-          s"""in1df = pd.DataFrame({"v": pd.Series(${objectMapper.writeValueAsString(
-            values
-          )}, dtype=object)})
-             |in1df["i"] = range(len(in1df))
-             |ns = {"pd": pd, "in1df": in1df}
-             |exec(${objectMapper.writeValueAsString(code)}, ns)
-             |print(${objectMapper.writeValueAsString(
-            label + ":"
-          )}, " ".join(str(i) for i in ns["out1df"]["i"]))""".stripMargin
-        (engine, script)
-    }
-
-    // The values arrive as JSON arrays, so a missing one reads as null.
-    val driver = (Seq("import pandas as pd", "null = None") ++ runs.map(_._2)).mkString("\n")
-    val file = Files.createTempFile("regex-engine-parity-", ".py")
-    file.toFile.deleteOnExit()
-    Files.write(file, driver.getBytes(StandardCharsets.UTF_8))
-    val builder = new ProcessBuilder(python, file.toString).redirectErrorStream(true)
-    builder.environment().put("PYTHONIOENCODING", "utf-8")
-    val process = builder.start()
-    val out = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
-    process.waitFor(120, TimeUnit.SECONDS)
-
-    withClue(s"python said:\n$out\n") {
-      process.exitValue() shouldBe 0
-      out.linesIterator.map(_.trim).toList shouldBe runs.map(_._1.trim).toList
-    }
+    assertStandaloneParity("regex-engine-parity-", "caseInsensitive", cases)(
+      newDesc("v", _, _)
+    )(
+      new RegexOpExec(_)
+    )
   }
-
-  private def resolvePython(): Option[String] = {
-    def fromConfig: Option[String] =
-      Try(ConfigFactory.parseResources("udf.conf").resolve()).toOption
-        .orElse(Try(ConfigFactory.load()).toOption)
-        .flatMap(c => Try(c.getConfig("python").getString("path")).toOption)
-        .map(_.trim)
-        .filter(_.nonEmpty)
-
-    def runnable(exe: String): Boolean =
-      Try(new ProcessBuilder(exe, "--version").redirectErrorStream(true).start()).toOption
-        .exists { p =>
-          if (!p.waitFor(5, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-          else p.exitValue() == 0
-        }
-
-    (fromConfig.toList ++ List("python3", "python", "py")).distinct.find(runnable)
-  }
-
-  private def canImportPandas(python: String): Boolean =
-    Try(
-      new ProcessBuilder(python, "-c", "import pandas").redirectErrorStream(true).start()
-    ).toOption.exists { p =>
-      if (!p.waitFor(60, TimeUnit.SECONDS)) { p.destroyForcibly(); false }
-      else p.exitValue() == 0
-    }
 
   // The engine reads `Url` from a column `url`, since Schema ignores case. pandas
   // would raise a KeyError on `Url`, so the script reads the column as the table

@@ -21,9 +21,9 @@ package org.apache.texera.service.resource
 
 import jakarta.ws.rs.core.Response
 import org.apache.texera.auth.SessionUser
+import org.apache.texera.dao.TestRows.newModel
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.ModelDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.{Model, User}
 import org.jooq.DSLContext
 
 class ModelAccessResourceSpec extends AccessResourceBehaviors(ResourceTables.Model) {
@@ -32,18 +32,10 @@ class ModelAccessResourceSpec extends AccessResourceBehaviors(ResourceTables.Mod
 
   override protected def insertResource(
       name: String,
-      description: String,
       isPublic: Boolean,
       ownerUid: Integer
   ): Integer = {
-    val model = new Model
-    model.setName(name)
-    model.setRepositoryName(name)
-    model.setIsPublic(isPublic)
-    model.setIsDownloadable(true)
-    model.setDescription(description)
-    model.setFramework("pytorch")
-    model.setOwnerUid(ownerUid)
+    val model = newModel(name, ownerUid, isPublic = isPublic)
     new ModelDao(getDSLContext.configuration()).insert(model)
     model.getMid
   }
@@ -63,8 +55,8 @@ class ModelAccessResourceSpec extends AccessResourceBehaviors(ResourceTables.Mod
   override protected def userCanWrite(ctx: DSLContext, id: Integer, uid: Integer): Boolean =
     ModelAccessResource.userHasWriteAccess(ctx, id, uid)
 
-  override protected def resourceOwner(ctx: DSLContext, id: Integer): User =
-    ModelAccessResource.getOwner(ctx, id)
+  override protected def resourceOwnerEmail(ctx: DSLContext, id: Integer): String =
+    ModelAccessResource.getOwnerEmail(ctx, id)
 
   override protected def grant(
       id: Integer,

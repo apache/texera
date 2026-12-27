@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.operator.visualization.rangeSlider
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
@@ -112,66 +114,34 @@ class RangeSliderOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
          |import numpy as np
          |
          |class ProcessTableOperator(UDFTableOperator):
-         |    def render_error(self, error_msg):
-         |        return '''<h1>RangeChart is not available.</h1>
-         |                  <p>Reason is: {} </p>
-         |               '''.format(error_msg)
+         |${runtimeError("RangeChart is not available.")}
          |
          |    @overrides
          |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
          |        original_table = table
-         |        if table.empty:
-         |           yield {'html-content': self.render_error("input table is empty.")}
-         |           return
+         |${emptyTableGuard("input table is empty.")}
          |        if $yAxis.strip() == "" or $xAxis.strip() == "":
          |           yield {'html-content': self.render_error("Y-axis or X-axis is empty")}
          |           return
          |        ${manipulateTable()}
          |        ${createPlotlyFigure()}
          |        # convert fig to html content
-         |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-         |        yield {'html-content': html}
+         |${plotlyHtmlYield()}
          |"""
     finalcode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val functionType = duplicateType.getFunctionType
-    val xAxisLit = pyStringLiteral(xAxis)
-    val yAxisLit = pyStringLiteral(yAxis)
-    s"""def render_error(error_msg):
-       |    return '''<h1>RangeChart is not available.</h1>
-       |                  <p>Reason is: {} </p>
-       |               '''.format(error_msg)
+  override def generateStandaloneCode(): String =
+    s"""${standaloneError("RangeChart is not available.")}
        |
        |if in1df.empty:
-       |    with open(outputHtml, "w", encoding="utf-8") as output:
-       |        output.write(render_error("input table is empty."))
-       |elif $yAxisLit.strip() == "" or $xAxisLit.strip() == "":
-       |    with open(outputHtml, "w", encoding="utf-8") as output:
-       |        output.write(render_error("Y-axis or X-axis is empty"))
+       |${standaloneErrorPage("input table is empty.")}
+       |elif ${pyStringLiteral(yAxis)}.strip() == "" or ${pyStringLiteral(xAxis)}.strip() == "":
+       |${standaloneErrorPage("Y-axis or X-axis is empty")}
        |else:
        |    table = in1df
-       |    table = table.dropna(subset=[$xAxisLit, $yAxisLit])
-       |    functionType = ${pyStringLiteral(functionType)}
-       |    if functionType.lower() == "mean":
-       |        table = table.groupby($xAxisLit)[$yAxisLit].mean().reset_index()
-       |    elif functionType.lower() == "sum":
-       |        table = table.groupby($xAxisLit)[$yAxisLit].sum().reset_index()
-       |    fig = go.Figure()
-       |    fig.add_trace(go.Scatter(x=table[$xAxisLit], y=table[$yAxisLit], mode="markers+lines"))
-       |    fig.update_layout(
-       |        xaxis_title=$xAxisLit,
-       |        yaxis_title=$yAxisLit,
-       |        xaxis=dict(
-       |            rangeslider=dict(
-       |                visible=True
-       |            )
-       |        )
-       |    )
-       |    fig.write_json(outputJson)
-       |    fig.write_html(outputHtml)
-       |    print("Range slider saved to " + outputHtml)""".stripMargin
-  }
+       |${standaloneBody(manipulateTable(), indent = 4)}
+       |${standaloneBody(createPlotlyFigure(), indent = 4)}
+       |${standaloneFigure("Range slider", indent = 4)}""".stripMargin
 
 }

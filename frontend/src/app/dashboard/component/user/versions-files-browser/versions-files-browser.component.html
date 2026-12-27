@@ -22,7 +22,7 @@
     <nz-content style="background-color: white">
       <nz-card>
         <div style="display: flex; justify-content: space-between; align-items: center">
-          <div class="file-info">
+          <div>
             <h3 class="file-title">
               <span class="file-title-main">
                 <b>{{ currentDisplayedFileName }}</b>
@@ -133,8 +133,9 @@
         class="file-renderer">
       </texera-user-dataset-file-renderer>
     </nz-content>
+    <!-- Hidden rather than removed: the uploader inside must outlive a collapse, or its uploads are cut off. -->
     <nz-sider
-      *ngIf="!isRightBarCollapsed"
+      [hidden]="isRightBarCollapsed"
       nzTheme="light"
       [nzWidth]="siderWidth"
       nz-resizable

@@ -24,13 +24,19 @@ import { WorkflowStatusService } from "../../service/workflow-status/workflow-st
 import { UdfDebugService } from "../../service/operator-debug/udf-debug.service";
 import { Subject } from "rxjs";
 import * as Y from "yjs";
-import { BreakpointInfo } from "../../types/workflow-common.interface";
+import { BreakpointInfo, ConsoleUpdateEvent } from "../../types/workflow-common.interface";
 import { OperatorState } from "../../types/execute-workflow.interface";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import type { Mocked } from "vitest";
 import type { MonacoBreakpoint } from "monaco-breakpoints";
 import type * as monaco from "monaco-editor";
 import * as monacoNs from "monaco-editor";
+import { WorkflowWebsocketService } from "../../service/workflow-websocket/workflow-websocket.service";
+import { WorkflowActionService } from "../../service/workflow-graph/model/workflow-action.service";
+import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
+import { OperatorMetadataService } from "../../service/operator-metadata/operator-metadata.service";
+import { StubOperatorMetadataService } from "../../service/operator-metadata/stub-operator-metadata.service";
+import { mockPoint, mockPythonUDFPredicate } from "../../service/workflow-graph/model/mock-workflow-data";
 describe("CodeDebuggerComponent", () => {
   let component: CodeDebuggerComponent;
   let fixture: ComponentFixture<CodeDebuggerComponent>;
@@ -53,7 +59,10 @@ describe("CodeDebuggerComponent", () => {
     // doc, but the spec used to construct a detached map.
     debugState = new Y.Doc().getMap<BreakpointInfo>("debug");
 
-    mockWorkflowStatusService = { getStateUpdateStream: vi.fn() } as unknown as Mocked<WorkflowStatusService>;
+    mockWorkflowStatusService = {
+      getStateUpdateStream: vi.fn(),
+      getCurrentState: vi.fn(() => ({})),
+    } as unknown as Mocked<WorkflowStatusService>;
     mockWorkflowStatusService.getStateUpdateStream.mockReturnValue(stateUpdateStream.asObservable());
 
     mockUdfDebugService = {
@@ -140,9 +149,12 @@ describe("CodeDebuggerComponent", () => {
   }));
 
   it("should remove monaco breakpoint methods when state changes to Uninitialized", () => {
+    vi.spyOn(component, "setupMonacoBreakpointMethods").mockImplementation(() => {});
+    vi.spyOn(component, "rerenderExistingBreakpoints").mockImplementation(() => {});
     const removeSpy = vi.spyOn(component, "removeMonacoBreakpointMethods");
 
-    // Emit an Uninitialized state event
+    // A run ends: the operator goes from Running back to Uninitialized
+    stateUpdateStream.next({ [operatorId]: OperatorState.Running });
     stateUpdateStream.next({ [operatorId]: OperatorState.Uninitialized });
 
     fixture.detectChanges(); // Trigger change detection
@@ -170,6 +182,10 @@ describe("CodeDebuggerComponent", () => {
         [1, "breakpoint1"],
         [2, "breakpoint2"],
       ]),
+      // torn down with the component
+      removeHighlight: vi.fn(),
+      clearBreakpoints: vi.fn(),
+      dispose: vi.fn(),
     } as unknown as MonacoBreakpoint;
 
     // Simulate a right click on line 1, it should switch to 1
@@ -209,6 +225,7 @@ describe("CodeDebuggerComponent", () => {
       removeSpecifyDecoration: ReturnType<typeof vi.fn>;
       setLineHighlight: ReturnType<typeof vi.fn>;
       removeHighlight: ReturnType<typeof vi.fn>;
+      clearBreakpoints: ReturnType<typeof vi.fn>;
       lineNumberAndDecorationIdMap: Map<number, string>;
       mouseDownDisposable: { dispose: ReturnType<typeof vi.fn> };
       dispose: ReturnType<typeof vi.fn>;
@@ -220,6 +237,7 @@ describe("CodeDebuggerComponent", () => {
         removeSpecifyDecoration: vi.fn(),
         setLineHighlight: vi.fn(),
         removeHighlight: vi.fn(),
+        clearBreakpoints: vi.fn(),
         lineNumberAndDecorationIdMap: new Map<number, string>(),
         mouseDownDisposable: { dispose: vi.fn() },
         dispose: vi.fn(),
@@ -296,6 +314,68 @@ describe("CodeDebuggerComponent", () => {
         endColumn: 1,
       });
     });
+
+    it("draws a breakpoint when the paused position gains an id without changing its condition", () => {
+      debugState.set("3", { breakpointId: undefined, condition: "", hit: true });
+
+      debugState.set("3", { breakpointId: 1, condition: "", hit: true });
+
+      expect(monacoBreakpointStub.createSpecifyDecoration).toHaveBeenCalledExactlyOnceWith({
+        startLineNumber: 3,
+        startColumn: 1,
+        endLineNumber: 3,
+        endColumn: 1,
+      });
+      expect(monacoBreakpointStub.removeSpecifyDecoration).not.toHaveBeenCalled();
+      expect(monacoBreakpointStub.setLineHighlight).toHaveBeenCalledWith(3);
+      expect(monacoBreakpointStub.removeHighlight).not.toHaveBeenCalled();
+    });
+
+    it("removes the breakpoint when its id disappears but keeps the paused highlight", () => {
+      debugState.set("3", { breakpointId: 1, condition: "", hit: true });
+      monacoBreakpointStub.lineNumberAndDecorationIdMap.set(3, "dec-3");
+      monacoBreakpointStub.createSpecifyDecoration.mockClear();
+
+      debugState.set("3", { breakpointId: undefined, condition: "", hit: true });
+
+      expect(monacoBreakpointStub.removeSpecifyDecoration).toHaveBeenCalledExactlyOnceWith("dec-3", 3);
+      expect(monacoBreakpointStub.createSpecifyDecoration).not.toHaveBeenCalled();
+      expect(monacoBreakpointStub.setLineHighlight).toHaveBeenCalledWith(3);
+      expect(monacoBreakpointStub.removeHighlight).not.toHaveBeenCalled();
+    });
+
+    it("replaces the existing decoration when the breakpoint id changes", () => {
+      debugState.set("3", { breakpointId: 1, condition: "", hit: true });
+      monacoBreakpointStub.lineNumberAndDecorationIdMap.set(3, "dec-3");
+      monacoBreakpointStub.createSpecifyDecoration.mockClear();
+
+      debugState.set("3", { breakpointId: 2, condition: "", hit: true });
+
+      expect(monacoBreakpointStub.removeSpecifyDecoration).toHaveBeenCalledExactlyOnceWith("dec-3", 3);
+      expect(monacoBreakpointStub.createSpecifyDecoration).toHaveBeenCalledTimes(1);
+      expect(monacoBreakpointStub.setLineHighlight).toHaveBeenCalledWith(3);
+    });
+
+    it("does not draw a phantom breakpoint when an id-less position's condition changes", () => {
+      debugState.set("3", { breakpointId: undefined, condition: "x > 5", hit: true });
+
+      debugState.set("3", { breakpointId: undefined, condition: "", hit: true });
+
+      expect(monacoBreakpointStub.createSpecifyDecoration).not.toHaveBeenCalled();
+      expect(monacoBreakpointStub.removeSpecifyDecoration).not.toHaveBeenCalled();
+      expect(monacoBreakpointStub.setLineHighlight).toHaveBeenCalledWith(3);
+    });
+
+    it("does not redraw an existing breakpoint when its id and condition are unchanged", () => {
+      debugState.set("3", { breakpointId: 1, condition: "", hit: true });
+      monacoBreakpointStub.createSpecifyDecoration.mockClear();
+
+      debugState.set("3", { breakpointId: 1, condition: "", hit: true });
+
+      expect(monacoBreakpointStub.createSpecifyDecoration).not.toHaveBeenCalled();
+      expect(monacoBreakpointStub.removeSpecifyDecoration).not.toHaveBeenCalled();
+      expect(monacoBreakpointStub.setLineHighlight).toHaveBeenCalledWith(3);
+    });
   });
 
   describe("rerenderExistingBreakpoints", () => {
@@ -305,7 +385,13 @@ describe("CodeDebuggerComponent", () => {
 
     beforeEach(() => {
       monacoBreakpointStub = { createSpecifyDecoration: vi.fn() };
-      component.monacoBreakpoint = monacoBreakpointStub as unknown as MonacoBreakpoint;
+      // the rest is only reached when the component is torn down
+      component.monacoBreakpoint = {
+        ...monacoBreakpointStub,
+        removeHighlight: vi.fn(),
+        clearBreakpoints: vi.fn(),
+        dispose: vi.fn(),
+      } as unknown as MonacoBreakpoint;
     });
 
     it("re-creates a decoration for every existing entry that has a breakpointId", () => {
@@ -329,6 +415,8 @@ describe("CodeDebuggerComponent", () => {
       const disposeBreakpoint = vi.fn();
       component.monacoBreakpoint = {
         mouseDownDisposable: { dispose: disposeMouseDown },
+        removeHighlight: vi.fn(),
+        clearBreakpoints: vi.fn(),
         dispose: disposeBreakpoint,
       } as unknown as MonacoBreakpoint;
 
@@ -343,6 +431,427 @@ describe("CodeDebuggerComponent", () => {
       // Should simply no-op.
       expect(() => component.removeMonacoBreakpointMethods()).not.toThrow();
     });
+
+    it("forgets the breakpoint instance once it is disposed", () => {
+      component.monacoBreakpoint = {
+        mouseDownDisposable: { dispose: vi.fn() },
+        removeHighlight: vi.fn(),
+        clearBreakpoints: vi.fn(),
+        dispose: vi.fn(),
+      } as unknown as MonacoBreakpoint;
+
+      component.removeMonacoBreakpointMethods();
+
+      expect(component.monacoBreakpoint).toBeUndefined();
+    });
+  });
+});
+
+/**
+ * The editor is opened and closed many times over one workflow, often before a run starts or
+ * while one is already going, and the debug state it draws from is a shared Y.Map that outlives
+ * it. These cases mount the component against a given current state and check what it leaves
+ * behind.
+ */
+describe("CodeDebuggerComponent across editor openings", () => {
+  let fixture: ComponentFixture<CodeDebuggerComponent>;
+  let component: CodeDebuggerComponent;
+  let stateUpdateStream: Subject<Record<string, OperatorState>>;
+  let currentState: Record<string, OperatorState>;
+  let debugState: Y.Map<BreakpointInfo>;
+  let monacoBreakpointStub: {
+    createSpecifyDecoration: ReturnType<typeof vi.fn>;
+    removeSpecifyDecoration: ReturnType<typeof vi.fn>;
+    setLineHighlight: ReturnType<typeof vi.fn>;
+    removeHighlight: ReturnType<typeof vi.fn>;
+    clearBreakpoints: ReturnType<typeof vi.fn>;
+    lineNumberAndDecorationIdMap: Map<number, string>;
+    mouseDownDisposable: { dispose: ReturnType<typeof vi.fn> };
+    dispose: ReturnType<typeof vi.fn>;
+  };
+  let setupSpy: ReturnType<typeof vi.spyOn>;
+
+  const operatorId = "op-in-editor";
+
+  beforeEach(async () => {
+    stateUpdateStream = new Subject<Record<string, OperatorState>>();
+    currentState = {};
+    debugState = new Y.Doc().getMap<BreakpointInfo>("debug");
+    monacoBreakpointStub = {
+      createSpecifyDecoration: vi.fn(),
+      removeSpecifyDecoration: vi.fn(),
+      setLineHighlight: vi.fn(),
+      removeHighlight: vi.fn(),
+      clearBreakpoints: vi.fn(),
+      lineNumberAndDecorationIdMap: new Map<number, string>(),
+      mouseDownDisposable: { dispose: vi.fn() },
+      dispose: vi.fn(),
+    };
+
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [CodeDebuggerComponent],
+      schemas: [CUSTOM_ELEMENTS_SCHEMA],
+      providers: [
+        {
+          provide: WorkflowStatusService,
+          useValue: {
+            getStateUpdateStream: vi.fn(() => stateUpdateStream.asObservable()),
+            getCurrentState: vi.fn(() => currentState),
+          },
+        },
+        {
+          provide: UdfDebugService,
+          useValue: { getDebugState: vi.fn(() => debugState), doModifyBreakpoint: vi.fn(), getCondition: vi.fn() },
+        },
+        ...commonTestProviders,
+      ],
+    }).compileComponents();
+  });
+
+  afterEach(() => {
+    stateUpdateStream.complete();
+  });
+
+  /** Mounts the editor's debugger; a real MonacoBreakpoint needs a full editor, so a stub stands in. */
+  function mount() {
+    fixture = TestBed.createComponent(CodeDebuggerComponent);
+    component = fixture.componentInstance;
+    component.currentOperatorId = operatorId;
+    component.monacoEditor = { dispose: vi.fn() } as unknown as monaco.editor.IStandaloneCodeEditor;
+    setupSpy = vi.spyOn(component, "setupMonacoBreakpointMethods").mockImplementation(() => {
+      component.monacoBreakpoint = monacoBreakpointStub as unknown as MonacoBreakpoint;
+    });
+    fixture.detectChanges();
+  }
+
+  it("turns breakpoints on at once when the operator is already running", () => {
+    debugState.set("4", { breakpointId: 1, condition: "", hit: false });
+    currentState = { [operatorId]: OperatorState.Running };
+
+    mount();
+
+    expect(setupSpy).toHaveBeenCalledOnce();
+    expect(monacoBreakpointStub.createSpecifyDecoration).toHaveBeenCalledWith({
+      startLineNumber: 4,
+      startColumn: 1,
+      endLineNumber: 4,
+      endColumn: 1,
+    });
+  });
+
+  it("turns breakpoints on at once when the operator is already paused", () => {
+    currentState = { [operatorId]: OperatorState.Paused };
+
+    mount();
+
+    expect(setupSpy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    OperatorState.Uninitialized,
+    OperatorState.Initializing,
+    OperatorState.Ready,
+    OperatorState.Pausing,
+    OperatorState.Resuming,
+    OperatorState.Completed,
+    OperatorState.Recovering,
+  ])("leaves breakpoints off when the operator is %s", state => {
+    currentState = { [operatorId]: state };
+
+    mount();
+
+    expect(setupSpy).not.toHaveBeenCalled();
+  });
+
+  it("leaves breakpoints off when the operator has no state yet", () => {
+    currentState = { "another-operator": OperatorState.Running };
+
+    mount();
+
+    expect(setupSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not react to the debug state once the editor is closed", () => {
+    mount();
+    stateUpdateStream.next({ [operatorId]: OperatorState.Running });
+    expect(setupSpy).toHaveBeenCalledOnce();
+
+    fixture.destroy();
+    debugState.set("5", { breakpointId: 2, condition: "", hit: false });
+
+    expect(monacoBreakpointStub.createSpecifyDecoration).not.toHaveBeenCalled();
+  });
+
+  it("closes the breakpoint condition input when breakpoints are turned off", () => {
+    mount();
+    stateUpdateStream.next({ [operatorId]: OperatorState.Running });
+    component.breakpointConditionLine = 10;
+
+    stateUpdateStream.next({ [operatorId]: OperatorState.Completed });
+
+    // an input left open would set a condition for a run that is over
+    expect(component.breakpointConditionLine).toBeUndefined();
+  });
+
+  it("closes the breakpoint condition input when the editor is closed", () => {
+    mount();
+    stateUpdateStream.next({ [operatorId]: OperatorState.Running });
+    component.breakpointConditionLine = 10;
+
+    fixture.destroy();
+
+    expect(component.breakpointConditionLine).toBeUndefined();
+  });
+
+  it("clears its gutter when the editor is closed during a run", () => {
+    mount();
+    stateUpdateStream.next({ [operatorId]: OperatorState.Running });
+
+    fixture.destroy();
+
+    // the dots and highlight would otherwise stay on the model the next editor opens on
+    expect(monacoBreakpointStub.clearBreakpoints).toHaveBeenCalledOnce();
+    expect(monacoBreakpointStub.removeHighlight).toHaveBeenCalledOnce();
+    expect(monacoBreakpointStub.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("lets a breakpoint be recorded after an editor opened before the run was closed", () => {
+    // the editor was opened to write the code, so breakpoints were never turned on in it
+    mount();
+    fixture.destroy();
+
+    expect(() => debugState.set("5", { breakpointId: 2, condition: "", hit: false })).not.toThrow();
+  });
+
+  it("lets the debug state change while breakpoints are off in an open editor", () => {
+    mount();
+
+    expect(() => debugState.set("5", { breakpointId: 2, condition: "", hit: false })).not.toThrow();
+    expect(() => debugState.delete("5")).not.toThrow();
+  });
+
+  it("redraws breakpoints and the paused line each time breakpoints are turned back on", () => {
+    debugState.set("4", { breakpointId: 1, condition: "", hit: false });
+    // a step position: execution is paused on line 9, which has no breakpoint of its own
+    debugState.set("9", { breakpointId: undefined, condition: "", hit: true });
+    mount();
+
+    stateUpdateStream.next({ [operatorId]: OperatorState.Running });
+    stateUpdateStream.next({ [operatorId]: OperatorState.Completed });
+    stateUpdateStream.next({ [operatorId]: OperatorState.Paused });
+
+    const drawnLines = monacoBreakpointStub.createSpecifyDecoration.mock.calls.map(c => c[0].startLineNumber);
+    expect(drawnLines).toEqual([4, 4]);
+    expect(monacoBreakpointStub.setLineHighlight.mock.calls).toEqual([[9], [9]]);
+  });
+});
+
+describe("CodeDebuggerComponent paused-line breakpoint flow", () => {
+  const operatorId = mockPythonUDFPredicate.operatorID;
+  const workerId = "worker1";
+  let fixture: ComponentFixture<CodeDebuggerComponent>;
+  let service: UdfDebugService;
+  let debugState: Y.Map<BreakpointInfo>;
+  let consoleEvents: Subject<ConsoleUpdateEvent>;
+  let stateUpdates: Subject<Record<string, OperatorState>>;
+  let websocket: Mocked<WorkflowWebsocketService>;
+  let model: monaco.editor.ITextModel;
+  let mouseDown: (event: monaco.editor.IEditorMouseEvent) => void;
+
+  function pdbReply(title: string) {
+    consoleEvents.next({
+      operatorId,
+      messages: [
+        {
+          workerId,
+          timestamp: { seconds: 0, nanos: 0 },
+          source: "(Pdb)",
+          msgType: { name: "DEBUGGER" },
+          title,
+          message: "",
+        },
+      ],
+    });
+  }
+
+  function gutterClick() {
+    mouseDown({
+      event: { leftButton: true },
+      target: {
+        type: monacoNs.editor.MouseTargetType.GUTTER_GLYPH_MARGIN,
+        detail: { isAfterLines: false },
+        position: { lineNumber: 2 },
+      },
+    } as unknown as monaco.editor.IEditorMouseEvent);
+  }
+
+  function command(cmd: string) {
+    return ["DebugCommandRequest", { operatorId, workerId, cmd }];
+  }
+
+  function breakpointDecorations() {
+    return model
+      .getAllDecorations()
+      .filter(decoration =>
+        ["monaco-breakpoint", "monaco-conditional-breakpoint"].includes(decoration.options.glyphMarginClassName ?? "")
+      );
+  }
+
+  function highlightedLines() {
+    return model
+      .getAllDecorations()
+      .filter(decoration => decoration.options.className === "monaco-line-highlight")
+      .map(decoration => decoration.range.startLineNumber);
+  }
+
+  function expectPausedBreakpoint(breakpointId: number) {
+    expect(service.getDebugState(operatorId)).toBe(debugState);
+    expect(debugState.get("2")).toEqual({ breakpointId, condition: "", hit: true });
+    expect(breakpointDecorations()).toHaveLength(1);
+    expect(breakpointDecorations()[0].range.startLineNumber).toBe(2);
+    expect(breakpointDecorations()[0].options.glyphMarginClassName).toBe("monaco-breakpoint");
+    expect(highlightedLines()).toEqual([2]);
+    expect(fixture.componentInstance.monacoBreakpoint!.getBreakpoints()).toEqual([2]);
+  }
+
+  beforeEach(async () => {
+    consoleEvents = new Subject<ConsoleUpdateEvent>();
+    stateUpdates = new Subject<Record<string, OperatorState>>();
+    websocket = {
+      send: vi.fn(),
+      subscribeToEvent: vi.fn(() => consoleEvents.asObservable()),
+    } as unknown as Mocked<WorkflowWebsocketService>;
+
+    await TestBed.configureTestingModule({
+      imports: [CodeDebuggerComponent],
+      providers: [
+        UdfDebugService,
+        WorkflowActionService,
+        { provide: WorkflowWebsocketService, useValue: websocket },
+        {
+          provide: WorkflowStatusService,
+          useValue: { getStateUpdateStream: () => stateUpdates.asObservable(), getCurrentState: () => ({}) },
+        },
+        { provide: ExecuteWorkflowService, useValue: { getWorkerIds: () => [workerId] } },
+        { provide: OperatorMetadataService, useClass: StubOperatorMetadataService },
+        ...commonTestProviders,
+      ],
+    }).compileComponents();
+
+    TestBed.inject(WorkflowActionService).addOperator(mockPythonUDFPredicate, mockPoint);
+    service = TestBed.inject(UdfDebugService);
+    debugState = service.getDebugState(operatorId);
+    model = monacoNs.editor.createModel("first\nsecond\nthird", "plaintext");
+    const disposable = () => ({ dispose: vi.fn() });
+    // Use the real controller/model; only editor event delivery and transport are mocked.
+    const editor = {
+      getModel: () => model,
+      onMouseMove: vi.fn(disposable),
+      onMouseDown: vi.fn((handler: typeof mouseDown) => {
+        mouseDown = handler;
+        return disposable();
+      }),
+      onDidChangeModelContent: vi.fn(disposable),
+      onDidChangeCursorPosition: vi.fn(disposable),
+    } as unknown as monaco.editor.IStandaloneCodeEditor;
+    fixture = TestBed.createComponent(CodeDebuggerComponent);
+    fixture.componentInstance.currentOperatorId = operatorId;
+    fixture.componentInstance.monacoEditor = editor;
+    fixture.detectChanges();
+    stateUpdates.next({ [operatorId]: OperatorState.Running });
+  });
+
+  afterEach(() => {
+    stateUpdates.complete();
+    consoleEvents.complete();
+    fixture?.componentInstance.removeMonacoBreakpointMethods();
+    fixture?.destroy();
+    model?.dispose();
+  });
+
+  it.each(["gutter", "Console"])("keeps a stepped line paused and draws the %s-added breakpoint", input => {
+    pdbReply("> /tmp/udf.py(1)process_tuple()");
+    service.doStep(operatorId, workerId);
+    pdbReply("> /tmp/udf.py(2)process_tuple()");
+    expect(highlightedLines()).toEqual([2]);
+    expect(breakpointDecorations()).toHaveLength(0);
+
+    // Console commands bypass this component; their acknowledgement enters the same service.
+    if (input === "gutter") gutterClick();
+    expect(websocket.send.mock.calls).toEqual(
+      input === "gutter" ? [command("next"), command("break 2")] : [command("next")]
+    );
+    const sentBeforeAck = [...websocket.send.mock.calls];
+
+    pdbReply("Breakpoint 1 at /tmp/udf.py:2");
+    expectPausedBreakpoint(1);
+    pdbReply("Breakpoint 1 at /tmp/udf.py:2");
+    expectPausedBreakpoint(1);
+    expect(websocket.send.mock.calls).toEqual(sentBeforeAck);
+
+    service.doContinue(operatorId, workerId);
+    expect(highlightedLines()).toEqual([]);
+    expect(breakpointDecorations()).toHaveLength(1);
+    expect(debugState.get("2")?.hit).toBe(false);
+    expect(websocket.send.mock.calls).toEqual([...sentBeforeAck, command("continue")]);
+  });
+
+  it.each(["", "x > 5"])("clears and re-adds the hit breakpoint with prior condition %j", condition => {
+    pdbReply("Breakpoint 1 at /tmp/udf.py:2");
+    pdbReply("> /tmp/udf.py(2)process_tuple()");
+    service.doUpdateBreakpointCondition(operatorId, 2, condition);
+    expect(breakpointDecorations()).toHaveLength(1);
+    expect(breakpointDecorations()[0].options.glyphMarginClassName).toBe(
+      condition ? "monaco-conditional-breakpoint" : "monaco-breakpoint"
+    );
+    websocket.send.mockClear();
+
+    gutterClick();
+    pdbReply("Deleted breakpoint 1 at /tmp/udf.py:2");
+    expect(breakpointDecorations()).toHaveLength(0);
+    expect(highlightedLines()).toEqual([2]);
+    gutterClick();
+    pdbReply("Breakpoint 2 at /tmp/udf.py:2");
+
+    expectPausedBreakpoint(2);
+    expect(websocket.send.mock.calls).toEqual([command("clear 1"), command("break 2")]);
+  });
+
+  it("removes a collaborator-cleared breakpoint while keeping its line paused", () => {
+    pdbReply("Breakpoint 1 at /tmp/udf.py:2");
+    pdbReply("> /tmp/udf.py(2)process_tuple()");
+    expectPausedBreakpoint(1);
+    websocket.send.mockClear();
+
+    const otherEditor = new Y.Doc();
+    try {
+      const localDoc = debugState.doc!;
+      Y.applyUpdate(otherEditor, Y.encodeStateAsUpdate(localDoc));
+      const otherDebugState = otherEditor.getMap<Y.Map<BreakpointInfo>>("debugActions").get(operatorId)!;
+      otherDebugState.delete("2");
+      otherDebugState.set("2", { breakpointId: undefined, condition: "", hit: true });
+
+      // Both remote transactions arrive together as an update to the existing entry.
+      Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(otherEditor, Y.encodeStateVector(localDoc)));
+
+      expect(debugState.get("2")).toEqual({ breakpointId: undefined, condition: "", hit: true });
+      expect(breakpointDecorations()).toHaveLength(0);
+      expect(highlightedLines()).toEqual([2]);
+      expect(websocket.send).not.toHaveBeenCalled();
+    } finally {
+      otherEditor.destroy();
+    }
+  });
+
+  it("draws a running addition and preserves its automatic-continue handshake", () => {
+    gutterClick();
+    pdbReply("Breakpoint 1 at /tmp/udf.py:2");
+
+    expect(websocket.send.mock.calls).toEqual([command("break 2"), command("continue")]);
+    expect(debugState.get("2")).toEqual({ breakpointId: 1, condition: "", hit: false });
+    expect(breakpointDecorations()).toHaveLength(1);
+    expect(highlightedLines()).toEqual([]);
   });
 });
 /**
@@ -451,7 +960,10 @@ describe("CodeDebuggerComponent breakpoint gutter", () => {
       providers: [
         {
           provide: WorkflowStatusService,
-          useValue: { getStateUpdateStream: vi.fn(() => new Subject().asObservable()) },
+          useValue: {
+            getStateUpdateStream: vi.fn(() => new Subject().asObservable()),
+            getCurrentState: vi.fn(() => ({})),
+          },
         },
         { provide: UdfDebugService, useValue: debugService },
         ...commonTestProviders,
@@ -474,6 +986,40 @@ describe("CodeDebuggerComponent breakpoint gutter", () => {
     component.removeMonacoBreakpointMethods();
     component.monacoEditor?.dispose();
   });
+
+  // The model outlives the editor, and MonacoBreakpoint.dispose() lets go of its editor before
+  // removing its decorations: whatever the component does not remove stays for the next editor.
+  for (const teardown of ["breakpoints are turned off", "the editor is closed"]) {
+    it(`leaves no breakpoint or highlight on the model when ${teardown}`, () => {
+      const model = monacoNs.editor.createModel("first\nsecond\nthird", "plaintext");
+      editor.getModel.mockReturnValue(model);
+      const [unrelated] = model.deltaDecorations(
+        [],
+        [{ range: new monacoNs.Range(2, 1, 2, 1), options: { className: "other-feature" } }]
+      );
+      const debuggerDecorations = () =>
+        model
+          .getAllDecorations()
+          .filter(d => [d.options.className, d.options.glyphMarginClassName].some(name => name?.startsWith("monaco-")));
+
+      try {
+        component["createBreakpointDecoration"](2);
+        component.monacoBreakpoint!.setLineHighlight(2);
+        expect(debuggerDecorations()).toHaveLength(2);
+
+        if (teardown === "the editor is closed") {
+          fixture.destroy();
+        } else {
+          component.removeMonacoBreakpointMethods();
+        }
+
+        expect(debuggerDecorations()).toHaveLength(0);
+        expect(model.getAllDecorations().map(d => d.id)).toContain(unrelated);
+      } finally {
+        model.dispose();
+      }
+    });
+  }
 
   describe("gutter glyph", () => {
     it("marks a plain breakpoint", () => {

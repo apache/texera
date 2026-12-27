@@ -19,14 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.sankeyDiagram
 
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-class SankeyDiagramOpDescSpec extends AnyFlatSpec with Matchers {
+class SankeyDiagramOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   "SankeyDiagramOpDesc.operatorInfo" should
     "advertise the name and Basic visualization group" in {
@@ -49,16 +48,11 @@ class SankeyDiagramOpDescSpec extends AnyFlatSpec with Matchers {
   "SankeyDiagramOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new SankeyDiagramOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "SankeyDiagramOpDesc.generatePythonCode" should "emit a Plotly Sankey figure" in {
     val d = new SankeyDiagramOpDesc
-    d.sourceAttribute = "src"
-    d.targetAttribute = "dst"
-    d.valueAttribute = "amount"
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("go.Sankey(")

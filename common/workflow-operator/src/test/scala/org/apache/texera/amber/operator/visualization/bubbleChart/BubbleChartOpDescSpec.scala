@@ -22,20 +22,19 @@ package org.apache.texera.amber.operator.visualization.bubbleChart
 import org.apache.texera.amber.operator.metadata.OperatorMetadataGenerator
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
 import scala.jdk.CollectionConverters._
 
-class BubbleChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
+class BubbleChartOpDescSpec
+    extends AnyFlatSpec
+    with BeforeAndAfter
+    with GeneratedCodeAssertionChecks {
   var opDesc: BubbleChartOpDesc = _
 
   before {
     opDesc = new BubbleChartOpDesc()
   }
-
-  // The part of an assert message that names the offending field.
-  private def fieldPart(msg: String): String =
-    msg.toLowerCase.replace("cannot be empty", "")
 
   it should "generate a plotly python figure with 3 columns" in {
     opDesc.xValue = "column1"
@@ -94,35 +93,23 @@ class BubbleChartOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matcher
   it should "throw AssertionError naming the X-Column when only xValue is missing" in {
     opDesc.yValue = "column2"
     opDesc.zValue = "column3"
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("x")
+    expectEmptyFieldError("x")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError naming the Y-Column when only yValue is missing" in {
     opDesc.xValue = "column1"
     opDesc.zValue = "column3"
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("y")
+    expectEmptyFieldError("y")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError naming the Z-Column when only zValue is missing" in {
     opDesc.xValue = "column1"
     opDesc.yValue = "column2"
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("z")
+    expectEmptyFieldError("z")(opDesc.createPlotlyFigure())
   }
 
   it should "throw AssertionError with a per-field message in manipulateTable when fields are missing" in {
-    val ex = intercept[AssertionError](opDesc.manipulateTable())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("x")
+    expectEmptyFieldError("x")(opDesc.manipulateTable())
   }
 
   it should "render all three columns in manipulateTable when configured" in {

@@ -20,6 +20,7 @@
 package org.apache.texera.auth
 
 import org.apache.texera.common.config.AuthConfig
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.jose4j.jwt.NumericDate
@@ -28,15 +29,8 @@ import org.scalatest.matchers.should.Matchers
 
 class JwtAuthSpec extends AnyFlatSpec with Matchers {
 
-  private def buildUser(): User = {
-    val user = new User()
-    user.setUid(42)
-    user.setName("alice")
-    user.setEmail("alice@example.com")
-    user.setAvatar("avatar-blob")
-    user.setRole(UserRoleEnum.ADMIN)
-    user
-  }
+  private def buildUser(): User =
+    newUser("alice", 42, "alice@example.com", UserRoleEnum.ADMIN, avatar = "avatar-blob")
 
   "JwtAuth.jwtClaims" should "map every User field onto the matching claim" in {
     val claims = JwtAuth.jwtClaims(buildUser())
@@ -86,10 +80,8 @@ class JwtAuthSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "carry through null optional fields without error" in {
-    val user = new User()
-    user.setUid(7)
-    user.setName("bob")
-    user.setRole(UserRoleEnum.ADMIN)
+    val user = newUser("bob", 7, role = UserRoleEnum.ADMIN)
+    user.setEmail(null)
     val claims = JwtAuth.jwtClaims(user)
     claims.getSubject shouldBe "bob"
     claims.getClaimValueAsString("email") shouldBe null

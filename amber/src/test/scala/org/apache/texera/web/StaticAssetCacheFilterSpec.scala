@@ -48,7 +48,7 @@ class StaticAssetCacheFilterSpec extends AnyFlatSpec with Matchers {
     cc("/index.html") shouldBe Some(RevalidateCacheControl)
   }
 
-  it should "force revalidation of Angular route paths (served the index document via the 404 fallback)" in {
+  it should "force revalidation of Angular route paths (served the index document by the SPA fallback)" in {
     cc("/dashboard") shouldBe Some(RevalidateCacheControl)
     cc("/dashboard/workflow/42") shouldBe Some(RevalidateCacheControl)
   }
@@ -57,6 +57,22 @@ class StaticAssetCacheFilterSpec extends AnyFlatSpec with Matchers {
     cc("/favicon.ico") shouldBe Some(RevalidateCacheControl)
     cc("/assets/logo.png") shouldBe Some(RevalidateCacheControl)
     cc("/3rdpartylicenses.txt") shouldBe Some(RevalidateCacheControl)
+  }
+
+  it should "mark the React frontend's Vite assets immutable" in {
+    cc("/experimental/assets/index-KYlWFcDx.js") shouldBe Some(ImmutableCacheControl)
+    cc("/experimental/assets/index-B_x-9aQz.css") shouldBe Some(ImmutableCacheControl)
+  }
+
+  it should "force revalidation of everything else under /experimental" in {
+    cc("/experimental") shouldBe Some(RevalidateCacheControl)
+    cc("/experimental/") shouldBe Some(RevalidateCacheControl)
+    cc("/experimental/index.html") shouldBe Some(RevalidateCacheControl)
+    cc("/experimental/3rdpartylicenses.json") shouldBe Some(RevalidateCacheControl)
+  }
+
+  it should "not extend the Vite rule to Angular's own assets" in {
+    cc("/assets/index-KYlWFcDx.js") shouldBe Some(RevalidateCacheControl)
   }
 
   it should "leave backend /api/* responses untouched" in {
@@ -143,8 +159,11 @@ class StaticAssetCacheFilterSpec extends AnyFlatSpec with Matchers {
     else if (t == java.lang.Long.TYPE) java.lang.Long.valueOf(0L)
     else null
 
-  private def httpRequest(uri: String): HttpServletRequest =
-    proxy(classOf[HttpServletRequest]) { case ("getRequestURI", _) => uri }
+  private def httpRequest(uri: String, contextPath: String = ""): HttpServletRequest =
+    proxy(classOf[HttpServletRequest]) {
+      case ("getRequestURI", _)  => uri
+      case ("getContextPath", _) => contextPath
+    }
 
   private def httpResponse(into: mutable.Map[String, String]): HttpServletResponse =
     proxy(classOf[HttpServletResponse]) {
@@ -183,6 +202,24 @@ class StaticAssetCacheFilterSpec extends AnyFlatSpec with Matchers {
       .doFilter(httpRequest("/api/workflow/1"), httpResponse(headers), recordingChain(chained))
     headers shouldBe empty
     chained.get() shouldBe true
+  }
+
+  // `getRequestURI` carries the context path, and the rules are about the path within it.
+  it should "judge the path within the servlet context" in {
+    def cacheControl(uri: String): Option[String] = {
+      val headers = mutable.Map.empty[String, String]
+      new StaticAssetCacheFilter().doFilter(
+        httpRequest(uri, contextPath = "/twitter"),
+        httpResponse(headers),
+        recordingChain(new AtomicBoolean(false))
+      )
+      headers.get("Cache-Control")
+    }
+
+    cacheControl("/twitter/experimental/assets/index-KYlWFcDx.js") shouldBe
+      Some(ImmutableCacheControl)
+    cacheControl("/twitter/api/workflow/1") shouldBe None
+    cacheControl("/twitter") shouldBe Some(RevalidateCacheControl)
   }
 
   it should "ignore non-HTTP request/response pairs but still continue the chain" in {

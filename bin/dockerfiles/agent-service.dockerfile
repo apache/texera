@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/oven/bun:1.3.3-alpine@sha256:d2bc1fbc3afcd3d70afc2bb2544235bf559caae2a3084e9abed126e233797511
+FROM docker.io/oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b
 
 WORKDIR /app
 
@@ -36,6 +36,8 @@ RUN bun install --frozen-lockfile --production \
  && rm -rf /root/.bun/install/cache
 
 COPY agent-service/src ./src
+# The agent's skills are read at run time from the folder next to src.
+COPY agent-service/skills ./skills
 COPY agent-service/tsconfig.json ./
 
 COPY agent-service/LICENSE-binary ./LICENSE

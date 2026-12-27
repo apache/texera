@@ -39,6 +39,15 @@ class PartitionersSpec extends AnyFlatSpec {
   private def channel(to: ActorVirtualIdentity): ChannelIdentity =
     ChannelIdentity(sender, to, isControl = false)
 
+  private def channels(receivers: ActorVirtualIdentity*): List[ChannelIdentity] =
+    receivers.iterator.map(channel).toList
+
+  private def hashPartitioner(
+      destinations: List[ChannelIdentity] = channels(r1, r2, r3),
+      keys: Seq[String] = Seq("k")
+  ): HashBasedShufflePartitioner =
+    HashBasedShufflePartitioner(HashBasedShufflePartitioning(100, destinations, keys))
+
   private val intAttr: Attribute = new Attribute("v", AttributeType.INTEGER)
   private val intSchema: Schema = Schema().add(intAttr)
 
@@ -61,7 +70,7 @@ class PartitionersSpec extends AnyFlatSpec {
   "OneToOnePartitioner.getBucketIndex" should "always return Iterator(0)" in {
     val partitioning = OneToOnePartitioning(
       batchSize = 100,
-      channels = Seq(channel(r1))
+      channels = channels(r1)
     )
     val partitioner = OneToOnePartitioner(partitioning, sender)
     assert(partitioner.getBucketIndex(intTuple(7)).toList == List(0))
@@ -83,20 +92,12 @@ class PartitionersSpec extends AnyFlatSpec {
   // -- BroadcastPartitioner -------------------------------------------------
 
   "BroadcastPartitioner.getBucketIndex" should "yield every receiver index for any tuple" in {
-    val partitioning = BroadcastPartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r2), channel(r3))
-    )
-    val partitioner = BroadcastPartitioner(partitioning)
+    val partitioner = BroadcastPartitioner(BroadcastPartitioning(100, channels(r1, r2, r3)))
     assert(partitioner.getBucketIndex(intTuple(0)).toList == List(0, 1, 2))
   }
 
   "BroadcastPartitioner" should "deduplicate receivers when channels list a worker twice" in {
-    val partitioning = BroadcastPartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r1), channel(r2))
-    )
-    val partitioner = BroadcastPartitioner(partitioning)
+    val partitioner = BroadcastPartitioner(BroadcastPartitioning(100, channels(r1, r1, r2)))
     assert(partitioner.allReceivers == Seq(r1, r2))
     assert(partitioner.getBucketIndex(intTuple(0)).toList == List(0, 1))
   }
@@ -104,36 +105,29 @@ class PartitionersSpec extends AnyFlatSpec {
   // -- RoundRobinPartitioner ------------------------------------------------
 
   "RoundRobinPartitioner.getBucketIndex" should "cycle through bucket indices" in {
-    val partitioning = RoundRobinPartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r2), channel(r3))
-    )
-    val partitioner = RoundRobinPartitioner(partitioning)
+    val partitioner = RoundRobinPartitioner(RoundRobinPartitioning(100, channels(r1, r2, r3)))
 
     val indices = (1 to 7).map(_ => partitioner.getBucketIndex(intTuple(0)).next()).toList
-    // Implementation increments first, then emits. Starting from 0, the first
-    // emitted index is therefore 1, then 2, then 0, repeating.
-    assert(indices == List(1, 2, 0, 1, 2, 0, 1))
+    // Emits the current index then advances, so the cycle starts at receiver 0.
+    assert(indices == List(0, 1, 2, 0, 1, 2, 0))
+  }
+
+  it should "emit nothing when there are no receivers" in {
+    val partitioner =
+      RoundRobinPartitioner(RoundRobinPartitioning(batchSize = 100, channels = Seq()))
+    assert(partitioner.getBucketIndex(intTuple(0)).toList == List())
+    assert(partitioner.allReceivers == Seq())
   }
 
   "RoundRobinPartitioner.allReceivers" should "preserve channel order while deduplicating" in {
-    val partitioning = RoundRobinPartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r2), channel(r1), channel(r2))
-    )
-    val partitioner = RoundRobinPartitioner(partitioning)
+    val partitioner = RoundRobinPartitioner(RoundRobinPartitioning(100, channels(r2, r1, r2)))
     assert(partitioner.allReceivers == Seq(r2, r1))
   }
 
   // -- HashBasedShufflePartitioner ------------------------------------------
 
   "HashBasedShufflePartitioner.getBucketIndex" should "return a non-negative index within the receiver count" in {
-    val partitioning = HashBasedShufflePartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r2), channel(r3)),
-      hashAttributeNames = Seq("k")
-    )
-    val partitioner = HashBasedShufflePartitioner(partitioning)
+    val partitioner = hashPartitioner()
 
     (0 until 50).foreach { i =>
       val idx = partitioner.getBucketIndex(stringTuple(s"key-$i", "v")).next()
@@ -142,12 +136,7 @@ class PartitionersSpec extends AnyFlatSpec {
   }
 
   it should "be deterministic for the same input tuple" in {
-    val partitioning = HashBasedShufflePartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r2), channel(r3)),
-      hashAttributeNames = Seq("k")
-    )
-    val partitioner = HashBasedShufflePartitioner(partitioning)
+    val partitioner = hashPartitioner()
 
     // Same tuple instance, two consecutive calls — the contract says the
     // second call must produce the same bucket as the first.
@@ -158,12 +147,7 @@ class PartitionersSpec extends AnyFlatSpec {
   }
 
   it should "depend only on the hash-attribute subset, not on other fields" in {
-    val partitioning = HashBasedShufflePartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r2), channel(r3)),
-      hashAttributeNames = Seq("k")
-    )
-    val partitioner = HashBasedShufflePartitioner(partitioning)
+    val partitioner = hashPartitioner()
 
     // Sweep several (k, v) pairs so a buggy implementation that hashes the
     // full tuple would have to collide modulo 3 on every single key — which
@@ -183,12 +167,7 @@ class PartitionersSpec extends AnyFlatSpec {
   }
 
   it should "use the full tuple when no hash attributes are configured" in {
-    val partitioning = HashBasedShufflePartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r2), channel(r3)),
-      hashAttributeNames = Seq.empty
-    )
-    val partitioner = HashBasedShufflePartitioner(partitioning)
+    val partitioner = hashPartitioner(keys = Seq.empty)
 
     // Hold k constant; vary the second field across many values. If the
     // partitioner hashed only the (empty) hash-attr subset, every bucket
@@ -206,12 +185,7 @@ class PartitionersSpec extends AnyFlatSpec {
   }
 
   "HashBasedShufflePartitioner.allReceivers" should "deduplicate channel destinations" in {
-    val partitioning = HashBasedShufflePartitioning(
-      batchSize = 100,
-      channels = Seq(channel(r1), channel(r2), channel(r1)),
-      hashAttributeNames = Seq("k")
-    )
-    val partitioner = HashBasedShufflePartitioner(partitioning)
+    val partitioner = hashPartitioner(destinations = channels(r1, r2, r1))
     assert(partitioner.allReceivers == Seq(r1, r2))
   }
 }
