@@ -75,10 +75,17 @@ let validateSpy: ReturnType<typeof spyOn>;
 beforeEach(() => {
   // Default: any unexpected network call fails loudly instead of hitting localhost.
   fetchSpy = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected fetch"));
+<<<<<<< HEAD
   // Isolate connection validation from schema validation (TestOp is an unknown type).
   validateSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
     isValid: true,
   });
+=======
+  // Default: every operator's schema validates as it stands, so validation never short-circuits.
+  validateSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockImplementation(
+    (_operatorType: string, properties: Record<string, any>) => ({ isValid: true, properties })
+  );
+>>>>>>> 588867fe9 (fix(agent-service): fill schema defaults before validating (#9868))
 });
 
 afterEach(() => {
@@ -370,6 +377,75 @@ describe("executeOperatorAndFormat — request construction", () => {
     );
   });
 
+<<<<<<< HEAD
+=======
+  test("sends each operator's properties with the schema defaults validation filled, leaving the workflow unchanged", async () => {
+    // Shaped like PythonUDFV2, whose schema default for retainInputColumns (true) differs from the
+    // engine's field initializer (false): a run that omitted the field would drop the input columns.
+    const store = new WorkflowSystemMetadata();
+    store.loadFromMetadata({
+      operators: [
+        {
+          operatorType: "TestOp",
+          jsonSchema: {
+            type: "object",
+            properties: { code: { type: "string" }, retainInputColumns: { type: "boolean", default: true } },
+            required: ["code", "retainInputColumns"],
+          },
+          operatorVersion: "1",
+          additionalMetadata: {
+            userFriendlyName: "Test",
+            operatorGroupName: "Test",
+            inputPorts: [],
+            outputPorts: [],
+          },
+        },
+      ],
+      groups: [],
+    });
+    validateSpy.mockImplementation((type: string, properties: Record<string, any>) =>
+      store.validateOperatorProperties(type, properties)
+    );
+    // An untouched upstream operator and the target, both saved without the defaulted field.
+    const state = makeState(
+      makeOperator("src", { operatorProperties: { code: "a" } }),
+      makeOperator("dst", { operatorProperties: { code: "b" }, inputPorts: [{ portID: "in-0" }] })
+    );
+    state.addLink(makeLink("src", "out-0", "dst", "in-0"));
+    setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
+
+    await executeOperatorAndFormat(state, makeConfig(), "dst");
+
+    const operators = requestBody().logicalPlan.operators;
+    expect(operators).toContainEqual(
+      expect.objectContaining({ operatorID: "src", code: "a", retainInputColumns: true })
+    );
+    expect(operators).toContainEqual(
+      expect.objectContaining({ operatorID: "dst", code: "b", retainInputColumns: true })
+    );
+    // Execution is read-only: the stored workflow keeps what was saved.
+    expect(state.getOperator("src")!.operatorProperties).toEqual({ code: "a" });
+    expect(state.getOperator("dst")!.operatorProperties).toEqual({ code: "b" });
+  });
+
+  test("the execute request carries the picked warehouse, and omits it when none is picked", async () => {
+    // The last hop of the chain: the id has travelled request -> agent ->
+    // delegate config -> here, and the backend refuses a run without it while
+    // the feature is enabled (#7751).
+    const state = makeState(makeOperator("dst"));
+    setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
+
+    await executeOperatorAndFormat(state, makeConfig({ workflowId: 7, computingUnitId: 3, warehouseId: 42 }), "dst");
+    expect(requestBody().warehouseId).toBe(42);
+
+    fetchSpy.mockClear();
+    setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
+
+    await executeOperatorAndFormat(state, makeConfig({ workflowId: 7, computingUnitId: 3 }), "dst");
+    expect("warehouseId" in requestBody()).toBe(false);
+  });
+
+>>>>>>> 588867fe9 (fix(agent-service): fill schema defaults before validating (#9868))
   test("sends the whole workflow, not an upstream slice, when the operator id is empty", async () => {
     // The plan builder only takes the sub-DAG path for a *truthy* target id, so an empty
     // operator id falls through to the "every operator" branch. `sink` and `orphan` are the

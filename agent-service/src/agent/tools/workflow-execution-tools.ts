@@ -80,6 +80,8 @@ function getWorkflowMutex(workflowId: number): AsyncMutex {
 interface WorkflowValidationResult {
   isValid: boolean;
   errors: Record<string, Record<string, string>>;
+  /** Each schema-valid operator's properties with the schema defaults filled, as validation saw them. */
+  filledProperties: Map<string, Record<string, any>>;
 }
 
 interface OperatorValidation {
@@ -87,10 +89,15 @@ interface OperatorValidation {
   messages: Record<string, string>;
 }
 
-function validateOperatorSchema(operatorType: string, operatorProperties: Record<string, any>): OperatorValidation {
+function validateOperatorSchema(
+  operatorType: string,
+  operatorProperties: Record<string, any>
+): OperatorValidation & { properties?: Record<string, any> } {
   const metadataStore = WorkflowSystemMetadata.getInstance();
   const validation = metadataStore.validateOperatorProperties(operatorType, operatorProperties);
-  return validation.isValid ? { isValid: true, messages: {} } : { isValid: false, messages: validation.messages };
+  return validation.isValid
+    ? { isValid: true, messages: {}, properties: validation.properties }
+    : { isValid: false, messages: validation.messages };
 }
 
 function validateOperatorConnection(operatorId: string, workflowState: WorkflowState): OperatorValidation {
@@ -149,9 +156,11 @@ function combineValidations(...validations: OperatorValidation[]): OperatorValid
 
 function validateWorkflow(workflowState: WorkflowState): WorkflowValidationResult {
   const errors: Record<string, Record<string, string>> = {};
+  const filledProperties = new Map<string, Record<string, any>>();
 
   for (const operator of workflowState.getAllEnabledOperators()) {
     const schemaValidation = validateOperatorSchema(operator.operatorType, operator.operatorProperties);
+    if (schemaValidation.properties) filledProperties.set(operator.operatorID, schemaValidation.properties);
     const connectionValidation = validateOperatorConnection(operator.operatorID, workflowState);
     const combined = combineValidations(schemaValidation, connectionValidation);
 
@@ -163,10 +172,20 @@ function validateWorkflow(workflowState: WorkflowState): WorkflowValidationResul
   return {
     isValid: Object.keys(errors).length === 0,
     errors,
+    filledProperties,
   };
 }
 
-function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string[]): LogicalPlan {
+/**
+ * `filledProperties` replaces an operator's stored properties in the plan: the run must use the
+ * values validation accepted, defaults included, or an omitted property falls back to the engine's
+ * own field initializer, which can differ from the schema default. The stored workflow is not changed.
+ */
+function buildLogicalPlan(
+  workflowState: WorkflowState,
+  opsToViewResult?: string[],
+  filledProperties: Map<string, Record<string, any>> = new Map()
+): LogicalPlan {
   const useSubDAG = opsToViewResult && opsToViewResult.length === 1;
   const targetOperatorId = useSubDAG ? opsToViewResult[0] : undefined;
 
@@ -191,7 +210,7 @@ function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string
     const subDAG = workflowState.getSubDAG(targetOperatorId);
 
     operatorsList = subDAG.operators.map(op => ({
-      ...op.operatorProperties,
+      ...(filledProperties.get(op.operatorID) ?? op.operatorProperties),
       operatorID: op.operatorID,
       operatorType: op.operatorType,
       inputPorts: op.inputPorts,
@@ -206,7 +225,7 @@ function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string
     }));
   } else {
     operatorsList = workflowState.getAllEnabledOperators().map(op => ({
-      ...op.operatorProperties,
+      ...(filledProperties.get(op.operatorID) ?? op.operatorProperties),
       operatorID: op.operatorID,
       operatorType: op.operatorType,
       inputPorts: op.inputPorts,
@@ -433,12 +452,6 @@ export async function executeOperatorAndFormat(
   const release = await getWorkflowMutex(config.workflowId).acquire();
 
   try {
-    const logicalPlan = buildLogicalPlan(workflowState, [operatorId]);
-
-    if (logicalPlan.operators.length === 0) {
-      return createErrorResult("Cannot execute: workflow has no operators.");
-    }
-
     // Only block on the target operator's validation errors; upstream issues will
     // surface as runtime errors that correctly identify the failing operator.
     const validationResult = validateWorkflow(workflowState);
@@ -453,7 +466,16 @@ export async function executeOperatorAndFormat(
       }
     }
 
+<<<<<<< HEAD
     const result: SyncExecutionResult = await executeWorkflowHttp(config, logicalPlan, {
+=======
+    const logicalPlan = buildLogicalPlan(workflowState, [operatorId], validationResult.filledProperties);
+    if (logicalPlan.operators.length === 0) {
+      return createErrorResult("Cannot execute: workflow has no operators.");
+    }
+
+    const result: WorkflowExecutionSummary = await executeWorkflowHttp(config, logicalPlan, {
+>>>>>>> 588867fe9 (fix(agent-service): fill schema defaults before validating (#9868))
       abortSignal: options.abortSignal,
     });
 

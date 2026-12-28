@@ -37,8 +37,30 @@ const TEST_OP_SCHEMA = {
   additionalProperties: true,
 };
 
+// Like PythonUDFV2: required properties that carry a default, which the frontend form fills in.
+const DEFAULTED_OP_SCHEMA = {
+  type: "object",
+  properties: {
+    code: { type: "string" },
+    workers: { type: "integer", default: 1 },
+    retainInputColumns: { type: "boolean", default: true },
+  },
+  required: ["code", "workers", "retainInputColumns"],
+};
+
 const OPERATOR_METADATA: OperatorMetadata = {
   operators: [
+    {
+      operatorType: "DefaultedOp",
+      jsonSchema: DEFAULTED_OP_SCHEMA,
+      operatorVersion: "1.0",
+      additionalMetadata: {
+        userFriendlyName: "Defaulted Operator",
+        operatorGroupName: "Test",
+        inputPorts: [{ displayName: "in-0" }],
+        outputPorts: [{ displayName: "out-0" }],
+      },
+    },
     {
       operatorType: "TestOp",
       jsonSchema: TEST_OP_SCHEMA,
@@ -65,7 +87,15 @@ function buildMetadataStore(): WorkflowSystemMetadata {
 
 const metadataStore = buildMetadataStore();
 const context = { metadataStore };
+<<<<<<< HEAD
 const operatorSchemas = new Map<string, any>([["TestOp", TEST_OP_SCHEMA]]);
+=======
+const operatorSchemas = new Map<string, any>([
+  ["TestOp", TEST_OP_SCHEMA],
+  ["TestJoinOp", TEST_OP_SCHEMA],
+  ["DefaultedOp", DEFAULTED_OP_SCHEMA],
+]);
+>>>>>>> 588867fe9 (fix(agent-service): fill schema defaults before validating (#9868))
 
 // Invoke a tool's execute() with the minimal ToolExecutionOptions the SDK requires.
 async function runTool(agentTool: any, args: Record<string, any>): Promise<string> {
@@ -505,3 +535,159 @@ describe("createAddOperatorTool", () => {
     expect(state.getAllOperators()).toHaveLength(0);
   });
 });
+<<<<<<< HEAD
+=======
+
+// With `executeOperator` in the context, a change that goes through executes the operator it changed,
+// and the tool's result carries the execution's result after its own line.
+describe("executing the changed operator", () => {
+  const EXECUTED = "Executed operator op1\nOutput table shape: (3, 2)\n\ta\tb\n0\t1\t2";
+  const ADD_OP1 = { operatorId: "op1", operatorType: "TestOp", properties: {}, summary: "x" };
+
+  /** A context whose executions return `outcome`, or throw it when it is an error, and record each call. */
+  function executingContext(outcome: string | Error) {
+    const calls: Array<{ operatorId: string; abortSignal?: AbortSignal }> = [];
+    const executeOperator = async (operatorId: string, options: { abortSignal?: AbortSignal }) => {
+      calls.push({ operatorId, abortSignal: options.abortSignal });
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    };
+    return { calls, context: { metadataStore, executeOperator } };
+  }
+
+  test("addOperator executes the new operator and appends the result, passing the call's abort signal", async () => {
+    const { calls, context: executing } = executingContext(EXECUTED);
+    const abortSignal = new AbortController().signal;
+
+    const result = await (createAddOperatorTool(new WorkflowState(), operatorSchemas, executing) as any).execute(
+      ADD_OP1,
+      { toolCallId: "test-call", messages: [], abortSignal }
+    );
+
+    expect(result).toBe(`Added operator op1, input ports: 1, output ports: 1\n${EXECUTED}`);
+    expect(calls).toEqual([{ operatorId: "op1", abortSignal }]);
+  });
+
+  test("modifyOperator executes the modified operator and appends the result", async () => {
+    const state = new WorkflowState();
+    state.addOperator(makeOperator("op1", 0, 1));
+    const { calls, context: executing } = executingContext(EXECUTED);
+
+    const result = await runTool(createModifyOperatorTool(state, executing), {
+      operatorId: "op1",
+      properties: { title: "t" },
+      summary: "retitled",
+    });
+
+    expect(result).toBe(`Operator op1 modified\n${EXECUTED}`);
+    expect(calls.map(call => call.operatorId)).toEqual(["op1"]);
+  });
+
+  test("a change that is refused executes nothing", async () => {
+    const state = new WorkflowState();
+    const { calls, context: executing } = executingContext(EXECUTED);
+
+    const added = await runTool(createAddOperatorTool(state, operatorSchemas, executing), {
+      ...ADD_OP1,
+      inputOperatorIds: { "0": ["ghost"] },
+    });
+    const modified = await runTool(createModifyOperatorTool(state, executing), { operatorId: "ghost", summary: "x" });
+
+    expect(isErrorResult(added)).toBe(true);
+    expect(isErrorResult(modified)).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  test("a failed execution follows the change and does not turn it into a failure", async () => {
+    const state = new WorkflowState();
+    const failure = "[ERROR] Execution failed due to the following error:\nExecution error:\n  op1: boom";
+    const { context: executing } = executingContext(failure);
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, executing), ADD_OP1);
+
+    expect(result).toBe(`Added operator op1, input ports: 1, output ports: 1\n${failure}`);
+    expect(isErrorResult(result)).toBe(false);
+    expect(state.getOperator("op1")).toBeDefined();
+  });
+
+  test("an execution that is stopped is reported after the change, which stands", async () => {
+    const state = new WorkflowState();
+    const aborted = Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
+    const { context: executing } = executingContext(aborted);
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, executing), ADD_OP1);
+
+    expect(result).toBe(
+      "Added operator op1, input ports: 1, output ports: 1\n[ERROR] Execution did not finish: The operation was aborted."
+    );
+    expect(isErrorResult(result)).toBe(false);
+    expect(state.getOperator("op1")).toBeDefined();
+  });
+
+  test("the tool descriptions mention the execution only when there is one", () => {
+    const state = new WorkflowState();
+    const { context: executing } = executingContext(EXECUTED);
+    const note = "The operator is then executed";
+
+    expect(createAddOperatorTool(state, operatorSchemas, executing).description).toContain(note);
+    expect(createModifyOperatorTool(state, executing).description).toContain(note);
+    expect(createAddOperatorTool(state, operatorSchemas, context).description).not.toContain(note);
+    expect(createModifyOperatorTool(state, context).description).not.toContain(note);
+  });
+});
+
+describe("required properties with a schema default", () => {
+  test("addOperator accepts them omitted and stores the defaults", async () => {
+    const state = new WorkflowState();
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "DefaultedOp",
+      properties: { code: "x" },
+      summary: "udf",
+    });
+
+    expect(result).toBe("Added operator op1, input ports: 1, output ports: 1");
+    expect(state.getOperator("op1")!.operatorProperties).toEqual({ code: "x", workers: 1, retainInputColumns: true });
+  });
+
+  test("addOperator still rejects a missing required property without a default, naming only it", async () => {
+    const state = new WorkflowState();
+
+    const result = await runTool(createAddOperatorTool(state, operatorSchemas, context), {
+      operatorId: "op1",
+      operatorType: "DefaultedOp",
+      properties: { workers: 2 },
+      summary: "udf",
+    });
+
+    expect(result).toContain("Invalid properties");
+    expect(result).toContain("code: must have required property 'code'");
+    expect(result).toContain("required: [code],");
+    expect(state.getAllOperators()).toHaveLength(0);
+  });
+
+  test("modifyOperator keeps the operator's existing values and fills only what is missing", async () => {
+    const state = new WorkflowState();
+    // Stored before its schema gained `workers`: the modify fills it, but leaves the rest alone.
+    state.addOperator({
+      ...makeOperator("op1"),
+      operatorType: "DefaultedOp",
+      operatorProperties: { code: "old", retainInputColumns: false },
+    });
+
+    const result = await runTool(createModifyOperatorTool(state, context), {
+      operatorId: "op1",
+      properties: { code: "new" },
+      summary: "edit",
+    });
+
+    expect(result).toBe("Operator op1 modified");
+    expect(state.getOperator("op1")!.operatorProperties).toEqual({
+      code: "new",
+      workers: 1,
+      retainInputColumns: false,
+    });
+  });
+});
+>>>>>>> 588867fe9 (fix(agent-service): fill schema defaults before validating (#9868))
