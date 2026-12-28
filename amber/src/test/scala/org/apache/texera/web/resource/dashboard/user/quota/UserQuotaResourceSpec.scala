@@ -21,6 +21,7 @@ package org.apache.texera.web.resource.dashboard.user.quota
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
@@ -35,9 +36,7 @@ import org.apache.texera.web.resource.dashboard.UserDashboardFixtureSupport
 import scala.jdk.CollectionConverters._
 import javax.ws.rs.WebApplicationException
 
-class UserQuotaResourceSpec
-    extends DatabaseFlatSpec(cleanupBeforeEach = false)
-    with UserDashboardFixtureSupport {
+class UserQuotaResourceSpec extends DatabaseFlatSpec() with UserDashboardFixtureSupport {
 
   private val testUid = 4000 + scala.util.Random.nextInt(1000)
   private val testWid = 5000 + scala.util.Random.nextInt(1000)
@@ -49,45 +48,16 @@ class UserQuotaResourceSpec
 
   // Each test starts from a clean slate for the ids under test, then seeds
   // only what it needs, so tests are order-independent.
-  private def resetFixtures(): Unit = {
-    cleanupTestData()
-
-    testUser = new User
-    testUser.setUid(testUid)
-    testUser.setName("quota_user")
-    testUser.setEmail("quota@example.com")
-    userDao.insert(testUser)
-
+  override protected def onBeforeEach(): Unit = {
+    testUser = insertUser(testUid, "quota_user")
     testWorkflow = insertWorkflow(testWid, "quota_workflow_" + uniqueSuffix, description = "desc")
     testVersion = insertWorkflowVersion(testWid)
   }
 
-  private def cleanupTestData(): Unit = {
-    getDSLContext
-      .deleteFrom(OPERATOR_PORT_EXECUTIONS)
-      .where(
-        OPERATOR_PORT_EXECUTIONS.WORKFLOW_EXECUTION_ID.in(
-          getDSLContext
-            .select(WORKFLOW_EXECUTIONS.EID)
-            .from(WORKFLOW_EXECUTIONS)
-            .where(WORKFLOW_EXECUTIONS.UID.eq(testUid))
-        )
-      )
-      .execute()
-    getDSLContext
-      .deleteFrom(OPERATOR_EXECUTIONS)
-      .where(
-        OPERATOR_EXECUTIONS.WORKFLOW_EXECUTION_ID.in(
-          getDSLContext
-            .select(WORKFLOW_EXECUTIONS.EID)
-            .from(WORKFLOW_EXECUTIONS)
-            .where(WORKFLOW_EXECUTIONS.UID.eq(testUid))
-        )
-      )
-      .execute()
-    cleanupWorkflowRecords(Seq(testWid), includeUserAccess = true)
+  // Deleting the executions also deletes their operator and port rows.
+  override protected def cleanup(): Unit = {
     getDSLContext.deleteFrom(DATASET).where(DATASET.OWNER_UID.eq(testUid)).execute()
-    getDSLContext.deleteFrom(USER).where(USER.UID.eq(testUid)).execute()
+    cleanupWorkflowRecords(Seq(testWid), Seq(testUid), includeUserAccess = true)
   }
 
   // ─── helpers ──────────────────────────────────────────────────────────────
@@ -113,12 +83,10 @@ class UserQuotaResourceSpec
   // ─── getUserCreatedWorkflow ────────────────────────────────────────────────
 
   "getUserCreatedWorkflow" should "return an empty list when the user owns no workflows" in {
-    resetFixtures()
     assert(UserQuotaResource.getUserCreatedWorkflow(testUid).isEmpty)
   }
 
   it should "return the workflows owned by the user with their names and timestamps" in {
-    resetFixtures()
     insertOwnership()
 
     val workflows = UserQuotaResource.getUserCreatedWorkflow(testUid)
@@ -136,12 +104,10 @@ class UserQuotaResourceSpec
   // ─── getUserAccessedWorkflow ───────────────────────────────────────────────
 
   "getUserAccessedWorkflow" should "return an empty list when the user has no access grants" in {
-    resetFixtures()
     assert(UserQuotaResource.getUserAccessedWorkflow(testUid).isEmpty)
   }
 
   it should "return the workflow ids the user can access" in {
-    resetFixtures()
     insertAccess()
 
     val accessed = UserQuotaResource.getUserAccessedWorkflow(testUid)
@@ -151,7 +117,6 @@ class UserQuotaResourceSpec
   }
 
   it should "include a workflow the user owns without an access row" in {
-    resetFixtures()
     insertOwnership()
 
     assert(UserQuotaResource.getUserAccessedWorkflow(testUid).asScala.toList == List(testWid))
@@ -160,12 +125,10 @@ class UserQuotaResourceSpec
   // ─── getUserQuotaSize ──────────────────────────────────────────────────────
 
   "getUserQuotaSize" should "return an empty array when the user has no executions" in {
-    resetFixtures()
     assert(UserQuotaResource.getUserQuotaSize(testUid).isEmpty)
   }
 
   it should "assemble per-execution result / runtime-stats / log sizes" in {
-    resetFixtures()
     val execution = insertExecution()
     getDSLContext
       .update(WORKFLOW_EXECUTIONS)
@@ -208,7 +171,6 @@ class UserQuotaResourceSpec
   // ─── class endpoints (delegate to the object using the SessionUser's uid) ──
 
   "getCreatedWorkflow (endpoint)" should "return the current user's created workflows" in {
-    resetFixtures()
     insertOwnership()
 
     val workflows = resource.getCreatedWorkflow(new SessionUser(testUser))
@@ -218,7 +180,6 @@ class UserQuotaResourceSpec
   }
 
   "getAccessedWorkflow (endpoint)" should "return the current user's accessible workflow ids" in {
-    resetFixtures()
     insertAccess()
 
     val accessed = resource.getAccessedWorkflow(new SessionUser(testUser))
@@ -228,7 +189,6 @@ class UserQuotaResourceSpec
   }
 
   "getUserQuota (endpoint)" should "return the current user's quota storage array" in {
-    resetFixtures()
     insertExecution()
 
     val quota = resource.getUserQuota(new SessionUser(testUser))
@@ -238,12 +198,10 @@ class UserQuotaResourceSpec
   }
 
   "getCreatedDatasets (endpoint)" should "return an empty list when the user owns no datasets" in {
-    resetFixtures()
     assert(resource.getCreatedDatasets(new SessionUser(testUser)).isEmpty)
   }
 
   it should "return the datasets the user created (with size disabled to 0)" in {
-    resetFixtures()
     val dataset = insertDataset()
 
     val datasets = resource.getCreatedDatasets(new SessionUser(testUser))
@@ -256,7 +214,6 @@ class UserQuotaResourceSpec
   // ─── deleteExecutionCollection / deleteCollection ──────────────────────────
 
   "deleteExecutionCollection" should "delete the execution row from WORKFLOW_EXECUTIONS" in {
-    resetFixtures()
     val execution = insertExecution()
 
     UserQuotaResource.deleteExecutionCollection(execution.getEid)
@@ -265,7 +222,6 @@ class UserQuotaResourceSpec
   }
 
   "deleteCollection (endpoint)" should "delete the execution row for a caller with access" in {
-    resetFixtures()
     insertWriteAccess()
     val execution = insertExecution()
 
@@ -275,14 +231,10 @@ class UserQuotaResourceSpec
   }
 
   it should "reject a caller who has mistaken the eid" in {
-    resetFixtures()
     insertWriteAccess()
     val execution = insertExecution()
 
-    val otherUser = new User
-    otherUser.setUid(testUid + 100000)
-    otherUser.setName("otherUser")
-    otherUser.setEmail("otherUser-" + uniqueSuffix + "@example.com")
+    val otherUser = newUser("otherUser", testUid + 100000)
 
     val refused = intercept[WebApplicationException] {
       resource.deleteCollection(execution.getEid, new SessionUser(otherUser))

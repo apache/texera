@@ -21,14 +21,11 @@ package org.apache.texera.web.resource.dashboard.hub
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
-import org.apache.texera.web.resource.dashboard.{
-  DashboardWorkflowFixtureSupport,
-  VersionedResourceTables
-}
+import org.apache.texera.web.ExecutionDatabaseTestSupport
+import org.apache.texera.web.resource.dashboard.VersionedResourceTables
 import org.apache.texera.web.resource.dashboard.hub.HubResource._
 import org.jooq.{Field, Record, Table}
 import org.scalamock.scalatest.MockFactory
@@ -40,7 +37,7 @@ import scala.jdk.CollectionConverters._
 class HubResourceSpec
     extends DatabaseFlatSpec()
     with MockFactory
-    with DashboardWorkflowFixtureSupport {
+    with ExecutionDatabaseTestSupport {
 
   // MockTexeraDB gives this suite its own UUID-named database, so fixed ids are
   // safe and keep failures reproducible.
@@ -58,11 +55,7 @@ class HubResourceSpec
     r
   }
 
-  private def session(uid: Int): SessionUser = {
-    val u = new User
-    u.setUid(Integer.valueOf(uid))
-    new SessionUser(u)
-  }
+  private def session(uid: Int): SessionUser = new SessionUser(newUser(s"user_$uid", uid))
 
   private def ids(values: Int*): java.util.List[Integer] = values.map(Integer.valueOf).asJava
   private def types(values: EntityType*): java.util.List[EntityType] = values.toList.asJava
@@ -100,7 +93,7 @@ class HubResourceSpec
     isLikedHelper(Integer.valueOf(uid), ids(wid), types(Wf)).asScala.head.isLiked
 
   // ---------------------------------------------------------------------------
-  // Additional fixtures. These sit alongside the ones above and are used only by
+  // Additional fixtures. These sit alongside the ones above and are mainly for
   // the cases further down that need a second entity type, a second workflow, a
   // third liker or a non-IPv4 caller. Every id they introduce is deliberately far
   // away from wid 7001 / uid 9001 / uid 9002 so the fixture above is untouched.
@@ -140,14 +133,10 @@ class HubResourceSpec
       .set(WORKFLOW.IS_PUBLIC, java.lang.Boolean.valueOf(isPublic))
       .execute()
     if (withOwnerRows) {
-      seedWorkflowOwner(wfId, owner)
+      insertWorkflowOfUser(owner, wfId)
+      insertWorkflowUserAccess(owner, wfId, PrivilegeEnum.WRITE)
     }
     Integer.valueOf(wfId)
-  }
-
-  private def seedWorkflowOwner(wfId: Int, owner: Int): Unit = {
-    insertWorkflowOfUser(owner, wfId)
-    insertWorkflowUserAccess(owner, wfId, PrivilegeEnum.WRITE)
   }
 
   private def seedDataset(
@@ -272,20 +261,16 @@ class HubResourceSpec
       .toSeq
 
   override protected def onBeforeAll(): Unit = {
-    val userDao = new UserDao(getDSLContext.configuration())
-
-    userDao.insert(fixtureUser(ownerUid, "hub_owner"))
-    userDao.insert(fixtureUser(likerUid, "hub_liker"))
+    insertUser(ownerUid, "hub_owner")
+    insertUser(likerUid, "hub_liker")
     // A third liker, needed by the ranking cases below to make "most liked" a
     // strict order (3 > 2 > 1) rather than a tie between two users' likes.
-    userDao.insert(fixtureUser(thirdUid, "hub_third"))
-    userDao.insert(fixtureUser(cachedUid, "hub_cached_uid"))
-    userDao.insert(fixtureUser(lastCachedUid, "hub_uid_127"))
-    userDao.insert(fixtureUser(firstUncachedUid, "hub_uid_128"))
+    insertUser(thirdUid, "hub_third")
+    insertUser(cachedUid, "hub_cached_uid")
+    insertUser(lastCachedUid, "hub_uid_127")
+    insertUser(firstUncachedUid, "hub_uid_128")
 
-    workflowDao.insert(fixtureWorkflow(wid, "hub_wf_" + uniqueSuffix, "hub test", isPublic = true))
-
-    seedWorkflowOwner(wid, ownerUid)
+    seedWorkflow(wid, "hub_wf")
   }
 
   // Reset the per-entity hub rows so every test starts from a clean slate.
