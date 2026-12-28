@@ -242,7 +242,7 @@
             nz-tooltip
             *ngIf="unit.isOwner"
             [nzTooltipTitle]="'Python Environment'"
-            (click)="selectedComputingUnit = unit; showPVEmodalVisible(); $event.stopPropagation()">
+            (click)="pveComputingUnit = unit; showPVEmodalVisible(); $event.stopPropagation()">
           </i>
           <i
             nz-icon
