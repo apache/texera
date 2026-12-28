@@ -261,7 +261,6 @@ describe("SearchResultsComponent", () => {
 
     it("renders the card view via the provided cardTemplate", () => {
       const hostFixture = TestBed.createComponent(CardTemplateHostComponent);
-      hostFixture.detectChanges();
       component.cardTemplate = hostFixture.componentInstance.tpl;
       component.viewMode = "card";
       component.entries = [makeEntry("workflow", 7), makeEntry("dataset", 8)];
@@ -441,7 +440,6 @@ describe("SearchResultsComponent rendered template", () => {
       const copyButtons = el().querySelectorAll<HTMLButtonElement>('button[title="Copy"]');
       expect(copyButtons.length).toBe(2);
       copyButtons[1].click();
-      fixture.detectChanges();
 
       expect(host.duplicatedEntries).toEqual([beta]);
       expect(host.duplicatedEntries[0]).toBe(beta);
@@ -450,7 +448,6 @@ describe("SearchResultsComponent rendered template", () => {
       const listItems = fixture.debugElement.queryAll(By.directive(ListItemComponent));
       expect(listItems.length).toBe(2);
       (listItems[1].componentInstance as ListItemComponent).deleted.emit();
-      fixture.detectChanges();
 
       expect(host.deletedEntries).toEqual([beta]);
       expect(host.deletedEntries[0]).toBe(beta);
@@ -468,7 +465,6 @@ describe("SearchResultsComponent rendered template", () => {
 
       (listItems[0].componentInstance as ListItemComponent).refresh.emit();
       (listItems[1].componentInstance as ListItemComponent).refresh.emit();
-      fixture.detectChanges();
 
       expect(host.refreshCount).toBe(2);
     });
@@ -484,13 +480,11 @@ describe("SearchResultsComponent rendered template", () => {
 
       // ticking beta completes the selection
       checkboxes[1].click();
-      fixture.detectChanges();
       expect(beta.checked).toBe(true);
       expect(host.notifyCount).toBe(1);
 
       // un-ticking alpha breaks it again, so nothing further is notified
       checkboxes[0].click();
-      fixture.detectChanges();
       expect(alpha.checked).toBe(false);
       expect(host.notifyCount).toBe(1);
     });

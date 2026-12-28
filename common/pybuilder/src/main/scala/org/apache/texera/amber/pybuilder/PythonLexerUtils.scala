@@ -126,7 +126,14 @@ object PythonLexerUtils {
     *
     * If true, any Encodable-expression splice after that point would be inside a Python comment.
     */
-  def hasCommentOutsideQuotes(lineText: String): Boolean = {
+  def hasCommentOutsideQuotes(lineText: String): Boolean =
+    commentStart(lineText) < lineText.length
+
+  /**
+    * The index of the first `#` that is outside of any quote context, or the length of a line that
+    * has no comment.
+    */
+  def commentStart(lineText: String): Int = {
     var inSingleQuotes = false
     var inDoubleQuotes = false
     var escaped = false
@@ -138,9 +145,9 @@ object PythonLexerUtils {
       else if (ch == '\\') escaped = true
       else if (!inDoubleQuotes && ch == '\'') inSingleQuotes = !inSingleQuotes
       else if (!inSingleQuotes && ch == '"') inDoubleQuotes = !inDoubleQuotes
-      else if (!inSingleQuotes && !inDoubleQuotes && ch == '#') return true
+      else if (!inSingleQuotes && !inDoubleQuotes && ch == '#') return i
       i += 1
     }
-    false
+    i
   }
 }

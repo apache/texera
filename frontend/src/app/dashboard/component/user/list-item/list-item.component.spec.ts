@@ -484,6 +484,7 @@ describe("ListItemComponent", () => {
       component.openDetailModal(9);
 
       expect(modalService.create).toHaveBeenCalled();
+      expect(modalService.create).toHaveBeenCalledWith(expect.objectContaining({ nzWidth: "max(900px, 60vw)" }));
       expect(hubService.getCounts).toHaveBeenCalledWith(["workflow"], [9], [ActionType.View]);
       expect(component.viewCount).toBe(5); // 4 + 1
     });
@@ -561,6 +562,25 @@ describe("ListItemComponent", () => {
         })
       );
       expect(component.renderedDescription).toBe("Title with a link and emphasis");
+    });
+
+    it("renders the preview again after a description is saved", () => {
+      feed(entryOf({ type: "workflow", workflow: { isOwner: true }, description: "old" }));
+      workflowPersistService.updateWorkflowDescription.mockReturnValue(of({} as Response));
+
+      component.confirmUpdateCustomDescription("**new** text");
+
+      expect(component.renderedDescription).toBe("new text");
+    });
+
+    it("puts the preview back when a description cannot be saved", () => {
+      feed(entryOf({ type: "workflow", workflow: { isOwner: true }, description: "typed" }));
+      component.originalDescription = "**old** text";
+      workflowPersistService.updateWorkflowDescription.mockReturnValue(throwError(() => new Error("Error")));
+
+      component.confirmUpdateCustomDescription("typed");
+
+      expect(component.renderedDescription).toBe("old text");
     });
 
     describe("share access", () => {

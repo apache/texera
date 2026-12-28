@@ -528,6 +528,7 @@ describe("CardItemComponent", () => {
     expect(createSpy).toHaveBeenCalledTimes(1);
     const cfg = createSpy.mock.calls[0][0];
     expect(cfg.nzData).toEqual({ wid: 7 });
+    expect(cfg.nzStyle).toEqual({ width: "60%" });
     expect(cfg.nzFooter).toBeNull();
     expect(getCountsSpy).toHaveBeenCalledWith([EntityType.Workflow], [7], [ActionType.View]);
     expect(component.viewCount).toBe(6); // (5 view count) + 1
@@ -1131,6 +1132,31 @@ describe("CardItemComponent", () => {
 
       expect(workflowPersistService.updateWorkflowDescription).not.toHaveBeenCalled();
       expect(component.editingDescription).toBe(true);
+    });
+
+    it("does not send a name that did not change", () => {
+      // Mocked, as above, so that a regression fails on the assertion.
+      workflowPersistService.updateWorkflowName.mockReturnValue(of({} as Response));
+      component.entry = makeWorkflowEntry({ name: "same" });
+      component.originalName = "same";
+      component.editingName = true;
+
+      component.confirmUpdateCustomName("same");
+
+      expect(workflowPersistService.updateWorkflowName).not.toHaveBeenCalled();
+      expect(component.editingName).toBe(false);
+    });
+
+    it("does not send a description that did not change", () => {
+      workflowPersistService.updateWorkflowDescription.mockReturnValue(of({} as Response));
+      component.entry = makeWorkflowEntry({ description: "same" });
+      component.originalDescription = "same";
+      component.editingDescription = true;
+
+      component.confirmUpdateCustomDescription("same");
+
+      expect(workflowPersistService.updateWorkflowDescription).not.toHaveBeenCalled();
+      expect(component.editingDescription).toBe(false);
     });
 
     it("toggleLike leaves the liked state and the count alone when the unlike reports failure", () => {

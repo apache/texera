@@ -102,10 +102,7 @@ class WorkflowToPythonResourceSpec
 
   private def csvScanPlan(fileName: String): LogicalPlanPojo = {
     val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan")
     scan.fileName = Some(fileName)
-    scan.customDelimiter = Some(",")
-    scan.hasHeader = true
     LogicalPlanPojo(
       operators = List(scan),
       links = List.empty,
@@ -150,10 +147,7 @@ class WorkflowToPythonResourceSpec
   // user the export: the failure is collected and the script is still built.
   it should "still export a workflow whose scan source names a file that cannot be resolved" in {
     val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan")
     scan.fileName = Some("/nonexistent/never-written.csv")
-    scan.customDelimiter = Some(",")
-    scan.hasHeader = true
 
     val limit = limitOp("limit", 5)
     val response = postExport(
@@ -212,8 +206,6 @@ class WorkflowToPythonResourceSpec
 
   it should "import the helpers from texera-helpers and hand that module over with the script" in {
     val sample = new ReservoirSamplingOpDesc()
-    sample.setOperatorId("sample")
-    sample.k = 5
     val success = exported(LogicalPlanPojo(List(sample), List.empty, List.empty, List.empty))
     assert(success.pythonCode.contains("from texera_helpers import _TexeraJavaRandom"))
     assert(!success.pythonCode.contains("class _TexeraJavaRandom"))
@@ -229,7 +221,6 @@ class WorkflowToPythonResourceSpec
 
   it should "name each input the script reads under a new name" in {
     val scan = new CSVScanSourceOpDesc()
-    scan.setOperatorId("scan")
     scan.fileName = Some("/nonexistent/Script.py")
     val success = exported(LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty))
     assert(success.renamedSources == Seq(RenamedSource("Script.py", "Script-2.py")))

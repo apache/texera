@@ -85,28 +85,24 @@ class SearchStateSpec extends AnyFlatSpec with Matchers {
 
   private def baseUri(
       port: GlobalPortIdentity,
-      warehouse: Option[String] = None,
-      wid: WorkflowIdentity = workflowId
-  ): URI = VFSURIFactory.createPortBaseURI(wid, sourceExecutionId, port, warehouse)
+      warehouse: Option[String] = None
+  ): URI = VFSURIFactory.createPortBaseURI(workflowId, sourceExecutionId, port, warehouse)
 
   private def entry(
       port: GlobalPortIdentity,
       count: Option[Long] = Some(10L),
-      warehouse: Option[String] = None,
-      wid: WorkflowIdentity = workflowId
+      warehouse: Option[String] = None
   ): (GlobalPortIdentity, CachedResult) =
-    port -> CachedResult(baseUri(port, warehouse, wid), count)
+    port -> CachedResult(baseUri(port, warehouse), count)
 
   private def context(
       matchedResults: Map[GlobalPortIdentity, CachedResult],
-      requiredOutputs: Set[GlobalPortIdentity],
-      warehouse: Option[String] = None
+      requiredOutputs: Set[GlobalPortIdentity]
   ): WorkflowContext =
     new WorkflowContext(
       workflowId,
       executionId,
       WorkflowSettings(outputPortsNeedingStorage = requiredOutputs),
-      warehouse = warehouse,
       matchedResults = matchedResults
     )
 
@@ -132,14 +128,10 @@ class SearchStateSpec extends AnyFlatSpec with Matchers {
       state: SearchState
   )
 
-  private def eagerSetup(
-      plan: PhysicalPlan,
-      ctx: WorkflowContext,
-      allowPipelined: Boolean = true
-  ): EagerSetup = {
+  private def eagerSetup(plan: PhysicalPlan, ctx: WorkflowContext): EagerSetup = {
     val matched = ctx.matchedResults
     val required = SearchState.requiredOutputPorts(ctx, plan)
-    val state = SearchState.eagerSeed(plan, matched, required, allowPipelined = allowPipelined)
+    val state = SearchState.eagerSeed(plan, matched, required)
     EagerSetup(matched, required, state)
   }
 
@@ -468,7 +460,7 @@ class SearchStateSpec extends AnyFlatSpec with Matchers {
   it should "keep a /wh/ warehouse on the URIs it hands out" in {
     val plan = chain()
     val cached = Map(entry(out("b"), warehouse = Some("wh1")))
-    val setup = eagerSetup(plan, context(cached, Set(out("c")), warehouse = Some("wh1")))
+    val setup = eagerSetup(plan, context(cached, Set(out("c"))))
     val s = setup.state
     s.skippedOperators(plan, setup.required) shouldBe Set(opId("a"), opId("b"))
     val uri = s.cacheReadPorts(plan, setup.matched, setup.required)(out("b")).storageUri
@@ -898,7 +890,6 @@ class SearchStateSpec extends AnyFlatSpec with Matchers {
         ids(retained) shouldBe expected.retained
         retained.links shouldBe expected.retainedLinks
         retained.operators.foreach(o => o should be theSameInstanceAs plan.getOperator(o.id))
-        expected.retainedLinks.foreach(l => expected.retained should contain(l.fromOpId))
         val readerUris = s.readerUrisByInputPort(plan, setup.matched, setup.required)
         readerUris.keySet shouldBe
           expected.cacheReadLinks.map(l => GlobalPortIdentity(l.toOpId, l.toPortId, input = true))

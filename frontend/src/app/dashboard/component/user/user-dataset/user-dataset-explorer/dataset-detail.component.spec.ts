@@ -1833,7 +1833,6 @@ describe("DatasetDetailComponent behavior", () => {
       createComponent();
       fixture.detectChanges();
       login();
-      Object.assign(component, { isLogin: true, did: 5, isLiked: false, likeCount: 1 });
       fixture.detectChanges();
 
       clickByCss(".like-tag");
@@ -2014,7 +2013,6 @@ describe("DatasetDetailComponent behavior", () => {
         .find(btn => btn.nativeElement.querySelector("i.anticon-expand, i.anticon-compress"));
       expect(scaleBtn).toBeTruthy();
       scaleBtn!.triggerEventHandler("click", null);
-      fixture.detectChanges();
 
       expect(component.isMaximized).toBe(true);
     });
@@ -2353,7 +2351,6 @@ describe("DatasetDetailComponent rendered template", () => {
       // The menu is declared inside the *ngFor, so its handlers have to close over
       // that row's contributor rather than the first one in the list.
       menuItem(await openRowMenu(1), "Edit").click();
-      flush();
 
       expect(modalService.create).toHaveBeenCalledWith(
         expect.objectContaining({ nzTitle: "Edit Contributor", nzData: grace })
@@ -2373,7 +2370,6 @@ describe("DatasetDetailComponent rendered template", () => {
       );
       expect(confirm, "expected a Delete button in the confirmation").toBeDefined();
       confirm!.click();
-      flush();
 
       expect(datasetService.updateDatasetContributors).toHaveBeenCalledWith(5, [ada]);
     });
@@ -2382,13 +2378,11 @@ describe("DatasetDetailComponent rendered template", () => {
       const tile = q<HTMLElement>(fixture.nativeElement, ".contributor-card-add");
 
       tile.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      flush();
       expect(modalService.create).toHaveBeenCalledTimes(1);
       expect(modalService.create).toHaveBeenLastCalledWith(expect.objectContaining({ nzTitle: "Add Contributor" }));
 
       const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
       tile.dispatchEvent(space);
-      flush();
       // Space activates the tile instead of scrolling the panel.
       expect(space.defaultPrevented).toBe(true);
       expect(modalService.create).toHaveBeenCalledTimes(2);
@@ -2615,7 +2609,6 @@ describe("DatasetDetailComponent rendered template", () => {
       expect(datasetService.deleteDatasets).not.toHaveBeenCalled();
 
       q<HTMLButtonElement>(overlay(), ".ant-popover-buttons button.ant-btn-primary").click();
-      flush();
 
       expect(datasetService.deleteDatasets).toHaveBeenCalledWith(5);
       expect(navigate).toHaveBeenCalledWith([USER_DATASET]);

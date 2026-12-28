@@ -79,7 +79,10 @@ class IntersectOpDescSpec extends OperatorDescSpec {
     // toString output, which is brittle to scalapb formatting changes.
     val op = new IntersectOpDesc
     val physical = op.getPhysicalOp(workflowId, executionId)
-    expectJvmExecutor(physical, "org.apache.texera.amber.operator.set.intersect.IntersectOpExec")
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.set.intersect.IntersectOpExec"
+    ) shouldBe empty
   }
 
   // A missing value and a stored NaN are two values to the engine's HashSet, so

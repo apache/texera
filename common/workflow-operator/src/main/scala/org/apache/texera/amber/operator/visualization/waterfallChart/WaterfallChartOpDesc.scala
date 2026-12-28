@@ -30,7 +30,6 @@ import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 import javax.validation.constraints.NotNull
 
@@ -69,6 +68,10 @@ class WaterfallChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
   def createPlotlyFigure(): PythonTemplateBuilder = {
     assert(xColumn.nonEmpty, "X Axis Values cannot be empty")
     assert(yColumn.nonEmpty, "Y Axis Values cannot be empty")
+    figureCode
+  }
+
+  private def figureCode: PythonTemplateBuilder =
     pyb"""
        |        x_values = list(table[$xColumn])
        |        y_values = list(table[$yColumn])
@@ -89,7 +92,6 @@ class WaterfallChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
        |
        |        fig.update_layout(showlegend=True, waterfallgap=0.3, xaxis_type="category")
        |"""
-  }
 
   override def generatePythonCode(): String = {
     val finalCode =
@@ -113,29 +115,14 @@ class WaterfallChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
     finalCode.encode
   }
 
-  override def generateStandaloneCode(): String = {
+  override def generateStandaloneCode(): String =
     s"""${standaloneError("Waterfall chart is not available.", typed = true)}
        |
        |if in1df.empty:
        |${standaloneErrorPage("input table is empty.")}
        |else:
        |    table = in1df
-       |    x_values = list(table[${pyStringLiteral(xColumn)}])
-       |    y_values = list(table[${pyStringLiteral(yColumn)}])
-       |    total = sum(y_values)
-       |
-       |    fig = go.Figure(go.Waterfall(
-       |        name="Waterfall", orientation="v",
-       |        measure=["relative"] * len(y_values) + ["total"],
-       |        x=x_values + ["Total"],
-       |        y=y_values + [0],
-       |        textposition="outside",
-       |        text=[f"{v:+}" for v in y_values] + [f"{total}"],
-       |        connector={"line": {"color": "rgb(63, 63, 63)"}}
-       |    ))
-       |
-       |    fig.update_layout(showlegend=True, waterfallgap=0.3, xaxis_type="category")
+       |${standaloneBody(figureCode, indent = 4)}
        |${standaloneFigure("Waterfall chart", indent = 4)}""".stripMargin
-  }
 
 }

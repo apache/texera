@@ -28,9 +28,8 @@ import org.apache.texera.amber.core.storage.util.{
 }
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
+import org.apache.texera.dao.TestRows.{newDataset, newDatasetVersion, newUser}
 import org.apache.texera.dao.jooq.generated.tables.daos.{DatasetDao, DatasetVersionDao, UserDao}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{Dataset, DatasetVersion, User}
 
 import java.io.{File, InputStream}
 
@@ -181,29 +180,11 @@ class FileListerSourceOpExecSpec extends DatabaseFlatSpec {
   "produceTuple" should "emit every file of the version under the version's path" in {
     val config = getDSLContext.configuration()
 
-    val owner = new User
-    owner.setUid(1)
-    owner.setName("alice")
-    owner.setEmail("alice@texera.com")
-    owner.setRole(UserRoleEnum.REGULAR)
+    val owner = newUser("alice", uid = 1, "alice@texera.com")
     new UserDao(config).insert(owner)
-
-    val dataset = new Dataset
-    dataset.setDid(1)
-    dataset.setName("ds")
-    dataset.setDescription("")
-    dataset.setRepositoryName("dataset-1")
-    dataset.setOwnerUid(owner.getUid)
-    dataset.setIsPublic(false)
+    val dataset = newDataset("ds", owner.getUid, did = 1, "dataset-1")
     new DatasetDao(config).insert(dataset)
-
-    val version = new DatasetVersion
-    version.setDvid(1)
-    version.setDid(dataset.getDid)
-    version.setName("v1")
-    version.setCreatorUid(owner.getUid)
-    version.setVersionHash("abc123")
-    new DatasetVersionDao(config).insert(version)
+    new DatasetVersionDao(config).insert(newDatasetVersion(dataset, "abc123"))
 
     val desc = new FileListerSourceOpDesc
     desc.datasetVersionPath = "/dataset/alice@texera.com/ds/v1"

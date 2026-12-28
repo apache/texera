@@ -22,6 +22,7 @@ package org.apache.texera.web.resource.dashboard.user.workflow
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.auth.util.WorkflowAccess
 import org.apache.texera.dao.WorkflowAccessDatabaseSpec
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{UserDao, WorkflowDao}
@@ -53,7 +54,7 @@ class WorkflowAccessResourceSpec extends WorkflowAccessDatabaseSpec(withTargetUs
     owner = seededOwner
     userWithWrite = writer
     userWithRead = reader
-    targetUser = newUser(targetUserUid, "target_user", "target@test.com")
+    targetUser = newUser("target_user", targetUserUid, "target@test.com")
     val testWorkflow = newWorkflow()
 
     // Insert test data
@@ -183,7 +184,7 @@ class WorkflowAccessResourceSpec extends WorkflowAccessDatabaseSpec(withTargetUs
   // Always inserts at newGranteeUid (the only extra uid the fixture cleanup removes),
   // so callers can't leak a user row across tests.
   private def seedUserWithoutAccess(name: String, email: String): User = {
-    val user = newUser(newGranteeUid, name, email)
+    val user = newUser(name, newGranteeUid, email)
     userDao.insert(user)
     user
   }

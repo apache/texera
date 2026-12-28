@@ -91,7 +91,7 @@ class ExtractDateTimeOpDescSpec extends OperatorDescSpec {
     expectJvmExecutor(
       (new ExtractDateTimeOpDesc).getPhysicalOp(workflowId, executionId),
       "org.apache.texera.amber.operator.extractdatetime.ExtractDateTimeOpExec"
-    )
+    ) should not be empty
   }
 
   "The output schema" should "name each added column after the source and the field" in {

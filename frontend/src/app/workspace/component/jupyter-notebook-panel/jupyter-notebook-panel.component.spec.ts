@@ -73,12 +73,9 @@ describe("JupyterNotebookPanelComponent", () => {
     expect(component.isVisible).toBe(false);
   });
 
-  it("should update visibility when service emits", async () => {
+  it("should update visibility when service emits", () => {
     vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     mockJupyterPanelService.jupyterNotebookPanelVisible$.next(true);
-
-    await fixture.whenStable();
-    fixture.detectChanges();
 
     expect(component.isVisible).toBe(true);
   });
@@ -88,7 +85,6 @@ describe("JupyterNotebookPanelComponent", () => {
     mockJupyterPanelService.jupyterNotebookPanelVisible$.next(true);
 
     await fixture.whenStable();
-    fixture.detectChanges();
 
     expect(mockJupyterPanelService.getJupyterIframeURLForWorkflow).toHaveBeenCalled();
     expect(bypassSpy).toHaveBeenCalledWith("http://localhost:8888");
@@ -158,7 +154,6 @@ describe("JupyterNotebookPanelComponent", () => {
 
     mockJupyterPanelService.jupyterNotebookPanelVisible$.next(true);
     await fixture.whenStable();
-    fixture.detectChanges();
 
     expect(mockJupyterPanelService.getJupyterIframeURLForWorkflow).toHaveBeenCalledTimes(2);
     expect(bypassSpy).toHaveBeenCalledWith("http://localhost:9999");

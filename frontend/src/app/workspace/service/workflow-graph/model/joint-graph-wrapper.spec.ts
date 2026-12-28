@@ -800,8 +800,8 @@ describe("JointGraphWrapperService", () => {
       addLink();
       const highlighted: string[][] = [];
       const unhighlighted: string[][] = [];
-      const onHighlight = jointGraphWrapper.getLinkHighlightStream().subscribe(ids => highlighted.push([...ids]));
-      const onUnhighlight = jointGraphWrapper.getLinkUnhighlightStream().subscribe(ids => unhighlighted.push([...ids]));
+      jointGraphWrapper.getLinkHighlightStream().subscribe(ids => highlighted.push([...ids]));
+      jointGraphWrapper.getLinkUnhighlightStream().subscribe(ids => unhighlighted.push([...ids]));
 
       jointGraphWrapper.highlightLinks(mockScanResultLink.linkID);
       expect(jointGraphWrapper.getCurrentHighlightedLinkIDs()).toEqual([mockScanResultLink.linkID]);
@@ -814,21 +814,14 @@ describe("JointGraphWrapperService", () => {
       jointGraphWrapper.unhighlightLinks(mockScanResultLink.linkID);
       expect(jointGraphWrapper.getCurrentHighlightedLinkIDs()).toEqual([]);
       expect(unhighlighted).toEqual([[mockScanResultLink.linkID]]);
-
-      onHighlight.unsubscribe();
-      onUnhighlight.unsubscribe();
     });
 
     it("highlightCommentBoxes and unhighlightCommentBoxes track the ids and emit", () => {
       addCommentBox();
       const highlighted: string[][] = [];
       const unhighlighted: string[][] = [];
-      const onHighlight = jointGraphWrapper
-        .getJointCommentBoxHighlightStream()
-        .subscribe(ids => highlighted.push([...ids]));
-      const onUnhighlight = jointGraphWrapper
-        .getJointCommentBoxUnhighlightStream()
-        .subscribe(ids => unhighlighted.push([...ids]));
+      jointGraphWrapper.getJointCommentBoxHighlightStream().subscribe(ids => highlighted.push([...ids]));
+      jointGraphWrapper.getJointCommentBoxUnhighlightStream().subscribe(ids => unhighlighted.push([...ids]));
 
       jointGraphWrapper.highlightCommentBoxes(mockCommentBox.commentBoxID);
       expect(jointGraphWrapper.getCurrentHighlightedCommentBoxIDs()).toEqual([mockCommentBox.commentBoxID]);
@@ -837,18 +830,13 @@ describe("JointGraphWrapperService", () => {
       jointGraphWrapper.unhighlightCommentBoxes(mockCommentBox.commentBoxID);
       expect(jointGraphWrapper.getCurrentHighlightedCommentBoxIDs()).toEqual([]);
       expect(unhighlighted).toEqual([[mockCommentBox.commentBoxID]]);
-
-      onHighlight.unsubscribe();
-      onUnhighlight.unsubscribe();
     });
 
     it("highlightPorts and unhighlightPorts track the current ports and emit", () => {
       const highlighted: unknown[][] = [];
       const unhighlighted: unknown[][] = [];
-      const onHighlight = jointGraphWrapper.getJointPortHighlightStream().subscribe(ids => highlighted.push([...ids]));
-      const onUnhighlight = jointGraphWrapper
-        .getJointPortUnhighlightStream()
-        .subscribe(ids => unhighlighted.push([...ids]));
+      jointGraphWrapper.getJointPortHighlightStream().subscribe(ids => highlighted.push([...ids]));
+      jointGraphWrapper.getJointPortUnhighlightStream().subscribe(ids => unhighlighted.push([...ids]));
 
       const portA = port(mockScanPredicate.operatorID, "output-0");
       jointGraphWrapper.highlightPorts(portA);
@@ -862,9 +850,6 @@ describe("JointGraphWrapperService", () => {
       jointGraphWrapper.unhighlightPorts(portA);
       expect(jointGraphWrapper.getCurrentHighlightedPortIDs()).toEqual([]);
       expect(unhighlighted).toEqual([[], [portA]]);
-
-      onHighlight.unsubscribe();
-      onUnhighlight.unsubscribe();
     });
 
     it("single-select mode (the default) unhighlights the previous element", () => {
@@ -972,13 +957,12 @@ describe("JointGraphWrapperService", () => {
   describe("zoom ratio bounds", () => {
     it("setZoomProperty updates the ratio and emits it on the zoom stream", () => {
       const emitted: number[] = [];
-      const subscription = jointGraphWrapper.getWorkflowEditorZoomStream().subscribe(ratio => emitted.push(ratio));
+      jointGraphWrapper.getWorkflowEditorZoomStream().subscribe(ratio => emitted.push(ratio));
 
       jointGraphWrapper.setZoomProperty(1.2);
 
       expect(jointGraphWrapper.getZoomRatio()).toBe(1.2);
       expect(emitted).toEqual([1.2]);
-      subscription.unsubscribe();
     });
 
     it("isZoomRatioMin and isZoomRatioMax report the configured bounds", () => {
@@ -998,14 +982,13 @@ describe("JointGraphWrapperService", () => {
 
     it("restoreDefaultZoomAndOffset resets the ratio and signals a paper-offset restore", () => {
       const restores: number[] = [];
-      const subscription = jointGraphWrapper.getRestorePaperOffsetStream().subscribe(() => restores.push(1));
+      jointGraphWrapper.getRestorePaperOffsetStream().subscribe(() => restores.push(1));
       jointGraphWrapper.setZoomProperty(1.25);
 
       jointGraphWrapper.restoreDefaultZoomAndOffset();
 
       expect(jointGraphWrapper.getZoomRatio()).toBe(JointGraphWrapper.INIT_ZOOM_VALUE);
       expect(restores).toHaveLength(1);
-      subscription.unsubscribe();
     });
   });
 
@@ -1023,14 +1006,13 @@ describe("JointGraphWrapperService", () => {
       jointGraph.addCell(jointUIService.getJointOperatorElement(mockScanPredicate, mockPoint));
 
       const moves: { elementID: string; newPosition: { x: number; y: number } }[] = [];
-      const subscription = jointGraphWrapper
+      jointGraphWrapper
         .getElementPositionChangeEvent()
         .subscribe(event => moves.push({ elementID: event.elementID, newPosition: event.newPosition }));
 
       (jointGraph.getCell(mockScanPredicate.operatorID) as joint.dia.Element).position(100, 200);
 
       expect(moves).toEqual([{ elementID: mockScanPredicate.operatorID, newPosition: { x: 100, y: 200 } }]);
-      subscription.unsubscribe();
     });
   });
 
@@ -1128,7 +1110,7 @@ describe("JointGraphWrapperService", () => {
       addScanAndResult();
       addScanResultLink();
       const highlighted: string[][] = [];
-      const subscription = jointGraphWrapper.getLinkHighlightStream().subscribe(ids => highlighted.push([...ids]));
+      jointGraphWrapper.getLinkHighlightStream().subscribe(ids => highlighted.push([...ids]));
 
       expect(() => jointGraphWrapper.highlightLink("no-such-link")).toThrowError(
         "link with ID no-such-link doesn't exist"
@@ -1137,8 +1119,6 @@ describe("JointGraphWrapperService", () => {
       jointGraphWrapper.highlightLink(mockScanResultLink.linkID);
       jointGraphWrapper.highlightLink(mockScanResultLink.linkID);
       expect(highlighted).toEqual([[mockScanResultLink.linkID]]);
-
-      subscription.unsubscribe();
     });
 
     it("unhighlightLink and unhighlightOperators stay silent for cells that are not highlighted", () => {
@@ -1146,33 +1126,25 @@ describe("JointGraphWrapperService", () => {
       addScanResultLink();
       const unhighlightedLinks: string[][] = [];
       const unhighlightedOperators: string[][] = [];
-      const onLink = jointGraphWrapper.getLinkUnhighlightStream().subscribe(ids => unhighlightedLinks.push([...ids]));
-      const onOperator = jointGraphWrapper
-        .getJointOperatorUnhighlightStream()
-        .subscribe(ids => unhighlightedOperators.push([...ids]));
+      jointGraphWrapper.getLinkUnhighlightStream().subscribe(ids => unhighlightedLinks.push([...ids]));
+      jointGraphWrapper.getJointOperatorUnhighlightStream().subscribe(ids => unhighlightedOperators.push([...ids]));
 
       jointGraphWrapper.unhighlightLink(mockScanResultLink.linkID);
       jointGraphWrapper.unhighlightOperators(mockScanPredicate.operatorID);
 
       expect(unhighlightedLinks).toEqual([]);
       expect(unhighlightedOperators).toEqual([]);
-
-      onLink.unsubscribe();
-      onOperator.unsubscribe();
     });
 
     it("highlightCommentBoxes stays silent when every requested box is already highlighted", () => {
       jointGraph.addCell(jointUIService.getCommentElement(mockCommentBox));
       const highlighted: string[][] = [];
-      const subscription = jointGraphWrapper
-        .getJointCommentBoxHighlightStream()
-        .subscribe(ids => highlighted.push([...ids]));
+      jointGraphWrapper.getJointCommentBoxHighlightStream().subscribe(ids => highlighted.push([...ids]));
 
       jointGraphWrapper.highlightCommentBoxes(mockCommentBox.commentBoxID);
       jointGraphWrapper.highlightCommentBoxes(mockCommentBox.commentBoxID);
 
       expect(highlighted).toEqual([[mockCommentBox.commentBoxID]]);
-      subscription.unsubscribe();
     });
 
     it("getCellLayer reports the layer JointUIService assigned", () => {
@@ -1206,7 +1178,7 @@ describe("JointGraphWrapperService", () => {
     it("getElementPositionChangeEvent carries the previous position across consecutive moves", () => {
       jointGraph.addCell(jointUIService.getJointOperatorElement(mockScanPredicate, mockPoint));
       const moves: { oldPosition: { x: number; y: number }; newPosition: { x: number; y: number } }[] = [];
-      const subscription = jointGraphWrapper
+      jointGraphWrapper
         .getElementPositionChangeEvent()
         .subscribe(event => moves.push({ oldPosition: event.oldPosition, newPosition: event.newPosition }));
 
@@ -1220,7 +1192,6 @@ describe("JointGraphWrapperService", () => {
         { oldPosition: { x: 100, y: 200 }, newPosition: { x: 150, y: 200 } },
         { oldPosition: { x: 150, y: 200 }, newPosition: { x: 150, y: 250 } },
       ]);
-      subscription.unsubscribe();
     });
 
     it("getElementPositionChangeEvent errors for an element the wrapper never saw being added", () => {
@@ -1232,15 +1203,12 @@ describe("JointGraphWrapperService", () => {
       const lateWrapper = new JointGraphWrapper(preexistingGraph);
 
       let error: unknown;
-      const subscription = lateWrapper
-        .getElementPositionChangeEvent()
-        .subscribe({ error: (e: unknown) => (error = e) });
+      lateWrapper.getElementPositionChangeEvent().subscribe({ error: (e: unknown) => (error = e) });
       (preexistingGraph.getCell(mockScanPredicate.operatorID) as joint.dia.Element).position(1, 2);
 
       expect(error).toEqual(
         new Error(`internal error: cannot find element position for ${mockScanPredicate.operatorID}`)
       );
-      subscription.unsubscribe();
     });
   });
 
@@ -1252,16 +1220,13 @@ describe("JointGraphWrapperService", () => {
       jointGraph.addCell(JointUIService.getJointLinkCell(mockScanResultLink));
 
       const changed: string[] = [];
-      const subscription = jointGraphWrapper
-        .getJointLinkCellChangeStream()
-        .subscribe(link => changed.push(link.id.toString()));
+      jointGraphWrapper.getJointLinkCellChangeStream().subscribe(link => changed.push(link.id.toString()));
 
       const link = jointGraph.getCell(mockScanResultLink.linkID) as joint.dia.Link;
       link.set("target", { id: mockSentimentPredicate.operatorID, port: "input-0" });
       link.set("source", { x: 10, y: 20 }); // detaching an end is a change too
 
       expect(changed).toEqual([mockScanResultLink.linkID, mockScanResultLink.linkID]);
-      subscription.unsubscribe();
     });
   });
 
@@ -1329,10 +1294,9 @@ describe("JointGraphWrapperService", () => {
 
       // the stream is a ReplaySubject, so a subscriber that arrives after the attach still gets it
       const attached: joint.dia.Paper[] = [];
-      const subscription = jointGraphWrapper.getMainJointPaperAttachedStream().subscribe(p => attached.push(p));
+      jointGraphWrapper.getMainJointPaperAttachedStream().subscribe(p => attached.push(p));
       expect(attached).toHaveLength(1);
       expect(attached[0]).toBe(paper);
-      subscription.unsubscribe();
     });
 
     it("an async context defers highlight events and switches the paper to async rendering", () => {
@@ -1340,9 +1304,7 @@ describe("JointGraphWrapperService", () => {
       jointGraph.addCell(jointUIService.getJointOperatorElement(mockResultPredicate, mockPoint));
       jointGraphWrapper.setMultiSelectMode(true);
       const highlighted: string[][] = [];
-      const subscription = jointGraphWrapper
-        .getJointOperatorHighlightStream()
-        .subscribe(ids => highlighted.push([...ids]));
+      jointGraphWrapper.getJointOperatorHighlightStream().subscribe(ids => highlighted.push([...ids]));
       const updateViews = vi.spyOn(paper, "updateViews");
 
       expect(paper.options.async).toBe(false);
@@ -1366,9 +1328,6 @@ describe("JointGraphWrapperService", () => {
         expect(paper.options.async).toBe(false);
       });
       expect(updateViews).not.toHaveBeenCalled();
-
-      updateViews.mockRestore();
-      subscription.unsubscribe();
     });
 
     it("an async context still buffers when no paper was ever attached", () => {
@@ -1376,7 +1335,7 @@ describe("JointGraphWrapperService", () => {
       const bareWrapper = new JointGraphWrapper(bareGraph);
       bareGraph.addCell(jointUIService.getJointOperatorElement(mockScanPredicate, mockPoint));
       const highlighted: string[][] = [];
-      const subscription = bareWrapper.getJointOperatorHighlightStream().subscribe(ids => highlighted.push([...ids]));
+      bareWrapper.getJointOperatorHighlightStream().subscribe(ids => highlighted.push([...ids]));
 
       expect(() =>
         bareWrapper.jointGraphContext.withContext({ async: true }, () =>
@@ -1384,8 +1343,6 @@ describe("JointGraphWrapperService", () => {
         )
       ).not.toThrow();
       expect(highlighted).toEqual([]);
-
-      subscription.unsubscribe();
     });
 
     it("addCoeditorOperatorHighlight stacks one ring per coeditor and ignores duplicates", () => {

@@ -21,6 +21,7 @@ package org.apache.texera.service.resource
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser, newWorkflow, newWorkflowVersion}
 import org.apache.texera.dao.jooq.generated.Tables.{
   USER => USER_TABLE,
   WORKFLOW,
@@ -40,16 +41,12 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   WorkflowVersionDao
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  Workflow,
   WorkflowComputingUnit,
   WorkflowExecutions,
   WorkflowVersion
 }
 import org.apache.texera.service.resource.ComputingUnitManagingResource.StoppedComputingUnitInfo
-import org.apache.texera.service.resource.ComputingUnitManagingResourceSpec.{
-  moveStopTimeLast,
-  testUser
-}
+import org.apache.texera.service.resource.ComputingUnitManagingResourceSpec.moveStopTimeLast
 import org.apache.texera.service.util.{ContainerStatusSnapshot, KubernetesClient, PodStatusSnapshot}
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.Mockito.{doThrow, mock, never, verify, verifyNoInteractions, when}
@@ -79,27 +76,10 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
     workflowComputingUnitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
     workflowExecutionsDao = new WorkflowExecutionsDao(getDSLContext.configuration())
 
-    userDao.insert(
-      testUser(
-        "idle-cu-owner",
-        s"idle-cu-${UUID.randomUUID()}@example.com",
-        role = null,
-        uid = testUserId
-      )
-    )
+    userDao.insert(newUser("idle-cu-owner", testUserId))
 
-    val workflow = new Workflow
-    workflow.setWid(testWorkflowId)
-    workflow.setName("idle-cu-workflow")
-    workflow.setContent("{}")
-    workflow.setCreationTime(new Timestamp(now.getTime - TimeUnit.DAYS.toMillis(2)))
-    workflow.setLastModifiedTime(new Timestamp(now.getTime - TimeUnit.DAYS.toMillis(2)))
-    workflowDao.insert(workflow)
-
-    testVersion = new WorkflowVersion
-    testVersion.setWid(testWorkflowId)
-    testVersion.setContent("{}")
-    testVersion.setCreationTime(new Timestamp(now.getTime - TimeUnit.DAYS.toMillis(2)))
+    workflowDao.insert(newWorkflow("idle-cu-workflow", testWorkflowId))
+    testVersion = newWorkflowVersion(testWorkflowId)
     workflowVersionDao.insert(testVersion)
   }
 
@@ -130,11 +110,8 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
       terminated: Boolean = false,
       resource: String = "{}"
   ): WorkflowComputingUnit = {
-    val unit = new WorkflowComputingUnit
-    unit.setUid(testUserId)
-    unit.setName(name)
+    val unit = newComputingUnit(name, testUserId, unitType = unitType)
     unit.setCreationTime(timestampMinutesBefore(creationMinutesBefore))
-    unit.setType(unitType)
     unit.setUri("kubernetes://test")
     unit.setResource(resource)
     if (terminated) {
@@ -170,7 +147,7 @@ class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = t
       uid: Integer = testUserId,
       name: String = "idle-cu-owner"
   ): SessionUser =
-    new SessionUser(testUser(name, email = null, role = null, uid = uid))
+    new SessionUser(newUser(name, uid))
 
   // The sweep drives the Kubernetes client through the same by-name seam ComputingUnitHelpers
   // uses, so a stub stands in for the production singleton.

@@ -24,6 +24,7 @@ import jakarta.ws.rs.core.Response.Status
 import org.apache.texera.auth.SessionUser
 import io.fabric8.kubernetes.client.KubernetesClientException
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newUser, newWorkflow, newWorkflowVersion}
 import org.apache.texera.service.util.{
   JupyterEndpointResolver,
   JupyterEndpoints,
@@ -31,7 +32,7 @@ import org.apache.texera.service.util.{
   JupyterProvisioner,
   JupyterTokenDeriver
 }
-import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
+import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.Notebook.NOTEBOOK
 import org.apache.texera.dao.jooq.generated.tables.User.USER
 import org.apache.texera.dao.jooq.generated.tables.UserJupyter.USER_JUPYTER
@@ -46,21 +47,13 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   WorkflowUserAccessDao,
   WorkflowVersionDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  UserJupyter,
-  Workflow,
-  WorkflowUserAccess,
-  WorkflowVersion
-}
+import org.apache.texera.dao.jooq.generated.tables.pojos.{User, UserJupyter, WorkflowUserAccess}
 import org.jooq.JSONB
 
 import com.sun.net.httpserver.HttpExchange
 import org.apache.texera.service.util.JupyterTestServer._
 
 import scala.jdk.CollectionConverters._
-import java.sql.Timestamp
-import java.util.UUID
 
 class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true) {
 
@@ -95,19 +88,9 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     workflowUserAccessDao = new WorkflowUserAccessDao(cfg)
     lastContentsRequest = None
 
-    val workflow = new Workflow
-    workflow.setWid(testWid)
-    workflow.setName(s"wf_${UUID.randomUUID().toString.substring(0, 8)}")
-    workflow.setContent("{}")
-    workflow.setDescription("")
-    workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    workflowDao.insert(workflow)
+    workflowDao.insert(newWorkflow("wf", testWid))
 
-    val version = new WorkflowVersion
-    version.setWid(testWid)
-    version.setContent("{}")
-    version.setCreationTime(new Timestamp(System.currentTimeMillis()))
+    val version = newWorkflowVersion(testWid)
     workflowVersionDao.insert(version)
     seededVid = version.getVid
 
@@ -120,21 +103,13 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
   }
 
   private def insertUser(name: String, email: String): Integer = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(email)
-    user.setRole(UserRoleEnum.REGULAR)
+    val user = newUser(name, email = email)
     userDao.insert(user)
     user.getUid
   }
 
-  private def insertAccess(uid: Integer, privilege: PrivilegeEnum): Unit = {
-    val access = new WorkflowUserAccess
-    access.setWid(testWid)
-    access.setUid(uid)
-    access.setPrivilege(privilege)
-    workflowUserAccessDao.insert(access)
-  }
+  private def insertAccess(uid: Integer, privilege: PrivilegeEnum): Unit =
+    workflowUserAccessDao.insert(new WorkflowUserAccess(uid, testWid, privilege))
 
   override protected def cleanup(): Unit = {
     // Delete children before parents. workflow_user_access and notebook cascade
@@ -347,10 +322,7 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     // This mirrors the reopen-after-edit path.
     NotebookMigrationResource.storeNotebookAndMapping(storePayload(), writerUid)
 
-    val newerVersion = new WorkflowVersion
-    newerVersion.setWid(testWid)
-    newerVersion.setContent("{}")
-    newerVersion.setCreationTime(new Timestamp(System.currentTimeMillis()))
+    val newerVersion = newWorkflowVersion(testWid)
     workflowVersionDao.insert(newerVersion)
     newerVersion.getVid.intValue() should be > seededVid.intValue()
 
@@ -683,6 +655,8 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
 
     f.pods.created.map(_._1) shouldBe List(writerUid.intValue())
     registeredUids() shouldBe List(writerUid)
+    // Jupyter serves /api under its base path too, so an address without the prefix would
+    // make every later probe and contents call 404.
     result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
@@ -714,15 +688,6 @@ class NotebookMigrationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = 
     result shouldBe None
     f.pods.deleted shouldBe List(writerUid.intValue())
     registeredUids() shouldBe empty
-  }
-
-  it should "record the user's own base path in the internal address" in {
-    // Jupyter serves /api under its base path too, so an address without the prefix would
-    // make every later probe and contents call 404.
-    val f = new Provisioning
-    val result = f.ensure()
-
-    result.map(_.internalUrl) shouldBe f.writerPodUrl
   }
 
   it should "build the public URL from the configured template" in {

@@ -144,22 +144,17 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "infer schema from single-line-data csv" in {
-    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
-    parallelCsvScanSourceOpDesc.hasHeader = true
     pointAt(parallelCsvScanSourceOpDesc, TestOperators.CountrySalesSmallCsvPath)
     assertCountrySalesSchema(parallelCsvScanSourceOpDesc, "Order ID", "Unit Price")
   }
 
   it should "infer schema from headerless single-line-data csv" in {
-    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
     parallelCsvScanSourceOpDesc.hasHeader = false
     pointAt(parallelCsvScanSourceOpDesc, TestOperators.CountrySalesHeaderlessSmallCsvPath)
     assertCountrySalesSchema(parallelCsvScanSourceOpDesc, "column-7", "column-10")
   }
 
   it should "infer schema from multi-line-data csv" in {
-    csvScanSourceOpDesc.customDelimiter = Some(",")
-    csvScanSourceOpDesc.hasHeader = true
     pointAt(csvScanSourceOpDesc, TestOperators.CountrySalesSmallMultiLineCsvPath)
     assertCountrySalesSchema(csvScanSourceOpDesc, "Order ID", "Unit Price")
   }
@@ -201,8 +196,6 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   // second source wanting it. What the operator owes is the path and the name it
   // would like.
   it should "offer the csv basename and read the file by placeholder" in {
-    csvScanSourceOpDesc.customDelimiter = Some(",")
-    csvScanSourceOpDesc.hasHeader = true
     pointAt(csvScanSourceOpDesc, TestOperators.CountrySalesSmallMultiLineCsvPath)
 
     assertReadsByPlaceholder(csvScanSourceOpDesc)
@@ -211,8 +204,6 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
 
   it should "offer the unresolved csv basename" in {
     csvScanSourceOpDesc.fileName = Some(TestOperators.CountrySalesSmallMultiLineCsvPath)
-    csvScanSourceOpDesc.customDelimiter = Some(",")
-    csvScanSourceOpDesc.hasHeader = true
 
     assertReadsByPlaceholder(csvScanSourceOpDesc)
   }
@@ -222,8 +213,6 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   // was inferred as floats, rounding 9007199254740993 to ...992.
   it should "ask pandas for a type under a blank header by its position for parallel CSV" in {
     val path = writeCsv("id,\n1,9007199254740993\n2,\n3,9007199254740995\n")
-    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
-    parallelCsvScanSourceOpDesc.hasHeader = true
     pointAt(parallelCsvScanSourceOpDesc, path)
 
     assert(
@@ -274,8 +263,6 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "give the parallel CSV frame the names the schema gives it" in {
-    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
-    parallelCsvScanSourceOpDesc.hasHeader = true
     pointAt(parallelCsvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
 
     assert(
@@ -335,27 +322,17 @@ class CSVScanSourceOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   it should "auto-rename empty CSV column headers to column-N" in {
-    csvScanSourceOpDesc.customDelimiter = Some(",")
-    csvScanSourceOpDesc.hasHeader = true
-
     val names = columnNames(csvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
     assert(names == List("id", "name", "column-3", "age"))
   }
 
   it should "auto-rename empty CSV column headers to column-N for parallel CSV" in {
-    parallelCsvScanSourceOpDesc.customDelimiter = Some(",")
-    parallelCsvScanSourceOpDesc.hasHeader = true
-
     val names = columnNames(parallelCsvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
     assert(names == List("id", "name", "column-3", "age"))
   }
 
   it should "auto-rename empty CSV column headers to column-N for old CSV" in {
-    val oldCsvScanSourceOpDesc = new CSVOldScanSourceOpDesc()
-    oldCsvScanSourceOpDesc.customDelimiter = Some(",")
-    oldCsvScanSourceOpDesc.hasHeader = true
-
-    val names = columnNames(oldCsvScanSourceOpDesc, writeCsv(emptyHeaderCsv))
+    val names = columnNames(new CSVOldScanSourceOpDesc(), writeCsv(emptyHeaderCsv))
     assert(names == List("id", "name", "column-3", "age"))
   }
 
