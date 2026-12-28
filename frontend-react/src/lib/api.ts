@@ -66,7 +66,7 @@ async function send<T>(method: string, path: string, body?: object): Promise<T> 
 
   const response = await fetch(`/api${path}`, { method, headers, body: JSON.stringify(body) });
   const answer = await response.text();
-  // No body gives null, as in Angular. TanStack Query takes undefined for an error.
+  // No body gives null, as in Angular.
   if (response.ok) return (answer ? JSON.parse(answer) : null) as T;
 
   // Only while the refused token is still the stored one: not once the first of several such answers has signed the
