@@ -42,7 +42,8 @@ import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource.{
   WorkflowWithPrivilege
 }
 import org.apache.texera.web.resource.dashboard.{DashboardResource, FulltextSearchQueryUtils}
-import org.jooq.Condition
+import org.jooq.{Condition, DatePart}
+import org.jooq.impl.DSL
 import org.jooq.impl.DSL.noCondition
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
@@ -1074,6 +1075,92 @@ class WorkflowResourceSpec
 
   private def versionCount(wid: Integer): Int =
     getDSLContext.fetchCount(WORKFLOW_VERSION, WORKFLOW_VERSION.WID.eq(wid))
+
+  private def modifiedAt(wid: Integer): Timestamp =
+    getDSLContext
+      .select(WORKFLOW.LAST_MODIFIED_TIME)
+      .from(WORKFLOW)
+      .where(WORKFLOW.WID.eq(wid))
+      .fetchOne(WORKFLOW.LAST_MODIFIED_TIME)
+
+  /** Moves the stored modification date back, so a write that dates the row stands out from one that does not. */
+  private def ageModified(wid: Integer, days: Int): Timestamp = {
+    getDSLContext
+      .update(WORKFLOW)
+      .set(
+        WORKFLOW.LAST_MODIFIED_TIME,
+        DSL.timestampSub(WORKFLOW.LAST_MODIFIED_TIME, days, DatePart.DAY)
+      )
+      .where(WORKFLOW.WID.eq(wid))
+      .execute()
+    modifiedAt(wid)
+  }
+
+  "last_modified_time" should "move when a save changes the content" in {
+    val workflow = seedWorkflow(sessionUser1, "dated-save", "d", "{\"a\":1}").workflow
+    val aged = ageModified(workflow.getWid, 2)
+    workflow.setContent("{\"a\":2}")
+
+    workflowResource.persistWorkflow(workflow, sessionUser1)
+    assert(modifiedAt(workflow.getWid).after(aged))
+  }
+
+  it should "stay put when a save changes nothing" in {
+    // The editor re-sends the whole workflow on a debounce; a save that changes nothing is no edit.
+    val workflow = seedWorkflow(sessionUser1, "undated-save", "d", "{\"a\":1}").workflow
+    val aged = ageModified(workflow.getWid, 2)
+
+    workflowResource.persistWorkflow(workflow, sessionUser1)
+    assert(modifiedAt(workflow.getWid) == aged)
+  }
+
+  it should "move when a save only re-describes the workflow" in {
+    val workflow = seedWorkflow(sessionUser1, "dated-relabel", "d", "{\"a\":1}").workflow
+    val aged = ageModified(workflow.getWid, 2)
+    workflow.setDescription("said differently")
+
+    workflowResource.persistWorkflow(workflow, sessionUser1)
+    assert(modifiedAt(workflow.getWid).after(aged))
+  }
+
+  it should "move on a rename or a description change, but not when the same value is re-sent" in {
+    val wid = seedWorkflow(sessionUser1, "dated-rename", "d").workflow.getWid
+    val aged = ageModified(wid, 2)
+    val same = new Workflow()
+    same.setWid(wid)
+    same.setName("dated-rename")
+    same.setDescription("d")
+    workflowResource.updateWorkflowName(same, sessionUser1)
+    workflowResource.updateWorkflowDescription(same, sessionUser1)
+    assert(modifiedAt(wid) == aged)
+
+    val renamed = new Workflow()
+    renamed.setWid(wid)
+    renamed.setName("renamed")
+    workflowResource.updateWorkflowName(renamed, sessionUser1)
+    assert(modifiedAt(wid).after(aged))
+
+    val agedAgain = ageModified(wid, 2)
+    val redescribed = new Workflow()
+    redescribed.setWid(wid)
+    redescribed.setDescription("new-desc")
+    workflowResource.updateWorkflowDescription(redescribed, sessionUser1)
+    assert(modifiedAt(wid).after(agedAgain))
+  }
+
+  it should "not move for publishing, pinning, unpublishing or a default-view change" in {
+    // None of these modifies the workflow: the first three change what the public may see, the
+    // last a preference.
+    val wid = seedWorkflow(sessionUser1, "undated-publicity").workflow.getWid
+    val aged = ageModified(wid, 2)
+
+    workflowResource.makePublic(wid, sessionUser1)
+    workflowResource.pinLatest(wid, sessionUser1)
+    workflowResource.unpin(wid, sessionUser1)
+    workflowResource.makePrivate(wid, sessionUser1)
+    workflowResource.setDefaultView(wid, DefaultViewRequest("FORM"), sessionUser1)
+    assert(modifiedAt(wid) == aged)
+  }
 
   "WorkflowResource.getWorkflowName (companion)" should "return the stored name" in {
     val wid = seedWorkflow(sessionUser1, "companion-name-wf").workflow.getWid

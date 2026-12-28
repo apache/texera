@@ -100,9 +100,11 @@ object WorkflowVersionResource {
     * our own is what keeps the history and the content consistent: a pin landing between two reads
     * would otherwise freeze the old content yet mark a row that replays to the new one (see
     * WorkflowResource.saveUnderLock). No row when nothing changed, so a save that only re-sends the
-    * same content leaves no trace.
+    * same content leaves no trace; the caller learns which it was, since only a change is dated.
+    *
+    * @return whether the content changed, i.e. whether a row was written
     */
-  def insertVersion(stored: Workflow, incoming: Workflow, ctx: DSLContext): Unit = {
+  def insertVersion(stored: Workflow, incoming: Workflow, ctx: DSLContext): Boolean = {
     val patch = JsonDiff.asJson(
       objectMapper.readTree(incoming.getContent),
       objectMapper.readTree(stored.getContent)
@@ -110,6 +112,7 @@ object WorkflowVersionResource {
     if (!patch.isEmpty) {
       insertNewVersion(stored.getWid, patch.toString, ctx)
     }
+    !patch.isEmpty
   }
 
   /**

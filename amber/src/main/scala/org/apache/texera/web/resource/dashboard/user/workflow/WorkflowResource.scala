@@ -224,7 +224,14 @@ object WorkflowResource {
     val user = sessionUser.getUser
 
     if (WorkflowAccess.hasWriteAccess(wid, user.getUid)) {
-      context.update(WORKFLOW).set(field, value).where(WORKFLOW.WID.eq(wid)).execute()
+      // Dated as a modification, which is what the dashboard sorts and filters by. Only when the
+      // value actually changes: re-sending the current name is not an edit.
+      context
+        .update(WORKFLOW)
+        .set(field, value)
+        .set(WORKFLOW.LAST_MODIFIED_TIME, DSL.currentTimestamp())
+        .where(WORKFLOW.WID.eq(wid).and(field.isDistinctFrom(value)))
+        .execute()
     } else {
       throw new ForbiddenException("No sufficient access privilege.")
     }
@@ -490,8 +497,13 @@ class WorkflowResource extends LazyLogging {
     * save payload does not reliably carry the flag: the frontend feeds the saved row straight back as
     * its metadata, where the flag has another name, so the very next autosave arrives without it.
     * Writing that null violated the column's NOT NULL constraint and every second save failed with
-    * 500. `default_view` is likewise owned by /set-default-view alone, and the timestamps are not
-    * rewritten here, so a save can never clobber a concurrent change to either.
+    * 500. `default_view` is likewise owned by /set-default-view alone, and the creation time is
+    * never rewritten, so a save can never clobber a concurrent change to either.
+    *
+    * `last_modified_time` moves to now when the save changes something -- content, name or
+    * description -- and stays put otherwise: the editor re-sends the whole workflow on a debounce,
+    * and a save that changes nothing is not a modification. Nothing else maintains the column (no
+    * trigger), so without this it would hold the creation time forever.
     */
   private def saveUnderLock(workflow: Workflow): Unit =
     context.transaction { txConfig =>
@@ -504,14 +516,19 @@ class WorkflowResource extends LazyLogging {
       if (stored == null) {
         throw new NotFoundException(s"Workflow with id ${workflow.getWid} not found")
       }
-      WorkflowVersionResource.insertVersion(stored, workflow, ctx)
-      ctx
+      val contentChanged = WorkflowVersionResource.insertVersion(stored, workflow, ctx)
+      val labelChanged =
+        stored.getName != workflow.getName || stored.getDescription != workflow.getDescription
+      val fields = ctx
         .update(WORKFLOW)
         .set(WORKFLOW.NAME, workflow.getName)
         .set(WORKFLOW.DESCRIPTION, workflow.getDescription)
         .set(WORKFLOW.CONTENT, workflow.getContent)
-        .where(WORKFLOW.WID.eq(workflow.getWid))
-        .execute()
+      val dated =
+        if (contentChanged || labelChanged)
+          fields.set(WORKFLOW.LAST_MODIFIED_TIME, DSL.currentTimestamp())
+        else fields
+      dated.where(WORKFLOW.WID.eq(workflow.getWid)).execute()
     }
 
   /**
