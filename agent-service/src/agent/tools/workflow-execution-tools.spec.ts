@@ -849,6 +849,7 @@ describe("executeOperatorAndFormat - request construction", () => {
 describe("executeOperatorAndFormat - stopped computing unit", () => {
   const manager = "http://manager:8888/api/computing-unit/7";
   const pod = "http://cu-7:8085/api";
+  const healthCheck = "GET http://cu-7:8085";
   let calls: string[];
 
   // Answers each request with the next response queued for it; the last one repeats.
@@ -873,8 +874,10 @@ describe("executeOperatorAndFormat - stopped computing unit", () => {
   };
   const ran = () =>
     jsonResponse({ state: WorkflowExecutionState.COMPLETED, operators: {}, errors: [] } as WorkflowExecutionSummary);
-  const booting = () => new Response("", { status: 503 });
-  const healthChecks = () => calls.filter(call => call === `GET ${pod}/execution/health`).length;
+  // A service mesh proxy answers for a server that is not up yet.
+  const booting = () => new Response("", { status: 502 });
+  const notFound = () => new Response("", { status: 404 });
+  const healthChecks = () => calls.filter(call => call === healthCheck).length;
   const run = (abortSignal?: AbortSignal) =>
     executeOperatorAndFormat(makeState(makeOperator("op1")), makeConfig({ computingUnitId: 7 }), "op1", {
       abortSignal,
@@ -897,7 +900,7 @@ describe("executeOperatorAndFormat - stopped computing unit", () => {
     setResponses({
       [`GET ${manager}`]: [status("Stopped"), status("Pending"), status("Running")],
       [`PUT ${manager}/start`]: [ok],
-      [`GET ${pod}/execution/health`]: [refused, booting, ok],
+      [healthCheck]: [refused, booting, notFound],
       [`POST ${pod}/execution/1/7/run`]: [ran],
     });
 
@@ -912,7 +915,7 @@ describe("executeOperatorAndFormat - stopped computing unit", () => {
     setResponses({
       [`GET ${manager}`]: [status("Terminating"), status("Stopped"), status("Running")],
       [`PUT ${manager}/start`]: [ok],
-      [`GET ${pod}/execution/health`]: [ok],
+      [healthCheck]: [ok],
       [`POST ${pod}/execution/1/7/run`]: [ran],
     });
 
@@ -926,7 +929,7 @@ describe("executeOperatorAndFormat - stopped computing unit", () => {
     for (const first of ["Pending", "Running"]) {
       setResponses({
         [`GET ${manager}`]: [status(first), refused, status("Running")],
-        [`GET ${pod}/execution/health`]: [refused, ok],
+        [healthCheck]: [refused, ok],
         [`POST ${pod}/execution/1/7/run`]: [ran],
       });
 
@@ -1001,7 +1004,7 @@ describe("executeOperatorAndFormat - stopped computing unit", () => {
     const controller = new AbortController();
     setResponses({
       [`GET ${manager}`]: [status("Running")],
-      [`GET ${pod}/execution/health`]: [
+      [healthCheck]: [
         () => {
           controller.abort();
           return refused();

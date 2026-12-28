@@ -300,7 +300,8 @@ async function startComputingUnitIfStopped(
   };
   const isReady = async (): Promise<boolean> => {
     try {
-      return (await fetch(`${executionEndpoint}/api/execution/health`, { signal: AbortSignal.timeout(5000) })).ok;
+      // Any answer from the unit will do. A 5xx can come from a service mesh proxy in front of it.
+      return (await fetch(executionEndpoint, { signal: AbortSignal.timeout(5000) })).status < 500;
     } catch {
       return false;
     }

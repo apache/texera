@@ -750,15 +750,19 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
     this.workflowExecutionsService
       .retrieveWorkflowRuntimeStatistics(this.wid, eId, cuid)
       .pipe(untilDestroyed(this))
-      .subscribe(workflowRuntimeStatistics => {
-        this.modalRef = this.runtimeStatisticsModal.create({
-          nzTitle: "Runtime Statistics",
-          nzStyle: { top: "5px", width: "98vw", height: "92vh" },
-          nzFooter: null, // null indicates that the footer of the window would be hidden
-          nzBodyStyle: { width: "98vw", height: "92vh" },
-          nzContent: WorkflowRuntimeStatisticsComponent,
-          nzData: { workflowRuntimeStatistics: workflowRuntimeStatistics },
-        });
+      .subscribe({
+        next: workflowRuntimeStatistics => {
+          this.modalRef = this.runtimeStatisticsModal.create({
+            nzTitle: "Runtime Statistics",
+            nzStyle: { top: "5px", width: "98vw", height: "92vh" },
+            nzFooter: null, // null indicates that the footer of the window would be hidden
+            nzBodyStyle: { width: "98vw", height: "92vh" },
+            nzContent: WorkflowRuntimeStatisticsComponent,
+            nzData: { workflowRuntimeStatistics: workflowRuntimeStatistics },
+          });
+        },
+        error: () =>
+          this.notificationService.error("Cannot load runtime statistics: the computing unit may be stopped"),
       });
   }
 
