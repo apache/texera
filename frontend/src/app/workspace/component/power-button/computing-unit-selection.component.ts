@@ -142,6 +142,8 @@ export class ComputingUnitSelectionComponent implements OnInit {
   pves: PveDraft[] = [];
   systemPackages: { name: string; version: string }[] = [];
   pveModalVisible = false;
+  // The unit the dialog was opened for. selectedComputingUnit is reset by every status poll.
+  pveComputingUnit: DashboardWorkflowComputingUnit | null = null;
 
   // current workflow's Id, will change with wid in the workflowActionService.metadata
   protected readonly unitTypeMessageTemplate = unitTypeMessageTemplate;
@@ -783,7 +785,12 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   getPVEs(): void {
+<<<<<<< HEAD
     const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+=======
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
+    this.systemPackagesLoading = true;
+>>>>>>> 355496190 (fix(frontend): keep Python env dialog on its computing unit (#10161))
 
     this.workflowPveService
       .fetchPVEs(cuId)
@@ -878,7 +885,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
     packages: string[] = [],
     onDone?: () => void
   ): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     const env = this.pves[index];
     const trimmedName = env.name.trim();
 
@@ -953,7 +960,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
     const env = this.pves[index];
 
     this.workflowPveService
-      .getUserPackages(this.selectedComputingUnit!.computingUnit.cuid, env.name)
+      .getUserPackages(this.pveComputingUnit!.computingUnit.cuid, env.name)
       .pipe(untilDestroyed(this))
       .subscribe({
         next: pkgs => {
@@ -1064,7 +1071,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   private deleteUserPackages(index: number, onDone?: () => void): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     const pveName = this.pves[index].name.trim();
     const packagesToDelete = [...this.pves[index].deletingPackages];
 
