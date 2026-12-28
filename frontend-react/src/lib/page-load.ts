@@ -18,9 +18,12 @@
  */
 
 /**
- * Opens a page of the Angular frontend, such as /login, from code outside a route. A route redirects instead. The
- * address replaces the current entry of the browser history, so the back button does not return to the page that
- * sent the user away.
+ * Opens a page of the Angular frontend from code outside a route. For example, api opens /login when the backend
+ * refuses the user's token. A route throws the router's redirect instead, which works only while a route loads. Both
+ * replace the current entry of the browser history, so the back button does not return to the page that sent the user
+ * away.
+ *
+ * The function has its own file so that the tests can replace it (see setup.ts): jsdom cannot load another page.
  */
 export function loadPage(href: string): void {
   window.location.replace(href);
