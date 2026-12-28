@@ -31,6 +31,7 @@ import org.apache.texera.amber.core.storage.util.{
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.{newDataset, newDatasetVersion, newUser}
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.AuthProvider.AUTH_PROVIDER
 import org.apache.texera.dao.jooq.generated.tables.DatasetUploadSession.DATASET_UPLOAD_SESSION
@@ -51,7 +52,7 @@ import org.apache.texera.service.MockLakeFS
 import org.apache.texera.service.`type`.{ExistingUploadFile, ExistingUploadFilesRequest}
 import org.apache.texera.service.util.CoverImageUtils
 import org.apache.texera.service.util.S3StorageClient
-import org.jooq.SQLDialect
+import org.jooq.{Condition, Record, SQLDialect, Table}
 import org.jooq.impl.DSL
 import org.mockito.ArgumentMatchers.{any, anyInt, anyLong, eq => eqTo}
 import org.mockito.Mockito.{mock, times, verify, when}
@@ -139,40 +140,14 @@ class DatasetResourceSpec
   // ---------------------------------------------------------------------------
   // Shared fixtures (DatasetResource basic tests)
   // ---------------------------------------------------------------------------
-  private val ownerUser: User = {
-    val user = new User
-    user.setName("test_user")
-    user.setEmail("test_user@test.com")
-    user.setRole(UserRoleEnum.ADMIN)
-    user
-  }
+  private val ownerUser: User = newUser("test_user", role = UserRoleEnum.ADMIN)
 
-  private val otherAdminUser: User = {
-    val user = new User
-    user.setName("test_user2")
-    user.setEmail("test_user2@test.com")
-    user.setRole(UserRoleEnum.ADMIN)
-    user
-  }
+  private val otherAdminUser: User = newUser("test_user2", role = UserRoleEnum.ADMIN)
 
   // REGULAR user used specifically for multipart "no WRITE access" tests.
-  private val multipartNoWriteUser: User = {
-    val user = new User
-    user.setName("multipart_user2")
-    user.setEmail("multipart_user2@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
+  private val multipartNoWriteUser: User = newUser("multipart_user2")
 
-  private val baseDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setName("test-dataset")
-    dataset.setRepositoryName("test-dataset")
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    dataset.setDescription("dataset for test")
-    dataset
-  }
+  private val baseDataset: Dataset = newDataset("test-dataset", isPublic = true)
 
   // ---------------------------------------------------------------------------
   // Multipart fixtures
@@ -180,15 +155,8 @@ class DatasetResourceSpec
   private val multipartRepoName: String =
     s"multipart-ds-${System.nanoTime()}-${Random.alphanumeric.take(6).mkString.toLowerCase}"
 
-  private val multipartDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setName("multipart-ds")
-    dataset.setRepositoryName(multipartRepoName)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    dataset.setDescription("dataset for multipart upload tests")
-    dataset
-  }
+  private val multipartDataset: Dataset =
+    newDataset("multipart-ds", repositoryName = multipartRepoName, isPublic = true)
 
   // Test fixtures for cover image tests. Creates file in LakeFS and DatasetVersion record.
   private val testCoverImagePath = "v1/test-cover.jpg"
@@ -207,18 +175,14 @@ class DatasetResourceSpec
       new ByteArrayInputStream(testImageBytes)
     )
 
-    val version = new DatasetVersion()
-    version.setDid(baseDataset.getDid)
-    version.setCreatorUid(ownerUser.getUid)
-    version.setName("v1")
-    version.setVersionHash("main")
-
-    new DatasetVersionDao(getDSLContext.configuration()).insert(version)
+    val version = newDatasetVersion(baseDataset, "main")
+    datasetVersionDao.insert(version)
     version
   }
 
   // ---------- DAOs / resource ----------
   lazy val datasetDao = new DatasetDao(getDSLContext.configuration())
+  lazy val datasetVersionDao = new DatasetVersionDao(getDSLContext.configuration())
   lazy val datasetResource = new DatasetResource()
 
   // ---------- session users ----------
@@ -381,13 +345,7 @@ class DatasetResourceSpec
   }
 
   it should "delete dataset successfully if user owns it" in {
-    val dataset = new Dataset
-    dataset.setName("delete-ds")
-    dataset.setRepositoryName("delete-ds")
-    dataset.setDescription("for delete test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset("delete-ds", ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
 
     LakeFSStorageClient.initRepo(dataset.getRepositoryName)
@@ -399,13 +357,7 @@ class DatasetResourceSpec
   }
 
   it should "refuse to delete dataset if not owned by user" in {
-    val dataset = new Dataset
-    dataset.setName("user1-ds")
-    dataset.setRepositoryName("user1-ds")
-    dataset.setDescription("for forbidden test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset("user1-ds", ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
 
     LakeFSStorageClient.initRepo(dataset.getRepositoryName)
@@ -418,13 +370,7 @@ class DatasetResourceSpec
   }
 
   it should "surface a LakeFS 404 as NotFoundException when deleting a dataset whose repo is missing" in {
-    val dataset = new Dataset
-    dataset.setName("delete-ds-no-repo")
-    dataset.setRepositoryName("delete-ds-no-repo")
-    dataset.setDescription("for lakefs 404 mapping test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset("delete-ds-no-repo", ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     // intentionally no LakeFSStorageClient.initRepo: the repository does not exist in LakeFS
 
@@ -796,33 +742,11 @@ class DatasetResourceSpec
   }
 
   "findExistingUploadFiles" should "match committed and staged files by path and size" in {
-    val repoName = s"existing-upload-${System.nanoTime()}"
-    val dataset = new Dataset
-    dataset.setName(repoName)
-    dataset.setRepositoryName(repoName)
-    dataset.setDescription("existing upload checks")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    datasetDao.insert(dataset)
-    LakeFSStorageClient.initRepo(repoName)
+    val committed = "committed"
+    val (dataset, _) = seedDatasetWithVersion("existing-upload", Seq("committed.csv" -> committed))
 
-    val committed = "committed".getBytes(StandardCharsets.UTF_8)
-    LakeFSStorageClient.writeFileToRepo(
-      repoName,
-      "committed.csv",
-      new ByteArrayInputStream(committed)
-    )
-    val commit = LakeFSStorageClient.createCommit(repoName, "commit existing file")
-    val version = new DatasetVersion()
-    version.setDid(dataset.getDid)
-    version.setCreatorUid(ownerUser.getUid)
-    version.setName("v1")
-    version.setVersionHash(commit)
-    new DatasetVersionDao(getDSLContext.configuration()).insert(version)
-
-    val staged = "staged".getBytes(StandardCharsets.UTF_8)
-    LakeFSStorageClient.writeFileToRepo(repoName, "staged.csv", new ByteArrayInputStream(staged))
+    val staged = "staged"
+    stageFile(dataset, "staged.csv", staged)
 
     val resp = datasetResource.findExistingUploadFiles(
       dataset.getDid,
@@ -845,30 +769,9 @@ class DatasetResourceSpec
   }
 
   it should "return the original request path when matching a normalized path" in {
-    val repoName = s"existing-upload-normalized-${System.nanoTime()}"
-    val dataset = new Dataset
-    dataset.setName(repoName)
-    dataset.setRepositoryName(repoName)
-    dataset.setDescription("existing upload normalized path checks")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    datasetDao.insert(dataset)
-    LakeFSStorageClient.initRepo(repoName)
-
-    val committed = "committed".getBytes(StandardCharsets.UTF_8)
-    LakeFSStorageClient.writeFileToRepo(
-      repoName,
-      "committed.csv",
-      new ByteArrayInputStream(committed)
-    )
-    val commit = LakeFSStorageClient.createCommit(repoName, "commit normalized file")
-    val version = new DatasetVersion()
-    version.setDid(dataset.getDid)
-    version.setCreatorUid(ownerUser.getUid)
-    version.setName("v1")
-    version.setVersionHash(commit)
-    new DatasetVersionDao(getDSLContext.configuration()).insert(version)
+    val committed = "committed"
+    val (dataset, _) =
+      seedDatasetWithVersion("existing-upload-normalized", Seq("committed.csv" -> committed))
 
     val requestPath = "folder/../committed.csv"
     val resp = datasetResource.findExistingUploadFiles(
@@ -885,13 +788,7 @@ class DatasetResourceSpec
 
   it should "treat a missing files list as empty" in {
     val repoName = s"existing-upload-empty-${System.nanoTime()}"
-    val dataset = new Dataset
-    dataset.setName(repoName)
-    dataset.setRepositoryName(repoName)
-    dataset.setDescription("existing upload empty request check")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset(repoName, ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     LakeFSStorageClient.initRepo(repoName)
 
@@ -935,21 +832,9 @@ class DatasetResourceSpec
 
   it should "surface a LakeFS 404 as NotFoundException when checking a missing repo" in {
     val repoName = s"existing-upload-missing-repo-${System.nanoTime()}"
-    val dataset = new Dataset
-    dataset.setName(repoName)
-    dataset.setRepositoryName(repoName)
-    dataset.setDescription("existing upload missing repo check")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset(repoName, ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
-
-    val version = new DatasetVersion()
-    version.setDid(dataset.getDid)
-    version.setCreatorUid(ownerUser.getUid)
-    version.setName("v1")
-    version.setVersionHash("missing-version")
-    new DatasetVersionDao(getDSLContext.configuration()).insert(version)
+    datasetVersionDao.insert(newDatasetVersion(dataset, "missing-version"))
 
     val ex = intercept[NotFoundException] {
       datasetResource.findExistingUploadFiles(
@@ -965,13 +850,7 @@ class DatasetResourceSpec
   }
 
   it should "surface a LakeFS 404 as NotFoundException when the dataset repo is missing" in {
-    val dataset = new Dataset
-    dataset.setName("get-ds-no-repo")
-    dataset.setRepositoryName("get-ds-no-repo")
-    dataset.setDescription("for lakefs 404 mapping test on getDataset")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset("get-ds-no-repo", ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     // intentionally no LakeFSStorageClient.initRepo: the repository does not exist in LakeFS
 
@@ -1129,13 +1008,7 @@ class DatasetResourceSpec
 
   "listDatasets" should "include a dataset whose LakeFS repo exists" in {
     val repoName = s"list-ok-${System.nanoTime()}"
-    val dataset = new Dataset
-    dataset.setName(repoName)
-    dataset.setRepositoryName(repoName)
-    dataset.setDescription("list endpoint - healthy dataset")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset(repoName, ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     LakeFSStorageClient.initRepo(repoName)
 
@@ -1146,14 +1019,8 @@ class DatasetResourceSpec
 
   it should "exclude a dataset whose LakeFS repo has been deleted (orphan DB row)" in {
     val repoName = s"list-orphan-${System.nanoTime()}"
-    val dataset = new Dataset
-    dataset.setName(repoName)
-    dataset.setRepositoryName(repoName)
-    dataset.setDescription("list endpoint - orphan DB row")
     // Someone else's public dataset, so the caller reaches it only through the public pass.
-    dataset.setOwnerUid(otherAdminUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset(repoName, otherAdminUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     LakeFSStorageClient.initRepo(repoName)
     // Simulate the DB/LakeFS mismatch: delete the repo directly, leaving the DB row.
@@ -1166,23 +1033,13 @@ class DatasetResourceSpec
 
   it should "deduplicate a dataset accessible via both explicit access and public visibility" in {
     val repoName = s"list-dedup-${System.nanoTime()}"
-    val dataset = new Dataset
-    dataset.setName(repoName)
-    dataset.setRepositoryName(repoName)
-    dataset.setDescription("list endpoint - dedup")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset(repoName, ownerUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     LakeFSStorageClient.initRepo(repoName)
 
     // Grant explicit READ access so the dataset is fetched by BOTH the explicit-access
     // path and the public path — exercises the dedup branch in the merge loop.
-    val access = new DatasetUserAccess
-    access.setDid(dataset.getDid)
-    access.setUid(sessionUser.getUid)
-    access.setPrivilege(PrivilegeEnum.READ)
-    new DatasetUserAccessDao(getDSLContext.configuration()).insert(access)
+    grantAccess(dataset.getDid, sessionUser.getUid, PrivilegeEnum.READ)
 
     val result = datasetResource.listDatasets(sessionUser)
 
@@ -1190,14 +1047,7 @@ class DatasetResourceSpec
   }
 
   "updateDatasetName" should "rename dataset successfully if user has write access" in {
-    val dataset = new Dataset
-    dataset.setName("rename-before")
-    dataset.setRepositoryName("rename-before-repo")
-    dataset.setDescription("for rename happy path")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    datasetDao.insert(dataset)
+    val dataset = seedDataset("rename-before", ownerUser.getUid, isPublic = true)
 
     val response = datasetResource.updateDatasetName(
       DatasetResource.DatasetNameModification(dataset.getDid, "rename-after"),
@@ -1209,14 +1059,7 @@ class DatasetResourceSpec
   }
 
   it should "refuse to rename dataset if user lacks write access" in {
-    val dataset = new Dataset
-    dataset.setName("rename-forbidden")
-    dataset.setRepositoryName("rename-forbidden-repo")
-    dataset.setDescription("for rename forbidden test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    datasetDao.insert(dataset)
+    val dataset = seedDataset("rename-forbidden", ownerUser.getUid, isPublic = true)
 
     assertThrows[ForbiddenException] {
       datasetResource.updateDatasetName(
@@ -1240,13 +1083,12 @@ class DatasetResourceSpec
   }
 
   it should "leave repository_name unchanged after rename" in {
-    val dataset = new Dataset
-    dataset.setName("rename-keeps-repo")
-    dataset.setRepositoryName("rename-keeps-repo-stable")
-    dataset.setDescription("for repo-name invariance test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
+    val dataset = newDataset(
+      "rename-keeps-repo",
+      ownerUser.getUid,
+      repositoryName = "rename-keeps-repo-stable",
+      isPublic = true
+    )
     datasetDao.insert(dataset)
 
     datasetResource.updateDatasetName(
@@ -1260,14 +1102,7 @@ class DatasetResourceSpec
   }
 
   it should "refuse to rename dataset to an invalid name" in {
-    val dataset = new Dataset
-    dataset.setName("rename-invalid-src")
-    dataset.setRepositoryName("rename-invalid-src-repo")
-    dataset.setDescription("for rename invalid-name test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    datasetDao.insert(dataset)
+    val dataset = seedDataset("rename-invalid-src", ownerUser.getUid, isPublic = true)
 
     Seq("", "a/b", "has space", "名前", "dot.dot", "a" * 129, null) foreach { invalidName =>
       withClue(s"renaming to '$invalidName': ") {
@@ -1284,23 +1119,8 @@ class DatasetResourceSpec
   }
 
   it should "refuse to rename dataset to a name already used by another dataset of the same owner" in {
-    val existing = new Dataset
-    existing.setName("rename-dup-existing")
-    existing.setRepositoryName("rename-dup-existing-repo")
-    existing.setDescription("existing dataset for duplicate rename test")
-    existing.setOwnerUid(ownerUser.getUid)
-    existing.setIsPublic(true)
-    existing.setIsDownloadable(true)
-    datasetDao.insert(existing)
-
-    val renamed = new Dataset
-    renamed.setName("rename-dup-source")
-    renamed.setRepositoryName("rename-dup-source-repo")
-    renamed.setDescription("dataset being renamed in duplicate rename test")
-    renamed.setOwnerUid(ownerUser.getUid)
-    renamed.setIsPublic(true)
-    renamed.setIsDownloadable(true)
-    datasetDao.insert(renamed)
+    seedDataset("rename-dup-existing", ownerUser.getUid, isPublic = true)
+    val renamed = seedDataset("rename-dup-source", ownerUser.getUid, isPublic = true)
 
     assertThrows[BadRequestException] {
       datasetResource.updateDatasetName(
@@ -1313,14 +1133,7 @@ class DatasetResourceSpec
   }
 
   it should "allow renaming a dataset to its own current name" in {
-    val dataset = new Dataset
-    dataset.setName("rename-self-noop")
-    dataset.setRepositoryName("rename-self-noop-repo")
-    dataset.setDescription("for rename-to-self test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    datasetDao.insert(dataset)
+    val dataset = seedDataset("rename-self-noop", ownerUser.getUid, isPublic = true)
 
     val response = datasetResource.updateDatasetName(
       DatasetResource.DatasetNameModification(dataset.getDid, "rename-self-noop"),
@@ -1332,23 +1145,8 @@ class DatasetResourceSpec
   }
 
   it should "allow renaming to a name used by a dataset of a different owner" in {
-    val otherOwners = new Dataset
-    otherOwners.setName("rename-cross-owner")
-    otherOwners.setRepositoryName("rename-cross-owner-repo")
-    otherOwners.setDescription("other owner's dataset for cross-owner rename test")
-    otherOwners.setOwnerUid(otherAdminUser.getUid)
-    otherOwners.setIsPublic(true)
-    otherOwners.setIsDownloadable(true)
-    datasetDao.insert(otherOwners)
-
-    val dataset = new Dataset
-    dataset.setName("rename-cross-source")
-    dataset.setRepositoryName("rename-cross-source-repo")
-    dataset.setDescription("dataset being renamed in cross-owner rename test")
-    dataset.setOwnerUid(ownerUser.getUid)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    datasetDao.insert(dataset)
+    seedDataset("rename-cross-owner", otherAdminUser.getUid, isPublic = true)
+    val dataset = seedDataset("rename-cross-source", ownerUser.getUid, isPublic = true)
 
     val response = datasetResource.updateDatasetName(
       DatasetResource.DatasetNameModification(dataset.getDid, "rename-cross-owner"),
@@ -1360,22 +1158,13 @@ class DatasetResourceSpec
   }
 
   "dataset table" should "enforce uniqueness of (owner_uid, name) at the database level" in {
-    val first = new Dataset
-    first.setName("db-unique-ds")
-    first.setRepositoryName("db-unique-ds-repo")
-    first.setDescription("first dataset for unique constraint test")
-    first.setOwnerUid(ownerUser.getUid)
-    first.setIsPublic(true)
-    first.setIsDownloadable(true)
-    datasetDao.insert(first)
-
-    val duplicate = new Dataset
-    duplicate.setName("db-unique-ds")
-    duplicate.setRepositoryName("db-unique-ds-repo-2")
-    duplicate.setDescription("duplicate dataset for unique constraint test")
-    duplicate.setOwnerUid(ownerUser.getUid)
-    duplicate.setIsPublic(true)
-    duplicate.setIsDownloadable(true)
+    seedDataset("db-unique-ds", ownerUser.getUid, isPublic = true)
+    val duplicate = newDataset(
+      "db-unique-ds",
+      ownerUser.getUid,
+      repositoryName = "db-unique-ds-repo-2",
+      isPublic = true
+    )
 
     assertThrows[org.jooq.exception.DataAccessException] {
       datasetDao.insert(duplicate)
@@ -1383,23 +1172,8 @@ class DatasetResourceSpec
   }
 
   "failOnDuplicateDatasetName" should "translate a unique-constraint violation into BadRequestException" in {
-    val existing = new Dataset
-    existing.setName("race-existing")
-    existing.setRepositoryName("race-existing-repo")
-    existing.setDescription("existing dataset for constraint-translation test")
-    existing.setOwnerUid(ownerUser.getUid)
-    existing.setIsPublic(true)
-    existing.setIsDownloadable(true)
-    datasetDao.insert(existing)
-
-    val victim = new Dataset
-    victim.setName("race-victim")
-    victim.setRepositoryName("race-victim-repo")
-    victim.setDescription("dataset whose rename loses the race")
-    victim.setOwnerUid(ownerUser.getUid)
-    victim.setIsPublic(true)
-    victim.setIsDownloadable(true)
-    datasetDao.insert(victim)
+    seedDataset("race-existing", ownerUser.getUid, isPublic = true)
+    val victim = seedDataset("race-victim", ownerUser.getUid, isPublic = true)
 
     // Simulate the write that loses the race: the constraint fires because the
     // duplicate already exists, and the helper must map it to a 400.
@@ -1451,38 +1225,27 @@ class DatasetResourceSpec
   // Publicity / downloadable toggles, description, and the public version list
   // ===========================================================================
 
-  /** Inserts a dataset owned by `ownerUid`; the DAO fills in the generated did. */
+  /** Inserts a dataset of `ownerUid` with repository `<name>-repo`; the DAO fills in its did. */
   private def seedDataset(
       name: String,
       ownerUid: Integer,
       isPublic: Boolean = false,
       isDownloadable: Boolean = false,
-      description: String = "seeded for the toggle tests"
+      description: String = ""
   ): Dataset = {
-    val dataset = new Dataset
-    dataset.setName(name)
-    dataset.setRepositoryName(s"$name-repo")
-    dataset.setDescription(description)
-    dataset.setOwnerUid(ownerUid)
-    dataset.setIsPublic(isPublic)
+    val dataset = newDataset(name, ownerUid, repositoryName = s"$name-repo", isPublic = isPublic)
     dataset.setIsDownloadable(isDownloadable)
+    dataset.setDescription(description)
     datasetDao.insert(dataset)
     dataset
   }
 
-  private def grantAccess(did: Integer, uid: Integer, privilege: PrivilegeEnum): Unit = {
-    val access = new DatasetUserAccess
-    access.setDid(did)
-    access.setUid(uid)
-    access.setPrivilege(privilege)
-    new DatasetUserAccessDao(getDSLContext.configuration()).insert(access)
-  }
+  private def grantAccess(did: Integer, uid: Integer, privilege: PrivilegeEnum): Unit =
+    new DatasetUserAccessDao(getDSLContext.configuration())
+      .insert(new DatasetUserAccess(did, uid, privilege))
 
   private def seedUser(name: String): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(s"$name@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
+    val user = newUser(name)
     new UserDao(getDSLContext.configuration()).insert(user)
     user
   }
@@ -1491,15 +1254,10 @@ class DatasetResourceSpec
     * Creation times are set explicitly because the version list is ordered by them and
     * the column default would stamp every row inserted in one test with the same value.
     */
-  private def seedVersion(did: Integer, name: String, creationTime: Timestamp): DatasetVersion = {
-    val version = new DatasetVersion
-    version.setDid(did)
-    version.setCreatorUid(datasetDao.fetchOneByDid(did).getOwnerUid)
-    version.setName(name)
-    version.setVersionHash(s"hash-$did-$name")
+  private def seedVersion(dataset: Dataset, name: String, creationTime: Timestamp): Unit = {
+    val version = newDatasetVersion(dataset, s"hash-${dataset.getDid}-$name", name)
     version.setCreationTime(creationTime)
-    new DatasetVersionDao(getDSLContext.configuration()).insert(version)
-    version
+    datasetVersionDao.insert(version)
   }
 
   "toggleDatasetPublicity" should "flip the flag on each call for the owner" in {
@@ -1582,13 +1340,13 @@ class DatasetResourceSpec
 
   "getPublicDatasetVersionList" should "return that dataset's versions, newest first" in {
     val dataset = seedDataset("public-versions", ownerUser.getUid, isPublic = true)
-    seedVersion(dataset.getDid, "v1", Timestamp.valueOf("2026-01-01 00:00:00"))
-    seedVersion(dataset.getDid, "v3", Timestamp.valueOf("2026-01-03 00:00:00"))
-    seedVersion(dataset.getDid, "v2", Timestamp.valueOf("2026-01-02 00:00:00"))
+    seedVersion(dataset, "v1", Timestamp.valueOf("2026-01-01 00:00:00"))
+    seedVersion(dataset, "v3", Timestamp.valueOf("2026-01-03 00:00:00"))
+    seedVersion(dataset, "v2", Timestamp.valueOf("2026-01-02 00:00:00"))
 
     // A second public dataset with its own versions: the query must stay scoped to `did`.
     val sibling = seedDataset("public-versions-sibling", otherAdminUser.getUid, isPublic = true)
-    seedVersion(sibling.getDid, "sibling-v1", Timestamp.valueOf("2026-02-01 00:00:00"))
+    seedVersion(sibling, "sibling-v1", Timestamp.valueOf("2026-02-01 00:00:00"))
 
     val versions = datasetResource.getPublicDatasetVersionList(dataset.getDid)
 
@@ -1604,7 +1362,7 @@ class DatasetResourceSpec
 
   it should "refuse to list the versions of a private dataset" in {
     val dataset = seedDataset("private-versions", ownerUser.getUid, isPublic = false)
-    seedVersion(dataset.getDid, "v1", Timestamp.valueOf("2026-01-01 00:00:00"))
+    seedVersion(dataset, "v1", Timestamp.valueOf("2026-01-01 00:00:00"))
 
     assertThrows[ForbiddenException] {
       datasetResource.getPublicDatasetVersionList(dataset.getDid)
@@ -1805,22 +1563,14 @@ class DatasetResourceSpec
     val maxPartSizeBytes: Long =
       if (numParts == 1) Math.max(partSizeBytes.toLong, fileSizeBytes) else partSizeBytes.toLong
 
-    datasetResource.multipartUpload(
-      "init",
-      ownerUser.getEmail,
-      multipartDataset.getName,
-      urlEnc(filePath),
-      Optional.of(java.lang.Long.valueOf(fileSizeBytes)),
-      Optional.of(java.lang.Long.valueOf(maxPartSizeBytes)),
-      restart,
-      user
-    )
+    initRaw(filePath, fileSizeBytes, maxPartSizeBytes, user, restart)
   }
   private def initRaw(
       filePath: String,
       fileSizeBytes: Long,
       partSizeBytes: Long,
-      user: SessionUser = multipartOwnerSessionUser
+      user: SessionUser = multipartOwnerSessionUser,
+      restart: Optional[java.lang.Boolean] = Optional.empty()
   ): Response = {
     datasetResource.multipartUpload(
       "init",
@@ -1829,7 +1579,7 @@ class DatasetResourceSpec
       urlEnc(filePath),
       Optional.of(java.lang.Long.valueOf(fileSizeBytes)),
       Optional.of(java.lang.Long.valueOf(partSizeBytes)),
-      Optional.empty(),
+      restart,
       user
     )
   }
@@ -1911,15 +1661,39 @@ class DatasetResourceSpec
     )
   }
 
+  private def sessionCondition(filePath: String): Condition =
+    DATASET_UPLOAD_SESSION.UID
+      .eq(ownerUser.getUid)
+      .and(DATASET_UPLOAD_SESSION.DID.eq(multipartDataset.getDid))
+      .and(DATASET_UPLOAD_SESSION.FILE_PATH.eq(filePath))
+
+  private def partCondition(uploadId: String, partNumber: Int): Condition =
+    DATASET_UPLOAD_SESSION_PART.UPLOAD_ID
+      .eq(uploadId)
+      .and(DATASET_UPLOAD_SESSION_PART.PART_NUMBER.eq(partNumber))
+
+  /** Runs `body` while another connection holds the lock on the row that `condition` selects. */
+  private def withLockedRow[R <: Record](table: Table[R], condition: Condition)(
+      body: => Unit
+  ): Unit = {
+    val connection = newRawConnection()
+    connection.setAutoCommit(false)
+
+    try {
+      val locking = DSL.using(connection, SQLDialect.POSTGRES)
+      locking.selectFrom(table).where(condition).forUpdate().fetchOne() should not be null
+
+      body
+    } finally {
+      connection.rollback()
+      connection.close()
+    }
+  }
+
   private def fetchSession(filePath: String) =
     getDSLContext
       .selectFrom(DATASET_UPLOAD_SESSION)
-      .where(
-        DATASET_UPLOAD_SESSION.UID
-          .eq(ownerUser.getUid)
-          .and(DATASET_UPLOAD_SESSION.DID.eq(multipartDataset.getDid))
-          .and(DATASET_UPLOAD_SESSION.FILE_PATH.eq(filePath))
-      )
+      .where(sessionCondition(filePath))
       .fetchOne()
 
   private def fetchPartRows(uploadId: String) =
@@ -2237,29 +2011,11 @@ class DatasetResourceSpec
     val filePath = uniqueFilePath("init-session-row-locked")
     initUpload(filePath, numParts = 2).getStatus shouldEqual 200
 
-    val connection = newRawConnection()
-    connection.setAutoCommit(false)
-
-    try {
-      val locking = DSL.using(connection, SQLDialect.POSTGRES)
-      locking
-        .selectFrom(DATASET_UPLOAD_SESSION)
-        .where(
-          DATASET_UPLOAD_SESSION.UID
-            .eq(ownerUser.getUid)
-            .and(DATASET_UPLOAD_SESSION.DID.eq(multipartDataset.getDid))
-            .and(DATASET_UPLOAD_SESSION.FILE_PATH.eq(filePath))
-        )
-        .forUpdate()
-        .fetchOne()
-
+    withLockedRow(DATASET_UPLOAD_SESSION, sessionCondition(filePath)) {
       val ex = intercept[WebApplicationException] {
         initUpload(filePath, numParts = 2)
       }
       ex.getResponse.getStatus shouldEqual 409
-    } finally {
-      connection.rollback()
-      connection.close()
     }
 
     // lock released => init works again
@@ -2406,32 +2162,14 @@ class DatasetResourceSpec
 
     assertStatus(
       intercept[BadRequestException] {
-        datasetResource.multipartUpload(
-          "init",
-          ownerUser.getEmail,
-          multipartDataset.getName,
-          urlEnc(filePath),
-          Optional.of(java.lang.Long.valueOf(0L)),
-          Optional.of(java.lang.Long.valueOf(1L)),
-          Optional.empty(),
-          multipartOwnerSessionUser
-        )
+        initRaw(filePath, fileSizeBytes = 0L, partSizeBytes = 1L)
       },
       400
     )
 
     assertStatus(
       intercept[BadRequestException] {
-        datasetResource.multipartUpload(
-          "init",
-          ownerUser.getEmail,
-          multipartDataset.getName,
-          urlEnc(filePath),
-          Optional.of(java.lang.Long.valueOf(1L)),
-          Optional.of(java.lang.Long.valueOf(0L)),
-          Optional.empty(),
-          multipartOwnerSessionUser
-        )
+        initRaw(filePath, fileSizeBytes = 1L, partSizeBytes = 0L)
       },
       400
     )
@@ -2446,32 +2184,17 @@ class DatasetResourceSpec
     val filePathOver = uniqueFilePath("init-max-over")
     assertStatus(
       intercept[BadRequestException] {
-        datasetResource.multipartUpload(
-          "init",
-          ownerUser.getEmail,
-          multipartDataset.getName,
-          urlEnc(filePathOver),
-          Optional.of(java.lang.Long.valueOf(oneMiB + 1L)),
-          Optional.of(java.lang.Long.valueOf(oneMiB + 1L)), // single-part
-          Optional.empty(),
-          multipartOwnerSessionUser
+        initRaw(
+          filePathOver,
+          fileSizeBytes = oneMiB + 1L,
+          partSizeBytes = oneMiB + 1L // single-part
         )
       },
       400
     )
 
     val filePathEq = uniqueFilePath("init-max-eq")
-    val resp =
-      datasetResource.multipartUpload(
-        "init",
-        ownerUser.getEmail,
-        multipartDataset.getName,
-        urlEnc(filePathEq),
-        Optional.of(java.lang.Long.valueOf(oneMiB)),
-        Optional.of(java.lang.Long.valueOf(oneMiB)), // single-part
-        Optional.empty(),
-        multipartOwnerSessionUser
-      )
+    val resp = initRaw(filePathEq, fileSizeBytes = oneMiB, partSizeBytes = oneMiB) // single-part
 
     resp.getStatus shouldEqual 200
     fetchSession(filePathEq) should not be null
@@ -2484,17 +2207,7 @@ class DatasetResourceSpec
     val partSize: Long = MinNonFinalPartBytes.toLong // 5 MiB
 
     val filePathEq = uniqueFilePath("init-max-multipart-eq")
-    val respEq =
-      datasetResource.multipartUpload(
-        "init",
-        ownerUser.getEmail,
-        multipartDataset.getName,
-        urlEnc(filePathEq),
-        Optional.of(java.lang.Long.valueOf(max6MiB)),
-        Optional.of(java.lang.Long.valueOf(partSize)),
-        Optional.empty(),
-        multipartOwnerSessionUser
-      )
+    val respEq = initRaw(filePathEq, fileSizeBytes = max6MiB, partSizeBytes = partSize)
 
     respEq.getStatus shouldEqual 200
     fetchSession(filePathEq).getNumPartsRequested shouldEqual 2
@@ -2502,16 +2215,7 @@ class DatasetResourceSpec
     val filePathOver = uniqueFilePath("init-max-multipart-over")
     assertStatus(
       intercept[BadRequestException] {
-        datasetResource.multipartUpload(
-          "init",
-          ownerUser.getEmail,
-          multipartDataset.getName,
-          urlEnc(filePathOver),
-          Optional.of(java.lang.Long.valueOf(max6MiB + 1L)),
-          Optional.of(java.lang.Long.valueOf(partSize)),
-          Optional.empty(),
-          multipartOwnerSessionUser
-        )
+        initRaw(filePathOver, fileSizeBytes = max6MiB + 1L, partSizeBytes = partSize)
       },
       400
     )
@@ -2525,16 +2229,7 @@ class DatasetResourceSpec
     val filePath = uniqueFilePath("init-overflow-numParts")
 
     val ex = intercept[WebApplicationException] {
-      datasetResource.multipartUpload(
-        "init",
-        ownerUser.getEmail,
-        multipartDataset.getName,
-        urlEnc(filePath),
-        Optional.of(java.lang.Long.valueOf(totalMaxBytes)),
-        Optional.of(java.lang.Long.valueOf(MinNonFinalPartBytes.toLong)),
-        Optional.empty(),
-        multipartOwnerSessionUser
-      )
+      initRaw(filePath, fileSizeBytes = totalMaxBytes, partSizeBytes = MinNonFinalPartBytes.toLong)
     }
     assertStatus(ex, 500)
   }
@@ -2642,29 +2337,11 @@ class DatasetResourceSpec
     initUpload(filePath, numParts = 2).getStatus shouldEqual 200
 
     // Open a completely independent connection to simulate a second concurrent user
-    val connection = newRawConnection()
-    connection.setAutoCommit(false)
-
-    try {
-      val locking = DSL.using(connection, SQLDialect.POSTGRES)
-      locking
-        .selectFrom(DATASET_UPLOAD_SESSION)
-        .where(
-          DATASET_UPLOAD_SESSION.UID
-            .eq(ownerUser.getUid)
-            .and(DATASET_UPLOAD_SESSION.DID.eq(multipartDataset.getDid))
-            .and(DATASET_UPLOAD_SESSION.FILE_PATH.eq(filePath))
-        )
-        .forUpdate()
-        .fetchOne()
-
+    withLockedRow(DATASET_UPLOAD_SESSION, sessionCondition(filePath)) {
       val ex = intercept[WebApplicationException] {
         initUpload(filePath, numParts = 2)
       }
       ex.getResponse.getStatus shouldEqual 409
-    } finally {
-      connection.rollback()
-      connection.close()
     }
   }
 
@@ -2884,28 +2561,11 @@ class DatasetResourceSpec
     initUpload(filePath, numParts = 2)
     val uploadId = fetchUploadIdOrFail(filePath)
 
-    val connection = newRawConnection()
-    connection.setAutoCommit(false)
-
-    try {
-      val locking = DSL.using(connection, SQLDialect.POSTGRES)
-      locking
-        .selectFrom(DATASET_UPLOAD_SESSION_PART)
-        .where(
-          DATASET_UPLOAD_SESSION_PART.UPLOAD_ID
-            .eq(uploadId)
-            .and(DATASET_UPLOAD_SESSION_PART.PART_NUMBER.eq(1))
-        )
-        .forUpdate()
-        .fetchOne()
-
+    withLockedRow(DATASET_UPLOAD_SESSION_PART, partCondition(uploadId, partNumber = 1)) {
       val ex = intercept[WebApplicationException] {
         uploadPart(filePath, 1, minPartBytes(1.toByte))
       }
       assertStatus(ex, 409)
-    } finally {
-      connection.rollback()
-      connection.close()
     }
 
     uploadPart(filePath, 1, minPartBytes(3.toByte)).getStatus shouldEqual 200
@@ -2916,25 +2576,8 @@ class DatasetResourceSpec
     initUpload(filePath, numParts = 2)
     val uploadId = fetchUploadIdOrFail(filePath)
 
-    val connection = newRawConnection()
-    connection.setAutoCommit(false)
-
-    try {
-      val locking = DSL.using(connection, SQLDialect.POSTGRES)
-      locking
-        .selectFrom(DATASET_UPLOAD_SESSION_PART)
-        .where(
-          DATASET_UPLOAD_SESSION_PART.UPLOAD_ID
-            .eq(uploadId)
-            .and(DATASET_UPLOAD_SESSION_PART.PART_NUMBER.eq(1))
-        )
-        .forUpdate()
-        .fetchOne()
-
+    withLockedRow(DATASET_UPLOAD_SESSION_PART, partCondition(uploadId, partNumber = 1)) {
       uploadPart(filePath, 2, tinyBytes(9.toByte)).getStatus shouldEqual 200
-    } finally {
-      connection.rollback()
-      connection.close()
     }
   }
 
@@ -2995,18 +2638,7 @@ class DatasetResourceSpec
 
     // Allow init + part upload under a higher limit.
     setMaxUploadMiB(3) // 3 MiB
-    datasetResource
-      .multipartUpload(
-        "init",
-        ownerUser.getEmail,
-        multipartDataset.getName,
-        urlEnc(filePath),
-        Optional.of(java.lang.Long.valueOf(twoMiB)),
-        Optional.of(java.lang.Long.valueOf(twoMiB)),
-        Optional.empty(),
-        multipartOwnerSessionUser
-      )
-      .getStatus shouldEqual 200
+    initRaw(filePath, fileSizeBytes = twoMiB, partSizeBytes = twoMiB).getStatus shouldEqual 200
 
     uploadPart(filePath, 1, Array.fill[Byte](twoMiB.toInt)(7.toByte)).getStatus shouldEqual 200
 
@@ -3121,27 +2753,9 @@ class DatasetResourceSpec
     initUpload(filePath, numParts = 1)
     uploadPart(filePath, 1, tinyBytes(1.toByte)).getStatus shouldEqual 200
 
-    val connection = newRawConnection()
-    connection.setAutoCommit(false)
-
-    try {
-      val locking = DSL.using(connection, SQLDialect.POSTGRES)
-      locking
-        .selectFrom(DATASET_UPLOAD_SESSION)
-        .where(
-          DATASET_UPLOAD_SESSION.UID
-            .eq(ownerUser.getUid)
-            .and(DATASET_UPLOAD_SESSION.DID.eq(multipartDataset.getDid))
-            .and(DATASET_UPLOAD_SESSION.FILE_PATH.eq(filePath))
-        )
-        .forUpdate()
-        .fetchOne()
-
+    withLockedRow(DATASET_UPLOAD_SESSION, sessionCondition(filePath)) {
       val ex = intercept[WebApplicationException] { finishUpload(filePath) }
       assertStatus(ex, 409)
-    } finally {
-      connection.rollback()
-      connection.close()
     }
   }
 
@@ -3181,27 +2795,9 @@ class DatasetResourceSpec
     val filePath = uniqueFilePath("abort-lock-race")
     initUpload(filePath, numParts = 1)
 
-    val connection = newRawConnection()
-    connection.setAutoCommit(false)
-
-    try {
-      val locking = DSL.using(connection, SQLDialect.POSTGRES)
-      locking
-        .selectFrom(DATASET_UPLOAD_SESSION)
-        .where(
-          DATASET_UPLOAD_SESSION.UID
-            .eq(ownerUser.getUid)
-            .and(DATASET_UPLOAD_SESSION.DID.eq(multipartDataset.getDid))
-            .and(DATASET_UPLOAD_SESSION.FILE_PATH.eq(filePath))
-        )
-        .forUpdate()
-        .fetchOne()
-
+    withLockedRow(DATASET_UPLOAD_SESSION, sessionCondition(filePath)) {
       val ex = intercept[WebApplicationException] { abortUpload(filePath) }
       assertStatus(ex, 409)
-    } finally {
-      connection.rollback()
-      connection.close()
     }
   }
 
@@ -3226,21 +2822,11 @@ class DatasetResourceSpec
 
     val payload = minPartBytes(5.toByte)
 
-    val flaky = new InputStream {
-      private var pos = 0
-      override def read(): Int = {
-        if (pos >= 1024) throw new IOException("simulated network drop")
-        val b = payload(pos) & 0xff
-        pos += 1
-        b
-      }
-    }
-
     intercept[Throwable] {
       uploadPartWithStream(
         filePath,
         partNumber = 1,
-        stream = flaky,
+        stream = flakyStream(payload, failAfterBytes = 1024),
         contentLength = payload.length.toLong
       )
     }
@@ -3263,11 +2849,7 @@ class DatasetResourceSpec
     getDSLContext
       .update(DATASET_UPLOAD_SESSION_PART)
       .set(DATASET_UPLOAD_SESSION_PART.ETAG, "definitely-not-a-real-etag")
-      .where(
-        DATASET_UPLOAD_SESSION_PART.UPLOAD_ID
-          .eq(uploadId)
-          .and(DATASET_UPLOAD_SESSION_PART.PART_NUMBER.eq(1))
-      )
+      .where(partCondition(uploadId, partNumber = 1))
       .execute()
 
     intercept[Throwable] { finishUpload(filePath) }
@@ -3372,11 +2954,7 @@ class DatasetResourceSpec
       getDSLContext
         .update(DATASET_UPLOAD_SESSION_PART)
         .set(DATASET_UPLOAD_SESSION_PART.ETAG, "definitely-not-a-real-etag")
-        .where(
-          DATASET_UPLOAD_SESSION_PART.UPLOAD_ID
-            .eq(uploadId)
-            .and(DATASET_UPLOAD_SESSION_PART.PART_NUMBER.eq(1))
-        )
+        .where(partCondition(uploadId, partNumber = 1))
         .execute()
 
       intercept[Throwable] { finishUpload(filePath) }
@@ -3810,33 +3388,16 @@ class DatasetResourceSpec
     val repositoryName =
       s"$prefix-${System.nanoTime()}-${Random.alphanumeric.take(6).mkString.toLowerCase}"
 
-    val dataset = new Dataset
-    dataset.setName(repositoryName)
-    dataset.setRepositoryName(repositoryName)
-    dataset.setIsPublic(isPublic)
-    dataset.setIsDownloadable(true)
-    dataset.setDescription("dataset for public-read tests")
-    dataset.setOwnerUid(ownerUser.getUid)
+    val dataset = newDataset(repositoryName, ownerUser.getUid, isPublic = isPublic)
     datasetDao.insert(dataset)
 
     LakeFSStorageClient.initRepo(repositoryName)
-    files.foreach {
-      case (path, content) =>
-        LakeFSStorageClient.writeFileToRepo(
-          repositoryName,
-          path,
-          new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8))
-        )
-    }
+    files.foreach { case (path, content) => stageFile(dataset, path, content) }
     // The file-node reads list COMMITTED objects, so commit before pinning the hash.
     val commit = LakeFSStorageClient.createCommit(repositoryName, s"seed $prefix")
 
-    val version = new DatasetVersion
-    version.setDid(dataset.getDid)
-    version.setCreatorUid(ownerUser.getUid)
-    version.setName("v1")
-    version.setVersionHash(commit)
-    new DatasetVersionDao(getDSLContext.configuration()).insert(version)
+    val version = newDatasetVersion(dataset, commit)
+    datasetVersionDao.insert(version)
 
     (dataset, version)
   }
@@ -4038,11 +3599,11 @@ class DatasetResourceSpec
     dataset
   }
 
-  private def stageFile(dataset: Dataset, path: String): Unit =
+  private def stageFile(dataset: Dataset, path: String, content: String = "content"): Unit =
     LakeFSStorageClient.writeFileToRepo(
       dataset.getRepositoryName,
       path,
-      new ByteArrayInputStream("content".getBytes(StandardCharsets.UTF_8))
+      new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8))
     )
 
   private def createVersion(
