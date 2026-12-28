@@ -344,6 +344,18 @@ object IcebergUtil {
   }
 
   /**
+    * The name of the field `icebergSchema` stores the attribute `attributeName` in: a LARGE_BINARY
+    * attribute is stored under its name with a suffix, any other under its name.
+    */
+  def toIcebergFieldName(icebergSchema: IcebergSchema, attributeName: String): String = {
+    val largeBinaryField = encodeLargeBinaryFieldName(attributeName, AttributeType.LARGE_BINARY)
+    if (icebergSchema.findField(largeBinaryField) != null) largeBinaryField else attributeName
+  }
+
+  /** The name of the attribute stored in the Iceberg field `fieldName`. */
+  def toAttributeName(fieldName: String): String = decodeLargeBinaryFieldName(fieldName)
+
+  /**
     * Encodes a field name for LARGE_BINARY types by adding a unique system suffix.
     * This ensures LARGE_BINARY fields can be identified when reading from Iceberg.
     *
