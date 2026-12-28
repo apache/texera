@@ -1293,5 +1293,37 @@ else
 fi
 rm -rf "$_im_state"
 
+# 45) Regression for #9865: the agent's LLM traffic goes to the gateway
+#     (access-control-service, :9096), not texera-web (:8080), and the gateway
+#     is not left refusing it as "Copilot feature is disabled". Each default is
+#     its export line evaluated with the variable unset; a value the user
+#     exports must still win.
+_env_default() {  # $1=var [$2=value to export first] -> resolved value
+    local line
+    line=$(grep -E "^export $1=" "$MAIN_SH" | head -1)
+    [[ -n "$line" ]] || return 1
+    if [[ $# -ge 2 ]]; then
+        env "$1=$2" bash -c "$line; printf '%s' \"\$$1\""
+    else
+        env -u "$1" bash -c "$line; printf '%s' \"\$$1\""
+    fi
+}
+for pair in "LLM_ENDPOINT=http://localhost:9096" \
+            "GUI_WORKFLOW_WORKSPACE_COPILOT_ENABLED=true"; do
+    var=${pair%%=*} want=${pair#*=}
+    got=$(_env_default "$var")
+    if [[ "$got" == "$want" ]]; then
+        _pass "$var defaults to $want"
+    else
+        _fail "$var default is wrong (regression for #9865)" "want=$want got=${got:-<unset>}"
+    fi
+    got=$(_env_default "$var" "user-override")
+    if [[ "$got" == "user-override" ]]; then
+        _pass "$var keeps a value the user exported"
+    else
+        _fail "$var overrides the user's value" "got=${got:-<unset>}"
+    fi
+done
+
 printf "\n%d passed, %d failed\n" "$PASS" "$FAIL"
 (( FAIL == 0 ))

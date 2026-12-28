@@ -24,6 +24,11 @@
 # 3. Start litellm by:
 #    litellm --config bin/litellm-config.yaml
 # By default, litellm is running on http://0.0.0.0:4000
+
+# The Texera agent sends temperature, which some newer models (for example
+# Claude Sonnet 5.5, Opus 5.5 and Fable 5.2) reject. drop_params does not
+# remove it, so give those models additional_drop_params: ["temperature"]
+# in their litellm_params.
 model_list:
   - model_name: claude-haiku-4.5
     litellm_params:
